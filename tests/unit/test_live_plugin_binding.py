@@ -323,6 +323,10 @@ async def test_live_global_registration_preserves_actual_role_owners(monkeypatch
             result = await rebuilt.tool_registry.execute(call)
             assert not result.is_error, result.error_message
             assert host.trigger.await_args.args[2] == (10 if registration == "first" else 20)
+            ordinary = ToolCall(name="save", call_id="ordinary", arguments={})
+            result = await rebuilt.tool_registry.execute(ordinary)
+            assert not result.is_error, result.error_message
+            assert host.trigger.await_args.args[2] == (10 if registration == "first" else 20)
 
 
 @pytest.mark.asyncio
@@ -354,3 +358,44 @@ async def test_live_different_registration_refusal_preserves_only_that_role(monk
             plugin_id="demo", name="save", role="B", expected_registration_id="other",
         )
         assert not registry.has_plugin_tool("demo", "save")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("global_first", [True, False])
+@pytest.mark.parametrize("live_sdk", [True, False])
+async def test_ordinary_callback_uses_its_own_registration_timeout(monkeypatch, global_first, live_sdk):
+    managers = {role: _Session(role) for role in ("A", "B", "C")}
+    async with _services(monkeypatch, managers) as host:
+        async def register(role, registration, timeout):
+            await registry.register_remote_tool(
+                plugin_id="demo", name="save", description="test", parameters={},
+                timeout_seconds=timeout, registration_id=registration, role=role,
+                live_handler_id="handler" if live_sdk else None,
+            )
+
+        await register(None if global_first else "A", "first", 90)
+        await register("B", "second", 10)
+
+        async def ordinary_call(role, expected):
+            # Rebuilt text sessions share each role's registrations, not Live consent.
+            session = _Session(role)
+            assert tool_router.replay_remote_tools(session, role) == ["save"]
+            host.trigger.reset_mock()
+            result = await session.tool_registry.execute(ToolCall(
+                name="save", arguments={"title": "draft"}, call_id="ordinary",
+            ))
+            assert not result.is_error, result.error_message
+            host.trigger.assert_awaited_once_with("__llm_tool__save", {"title": "draft"}, expected)
+
+        await ordinary_call("A", 90)
+        await ordinary_call("B", 10)
+        if global_first:
+            await ordinary_call("C", 90)
+        else:
+            assert tool_router.replay_remote_tools(_Session("C"), "C") == []
+
+        await registry.unregister_remote_tool(
+            plugin_id="demo", name="save", role="B", expected_registration_id="second",
+        )
+        await ordinary_call("A", 90)
+        assert tool_router.replay_remote_tools(_Session("B"), "B") == []

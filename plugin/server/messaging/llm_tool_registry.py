@@ -540,11 +540,13 @@ def _track_registration(plugin_id, name, role, record, failed_roles=()):
             if isinstance(failed, dict) and failed.get("role")
             and failed.get("registration_id") != record.get("registration_id")
         }
-    elif "live_host" in record or (old and ("live_host" in old or "scopes" in old)):
+    elif tool_host_instance_id() is not None or (old and ("live_host" in old or "scopes" in old)):
+        # The same registered tool is available to text and voice sessions.
+        # Keep per-role timeouts even if this SDK cannot confirm Live calls.
         scopes = old.get("scopes", {None: old}) if old else {}
         scopes.pop(role, None)
     else:
-        # Services that don't support Live still dispatch by name only.
+        # Legacy, unversioned hosts dispatch by name only.
         owned[name] = record
         return
     if not scopes and role is None:
@@ -1381,7 +1383,24 @@ def has_plugin_tool(plugin_id: str, name: str) -> bool:
     return name in _plugin_tools.get(plugin_id, {})
 
 
-def get_plugin_tool_timeout(plugin_id: str, name: str) -> Optional[float]:
+def _callback_registration(tracked, registration_id):
+    # Older senders identify tools by name only. New senders identify a
+    # registration, but never get to supply an arbitrary timeout or a grant.
+    if not tracked or not registration_id:
+        return _registration(tracked, None)
+    for record in tracked.get("scopes", {None: tracked}).values():
+        if not record:
+            continue
+        # A lost global reply may leave some roles on the previous definition.
+        for candidate in (record, *record.get("previous", {}).values()):
+            if candidate and candidate.get("registration_id") == registration_id:
+                return candidate
+    return None
+
+
+def get_plugin_tool_timeout(
+    plugin_id: str, name: str, registration_id: Optional[str] = None,
+) -> Optional[float]:
     """Return the per-tool ``timeout_seconds`` recorded at registration
     time, or ``None`` if the tool isn't tracked. The callback route uses
     this to hand the right timeout to ``host.trigger`` instead of
@@ -1389,7 +1408,7 @@ def get_plugin_tool_timeout(plugin_id: str, name: str) -> Optional[float]:
     off at 30s on the plugin side while ``main_server`` was still
     waiting up to 90s for the HTTP response.
     """
-    entry = _registration(_plugin_tools.get(plugin_id, {}).get(name), None)
+    entry = _callback_registration(_plugin_tools.get(plugin_id, {}).get(name), registration_id)
     if entry is None:
         return None
     timeout = entry.get("timeout_seconds")

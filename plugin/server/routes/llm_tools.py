@@ -153,7 +153,8 @@ async def llm_tool_callback(
 
     Request body shape (sent by ``main_server``)::
 
-        {"name": str, "arguments": dict, "call_id": str, "raw_arguments": str}
+        {"name": str, "arguments": dict, "call_id": str, "raw_arguments": str,
+         "registration_id": str}  # Optional timeout selector for ordinary calls.
 
     Response body shape::
 
@@ -242,7 +243,7 @@ async def _invoke_tool(plugin_id, tool_name, body, host_obj=None, *, binding=Non
     # fires (the await on ``trigger`` raises ``TimeoutError`` which we
     # convert into ``is_error: True`` below).
     if binding is None:
-        registered_timeout = get_plugin_tool_timeout(plugin_id, tool_name)
+        registered_timeout = get_plugin_tool_timeout(plugin_id, tool_name, body.get("registration_id"))
     else:
         registered_timeout, handler_id = binding
         # Reserved host context is removed by the executor before argument validation.

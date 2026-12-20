@@ -531,6 +531,10 @@ async def _remote_dispatch(call: ToolCall, metadata: Dict[str, Any]) -> ToolResu
         # route does not match this path. Never retry on the ordinary URL.
         callback_url += "/confirmed"
         payload.update(host_instance_id=binding[0], registration_id=binding[1], live_role=role)
+    elif _is_plugin_source(source) and metadata.get("host_instance_id") and metadata.get("registration_id"):
+        # Select the registered timeout without exposing a role name or
+        # routing an ordinary call through the Live confirmation endpoint.
+        payload["registration_id"] = metadata["registration_id"]
     try:
         client = _get_http_client()
         resp = await client.post(callback_url, json=payload, timeout=timeout)
