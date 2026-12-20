@@ -109,7 +109,7 @@ export interface InterpageAppState {
 
 export interface DesktopGuideLease {
     kind: 'yui' | 'click';
-    release(): void;
+    release(): Promise<boolean>;
     setPresentation(desired: 'expanded' | 'minimized'): Promise<boolean>;
 }
 
@@ -191,7 +191,9 @@ export interface InterpageRuntime {
     yuiGuideCompactChatPrepareRequestId: string;
     yuiGuideCompactChatPrepareWasCollapsed: boolean;
     yuiGuideCompactChatRestoreRequestId: string;
-    releaseYuiGuideCompactChatLease: () => void;
+    prepareClickGuideChat: InterpagePublicApi['prepareClickGuideChat'];
+    cancelDesktopGuideChat: () => void;
+    releaseYuiGuideCompactChatLease: () => Promise<boolean>;
 
     // Guide spotlight / PC overlay state
     yuiGuideChatSpotlightKind: string;
@@ -344,7 +346,7 @@ export interface InterpageRuntime {
         message: Record<string, any> | null | undefined,
         hostRetryAttempt?: number,
     ) => boolean;
-    restoreYuiGuideCompactChatSurface: (message: Record<string, any> | null | undefined) => boolean;
+    restoreYuiGuideCompactChatSurface: (message: Record<string, any> | null | undefined) => boolean | Promise<boolean>;
     applyYuiGuideChatInputLocked: (locked: boolean, reason?: string) => void;
     applyYuiGuideCompactChatFixedLayout: (fixed: boolean) => void;
     applyYuiGuideCompactHistoryOpen: (open: boolean, reason?: string) => void;
@@ -470,6 +472,7 @@ declare global {
                 auto?: boolean;
                 requireExpanded?: boolean;
                 desiredCompactState?: string;
+                tutorialLease?: import('../chat-host/bootstrap-03-launch-coordinator').NormalizedLaunchIntent['tutorialLease'];
             }) => any;
             setIcebreakerChoicePrompt?: (prompt: any) => void;
             clearIcebreakerChoicePrompt?: (sessionId: string) => void;

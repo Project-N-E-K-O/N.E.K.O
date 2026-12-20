@@ -1300,17 +1300,22 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (!outgoing) {
             return false;
         }
-        let posted = postInterpageMessage(outgoing, { targetScope: 'pet' });
+        let relayed = false;
+        const posted = postInterpageMessage(outgoing, {
+            targetScope: 'pet',
+            // A late bus error cannot revoke an independent native delivery.
+            onAsyncFailure: options?.onAsyncFailure && (result => {
+                if (!relayed) options.onAsyncFailure?.(result);
+            }),
+        });
         const electronBusActive = typeof rt.isElectronCrossWindowBusActive === 'function'
             && rt.isElectronCrossWindowBusActive();
         if (!electronBusActive || isNativeTutorialOverlayAction(outgoing.action)) {
             try {
-                if (relayYuiGuideMessageToNative('pet', outgoing)) {
-                    posted = true;
-                }
+                relayed = relayYuiGuideMessageToNative('pet', outgoing);
             } catch (_) {}
         }
-        return posted;
+        return posted || relayed;
     }
 
     function handleYuiGuideRelayedMessage(message: Record<string, any> | null | undefined): boolean {

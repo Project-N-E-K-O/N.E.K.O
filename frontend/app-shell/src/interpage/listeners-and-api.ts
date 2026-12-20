@@ -70,6 +70,7 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
         if (typeof rt.isStandaloneChatPage === 'function' && rt.isStandaloneChatPage()) {
             compactSurfaceTerminalPosted = rt.postIdleChatCompactSurfaceUnavailable('pagehide') !== false;
         }
+        rt.cancelDesktopGuideChat();
         rt.clearYuiGuideChatFlushTimer();
         rt.clearIcebreakerBridgeFlushTimer();
         if (typeof rt.cancelPendingYuiGuideAvatarToolClick === 'function') {
@@ -520,6 +521,7 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
     // =====================================================================
 
     rt.mod.nekoBroadcastChannel = rt.nekoBroadcastChannel;
+    rt.mod.prepareClickGuideChat = rt.prepareClickGuideChat;
     rt.mod.handleModelReload = rt.handleModelReload;
     rt.mod.resetToDefaultModel = resetToDefaultModel;
     rt.mod.handleHideMainUI = rt.handleHideMainUI;

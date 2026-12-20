@@ -106,7 +106,7 @@
             host.setCompactChatState('input');
         } catch (error) {
             try {
-                if (chat.lease) chat.lease.release();
+                if (chat.lease) await chat.lease.release();
                 else if (nativeSnapshot?.wasCollapsed) await native.restoreCollapsedAfterTutorial?.();
                 else if (!chatWasVisible) host.closeWindow?.();
             } catch (restoreError) {
@@ -119,6 +119,7 @@
             || host.getState()?.composerHidden, signal, 2000).catch(() => {});
         // Only presentation is restored. Drafts, attachments and user-selected switches are untouched.
         return async () => {
+            let released;
             try {
                 host.setAvatarToolMenuOpen(false, 'click-guide-end');
                 host.deactivateAvatarTool();
@@ -127,8 +128,9 @@
                 if (!chat.lease) host.setChatSurfaceMode(snapshot.chatSurfaceMode);
                 host.setCompactChatState(snapshot.compactChatState);
             } finally {
-                chat.lease?.release();
+                released = await chat.lease?.release();
             }
+            if (released === false) throw new Error('native_chat_release_unconfirmed');
             if (chat.lease) return;
             if (nativeSnapshot?.wasCollapsed) await native.restoreCollapsedAfterTutorial?.();
             else if (!chatWasVisible) host.closeWindow?.();
@@ -212,11 +214,12 @@
                 advanceOnClick: true,
                 consumeTargetClick: true,
                 cardAvoid: chatGlassRect,
-                async enter() {
+                async enter(signal) {
                     if (host().getChatSurfaceMode() === 'minimized') {
                         if (lease) await lease.setPresentation('expanded');
                         else host().setChatSurfaceMode('compact');
                     }
+                    if (signal?.aborted) return;
                     host().setAvatarToolMenuOpen(false, 'click-guide');
                     host().deactivateAvatarTool();
                     if (find(history)?.getAttribute('aria-expanded') === 'true') {
@@ -233,11 +236,12 @@
             onAdvance({ by }) {
                 if (by === 'target') return lease?.setPresentation('minimized');
             },
-            async enter() {
+            async enter(signal) {
                 if (host().getChatSurfaceMode() === 'minimized') {
                     if (lease) await lease.setPresentation('expanded');
                     else host().setChatSurfaceMode('compact');
                 }
+                if (signal?.aborted) return;
                 host().setAvatarToolMenuOpen(false, 'click-guide');
                 host().deactivateAvatarTool();
                 setToolDrawer(host(), false, 'click-guide');

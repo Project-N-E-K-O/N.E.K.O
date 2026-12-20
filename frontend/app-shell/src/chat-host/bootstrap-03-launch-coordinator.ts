@@ -56,7 +56,7 @@ const COMPACT_CHAT_STATES = VALID_COMPACT_CHAT_STATES;
 
 type LaunchEvent = Pick<Event, 'preventDefault'> | Pick<Event, 'stopPropagation'>;
 export type LaunchOptions = Partial<Pick<NormalizedLaunchIntent,
-    'source' | 'auto' | 'requireExpanded' | 'desiredCompactState'>> | LaunchEvent;
+    'source' | 'auto' | 'requireExpanded' | 'desiredCompactState' | 'tutorialLease'>> | LaunchEvent;
 export interface NormalizedLaunchIntent {
     source: ChatLaunchSource;
     priority: number;
@@ -64,6 +64,8 @@ export interface NormalizedLaunchIntent {
     auto: boolean;
     desiredCompactState: CompactChatState | null;
     mergeCount: number;
+    // Local authorization follows the winning intent through asynchronous boot, never into IPC.
+    tutorialLease?: Readonly<{ leaseId: string; cancelled: boolean }>;
 }
 
 type DesktopSurface = Pick<ChatSurfaceProtocolApi, 'getLatestSnapshot'>;
@@ -219,6 +221,7 @@ export function normalizeLaunchIntent(options?: LaunchOptions): NormalizedLaunch
         requireExpanded,
         auto: !requireExpanded,
         desiredCompactState: normalizeDesiredCompactState(options.desiredCompactState),
+        ...(source === 'tutorial' && options.tutorialLease ? { tutorialLease: options.tutorialLease } : {}),
         mergeCount: 1,
     };
 }
@@ -242,6 +245,7 @@ export function mergeLaunchIntents(
 
     return {
         source: winner.source,
+        ...(winner.tutorialLease ? { tutorialLease: winner.tutorialLease } : {}),
         priority: winner.priority,
         requireExpanded,
         auto: !requireExpanded,
@@ -694,6 +698,13 @@ export function createChatWindowLaunchCoordinator(
             // Hard invariant (v3 §3.2): never optimistically reveal overlay.hidden or emit
             // opened/refetchGalgameOptionsAfterOpen before authoritative snapshot reports visible:true.
             lastResolvedIntent = intent;
+            if (intent.tutorialLease) {
+                const owner = machine.getState().ownerLease;
+                if (intent.tutorialLease.cancelled || owner?.owner !== 'tutorial'
+                    || owner.leaseId !== intent.tutorialLease.leaseId) {
+                    return { opened: false, cancelled: true, intent };
+                }
+            }
             const cmdPromise = machine.dispatchAuthoritativeCommand(openCmd);
             return {
                 opened: true,
@@ -814,6 +825,8 @@ export function createChatWindowLaunchCoordinator(
         if (!inFlight || !incoming) return false;
         if (incoming.source === 'auto') return false;
         if (incoming.priority > inFlight.priority) return true;
+        if (incoming.tutorialLease && inFlight.source === 'tutorial'
+            && incoming.tutorialLease !== inFlight.tutorialLease) return true;
         if (incoming.requireExpanded && !inFlight.requireExpanded) return true;
         if (incoming.desiredCompactState && incoming.desiredCompactState !== inFlight.desiredCompactState) return true;
         return false;
@@ -1151,6 +1164,7 @@ export function createChatWindowLaunchCoordinator(
             source: resumed.source,
             requireExpanded: resumed.requireExpanded,
             desiredCompactState: resumed.desiredCompactState,
+            tutorialLease: resumed.tutorialLease,
         });
         return true;
     }

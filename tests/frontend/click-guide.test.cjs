@@ -1041,6 +1041,66 @@ test('chapter progress counts visited lessons without evaluating future conditio
     await guide.stop(); dom.window.close();
 });
 
+for (const id of ['screenshot', 'minimize']) {
+    for (const stopEarly of [true, false]) {
+        test(`chat guide back to ${id} ${stopEarly ? 'ignores late expansion after stop' : 'updates the drawer after expansion'}`, async t => {
+            const { dom, api, doc } = setup();
+            const root = dom.window;
+            t.after(() => root.close());
+            root.t = key => key;
+            root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
+            const drawer = doc.createElement('div');
+            drawer.className = 'compact-input-tool-drawer';
+            const initiallyOpen = id === 'minimize';
+            drawer.dataset.compactInputToolDrawerOpen = String(initiallyOpen);
+            doc.body.append(drawer);
+            const writes = [];
+            let mode = 'compact';
+            root.reactChatWindowHost = {
+                getState: () => ({ mounted: true, composerHidden: true, compactChatState: 'input' }),
+                getShellState: () => ({ authoritativeSnapshotActive: true }),
+                getChatSurfaceMode: () => mode, openWindow() {}, setCompactChatState() {},
+                setAvatarToolMenuOpen() { writes.push('menu'); },
+                deactivateAvatarTool() { writes.push('deactivate'); },
+                setCompactHistoryOpen() { writes.push('history'); },
+                setCompactToolDrawerOpen(open) {
+                    writes.push('drawer');
+                    drawer.dataset.compactInputToolDrawerOpen = String(open);
+                }
+            };
+            const expansion = Promise.withResolvers();
+            let requested;
+            root.appInterpage = { prepareClickGuideChat: async () => ({
+                setPresentation(desired) { requested = desired; return expansion.promise; },
+                release() {}
+            }) };
+            const chat = { runId: 'click-test' };
+            const restore = await api.prepareChat(chat);
+            mode = 'minimized';
+            const steps = api.chatSteps(chat);
+            const guide = api.createRunner({ labels, steps, onEnd: restore,
+                startIndex: steps.findIndex(step => step.id === 'restore'),
+                initialHistory: [steps.findIndex(step => step.id === id)] });
+            await guide.start();
+            doc.querySelector('.click-guide-back').click();
+            await delay(0);
+            assert.equal(requested, 'expanded');
+            assert.deepEqual(writes, [], 'step waits for the expansion');
+            if (stopEarly) {
+                await guide.stop('skipped');
+                assert.ok(writes.includes('drawer'), 'stop restores the original drawer before the reply');
+            }
+            const restored = [...writes];
+            mode = 'compact';
+            expansion.resolve(true);
+            await delay(0);
+            if (stopEarly) assert.deepEqual(writes, restored, 'no step writes after cleanup');
+            assert.equal(drawer.dataset.compactInputToolDrawerOpen, String(stopEarly ? initiallyOpen : !initiallyOpen));
+            await guide.stop('skipped');
+        });
+    }
+}
+
 test('each highlighted chat tool advances without executing its action', async () => {
     const { dom, api, doc } = setup();
     dom.window.t = key => key;
