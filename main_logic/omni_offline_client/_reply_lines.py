@@ -69,6 +69,9 @@ class ReplyLineScreen:
 
     def feed(self, text: str) -> str:
         """Return what may be shown now: ``""`` or text with visible content."""
+        if not self._own_name and not self._stop_names:
+            # Whitespace-only callers need not buffer a copy of the current line.
+            return self._join_blank(text)
         out = ""
         while text and not self.triggered:
             cut = text.find("\n") + 1 or len(text)

@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from main_routers import memory_router
+from tests.support.desktop_contract import desktop_fields
 from utils import config_manager
 from utils.config_manager.storage_roots import StorageRootsMixin
 
@@ -185,10 +186,14 @@ def test_memory_setting_writes_preserve_other_settings(setting_client, endpoint,
         directory = manager.config_dir if location == "runtime" else manager.project_config_dir
         (directory / "core_config.json").write_text(json.dumps(before), encoding="utf-8")
 
-    response = client.post(f"/api/memory/{endpoint}", json={"enabled": True})
+    path = f"/api/memory/{endpoint}"
+    body = {"enabled": True}
+    assert desktop_fields(path, "request") == body.keys()
+    response = client.post(path, json=body)
 
     assert response.status_code == 200
     assert response.json() == {"success": True, "enabled": True}
+    assert {"success"} <= desktop_fields(path, "response") <= response.json().keys()
     expected = {key: True} if location == "missing" else {**before, key: True}
     assert json.loads((manager.config_dir / "core_config.json").read_text(encoding="utf-8")) == expected
     if location == "project":
