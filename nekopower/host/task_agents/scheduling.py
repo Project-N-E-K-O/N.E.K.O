@@ -215,6 +215,7 @@ class SchedulingMixin:
         # (Kept then already for one that was filed by the task brain.)
         self._keep_excerpt(commission, upto=commission.created_at)
         placed = self._take_place(commission.id)
+        filed: int | None = None
         if not placed and wait:
             # Settled before it is queued (``_settle_for_the_queue``). That
             # waits: whether it is still wanted is asked again after it, and
@@ -223,6 +224,7 @@ class SchedulingMixin:
             # is awaited: from here to the queue nothing is.
             with ActiveSetFence(self._settling_for_queue).hold(commission.id):
                 await self._settle_for_the_queue(commission.id)
+                filed = await self._filed_number(commission.id)
                 queueable = await self._still_queueable(commission.id)
                 # A raise may have run out while it was settled: read before the looks below.
                 await self._read_limit()
@@ -262,8 +264,7 @@ class SchedulingMixin:
                 self._queued_wanted[commission.id] = queued_still_wanted
             if queued_still_ready is not None:
                 self._queued_ready[commission.id] = queued_still_ready
-            self._queue.append(commission.id)
-            queued: dict[str, Any] = {"ahead": len(self._queue) - 1}
+            queued: dict[str, Any] = {"ahead": self._queue_as_filed(commission.id, filed)}
             holder = self._held_by.get(self._session_of.get(commission.id, ""))
             if holder is not None and holder != commission.id:
                 # Its session is at work on another commission: it is next
@@ -719,6 +720,47 @@ class SchedulingMixin:
             return
         if queued_in is not None:
             await self.settle_model(queued_in)
+
+    async def _filed_number(self, commission_id: str) -> int | None:
+        """Return the number that says where a commission stands in the order they were filed (``Ledger.filed_order``); None when it cannot be read."""
+        try:
+            return (await self._ledger.filed_order([commission_id])).get(commission_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it waits at the end of the queue, which is all that is lost
+            logger.warning("reading when commission %s was filed failed", commission_id, exc_info=True)
+            return None
+
+    def _queue_as_filed(self, commission_id: str, filed: int | None) -> int:
+        """Queue a commission that was handed over, before those of its session that were filed after it; return how many are ahead of it.
+
+        Commissions are made ready side by side (``TaskBrain._second_round``),
+        and one filed later may be ready, and queued, first. In a session
+        they are worked on one after the other, and a later one may build
+        on what an earlier one changes: so it goes in front of the first
+        that waits for the same session and was filed after it, else to
+        the end. Commissions of other sessions stay in the order they came
+        in. One that is to be taken up again (``_resume``), whose work is
+        begun, is not one it goes in front of, nor is one that is not known
+        to have been filed later: it goes before those only where one filed
+        later, which it is to come before, stands before them already.
+        Nothing is awaited here: whoever starts the next one finds it in
+        its place.
+        """
+        at = len(self._queue)
+        if filed is not None:
+            self._filed[commission_id] = filed
+            session_id = self._session_of.get(commission_id)
+            for index, item in enumerate(self._queue):
+                if (
+                    self._session_of.get(item) == session_id
+                    and item not in self._resume
+                    and self._filed.get(item, filed) > filed
+                ):
+                    at = index
+                    break
+        self._queue.insert(at, commission_id)
+        return at
 
     async def _still_queueable(self, commission_id: str) -> bool:
         """Return whether a commission is still to be queued after a wait: not ended meanwhile. True when unknown."""
@@ -2636,6 +2678,17 @@ class SchedulingMixin:
                 continue
             if not self._session_free_for(commission_id):
                 waits.add(commission_id)
+                continue
+            session_id = self._session_of.get(commission_id)
+            if commission_id != next(
+                item
+                for item in self._queue
+                if self._session_of.get(item) == session_id
+                and item not in self._sessions
+                and item not in waits
+                and self._session_free_for(item)
+            ):
+                # One of its session was queued before it while that was read (``_queue_as_filed``): that one is next.
                 continue
             # (From the looks above to the place being taken below nothing is awaited.)
             queued_wanted = self._queued_wanted.get(commission_id)

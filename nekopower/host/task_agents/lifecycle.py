@@ -40,7 +40,9 @@ Commission placement transitions in ``TaskAgentManager``::
                                                    (``_settling_for_queue``; ``abort`` marks
                                                    ``_stopped_while_settling``)
     M1  (absent | settling) -> queued              placed in ``_queue`` waiting for a slot or
-                                                   session hold (optionally under ``_asking_beside``)
+                                                   session hold (optionally under ``_asking_beside``);
+                                                   one that was handed over, before those of its
+                                                   session filed after it (``_queue_as_filed``)
     M2  (absent | queued)   -> in_slot             ``_take_place`` (ZERO-await check + claim):
                                                    populates ``_sessions[cid]`` and ``_held_by[sid]``
     M3  in_slot             -> held_without_slot   runtime closed while ``waiting_user`` or waiting
@@ -373,6 +375,12 @@ COMMISSION_CLEANUP_SPECS: tuple[CleanupSpec, ...] = (
         kind="dict",
         scopes=frozenset({CleanupScope.ROUND_EPHEMERAL, CleanupScope.COMMISSION_TERMINAL}),
         reason="active working directory cache for relative path resolution",
+    ),
+    CleanupSpec(
+        attr="_filed",
+        kind="dict",
+        scopes=frozenset({CleanupScope.ROUND_EPHEMERAL, CleanupScope.COMMISSION_TERMINAL}),
+        reason="filing number that places later arrivals of the same session while the commission stays queued",
     ),
     CleanupSpec(
         attr="_queued_wanted",
