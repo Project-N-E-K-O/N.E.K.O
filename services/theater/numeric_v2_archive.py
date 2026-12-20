@@ -859,8 +859,19 @@ class NumericV2ArchiveStore:
                 return True
         return False
 
-    def newest_written_receipt_for_session(self, session_id: str) -> dict[str, Any] | None:
-        """Newest written receipt of this Session, so reopening can backfill at its own revision."""
+    def newest_written_receipt_for_session(
+        self,
+        session_id: str,
+        *,
+        raise_on_io_error: bool = False,
+    ) -> dict[str, Any] | None:
+        """Newest written receipt of this Session, so reopening can backfill at its own revision.
+
+        ``raise_on_io_error`` aborts on a transient read failure instead of reporting "no receipt":
+        a caller that replaces (and then deletes receipts of) the old Session must not read an
+        unreadable receipt as absent. Corrupt content stays skipped, exactly as in the destructive
+        archive scans, because receipt cleanup skips unreadable files and cannot delete them.
+        """
 
         normalized_session_id = str(session_id or "").strip()
         if not normalized_session_id or not self.root.is_dir():
@@ -870,7 +881,9 @@ class NumericV2ArchiveStore:
         for path in self.root.glob("theater_end_*.json"):
             try:
                 receipt = self._read(path)
-            except NumericV2ArchiveError:
+            except NumericV2ArchiveError as exc:
+                if raise_on_io_error and isinstance(exc.__cause__, OSError):
+                    raise
                 continue
             if receipt is None or str(receipt.get("session_id") or "") != normalized_session_id:
                 continue
@@ -1201,11 +1214,16 @@ class NumericV2ArchiveStore:
         self,
         session_id: str,
         character_id: str,
+        *,
+        raise_on_io_error: bool = False,
     ) -> list[dict[str, Any]]:
         """Written receipts of this Session and character whose confirmed cold archive is still only staged.
 
         Receipts whose version field cannot be parsed keep their files untouched and are left out
         of the publishing order: a corrupt number must not abort pointer recovery.
+        ``raise_on_io_error`` aborts on a transient read failure for the same reason as
+        ``newest_written_receipt_for_session``: a Session replacement must not publish nothing and
+        then delete a receipt whose still-staged copy is the only remaining one.
         """
 
         normalized_session_id = str(session_id or "").strip()
@@ -1216,7 +1234,9 @@ class NumericV2ArchiveStore:
         for path in self.root.glob("theater_end_*.json"):
             try:
                 receipt = self._read(path)
-            except NumericV2ArchiveError:
+            except NumericV2ArchiveError as exc:
+                if raise_on_io_error and isinstance(exc.__cause__, OSError):
+                    raise
                 continue
             if (
                 receipt is None

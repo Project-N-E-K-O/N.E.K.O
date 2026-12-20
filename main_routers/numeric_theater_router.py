@@ -134,6 +134,13 @@ def _domain_value_error(exc: ValueError, status_code: int):
     } and not re.fullmatch(r"(?:numeric_|current_catgirl_|catgirl_|story_|session_)[a-z0-9_]+", reason):
         raise exc
     return _error(reason, status_code)
+def _archive_scan_reason(exc: BaseException) -> str:
+    """Name an aborted receipt scan by its domain reason, never by an OS message."""
+
+    reason = str(exc)
+    return reason if re.fullmatch(r"numeric_[a-z0-9_]+", reason) else "numeric_end_receipt_read_failed"
+
+
 logger = logging.getLogger(__name__)
 # Local variables strongly hold locks during requests; afterward weak maps reclaim distinct request IDs to avoid unbounded long-running growth.
 _speak_request_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -1509,11 +1516,24 @@ async def _start_numeric_session(request: Request):
                     # Another still-staged confirmed version can outlive the pointer. Publish it
                     # from its own receipt first: the Session snapshot may hold turns the player
                     # chose not to record, which the receipt never covers.
-                    for staged_receipt in await asyncio.to_thread(
-                        archive_store.list_unpublished_written_receipts,
-                        existing.session.session_id,
-                        str(binding.get("character_id") or ""),
-                    ):
+                    try:
+                        staged_receipts = await asyncio.to_thread(
+                            archive_store.list_unpublished_written_receipts,
+                            existing.session.session_id,
+                            str(binding.get("character_id") or ""),
+                            raise_on_io_error=True,
+                        )
+                    except (NumericV2ArchiveError, OSError) as exc:
+                        # The replacement deletes this Session's receipts (and their staged copies).
+                        # An unreadable receipt may still be the only copy of a confirmed version, so
+                        # abort instead of publishing what happens to be readable (review 4992232274).
+                        logger.warning(
+                            "Numeric v2 重新开始前扫描待发布回执失败: %s",
+                            existing.session.session_id,
+                            exc_info=True,
+                        )
+                        return _error(_archive_scan_reason(exc), 503)
+                    for staged_receipt in staged_receipts:
                         await archive_store.acommit_staged_public_archive(
                             staged_receipt,
                             allow_non_pointed=True,
@@ -1525,10 +1545,22 @@ async def _start_numeric_session(request: Request):
                     # older receipt as "nothing to archive" would delete the only full copy with the
                     # old Session, and archiving the whole newer snapshot would persist turns the
                     # player never recorded (review 6429177309).
-                    legacy_receipt = await asyncio.to_thread(
-                        archive_store.newest_written_receipt_for_session,
-                        existing.session.session_id,
-                    )
+                    try:
+                        legacy_receipt = await asyncio.to_thread(
+                            archive_store.newest_written_receipt_for_session,
+                            existing.session.session_id,
+                            raise_on_io_error=True,
+                        )
+                    except (NumericV2ArchiveError, OSError) as exc:
+                        # Reading a receipt as "absent" after a transient failure would skip the only
+                        # backfill this pre-upgrade version gets, and the replacement deletes it with
+                        # the old Session. Abort and keep the old Session, receipt and copy intact.
+                        logger.warning(
+                            "Numeric v2 重新开始前扫描旧格式回执失败: %s",
+                            existing.session.session_id,
+                            exc_info=True,
+                        )
+                        return _error(_archive_scan_reason(exc), 503)
                     legacy_story_id = str(
                         (legacy_receipt or {}).get("story_id")
                         or existing.session.story_package_id
@@ -1565,6 +1597,11 @@ async def _start_numeric_session(request: Request):
                                     and not isinstance(turn.get("revision"), bool)
                                     and turn["revision"] <= confirmed_revision
                                 ),
+                                # The later run only exists because this version was resumed, and
+                                # resuming requires a player exit; a natural ending is terminal. That
+                                # earlier version therefore paused, so it must not inherit the later
+                                # run's completion and report an ending it never stored.
+                                ended_reason="user_exit",
                             )
                         # Support preupgrade Sessions already written to memory but lacking cold archives;
                         # never delete old recovery slots if cold-archive persistence fails.

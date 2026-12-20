@@ -7399,6 +7399,180 @@ def test_restart_backfills_a_legacy_written_receipt_at_its_own_revision(tmp_path
         assert store.load(receipt["receipt_id"]) is None
 
 
+def test_restart_backfills_a_legacy_receipt_as_the_pause_it_was(tmp_path, monkeypatch):
+    """An earlier confirmed version was resumed away from a player exit, so it is a pause, not an ending."""
+
+    from tests.unit.test_theater_numeric_v2_runtime import _transition_performance
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    scope = {"story_id": "numeric_v2_contract", "session_id": "legacy_pause_backfill"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        first_end = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 0,
+            "end_receipt_id": first_end["end_receipt_id"],
+            "archive_request_id": first_end["archive_request_id"],
+        })
+        assert archived.status_code == 200, archived.text
+        receipt = store.load(first_end["end_receipt_id"])
+        assert receipt["status"] == "written"
+        # Pre-upgrade data: the confirmed receipt exists, but neither a staged nor a public copy.
+        try:
+            store._staged_archive_path(receipt["receipt_id"]).unlink()
+        except FileNotFoundError:
+            pass
+        store._public_archive_path(scope["session_id"]).unlink()
+        resumed = client.post("/api/theater-numeric/session/resume", json={
+            **scope,
+            "base_revision": 0,
+            "base_lifecycle_revision": first_end["session"]["lifecycle_revision"],
+        })
+        assert resumed.status_code == 200, resumed.text
+
+        async def reach_natural_ending():
+            runtime = await numeric_theater_router._runtime_for_story(
+                _ConfigManager(tmp_path), scope["story_id"],
+            )
+            current = await runtime.restore_session(scope["session_id"])
+            outcome = runtime.prepare_turn(
+                current,
+                numeric_theater_router.TurnRequestV2("legacy_pause_finish", 0, "谢谢你。"),
+                (),
+                scene_complete=True,
+                natural_ending_ready=True,
+            )
+            # The later, unconfirmed run ended naturally; the confirmed earlier version did not.
+            assert outcome.session.status == "ended"
+            assert outcome.session.ended_reason is None
+            return await runtime.commit_turn(
+                outcome, _transition_performance(outcome.session.current_node_id),
+            )
+
+        client.portal.call(reach_natural_ending)
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "legacy_pause_target", "replace_existing": True,
+        })
+        assert restarted.status_code == 200, restarted.text
+        published = store._read(store._public_archive_path(scope["session_id"]))
+        assert published["revision"] == 0
+        # A resumed-away version can only have paused: natural endings are not resumable.
+        assert published["episode_status"] == "paused"
+        assert published["ending"] == {"title": "", "summary": ""}
+
+
+def test_receipt_scans_abort_on_io_errors_but_skip_corrupt_receipts(tmp_path, monkeypatch):
+    """Only IO failures must abort a scan; corrupt receipts stay skipped because cleanup keeps them."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    written = {
+        "schema": "neko.theater.numeric.v2.end-receipt",
+        "receipt_id": "theater_end_" + "1" * 40,
+        "story_id": "numeric_v2_contract",
+        "session_id": "scan_policy",
+        "revision": 3,
+        "character_id": "character_" + "1" * 32,
+        "status": "written",
+        "archive_through_revision": 3,
+    }
+    store.root.mkdir(parents=True, exist_ok=True)
+    store._write(store._receipt_path(written["receipt_id"]), written)
+    corrupt = store.root / ("theater_end_" + "2" * 40 + ".json")
+    corrupt.write_text("{broken", encoding="utf-8")
+
+    assert store.newest_written_receipt_for_session("scan_policy", raise_on_io_error=True)["revision"] == 3
+    assert store.list_unpublished_written_receipts(
+        "scan_policy", written["character_id"], raise_on_io_error=True,
+    ) == []
+
+    original_read = NumericV2ArchiveStore._read
+
+    def flaky_read(path):
+        if Path(path).name == corrupt.name:
+            raise NumericV2ArchiveError("numeric_end_receipt_read_failed") from PermissionError("locked")
+        return original_read(path)
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "_read", staticmethod(flaky_read))
+    assert store.newest_written_receipt_for_session("scan_policy")["revision"] == 3
+    assert store.list_unpublished_written_receipts("scan_policy", written["character_id"]) == []
+    with pytest.raises(NumericV2ArchiveError):
+        store.newest_written_receipt_for_session("scan_policy", raise_on_io_error=True)
+    with pytest.raises(NumericV2ArchiveError):
+        store.list_unpublished_written_receipts(
+            "scan_policy", written["character_id"], raise_on_io_error=True,
+        )
+
+
+def test_restart_aborts_when_a_receipt_scan_hits_an_unreadable_file(tmp_path, monkeypatch):
+    """A transiently unreadable receipt must keep the old Session and its receipts instead of restarting."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "unreadable_receipt_source"}
+    locked_name = "theater_end_" + "f" * 40 + ".json"
+    original_read = NumericV2ArchiveStore._read
+
+    def flaky_read(path):
+        if Path(path).name == locked_name:
+            raise NumericV2ArchiveError("numeric_end_receipt_read_failed") from PermissionError("locked")
+        return original_read(path)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 0,
+            "end_receipt_id": ended["end_receipt_id"],
+            "archive_request_id": ended["archive_request_id"],
+        })
+        assert archived.status_code == 200, archived.text
+        receipt = store.load(ended["end_receipt_id"])
+        assert receipt["status"] == "written"
+        locked = store.root / locked_name
+        locked.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(NumericV2ArchiveStore, "_read", staticmethod(flaky_read))
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "unreadable_receipt_target", "replace_existing": True,
+        })
+        assert restarted.status_code == 503, restarted.text
+        assert restarted.json()["reason"] == "numeric_end_receipt_read_failed"
+        restored = client.get(
+            "/api/theater-numeric/session/" + scope["session_id"],
+            params={"story_id": scope["story_id"]},
+        )
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["session"]["session_id"] == scope["session_id"]
+        assert store.load(receipt["receipt_id"])["status"] == "written"
+        assert locked.exists()
+        assert store._public_archive_path(scope["session_id"]).exists()
+
+
 def test_restart_does_not_publish_a_staged_archive_while_a_forget_is_pending(tmp_path, monkeypatch):
     """An interrupted forget froze its delete list; a restart must not resurrect the staged copy."""
 
