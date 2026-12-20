@@ -594,7 +594,10 @@ class StreamingMixin:
                     unprocessed = pending_messages[next_unprocessed:]
                     if unprocessed:
                         async with self.input_cache_lock:
-                            self.pending_input_data[0:0] = unprocessed
+                            self.pending_input_data[0:0] = [
+                                item for item in unprocessed
+                                if item.get("input_type") not in _IMAGE_INPUT_TYPES or "data" in item
+                            ]
                     self._pending_input_flush_batch = ()
         finally:
             async with self.input_cache_lock:
@@ -956,6 +959,8 @@ class StreamingMixin:
         """Internal method: the actual stream_data processing logic"""
         data = message.get("data")
         input_type = message.get("input_type")
+        if input_type in _IMAGE_INPUT_TYPES and "data" not in message:
+            return  # This buffered attachment was retired after the batch detached.
         if input_type == "audio" and any(
             not retirement.handoff_safe.is_set()
             for retirement in getattr(self, "_session_retirements", ())
@@ -1083,6 +1088,8 @@ class StreamingMixin:
                 except Exception as e:
                     logger.error(f"💥 Stream: Error processing image data: {e}")
                     return
+                if "data" not in message or self._should_drop_magic_command_image(attachment_id):
+                    return
                 if not validated_one_shot_image_b64:
                     logger.error("💥 Stream: 图像数据验证失败")
                     return
@@ -1201,9 +1208,15 @@ class StreamingMixin:
                             attachment_ids.update(self._sticker_owners(absorbed))
                             pending_stickers.clear()
                             self._pending_sticker_meta = None
-                            sticker_prompt, sticker_memory, sticker_count = (
-                                await self._resolve_sticker_items_text(absorbed)
-                            )
+                            try:
+                                sticker_prompt, sticker_memory, sticker_count = (
+                                    await self._resolve_sticker_items_text(absorbed)
+                                )
+                            except (asyncio.CancelledError, Exception):
+                                # The interrupted text took these out of the queue.
+                                # Return them only to the same sticker epoch.
+                                requeue_stickers(absorbed, absorbed_meta or message)
+                                raise
                             if _sticker_turn_invalidated():
                                 logger.debug(
                                     "[%s] Session ended or sticker queue reset while resolving absorbed stickers",
@@ -1884,6 +1897,9 @@ class StreamingMixin:
 
                         if not self.is_active or self.session is not target_session:
                             return
+                        # A caption can be retired during background validation.
+                        if "data" not in message or self._should_drop_magic_command_image(attachment_id):
+                            return
                         # Checked after validation: the share may have stopped
                         # while this frame was still being decoded.
                         if self._is_stale_live_share_frame(message):
@@ -1945,10 +1961,6 @@ class StreamingMixin:
                                 _is_live_share_frame(message)
                                 and self._live_share_frame_targets_text_session()
                             ):
-                                return
-                            # screen/camera validation runs in background; the same request's slash shortcut
-                            # may already have executed, so recheck before buffering to avoid attaching its screenshot to the next message.
-                            if self._should_drop_magic_command_image(attachment_id):
                                 return
                             # Add only to pending queue for sending with text.
                             if callable(on_dispatch_attempted):
@@ -2039,7 +2051,12 @@ class StreamingMixin:
 
         except asyncio.CancelledError:
             if replay_on_cancel:
-                attachment_ids = None
+                # The flush restores this frame, but not an invalidated batch
+                # of stickers it absorbed from a different queue.
+                if is_sticker_msg:
+                    attachment_ids = None
+                elif attachment_ids and attachment_id:
+                    attachment_ids.discard(str(attachment_id))
             raise
         except web_exceptions.ConnectionClosedError as e:
             # A retired client may surface its close after the replacement has

@@ -253,6 +253,38 @@ async def test_realtime_terminal_during_mirror_still_launches_game(chat):
     chat._push_mini_game_magic_command_launch.assert_awaited_once_with("watch-together")
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_retired_photo_stays_out_of_replay_after_validation_stalls(monkeypatch, cancel):
+    from tests.unit.test_offline_reply_ownership import _wire_text_path
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    entered, release = asyncio.Event(), asyncio.Event()
+    photo = _png_b64(16, 16)
+
+    async def validate(data):
+        entered.set()
+        await release.wait()
+        return data
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    monkeypatch.setattr("main_logic.core.turn._MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX", 1)
+    manager.pending_input_data.append({
+        "input_type": "user_image", "data": photo, "request_id": "same", "_attachment_request_id": "old:same",
+    })
+    async with asyncio.TaskGroup() as tasks:
+        replay = tasks.create_task(manager._flush_pending_input_data())
+        await asyncio.wait_for(entered.wait(), 3)
+        manager.discard_text_attachments("old:same")
+        manager.discard_text_attachments("other")
+        assert not manager._should_drop_magic_command_image("old:same")
+        if cancel:
+            replay.cancel()
+        release.set()
+    assert not manager.pending_input_data
+    assert not session._pending_images
+
+
 @pytest.mark.parametrize("order", ["append", "requeue"])
 async def test_sticker_limit_retires_only_fully_evicted_photos(chat, order):
     from main_logic.core._shared import _MAX_QUEUED_STICKER_ITEMS
@@ -286,6 +318,73 @@ async def test_sticker_limit_retires_only_fully_evicted_photos(chat, order):
     assert not chat._should_drop_magic_command_image("partial")
     chat._clear_pending_stickers()
     assert chat.session._pending_images == ["unrelated"]
+
+
+@pytest.mark.parametrize(("stop", "queued", "kept"), [
+    ("error", ["a", "b"], ["sticker-photo"]),
+    ("cancel", ["a", "b", "c"], ["sticker-photo"]),
+    ("epoch_reset", ["c"], []),
+    ("cancel_replay", ["a", "b"], ["sticker-photo", "text-photo"]),
+    ("epoch_reset_replay", ["c"], ["text-photo"]),
+])
+async def test_absorbed_stickers_keep_their_photos_when_text_resolution_stops(monkeypatch, stop, queued, kept):
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _png_b64
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager._schedule_deferred_sticker_flush = Mock()
+    manager.send_status = AsyncMock()
+    text = dict(_message(manager, "text"), _attachment_request_id="text-photo")
+    manager._enqueue_deferred_stickers({
+        "request_id": "stickers", "_attachment_request_id": "sticker-photo", "sticker_items": ["a", "b"],
+    })
+    photos = {"sticker-photo": _png_b64(16, 16), "text-photo": _png_b64(17, 17)}
+    for owner, image in photos.items():
+        session._pending_images.append(image)
+        manager._record_request_staged_image(owner, image)
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def resolve(items):
+        entered.set()
+        await release.wait()
+        raise RuntimeError("resolution failed")
+
+    manager._resolve_sticker_items_text = resolve
+    replay = stop.endswith("_replay")
+    if replay:
+        manager.pending_input_data.append(text)
+    async with asyncio.TaskGroup() as tasks:
+        task = tasks.create_task(manager._flush_pending_input_data() if replay else manager.stream_data(text))
+        await asyncio.wait_for(entered.wait(), 3)
+        assert not manager._pending_sticker_items
+        if stop.startswith("epoch_reset"):
+            manager._clear_pending_stickers()
+        if stop in ("cancel", "epoch_reset", "epoch_reset_replay"):
+            manager._enqueue_deferred_stickers({"request_id": "later", "sticker_items": ["c"]})
+        if stop == "error":
+            release.set()
+        else:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    assert not session.requests
+    assert [item["id"] for item in manager._pending_sticker_items] == queued
+    assert manager._pending_sticker_meta["request_id"] == ("later" if "c" in queued else "stickers")
+    assert list(manager._request_staged_images) == [(owner, photos[owner]) for owner in kept]
+    assert session._pending_images == [photos[owner] for owner in kept]
+    for owner in photos:
+        assert manager._should_drop_magic_command_image(owner) == (owner not in kept)
+
+    if replay:
+        assert manager.pending_input_data == [text]
+        manager._resolve_sticker_items_text = AsyncMock(return_value=("stickers", "stickers", len(queued)))
+        session.script = [[_text("ok"), _text("", "stop")]]
+        await manager._flush_pending_input_data()
+        assert len(session.requests) == 1 and len(_attached_b64(session.requests)) == len(kept)
+        assert not manager.pending_input_data and not manager._pending_sticker_items
+        assert not manager._request_staged_images and not session._pending_images
 
 
 async def test_superseded_text_returns_stickers_and_never_sends_its_picture(monkeypatch):

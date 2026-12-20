@@ -789,7 +789,7 @@ async def _watch_chat(monkeypatch, tmp_path, *, already_paired=False):
     return session, manager, sender, sender_task, reader, reader_task
 
 
-@pytest.mark.parametrize("phase", ["staged", "starting", "accepted", "image_only"])
+@pytest.mark.parametrize("phase", ["staged", "starting", "accepted", "image_only", "overflow", "replaying"])
 async def test_disconnected_sender_releases_only_uncaptioned_attachments(monkeypatch, tmp_path, phase):
     from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
     from tests.unit.test_offline_reply_ownership import _text, _turn_ends
@@ -799,17 +799,26 @@ async def test_disconnected_sender_releases_only_uncaptioned_attachments(monkeyp
     monkeypatch.setattr(terminal_control, "REPLY_START_GRACE_S", 0.01)
     image = dict(action="stream_data", input_type="user_image", request_id="same")
     caption = dict(action="stream_data", input_type="text", source="react-chat-window", request_id="same")
-    buffered = phase in ("starting", "accepted")
+    overflow = phase in ("overflow", "replaying")
+    buffered = phase in ("starting", "accepted") or overflow
+    standalone = phase == "image_only" or overflow
     try:
         if buffered:
             manager.session_ready = False
             manager._starting_session_count = 1
-        old.push({**image, "data": _png_b64(16, 16)})
-        if phase == "accepted":
+        first_id = "accepted" if overflow else "same"
+        old.push({**image, "request_id": first_id, "data": _png_b64(16, 16)})
+        if phase == "accepted" or overflow:
             session.script.append([_text("ok"), _text("", "stop")])
-            old.push({**caption, "data": "first"})
+            old.push({**caption, "request_id": first_id, "data": "first"})
             await until(lambda: any(item["input_type"] == "text" for item in manager.pending_input_data))
-        if phase == "image_only":
+        if overflow:
+            # One more than the late-frame history. The oldest photo must not
+            # reappear after disconnect even if its ID is no longer remembered.
+            uncaptioned = _png_b64(20, 20)
+            for index in range(64 if phase == "replaying" else 65):
+                old.push({**image, "request_id": f"lost-{index}" if index else "same", "data": uncaptioned})
+        if standalone:
             old.push({**image, "input_kind": "image_only", "request_id": "standalone", "data": _png_b64(32, 32)})
         old.push({"action": "ping"})
         await until(lambda: {"type": "pong"} in old.frames())
@@ -818,23 +827,41 @@ async def test_disconnected_sender_releases_only_uncaptioned_attachments(monkeyp
             manager._starting_session_count = 0
             manager.session_ready = True
             manager._pending_input_flush_scheduled = object()
-        await _hand_over(old, new)
-        new.push({**image, "data": _png_b64(24, 24)})
-        new.push({"action": "ping"})
-        await until(lambda: {"type": "pong"} in new.frames())
-        await _close((old, old_task))
-        assert manager.websocket is new
+
+        async def hand_over_and_disconnect():
+            await _hand_over(old, new)
+            new.push({**image, "data": _png_b64(24, 24)})
+            new.push({"action": "ping"})
+            await until(lambda: {"type": "pong"} in new.frames())
+            await _close((old, old_task))
+
+        if phase == "replaying":
+            from main_logic import core
+
+            async def validate(data):
+                # The 65th image arrives after replay has detached the first 64.
+                if not old_task.done():
+                    old.push({**image, "request_id": "lost-64", "data": uncaptioned})
+                    old.push({"action": "ping"})
+                    await until(lambda: old.frames().count({"type": "pong"}) == 2)
+                    await hand_over_and_disconnect()
+                return data
+
+            monkeypatch.setattr(core, "process_screen_data", validate)
+        else:
+            await hand_over_and_disconnect()
         if buffered:
             manager._pending_input_flush_scheduled = None
             await manager._flush_pending_input_data()
+        assert old_task.done() and manager.websocket is new
         # Check before any new caption can consume or hide a stale entry.
-        expected = [(32, 32), (24, 24)] if phase == "image_only" else [(24, 24)]
+        expected = [(32, 32), (24, 24)] if standalone else [(24, 24)]
         assert [_decode(data).size for data in session._pending_images] == expected
-        if phase == "accepted":
+        if phase == "accepted" or overflow:
             assert [_decode(data).size for data in _attached_b64(session.requests)] == [(16, 16)]
         else:
             assert not session.requests
-        if phase == "image_only":
+        if standalone:
             return  # The other terminal should not submit the standalone photo.
         previous = len(session.requests)
         new.push({**caption, "data": "describe"})

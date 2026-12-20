@@ -63,6 +63,8 @@ from ._shared import (
     _ReplyTurn,
     _reply_observation_owner,
     _MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX,
+    _IMAGE_INPUT_TYPES,
+    _is_live_share_frame,
     _VOICE_ECHO_LOOKBACK_SECONDS,
     _VOICE_ECHO_LOOKBACK_CHARS,
     _looks_like_recent_ai_echo,
@@ -1385,8 +1387,28 @@ class TurnMixin:
 
     def discard_text_attachments(self, request_id: object) -> None:
         """Retire only a consumed request's queued and still arriving attachments."""
+        if not request_id:
+            return
         self._discard_request_staged_images(request_id)
         self._mark_magic_command_image_drop_request(request_id)
+
+        # The bounded late-frame history can expire before startup finishes.
+        # Remove queued photos now. A detached replay owns a separate list but
+        # shares the message objects, including during validation and rollback.
+        def belongs_to_request(item):
+            return (
+                item.get("input_type") in _IMAGE_INPUT_TYPES
+                and item.get("input_kind") != "image_only"
+                and not _is_live_share_frame(item)
+                and item.get("_attachment_request_id", item.get("request_id")) == request_id
+            )
+
+        pending = getattr(self, "pending_input_data", None)
+        if pending:
+            pending[:] = [item for item in pending if not belongs_to_request(item)]
+        for item in getattr(self, "_pending_input_flush_batch", ()):
+            if belongs_to_request(item):
+                item.pop("data", None)
 
     def _mark_magic_command_image_drop_request(self, request_id: object) -> None:
         request_id_str = str(request_id or "")
