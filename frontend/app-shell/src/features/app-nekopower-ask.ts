@@ -669,8 +669,19 @@ export function init(): void {
         const scope = text(reply.action_scope);
         if (!scope) return;
         notePetMessage(senderId, msgId);
+        bindPetPage(page, scope);
+    }
+
+    function bindPetPage(page: PetPage & { recoverChat: boolean }, scope: string) {
         replacePetPage({ name: page.name, socket: page.socket, state: 'bound', scope });
-        if (page.scope ? scope !== page.scope : page.state === 'late') void sync(false);
+        if (page.scope ? scope !== page.scope || page.recoverChat : page.state === 'late') void sync(false);
+    }
+
+    // Only the chat restore owns a missed read. A HUD poll or an answer check
+    // must never start a chat sync. Superseding notices inherit this one bit.
+    function deferChatRead(scope?: string) {
+        const page = currentPetPage();
+        if (page?.scope && 'recoverChat' in page && (!scope || page.scope === scope)) page.recoverChat = true;
     }
 
     function listenForDesktopTerminal() {
@@ -724,7 +735,8 @@ export function init(): void {
         if (current && current.state !== 'restore' && !recheck) {
             return current.state === 'pending' && !current.scope ? current.ready : undefined;
         }
-        const recoverChat = current?.state === 'restore';
+        const recoverChat = current?.state === 'restore'
+            || Boolean(current?.scope && 'recoverChat' in current && current.recoverChat);
         const name = character();
         const bus = desktopBus();
         if (!name || !bus || bus.getRole() === 'pet') return;
@@ -755,7 +767,7 @@ export function init(): void {
                 replacePetPage({ name, socket, state: 'restore' });
                 void sync(false);
             } else if (page.scope) {
-                replacePetPage({ name, socket, state: 'bound', scope: page.scope });
+                bindPetPage(page, page.scope);
             } else {
                 replacePetPage(recoverChat ? { name, socket, state: 'await-ready' } : null);
             }
@@ -924,7 +936,7 @@ export function init(): void {
     }
 
     /** Read waiting questions along with whether agent_server was unreadable (partial local-only response). */
-    async function readWaiting(): Promise<(WaitingSnapshot & { roleUnreadable: boolean }) | null> {
+    async function readWaiting(restoreChat = false): Promise<(WaitingSnapshot & { roleUnreadable: boolean }) | null> {
         var gate = typeof AbortController === 'function' ? new AbortController() : null;
         var timer: ReturnType<typeof setTimeout> | undefined;
         // Given up on after a while: not read, which is not the same as nothing waiting.
@@ -937,6 +949,9 @@ export function init(): void {
         const pageReady = findPetPage();
         if (pageReady) await pageReady;
         const page = rolePageHeaders();
+        // The pet can publish ready immediately after its first scope reply,
+        // before this read even gets to send that scope.
+        if (restoreChat && !page) deferChatRead();
         var fetchOpts: RequestInit = { cache: 'no-store', headers: page ?? {}, signal: gate?.signal };
         var read = (async function () {
             try {
@@ -968,7 +983,11 @@ export function init(): void {
         clearTimeout(timer);
         if (!snapshot) return null;
         const roleUnreadable = !page || page[SCOPE_HEADER] !== rolePageHeaders()?.[SCOPE_HEADER];
-        if (roleUnreadable) snapshot.rows = snapshot.rows.filter(row => !String(row?.task_id).startsWith('role-action:'));
+        if (roleUnreadable) {
+            const rows = snapshot.rows.filter(row => !String(row?.task_id).startsWith('role-action:'));
+            if (restoreChat && page && rows.length !== snapshot.rows.length) deferChatRead(page[SCOPE_HEADER]);
+            snapshot.rows = rows;
+        }
         return { ...snapshot, roleUnreadable };
     }
 
@@ -2000,7 +2019,7 @@ export function init(): void {
         // Every actual chat sync, including a coalesced read, can run before
         // the new socket's scope arrives. HUD list reads never opt into this.
         waitingForScope = !desktopFollower() && !localScope();
-        syncing = readWaiting().then(function (snapshot) {
+        syncing = readWaiting(true).then(function (snapshot) {
             syncing = null;
             const rerun = queuedSync || mine !== character();
             queuedSync = false;

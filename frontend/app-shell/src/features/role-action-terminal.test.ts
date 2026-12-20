@@ -590,6 +590,74 @@ describe('desktop role confirmation routing', () => {
     },
   );
 
+  it.each([
+    ['list first', ['pet-Lan', 'pet-Lan'], ['pending']],
+    ['reply first', ['pet-Lan'], ['pending']],
+    ['ready before fetch', [undefined, 'pet-Lan'], ['pending']],
+    ['late reply', ['pet-Lan', 'pet-Lan'], ['pending']],
+    ['timeout', ['pet-Lan', 'pet-Lan'], ['pending']],
+    ['superseded', ['pet-Lan', 'pet-Lan'], ['pending']],
+    ['changed', ['pet-Lan', 'new'], []],
+    ['switched role', ['pet-Lan', 'new'], []],
+    ['closed', ['pet-Lan', 'pet-Lan'], []],
+    ['empty', ['pet-Lan'], []],
+    ['hud', ['pet-Lan'], []],
+  ] as const)(
+    'reconciles only a missed chat snapshot on a readiness check (%s)', async (order, scopes, states) => {
+      vi.useFakeTimers();
+      const previous = window.location.href;
+      window.history.replaceState(null, '', '/chat_full');
+      const answers: ((scope: string) => void)[] = [];
+      const bus = desktopBus((topic, value) => {
+        answers.push(scope => bus.deliver({
+          topic, senderRole: 'pet', targetScope: 'chat', payload: { ...(value as object), action_scope: scope },
+        }));
+        return { ok: true };
+      });
+      const ready = () => bus.deliver({ topic: 'role-action-terminal', senderRole: 'pet', targetScope: 'chat',
+        payload: { ready: true, lanlan_name: 'Lan' } });
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const read = window.fetch;
+      vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+        const result = read(...args);
+        if (calls.length === 1) await held;
+        return result;
+      });
+      try {
+        initAsk();
+        asks = (window as unknown as AskWindow).NekoPowerAsk;
+        waiting = order !== 'empty';
+        const first = order === 'hud' ? asks.waiting() : asks.sync();
+        answers[0]('pet-Lan');
+        if (order !== 'ready before fetch') await vi.advanceTimersByTimeAsync(0);
+        ready();
+        if (order === 'reply first') answers[1]('pet-Lan');
+        release();
+        await first;
+        if (order !== 'reply first') expect(messages).toHaveLength(0);
+        if (order === 'late reply') await vi.advanceTimersByTimeAsync(700);
+        if (order === 'closed') asks.receive({ ...card, question: null, question_id: 'q2' });
+        if (order === 'switched role') {
+          vi.stubGlobal('lanlan_config', { lanlan_name: 'Else' });
+          window.dispatchEvent(new Event('react-chat-window:messages-cleared'));
+        }
+        if (order === 'superseded') ready();
+        if (order === 'superseded' || order === 'switched role') answers[1]('retired');
+        if (order !== 'timeout' && order !== 'reply first') {
+          answers[answers.length - 1](order === 'changed' || order === 'switched role' ? 'new' : 'pet-Lan');
+        }
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(messages.map(m => m.blocks[0].state)).toEqual(states);
+        expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual(scopes);
+        expect(answers).toHaveLength(order === 'superseded' || order === 'switched role' ? 3 : 2);
+      } finally {
+        bus.destroy();
+        window.history.replaceState(null, '', previous);
+      }
+    },
+  );
+
   it('does not use an empty list sent under the previous scope while checking a replacement', async () => {
     const previous = window.location.href;
     window.history.replaceState(null, '', '/chat_full');
