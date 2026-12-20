@@ -1045,6 +1045,19 @@ class ProactiveMixin:
                 proactive_cbs = _active_proactive_callbacks(self.pending_agent_callbacks)
                 if not proactive_cbs:
                     return False
+                if getattr(voice_sess, "supports_callback_media", True) is False:
+                    # Keep each unsupported image and its text together for a
+                    # capable session. Retrying the same transport cannot help.
+                    plain = [cb for cb in proactive_cbs if not cb.get("media_images")]
+                    if len(plain) != len(proactive_cbs):
+                        logger.info(
+                            "[%s] callback_media_unsupported: retained %d paired notification(s)",
+                            self.lanlan_name, len(proactive_cbs) - len(plain),
+                        )
+                        proactive_cbs = plain
+                        if not proactive_cbs:
+                            self.proactive_manager.release_inflight_noop()
+                            return False
                 # Playback-aware gate: ``_voice_playback_active`` is True
                 # between the FRONTEND's voice_play_start and voice_play_end,
                 # i.e. while buffered audio is still AUDIBLY playing — which
@@ -1600,6 +1613,9 @@ class ProactiveMixin:
                     }
                     if events_before_text:
                         inject_kwargs["events_before_text"] = events_before_text
+                    if getattr(voice_sess, "_is_openai_live", False) is True:
+                        # Session teardown unbinds the manager before closing its socket.
+                        inject_kwargs["admission_check"] = lambda: self.session is voice_sess
                     await voice_sess.inject_text_and_request_response(
                         instruction,
                         **inject_kwargs,
@@ -3718,10 +3734,8 @@ class ProactiveMixin:
         callbacks deliberately stay only in pending_agent_callbacks: mirroring
         them into pending_extra_replies would let a context-only ``read`` cue
         trigger session preparation and an unsolicited response. Their
-        voice-mode delivery point is instead the next NATURALLY-occurring hot
-        swap, which folds them into the new session's prime text as background
-        context (``_select_passive_callbacks_for_swap_prime``) without ever
-        triggering a response.
+        active voice delivery requires a native, acknowledged silent append.
+        The next natural swap remains the fallback for other transports.
 
         Voice queue element shape is structured (not flat text) so the
         hot-swap renderer can:
@@ -3976,6 +3990,10 @@ class ProactiveMixin:
             self._enforce_pending_extra_reply_queue_limit(
                 AGENT_CALLBACK_QUEUE_MAX_ITEMS
             )
+            if is_passive and callback.get("channel") != "topic_hook":
+                from .live_swap import schedule_passive_delivery
+
+                schedule_passive_delivery(self)
         except Exception:
             # Pruning is best-effort housekeeping — never let it break callback bookkeeping.
             pass

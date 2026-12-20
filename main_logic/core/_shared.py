@@ -69,6 +69,9 @@ _LIVE_SHARE_FRAME_FIELD = "live_share"
 _CONTEXT_APPEND_DEDUP_TTL_SECONDS = 120.0
 _CONTEXT_APPEND_DEDUP_MAX_ENTRIES = 256
 _CONTEXT_APPEND_READY_FLUSH_MAX_PASSES = 8
+# All deferred context shares this slice of the first PCM frame's wake budget.
+_WAKE_CONTEXT_SECONDS = 0.5
+_WAKE_GAME_SOURCES = frozenset({"game.realtime_context", "game.postgame"})
 _CONTEXT_APPEND_DEFAULT_MAX_TOKENS = 1000
 _CONTEXT_APPEND_SOURCE_MAX_TOKENS = {
     "game.icebreaker": 500,

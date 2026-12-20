@@ -2047,6 +2047,13 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             if media_parts and ai_behavior_v2 in ("respond", "read"):
                 sess = getattr(mgr, "session", None)
                 stream_image = getattr(sess, "stream_image", None) if sess else None
+                # A silent caption belongs to this callback, not the current
+                # screen frame. The role queue owns analysis and its receipt.
+                caption_on_read = (
+                    ai_behavior_v2 == "read"
+                    and (event.get("delivery_mode") or "").strip() == "passive"
+                    and getattr(sess, "requires_passive_image_description", False) is True
+                )
                 image_indexes = [
                     index
                     for index, part in enumerate(media_parts)
@@ -2059,7 +2066,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                         _PLUGIN_IMAGE_MAX_COUNT,
                     )
                     image_indexes = image_indexes[:_PLUGIN_IMAGE_MAX_COUNT]
-                if ai_behavior_v2 == "read" and stream_image is None:
+                if ai_behavior_v2 == "read" and not caption_on_read and stream_image is None:
                     # ``read`` is documented as best-effort into the CURRENT
                     # session; with no session these are dropped at the inject
                     # site regardless. Resolving them first would spend network,
@@ -2073,11 +2080,11 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                         type(sess).__name__ if sess else "None",
                     )
                     image_indexes = []
-                elif ai_behavior_v2 == "read" and not getattr(
+                elif ai_behavior_v2 == "read" and not caption_on_read and not getattr(
                     sess, "_supports_native_image", True
                 ):
-                    # ``read`` is NOT supported on a realtime provider without
-                    # native vision (standard StepFun is the only one left).
+                    # A non-native provider without a callback-owned caption
+                    # channel (e.g. standard StepFun) still cannot consume read images.
                     #
                     # Such a session answers ``stream_image(cache_latest=False)``
                     # by RETURNING a VISION_MODEL description instead of putting
@@ -2177,9 +2184,9 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                         continue
                     if not isinstance(resolved_b64, str) or not resolved_b64:
                         continue
-                    if ai_behavior_v2 == "respond":
-                        # Defer: stream when the manager releases this cue so
-                        # the image shares the proactive response's context.
+                    if ai_behavior_v2 == "respond" or caption_on_read:
+                        # Keep the normalized image with its exact text. No
+                        # second fetch and no premature stream_image call.
                         deferred_callback_images.append(resolved_b64)
                         continue
                     # ``read`` is best-effort input to the current session.
@@ -2276,7 +2283,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             )
             # delivery_mode controls how the callback reaches the LLM:
             #   proactive (default): enqueue + immediately schedule trigger_agent_callbacks
-            #   passive            : enqueue only (next user turn will drain)
+            #   passive            : enqueue for silent context or a later turn
             #   silent             : skip LLM channel entirely (frontend HUD still fires)
             delivery_mode = (event.get("delivery_mode") or "proactive").strip()
             if delivery_mode not in ("proactive", "passive", "silent"):
@@ -2432,14 +2439,11 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                         callback["output_hint"] = q_hint
                 if delivery_mode != "silent":
                     if delivery_mode == "passive":
-                        # Passive cues keep the direct enqueue-only path:
-                        # they must NOT interrupt; the next user turn drains
-                        # them. The pacing manager only governs proactive, but
-                        # enqueue_agent_callback still honors coalesce_key so a
-                        # passive stream can dedup queued snapshots by key.
+                        # The queue can append silent context if the current
+                        # transport supports it. Never trigger a reply here.
                         mgr.enqueue_agent_callback(callback)
                         logger.info(
-                            "[EventBus] %s enqueued callback (passive); next user turn will carry it",
+                            "[EventBus] %s enqueued callback (passive)",
                             event_type,
                         )
                     else:

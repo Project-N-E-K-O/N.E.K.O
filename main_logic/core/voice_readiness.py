@@ -162,8 +162,9 @@ class VoiceReadinessControl:
             if current():
                 reason = (("voice_cleanup_timeout" if phase == "cleanup" else "prepare_failed") if isinstance(exc, TimeoutError) else
                           "runtime_creation_failed" if runtime is None else "prepare_failed")
-                manager._voice_session_activation_runtime = None
-                manager._voice_session_activation_degraded = True
+                from .asr_activation import detach_failed_activation
+
+                detach_failed_activation(manager)
                 decision = ActivationDecision(ActivationState.UNAVAILABLE, reason)
                 manager._voice_session_activation_status = (generation, decision.state, decision.reason)
                 manager._voice_session_activation_status_revision += 1
