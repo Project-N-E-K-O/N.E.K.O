@@ -180,7 +180,7 @@ def test_delete_uses_identity_seen_before_confirmation(page: Page, view, name, r
         ("different_previous_revision", "a"),
         ("unconfirmed", "a"),
         ("confirm_pending", "a"),
-        ("reopened", "a"),
+        ("reopened", "b"),
     ],
 )
 def test_legacy_panel_delete_advances_only_on_its_own_save(page: Page, scenario, revision):
@@ -242,6 +242,9 @@ def test_legacy_panel_delete_advances_only_on_its_own_save(page: Page, scenario,
     page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=6000)
     if scenario == "unconfirmed":
         _close_save_failure(page)
+    if scenario == "reopened":
+        # It shows the card as that save left it, so its delete button means that version too.
+        expect(panel.locator('textarea[name="性格"]')).to_have_value("after")
     if scenario != "confirm_pending":
         delete.click()
     page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
