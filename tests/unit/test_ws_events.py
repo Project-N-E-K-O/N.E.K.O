@@ -629,11 +629,16 @@ def test_only_definite_writes_replace_a_returned_tags_original_value(write, expe
     assert {e.name for e in events} == expected
 
 
-def test_setdefault_does_not_add_an_unused_fallback_tag():
-    events = _events("""
+@pytest.mark.parametrize(("batch", "prior"), [
+    ("make()", "pass"),
+    ("[{}]", 'frames[0]["type"] = "pong"'),
+])
+def test_setdefault_does_not_add_an_unused_fallback_tag(batch, prior):
+    events = _events(f"""
         def make():
-            return [{"type": "pong"}]
-        frames = make()
+            return [{{"type": "pong"}}]
+        frames = {batch}
+        {prior}
         frames[0].setdefault("type", "ordinary_business_record")
         ws.send_json(frames[0])
     """)
@@ -837,16 +842,17 @@ def test_captured_extension_reads_the_source_at_the_invocation_and_local_edit():
     assert {e.name for e in events} == {"caller_before", "inside_before", "new_wire_value"}
 
 
-def test_captured_extension_does_not_prune_the_loop_body_at_definition_time():
-    events = _events("""
+@pytest.mark.parametrize("prepare", ["extra.append(0)", "extra = [0]"])
+def test_captured_extension_does_not_prune_the_loop_body_at_definition_time(prepare):
+    events = _events(f"""
         extra = []
         frames = []
         def fill():
             frames.extend(extra)
-        extra.append(0)
+        {prepare}
         fill()
         for unused in frames:
-            ws.send_json({"type": "new_wire_value"})
+            ws.send_json({{"type": "new_wire_value"}})
     """)
     assert {event.name for event in events} == {"new_wire_value"}
 
@@ -931,6 +937,114 @@ def test_tag_candidates_start_at_the_last_definite_overwrite(final):
     assert {e.name for e in events} == ({"audio_chunk"} if final else {"pong", "new_wire_value"})
 
 
+@pytest.mark.parametrize("body", [
+    pytest.param("while ready: break\nelse: frames.clear()", id="break-skips-else"),
+    pytest.param("try:\n    if stop: raise ValueError\n    frames.clear()\nexcept ValueError: pass", id="early-raise"),
+])
+def test_early_exits_can_bypass_a_later_clear(body):
+    events = _events(f'frames = [1]\n{body}\nfor row in frames: ws.send_json({{"type": "new_wire_value"}})')
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+def test_replay_factory_returns_the_interrupted_batch_from_its_handler():
+    events = _events("""
+        def bind_replay_frames():
+            frames = [{"type": "new_wire_value"}]
+            try:
+                if stop: raise ValueError
+                frames.clear()
+            except ValueError:
+                return frames
+            return []
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize("body", ["pass", "rows.clear()"])
+def test_explicit_appends_survive_the_helper_replay_budget(body):
+    source = f"def visit(rows): {body}\nframes = []\n" + "visit(frames)\n" * 257
+    source += 'frames.append({"type": "new_wire_value"})\nfor row in frames: ws.send_json(row)'
+    assert {e.name for e in _events(source)} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize("guard", ["", "if change: "])
+def test_function_defined_in_a_loop_has_its_own_branch_scope(guard):
+    events = _events(f"""
+        frames = [{{"type": "old"}}]
+        for unused in (1,):
+            def retag():
+                {guard}frames[0]["type"] = "pong"
+            retag()
+        ws.send_json(frames[0])
+    """)
+    assert {e.name for e in events} == ({"old", "pong"} if guard else {"pong"})
+
+
+def test_later_iterations_can_send_rows_appended_after_the_first_send():
+    events = _events("""
+        frames = [{"type": "first"}]
+        for row in ({"type": "second"}, {"type": "not_sent"}):
+            ws.send_json(frames[-1])
+            frames.append(row)
+    """)
+    assert {e.name for e in events} == {"first", "second"}
+
+
+@pytest.mark.parametrize(("argument", "expected"), [("", "default"), ("frames", "explicit")])
+def test_omitted_argument_mutates_the_original_default_batch(argument, expected):
+    events = _events(f"""
+        frames = []
+        def fill(target=frames):
+            target.append(1)
+        original = frames
+        frames = []
+        fill({argument})
+        for row in original: ws.send_json({{"type": "default"}})
+        for row in frames: ws.send_json({{"type": "explicit"}})
+    """)
+    assert {e.name for e in events} == {expected}
+
+
+def test_unconditional_return_only_sends_the_first_row():
+    events = _events("""
+        def deliver():
+            for frame in [{"type": "pong"}, {"type": "unreachable"}]:
+                ws.send_json(frame)
+                return
+        deliver()
+    """)
+    assert {e.name for e in events} == {"pong"}
+
+
+def test_creating_a_coroutine_does_not_yet_clear_a_captured_batch():
+    events = _events("""
+        async def deliver():
+            frames = [1]
+            async def discard():
+                frames.clear()
+            pending = discard()
+            for row in frames:
+                ws.send_json({"type": "before_await"})
+            await pending
+            for row in frames:
+                ws.send_json({"type": "after_await"})
+    """)
+    assert {e.name for e in events} == {"before_await"}
+
+
+def test_tuple_concatenation_rebinds_only_the_target():
+    events = _events("""
+        frames = ()
+        previous = frames
+        frames += (1,)
+        for row in frames:
+            ws.send_json({"type": "new_wire_value"})
+        for row in previous:
+            ws.send_json({"type": "unreachable"})
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
 @pytest.mark.parametrize("loop", ["while condition", "async for row in stream"])
 def test_unmodeled_loop_keeps_the_incoming_batch_when_it_may_not_run(loop):
     events = _events(f"""
@@ -977,17 +1091,89 @@ def test_loop_exit_discriminators_expand_to_their_actual_values(first):
     ("retag()", {"pong"}),
     ("if change: retag()", {"new_wire_value", "pong"}),
 ])
-def test_captured_member_change_takes_effect_at_the_helper_call(call, expected):
+@pytest.mark.parametrize("target", ["frames[0]", "row"])
+def test_captured_member_change_takes_effect_at_the_helper_call(call, expected, target):
     events = _events(f"""
         frame = {{"type": "new_wire_value"}}
         frames = [frame]
+        row = frames[0]
         def retag():
-            frames[0]["type"] = "pong"
+            {target}["type"] = "pong"
         {call}
         ws.send_json(frame)
         retag()
     """)
     assert {e.name for e in events} == expected
+
+
+@pytest.mark.parametrize(("before", "expected"), [
+    ("pass", {"new_wire_value"}),
+    ("forward()", {"pong"}),
+    ("if change: forward()", {"new_wire_value", "pong"}),
+])
+def test_captured_patches_follow_forwarding_calls_not_definitions(before, expected):
+    events = _events(f"""
+        frame = {{"type": "new_wire_value"}}
+        frames = [frame]
+        def forward():
+            retag()
+        def retag():
+            frames[0]["type"] = "pong"
+        {before}
+        ws.send_json(frame)
+        forward()
+    """)
+    assert {e.name for e in events} == expected
+
+
+@pytest.mark.parametrize(("helper", "edit"), [
+    ("retag", 'frames[0].setdefault("type", "unused_default")'),
+    ("setdefault", 'frames[0]["type"] = "pong"'),
+])
+def test_forwarding_preserves_the_operation_independently_of_the_helper_name(helper, edit):
+    events = _events(f"""
+        frames = [{{"type": "pong"}}]
+        def {helper}():
+            {edit}
+        def forward():
+            {helper}()
+        forward()
+        ws.send_json(frames[0])
+    """)
+    assert {e.name for e in events} == {"pong"}
+
+
+def test_late_helper_cannot_retag_a_frame_sent_before_its_outer_call():
+    events = _events("""
+        frame = {"type": "new_wire_value"}
+        frames = [frame]
+        def forward():
+            retag()
+        ws.send_json(frame)
+        def retag():
+            frames[0]["type"] = "pong"
+        forward()
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize(("initial", "edit", "expected"), [
+    ("[]", "frames.append(frame)", "pong"),
+    ("[frame]", "frames[0] = {}", "new_wire_value"),
+])
+def test_forwarded_patch_targets_the_row_selected_at_the_call(initial, edit, expected):
+    events = _events(f"""
+        frame = {{"type": "new_wire_value"}}
+        frames = {initial}
+        def retag():
+            frames[0]["type"] = "pong"
+        def forward():
+            retag()
+        {edit}
+        forward()
+        ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {expected}
 
 
 def test_an_uncalled_helper_cannot_patch_a_captured_member():
