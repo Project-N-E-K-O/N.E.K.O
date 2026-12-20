@@ -1272,7 +1272,12 @@ async def _route_microphone_audio_unfiltered(
     if not self._voice_input_accepts_pcm():
         return OutputCommit.NOT_SENT
     session_ref = getattr(self, "session", None)
-    if getattr(session_ref, "waiting_for_voice_activation", False) is True:
+    # The gate can reopen during a handoff before the promoted socket
+    # actually parks. Its first authorized PCM must still flush deferred cues.
+    if (
+        getattr(session_ref, "waiting_for_voice_activation", False) is True
+        or isinstance(getattr(session_ref, "pending_passive_wake", None), str)
+    ):
         from .live_activation import resume_live
 
         if not await resume_live(self, session_ref, ingress_token):

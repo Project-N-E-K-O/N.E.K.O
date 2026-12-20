@@ -5095,8 +5095,8 @@ class _FakeRealtimeSession:
         self.create_response_calls.append(text)
 
 
-class _FakeRealtimeManager(TakeoverMixin):
-    def __init__(self, session, append_context_result=None):
+class _RealtimeManagerBase(TakeoverMixin):
+    def __init__(self, session):
         self.session = session
         self.is_active = True
         self.user_language = "zh-CN"
@@ -5107,6 +5107,17 @@ class _FakeRealtimeManager(TakeoverMixin):
         self.voice_nudge_calls = 0
         self.voice_nudge_kwargs = []
         self.voice_nudge_event = asyncio.Event()
+
+    async def trigger_voice_proactive_nudge(self, **kwargs):
+        self.voice_nudge_calls += 1
+        self.voice_nudge_kwargs.append(kwargs)
+        self.voice_nudge_event.set()
+        return True
+
+
+class _FakeRealtimeManager(_RealtimeManagerBase):
+    def __init__(self, session, append_context_result=None):
+        super().__init__(session)
         self.append_context_calls = []
         self.append_context_result = append_context_result
 
@@ -5121,11 +5132,22 @@ class _FakeRealtimeManager(TakeoverMixin):
         await self.session.prime_context(text, skipped=True)
         return SimpleNamespace(appended=True, deduped=False, targets=("realtime_prime",), reason=None)
 
-    async def trigger_voice_proactive_nudge(self, **kwargs):
-        self.voice_nudge_calls += 1
-        self.voice_nudge_kwargs.append(kwargs)
-        self.voice_nudge_event.set()
-        return True
+
+def _waiting_game_manager(monkeypatch, _fake_realtime):
+    """Use the production queue without inheriting a competing append_context stub."""
+    from main_logic.core.context_append import ContextAppendMixin
+
+    class Manager(ContextAppendMixin, _RealtimeManagerBase):
+        pass
+
+    session = _fake_realtime(model_lower="gpt-live-1.2")
+    session.supports_deferred_context = True
+    session.waiting_for_voice_activation = True
+    mgr = Manager(session)
+    mgr.session_ready = True
+    mgr.lanlan_name = "Lan"
+    _gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
+    return mgr, session
 
 
 @pytest.fixture
@@ -9890,18 +9912,7 @@ async def test_live_standby_game_context_queued_without_voice_nudge(monkeypatch,
 @pytest.mark.parametrize("source", ["realtime", "postgame"])
 @pytest.mark.parametrize("superseded", [False, True])
 async def test_waking_live_rechecks_queued_game_owner(monkeypatch, _fake_realtime, source, superseded):
-    from main_logic.core.context_append import ContextAppendMixin
-
-    class Manager(ContextAppendMixin, _FakeRealtimeManager):
-        pass
-
-    session = _fake_realtime(model_lower="gpt-live-1.2")
-    session.supports_deferred_context = True
-    session.waiting_for_voice_activation = True
-    mgr = Manager(session)
-    mgr.session_ready = True
-    mgr.lanlan_name = "Lan"
-    _gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
+    mgr, session = _waiting_game_manager(monkeypatch, _fake_realtime)
     with reset_game_route_state():
         state = gr_runtime._activate_game_route("example-game", "same-id", "Lan")
         state["_sdk_route_instance_id"] = "first"
@@ -9987,17 +9998,7 @@ async def test_gemini_standby_attaches_only_latest_summary_once(monkeypatch, _fa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["realtime", "postgame"])
 async def test_live_game_retry_cannot_restore_or_claim_a_replaced_update(monkeypatch, _fake_realtime, source):
-    from main_logic.core.context_append import ContextAppendMixin
-
-    class Manager(ContextAppendMixin, _FakeRealtimeManager):
-        pass
-
-    session = _fake_realtime(model_lower="gpt-live-1.2")
-    session.supports_deferred_context = session.waiting_for_voice_activation = True
-    mgr = Manager(session)
-    mgr.session_ready = True
-    mgr.lanlan_name = "Lan"
-    _gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
+    mgr, session = _waiting_game_manager(monkeypatch, _fake_realtime)
 
     async def submit(request_id):
         if source == "realtime":

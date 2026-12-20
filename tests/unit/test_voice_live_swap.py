@@ -346,6 +346,138 @@ async def test_gemini_live_swap_only_sends_real_changes(monkeypatch, change):
         await target.close()
 
 
+async def _waiting_handoff(monkeypatch, *, parked=False):
+    from main_logic.voice_input.activation import ActivationState
+    from tests.unit.test_voice_activation_lifecycle_swap import (
+        _install_activation_handoff,
+    )
+    from tests.unit.test_voice_live_sessions import open_client
+
+    target, first = await open_client(monkeypatch)
+    host = _preparation(monkeypatch, target)
+    host.pending_session = target
+    host.is_active = host.is_hot_swap_imminent = True
+    host._core_voice_session_swap_lock = asyncio.Lock()
+    host._capture_voice_session_activation_generation = lambda: 1
+    host._voice_session_activation_runtime = gate = SimpleNamespace(
+        state=ActivationState.WAITING, output_inflight=False, pending_output_bytes=0
+    )
+    host._voice_session_activation_degraded = False
+    if parked:
+        from main_logic.core.live_activation import defer_live_start
+
+        host.session = make_client()
+        host._voice_session_activation_required = True
+        assert defer_live_start(host, host.session, "already parked", native_audio=True)
+    _install_activation_handoff(host, host.session, target, [])
+    host._capture_core_asr_operation_identity = lambda: 5
+    host._core_asr_operation_identity_matches = lambda op: op == 5
+    host._voice_input_accepts_pcm = lambda: True
+    host._voice_lease_owner = "core"
+    host._native_activation_reconnect_timeout_s = 2
+    host._restart_message_handler_after_session_reconnect = AsyncMock(return_value=True)
+    host.pending_context_appends = []
+    original, ack = _enqueue(host, "unused result", coalesce_key="board")
+    return host, target, first, gate, original, ack
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["accepted", "expired", "timeout", "replaced"])
+async def test_reactivated_handoff_checks_cues_before_first_pcm(monkeypatch, outcome):
+    from main_logic.proactive_delivery import (
+        CALLBACK_EXPIRES_AT_KEY,
+        SWAP_PRIME_DELIVERY_CLAIM_KEY,
+    )
+    from main_logic.voice_input.activation import ActivationState
+
+    host, target, sock, gate, original, ack = await _waiting_handoff(monkeypatch)
+    host._active_session_interception_required = False
+    host._active_session_interception_bridge = None
+    host._capture_ingress_token = lambda: "same ingress"
+    host._record_omni_microphone_audio = MagicMock()
+    if outcome == "timeout":
+        monkeypatch.setattr(
+            "main_logic.core.context_append._WAKE_CONTEXT_SECONDS", 0.05
+        )
+        send = sock.send
+
+        async def no_receipt(raw):
+            await send(raw)
+            if "unused result" in sock.sent[-1].get("content", ""):
+                sock.incoming.get_nowait()
+
+        sock.send = no_receipt
+
+    async def awaken():
+        # The handoff has already committed. A check only before committing
+        # would still miss this change; the first released frame must see it.
+        gate.state = ActivationState.ACTIVE
+        if outcome == "expired":
+            original[CALLBACK_EXPIRES_AT_KEY] = 0.1
+
+    host._flush_hot_swap_audio_cache = awaken
+    connection = target.ws
+    try:
+        await _run_swap_as_final_swap_task(host)
+        await asyncio.gather(*tuple(getattr(host, "_core_asr_cleanup_tasks", ())))
+        assert host.session is target and not sock.closed
+        assert not target.waiting_for_voice_activation
+
+        async def frame():
+            await host._route_microphone_audio_unfiltered(
+                b"\0" * 8192,
+                sample_rate_hz=16000,
+                ingress_token="same ingress",
+                require_output_commit=True,
+            )
+
+        if outcome == "replaced":
+            successor = AsyncMock()
+
+            async def replaced(*args, **kwargs):
+                target.ws = successor
+
+            target.prime_context = replaced
+            await frame()
+            assert target.ws is successor and not ack.done()
+            assert original in host.pending_agent_callbacks
+            assert not original.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
+            successor.close.assert_not_awaited()
+            assert all(e["type"] != "session.input_audio.append" for e in sock.sent)
+            return
+
+        await frame()
+        await frame()
+        host._restart_message_handler_after_session_reconnect.assert_not_awaited()
+        assert len([e for e in sock.sent if e["type"] == "session.start"]) == 1
+        sent = [
+            i
+            for i, e in enumerate(sock.sent)
+            if "unused result" in e.get("content", "")
+        ]
+        audio = [
+            i
+            for i, e in enumerate(sock.sent)
+            if e["type"] == "session.input_audio.append"
+        ]
+        assert len(audio) == 2
+        if outcome == "expired":
+            assert not sent and ack.result() is False
+        else:
+            assert len(sent) == 1 and sent[0] < audio[0]
+            if outcome == "timeout":
+                assert not ack.done() and original in host.pending_agent_callbacks
+            else:
+                assert (
+                    ack.result() is True
+                    and original not in host.pending_agent_callbacks
+                )
+    finally:
+        target.ws = connection
+        await _drain_task(host.message_handler_task)
+        await target.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "result",
@@ -371,36 +503,10 @@ async def test_live_waiting_handoff_retains_original_until_valid_wake(
         SWAP_PRIME_DELIVERY_CLAIM_KEY,
     )
     from main_logic.voice_input.activation import ActivationState
-    from tests.unit.test_voice_activation_lifecycle_swap import (
-        _install_activation_handoff,
-    )
-    from tests.unit.test_voice_live_sessions import open_client
 
-    target, first = await open_client(monkeypatch)
-    host = _preparation(monkeypatch, target)
-    host.pending_session = target
-    host.is_active = host.is_hot_swap_imminent = True
-    host._core_voice_session_swap_lock = asyncio.Lock()
-    host._capture_voice_session_activation_generation = lambda: 1
-    host._voice_session_activation_runtime = gate = SimpleNamespace(
-        state=ActivationState.WAITING, output_inflight=False, pending_output_bytes=0
+    host, target, first, gate, original, ack = await _waiting_handoff(
+        monkeypatch, parked=result == "park_first"
     )
-    host._voice_session_activation_degraded = False
-    if result == "park_first":
-        from main_logic.core.live_activation import defer_live_start
-
-        host.session = make_client()
-        host._voice_session_activation_required = True
-        assert defer_live_start(host, host.session, "already parked", native_audio=True)
-    _install_activation_handoff(host, host.session, target, [])
-    host._capture_core_asr_operation_identity = lambda: 5
-    host._core_asr_operation_identity_matches = lambda op: op == 5
-    host._voice_input_accepts_pcm = lambda: True
-    host._voice_lease_owner = "core"
-    host._native_activation_reconnect_timeout_s = 2
-    host._restart_message_handler_after_session_reconnect = AsyncMock(return_value=True)
-    host.pending_context_appends = []
-    original, ack = _enqueue(host, "unused result", coalesce_key="board")
     try:
         await _run_swap_as_final_swap_task(host)
         await asyncio.gather(*tuple(getattr(host, "_core_asr_cleanup_tasks", ())))

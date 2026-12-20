@@ -148,22 +148,33 @@ async def resume_live(host, session, token):
     async with host._core_voice_session_swap_lock:
         if not current():
             return False
-        if not session.waiting_for_voice_activation:
-            return session.ws is not None
-        if session.ws is not None:
+        opening = session.waiting_for_voice_activation
+        connection = session.ws
+        if opening and connection is not None:
             return False
+        if not opening:
+            if connection is None:
+                return False
+            if not isinstance(getattr(session, "pending_passive_wake", None), str):
+                return True
+
+        # There is only one activation writer. A reactivation during handoff
+        # uses this same receipt boundary without opening a second connection.
+        close_on_failure = opening
         success = False
         try:
             async with asyncio.timeout(
                 host._native_activation_reconnect_timeout_s
             ) as wake:
-                if not await _connect_on_wake(session, current):
-                    return False
-                if not await host._restart_message_handler_after_session_reconnect(
-                    session
-                ):
-                    return False
-                if not current():
+                if opening:
+                    if not await _connect_on_wake(session, current):
+                        return False
+                    connection = session.ws
+                    if not await host._restart_message_handler_after_session_reconnect(
+                        session
+                    ):
+                        return False
+                if not current() or session.ws is not connection:
                     return False
                 if (
                     getattr(session, "supports_deferred_context", False) is True
@@ -172,7 +183,7 @@ async def resume_live(host, session, token):
                         or isinstance(getattr(session, "pending_passive_wake", None), str)
                     )
                     and not await host._flush_context_at_voice_activation(
-                        current, deadline=wake.when()
+                        lambda: current() and session.ws is connection, deadline=wake.when()
                     )
                 ):
                     return False
@@ -190,13 +201,17 @@ async def resume_live(host, session, token):
             success = True
             return True
         except Exception as exc:
+            if not opening and isinstance(exc, ConnectionError):
+                # Use the existing writer's retry only for an actual loss.
+                # A newer connection must never be parked by this handler.
+                close_on_failure = current() and session.ws is connection
             logger.warning("Live activation failed (%s)", type(exc).__name__)
             # SDKs and websockets raise different handshake exceptions.
             # No audio was submitted. The activation writer owns the single
             # retry and its output_not_sent notification. Never retry here.
             return False
         finally:
-            if not success:
+            if not success and close_on_failure:
                 session.waiting_for_voice_activation = True
                 await session.close()
 
