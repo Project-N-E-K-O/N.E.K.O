@@ -42,7 +42,7 @@
 | 有写成同步 `def` 的 `startup` / `freeze` / `unfreeze` 钩子 | 改成 `async def` | [#4886](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4886) |
 | 有写成同步 `def` 的 `@plugin_entry` 或 `@llm_tool`，或者 `@llm_tool(timeout=...)` 超过 300 | 改成 `async def`；`timeout` 最多 300。`neko-plugin check` 和 GitHub 上的 Verify 现在会把这些报成错误 | [#5058](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5058) |
 | 指望她在推送那一轮去调用别的插件的工具 | 在代码里用 `self.plugins.call_entry(...)` 调用，做完再推送结果。不受限制的几种情况见[推送能用哪些工具](/zh-CN/plugins/push-message#which-tools-a-push-may-use) | [#5046](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5046) |
-| 让别的插件**按方法名**调用你的方法，而这个方法不是 `@plugin_entry`，也不是 `register_dynamic_entry()` 注册的入口（包括只写在 `[[plugin.entries]]` 里的方法） | 别的插件只能调用登记过的入口：给方法加 `@plugin_entry(id=...)`，或者用 `register_dynamic_entry()` 注册。以 `_` 开头的方法和 property 怎么写都调不到，另写一个公开的 `async` 方法、加 `@plugin_entry` 来包装。调用方用过 `entry_<id>` 别名的，改用登记的 id。界面、面板、Agent 等宿主按名字调用时，`[[plugin.entries]]` 仍然有效，没声明的公开方法这一版也还能调用（`async` 的会打弃用警告，提示以后的版本会拒绝） | [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) |
+| 让别的插件**按方法名**调用你的方法，而这个方法不是 `@plugin_entry`，也不是 `register_dynamic_entry()` 注册的入口（包括只写在 `[[plugin.entries]]` 里的方法）；或者被调用的方法是普通 `def` | 方法一律写成 `async def`：普通 `def` 方法不管有没有声明、谁来调用都调不通（报 `Entry must be 'async def'`）。别的插件只能调用登记过的入口：给方法加 `@plugin_entry(id=...)`，或者用 `register_dynamic_entry()` 注册。以 `_` 开头的方法和 property 怎么写都调不到，另写一个公开的 `async` 方法、加 `@plugin_entry` 来包装。调用方用过 `entry_<id>` 别名的，改用登记的 id。界面、面板、Agent 等宿主按名字调用时，`[[plugin.entries]]` 仍然有效，没声明的 `async def` 公开方法这一版也还能调用（会打弃用警告，提示以后的版本会拒绝） | [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) |
 | 用 `ctx.reply_tail.subscribe(entry_id)` 订阅回复结束回调，而目标不是已登记的公开入口 | 让目标成为 `@plugin_entry`、`__routers__` 里的入口、`[[plugin.entries]]` 声明的方法，或者 `register_dynamic_entry()` 注册的入口 | [#4009](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4009) |
 | 跨插件用 `plugins.call` / `call_event` 去触发别的插件的 `lifecycle`、`timer`、`message` 类处理器 | 这种调用现在拿不到结果（错误类型 `PluginEntryNotFoundError`）。要给别人调用的功能写成 `@plugin_entry`（调用方用 `call_entry`），或者写成 `@custom_event`（调用方用 `call_event`） | [#4574](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4574) |
 | `plugin.toml` 的 `[plugin] dependencies` 里写的不是纯插件 id 字符串（比如写成表），或者写了空串、写了自己 | 这种写法一直不生效，依赖会被跳过（#4089 起加载时还会多一条告警）。`dependencies` 只写插件 id 字符串；要带版本要求，就改用 `[[plugin.dependency]]`（不带 `conflicts = true` 时必须写 `untested`） | [#4089](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4089) |
@@ -87,8 +87,8 @@ untested = ">=1.0.0,<3.0.0"
 
 | 如果你的插件…… | 建议 | PR |
 |---|---|---|
-| 在 `async` 代码里做阻塞调用（`time.sleep`、`requests`、`subprocess.run`、读写大文件、长时间计算） | 插件可能和别的插件共用一个进程、一个事件循环。阻塞调用改成 `await asyncio.to_thread(...)`，或者在 `[plugin]` 里写 `isolation = "dedicated"`。详见[插件在哪里运行](/zh-CN/plugins/runtime-model#where-your-plugin-runs) | [#4714](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4714) |
-| 有入口没写 `timeout`，又指望它在 30 秒左右被截断 | 没写 `timeout` 的入口，从界面、面板、卡片调用时，上限从 30 秒改成了 300 秒。需要别的上限就显式写 `@plugin_entry(timeout=...)` | [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) |
+| 在 `async` 代码里做阻塞调用（`time.sleep`、`requests`、`subprocess.run`、读写大文件、长时间计算） | 插件可能和别的插件共用一个进程、一个事件循环。阻塞调用改成 `await asyncio.to_thread(...)`，或者换用异步客户端（比如 `httpx.AsyncClient`）。在 `[plugin]` 里写 `isolation = "dedicated"` 只能让你的插件不拖累别的插件，你自己的入口、面板照样会被阻塞调用卡住，不能代替前面的改法。详见[插件在哪里运行](/zh-CN/plugins/runtime-model#where-your-plugin-runs) | [#4714](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4714) |
+| 有入口没写 `timeout`，又指望它在 30 秒左右被截断 | 没写 `timeout` 的入口，从界面、面板、卡片调用时，上限从 30 秒改成了 300 秒。需要别的上限就显式写 `@plugin_entry(timeout=...)`。上限超过约 300 秒时，面板里的 `props.api.call` 还要传 `timeoutMs`；聊天卡片上的操作不管入口写多长，约 310 秒都会被截断 | [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) |
 | 把 `self.plugins.require_enabled()` 当成「插件存在」来判断，或者用 `self.plugins.list(enabled=...)` 筛插件 | `require_enabled()` 对已停用的插件现在会返回错误；`list(enabled=...)` 现在按真实的启用状态过滤 | [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) |
 | 缓存了插件代码目录的绝对路径，或者在运行时改代码目录里的 `plugin.toml` | 安装和升级后代码目录每个版本都不一样。资源路径用 `self.plugin_dir` 或 `Path(__file__).parent` 现拼；要长期保存的东西放 `self.data_path()`；读写配置用 `ctx.get_own_config()` / `update_own_config()` 这一组方法。`config_change` 处理函数要能处理新增的 `mode="sync"` | [#4510](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4510) |
 | 用了 `ctx.query_memory`，并且按以前返回的占位文字判断「没有记忆」 | 现在返回真实的召回内容，没有命中时是空串。还要处理新的 `MEMORY_QUERY_NOT_READY` 和 `BUSY` 错误 | [#3799](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3799) |
@@ -108,7 +108,7 @@ untested = ">=1.0.0,<3.0.0"
 ### 2026-12-20
 
 - [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) `self.plugins.require_enabled()` 对已停用的插件返回错误；`self.plugins.list(enabled=...)` / `list_ids(enabled=...)` 以前把所有插件都当作已启用，现在按真实状态过滤。处于待命状态、但已经失效的插件，会由宿主启动。**建议改**（见上表）。
-- [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) 没写 `timeout` 的入口，用户从界面、面板、卡片调用时，上限和 Agent 调用一样都是 300 秒（以前是 30 秒）。托管面板里 `props.api.call` 的默认 `timeoutMs` 随之调整。**建议改**（见上表）。
+- [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) 没写 `timeout` 的入口，用户从界面、面板、卡片调用时，上限和 Agent 调用一样都是 300 秒（以前是 30 秒）。托管面板里 `props.api.call` 的默认 `timeoutMs` 随之调整为 315 秒；更长的入口在面板里要传 `timeoutMs`，聊天卡片上的操作约 310 秒一定会截断。**建议改**（见上表）。
 - [#5058](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5058) `neko-plugin check` 新增几类错误：`@plugin_entry`、`@llm_tool`、`startup` / `freeze` / `unfreeze` 钩子写成同步 `def`，以及 `@llm_tool(timeout=...)` 超过 300。带 TSX 面板的插件即使写了 `activation = "on_demand"`，也会常驻运行。`check` 开始认识 `[plugin.toolbar]`。**必须改**（有这些写法时）。
 - [#5074](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5074) 托管面板里的 `<form>`：点提交和按回车都会触发 `onSubmit`；浏览器自身的提交不再发生，`form.submit()` 不起作用。**建议改**（用了 `action` 或 `form.submit()` 时）。
 - [#5057](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5057) 推送那一轮里没有执行的工具调用，不算已经办过。**不用改**。
@@ -227,7 +227,7 @@ untested = ">=1.0.0,<3.0.0"
 
 ### 2026-11-24
 
-- [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) 按名字调用入口只认已登记的入口。别的插件（`call_entry`）只能调到 `@plugin_entry`、`__routers__` 里的入口和 `register_dynamic_entry()` 注册的入口，只写在 `[[plugin.entries]]` 里的方法和没声明的公开方法都调不到。宿主（界面、面板、Agent）按名字调用时还认 `[[plugin.entries]]`，没声明的公开方法这一版仍能调用（`async` 的打弃用警告，提示以后的版本会拒绝）。`entry_<id>` 别名、以 `_` 开头的名字、property 一律调不到；带 `@llm_tool`、`@ui.context` 等 SDK 装饰的成员只能按注册的 id 调用。**必须改**（见上表）。
+- [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) 按名字调用入口只认已登记的入口。别的插件（`call_entry`）只能调到 `@plugin_entry`、`__routers__` 里的入口和 `register_dynamic_entry()` 注册的入口，只写在 `[[plugin.entries]]` 里的方法和没声明的公开方法都调不到。宿主（界面、面板、Agent）按名字调用时还认 `[[plugin.entries]]`，没声明的 `async def` 公开方法这一版仍能调用（打弃用警告，提示以后的版本会拒绝）。普通 `def` 方法不管有没有声明都调不通，要改成 `async def`。`entry_<id>` 别名、以 `_` 开头的名字、property 一律调不到；带 `@llm_tool`、`@ui.context` 等 SDK 装饰的成员只能按注册的 id 调用。**必须改**（见上表）。
 
 ### 2026-11-23
 
