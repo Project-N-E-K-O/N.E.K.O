@@ -478,9 +478,50 @@ def test_edits_made_while_a_profile_save_is_on_its_way_still_count_as_unsaved(mo
 
     gender.fill("男")
     leave(gender)
+    mock_page.locator("#master-profile-add-actions .btn.add").click()
+    mock_page.locator(".modal-input").fill("爱好")
+    mock_page.locator(".modal-overlay .modal-btn-primary").click()
+    added = mock_page.locator("#master-form textarea[name='爱好']")
+    added.fill("看海")
+    answer()
+    assert save_button.is_visible()
+    leave(added)
+    answer()
+    assert save_button.is_hidden()
+
+    gender.fill("女")
+    leave(gender)
     mock_page.locator("#master-form .field-row-wrapper:has(textarea[name='昵称']) .btn.delete").click()
     answer()
     assert save_button.is_visible()
+
+
+@pytest.mark.frontend
+def test_a_late_answer_to_an_older_profile_save_does_not_count_as_the_latest(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    held = []
+    mock_page.route("**/api/characters/master", lambda route: held.append(route)
+                    if route.request.method == "POST" else route.continue_())
+    field = mock_page.locator("#master-form textarea[name='性别']")
+
+    def save(value: str) -> None:
+        before = len(held)
+        field.fill(value)
+        field.evaluate("node => node.blur()")
+        for _ in range(200):
+            if len(held) > before:
+                return
+            mock_page.wait_for_timeout(10)
+        raise AssertionError(f"{value} was not saved")
+
+    save("甲")
+    save("乙")
+    for route in reversed(held):
+        with mock_page.expect_response(lambda response: response.url.endswith("/api/characters/master")):
+            route.fulfill(json={"success": True})
+        mock_page.wait_for_timeout(200)
+    # The backend holds the later value, so going back to the earlier one is a change again.
+    save("甲")
 
 
 @pytest.mark.frontend

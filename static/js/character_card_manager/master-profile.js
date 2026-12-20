@@ -303,6 +303,8 @@ function attachAutoSaveListener(input, type, catgirlName) {
     });
 }
 
+let _masterAutoSaveSent = 0;
+
 async function autoSaveMasterField(input) {
     const form = input.closest('form');
     if (!form || form.id !== 'master-form') return;
@@ -319,6 +321,7 @@ async function autoSaveMasterField(input) {
     }
     // 等回应的这会儿还能接着填、接着删，所以只把发出去的这一份记成已保存
     const sentValues = new Map(Array.from(form.querySelectorAll('input, textarea'), inp => [inp, inp.value]));
+    const order = ++_masterAutoSaveSent;
     // 空对象用于持久化“清空最后一个自定义字段”的自动保存。
     try {
         const resp = await fetch('/api/characters/master', {
@@ -327,10 +330,13 @@ async function autoSaveMasterField(input) {
             body: JSON.stringify(allData)
         });
         if (resp.ok) {
-            sentValues.forEach((value, inp) => _inputOriginalValues.set(inp, value));
             loadMyAvatar();
             announceMyAvatarChange();
-            const stillDirty = Array.from(sentValues.keys()).some(inp => !inp.isConnected || hasInputChanged(inp));
+            // 后面又存过一次，就由那一次来记；回应可能先后颠倒，旧的不能盖掉新的
+            if (order !== _masterAutoSaveSent) return;
+            sentValues.forEach((value, inp) => _inputOriginalValues.set(inp, value));
+            const stillDirty = Array.from(sentValues.keys()).some(inp => !inp.isConnected)
+                || Array.from(form.querySelectorAll('input, textarea')).some(inp => hasInputChanged(inp));
             if (!stillDirty) {
                 const saveBtn = form.querySelector('#save-master-btn');
                 const cancelBtn = form.querySelector('#cancel-master-btn');
