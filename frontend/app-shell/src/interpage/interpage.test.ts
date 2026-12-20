@@ -995,6 +995,52 @@ describe('interpage app-shell domain contract', () => {
     return { ...desktop, guide, context, setMode };
   }
 
+  it.each(['timeout', 'abort', 'release'])('bounds a pending click fold despite successful renewal (%s)', async end => {
+    const { env, host, commands, guide } = desktopClickGuide();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const controller = new AbortController();
+    const first = await api.prepareClickGuideChat('first', controller.signal);
+    const fold = guide.chatSteps({ lease: first }).find(step => step.id === 'minimize')!;
+    // The host applies the fold and continues to renew, but its grant reply is delayed.
+    let deliver!: () => void;
+    const held = new Promise<void>(resolve => { deliver = resolve; });
+    const acquire = host.acquireLease;
+    vi.spyOn(host, 'acquireLease').mockImplementationOnce(input => {
+      const grant = acquire(input);
+      return 'promise' in grant ? { ...grant, promise: held.then(() => grant.promise) } : grant;
+    });
+    env.advanceTimersByTime(14000);
+    const failed = vi.fn();
+    void fold.onAdvance({ by: 'target' }).catch(failed);
+    env.advanceTimersByTime(1000);
+    await settle();
+    expect(commands.slice(2)).toMatchObject([
+      { kind: 'acquire-lease', desiredPresentation: 'minimized' },
+      { kind: 'renew-lease', leaseId: 'tutorial:first' },
+    ]);
+    if (end === 'timeout') {
+      env.advanceTimersByTime(3499);
+      await settle();
+      expect(failed).not.toHaveBeenCalled();
+      env.advanceTimersByTime(1);
+    } else if (end === 'abort') controller.abort();
+    else await first!.release();
+    await settle();
+    expect(failed).toHaveBeenCalledWith(expect.objectContaining({ message: 'native_chat_not_ready' }));
+    expect(first!.lost.aborted).toBe(end === 'timeout');
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:first' });
+
+    const next = await api.prepareClickGuideChat('next', new AbortController().signal);
+    deliver();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toHaveLength(1);
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:next' });
+    expect(next!.lost.aborted).toBe(false);
+    await next!.release();
+  });
+
   it('does not report click completion after two unconfirmed handoffs', async () => {
     const { env, guide, host, context } = desktopClickGuide();
     const restore = await guide.prepareChat(context);

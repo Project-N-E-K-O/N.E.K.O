@@ -1814,6 +1814,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         let pending = true;
         let requested = false;
         let lastGrant = 0;
+        let cancelChange: (() => void) | undefined;
         let timer = 0;
         const loss = new AbortController();
         const lease = { kind, lost: loss.signal, release, setPresentation, invalidate };
@@ -1847,6 +1848,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             if (releasing) return releasing;
             authorization.cancelled = true;
             activeGuide = null;
+            cancelChange?.();
             resources.clearTimeout(timer);
             signal?.removeEventListener('abort', release);
             releasing = confirmRelease();
@@ -1883,8 +1885,32 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 return false;
             }
             requested = true;
+            cancelChange?.();
             const grant = host.acquireLease({ owner: 'tutorial', leaseId, desiredPresentation });
-            const result = 'promise' in grant ? await grant.promise : grant;
+            let result;
+            if (!pending && 'promise' in grant) {
+                // Preparation already has a timeout. Later demonstration steps need
+                // their own deadline: a renewal does not acknowledge a mode change.
+                const deadline = Math.min(sentAt + YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS,
+                    lastGrant + TUTORIAL_LEASE_TTL_MS);
+                let cancel!: () => void;
+                const cancelled = new Promise<null>(resolve => { cancel = () => resolve(null); });
+                cancelChange = cancel;
+                const timeout = resources.setTimeout(invalidate, Math.max(0, deadline - Date.now()));
+                try {
+                    result = await Promise.race([grant.promise, cancelled]);
+                    if (!result || cancelChange !== cancel) return false;
+                    if (Date.now() >= deadline) {
+                        invalidate();
+                        return false;
+                    }
+                } finally {
+                    resources.clearTimeout(timeout);
+                    if (cancelChange === cancel) cancelChange = undefined;
+                }
+            } else {
+                result = 'promise' in grant ? await grant.promise : grant;
+            }
             if (!ownsPresentation()) {
                 if (!pending) invalidate();
                 return false;
