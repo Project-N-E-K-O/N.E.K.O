@@ -47,14 +47,25 @@ def _scope(controller) -> str:
     return value if isinstance(value, str) else ""
 
 
+class Controller:
+    """One grant shared by a question and its deferred writer, independent of the UI lifetime."""
+
+    def __init__(self, manager):
+        self.socket = getattr(manager, "websocket", None)
+        self.scope = _scope(self.socket)
+
+    def current(self, manager) -> bool:
+        return (bool(self.scope) and getattr(manager, "websocket", None) is self.socket
+                and self.scope == _scope(self.socket))
+
+
 class _Question:
-    def __init__(self, owner, question, callback, current):
+    def __init__(self, owner, question, callback, current, controller):
         self.manager = manager = owner.manager
         self.ticket = capture(manager, "confirmation")
         self.name = manager.lanlan_name
         self.language = getattr(manager, "user_language", None)
-        self.controller = manager.websocket
-        self.action_scope = _scope(self.controller)
+        self.controller = controller
         self.session = manager.session
         self.task_id = _PREFIX + uuid4().hex
         self.id = uuid4().hex
@@ -70,8 +81,7 @@ class _Question:
         try:
             return (
                 self.ticket.current() and not is_remote_backend_deployment()
-                and getattr(mgr, "websocket", None) is self.controller
-                and self.action_scope == _scope(self.controller)
+                and self.controller.current(mgr)
                 and getattr(mgr, "session", None) is self.session and mgr.lanlan_name == self.name
                 and getattr(mgr, "user_language", None) == self.language
                 and self.current() is True
@@ -102,7 +112,7 @@ class _Question:
             async with asyncio.timeout_at(self.deadline):
                 # Only a direct frame can seed a desktop view. List results,
                 # history and close events never carry a grant.
-                await self.controller.send_json({**self.frame(), "action_scope": self.action_scope})
+                await self.controller.socket.send_json({**self.frame(), "action_scope": self.controller.scope})
                 if self.same_target():
                     self.delivered = True
                     await self.closed.wait()
@@ -119,7 +129,7 @@ class _Question:
             self.close()
             with suppress(Exception):
                 async with asyncio.timeout(1):
-                    await self.controller.send_json(self.frame(closed=True))
+                    await self.controller.socket.send_json(self.frame(closed=True))
             if inbox.pending is self:
                 inbox.pending = None
 
@@ -130,6 +140,7 @@ _open: WeakValueDictionary[str, _Question] = WeakValueDictionary()
 def offer(
     owner, question: str, callback: Callable[[], Awaitable[bool]], *, current: Callable[[], bool],
     on_unavailable: Callable[[], Awaitable[None]] | None = None,
+    controller: Controller | None = None,
 ) -> bool:
     """Queue a localized question without waiting on the input path.
 
@@ -141,8 +152,8 @@ def offer(
             or len(question) > 512 or getattr(owner.manager, "websocket", None) is None
             or getattr(owner.manager, "session", None) is None):
         return False
-    card = _Question(owner, question, callback, current)
-    if not card.action_scope or card.ticket.owner is not owner or not card.same_target():
+    card = _Question(owner, question, callback, current, controller or Controller(owner.manager))
+    if card.ticket.owner is not owner or not card.same_target():
         return False
     inbox = owner.component("action_confirmation") or owner.attach("action_confirmation", _Inbox())
     if inbox.revision >= owner.input_revision:
@@ -177,13 +188,13 @@ def waiting_rows(managers, *, action_scope: str) -> list[dict]:
     # Include a frame still being written. Otherwise reconnect sync closes a
     # question already visible to the page before its write completes.
     return [card.frame() for card in list(_open.values())
-            if card.action_scope == action_scope and _waiting(card, managers)]
+            if card.controller.scope == action_scope and _waiting(card, managers)]
 
 
 async def answer(task_id: str, payload: dict, managers, *, action_scope: str) -> str:
     """Take the exact click once. No request text, arguments or retargeting."""
     card = _open.get(task_id)
-    if (card is None or card.action_scope != action_scope
+    if (card is None or card.controller.scope != action_scope
             or payload.get("question_id") != card.id or not _waiting(card, managers)):
         return "not_taken"
     if not card.delivered:

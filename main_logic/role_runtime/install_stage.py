@@ -112,16 +112,10 @@ class _Stage:
         def current():
             return turn.current() and desk.mode == "work"
 
-        def update(ledger, active):
-            if not current() or not _allowed(active, action):
-                return False
-            if action in ("adopt", "cancel"):
-                return ledger.change_stage_goal(active.goal, cancel=action == "cancel", authorized=current)
-            return ledger.change_stage_budget(active.budget, minutes=minutes, authorized=current)
-
         result = "not_executed"
 
         if edit:
+            controller = action_confirm.Controller(turn.owner.manager)
             ticket = actions.capture(turn.owner.manager, "studio.stage")
             desk_revision = desk.revision
             language = getattr(turn.owner.manager, "user_language", None)
@@ -136,6 +130,17 @@ class _Stage:
                         and latest.selection == work.selection and latest.goal == work.goal
                         and getattr(latest.budget, "revision", None) == getattr(work.budget, "revision", None)
                         and _allowed(latest, action))
+
+            def authorized():
+                # The ledger calls this after acquiring its write lock.
+                return current() and controller.current(turn.owner.manager)
+
+            def update(ledger, active):
+                if not authorized() or not _allowed(active, action):
+                    return False
+                if action in ("adopt", "cancel"):
+                    return ledger.change_stage_goal(active.goal, cancel=action == "cancel", authorized=authorized)
+                return ledger.change_stage_budget(active.budget, minutes=minutes, authorized=authorized)
 
             async def write():
                 # The studio, not the HTTP request, owns the accepted edit and
@@ -160,7 +165,7 @@ class _Stage:
                 task.add_done_callback(self._pending.discard)
                 return await asyncio.shield(task)
 
-            if action_confirm.offer(turn.owner, question, commit, current=same_draft):
+            if action_confirm.offer(turn.owner, question, commit, current=same_draft, controller=controller):
                 result = "offered"
 
         def read():

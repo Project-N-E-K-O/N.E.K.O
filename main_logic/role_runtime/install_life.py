@@ -77,6 +77,7 @@ class _PreferenceEdit:
     expected: PreferenceTarget | None = None
     committed: bool = False
     status: str | None = None
+    controller: action_confirm.Controller | None = field(default=None, repr=False)
 
     def needs_confirmation(self) -> bool:
         if self.field != "next_palette" or self.value is None:
@@ -352,8 +353,9 @@ class Studio:
                 edit.ticket.finish("done" if edit.committed else "failed")
 
         language = getattr(self.owner.manager, "user_language", None)
+        edit.controller = action_confirm.Controller(self.owner.manager)
         edit.status = "pending" if action_confirm.offer(
-            self.owner, edit.question(language), apply, current=current,
+            self.owner, edit.question(language), apply, current=current, controller=edit.controller,
         ) else "not_applied"
 
     def prepare(self, turn, *, local_card=False):
@@ -521,7 +523,10 @@ class Studio:
         elif preference is not None:
             preference.committed = ledger.prefer(
                 preference.field, preference.value, cover_target=preference.target, expected=preference.expected,
-                authorized=lambda: not self._closed and preference.ticket.current(),
+                authorized=lambda: (
+                    not self._closed and preference.ticket.current()
+                    and (preference.controller is None or preference.controller.current(self.owner.manager))
+                ),
             ) is True
             if not preference.committed:
                 outcome = "not_applied"
