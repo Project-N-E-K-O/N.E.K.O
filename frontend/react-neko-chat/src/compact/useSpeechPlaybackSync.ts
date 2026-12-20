@@ -5,6 +5,9 @@ const SPEECH_PLAYBACK_CHANNEL_NAME = 'neko_speech_playback_channel';
 
 export type SpeechPlaybackState = {
   active: boolean;
+  // While inactive: the turn's voice is over, rather than in a gap between two
+  // bursts of audio.
+  ended?: boolean;
   turnId?: string | null;
   playbackTurnId?: string | null;
   speechId?: string | null;
@@ -38,6 +41,7 @@ export function useSpeechPlaybackSync(isCompactSurface: boolean) {
       const playbackEndAudioTime = Number(state.playbackEndAudioTime);
       return {
         active: !!state.active,
+        ended: state.ended === true,
         turnId: state.turnId ? String(state.turnId) : null,
         playbackTurnId: state.playbackTurnId ? String(state.playbackTurnId) : null,
         speechId: state.speechId ? String(state.speechId) : null,

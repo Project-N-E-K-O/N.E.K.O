@@ -731,9 +731,10 @@ describe('compact speech and captions', () => {
   const sendCaption = (turnId: string, text: string) => window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
     detail: { turnId, segmentId: `${turnId}:segment:1`, text },
   }));
-  const sendPlayback = (turnId: string, active: boolean) => window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
+  const sendPlayback = (turnId: string, active: boolean, ended = !active) => window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
     detail: {
       active,
+      ended,
       turnId,
       playbackTurnId: turnId,
       audioContextTime: active ? 0 : 1,
@@ -768,6 +769,108 @@ describe('compact speech and captions', () => {
       const revealed = visible().length - firstPart.length;
       expect(revealed).toBeGreaterThanOrEqual(7);
       expect(revealed).toBeLessThanOrEqual(8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['compact', 'minimized'] as const)('keeps its pace through a gap in the voice and shows the rest only when she is through (%s)', async (surface) => {
+    vi.useFakeTimers();
+    const turnId = `compact-voice-gap-${surface}`;
+    try {
+      const { container, rerender } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      const show = (mode: 'compact' | 'minimized') => rerender(<App chatSurfaceMode={mode} composerHidden messages={[]} />);
+      const run = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        sendCaption(turnId, DENSE_CAPTION.slice(0, 100));
+      });
+      show(surface);
+      act(() => { sendPlayback(turnId, true); });
+      await run(1000);
+      // 下一句还没合成出来，声音断了一秒；这期间又来了字
+      act(() => { sendPlayback(turnId, false, false); });
+      await run(500);
+      act(() => { sendCaption(turnId, DENSE_CAPTION.slice(0, 140)); });
+      await run(500);
+      act(() => { sendPlayback(turnId, true); });
+      await run(1000);
+      show('compact');
+      expect(visible().length).toBeGreaterThanOrEqual(22);
+      expect(visible().length).toBeLessThanOrEqual(24);
+
+      // 又断了一下，这次后面没有了，过一会儿才知道
+      show(surface);
+      act(() => { sendPlayback(turnId, false, false); });
+      await run(250);
+      act(() => { sendCaption(turnId, DENSE_CAPTION.slice(0, 160)); });
+      await run(250);
+      show('compact');
+      expect(visible().length).toBeLessThanOrEqual(28);
+      show(surface);
+      act(() => { sendPlayback(turnId, false); });
+      await run(50);
+      show('compact');
+      expect(visible()).toBe(DENSE_CAPTION.slice(0, 160));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the rest when audio that names no turn stops, since nothing will say it has ended', async () => {
+    vi.useFakeTimers();
+    const text = DENSE_CAPTION.slice(0, 60);
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId: 'compact-nameless-voice', source: 'test' } }));
+        sendCaption('compact-nameless-voice', text);
+        sendPlayback('', true);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(visible().length).toBeGreaterThanOrEqual(7);
+      expect(visible().length).toBeLessThanOrEqual(8);
+      act(() => { sendPlayback('', false, false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(visible()).toBe(text);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps its pace when a new bubble joins the turn in a gap, and still finishes with her voice', async () => {
+    vi.useFakeTimers();
+    const turnId = 'compact-gap-then-bubble';
+    const firstText = DENSE_CAPTION.slice(0, 60);
+    const secondText = DENSE_CAPTION.slice(60, 120);
+    const bubble = (id: string, text: string, status: 'streaming' | 'sent') => parseChatMessage({
+      id, role: 'assistant', author: 'Neko', time: '10:01', createdAt: 2, turnId, blocks: [{ type: 'text', text }], status,
+    });
+    try {
+      const { container, rerender } = render(
+        <App chatSurfaceMode="compact" composerHidden messages={[bubble('gap-bubble-1', firstText, 'streaming')]} />,
+      );
+      const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      act(() => { sendPlayback(turnId, true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      act(() => {
+        sendPlayback(turnId, false, false);
+        rerender(
+          <App
+            chatSurfaceMode="compact"
+            composerHidden
+            messages={[bubble('gap-bubble-1', firstText, 'sent'), bubble('gap-bubble-2', secondText, 'streaming')]}
+          />,
+        );
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(visible().length).toBeGreaterThanOrEqual(14);
+      expect(visible().length).toBeLessThanOrEqual(16);
+      act(() => { sendPlayback(turnId, false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(visible()).toBe(`${firstText} ${secondText}`);
     } finally {
       vi.useRealTimers();
     }
