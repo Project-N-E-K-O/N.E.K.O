@@ -624,6 +624,38 @@ test('a fast voice does not make her skip what the chat bar had not shown yet', 
     assert.ok(at >= 0 && shown >= 14 && shown <= 20, `${shown}: ${page.said()}`);
 });
 
+test('text that keeps coming while she speaks does not push the place to go on from ahead', async (t) => {
+    const page = await ready(t, { folded: false });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG.slice(0, 40) });
+    page.speak('t1', 10);      // 4 characters a second for what has arrived so far
+    await page.clock.run(5000);
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.fold(true);
+    await page.clock.run(60);
+    const at = LONG.indexOf(page.lines().join(''));
+    const shown = at + page.said().length;
+    assert.ok(at >= 0 && shown >= 17 && shown <= 23, `${shown}: ${page.said()}`);
+});
+
+test('a mark that joins the full stop before it stays with it, also when it arrives later', async (t) => {
+    for (const mark of ['\uFE0F\u20E3', '\u1AB0', '\u200D']) {
+        const page = await ready(t);
+        page.fire('neko-assistant-turn-start', { turnId: 't1' });
+        page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+        page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: 'Wow!' });
+        await page.clock.run(400);
+        const seen = new Set();
+        page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: `Wow!${mark} That is quite something to look at.` });
+        page.fire('neko-assistant-turn-end', { turnId: 't1' });
+        for (let i = 0; i < 80 && page.visible(); i += 1) {
+            seen.add(page.lines()[0]);
+            await page.clock.run(100);
+        }
+        assert.ok(seen.size >= 2 && ![...seen].some((row) => row.startsWith(mark)), JSON.stringify([...seen]));
+    }
+});
+
 test('more words for a turn that is just being put away bring it back', async (t) => {
     const page = await ready(t);
     page.fire('neko-assistant-turn-start', { turnId: 't1' });

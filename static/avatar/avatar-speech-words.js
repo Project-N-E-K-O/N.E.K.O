@@ -187,12 +187,13 @@
     }
 
     // 一句话到哪里算完。中文标点见到就算；英文句点后面得是空白或者整段的末尾（3.5、a.com 不算），「1. 」这种编号也不算
-    const JOINED = '\\uFE0E\\uFE0F\\u20E3\\u0300-\\u036F';      // 和前一个字符合成一个字的记号：跟着标点走，不落到下一页开头
+    const JOINED = '\\p{M}\\u200D';      // 和前一个字符合成一个字的记号：跟着标点走，不落到下一页开头
+    const STARTS_JOINED = new RegExp(`^[${JOINED}]`, 'u');
     const CLOSERS = `"'”’」』）)\\]${JOINED}`;
     const SENTENCE_END = `(?:\\.+|[。！？；!?;…]+)[${CLOSERS}]*(?=\\s|$)|[。！？；!?;…]+[”’」』）)${JOINED}]*`;
-    const SENTENCES = new RegExp(`(?:\\d{3,}|\\d{1,2}\\.\\s|(?!${SENTENCE_END})[\\s\\S])+(?:${SENTENCE_END})?\\s*|(?:${SENTENCE_END})\\s*`, 'g');
+    const SENTENCES = new RegExp(`(?:\\d{3,}|\\d{1,2}\\.\\s|(?!${SENTENCE_END})[\\s\\S])+(?:${SENTENCE_END})?\\s*|(?:${SENTENCE_END})\\s*`, 'gu');
     // 字还没到齐时，末尾的英文句点先不算：后面可能接着数字。等到空白来了才算
-    const FINISHED = new RegExp(`(?:[。！？；!?;…][${CLOSERS}]*|\\.[${CLOSERS}]*\\s)\\s*$`);
+    const FINISHED = new RegExp(`(?:[。！？；!?;…][${CLOSERS}]*|\\.[${CLOSERS}]*\\s)\\s*$`, 'u');
     const isFinished = (text) => FINISHED.test(text) && !/^\s*\d{1,2}\.\s*$/.test(text);
     const CLAUSES = /[^，、：,:]+[，、：,:]*\s*|[，、：,:]+\s*/g;
 
@@ -403,8 +404,10 @@
             // 已经翻到的页不动，只排它后面的字。正看着的那一页排到了最后、话还没说完时例外：跟着往下长
             const seen = st.pages.slice(0, st.pageAt + 1);
             const last = seen[seen.length - 1];
-            const growing = last && seen.length === st.pages.length && !isFinished(last.lines.join('')) ? seen.pop() : null;
             let at = seen.reduce((n, page) => n + page.length, 0);
+            const unfinished = last && (!isFinished(last.lines.join('')) || STARTS_JOINED.test(paragraphs.join('').slice(at)));
+            const growing = unfinished && seen.length === st.pages.length ? seen.pop() : null;
+            if (growing) at -= growing.length;
             let skip = at;
             let rest = paragraphs.map((text) => {
                 const cut = Math.min(skip, text.length);
@@ -686,16 +689,12 @@
                     schedule();
                 }
             },
-            /** 中途才轮到头边来写（聊天条刚收成球）：从聊天条露到的地方接着；没有声音的，从第 walked 个字接着。 */
+            /** 中途才轮到头边来写（聊天条刚收成球）：从聊天条露到的第 walked 个字接着。 */
             catchUp(walked) {
-                const playback = playbackNow();
                 // 按这一轮已经到了的全文算，不按排好的那几页：没写完的那句还没排，走到它跟前才排（readyParagraphs）
                 const length = st.segments.reduce((n, segment) => n + segment.text.length, 0);
-                // 声音念得再快，聊天条也按每秒最多这么多字露；这里用同一条算法，接上的就是条里刚露到的地方，不跳过没露的
-                st.shown = Math.floor(Math.max(0, Math.min(length, playback && playback.duration > 0.05
-                    ? length * (playback.time - playback.start) / Math.max(playback.duration, length / TIMING.maxCharsPerSecond)
-                    : Number(walked) || 0)));
-                if (!playback && st.shown > 0) st.silent = true;
+                st.shown = Math.floor(Math.max(0, Math.min(length, Number(walked) || 0)));
+                if (!playbackNow() && st.shown > 0) st.silent = true;
                 layout();
                 if (!st.total) return;
                 st.shown = Math.min(st.total, st.shown);
