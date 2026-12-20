@@ -28,7 +28,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
     monkeypatch.setattr(composition, "install", install_game.install)
     manager = SimpleNamespace(
         lanlan_name="A", user_language="zh-CN", send_status=AsyncMock(),
-        session=object(), websocket=Mock(send_json=AsyncMock()),
+        session=object(), websocket=Mock(send_json=AsyncMock(), _neko_action_scope="controller"),
         lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}},
         _config_manager=SimpleNamespace(app_docs_dir=tmp_path),
     )

@@ -51,7 +51,7 @@ async def project(tmp_path, monkeypatch, work_clock):
     manager = _make_callback_media_manager(_make_offline_session_for_callback_media())
     manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
     manager.user_language = "zh-CN"
-    manager.websocket = SimpleNamespace(send_json=AsyncMock())
+    manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")
     monkeypatch.setattr(action_confirm, "is_remote_backend_deployment", lambda: False)
     owner = _owner(monkeypatch, manager)
     expression.install(owner)
@@ -79,7 +79,7 @@ async def answer_stage_offer(owner, choice="yes"):
     assert card and card.delivered
     return await action_confirm.answer(
         card.task_id, {"question_id": card.id, "choice": choice},
-        {owner.manager.lanlan_name: owner.manager},
+        {owner.manager.lanlan_name: owner.manager}, action_scope="controller",
     )
 
 
@@ -429,7 +429,8 @@ async def test_goal_change_needs_an_actual_click_and_a_current_target(project):
     assert card.delivered
     _say(owner, READ)
     assert await action_confirm.answer(
-        card.task_id, {"question_id": card.id, "choice": "yes"}, {owner.manager.lanlan_name: owner.manager},
+        card.task_id, {"question_id": card.id, "choice": "yes"},
+        {owner.manager.lanlan_name: owner.manager}, action_scope="controller",
     ) == "not_taken"
     assert book.saved_stage_goal().pending
 
@@ -490,7 +491,8 @@ async def test_leaving_and_returning_to_work_expires_an_old_stage_card(project):
     life.desk.select("leisure")
     life.desk.select("work")
     assert await action_confirm.answer(
-        card.task_id, {"question_id": card.id, "choice": "yes"}, {owner.manager.lanlan_name: owner.manager},
+        card.task_id, {"question_id": card.id, "choice": "yes"},
+        {owner.manager.lanlan_name: owner.manager}, action_scope="controller",
     ) == "not_taken"
     await life.settle()
     assert not life.work.goal.pending

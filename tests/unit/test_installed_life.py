@@ -36,7 +36,7 @@ def desk(tmp_path, monkeypatch):
         owner.manager._config_manager = SimpleNamespace(app_docs_dir=root)
         owner.manager.render_chat_blocks = AsyncMock(return_value=True)
         owner.manager.session = object()
-        owner.manager.websocket = SimpleNamespace(send_json=AsyncMock())
+        owner.manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")
         install_life.install(owner)
         life = owner.component("life")
         life.today = lambda: day[0]
@@ -50,10 +50,10 @@ async def _answer(owner, choice="yes"):
     managers = {manager.lanlan_name: manager}
     await owner.component("life").settle()
     await asyncio.sleep(0)  # Let the mock page receive the question.
-    frame, = action_confirm.waiting_rows(managers)
+    frame, = action_confirm.waiting_rows(managers, action_scope="controller")
     return await action_confirm.answer(frame["task_id"], {
         "question_id": frame["question_id"], "choice": choice,
-    }, managers)
+    }, managers, action_scope="controller")
 
 
 async def _show(owner, text):
@@ -334,7 +334,9 @@ async def test_compound_feedback_needs_one_click_for_both_scopes(desk):
             _say(owner, "下次蓝色，字别挡猫脸，以后的歌单封面标题温柔一点")
             await studio.settle()
             assert not ledger.preferences()
-            question, = action_confirm.waiting_rows({owner.manager.lanlan_name: owner.manager})
+            question, = action_confirm.waiting_rows(
+                {owner.manager.lanlan_name: owner.manager}, action_scope="controller",
+            )
             body = question["question"]["question"]
             assert "蓝色" in body and "温柔" in body
             assert await _answer(owner, choice) == ("declined" if choice == "no" else "applied")

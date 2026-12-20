@@ -13,14 +13,14 @@ This module keeps the roster per character name in a module-level dict (like
 saving character settings rebuilds the manager and carries over only its
 ``websocket`` field.
 
-Single-terminal guarantee: with one connection nothing here sends a message,
-installs a send hook or starts a task. The router keeps its historical
-behaviour byte for byte (a same-page reconnect still takes over at once).
+A single terminal keeps the original path by default. With role actions
+enabled, each grant of input control sends one private action_scope frame
+on the controlling socket. No mirror or polling is needed for this.
 
-Wire protocol (all new frames appear only with two or more terminals):
+Wire protocol (other control frames require two or more terminals):
 
 * server -> terminal: ``{"type": "terminal_control", "event": ...}`` with
-  ``event`` one of ``role`` (``role``: ``readonly`` / ``controller``, optional
+  ``event`` one of ``action_scope`` (controller only), ``role`` (``role``: ``readonly`` / ``controller``, optional
   ``tid``), ``check`` (``check_id``, ``phase``: ``request`` / ``final``),
   ``check_cancel``, ``handover_pending``, ``handover_cleared``, ``queue``
   (``state``: ``queued`` / ``confirming``) and ``denied`` (``reason``:
@@ -50,6 +50,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from config.session_settings import role_runtime_enabled
 from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 
@@ -352,6 +353,21 @@ def _send_control(terminal: Terminal | None, event: str, **fields: Any) -> None:
         _enqueue(terminal, _control_frame(event, **fields))
 
 
+def _grant_action_scope(terminal: Terminal) -> None:
+    # Page stamps are public routing data. Keep the confirmation scope on
+    # the controlling connection only, rotating even on same-page handover.
+    if not role_runtime_enabled():
+        return
+    scope = uuid.uuid4().hex
+    terminal.websocket._neko_action_scope = scope
+    _send_control(terminal, "action_scope", action_scope=scope)
+
+
+def _end_action_scope(terminal: Terminal) -> None:
+    if getattr(terminal.websocket, "_neko_action_scope", None):
+        terminal.websocket._neko_action_scope = ""
+
+
 async def _pump(terminal: Terminal) -> None:
     _in_pump.set(True)
     queue = terminal.queue
@@ -361,6 +377,10 @@ async def _pump(terminal: Terminal) -> None:
             return
         try:
             await asyncio.wait_for(terminal.websocket.send_text(text), SEND_TIMEOUT_S)
+            # A one-off grant needs no idle sender on a single window.
+            if terminal.role == ROLE_CONTROLLER and queue.empty() and role_runtime_enabled():
+                _drop_queue(terminal, queue)
+                return
         except asyncio.TimeoutError:
             if terminal.role == ROLE_READONLY:
                 _kick(terminal, "send timeout")
@@ -770,6 +790,7 @@ def admit(
 
     if terminal.role == ROLE_CONTROLLER:
         if takeover_from is not None:
+            _end_action_scope(takeover_from)
             takeover_from.role = ROLE_SUPERSEDED
             _stop_pump(takeover_from)
             if takeover_from in roster.terminals:
@@ -780,6 +801,7 @@ def admit(
             # without a pid cannot be told apart, so it does not.
             _clear_opening(roster)
         roster.holder = terminal
+        _grant_action_scope(terminal)
         _cancel_reservation(roster)
         if roster.readers():
             _install_mirror(roster, websocket)
@@ -841,6 +863,7 @@ def depart(terminal: Terminal | None) -> Departure | None:
         return None
     roster = _rosters.get(terminal.lanlan_name)
     was_role = terminal.role
+    _end_action_scope(terminal)
     if roster is None:
         terminal.role = ROLE_GONE
         return Departure(terminal, was_readonly=(was_role in (ROLE_READONLY, ROLE_CLOSING, ROLE_GONE)
@@ -1585,6 +1608,7 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
         _install_mirror(roster, new.websocket)
         demoted = previous is not None and previous.role == ROLE_CONTROLLER
         if demoted:
+            _end_action_scope(previous)
             previous.role = ROLE_READONLY
             _send_control(previous, "role", role=ROLE_READONLY)
             # The demoted page stops its audio, but its voice_play_end is now
@@ -1593,6 +1617,7 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
             # and played nothing, so this only ends the old page's playback.
             _end_playback(roster, manager)
         _send_control(new, "role", role=ROLE_CONTROLLER)
+        _grant_action_scope(new)
         for terminal in dropped:
             _send_control(terminal, "denied", reason="another_request")
         logger.info("[%s] input control handed to another terminal (%d read-only)",

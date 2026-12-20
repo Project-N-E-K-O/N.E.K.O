@@ -22,7 +22,7 @@ def match(chat, monkeypatch):
     active = {}
     monkeypatch.setattr(game_route_state, "_game_route_states", active)
     manager.user_language = "zh-CN"
-    manager.websocket = Mock(send_json=AsyncMock())
+    manager.websocket = Mock(send_json=AsyncMock(), _neko_action_scope="controller")
 
     def start(game="badminton", activation="first"):
         active.clear()
@@ -40,7 +40,7 @@ async def pending_question(owner):
     await asyncio.sleep(0)
     manager = owner.manager
     managers = {manager.lanlan_name: manager}
-    frame, = action_confirm.waiting_rows(managers)
+    frame, = action_confirm.waiting_rows(managers, action_scope="controller")
     assert frame["question"]["question"]
     return frame
 
@@ -50,7 +50,7 @@ async def answer(owner, choice="yes", *, frame=None):
     manager = owner.manager
     return await action_confirm.answer(
         frame["task_id"], {"question_id": frame["question_id"], "choice": choice},
-        {manager.lanlan_name: manager},
+        {manager.lanlan_name: manager}, action_scope="controller",
     )
 
 

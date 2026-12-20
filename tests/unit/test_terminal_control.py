@@ -352,6 +352,49 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
 
 
 @pytest.mark.asyncio
+async def test_action_scope_follows_control_not_the_shared_page_stamp(monkeypatch) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    try:
+        await _settle()
+        assert len(a.control("action_scope")) == 1
+        first = a.control("action_scope")[0]["action_scope"]
+        assert first and first != a.query_params["pid"]
+        assert not b.control("action_scope")
+        await _hand_over(a, b)
+        await _until(lambda: bool(b.control("action_scope")))
+        second = b.control("action_scope")[0]["action_scope"]
+        assert second and second != first
+        assert manager.websocket is b and not a._neko_action_scope
+        await _hand_over(b, a)
+        await _until(lambda: len(a.control("action_scope")) == 2)
+        assert a.control("action_scope")[-1]["action_scope"] not in (first, second)
+        assert not b._neko_action_scope
+    finally:
+        await _close((a, a_task), (b, b_task))
+    assert not a._neko_action_scope
+
+
+@pytest.mark.asyncio
+async def test_action_scope_rotates_on_same_page_reconnect(monkeypatch) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager = _Manager()
+    _install(monkeypatch, manager)
+    original, again = _LiveSocket("tid-a", "pid-a"), _LiveSocket("tid-a", "pid-a")
+    first_task = _connect(original)
+    await _until(lambda: bool(original.control("action_scope")))
+    initial = original.control("action_scope")[0]["action_scope"]
+    next_task = _connect(again)
+    try:
+        await _until(lambda: bool(again.control("action_scope")))
+        assert again.control("action_scope")[0]["action_scope"] != initial
+        assert not original._neko_action_scope
+        assert manager.websocket is again
+    finally:
+        await _close((original, first_task), (again, next_task))
+
+
+@pytest.mark.asyncio
 async def test_role_confirmation_stays_on_controller_socket(monkeypatch) -> None:
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
     try:

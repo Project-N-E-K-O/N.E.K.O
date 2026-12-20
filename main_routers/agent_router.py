@@ -1330,11 +1330,11 @@ def _is_any_agent_enabled() -> bool:
     return False
 
 
-_TerminalPid = Annotated[str, Header(alias="X-Neko-Terminal-Pid")]
+_ActionScope = Annotated[str, Header(alias="X-Neko-Action-Scope")]
 
 
 @router.get('/questions')
-async def proxy_questions(local_only: bool = False, terminal_pid: _TerminalPid = ""):
+async def proxy_questions(local_only: bool = False, action_scope: _ActionScope = ""):
     """Return what NekoPower commissions ask the user right now, for the chat window to show.
 
     A page that opens, or comes back after its connection was away, missed
@@ -1346,10 +1346,9 @@ async def proxy_questions(local_only: bool = False, terminal_pid: _TerminalPid =
     cards without querying the agent process.
     """
     local_rows = nekopower_enable.waiting_rows() + _waiting_self_settings_rows()
-    # Without a page identity the original socket still gets its question,
-    # but the shared HTTP snapshot must not advertise it to other terminals.
-    if terminal_pid:
-        local_rows += action_confirm.waiting_rows(_confirmation_managers(), terminal_pid=terminal_pid)
+    # Never use a public page stamp to select a role confirmation.
+    if action_scope:
+        local_rows += action_confirm.waiting_rows(_confirmation_managers(), action_scope=action_scope)
     if local_only:
         return {"questions": local_rows}
 
@@ -1555,7 +1554,7 @@ async def _answer_self_settings_card(task_id: str, payload: dict):
 
 @router.post('/commissions/{commission_id}/answer')
 async def proxy_commission_answer(
-    commission_id: str, payload: dict = Body(...), terminal_pid: _TerminalPid = "",
+    commission_id: str, payload: dict = Body(...), action_scope: _ActionScope = "",
 ):
     """Give the user's answer to a NekoPower commission that waits for one, as the console pages do.
 
@@ -1572,7 +1571,7 @@ async def proxy_commission_answer(
     """
     if action_confirm.is_task_id(commission_id):
         result = await action_confirm.answer(
-            commission_id, payload, _confirmation_managers(), terminal_pid=terminal_pid,
+            commission_id, payload, _confirmation_managers(), action_scope=action_scope,
         )
         if result in ("applied", "declined"):
             return {"success": True, "applied": result == "applied"}

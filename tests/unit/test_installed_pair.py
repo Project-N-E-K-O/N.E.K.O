@@ -41,7 +41,7 @@ async def test_adopt_both_compare_at_rest_and_cancel(desk, monkeypatch):
     open_role, _, now, _ = desk
     owner, life = open_role()
     owner.manager.session = object()
-    owner.manager.websocket = SimpleNamespace(send_json=AsyncMock())
+    owner.manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")
     monkeypatch.setattr(action_confirm, "is_remote_backend_deployment", lambda: False)
     install_stage.install(owner)
 

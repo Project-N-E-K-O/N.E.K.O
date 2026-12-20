@@ -22,7 +22,8 @@ async def roles(monkeypatch):
     for name in ("A", "B"):
         managers[name] = manager = SimpleNamespace(
             lanlan_name=name, lanlan_basic_config={name: {"_reserved": {"character_uid": name.lower() * 32}}},
-            session=object(), websocket=AsyncMock(query_params={"pid": "page-a"}), user_language="en",
+            session=object(), websocket=AsyncMock(query_params={"pid": "page-a"}, _neko_action_scope=f"scope-{name}"),
+            user_language="en",
             apply=AsyncMock(return_value=True), target_revision=1,
         )
         runtime.get_runtime(manager)
@@ -56,40 +57,56 @@ async def _ask(manager):
     return opening
 
 
-async def _reply(frame, *, terminal_pid="page-a", **kwargs):
+async def _reply(frame, *, action_scope=None, **kwargs):
+    if action_scope is None:
+        action_scope = frame["action_scope"]
     return await agent_router.proxy_commission_answer(
-        frame["task_id"], {"question_id": frame["question_id"], **kwargs}, terminal_pid=terminal_pid,
+        frame["task_id"], {"question_id": frame["question_id"], **kwargs}, action_scope=action_scope,
     )
 
 
-async def _waiting(terminal_pid="page-a"):
-    snapshot = await agent_router.proxy_questions(local_only=True, terminal_pid=terminal_pid)
+def _row(frame):
+    return {key: value for key, value in frame.items() if key != "action_scope"}
+
+
+async def _waiting(action_scope="scope-A"):
+    snapshot = await agent_router.proxy_questions(local_only=True, action_scope=action_scope)
     return [row for row in snapshot["questions"] if action_confirm.is_task_id(row["task_id"])]
 
 
 async def test_only_originating_page_can_sync_or_answer_even_for_the_same_role(roles):
     a = roles["A"]
     frame = await _ask(a)
-    assert frame["terminal_pid"] == "page-a"
-    for other in ("page-b", ""):
+    assert frame["action_scope"] == "scope-A"
+    for other in ("page-a", "scope-B", ""):
         assert not await _waiting(other)
         for choice in ("no", "yes"):
-            response = await _reply(frame, choice=choice, terminal_pid=other)
+            response = await _reply(frame, choice=choice, action_scope=other)
             assert response.status_code == 409
             assert json.loads(response.body)["detail"]["code"] == "not_taken"
-    assert await _waiting() == [frame]
+    assert await _waiting() == [_row(frame)]
     a.apply.assert_not_awaited()
     assert await _reply(frame, choice="yes") == {"success": True, "applied": True}
     a.apply.assert_awaited_once_with()
 
 
-async def test_unlabelled_socket_keeps_its_direct_question_out_of_http_snapshots(roles):
+async def test_no_question_without_a_current_controller_grant(roles):
+    a = roles["A"]
+    a.websocket._neko_action_scope = ""
+    assert not _offer(a)
+    assert not action_confirm.pending(a._role_runtime)
+    a.websocket.send_json.assert_not_awaited()
+    a.apply.assert_not_awaited()
+
+
+async def test_unlabelled_socket_uses_its_own_scope(roles):
     a = roles["A"]
     a.websocket.query_params = {}
     frame = await _ask(a)
     assert not await _waiting("")
-    assert not await _waiting("page-b")
-    assert await _reply(frame, terminal_pid="", choice="no") == {"success": True, "applied": False}
+    assert await _waiting() == [_row(frame)]
+    assert (await _reply(frame, action_scope="", choice="no")).status_code == 409
+    assert await _reply(frame, choice="no") == {"success": True, "applied": False}
     a.apply.assert_not_awaited()
 
 
@@ -98,7 +115,8 @@ async def test_independent_roles_one_card_per_turn_one_click_only(roles):
     first, second = await _ask(a), await _ask(b)
     assert not _offer(a)
     assert action_confirm.pending(a._role_runtime)
-    assert await _waiting() == [first, second]
+    assert await _waiting() == [_row(first)]
+    assert await _waiting("scope-B") == [_row(second)]
     wrong = await _reply(first, question_id=second["question_id"], choice="yes")
     assert wrong.status_code == 409
     a.apply.assert_not_awaited()
@@ -106,11 +124,24 @@ async def test_independent_roles_one_card_per_turn_one_click_only(roles):
     assert ok == {"success": True, "applied": True}
     assert duplicate.status_code == 409
     a.apply.assert_awaited_once_with()
-    assert await _waiting() == [second]
+    assert not await _waiting()
+    assert await _waiting("scope-B") == [_row(second)]
     assert await _reply(second, choice="no") == {"success": True, "applied": False}
     b.apply.assert_not_awaited()
     assert not action_confirm.pending(b._role_runtime)
-    assert not await _waiting()
+    assert not await _waiting("scope-B")
+
+
+async def test_action_scope_renewal_does_not_revive_a_previous_card(roles):
+    a = roles["A"]
+    frame = await _ask(a)
+    a.websocket._neko_action_scope = "renewed"
+    assert (await _reply(frame, choice="yes")).status_code == 409
+    a.apply.assert_not_awaited()
+    fresh = await _ask(a)
+    assert await _waiting("renewed") == [_row(fresh)]
+    assert await _reply(fresh, choice="yes") == {"success": True, "applied": True}
+    a.apply.assert_awaited_once_with()
 
 
 @pytest.mark.parametrize("reply", [
@@ -200,7 +231,7 @@ async def test_sync_during_send_never_approves_an_undelivered_card(roles, monkey
         monkeypatch.setattr(action_confirm, "CARD_SECONDS", 0.05)
     a.websocket.send_json.side_effect = send
     frame = await _ask(a)
-    assert await _waiting() == [frame]
+    assert await _waiting() == [_row(frame)]
     job = action_confirm._open[frame["task_id"]].job
     early = await _reply(frame, choice="yes")
     assert early.status_code == 409 and json.loads(early.body)["detail"]["code"] == "approval_conflict"

@@ -42,6 +42,11 @@ class _Inbox:
             self.interrupt()
 
 
+def _scope(controller) -> str:
+    value = getattr(controller, "_neko_action_scope", None)
+    return value if isinstance(value, str) else ""
+
+
 class _Question:
     def __init__(self, owner, question, callback, current):
         self.manager = manager = owner.manager
@@ -49,10 +54,7 @@ class _Question:
         self.name = manager.lanlan_name
         self.language = getattr(manager, "user_language", None)
         self.controller = manager.websocket
-        # Per-page routing identity already used by the terminal roster. A
-        # duplicated tab can share tid, but gets its own pid.
-        params = getattr(self.controller, "query_params", None)
-        self.terminal_pid = params.get("pid", "") if isinstance(params, Mapping) else ""
+        self.action_scope = _scope(self.controller)
         self.session = manager.session
         self.task_id = _PREFIX + uuid4().hex
         self.id = uuid4().hex
@@ -69,6 +71,7 @@ class _Question:
             return (
                 self.ticket.current() and not is_remote_backend_deployment()
                 and getattr(mgr, "websocket", None) is self.controller
+                and self.action_scope == _scope(self.controller)
                 and getattr(mgr, "session", None) is self.session and mgr.lanlan_name == self.name
                 and getattr(mgr, "user_language", None) == self.language
                 and self.current() is True
@@ -82,7 +85,6 @@ class _Question:
             question_id=self.id,
             title=self.name,
             lanlan_name=self.name,
-            terminal_pid=self.terminal_pid,
             question=None if closed else {
                 "id": self.id, "kind": "confirmation", "title_key": "common.confirm",
                 "question": self.question,
@@ -98,7 +100,9 @@ class _Question:
             if not self.same_target():
                 return
             async with asyncio.timeout_at(self.deadline):
-                await self.controller.send_json(self.frame())
+                # Only a direct frame can seed a desktop view. List results,
+                # history and close events never carry a grant.
+                await self.controller.send_json({**self.frame(), "action_scope": self.action_scope})
                 if self.same_target():
                     self.delivered = True
                     await self.closed.wait()
@@ -138,7 +142,7 @@ def offer(
             or getattr(owner.manager, "session", None) is None):
         return False
     card = _Question(owner, question, callback, current)
-    if card.ticket.owner is not owner or not card.same_target():
+    if not card.action_scope or card.ticket.owner is not owner or not card.same_target():
         return False
     inbox = owner.component("action_confirmation") or owner.attach("action_confirmation", _Inbox())
     if inbox.revision >= owner.input_revision:
@@ -169,17 +173,17 @@ def _waiting(card: _Question, managers) -> bool:
     return not card.closed.is_set()
 
 
-def waiting_rows(managers, *, terminal_pid: str = "") -> list[dict]:
+def waiting_rows(managers, *, action_scope: str) -> list[dict]:
     # Include a frame still being written. Otherwise reconnect sync closes a
     # question already visible to the page before its write completes.
     return [card.frame() for card in list(_open.values())
-            if card.terminal_pid == terminal_pid and _waiting(card, managers)]
+            if card.action_scope == action_scope and _waiting(card, managers)]
 
 
-async def answer(task_id: str, payload: dict, managers, *, terminal_pid: str = "") -> str:
+async def answer(task_id: str, payload: dict, managers, *, action_scope: str) -> str:
     """Take the exact click once. No request text, arguments or retargeting."""
     card = _open.get(task_id)
-    if (card is None or card.terminal_pid != terminal_pid
+    if (card is None or card.action_scope != action_scope
             or payload.get("question_id") != card.id or not _waiting(card, managers)):
         return "not_taken"
     if not card.delivered:

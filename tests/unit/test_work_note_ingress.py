@@ -34,7 +34,7 @@ async def desk(monkeypatch, tmp_path):
     manager.lanlan_basic_config = {manager.lanlan_name: profile}
     manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
     manager.user_language = "zh-CN"
-    manager.websocket = SimpleNamespace(send_json=AsyncMock())
+    manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")
     monkeypatch.setattr(install_work.work_note.action_confirm, "is_remote_backend_deployment", lambda: False)
     manager._start_turn_context = Mock(return_value=None)
     manager._collect_turn_context = AsyncMock(return_value=None)
@@ -76,11 +76,12 @@ async def propose(owner, text):
     # Let the background card finish its synchronous mock send.
     await asyncio.sleep(0)
     managers = {manager.lanlan_name: manager}
-    frame, = action_confirm.waiting_rows(managers)
+    frame, = action_confirm.waiting_rows(managers, action_scope="controller")
 
     async def answer(choice="yes"):
         return await action_confirm.answer(
-            frame["task_id"], {"question_id": frame["question_id"], "choice": choice}, managers,
+            frame["task_id"], {"question_id": frame["question_id"], "choice": choice},
+            managers, action_scope="controller",
         )
 
     return frame["question"]["question"], answer

@@ -361,7 +361,7 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
             notified.set()
 
     manager.websocket = Mock(client_state=WebSocketState.CONNECTED, send_text=AsyncMock(side_effect=receive),
-                             send_json=AsyncMock())
+                             send_json=AsyncMock(), _neko_action_scope="controller")
     del manager.send_status  # Exercise the actual status envelope.
     store = Mock(return_value=False)
     monkeypatch.setattr(game_hint_preferences, "set", store)
@@ -518,7 +518,7 @@ async def test_dropped_save_card_after_language_change_reports_once_without_repl
 
     send, model = playing
     manager = chat.manager
-    manager.websocket = Mock(client_state=WebSocketState.CONNECTED)
+    manager.websocket = Mock(client_state=WebSocketState.CONNECTED, _neko_action_scope="controller")
     page = await send("打开游戏手册")
     write = Mock(wraps=game_library._bookmark)
     monkeypatch.setattr(game_library, "_bookmark", write)
