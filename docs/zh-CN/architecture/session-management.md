@@ -89,7 +89,7 @@ WebSocket 断连调用 `cleanup(expected_websocket=...)`。服务器主动关闭
 
 ## 翻译是独立服务
 
-字幕和角色资料翻译在 `utils/language_utils.py` 中实现，并通过 `/translate` 等路由暴露；它不是 `LLMSessionManager` 的阶段。
+字幕翻译在 `utils/language_utils.py` 中实现，并通过 `/translate` 等路由暴露；它不是 `LLMSessionManager` 的阶段。
 
 降级顺序取决于地区：
 

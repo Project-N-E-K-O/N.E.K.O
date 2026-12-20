@@ -624,7 +624,7 @@ def _flatten_catgirl_for_response(catgirl_data: dict) -> dict:
     data = copy.deepcopy(catgirl_data)
     _sync_catgirl_field_order(data)
     if identity := legacy_card_identity(catgirl_data):
-        # Only the response copy carries this version. Translation happens later.
+        # Only the response copy carries this version.
         data["_reserved"]["delete_revision"] = identity[1]
     return flatten_reserved(data)
 
