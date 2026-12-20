@@ -650,11 +650,12 @@ async def test_ticket_fixed_and_temporal_claims_are_checked(servers, claim, valu
 
 
 @pytest.mark.asyncio
-async def test_invite_code_never_reaches_the_httpx_request_log(servers, caplog):
-    with caplog.at_level(logging.INFO, logger="httpx"):
-        logging.getLogger("httpx").info('HTTP Request: GET %s "HTTP/1.1 200 OK"',
+@pytest.mark.parametrize("logger_name", ["httpx2", "httpx"])
+async def test_invite_code_never_reaches_the_httpx_request_log(servers, caplog, logger_name):
+    with caplog.at_level(logging.INFO, logger=logger_name):
+        logging.getLogger(logger_name).info('HTTP Request: GET %s "HTTP/1.1 200 OK"',
                                         f"{BASE}/api/visit/invites/{INVITE}/preview")
-        logging.getLogger("httpx").info('HTTP Request: GET %s "HTTP/1.1 200 OK"', f"{BASE}/api/visit/pubkeys")
+        logging.getLogger(logger_name).info('HTTP Request: GET %s "HTTP/1.1 200 OK"', f"{BASE}/api/visit/pubkeys")
     assert INVITE not in caplog.text
     assert "/api/visit/pubkeys" in caplog.text
 
