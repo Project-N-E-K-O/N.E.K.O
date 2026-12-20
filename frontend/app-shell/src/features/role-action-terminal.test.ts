@@ -109,6 +109,80 @@ describe('desktop role confirmation routing', () => {
     }
   });
 
+  it.each([true, false])('keeps a restored question while the pet is late, then reconciles waiting=%s', async remains => {
+    vi.useFakeTimers();
+    const previous = window.location.href;
+    window.history.replaceState(null, '', '/chat');
+    const publish = vi.fn<HostBus['publish']>((topic, value) => {
+      const payload = { ...(value as object), terminal_pid: 'pet-Lan' };
+      setTimeout(() => bus.deliver({ topic, senderRole: 'pet', targetScope: 'chat', payload }), 700);
+      return { ok: true };
+    });
+    const bus = desktopBus(publish);
+    try {
+      vi.stubGlobal('nekoTerminalControl', { stampPage(page: { terminal_pid?: string }) { page.terminal_pid = 'child'; } });
+      const host = (window as unknown as AskWindow).reactChatWindowHost!;
+      Object.assign(host, { getState: () => ({ messages }) });
+      messages.push({
+        id: 'restored', role: 'system', author: 'Lan', time: '', createdAt: 1,
+        blocks: [{ type: 'nekopower_ask', taskId, questionId: 'q2', title: 'Lan', question: card.question, state: 'pending', noNote: false }],
+      });
+      const ordinary = { task_id: 'ordinary', question: { ...card.question, id: 'q3' } };
+      vi.stubGlobal('fetch', async (url: string, options: { headers: Record<string, string> }) => {
+        calls.push(options);
+        const show = remains && options.headers['X-Neko-Terminal-Pid'] === 'pet-Lan';
+        return { ok: url.endsWith('/questions'), status: 409, json: async () => ({ questions: show ? [ordinary, card] : [ordinary] }) };
+      });
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      const first = asks.sync();
+      await vi.advanceTimersByTimeAsync(500);
+      await first;
+      expect(messages.map(m => m.blocks[0].state)).toEqual(['pending', 'pending']);
+      expect(messages[1].blocks[0].taskId).toBe('ordinary');
+      expect(await asks.answer(taskId, 'q2', { choice: 'yes' })).toMatchObject({ ok: false, stale: false });
+      expect(calls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(calls.map(c => c.headers['X-Neko-Terminal-Pid'])).toEqual([undefined, 'pet-Lan']);
+      expect(messages.map(m => m.blocks[0].state)).toEqual([remains ? 'pending' : 'closed', 'pending']);
+      expect(publish).toHaveBeenCalledTimes(1);
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it('refreshes the owner on sync after both the old close and the new opening were missed', async () => {
+    const previous = window.location.href;
+    window.history.replaceState(null, '', '/chat_full');
+    let pid = 'pet-Lan';
+    const bus = desktopBus((topic, value) => {
+      const payload = { ...(value as object), terminal_pid: pid };
+      bus.deliver({ topic, senderRole: 'pet', targetScope: 'chat', payload });
+      return { ok: true };
+    });
+    try {
+      const next = { ...card, task_id: 'role-action:next', question: { ...card.question, id: 'new' } };
+      vi.stubGlobal('fetch', async (_url: string, options: { headers: Record<string, string> }) => {
+        calls.push(options);
+        const rows = pid === 'pet-Lan' ? [card] : [next];
+        return { ok: true, json: async () => ({ questions: options.headers['X-Neko-Terminal-Pid'] === pid ? rows : [] }) };
+      });
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      await asks.sync();
+      pid = 'replacement';
+      await asks.sync();
+      expect(calls.map(c => c.headers['X-Neko-Terminal-Pid'])).toEqual(['pet-Lan', 'replacement']);
+      expect(messages.map(m => m.blocks[0].state)).toEqual(['closed', 'pending']);
+      await asks.answer(next.task_id, 'new', { choice: 'no' });
+      expect(calls[2].headers['X-Neko-Terminal-Pid']).toBe('replacement');
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
   it('shares a missed desktop lookup across question polls and retries on a later sync', async () => {
     vi.useFakeTimers();
     const previous = window.location.href;

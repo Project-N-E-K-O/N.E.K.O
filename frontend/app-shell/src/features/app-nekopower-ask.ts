@@ -616,30 +616,41 @@ export function init(): void {
     if (window.nekoCrossWindowBus) listenForFollowers();
     else if (window.__NEKO_MULTI_WINDOW__ === true) window.addEventListener('DOMContentLoaded', listenForFollowers);
 
-    function findPetPage() {
+    function findPetPage(refresh = false) {
         const name = character();
-        if ((forwarded && forwarded.name !== name) || (lookup && lookup.name !== name)) resetPetPage();
-        if (forwarded || !name || isElectronPetMultiWindowHost()) return;
         const bus = desktopBus();
+        // A reconnect/history sync can miss both the old close and the next
+        // opening. Recheck even for the same character. HUD polls reuse it.
+        if ((forwarded && (forwarded.name !== name || (refresh && bus))) || (lookup && lookup.name !== name)) {
+            resetPetPage();
+        }
+        if (forwarded || !name || isElectronPetMultiWindowHost()) return;
         if (!bus || bus.getRole() === 'pet') return;
         // Share an in-flight lookup, then back off after a missed reply. A
         // disconnected pet must not delay each poll of unrelated questions.
         if (lookup && Date.now() < lookup.until) return lookup.ready;
         const seq = ++requestSeq;
         const request = bus.getSenderId() + ':' + seq;
+        const retryMs = 10000;
         const ready = new Promise<void>(resolve => {
+            let late = false;
             function finish() {
                 clearTimeout(timer);
+                clearTimeout(expiry);
                 unsubscribe();
                 resolve();
             }
-            const timer = setTimeout(finish, 500);
+            // Let ordinary questions proceed, but keep the subscription for
+            // the duration of the backoff. A late answer repairs one snapshot.
+            const timer = setTimeout(() => { late = true; resolve(); }, 500);
+            const expiry = setTimeout(finish, retryMs);
             const unsubscribe = bus.subscribe(TERMINAL_TOPIC, ({ senderRole, targetScope, payload }) => {
                 const reply = payload as { request?: string; lanlan_name?: string; terminal_pid?: string } | null;
                 if (senderRole !== 'pet' || targetScope !== 'chat'
                         || reply?.request !== request || reply.lanlan_name !== name) return;
                 if (seq === requestSeq && name === character() && !forwarded && text(reply.terminal_pid)) {
                     forwarded = { name, pid: text(reply.terminal_pid) };
+                    if (late) void sync(false);
                 }
                 finish();
             });
@@ -647,12 +658,16 @@ export function init(): void {
             if (!sent.ok) finish();
             else if (sent.transport === 'electron-ipc') void sent.ack.then(ack => { if (!ack?.ok) finish(); });
         });
-        lookup = { name, until: Date.now() + 10000, ready };
+        lookup = { name, until: Date.now() + retryMs, ready };
         return ready;
     }
 
-    function rolePageHeaders(): Record<string, string> {
-        const pid = forwarded?.name === character() ? forwarded.pid : pagePid();
+    function rolePageHeaders(): Record<string, string> | null {
+        const owner = forwarded?.name === character() ? forwarded : null;
+        // A follower has no socket of its own. Its own pid would turn an
+        // unavailable lookup into an authoritative empty list or stale click.
+        if (!owner && window.__NEKO_MULTI_WINDOW__ === true && !isElectronPetMultiWindowHost()) return null;
+        const pid = owner ? owner.pid : pagePid();
         return pid ? { 'X-Neko-Terminal-Pid': pid } : {};
     }
 
@@ -704,7 +719,9 @@ export function init(): void {
                 var headers = await mutationHeaders(anew);
                 if (taskId.startsWith('role-action:')) {
                     await findPetPage();
-                    Object.assign(headers, rolePageHeaders());
+                    const page = rolePageHeaders();
+                    if (!page) return null;
+                    Object.assign(headers, page);
                 }
                 var init: RequestInit = { method: 'POST', headers, body: JSON.stringify(body) };
                 if (gate) init.signal = gate.signal;
@@ -723,7 +740,8 @@ export function init(): void {
             var got = await send(false);
             // Turned away for the page's token alone: nothing was passed on, so it is sent once
             // more, with a token asked for anew. Any other refusal is what it is.
-            if (got.response.status === 403 && got.result && got.result.error_code === 'csrf_validation_failed') got = await send(true);
+            if (got?.response.status === 403 && got.result && got.result.error_code === 'csrf_validation_failed') got = await send(true);
+            if (!got) return { ok: false, stale: false, noteLost: false };
             var response = got.response;
             var result = got.result;
             if (response.ok) return { ok: true, stale: false, noteLost: Boolean(result && result.note_taken === false) };
@@ -773,7 +791,7 @@ export function init(): void {
     /** Whether a task still waits with this very question: true, false, or null where that cannot be read. */
     async function whetherWaits(taskId: string, questionId: string): Promise<boolean | null> {
         var snapshot = await readWaiting();
-        if (!snapshot) return null;
+        if (!snapshot || (snapshot.roleUnreadable && taskId.startsWith('role-action:'))) return null;
         var found = snapshot.rows.some(function (row) {
             return row && String(row.task_id) === String(taskId) && view(row.question).id === (questionId || '');
         });
@@ -801,7 +819,7 @@ export function init(): void {
     }
 
     /** Read waiting questions along with whether agent_server was unreadable (partial local-only response). */
-    async function readWaiting(): Promise<WaitingSnapshot | null> {
+    async function readWaiting(refreshPet = false): Promise<(WaitingSnapshot & { roleUnreadable: boolean }) | null> {
         var gate = typeof AbortController === 'function' ? new AbortController() : null;
         var timer: ReturnType<typeof setTimeout> | undefined;
         // Given up on after a while: not read, which is not the same as nothing waiting.
@@ -811,9 +829,10 @@ export function init(): void {
                 resolve(null);
             }, READ_MS);
         });
-        const pageReady = findPetPage();
+        const pageReady = findPetPage(refreshPet);
         if (pageReady) await pageReady;
-        var fetchOpts: RequestInit = { cache: 'no-store', headers: rolePageHeaders(), signal: gate?.signal };
+        const page = rolePageHeaders();
+        var fetchOpts: RequestInit = { cache: 'no-store', headers: page ?? {}, signal: gate?.signal };
         var read = (async function () {
             try {
                 var response = await fetch('/api/agent/questions', fetchOpts);
@@ -842,7 +861,7 @@ export function init(): void {
         })();
         var snapshot = await Promise.race([read, deadline]);
         clearTimeout(timer);
-        return snapshot;
+        return snapshot && { ...snapshot, roleUnreadable: !page };
     }
 
     /** What commissions ask right now, read from the agent process: `[{task_id, title, question, route}]`. */
@@ -1851,7 +1870,7 @@ export function init(): void {
      * over closed. What the page's connection said of a task while the read was on its way is
      * newer than the read, and stands; so does the character the page is with by then.
      */
-    function sync(): Promise<void> {
+    function sync(refreshPet = true): Promise<void> {
         var api = host();
         if (!window.nekoChatHistory && api && typeof api.restoreWebAskHistory === 'function') {
             restoringWebAsk = true;
@@ -1867,7 +1886,7 @@ export function init(): void {
         }
         var since = tellings;
         var mine = character();
-        syncing = readWaiting().then(function (snapshot) {
+        syncing = readWaiting(refreshPet).then(function (snapshot) {
             syncing = null;
             var rerun = again || mine !== character();
             again = false;
@@ -1901,6 +1920,7 @@ export function init(): void {
                         return;
                     }
                     if (fresh(taskId)) return;
+                    if (snapshot.roleUnreadable && taskId.startsWith('role-action:')) return;
                     // Partial response (agent_server unreadable, only local cards returned): never
                     // prematurely close non-local task-agent cards that were absent from the read.
                     if (agentUnreadable && !isLocalTaskId(taskId)) return;
@@ -1913,6 +1933,7 @@ export function init(): void {
                 queued = queued.filter(function (args) {
                     var row = asked.get(args[0]);
                     if (ofAnother(mine, (row && row.lanlan_name) || args[4])) return false;
+                    if (snapshot.roleUnreadable && args[0].startsWith('role-action:')) return true;
                     if (agentUnreadable && !isLocalTaskId(args[0])) return true;
                     if (governanceUnavailable && isGovernanceTaskId(args[0])) return true;
                     if (fresh(args[0]) || (row && view(row.question).id === view(args[2]).id)) return true;
@@ -1927,7 +1948,7 @@ export function init(): void {
                     show(taskId, row.title, row.question, row.route, row.lanlan_name);
                 });
             }
-            if (rerun) return sync();
+            if (rerun) return sync(false);
         });
         return syncing;
     }
