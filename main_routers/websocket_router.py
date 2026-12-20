@@ -277,6 +277,45 @@ def _fire_task(coro):
     return task
 
 
+async def _queue_visual_input(manager, message: dict) -> bool:
+    """Dispatch manual images and their dependents without blocking socket reads."""
+    kind = message.get("input_type")
+    manual = kind in {"screen", "camera"} and (
+        callable(getattr(manager, "should_order_visual_attachment", None))
+        and manager.should_order_visual_attachment(message)
+    )
+    # The offline attachment queue is shared across controller handovers.
+    # Caption keys already include the socket id. Unpaired photos are for
+    # the next text, so every prospective consumer must wait for them.
+    pending = getattr(manager, "_pending_visual_uploads", None)
+    if not manual and not pending:
+        return False
+    if pending is None:
+        pending = manager._pending_visual_uploads = {}
+    session = manager.session
+    key = None if message.get("input_kind") == "image_only" else message.get("_attachment_request_id")
+    uploads = [task for task, (target, owner) in pending.items()
+               if target is session and not task.done() and owner in (None, key)]
+    if kind == "text":
+        if not uploads:
+            return False
+        _fire_task(manager.stream_after_attachments(message, uploads, session))
+        return True
+    if not manual and (kind not in {"avatar_drop_image", "user_image"} or not uploads):
+        return False
+
+    # Keep images from one submission in wire order, including extra uploads.
+    # Fall back to backpressure at the existing uncaptioned-request limit.
+    if len(pending) >= _MAX_UNCAPTIONED_REQUESTS:
+        await asyncio.wait(tuple(pending), return_when=asyncio.FIRST_COMPLETED)
+        if manager.session is not session:
+            return True
+    task = _fire_task(manager.stream_after_attachments(message, uploads, session))
+    pending[task] = (session, key)
+    task.add_done_callback(pending.pop)
+    return True
+
+
 def _visit_owns_input(lanlan_name: str) -> bool:
     """The visit route currently owns the character's input (registry lookup; no visit import)."""
     spec = get_active_external_route(lanlan_name)
@@ -1858,15 +1897,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     session_manager[lanlan_name]._avatar_position = av_pos
                 else:
                     session_manager[lanlan_name]._avatar_position = None
+                if input_type != "audio" and await _queue_visual_input(stream_mgr, message):
+                    continue
                 if input_type in _ORDERED_STREAM_INPUT_TYPES:
-                    await stream_mgr.stream_data(message)
-                elif (
-                    input_type in {"screen", "camera"}
-                    and message.get("request_id")
-                    and stream_mgr.should_order_visual_attachment(message)
-                ):
-                    # The paired text must not overtake manual image validation.
-                    # Live sharing and voice capture stay on the tracked task path.
                     await stream_mgr.stream_data(message)
                 else:
                     stream_task = _fire_task(stream_mgr.stream_data(message))

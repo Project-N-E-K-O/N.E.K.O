@@ -464,3 +464,96 @@ async def test_speech_rotation_preserves_an_unrelated_text_reservation(chat, pro
     assert await chat.handle_new_message(still_owned=(lambda: True) if proactive else None)
     assert chat._active_text_request_id == ("old" if proactive else "newer")
     chat._send_turn_abandoned.assert_not_awaited()
+
+
+@pytest.mark.parametrize("boundary", [
+    "_inject_pending_user_directives", "_focus_inline_decision", "handle_input_transcript",
+])
+@pytest.mark.parametrize("cancel_later", [False, True])
+async def test_later_text_claim_cannot_revive_text_cut_by_voice(monkeypatch, boundary, cancel_later):
+    from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.send_user_activity = AsyncMock()
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    paused, resume = asyncio.Event(), asyncio.Event()
+    claimed, submit = asyncio.Event(), asyncio.Event()
+    original = getattr(manager, boundary)
+
+    async def pause_old(*args, **kwargs):
+        paused.set()
+        await resume.wait()
+        return await original(*args, **kwargs)
+
+    async def hold_later(text):
+        if text == "next":
+            claimed.set()
+            await submit.wait()
+        return False
+
+    setattr(manager, boundary, pause_old)
+    session.script = [[_text(reply), _text("", "stop")] for reply in ("voice reply", "next reply", "stale")]
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        old = tasks.create_task(manager.stream_data(_message(manager, "text")))
+        await paused.wait()
+        setattr(manager, boundary, original)
+        await manager._interrupt_offline_reply(session)
+        await manager.handle_new_message()
+        await session.submit_external_voice_turn("voice", turn_id="asr-1")
+        manager._focus_inline_decision = hold_later
+        later = tasks.create_task(manager.stream_data({"input_type": "text", "data": "next", "request_id": "next"}))
+        await claimed.wait()
+        later_sid = manager.current_speech_id
+        if cancel_later:
+            later.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await later
+        resume.set()
+        await old
+        before_submit = len(session.requests)
+        submit.set()
+
+    assert before_submit == 1
+    assert manager.current_speech_id == later_sid
+    assert [r[-1].content for r in session.requests] == (["voice"] if cancel_later else ["voice", "next"])
+    notices = [("turn end", None), ("turn abandoned", "old")]
+    if not cancel_later:
+        notices.append(("turn end", "next"))
+    assert [(m["data"], m.get("request_id")) for m in _system(manager)] == notices
+
+
+@pytest.mark.parametrize("cancel_flush", [False, True])
+async def test_voice_cuts_sticker_resolution_but_keeps_undispatched_fifo_tail(chat, cancel_flush):
+    chat.send_user_activity = AsyncMock()
+    chat._schedule_deferred_sticker_flush = Mock()
+    chat._enqueue_deferred_stickers({"request_id": "stickers", "sticker_items": ["wave"]})
+    resolving, resume = asyncio.Event(), asyncio.Event()
+
+    async def stickers(items):
+        resolving.set()
+        await resume.wait()
+        return "wave", "wave", 1
+
+    chat._resolve_sticker_items_text = stickers
+    chat._starting_session_count = 1
+    chat.session_ready = False
+    for text in ("old", "next"):
+        await chat.stream_data({"input_type": "text", "data": text, "request_id": text})
+    chat._starting_session_count = 0
+    chat.session_ready = True
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        flush = tasks.create_task(chat._flush_pending_input_data())
+        await resolving.wait()
+        await chat.handle_new_message()
+        if cancel_flush:
+            flush.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await flush
+        resume.set()
+    if cancel_flush:
+        await chat._flush_pending_input_data()
+
+    chat._send_turn_abandoned.assert_awaited_once_with("old")
+    assert [c.args[0] for c in chat.session.stream_text.await_args_list] == ["wave\nnext"]
+    assert not chat.pending_input_data

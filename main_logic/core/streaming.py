@@ -50,6 +50,7 @@ from ._shared import (
     _MAX_CLIENT_STICKER_ITEMS,
     _MAX_QUEUED_STICKER_ITEMS,
     _INTERNAL_STICKER_BATCH_TOKEN,
+    _RESERVED_TEXT_ORDER,
     _IMAGE_INPUT_TYPES,
     _LIVE_VISION_STREAM_INPUT_TYPES,
     _LIVE_VISION_RECENT_SECONDS,
@@ -627,10 +628,9 @@ class StreamingMixin:
         )
 
     def should_order_visual_attachment(self, message: dict) -> bool:
-        """Validate manual text attachments before the socket dispatches their caption."""
+        """Identify manual attachments that must finish before their caption."""
         return (
             message.get("input_type") in _LIVE_VISION_STREAM_INPUT_TYPES
-            and bool(message.get("request_id"))
             and not _is_live_share_frame(message)
             and self._live_share_frame_targets_text_session()
         )
@@ -701,6 +701,20 @@ class StreamingMixin:
         """Deliberately checked at each stream boundary; callers may enter below stream_data."""
         return input_type in _LIVE_VISION_STREAM_INPUT_TYPES and self.is_goodbye_silent()
 
+    async def stream_after_attachments(self, message: dict, pending, session) -> None:
+        """Wait off the receive loop without moving a delayed caption behind newer text."""
+        if self.session is not session:
+            return
+        if pending:
+            if message.get("input_type") == "text" and not self._is_sticker_stream_message(message):
+                order = ReplyTurnCoordinator.for_manager(self).next_text_input()
+                message = {**message, _RESERVED_TEXT_ORDER: order}
+            # Cancelling a waiter must not cancel a photo another text can consume.
+            await asyncio.wait(pending)
+            if self.session is not session:
+                return
+        await self.stream_data(message)
+
     async def stream_data(self, message: dict):  # Send media data to Core API.
         input_type = message.get("input_type")
         if self._should_drop_live_vision_stream(input_type):
@@ -749,7 +763,9 @@ class StreamingMixin:
             # Reserve live order before the first await. A buffered batch
             # instead owns the dispatch order until its FIFO replay completes.
             message.pop("_text_input_order", None)
-            text_order = ReplyTurnCoordinator.for_manager(self).next_text_input()
+            text_order = message.pop(_RESERVED_TEXT_ORDER, None)
+            if text_order is None:
+                text_order = ReplyTurnCoordinator.for_manager(self).next_text_input()
             if await self._maybe_handle_mini_game_magic_command(message):
                 return
         # Check whether session is ready.
@@ -2101,6 +2117,12 @@ class StreamingMixin:
                     return
 
         except asyncio.CancelledError:
+            # Keep the slot of an interrupted replay. A voice takeover during
+            # preparation must still win after the flush is restarted.
+            if replay_on_cancel and input_type == "text" and not is_sticker_msg and any(
+                item is message for item in getattr(self, "_pending_input_flush_batch", ())
+            ):
+                message["_text_input_order"] = text_order
             if replay_on_cancel and attachment_ids and attachment_id:
                 attachment_ids.discard(str(attachment_id))
             raise

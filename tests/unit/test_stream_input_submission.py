@@ -128,6 +128,52 @@ async def test_two_texts_interrupting_the_same_speech_keep_the_newer_request(mon
     assert manager._open_reply_turn is None
 
 
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_manual_photo_waits_for_its_consumer_without_reordering_text(monkeypatch, standalone):
+    from main_routers import websocket_router as router
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
+
+    session, manager, notes = _wire_text_path(monkeypatch)
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    session.script = [[_text("answer B"), _text("", "stop")]]
+    validating, release = asyncio.Event(), asyncio.Event()
+
+    async def validate(data):
+        validating.set()
+        await release.wait()
+        return data
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    first = {"request_id": "A", "_attachment_request_id": "socket:A"}
+    photo = {"input_type": "screen", "data": _png_b64(16, 16)}
+    photo.update({"input_kind": "image_only"} if standalone else first)
+    second = {"input_type": "text", "data": "B", "request_id": "B", "_attachment_request_id": "socket:B"}
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        monkeypatch.setattr(router, "_fire_task", tasks.create_task)
+        assert await router._queue_visual_input(manager, photo)
+        await validating.wait()
+        if standalone:
+            assert await router._queue_visual_input(manager, second)
+        else:
+            assert await router._queue_visual_input(manager, {**first, "input_type": "text", "data": "A"})
+            assert not await router._queue_visual_input(manager, second)
+            await tasks.create_task(manager.stream_data(second))
+            assert notes == ["answer B"]
+        release.set()
+
+    assert len(session.requests) == 1
+    expected = [("turn end", "B")]
+    if standalone:
+        assert [_decode(img).size for img in _attached_b64(session.requests)] == [(16, 16)]
+    else:
+        assert session.requests[0][-1].content == "B"
+        expected.append(("turn abandoned", "A"))
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == expected
+    assert not session._pending_images and not manager._request_staged_images
+
+
 @pytest.mark.parametrize(("queued_sticker", "boundary"), [
     (False, "command_check"), (True, "resolve_stickers"),
     (False, "fit"), (True, "fit"), (True, "transcript"),

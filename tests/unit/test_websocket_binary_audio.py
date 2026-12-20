@@ -1105,6 +1105,85 @@ async def test_manual_visual_attachments_finish_before_text(monkeypatch, visual_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("input_type", ["screen", "camera"])
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_manual_photo_delays_only_its_text_without_holding_the_socket(
+    monkeypatch, visual_manager, input_type, standalone,
+):
+    image = {"action": "stream_data", "input_type": input_type, "request_id": "A", "data": "synthetic"}
+    text = {"action": "stream_data", "input_type": "text", "request_id": "B", "data": "next"}
+    if standalone:
+        image["input_kind"] = "image_only"
+    # An uncaptioned image belongs to the next text. A paired one waits for A only.
+    messages = [image, text]
+    if not standalone:
+        messages.append(dict(text, request_id="A", data="caption"))
+    socket = _TwoPhaseWebSocket([*messages, {"action": "ping"}], [])
+    _install_protocol_endpoint(monkeypatch, manager=visual_manager, websocket=socket)
+    validating, release = asyncio.Event(), asyncio.Event()
+    completed = []
+
+    async def stream_data(message):
+        if message["input_type"] == input_type:
+            validating.set()
+            await release.wait()
+        completed.append((message["input_type"], message["request_id"]))
+
+    visual_manager.stream_data = stream_data
+    endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    try:
+        await _drain_until(validating.is_set)
+        await _drain_until(lambda: any(json.loads(frame)["type"] == "pong" for frame in socket.sent_text))
+        before = [] if standalone else [("text", "B")]
+        if not standalone:
+            await _drain_until(lambda: bool(completed))
+        assert completed == before
+
+        # Disconnect must finish even though the already accepted pair is still waiting.
+        socket.release.set()
+        await _drain_until(endpoint.done)
+        assert visual_manager.cleanup_calls == 1
+        assert completed == before
+    finally:
+        release.set()
+        socket.release.set()
+        await endpoint
+
+    await _drain_until(lambda: len(completed) == len(messages))
+    assert completed == [*before, (input_type, "A"), ("text", "B" if standalone else "A")]
+
+
+@pytest.mark.asyncio
+async def test_disconnect_retires_a_manual_photo_still_awaiting_its_caption(monkeypatch, visual_manager):
+    socket = _TwoPhaseWebSocket([
+        {"action": "stream_data", "input_type": "screen", "request_id": "A", "data": "synthetic"},
+    ], [])
+    sessions, _ = _install_protocol_endpoint(monkeypatch, manager=visual_manager, websocket=socket)
+    release = asyncio.Event()
+    validating, retired = [], []
+
+    async def stream_data(message):
+        validating.append(asyncio.current_task())
+        await release.wait()
+
+    visual_manager.stream_data = stream_data
+    visual_manager.discard_text_attachments = retired.append
+    endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    try:
+        await _drain_until(lambda: bool(validating))
+        owner = f"{sessions['Lan']}:A"
+        socket.release.set()
+        await _drain_until(endpoint.done)
+        assert visual_manager.cleanup_calls == 1
+        assert retired == [owner]
+    finally:
+        release.set()
+        socket.release.set()
+        await endpoint
+        await asyncio.gather(*validating, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("input_type", ["screen", "camera"])
 @pytest.mark.parametrize("source", ["live", "tagged-live", "independent"])
 async def test_background_visual_validation_does_not_hold_audio(
     monkeypatch, visual_manager, input_type, source,

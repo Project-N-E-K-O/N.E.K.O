@@ -55,12 +55,12 @@ class ReplyTurnCoordinator(SessionCollaborator):
         self.response_done_rotation: tuple[str | None, str] | None = None
 
     def next_text_input(self) -> int:
-        """Order inputs before any interrupt awaits, independently of sid claim order."""
+        """Order text dispatch and voice takeover independently of text sid claim order."""
         self._text_arrivals += 1
         return self._text_arrivals
 
     def text_superseded(self, order: int) -> bool:
-        """A pending input loses its place only once a later text reaches the client."""
+        """A later text submission or voice takeover supersedes pending text."""
         return order <= self._submitted_text
 
     def note_text_speech(self, order: int, speech_id: str) -> None:
@@ -145,7 +145,11 @@ class ReplyTurnCoordinator(SessionCollaborator):
         return check_submission
 
     def release_text_for_voice(self) -> None:
-        """Keep unbound voice output from inheriting a pending text's request id."""
+        """Retire in-flight text and keep its request id off unbound voice output."""
+        # A voice takeover commits immediately. Give it a distinct order so a
+        # subsequent text claim cannot revive even the last submitted text.
+        # Buffered inputs get their order only when dispatched from the FIFO.
+        self._submitted_text = self.next_text_input()
         host = self._host
         pending = getattr(host, "_open_reply_turn", None)
         if pending is not None and pending.request_id and (
