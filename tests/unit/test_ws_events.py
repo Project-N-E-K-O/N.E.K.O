@@ -1176,6 +1176,147 @@ def test_forwarded_patch_targets_the_row_selected_at_the_call(initial, edit, exp
     assert {e.name for e in events} == {expected}
 
 
+@pytest.mark.parametrize(("expression", "can_send"), [
+    ("ready and frames.clear()", True),
+    ("ready or frames.clear()", True),
+    ("frames.clear() if ready else None", True),
+    ("None if ready else frames.clear()", True),
+    ("(frames.clear() for _ in (1,))", True),
+    ("(0 for _ in (frames.clear(),))", False),
+])
+def test_skipped_or_lazy_expression_only_prunes_on_a_definite_clear(expression, can_send):
+    events = _events(f"""
+        frames = [1]
+        pending = {expression}
+        for row in frames:
+            ws.send_json({{"type": "new_wire_value"}})
+    """)
+    assert {e.name for e in events} == ({"new_wire_value"} if can_send else set())
+
+
+def test_returning_arm_keeps_its_local_reads_but_not_its_rows_after_the_branch():
+    events = _events("""
+        def deliver(stop):
+            frames = []
+            if stop:
+                frames.append({"type": "not_sent"})
+                frames.append({"type": "early"})
+                ws.send_json(frames[-1])
+                return
+            frames.append({"type": "pong"})
+            for frame in frames:
+                ws.send_json(frame)
+        deliver(stop)
+    """)
+    assert {e.name for e in events} == {"early", "pong"}
+
+
+def test_tuple_concatenation_repeats_before_index_selection():
+    events = _events("""
+        frames = ()
+        for unused in (0, 1, 2):
+            frames += ({"type": "new_wire_value"},)
+        ws.send_json(frames[1])
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize(("driver", "expected"), [
+    ("retag(); emit(frame)", {"new_wire_value"}),
+    ("emit(frame); retag()", {"pong"}),
+    ("emit(frame); retag(); emit(frame)", {"pong", "new_wire_value"}),
+])
+def test_sender_uses_the_argument_as_updated_at_each_call(driver, expected):
+    events = _events(f"""
+        frame = {{"type": "pong"}}
+        frames = [frame]
+        def retag():
+            frames[0]["type"] = "new_wire_value"
+        def emit(row):
+            ws.send_json(row)
+        {driver}
+    """)
+    assert {e.name for e in events} == expected
+
+
+@pytest.mark.parametrize(("driver", "expected"), [
+    ("retag(); emit()", {"new_wire_value"}),
+    ("emit(); retag()", {"pong"}),
+    ("emit(); retag(); emit()", {"pong", "new_wire_value"}),
+    ("retag(); forward()", {"new_wire_value"}),
+])
+def test_a_sender_observes_prior_calls_on_its_delivery_path(driver, expected):
+    events = _events(f"""
+        frame = {{"type": "pong"}}
+        frames = [frame]
+        def retag():
+            frames[0]["type"] = "new_wire_value"
+        def emit():
+            ws.send_json(frame)
+        def forward():
+            emit()
+        {driver}
+    """)
+    assert {event.name for event in events} == expected
+
+
+@pytest.mark.parametrize("schedule", [
+    'asyncio.create_task(emit(frame))',
+    'await asyncio.gather(emit(frame))',
+])
+def test_scheduled_coroutines_keep_their_wire_arguments(schedule):
+    events = _events(f"""
+        async def emit(row):
+            await ws.send_json(row)
+        async def start():
+            frame = {{"type": "new_wire_value"}}
+            {schedule}
+    """)
+    assert {event.name for event in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize("scheduler", ["create_task", "ensure_future", "gather"])
+def test_scheduled_coroutines_keep_batch_members(scheduler):
+    events = _events(f"""
+        async def emit(batch):
+            for frame in batch:
+                await ws.send_json(frame)
+        async def start():
+            await asyncio.{scheduler}(emit([{{"type": "new_wire_value"}}]))
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize("exit_kind", ["break", "continue"])
+def test_finally_replaces_the_batch_before_leaving_the_iteration(exit_kind):
+    events = _events(f"""
+        frames = [{{"type": "old"}}]
+        for _ in (1,):
+            try:
+                {exit_kind}
+            finally:
+                frames.clear()
+                frames.append({{"type": "new_wire_value"}})
+        for row in frames:
+            ws.send_json(row)
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize("exit_kind", ["break", "continue"])
+def test_finally_updates_survive_loop_exit(exit_kind):
+    events = _events(f"""
+        frame = {{"type": "pong"}}
+        for _ in [0]:
+            try:
+                {exit_kind}
+            finally:
+                frame = {{"type": "new_wire_value"}}
+        ws.send_json(frame)
+    """)
+    assert {event.name for event in events} == {"new_wire_value"}
+
+
 def test_an_uncalled_helper_cannot_patch_a_captured_member():
     events = _events("""
         frame = {"type": "new_wire_value"}
