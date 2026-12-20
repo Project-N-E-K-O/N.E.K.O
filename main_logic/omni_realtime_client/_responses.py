@@ -197,6 +197,8 @@ class _ResponseMixin(
             logger.info("prime_context: skipping empty content")
             return
 
+        if getattr(self, "_is_gemini_duplex", False) is True:
+            raise RuntimeError("Gemini Duplex accepts context only at session creation")
         if getattr(self, "_is_openai_live", False) is True:
             connection = self.ws
             if connection is None:
@@ -292,6 +294,10 @@ class _ResponseMixin(
         ``prompt_ephemeral()`` (guarded proactive text turn) for the other two
         injection channels.
         """
+        if getattr(self, "_is_gemini_duplex", False) is True:
+            if instructions and instructions.strip():
+                raise RuntimeError("Gemini Duplex does not accept mid-session text")
+            return
         if getattr(self, "_is_openai_live", False) is True:
             if not instructions or not instructions.strip():
                 return
@@ -372,7 +378,7 @@ class _ResponseMixin(
             "_realtime_protocol_capabilities",
             STRICT_REALTIME_PROTOCOL_CAPABILITIES,
         )
-        if getattr(self, "_is_openai_live", False) is True:
+        if getattr(self, "_continuous_voice", False) is True:
             return MultimodalTurnDelivery.HANDOFF_REQUIRED
         return capabilities.multimodal_turn_delivery
 
@@ -447,7 +453,7 @@ class _ResponseMixin(
         # short output grace period only in this connection and turn.
         # GPT-Live settles on a local quiet gap. Current speech may be
         # the preamble, with the answer to this result still outstanding.
-        if self._is_openai_live or not self._live_reply_expects_terminal():
+        if self._continuous_voice or not self._live_reply_expects_terminal():
             self._live_result_grace = (
                 self._connection_generation,
                 self._turn_epoch,

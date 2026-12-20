@@ -46,9 +46,11 @@ def _voice_model(provider, model, base_url=None, *, is_custom=None):
     if (provider == "openai" and model == "gpt-realtime-2.1"
             and os.getenv("NEKO_OPENAI_LIVE") == "1"):
         return "gpt-live-1.2"
-    if (provider == "gemini" and model == "gemini-3.8-live"
-            and os.getenv("NEKO_GEMINI_LIVE_1") == "1"):
-        return "gemini-live-1"
+    if provider == "gemini" and model == "gemini-3.8-live":
+        if os.getenv("NEKO_GEMINI_LIVE_DUPLEX") == "1":
+            return "gemini-live-duplex-1"
+        if os.getenv("NEKO_GEMINI_LIVE_1") == "1":
+            return "gemini-live-1"
     return model
 
 

@@ -1,0 +1,362 @@
+"""Gemini Live Interactions. One logical session may span multiple sockets."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections import deque
+from contextlib import AsyncExitStack, suppress
+import time
+
+from ._live_dialogue import LiveDialogue
+from ._shared import ToolCall, logger, normalize_gemini_tts_voice
+from ._transport_contract import (
+    RealtimeTransportCapabilities, RealtimeTransportKind, WebSocketRealtimeTransportAdapter,
+)
+
+# Silence advances the model's media clock. Send it only while an activated
+# session owns the receive loop, never while parked or before promotion.
+_GAP = 0.1
+_ZERO = bytes(3200)
+_LEAD = 0.250
+_PCM_PER_SECOND = 48000  # 24 kHz mono PCM16 output
+_MAX_QUEUED = 5 * _PCM_PER_SECOND
+
+
+def _client(api_key):
+    from google import genai
+
+    return genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+
+
+def _settings(client):
+    # Minimal is not a valid Duplex level. No search, camera or second judge.
+    config = {"thinking_level": "low", "audio_config": {"input_stream": "audio/pcm;rate=16000"}}
+    if client.voice:
+        name, known = normalize_gemini_tts_voice(client.voice)
+        if known:
+            config["speech_config"] = [{"voice": name}]
+    return config
+
+
+class DuplexConnection:
+    def __init__(self, client):
+        self.client = client
+        self.generation = None
+        self.sdk = _client(client.api_key)
+        self.stack = AsyncExitStack()
+        self.id = None
+        self.socket = None
+        self.closing = False
+        self.send_lock = asyncio.Lock()
+        self.last_frame = 0.0
+        self.dialogue = LiveDialogue(client, self.current, output_caption=lambda *_: None)
+        self.streams = {}
+        self.queue = deque()
+        self.queued_bytes = 0
+        self.calls = set()
+        self.tools = {
+            tool.name: tool for tool in client._tool_definitions
+        } if client.has_tools() else {}
+        self.reader = None
+
+    def current(self):
+        return (
+            not self.closing and self.client.ws is self
+            and self.client._connection_generation == self.generation
+        )
+
+    async def start(self, instructions):
+        tools = [t.to_openai_realtime() for t in self.tools.values()]
+        async with asyncio.timeout(20):
+            interaction = await self.sdk.aio.interactions.create(
+                model="gemini-live-duplex-1", store=False, api_version="v1beta",
+                system_instruction=instructions, generation_config=_settings(self.client),
+                **({"tools": tools} if tools else {}),
+            )
+            self.id = interaction.id
+            await self._attach()
+
+    async def _attach(self):
+        # The SDK can return before the handshake is acknowledged. Never
+        # hand an unconfirmed transport to the microphone.
+        leg = AsyncExitStack()
+        try:
+            socket = await leg.enter_async_context(
+                self.sdk.aio.interactions.connect(self.id, api_version="v1beta", timeout=10)
+            )
+            events = socket.receive()
+            ack = await anext(events, None)
+            if getattr(ack, "event_type", None) != "interaction.connected":
+                raise ConnectionError("Gemini Duplex connection was not acknowledged")
+        except BaseException:
+            await leg.aclose()
+            raise
+        self.stack, self.socket, self.events = leg, socket, events
+
+    async def _reconnect(self):
+        # Reattach the same interaction only on the server's explicit request.
+        # No replay of microphone frames, history, tools or side effects.
+        async with asyncio.timeout(12), self.send_lock:
+            if self.current():
+                await self.stack.aclose()
+                await self._attach()
+
+    async def upload(self, pcm, *, silence=False):
+        async with self.send_lock:
+            if not self.current():
+                return False
+            if silence and time.monotonic() - self.last_frame < _GAP:
+                return False
+            await self.socket.send({
+                "event_type": "input.audio.append",
+                "data": base64.b64encode(pcm).decode("ascii"),
+            })
+            self.last_frame = time.monotonic()
+            return self.current()
+
+    async def _silence(self):
+        while self.current():
+            await asyncio.sleep(_GAP)
+            await self.upload(_ZERO, silence=True)
+
+    def _transcript(self, kind, event):
+        key = getattr(event, "transcript_id", None)
+        if not key:
+            return
+        if kind == "output.transcript.start":
+            source = getattr(event, "source", None)
+            if source in ("user", "model"):
+                if len(self.streams) >= 32:
+                    self.streams.pop(next(iter(self.streams)))
+                self.streams[key] = source
+            return
+        if kind == "output.transcript.stop":
+            self.streams.pop(key, None)
+            return
+        if (kind != "output.transcript.delta" or key not in self.streams
+                or getattr(event, "transcription_type", None) == "interim"):
+            return
+        # Interactions supplies no per-word PCM timestamps. Use the current
+        # input position for ordering only, with the captured route as guard.
+        position = getattr(self.client, "_voice_handoff_audio_samples", 0) // 16
+        self.dialogue.transcript(
+            {"delta": getattr(event, "text", None), "start_ms": position, "end_ms": position},
+            user=self.streams[key] == "user",
+        )
+
+    def _function_call(self, event):
+        call_id = getattr(event, "call_id", None)
+        name = getattr(event, "name", None)
+        if not isinstance(call_id, str) or not call_id or call_id in self.calls:
+            return
+        if not isinstance(name, str) or not name:
+            return
+        self.calls.add(call_id)
+        owner = self.client._capture_tool_task_owner(self)
+        self.client._create_tool_task(
+            self._answer_tool(owner, call_id, name, getattr(event, "arguments", None)),
+            call_ids=(call_id,),
+        )
+
+    async def _answer_tool(self, owner, call_id, name, args):
+        def valid():
+            return self.current() and self.client._tool_task_owner_is_current(owner)
+
+        def allowed(_):
+            return (
+                valid() and not self.dialogue.muted
+                and name in self.tools
+                and any(t is self.tools[name] for t in self.client._tool_definitions)
+            )
+
+        failed, result = True, {"error": "tool unavailable"}
+        if self.dialogue.user.parts:
+            async with asyncio.timeout(5):
+                await self.dialogue.input_ready.wait()
+        if not valid():
+            return
+        if args is None:
+            args = {}
+        if (allowed(name) and self.dialogue.recent.text() and isinstance(args, dict)
+                and self.client.on_tool_call is not None):
+            call = ToolCall(name=name, arguments=args, call_id=call_id, may_run=allowed)
+            reply = await self.client._execute_tool_call(call)
+            if not reply.is_error and not reply.images and allowed(name):
+                failed = False
+                result = reply.output if isinstance(reply.output, dict) else {"value": reply.output}
+        async with self.send_lock:
+            if not valid():
+                return
+            await self.socket.send({
+                "event_type": "function_result", "call_id": call_id,
+                "name": name, "is_error": failed, "result": result,
+            })
+            if valid():
+                self.client._note_live_result_sent()
+
+    def _buffer(self, data):
+        if self.dialogue.muted or not data:
+            return
+        pcm = base64.b64decode(data, validate=True)
+        if len(pcm) % 2 or self.queued_bytes + len(pcm) > _MAX_QUEUED:
+            raise ValueError("Invalid or excessive Gemini Duplex audio")
+        # Provider output may be seconds ahead. Keep it interruptible here,
+        # rather than pushing the entire lead to the browser.
+        for i in range(0, len(pcm), 4800):
+            part = pcm[i:i + 4800]
+            if any(part):
+                self.queue.append(part)
+                self.queued_bytes += len(part)
+
+    async def _pump(self):
+        dialogue = self.dialogue
+        now = dialogue.clock()
+        if self.queue and dialogue.play_until - now <= _LEAD - 0.100:
+            pcm = self.queue.popleft()
+            self.queued_bytes -= len(pcm)
+            await dialogue.audio(pcm)
+        await dialogue.settle()
+        deadlines = [t for t in [dialogue.input_deadline, dialogue.deadline] if t is not None]
+        if self.queue:
+            deadlines.append(dialogue.play_until - _LEAD + 0.100)
+        return max(0.0, min(deadlines) - dialogue.clock()) if deadlines else None
+
+    async def _events(self):
+        # Never cancel a pending SDK read merely because a caption or a
+        # playback timer fell due. A receive cancellation can detach a leg.
+        pending = None
+        try:
+            while self.current():
+                if pending is None:
+                    pending = asyncio.create_task(anext(self.events, None))
+                delay = await self._pump()
+                if not self.current():
+                    break
+                if not pending.done():
+                    await asyncio.wait((pending,), timeout=delay)
+                    if not pending.done():
+                        continue
+                event = pending.result()
+                pending = None
+                if not self.current() or event is None:
+                    break
+                kind = event.event_type
+                if kind == "output.audio.append":
+                    self._buffer(event.data)
+                elif kind.startswith("output.transcript."):
+                    self._transcript(kind, event)
+                    if not self.dialogue.user.parts:
+                        await self.dialogue.flush_captions()
+                elif kind == "function_call":
+                    self._function_call(event)
+                elif kind == "interaction.requires_reconnection":
+                    await self._reconnect()
+                elif kind in ("interaction.completed", "interaction.canceled", "error"):
+                    break
+        finally:
+            if pending is not None:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+    async def run(self):
+        if self.reader is not None:
+            raise RuntimeError("Gemini Duplex already has a receiver")
+        self.reader = asyncio.current_task()
+        tasks = [asyncio.create_task(self._events()), asyncio.create_task(self._silence())]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        except Exception as exc:
+            logger.warning("Gemini Duplex stream ended (%s)", type(exc).__name__)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.reader = None
+        if self.current():
+            await self.client._recover_receive_loop_disconnect(
+                self, self.generation, "Gemini Duplex session ended",
+                status_code="CHARACTER_DISCONNECTED",
+            )
+
+    def interrupt(self):
+        self.queue.clear()
+        self.queued_bytes = 0
+        self.streams.clear()
+        self.dialogue.interrupt()
+        self.client.note_user_turn_started()
+
+    async def close(self):
+        self.closing = True
+        self.queue.clear()
+        self.dialogue.close_observation("unknown")
+        try:
+            async with asyncio.timeout(3), self.send_lock:
+                if self.socket is not None:
+                    await self.socket.cancel()
+        except Exception as exc:
+            logger.info("Gemini Duplex end unconfirmed (%s)", type(exc).__name__)
+        finally:
+            try:
+                await self.stack.aclose()
+            finally:
+                await self.sdk.aio.aclose()
+                self.sdk.close()
+
+
+class GeminiDuplexTransportAdapter(WebSocketRealtimeTransportAdapter):
+    kind = RealtimeTransportKind.GEMINI_DUPLEX
+    capabilities = RealtimeTransportCapabilities(
+        kind=kind, uses_json_events=False, uses_response_arbiter=False,
+        supports_separate_passive_swap_prime=False, supports_async_native_image_rejection=False,
+        supports_clear_audio_buffer=False, supports_mid_session_tool_update=False,
+    )
+
+    async def connect(self, client, instructions, *, native_audio=True):
+        connection = DuplexConnection(client)
+        try:
+            await connection.start(instructions)
+        except BaseException:
+            with suppress(Exception):
+                await connection.close()
+            raise
+        client.ws = connection
+        client._on_connection_attached()
+        connection.generation = client._connection_generation
+        client.instructions = instructions
+        client._fatal_error_occurred = False
+        if client._audio_processor is not None:
+            client._audio_processor.reset()
+
+    async def run_receive_loop(self, client):
+        if client.ws is not None:
+            await client.ws.run()
+
+    async def send_audio_pcm16(
+        self, client, audio_chunk, *, handoff_input_sequence, ingress_route_identity=None,
+        raise_on_error=False, require_output_commit=False,
+    ):
+        conn = client.ws
+        if conn is None or not await conn.upload(audio_chunk):
+            return False if require_output_commit else None
+        loud = handoff_input_sequence > getattr(client, "_voice_handoff_sent_input_sequence", 0)
+        samples = len(audio_chunk) // 2
+        client._note_voice_handoff_audio_append(samples=samples, input_sequence=handoff_input_sequence)
+        end = client._voice_handoff_audio_samples
+        conn.dialogue.timeline.sent(
+            (end - samples) // 16, end // 16, handoff_input_sequence, ingress_route_identity,
+            loud=loud, soft=not loud and audio_chunk.count(0) < len(audio_chunk),
+        )
+        return True if require_output_commit else None
+
+    async def clear_audio_buffer(self, client):
+        return None
+
+    async def cancel_response(self, client, *, wait=False, timeout=3.0, send_guard=None):
+        if client.ws is not None and (send_guard is None or send_guard()):
+            client.ws.interrupt()
+
+
+GEMINI_DUPLEX_TRANSPORT_ADAPTER = GeminiDuplexTransportAdapter()

@@ -351,6 +351,9 @@ class AsrPipelineCoordinator(SessionCollaborator):
             host._independent_asr_provider_preference_session_value = (
                 provider_preference
             )
+        if enabled and getattr(start_session_ref, "_is_gemini_duplex", False) is True:
+            # Never reroute an explicit ASR selection to raw microphone audio.
+            raise RuntimeError("Gemini Duplex requires native microphone input")
         if not enabled:
             host._set_microphone_route("native")
             await host._send_core_asr_status(

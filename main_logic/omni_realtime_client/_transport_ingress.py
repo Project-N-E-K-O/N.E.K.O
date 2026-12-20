@@ -578,7 +578,7 @@ class _TransportIngressMixin:
                 raise_on_error=raise_on_error,
                 require_output_commit=require_output_commit,
                 **({"ingress_route_identity": ingress_route_identity}
-                   if getattr(self, "_is_openai_live", False) is True else {}),
+                   if getattr(self, "_continuous_voice", False) is True else {}),
             )
 
     async def _stream_audio_websocket(

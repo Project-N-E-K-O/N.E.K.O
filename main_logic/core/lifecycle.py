@@ -1924,6 +1924,10 @@ class LifecycleMixin:
         """[Hot-swap related] Prewarm the pending session in the background"""
 
         live_session = self.session
+        # Duplex renews the socket on the same Interactions session. A second
+        # billable model cannot be primed with incremental text.
+        if getattr(live_session, "_is_gemini_duplex", False) is True:
+            return
         if getattr(live_session, "waiting_for_voice_activation", False) is True:
             return
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
