@@ -1399,6 +1399,29 @@ def test_master_profile_keyboard_path_and_focus(
 
 
 @pytest.mark.frontend
+def test_master_profile_says_so_when_it_cannot_be_saved(
+    mock_page: Page,
+    running_server: str,
+):
+    """The page's own toast drops ordinary errors, which used to make a refused save look like nothing happened."""
+    _open_character_card_manager(mock_page, running_server)
+    mock_page.evaluate("() => { renderMasterForm({}); toggleMasterSection(true); }")
+    mock_page.locator("#save-master-btn").click()
+    alert = mock_page.locator(".modal-overlay")
+    alert.wait_for(state="visible")
+    assert alert.locator(".modal-body").inner_text().strip()
+    alert.locator(".modal-btn-primary").click()
+    alert.wait_for(state="detached")
+
+    mock_page.route("**/api/characters/master", lambda route: route.fulfill(status=503, json={"error": "disk is full"}))
+    mock_page.evaluate("() => renderMasterForm({ '档案名': 'Master', '昵称': 'Yuki' })")
+    mock_page.locator("#master-form textarea[name='昵称']").fill("Yuki2")
+    mock_page.evaluate("() => saveMasterForm()")
+    alert.wait_for(state="visible")
+    assert "disk is full" in alert.locator(".modal-body").inner_text()
+
+
+@pytest.mark.frontend
 def test_master_profile_sheet_closes_on_escape_and_outside_press_but_the_sidebar_stays_open(
     mock_page: Page,
     running_server: str,

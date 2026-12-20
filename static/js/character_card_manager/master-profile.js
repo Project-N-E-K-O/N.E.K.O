@@ -14,6 +14,11 @@ async function loadMasterProfile() {
     }
 }
 
+/** 这一页的 showMessage 只显示导入的进度和失败，别的会被悄悄丢掉，所以档案这块出错用共用弹窗说 */
+function tellMasterProfileProblem(message) {
+    return showAlert(message, window.t ? window.t('character.masterProfileTitle') : '我的档案');
+}
+
 /** 左栏窄，删除钮只放一个小图标 */
 function configureMasterFieldDeleteButton(button) {
     _panelConfigureFieldDeleteButton(button);
@@ -214,7 +219,7 @@ async function saveMasterForm() {
     if (!form) return;
     const nameInput = form.querySelector('input[name="档案名"]');
     if (!nameInput || !nameInput.value.trim()) {
-        showMessage(window.t ? window.t('character.profileNameRequired') : '档案名为必填项', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.profileNameRequired') : '档案名为必填项');
         return;
     }
     if (!nameInput.readOnly && !(await ensureValidCharacterProfileName(nameInput.value, nameInput))) {
@@ -228,7 +233,7 @@ async function saveMasterForm() {
         excludeFieldNames: ['档案名'],
     });
     if (duplicateKey) {
-        showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
     try {
@@ -241,11 +246,12 @@ async function saveMasterForm() {
             showMessage(window.t ? window.t('character.saveMasterSuccess') : '我的档案保存成功', 'success');
             await loadMasterProfile();
         } else {
-            const err = await resp.text();
-            showMessage((window.t ? window.t('character.saveMasterError') : '保存失败') + ': ' + err, 'error');
+            const reason = (await resp.json().catch(() => null))?.error;
+            const failed = window.t ? window.t('character.saveMasterError') : '保存我的档案失败';
+            tellMasterProfileProblem(reason ? `${failed}: ${reason}` : failed);
         }
     } catch (e) {
-        showMessage(window.t ? window.t('character.saveMasterError') : '保存我的档案失败', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.saveMasterError') : '保存我的档案失败');
     }
 }
 
@@ -291,7 +297,7 @@ async function autoSaveMasterField(input) {
         excludeFieldNames: ['档案名'],
     });
     if (duplicateKey) {
-        showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
     // 空对象用于持久化“清空最后一个自定义字段”的自动保存。
@@ -383,7 +389,7 @@ async function addMasterField() {
         el => normalizeCharacterFieldName(el.name) === key
     );
     if (exists) {
-        showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
     const wrapper = document.createElement('div');
@@ -434,7 +440,7 @@ async function renameMaster() {
     const nameInput = form.querySelector('input[name="档案名"]');
     const oldName = normalizeCharacterFieldName(nameInput?.value || '');
     if (!oldName) {
-        showMessage(window.t ? window.t('character.profileNameRequired') : '档案名为必填项', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.profileNameRequired') : '档案名为必填项');
         return;
     }
     const promptText = window.t ? window.t('character.renameMasterPrompt') : '请输入新的档案名';
@@ -464,7 +470,7 @@ async function renameMaster() {
                 excludeFieldNames: ['档案名'],
             });
             if (duplicateKey) {
-                showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+                tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
                 return;
             }
             resp = await fetch('/api/characters/master', {
@@ -484,11 +490,11 @@ async function renameMaster() {
             showMessage(window.t ? window.t('character.renameSuccess') : '重命名成功', 'success');
             await loadMasterProfile();
         } else {
-            showMessage(result.error || (window.t ? window.t('character.renameFailed') : '重命名失败'), 'error');
+            tellMasterProfileProblem(result.error || (window.t ? window.t('character.renameFailed') : '重命名失败'));
         }
     } catch (e) {
         const errorMessage = e.message || String(e);
-        showMessage(window.t ? window.t('character.renameError', { error: errorMessage }) : '重命名失败: ' + errorMessage, 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.renameError', { error: errorMessage }) : '重命名失败: ' + errorMessage);
     }
 }
 
