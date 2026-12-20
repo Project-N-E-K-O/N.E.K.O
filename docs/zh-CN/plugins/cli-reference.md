@@ -140,6 +140,7 @@ def test_empty_name_falls_back() -> None:
 - `async def test_...` 函数不需要加标记就能运行。
 - 测试的顺序是打乱的，每个测试最多运行 300 秒。不要让一个测试依赖另一个。
 - 用编造的数据，文件只写到 pytest 的 `tmp_path` 里。不要用真实的对话、真实的 API 密钥或线上服务。
+- 测试如果往你真实的 N.E.K.O 数据里写东西，就会失败。要测试保存插件数据的代码，先调用 `monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path))`。插件不要放在 N.E.K.O 的数据文件夹里：放在里面时，那个文件夹不受保护，往里写的测试照样会通过。
 - 想测试用户拒绝某个权限后插件怎么做，见 [FakePermissions](./permissions#test-with-fakepermissions)。
 
 用 `check -r`、`precheck` 以及在 GitHub 上跑测试时，测试能导入插件自己 `vendor/` 里的包，和插件运行时一样。直接运行 `pytest` 则找不到它们，所以要测的模块用到这些包时，请用 `check -r`。

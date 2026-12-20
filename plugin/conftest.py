@@ -11,7 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Register the clock guard for every test tree under ``plugin/``.
+"""Register the guards for every test tree under ``plugin/``.
+
+``neko-plugin check --release`` also loads this file, as ``-p plugin.conftest``,
+for a plugin kept outside the checkout.
 
 conftest hooks only reach descendants of the directory they live in, so the one
 in ``plugin/tests/conftest.py`` leaves the six sibling roots under
@@ -54,16 +57,21 @@ _FAKE_CLOCK = _load("_neko_fake_clock", "tests/fake_clock.py")
 # pytest discovers hooks by name in conftest's namespace; this is live code, and deleting it disables the guard.
 pytest_runtest_call = _GUARD.pytest_runtest_call
 
-# Real-data write guard (tests/real_data_write_guard.py), armed here as well: the
-# plugin/plugins/<name>/tests trees get no log or root redirect at all, so the guard is the
-# only thing between them and this machine's real N.E.K.O directories. Loaded off its path
-# like the clock guard; its state lives in one module shared with tests/conftest.py.
+# Real-data write guard (tests/real_data_write_guard.py), armed here as well: in the
+# plugin/plugins/<name>/tests trees only the logs are redirected (pytest_configure below),
+# so the guard is the only thing between a plugin's other files and this machine's real
+# N.E.K.O directories. Loaded off its path like the clock guard; its state lives in one
+# module shared with tests/conftest.py.
 _REAL_DATA_WRITE_GUARD = _load("_neko_real_data_write_guard", "tests/real_data_write_guard.py")
 _REAL_DATA_WRITE_GUARD.install()
+_PROCESS_ISOLATION = _load("_neko_process_isolation", "tests/process_isolation.py")
 
 
 def pytest_configure(config):
     _REAL_DATA_WRITE_GUARD.register(config)
+    # Not at import: this loads product modules, and tests/conftest.py and
+    # plugin/tests/conftest.py, when they run too, must come first.
+    _PROCESS_ISOLATION.redirect_logs()
 
 
 @_pytest.fixture

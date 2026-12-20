@@ -11,6 +11,7 @@ to the directory, without anything being written to the checkout.
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 from pathlib import Path
@@ -24,10 +25,32 @@ from plugin.core.source_imports import (
 PLUGIN_ID_ENV = "NEKO_PLUGIN_TEST_ID"
 PLUGIN_SOURCE_ENV = "NEKO_PLUGIN_TEST_SOURCE"
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_test_helper(name: str):
+    # By path: with ``import tests.x`` the name ``tests`` would be taken when
+    # pytest imports a ``tests`` package of the plugin.
+    spec = importlib.util.spec_from_file_location(f"_neko_check_{name}", _REPO_ROOT / "tests" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _keep_logs_out_of_user_data() -> None:
+    if not (_REPO_ROOT / "tests" / "process_isolation.py").is_file():
+        # The packaged CLI: no test tree, and its environment names a data root of its own.
+        return
+    # A shell started from the app hands its data root on, and logs go there first.
+    _load_test_helper("storage_root_env_guard").clear_inherited_storage_root_env()
+    _load_test_helper("process_isolation").redirect_logs()
+
 
 def pytest_load_initial_conftests() -> None:
     # pytest loads conftest.py files in its own trylast implementation of
-    # this hook, so the imports are in place before they import the plugin.
+    # this hook, so the imports are in place before they import the plugin,
+    # and a logger that the plugin creates on import is already redirected.
+    _keep_logs_out_of_user_data()
     source = Path(os.environ[PLUGIN_SOURCE_ENV])
     plugin_id = os.environ[PLUGIN_ID_ENV]
     # Not plugin.logging_config: its first message opens log files in the user's
