@@ -164,10 +164,11 @@ def may_send(source: bytes) -> bool:
     return any(marker in source for marker in _MARKERS)
 
 
-_Function = ast.FunctionDef | ast.AsyncFunctionDef
+_NamedFunction = ast.FunctionDef | ast.AsyncFunctionDef
+_Function = _NamedFunction | ast.Lambda
 
 
-def _main_dispatch_tests(endpoint: _Function) -> Iterator[ast.expr]:
+def _main_dispatch_tests(endpoint: _NamedFunction) -> Iterator[ast.expr]:
     """Only an endpoint's dispatch branches prove a main action is handled.
 
     Early handlers finish the current frame. The remaining if/elif chain has
@@ -296,8 +297,8 @@ class _Flow(ast.NodeVisitor):
         self.captured: dict[ast.AST, _Function] = {}
         self.enclosing: dict[ast.Call, list[ast.For]] = defaultdict(list)
         self.callers: dict[_Function, list[ast.Call]] = defaultdict(list)
-        self.functions: dict[str, list[_Function]] = defaultdict(list)
-        self.returns: dict[_Function | ast.Lambda, list[ast.expr]] = defaultdict(list)
+        self.functions: dict[str, list[_NamedFunction]] = defaultdict(list)
+        self.returns: dict[_Function, list[ast.expr]] = defaultdict(list)
         self.arguments: dict[ast.Call, _Bindings] = defaultdict(dict)
         self.coroutines: dict[ast.Call, ast.AsyncFunctionDef | None] = {}
         self.unbound: list[ast.Name] = []
@@ -307,7 +308,8 @@ class _Flow(ast.NodeVisitor):
 
     def visit_FunctionDef(self, node: _Function) -> None:
         self._visit_defaults(node.args)
-        self.functions[node.name].append(node)
+        if not isinstance(node, ast.Lambda):
+            self.functions[node.name].append(node)
         outer, self.function = self.function, node
         env, self.env = self.env, self.env.copy()
         pending = len(self.unbound)
@@ -315,7 +317,11 @@ class _Flow(ast.NodeVisitor):
             self.owners[arg] = node
             self.env[arg.arg] = [arg]
         loops, self.loops = self.loops, []
-        self._suite(node.body)
+        if isinstance(node, ast.Lambda):
+            self.visit(node.body)
+            self.returns[node].append(node.body)
+        else:
+            self._suite(node.body)
         self.loops = loops
         # A closure can refer to an outer payload assigned after its definition.
         for reference in self.unbound[pending:]:
@@ -347,14 +353,7 @@ class _Flow(ast.NodeVisitor):
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self._visit_defaults(node.args)
-        env, self.env = self.env, self.env.copy()
-        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
-            self.env[arg.arg] = [arg]
-        self.visit(node.body)
-        self.returns[node].append(node.body)
-        self.env = env
+    visit_Lambda = visit_FunctionDef
 
     def visit_Return(self, node: ast.Return) -> None:
         if self.function and node.value:
@@ -629,25 +628,67 @@ class _Flow(ast.NodeVisitor):
         for batch in yes.keys() | no.keys():
             self._record_list_edit(batch, _ListBranch(node, yes.get(batch, []), no.get(batch, []), None))
 
+    def _visit_expr(self, node: ast.expr, optional: bool = False) -> bool | None:
+        """Record effects and use only literal truth values to prune a path."""
+        if optional:
+            self._expr_paths(node, node)
+        else:
+            self.visit(node)
+        if isinstance(node, ast.Constant):
+            return bool(node.value)
+        if isinstance(node, (ast.List, ast.Set, ast.Tuple)):
+            if not node.elts or any(not isinstance(elt, ast.Starred) for elt in node.elts):
+                return bool(node.elts)
+        if isinstance(node, ast.Dict) and (not node.keys or any(key is not None for key in node.keys)):
+            return bool(node.keys)
+        return None
+
     def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        self.visit(node.values[0])
-        for value in node.values[1:]:
-            self._expr_paths(value, value)
+        optional = False
+        stop_on = isinstance(node.op, ast.Or)  # "or" stops on true, "and" on false.
+        for value in node.values:
+            truth = self._visit_expr(value, optional)
+            if truth is stop_on:
+                break
+            optional = optional or truth is None
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
-        self.visit(node.test)
-        self._expr_paths(node, node.body, node.orelse)
+        truth = self._visit_expr(node.test)
+        if truth is None:
+            self._expr_paths(node, node.body, node.orelse)
+        else:
+            selected = node.body if truth else node.orelse
+            self.sources[node] = [selected]
+            self.visit(selected)
 
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        # Only the outer iterable is evaluated at creation. The remaining
-        # expressions can contribute candidates but might never execute.
-        self.visit(node.generators[0].iter)
-        for index, generator in enumerate(node.generators):
-            if index:
-                self._expr_paths(generator.iter, generator.iter)
-            for condition in generator.ifs:
-                self._expr_paths(condition, condition)
-        self._expr_paths(node.elt, node.elt)
+    def visit_GeneratorExp(self, node: ast.GeneratorExp | ast.ListComp | ast.SetComp | ast.DictComp) -> None:
+        # Iterables and filters are evaluated left to right. A generator
+        # evaluates only its first iterable on creation.
+        optional = False
+        shadowed = {}
+        try:
+            for generator in node.generators:
+                truth = self._visit_expr(generator.iter, optional)
+                if truth is False:
+                    return
+                optional = optional or truth is None or isinstance(node, ast.GeneratorExp)
+                # A comprehension target shadows an outer batch only after
+                # evaluating its iterable. Keep assignment expressions visible.
+                for target in ast.walk(generator.target):
+                    if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store) and target.id in self.env:
+                        shadowed.setdefault(target.id, self.env[target.id])
+                        self.env[target.id] = [target]
+                for guard in generator.ifs:
+                    truth = self._visit_expr(guard, optional)
+                    if truth is False:
+                        return
+                    optional = optional or truth is None
+            for value in ((node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)):
+                self._visit_expr(value, optional)
+        finally:
+            self.env.update(shadowed)
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp
 
     def visit_Name(self, node: ast.Name) -> None:
         if isinstance(node.ctx, ast.Load):
@@ -795,7 +836,7 @@ class _Flow(ast.NodeVisitor):
                     self.updates[origin].append(node.value)
 
     def visit_Compare(self, node: ast.Compare) -> None:
-        self.comparisons.append((self.function.name if self.function else "", node))
+        self.comparisons.append((getattr(self.function, "name", ""), node))
         self.generic_visit(node)
 
     def _list_reader(self, target: ast.AST) -> bool:
@@ -809,7 +850,7 @@ class _Flow(ast.NodeVisitor):
             if expr is not None:
                 self.visit(expr)
 
-    def _arguments(self, call: ast.Call, fn: _Function | ast.Lambda) -> _Bindings:
+    def _arguments(self, call: ast.Call, fn: _Function) -> _Bindings:
         args = [*fn.args.posonlyargs, *fn.args.args]
         defaults = dict(zip(reversed(args), reversed(fn.args.defaults)))
         defaults.update(zip(fn.args.kwonlyargs, fn.args.kw_defaults))
@@ -847,7 +888,7 @@ class _Flow(ast.NodeVisitor):
 
     def _invoke(self, node: ast.Call, *, awaited: bool = False) -> None:
         targets = list(self.origins(node.func))
-        fn = None
+        fn = targets[0] if len(targets) == 1 and isinstance(targets[0], ast.Lambda) else None
         if len(targets) == 1 and isinstance(targets[0], ast.Name):
             functions = self.functions.get(_name(targets[0]), ())
             fn = functions[0] if len(functions) == 1 else None
@@ -894,7 +935,7 @@ class _Flow(ast.NodeVisitor):
             for origin in self.origins(node.func.value):
                 self._record_update(origin, patches, node)
 
-    def _link_arguments(self, call: ast.Call, fn: _Function | ast.Lambda) -> None:
+    def _link_arguments(self, call: ast.Call, fn: _Function) -> None:
         for param, supplied in (self.arguments.get(call) or self._arguments(call, fn)).items():
             self.arguments[call][param] = supplied
             self.sources.setdefault(param, []).append(supplied)
@@ -909,8 +950,7 @@ class _Flow(ast.NodeVisitor):
                 if len(functions) != 1:
                     continue
                 fn = functions[0]
-                if not isinstance(fn, ast.Lambda):
-                    self.callers[fn].append(call)
+                self.callers[fn].append(call)
                 if self.returns[fn]:
                     self.sources[call] = self.returns[fn]
                 self._link_arguments(call, fn)

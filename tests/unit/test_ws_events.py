@@ -1183,6 +1183,27 @@ def test_forwarded_patch_targets_the_row_selected_at_the_call(initial, edit, exp
     ("None if ready else frames.clear()", True),
     ("(frames.clear() for _ in (1,))", True),
     ("(0 for _ in (frames.clear(),))", False),
+    ("True and frames.clear()", False),
+    ("False or frames.clear()", False),
+    ("False and frames.clear()", True),
+    ("True or frames.clear()", True),
+    ("frames.clear() if True else None", False),
+    ("frames.clear() if False else None", True),
+    ("None if False else frames.clear()", False),
+    ("None if True else frames.clear()", True),
+    ("lambda: frames.clear()", True),
+    ("(lambda: frames.clear())()", False),
+    ("lambda ignored=frames.clear(): None", False),
+    ("[frames.clear() for frames in ([],)]", True),
+    ("[frames.clear() for _ in ()]", True),
+    ("{frames.clear() for _ in ()}", True),
+    ("{i: frames.clear() for i in ()}", True),
+    ("[frames.clear() for i in (0,) if False]", True),
+    ("{frames.clear() for i in (0,) if False}", True),
+    ("{i: frames.clear() for i in (0,) if False}", True),
+    ("[i for i in (frames.clear(),)]", False),
+    ("{i for i in (frames.clear(),)}", False),
+    ("{i: 1 for i in (frames.clear(),)}", False),
 ])
 def test_skipped_or_lazy_expression_only_prunes_on_a_definite_clear(expression, can_send):
     events = _events(f"""
@@ -1192,6 +1213,19 @@ def test_skipped_or_lazy_expression_only_prunes_on_a_definite_clear(expression, 
             ws.send_json({{"type": "new_wire_value"}})
     """)
     assert {e.name for e in events} == ({"new_wire_value"} if can_send else set())
+
+
+def test_lambda_reads_and_mutations_apply_at_calls():
+    events = _events("""
+        frames = [{"type": "first"}]
+        selected = lambda: frames[0]
+        clear = lambda: frames.clear()
+        ws.send_json(selected())
+        for row in frames: ws.send_json({"type": "before"})
+        clear()
+        for row in frames: ws.send_json({"type": "after"})
+    """)
+    assert {e.name for e in events} == {"first", "before"}
 
 
 def test_returning_arm_keeps_its_local_reads_but_not_its_rows_after_the_branch():
