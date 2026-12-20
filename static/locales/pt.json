@@ -278,10 +278,7 @@
         "tagsPreview": "Etiquetas",
         "notesPreview": "Notas",
         "selectCharaToPreview": "Selecione um personagem para visualizar",
-        "coverBgBottom": "Camada base de fundo",
         "characterCardCover": "Capa de cartão de personagem",
-        "coverBgTop": "Camada superior de fundo",
-        "selectCharacterForCover": "Selecione um personagem para ver a capa",
         "characterModelNotSet": "Modelo de personagem não definido",
         "selectCharacterCard": "Selecione um cartão de personagem",
         "characterCardNotFound": "Dados do cartão de personagem não encontrados",
@@ -3937,6 +3934,21 @@
         "apiKeySettings": "Chave de API",
         "masterProfile": "Meu perfil (único): o nome do perfil é obrigatório; o restante é opcional e pode ser excluído.",
         "masterProfileTitle": "Meu perfil",
+        "myAvatar": "Meu avatar",
+        "avatarGirl": "Garota",
+        "avatarBoy": "Garoto",
+        "avatarEdit": "Trocar ou excluir esta imagem",
+        "avatarEditPrompt": "Trocar por outra ou excluir? Se excluir, não é possível recuperá-la.",
+        "avatarReplace": "Trocar",
+        "avatarCustom": "Minha própria imagem",
+        "avatarUpload": "Usar minha própria imagem",
+        "avatarCropTitle": "Ajustar avatar",
+        "avatarCropStage": "Arraste a imagem para colocar o rosto dentro do círculo ou use as setas",
+        "avatarCropZoom": "Tamanho da imagem",
+        "avatarSaveFailed": "O avatar não foi alterado. Tente novamente",
+        "avatarUnreadable": "Não foi possível abrir esta imagem. Tente outra",
+        "avatarTooLarge": "A imagem é grande demais. Escolha uma menor, de até 10 MB",
+        "masterProfileNoName": "Ainda sem nome",
         "profileName": "Nome do perfil",
         "profileNameMaxHint": "Máximo de 60 caracteres",
         "profileNameTooLong": "O nome do perfil é muito longo",
@@ -6369,7 +6381,7 @@
         "chara_manager": {
             "step1": {
                 "title": "Meu perfil",
-                "desc": "Este é o seu perfil. O nome do perfil é obrigatório; as outras informações são opcionais. Isso afeta como Neko se dirige a você."
+                "desc": "Este é o seu perfil. Abra-o para trocar o avatar e preencher seus dados. O nome do perfil é obrigatório; as outras informações são opcionais. Isso afeta como Neko se dirige a você."
             },
             "step2": {
                 "title": "Definir nome do perfil",

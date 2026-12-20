@@ -15,6 +15,8 @@ CHARACTER_CARD_MANAGER_PART_NAMES = (
     "card-form-and-actions.js",
     "workshop-card-and-upload.js",
     "model-previews.js",
+    "avatar-cropper.js",
+    "my-avatar.js",
     "master-profile.js",
     "card-companion.js",
     "sync-and-legacy-memory.js",

@@ -72,6 +72,12 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-20-task-hud-notices",
         "2026-12-20-bubble-text-workshop-memory-merge",
         "2026-12-20-theater-cast-text-workshop-merge",
+        "2026-12-20-my-profile-avatar-hud-notices-merge",
+        "2026-12-20-my-profile-avatar-one-style",
+        "2026-12-20-my-profile-avatar-chat-sync-merge",
+        "2026-12-20-my-profile-avatar",
+        "2026-12-20-theater-cast-head-words-merge",
+        "2026-12-20-my-profile-avatar-long-code-merge",
         "2026-12-20-head-words-code-and-tables",
         "2026-12-20-chat-sync-delete-bubble-text-merge",
         "2026-12-19-status-text-icons-merge",
@@ -167,12 +173,9 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-10-remove-monitor-viewer",
         "2026-12-10-terminal-control-i18n-audit-merge",
         "2026-12-10-emotion-mgrs-i18n-localization",
-        # Both sides of the second 2026-12-10 terminal-control main merge.
         "2026-12-10-terminal-control-visit-denied",
         "2026-12-10-i18n-audit-missing-keys-and-aria",
         "2026-12-10-terminal-control-compact-composer-merge",
-        # Both sides of the 2026-12-10 terminal-control main merge, and the
-        # terminal-control values before it.
         "2026-12-09-terminal-control-pr-ci-repair-merge",
         "2026-12-10-compact-composer-hide-cat-option-merge",
         "2026-12-08-terminal-control-peek-power-save-merge",
@@ -216,7 +219,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-28-martllm-assist-provider",
         "2026-11-12-martllm-assist-provider-main-merge",
         "2026-11-12-uberllm-assist-provider-main-merge",
-        # Both sides of the second #4318 main merge; keep each.
         "2026-12-04-gal-curtain-consent-cheaper-inference-merge",
         "2026-12-04-messenger-governance-cards-main-merge-4",
         "2026-12-04-messenger-governance-cards-main-merge-3",
@@ -237,7 +239,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-04-gravity-cat-yarn-mass",
         "2026-11-17-activity-context-main-merge",
         "2026-11-09-standardcompute-assist-provider",
-        # Both sides of the #4318 main merge shipped their own version; keep every one of them.
         "2026-12-04-gal-curtain-consent-i18n-main-merge",
         "2026-12-04-activity-context-prompt-cheaper-inference-merge",
         "2026-12-03-gal-curtain-consent",
@@ -951,7 +952,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-19-avatar-crop-workshop-memory",
         "2026-12-20-bubble-text-setting",
         "2026-12-20-chat-sync-delete-avatar-crop-merge",
-        "2026-12-20-bubble-text-workshop-memory-merge",
     }
 )
 
@@ -964,7 +964,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "36147151738d89f637dfbcc19a4736bff5aa7d811aceb5b6d6937e4be80001f1"
+LOCALE_KEY_SIGNATURE = "d918586be180e7a31ec127e4c5e2832cf755f33d658290395ac866c4172f37a7"
 
 
 _BUMP_INSTRUCTIONS = (

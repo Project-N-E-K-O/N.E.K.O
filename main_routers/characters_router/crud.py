@@ -38,7 +38,8 @@ from .notify import (
     release_memory_server_character,
     send_reload_page_notice,
 )
-from config import CHARACTER_GENDER_FIELD_KEYS, CHARACTER_NICKNAME_FIELD_KEYS
+from config import CHARACTER_GENDER_FIELD_KEYS, CHARACTER_NICKNAME_FIELD_KEYS, get_character_gender_kind
+from .user_avatar import broadcast_user_avatar_changed
 from .voice_registry import _is_current_catgirl_voice_session_starting, _voice_session_starting_response
 
 import functools
@@ -2504,6 +2505,11 @@ async def update_master(request: Request):
             _append_profile_rename_event(next_master, previous_profile_name, profile_name)
         characters['主人'] = next_master
         _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
+    # An avatar nobody chose follows the gender field, so chat pages read it again when that changes.
+    # Told before the reload: a request cancelled during it would otherwise leave them on the old one.
+    if get_character_gender_kind(next_master) != get_character_gender_kind(previous_master):
+        _, notify_cancelled = await await_completion_with_cancel(broadcast_user_avatar_changed(""))
+        cancelled = cancelled or notify_cancelled
     # Automatically reload configuration.
     try:
         await await_retirement(initialize_character_data())

@@ -290,6 +290,22 @@ def get_character_gender(payload: object) -> str:
     return get_character_field_value(payload, CHARACTER_GENDER_FIELD_KEYS)
 
 
+def get_character_gender_kind(payload: object) -> str:
+    """Return ``"male"`` / ``"female"`` when the gender field is exactly a shipped value, else ``""``.
+
+    Only the values the localized default profiles write are recognized; free
+    text a user typed instead is never interpreted.
+    """
+    value = get_character_gender(payload).casefold()
+    if not value:
+        return ""
+    for source, kind in (("男", "male"), ("女", "female")):
+        shipped = {source, *(table[source] for table in _VALUE_TRANSLATIONS.values())}
+        if value in {item.casefold() for item in shipped}:
+            return kind
+    return ""
+
+
 def resolve_master_display_name(master_basic_config: object, fallback_name: str = "") -> str:
     """Resolve the user's preferred display name across all localized profile schemas."""
     nickname = get_character_nickname(master_basic_config)

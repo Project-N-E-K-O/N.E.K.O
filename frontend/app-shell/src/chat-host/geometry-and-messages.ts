@@ -1420,7 +1420,9 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             turnId: message.turnId ? String(message.turnId) : undefined,
             avatarLabel: message.avatarLabel,
             baseAvatarUrl: baseAvatarUrl,
-            avatarUrl: resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl),
+            avatarUrl: message.role === 'user'
+                ? resolveCurrentUserAvatarUrl(baseAvatarUrl)
+                : resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl),
             blocks: Array.isArray(message.blocks) ? message.blocks : [],
             actions: Array.isArray(message.actions) ? message.actions : undefined,
             reaction: message.reaction ? Object.assign({}, message.reaction) : undefined,
@@ -1452,6 +1454,30 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             }
         } catch (_) {}
         return baseAvatarUrl || undefined;
+    }
+
+    // Only the user's own lines carry the role "user" (a visiting household speaks as "tool"), so all of
+    // them show the same picture. Until it has been read once, a message keeps the one it came with.
+    function resolveCurrentUserAvatarUrl(baseAvatarUrl: any) {
+        var current = window.appUserAvatar ? window.appUserAvatar.getUrl() : null;
+        return (current === null ? baseAvatarUrl : current) || undefined;
+    }
+
+    I.refreshUserAvatarUrls = function refreshUserAvatarUrls(_event?: any) {
+        requireHostFields(I, 'state');
+        var changed = false;
+        I.state.messages = I.state.messages.map(function (message: any) {
+            if (!message || message.role !== 'user') return message;
+            var avatarUrl = resolveCurrentUserAvatarUrl(message.baseAvatarUrl);
+            if (message.avatarUrl === avatarUrl) return message;
+            changed = true;
+            return Object.assign({}, message, { avatarUrl: avatarUrl });
+        });
+        // Lines of the local cat chat live outside state.messages and are rebuilt by a render.
+        if (!changed && typeof I.getCatLocalDisplayMessages === 'function') {
+            changed = I.getCatLocalDisplayMessages().length > 0;
+        }
+        if (changed) requireBinding(I, 'renderWindow')({ type: 'replaceMessages' });
     }
 
     I.refreshAssistantAvatarUrls = function refreshAssistantAvatarUrls(_event?: any) {
