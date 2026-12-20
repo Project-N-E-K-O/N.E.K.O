@@ -851,6 +851,198 @@ def test_captured_extension_does_not_prune_the_loop_body_at_definition_time():
     assert {event.name for event in events} == {"new_wire_value"}
 
 
+@pytest.mark.parametrize("call", [
+    "fill(frames, frames)",
+    "fill(first=alias, second=frames)",
+    "fill(second=frames, first=alias)",
+])
+def test_aliased_parameters_share_one_ordered_list_history(call):
+    events = _events(f"""
+        def fill(first, second):
+            second.clear()
+            first.append({{"type": "new_wire_value"}})
+        frames = [{{"type": "discarded"}}]
+        alias = frames
+        {call}
+        for frame in frames:
+            ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+def test_aliased_parameter_edits_follow_each_branch_in_source_order():
+    events = _events("""
+        def fill(first, second):
+            if flag:
+                second.clear()
+                first.append({"type": "left"})
+            else:
+                first.clear()
+                second.append({"type": "right"})
+        frames = [{"type": "discarded"}]
+        fill(frames, frames)
+        for frame in frames:
+            ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"left", "right"}
+
+
+def test_distinct_parameters_keep_separate_lists_and_aliases_can_be_cleared_last():
+    events = _events("""
+        def reset(a, b):
+            b.append({"type": "transient"})
+            a.clear()
+        left = [{"type": "discarded"}]
+        right = [{"type": "kept"}]
+        reset(left, left)
+        for item in left:
+            ws.send_json(item)
+        reset(left, right)
+        ws.send_json(right[0])
+    """)
+    assert {e.name for e in events} == {"kept"}
+
+
+def test_replay_factory_validates_the_returned_rows_with_their_final_updates():
+    events = _events("""
+        def bind_replay_frames():
+            frames = [{"type": "pong"}, {"type": "audio_chunk"}]
+            frames[0]["type"] = "new_wire_value"
+            frames[1].update(speech_id="ok")
+            return frames
+            frames[0]["type"] = "never_sent"
+    """)
+    assert {e.name for e in events} == {"new_wire_value", "audio_chunk"}
+    assert [e.name for e in events if validate_event(REGISTRY, SOURCE, e)] == ["new_wire_value"]
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_tag_candidates_start_at_the_last_definite_overwrite(final):
+    source = dedent("""
+        frames = [{"type": "ordinary_business_record"}]
+        alias = frames[0]
+        alias["type"] = "pong"
+        if change:
+            frames[0]["type"] = "new_wire_value"
+    """)
+    if final:
+        source += 'alias["type"] = "audio_chunk"\n'
+    events = _events(source + "ws.send_json(frames[0])")
+    assert {e.name for e in events} == ({"audio_chunk"} if final else {"pong", "new_wire_value"})
+
+
+@pytest.mark.parametrize("loop", ["while condition", "async for row in stream"])
+def test_unmodeled_loop_keeps_the_incoming_batch_when_it_may_not_run(loop):
+    events = _events(f"""
+        async def publish():
+            frames = [{{"type": "before_loop"}}]
+            {loop}:
+                frames.clear()
+            for item in frames:
+                ws.send_json({{"type": "independent"}})
+                ws.send_json(item)
+    """)
+    assert {e.name for e in events} == {"before_loop", "independent"}
+
+
+@pytest.mark.parametrize("source, append", [
+    ('[{"type": "ordinary_business_record"}, {"type": "pong"}]', "row"),
+    ('["ordinary_business_record", "pong"]', '{"type": row}'),
+])
+def test_repeated_list_edits_bind_the_current_row_before_index_selection(source, append):
+    events = _events(f"""
+        frames = []
+        for row in {source}:
+            frames.append({append})
+        frames.pop(0)
+        ws.send_json(frames[0])
+    """)
+    assert {e.name for e in events} == {"pong"}
+
+
+@pytest.mark.parametrize("first", ["pong", "new_wire_value"])
+def test_loop_exit_discriminators_expand_to_their_actual_values(first):
+    events = _events(f"""
+        kind = "pong"
+        for kind in ["{first}", "pong"]:
+            if stop:
+                break
+        ws.send_json({{"type": kind}})
+    """)
+    assert {e.name for e in events} == {"pong", first}
+
+
+@pytest.mark.parametrize(("call", "expected"), [
+    ("pass", {"new_wire_value"}),
+    ("retag()", {"pong"}),
+    ("if change: retag()", {"new_wire_value", "pong"}),
+])
+def test_captured_member_change_takes_effect_at_the_helper_call(call, expected):
+    events = _events(f"""
+        frame = {{"type": "new_wire_value"}}
+        frames = [frame]
+        def retag():
+            frames[0]["type"] = "pong"
+        {call}
+        ws.send_json(frame)
+        retag()
+    """)
+    assert {e.name for e in events} == expected
+
+
+def test_an_uncalled_helper_cannot_patch_a_captured_member():
+    events = _events("""
+        frame = {"type": "new_wire_value"}
+        frames = [frame]
+        def retag():
+            frames[0].update(type="pong")
+        ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+def test_captured_member_change_also_precedes_a_send_within_the_same_call():
+    events = _events("""
+        frames = [{"type": "ordinary_business_record"}]
+        def publish():
+            frames[0]["type"] = "pong"
+            ws.send_json(frames[0])
+        if flag:
+            publish()
+    """)
+    assert {e.name for e in events} == {"pong"}
+
+
+def test_replayed_slots_keep_subsequent_member_edits():
+    events = _events("""
+        frames = []
+        for tag in ["pong", "other"]:
+            frames.append({"type": tag})
+        frames[0]["type"] = "new_wire_value"
+        ws.send_json(frames[0])
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+def test_bound_list_methods_use_the_original_receiver_and_call_time():
+    events = _events("""
+        frames = []
+        add = frames.append
+        reset = frames.clear
+        add({"type": "discarded"})
+        reset()
+        alias = add
+        alias({"type": "new_wire_value"})
+        for row in frames:
+            ws.send_json(row)
+            ws.send_json({"type": "independent"})
+        frames = [{"type": "pong"}]
+        reset()
+        ws.send_json(frames[0])
+    """)
+    assert {e.name for e in events} == {"new_wire_value", "independent", "pong"}
+
+
 def test_batch_membership_follows_edits_and_stops_at_the_selection():
     events = _events("""
         batch = [{"type": "removed"}]
