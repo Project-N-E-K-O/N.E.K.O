@@ -443,12 +443,19 @@ def test_avatar_floating_guides_hide_real_cursor_during_takeover_and_show_banner
     assert "userCursorRevealed" not in plugin_runtime_source
 
     assert "syncPcSystemCursorHidden(hidden, reason = 'tutorial')" in manager_source
-    assert "syncPcSystemCursorHidden(hidden === true, reason);" in manager_source
+    assert (
+        "syncPcSystemCursorHidden(hidden === true, reason, { tutorialRunId: this._yuiGuideLifecycleRunId });"
+        in " ".join(manager_source.split())
+    )
     assert "function syncPcSystemCursorHidden(hidden, reason = 'tutorial', options)" in common_source
     assert "function syncPcSystemCursorTemporaryReveal(durationMs = 2000, reason = 'tutorial-temporary-reveal', options)" in common_source
     assert "'yui_guide_system_cursor_visibility'" in common_source
     assert "'yui_guide_system_cursor_temporary_reveal'" in common_source
-    assert "syncPcSystemCursorTemporaryReveal(normalizedDurationMs, reason)" in director_source
+    director_calls = " ".join(director_source.split())
+    assert (
+        "syncPcSystemCursorTemporaryReveal(normalizedDurationMs, reason, { tutorialRunId: this.options?.tutorialRunId });"
+        in director_calls
+    )
     assert "action: 'yui_guide_system_cursor_visibility'" not in manager_source
     assert "action: 'yui_guide_system_cursor_visibility'" not in director_source
     assert "ensurePcTutorialGlobalOverlayStarted(reason = 'tutorial-started')" in manager_source
@@ -481,7 +488,7 @@ def test_avatar_floating_guides_hide_real_cursor_during_takeover_and_show_banner
     assert "this.syncPcSystemCursorHidden(true, 'tutorial-started');" in manager_source
     assert "this.syncPcSystemCursorHidden(false, rawReason);" in manager_source
     assert "syncSystemCursorHidden(hidden, reason = 'tutorial')" in director_source
-    assert "syncPcSystemCursorHidden(hidden === true, reason);" in director_source
+    assert "syncPcSystemCursorHidden(hidden === true, reason, { tutorialRunId: this.options?.tutorialRunId });" in director_calls
     assert "syncSystemCursorHidden(false, 'interrupt_resist_light')" not in resistance_source
     assert "syncSystemCursorHidden', null, false, 'interrupt_resist_light')" not in resistance_source
     assert "director.revealSystemCursorTemporarily(2000, 'interrupt_resist_light');" in resistance_source
