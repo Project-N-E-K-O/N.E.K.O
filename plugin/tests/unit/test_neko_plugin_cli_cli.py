@@ -3610,11 +3610,16 @@ def user_data(tmp_path, monkeypatch):
     from tests import real_data_write_guard
 
     core = real_data_write_guard.core
-    root = tmp_path / "app-data" / "N.E.K.O"
+    home = tmp_path / "home"
+    root = home / "Library" / "Application Support" / "N.E.K.O"
     root.mkdir(parents=True)
     # Where the SDK looks for it on Windows and on Linux.
     monkeypatch.setenv("LOCALAPPDATA", str(root.parent))
     monkeypatch.setenv("XDG_DATA_HOME", str(root.parent))
+    if sys.platform == "darwin":
+        # There it goes by the home directory. Elsewhere that stays the real one:
+        # the guard knows the log directory in it, and would not know a made-up one.
+        monkeypatch.setenv("HOME", str(home))
     # A shell started from the app has these.
     monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(root))
     monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(root))
