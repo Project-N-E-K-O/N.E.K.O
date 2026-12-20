@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
@@ -418,6 +418,40 @@ def test_captured_mutation_occurs_only_on_the_path_that_calls_the_helper(call):
     assert {event.name for event in events} == {"pong", "new_wire_value"}
 
 
+@pytest.mark.parametrize("scope", ["", "def publish():\n"])
+def test_captured_list_rebinding_preserves_the_old_alias(scope):
+    source = dedent("""
+        frames = [{"type": "old_alias"}]
+        previous = frames
+        def discard():
+            frames.clear()
+        frames = [{"type": "ordinary_business_record"}]
+        discard()
+        for row in frames:
+            ws.send_json(row)
+        for row in previous:
+            ws.send_json(row)
+    """)
+    events = _events(scope + (indent(source, "    ") if scope else source))
+    assert {event.name for event in events} == {"old_alias"}
+
+
+def test_captured_list_rebinding_uses_the_receivers_own_name():
+    events = _events("""
+        frames = [{"type": "old_alias"}]
+        previous = frames
+        def discard():
+            previous.clear()
+        frames = [{"type": "new_wire_value"}]
+        discard()
+        for row in frames:
+            ws.send_json(row)
+        for row in previous:
+            ws.send_json(row)
+    """)
+    assert {event.name for event in events} == {"new_wire_value"}
+
+
 def test_captured_mutations_follow_each_call_in_order():
     events = _events("""
         def publish():
@@ -576,6 +610,245 @@ def test_factory_updates_crossing_a_helper_observe_each_call_time():
         emit(frames)
     """)
     assert {e.fields for e in events} == {frozenset({"type"}), frozenset({"type", "speech_id"})}
+
+
+@pytest.mark.parametrize(("write", "expected"), [
+    ('frames[0].setdefault("type", "pong")', {"new_wire_value"}),
+    ('for item in stream: frames[0]["type"] = "pong"', {"new_wire_value", "pong"}),
+    ('for item in [1]: frames[0]["type"] = "pong"', {"pong"}),
+    ('frames[0].update(type="pong")', {"pong"}),
+])
+def test_only_definite_writes_replace_a_returned_tags_original_value(write, expected):
+    events = _events(f"""
+        def make():
+            return [{{"type": "new_wire_value"}}]
+        frames = make()
+        {write}
+        ws.send_json(frames[0])
+    """)
+    assert {e.name for e in events} == expected
+
+
+def test_setdefault_does_not_add_an_unused_fallback_tag():
+    events = _events("""
+        def make():
+            return [{"type": "pong"}]
+        frames = make()
+        frames[0].setdefault("type", "ordinary_business_record")
+        ws.send_json(frames[0])
+    """)
+    assert {e.name for e in events} == {"pong"}
+
+
+@pytest.mark.parametrize("guard", ["if stop: break", "if skip: continue", "pass"])
+def test_early_exit_preserves_the_batch_at_that_point(guard):
+    events = _events(f"""
+        frames = []
+        for item in [1]:
+            frames.append({{"type": "at_exit"}})
+            {guard}
+            frames.clear()
+        for frame in frames:
+            ws.send_json(frame)
+            ws.send_json({{"type": "independent"}})
+    """)
+    assert {e.name for e in events} == (set() if guard == "pass" else {"at_exit", "independent"})
+
+
+def test_break_skips_the_loop_else_list_mutation():
+    events = _events("""
+        frames = [{"type": "at_break"}]
+        for item in [1]:
+            if stop:
+                break
+            frames.append({"type": "cleared_on_exhaustion"})
+        else:
+            frames.clear()
+        for frame in frames:
+            ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"at_break"}
+
+
+def test_a_possibly_empty_loop_cannot_unconditionally_clear_a_batch():
+    events = _events("""
+        frames = [{"type": "before_loop"}]
+        for row in stream:
+            frames.clear()
+        for frame in frames:
+            ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"before_loop"}
+
+
+def test_alias_after_exhaustion_uses_the_last_row_without_changing_body_sends():
+    events = _events("""
+        for row in [{"type": "ordinary_business_record"}, {"type": "pong"}]:
+            frame = row
+            final = frame
+        ws.send_json(final)
+        for other in [{"type": "first"}, {"type": "last"}]:
+            current = other
+            ws.send_json(current)
+    """)
+    assert {e.name for e in events} == {"pong", "first", "last"}
+
+
+@pytest.mark.parametrize("contents", ["[]", '[{"type": "new_wire_value"}]'])
+@pytest.mark.parametrize("extend", ["frames.extend(extra)", "frames += extra"])
+def test_unresolved_extensions_keep_known_rows_and_the_unknown_length(contents, extend):
+    events = _events(f"""
+        frames = []
+        extra = {contents} if flag else incoming
+        {extend}
+        for row in frames:
+            ws.send_json({{"type": "independent"}})
+            ws.send_json(row)
+    """)
+    expected = {"independent"} if contents == "[]" else {"independent", "new_wire_value"}
+    assert {e.name for e in events} == expected
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_helper_definition_order_does_not_change_batch_edits(first):
+    helper = dedent("""
+        def discard(rows):
+            rows.clear()
+    """)
+    caller = dedent("""
+        def publish():
+            frames = [{"type": "ordinary_business_record"}]
+            clear = discard
+            clear(frames)
+            for row in frames:
+                ws.send_json(row)
+                ws.send_json({"type": "never_sent"})
+            frames.append({"type": "pong"})
+            ws.send_json(frames[0])
+    """)
+    events = _events((helper + caller if first else caller + helper) + "\npublish()")
+    assert {e.name for e in events} == {"pong"}
+
+
+def test_continue_ends_only_that_iteration_and_preserves_loop_else():
+    events = _events("""
+        frames = [0]
+        for item in (0,):
+            continue
+            frames.clear()
+            ws.send_json({"type": "unreachable"})
+        else:
+            ws.send_json({"type": "exhausted"})
+        for unused in frames:
+            ws.send_json({"type": "new_wire_value"})
+    """)
+    assert {e.name for e in events} == {"exhausted", "new_wire_value"}
+
+
+@pytest.mark.parametrize("items", ["(0, 1)", "records", "range(1000000000000)"])
+def test_repeated_loop_edits_do_not_prove_a_batch_empty_after_one_pop(items):
+    events = _events(f"""
+        frames = []
+        for unused in {items}:
+            frames.append({{"type": "still_present"}})
+        frames.pop()
+        for row in frames:
+            ws.send_json(row)
+            ws.send_json({{"type": "new_wire_value"}})
+    """)
+    assert {event.name for event in events} == {"still_present", "new_wire_value"}
+
+
+def test_unknown_iteration_count_keeps_the_zero_iteration_slot():
+    events = _events("""
+        frames = [{"type": "before_loop"}]
+        for row in stream:
+            frames.clear()
+        ws.send_json(frames[0])
+    """)
+    assert {event.name for event in events} == {"before_loop"}
+
+
+def test_a_known_number_of_appends_can_also_be_exhausted():
+    events = _events("""
+        frames = []
+        for unused in (0, 1):
+            frames.append(0)
+        frames.pop()
+        frames.pop()
+        for unused in frames:
+            ws.send_json({"type": "unreachable"})
+    """)
+    assert not events
+
+
+@pytest.mark.parametrize(("patch", "expected"), [
+    ('frames[0]["type"] = "pong"', {"pong"}),
+    ('if change: frames[0].update(type="pong")', {"ordinary_business_record", "pong"}),
+])
+def test_direct_batch_tag_patches_observe_the_same_certainty_as_factories(patch, expected):
+    events = _events(f"""
+        frames = [{{"type": "ordinary_business_record"}}]
+        {patch}
+        ws.send_json(frames[0])
+    """)
+    assert {event.name for event in events} == expected
+
+
+@pytest.mark.parametrize("spread", [
+    '[*[{"type": "new_wire_value"}]]',
+    '[*incoming, *extra]',
+    '(*extra, *incoming)',
+])
+def test_list_and_tuple_spreads_preserve_known_envelopes_only(spread):
+    events = _events(f"""
+        extra = [{{"type": "new_wire_value", "data": [{{"type": "nested"}}]}}]
+        frames = {spread}
+        extra.append({{"type": "after_copy"}})
+        for frame in frames:
+            ws.send_json(frame)
+    """)
+    assert {event.name for event in events} == {"new_wire_value"}
+
+
+def test_repeated_tuple_spreads_share_snapshots_and_keep_loop_candidates():
+    source = 't0 = ({"type": "new_wire_value"},)\n'
+    for i in range(20):
+        source += f't{i+1} = (*t{i}, *t{i})\n'
+    events = _events(source + 'for row in t20: ws.send_json(row)')
+    assert {event.name for event in events} == {"new_wire_value"}
+
+
+def test_captured_extension_reads_the_source_at_the_invocation_and_local_edit():
+    events = _events("""
+        extra = []
+        frames = []
+        def fill():
+            extra.append({"type": "inside_before"})
+            frames.extend(extra)
+            extra.append({"type": "inside_after"})
+        extra.append({"type": "caller_before"})
+        fill()
+        extra.append({"type": "caller_after"})
+        for row in frames:
+            ws.send_json(row)
+            ws.send_json({"type": "new_wire_value"})
+    """)
+    assert {e.name for e in events} == {"caller_before", "inside_before", "new_wire_value"}
+
+
+def test_captured_extension_does_not_prune_the_loop_body_at_definition_time():
+    events = _events("""
+        extra = []
+        frames = []
+        def fill():
+            frames.extend(extra)
+        extra.append(0)
+        fill()
+        for unused in frames:
+            ws.send_json({"type": "new_wire_value"})
+    """)
+    assert {event.name for event in events} == {"new_wire_value"}
 
 
 def test_batch_membership_follows_edits_and_stops_at_the_selection():

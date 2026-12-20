@@ -28,10 +28,12 @@ class Event:
 
 @dataclass(frozen=True)
 class _ListBranch:
-    statement: ast.If
+    statement: ast.If | ast.For
     yes: list[_ListEdit]
     no: list[_ListEdit]
     outside: bool | None
+    stops: tuple[ast.stmt, ...] = ()
+    repetitions: int | None = 1
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,8 @@ class _RowUpdate:
 @dataclass(frozen=True)
 class _Invocation:
     statement: ast.Call
-    edits: list[_ListEdit]
+    edits: list[_ListEdit] | None = None
+    argument: ast.expr | None = None
 
 
 # Bind both parameters and factory calls. Two calls to a parameterless
@@ -188,8 +191,10 @@ _Env = dict[str, list[ast.AST]]
 
 @dataclass
 class _Loop:
+    may_skip: bool
     exits: list[_Env] = field(default_factory=list)
-    continued: bool = False
+    resumes: list[_Env] = field(default_factory=list)
+    stops: list[ast.stmt] = field(default_factory=list)
 
 
 @dataclass
@@ -218,6 +223,14 @@ def _merge_batches(result: _Batches, other: _Batches) -> None:
         _add_batch(result, slots, fixed=width is not None)
 
 
+def _concat(left: _Batches, right: _Batches) -> _Batches:
+    result: _Batches = {}
+    for width, slots in left.items():
+        for added, values in right.items():
+            _add_batch(result, slots + values, fixed=width is not None and added is not None)
+    return result
+
+
 class _Flow(ast.NodeVisitor):
     def __init__(self, path: Path, root: Path | None = None):
         self.path = path.as_posix()
@@ -232,7 +245,7 @@ class _Flow(ast.NodeVisitor):
         self.scopes: dict[_Function | None, _BatchScope] = defaultdict(_BatchScope)
         self.owners: dict[ast.AST, _Function | None] = {}
         self.effects: dict[_Function, dict[ast.AST, list[_ListEdit]]] = {}
-        self.mutated_args: set[ast.arg] = set()
+        self.capture_names: dict[tuple[_Function, ast.AST], str] = {}
         self.loops: list[_Loop | None] = []
         self.first_only: set[ast.For] = set()
         self.loop_values: dict[ast.AST, list[ast.AST]] = {}
@@ -254,6 +267,7 @@ class _Flow(ast.NodeVisitor):
         env, self.env = self.env, self.env.copy()
         pending = len(self.unbound)
         for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+            self.owners[arg] = node
             self.env[arg.arg] = [arg]
         for stmt in node.body:
             self.visit(stmt)
@@ -263,6 +277,15 @@ class _Flow(ast.NodeVisitor):
                 self.sources.setdefault(reference, self.env[reference.id])
         self.effects[node] = {obj: edits for obj, edits in self.scopes[node].edits.items()
                               if self.owners.get(obj) is not node}
+        # A closure reads a name, not the object held when it was defined.
+        # Retain a name only for direct mutations of one free list variable.
+        for batch, edits in self.effects[node].items():
+            if not isinstance(batch, ast.List) or self.owners.get(batch) is not outer:
+                continue
+            names = {e.func.value.id if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute)
+                     and isinstance(e.func.value, ast.Name) else None for e in edits}
+            if len(names) == 1 and (name := names.pop()) and env.get(name) == [batch] and self.env.get(name) is env[name]:
+                self.capture_names[node, batch] = name
         self.env, self.function = env, outer
 
     visit_AsyncFunctionDef = visit_FunctionDef
@@ -281,11 +304,13 @@ class _Flow(ast.NodeVisitor):
             self.visit(node.value)
 
     def _suite(self, statements: list[ast.stmt]) -> bool:
-        """Stop an arm at its own break, before unrelated writes or loop else."""
+        """Stop this path at the current iteration's break or continue."""
         for stmt in statements:
-            if isinstance(stmt, ast.Break):
+            if isinstance(stmt, (ast.Break, ast.Continue)):
                 if self.loops and (loop := self.loops[-1]):
-                    loop.exits.append(self.env.copy())
+                    paths = loop.exits if isinstance(stmt, ast.Break) else loop.resumes
+                    paths.append(self.env.copy())
+                    loop.stops.append(stmt)
                 return False
             if self.visit(stmt) is False:
                 return False
@@ -298,10 +323,6 @@ class _Flow(ast.NodeVisitor):
         self.loops.pop()
 
     visit_AsyncFor = visit_While
-
-    def visit_Continue(self, node: ast.Continue) -> None:
-        if self.loops and (loop := self.loops[-1]):
-            loop.continued = True
 
     def visit_List(self, node: ast.List) -> None:
         self.owners[node] = self.function
@@ -334,7 +355,8 @@ class _Flow(ast.NodeVisitor):
         captured = self._capture(node, sequence)
         batches = self._literal_batches(sequence, node) if not captured else {}
         may_skip = not batches or 0 in batches or None in batches
-        loop = _Loop()
+        loop = _Loop(may_skip)
+        branches = {}
         exhausted = True
         if batches.keys() != {0}:
             self.iterables[node] = sequence
@@ -342,12 +364,22 @@ class _Flow(ast.NodeVisitor):
                 self.env[name] = [node]
             start = len(self.calls)
             self.loops.append(loop)
-            exhausted = self._suite(node.body)
+            edits, exhausted = self._branch_edits(node.body)
             self.loops.pop()
-            if captured:
+            if loop.resumes:
+                self.env = self._join_paths([self.env, *loop.resumes] if exhausted else loop.resumes)
+                exhausted = True
+            count = next(iter(batches)) if len(batches) == 1 else None
+            if loop.stops and count != 1:
+                count = None if exhausted else 1
+            side = True if not may_skip else None if exhausted else False
+            for batch, changes in edits.items():
+                branches[batch] = _ListBranch(node, changes, [], side, tuple(loop.stops), count)
+                self._record_list_edit(batch, branches[batch])
+            if captured or None in batches:
                 for call in self.calls[start:]:
                     self.enclosing[call].append(node)
-            if not exhausted and not loop.continued:
+            if not exhausted:
                 self.first_only.add(node)
             if name and exhausted:
                 # Only exhaustion ends on the last row. A break keeps the
@@ -357,13 +389,27 @@ class _Flow(ast.NodeVisitor):
                 ), node)
                 if captured:
                     self.captured[slot] = self.captured[node]
-                self.env[name] = [slot if item is node else item for item in self.env.get(name, [])]
+                # Change surviving bindings only. Earlier reads in the body
+                # already point to the original iteration, not the last slot.
+                for key, values in self.env.items():
+                    if key == name or (not loop.resumes and values != before.get(key)):
+                        self.env[key] = [slot if list(self.origins(v)) == [node] else v for v in values]
 
         normal = [self.env] if exhausted else []
         if may_skip:
             normal.append(before)
         self.env = self._join_paths(normal)
-        if normal:
+        if normal and node.orelse and loop.exits:
+            # Exhaustion and zero iterations run else. A break cuts off the
+            # same history before both the body suffix and the else arm.
+            trailing, _ = self._branch_edits(node.orelse)
+            for batch, changes in trailing.items():
+                if batch in branches:
+                    branches[batch].yes.extend(changes)
+                    branches[batch].no.extend(changes)
+                else:
+                    self._record_list_edit(batch, _ListBranch(node, changes, [], None))
+        elif normal:
             self._suite(node.orelse)
         if loop.exits:
             self.env = self._join_paths([self.env, *loop.exits])
@@ -386,8 +432,6 @@ class _Flow(ast.NodeVisitor):
         return merged
 
     def _record_list_edit(self, batch: ast.AST, edit: _ListEdit) -> None:
-        if isinstance(batch, ast.arg):
-            self.mutated_args.add(batch)
         if isinstance(batch, (ast.List, ast.Call, ast.arg)):
             self.scopes[self.function].add(batch, edit)
 
@@ -529,6 +573,7 @@ class _Flow(ast.NodeVisitor):
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         if isinstance(node.op, (ast.Add, ast.Mult)):
+            self.owners[node] = self.function
             self.visit(node.value)
             for original in self.env.get(_binding(node.target), ()):
                 for origin in self.origins(original):
@@ -545,19 +590,8 @@ class _Flow(ast.NodeVisitor):
 
     def _list_reader(self, target: ast.AST) -> bool:
         name = _name(target)
-        if name in _SINKS or name in {"dumps", "_dumps", "copy", "deepcopy", "serialize"}:
-            return True
-        if not isinstance(target, ast.Name):
-            return False
-        # A loop immediately following a local helper is visited before
-        # link_calls. Use the completed definition if already available.
-        functions = self.functions.get(name, ())
-        if len(functions) == 1 and functions[0] is not self.function:
-            args = functions[0].args
-            return not (args.vararg or args.kwarg) and self.mutated_args.isdisjoint(
-                (*args.posonlyargs, *args.args, *args.kwonlyargs)
-            )
-        return name in _LIST_READERS
+        return (name in _SINKS or name in {"dumps", "_dumps", "copy", "deepcopy", "serialize"}
+                or isinstance(target, ast.Name) and name in _LIST_READERS and name not in self.functions)
 
     @staticmethod
     def _arguments(call: ast.Call, fn: _Function | ast.Lambda) -> _Bindings:
@@ -572,30 +606,25 @@ class _Flow(ast.NodeVisitor):
         self.calls.append(node)
         self.owners[node] = self.function
         targets = list(self.origins(node.func))
-        resolved = set()
         if len(targets) == 1 and isinstance(targets[0], ast.Name):
             functions = self.functions.get(_name(targets[0]), ())
             if len(functions) == 1 and functions[0] in self.effects:
-                args = self._arguments(node, functions[0])
+                self.arguments[node] = self._arguments(node, functions[0])
                 for batch, edits in self.effects[functions[0]].items():
-                    if isinstance(batch, ast.arg):
-                        if batch not in args:
-                            continue
-                        resolved.add(args[batch])
-                        for origin in self.origins(args[batch]):
-                            self._record_list_edit(origin, _Invocation(node, edits))
-                    else:
-                        self._record_list_edit(batch, _Invocation(node, edits))
+                    name = self.capture_names.get((functions[0], batch))
+                    if name and self.owners.get(batch) is self.function:
+                        current = self.env.get(name, ())
+                        if len(current) == 1 and isinstance(current[0], ast.List):
+                            batch = current[0]
+                    self._record_list_edit(batch, _Invocation(node, edits))
         if isinstance(node.func, ast.Attribute) and node.func.attr in _LIST_METHODS:
             for origin in self.origins(node.func.value):
                 self._record_list_edit(origin, node)
         elif not targets or not all(self._list_reader(target) for target in targets):
-            # Passing the list itself can change its contents. Reading an
-            # element, spreading values or passing a copy cannot reorder it.
             for value in (*node.args, *(kw.value for kw in node.keywords)):
-                if value not in resolved and isinstance(value, (ast.Name, ast.Attribute)):
+                if isinstance(value, (ast.Name, ast.Attribute)):
                     for origin in self.origins(value):
-                        self._record_list_edit(origin, node)
+                        self._record_list_edit(origin, _Invocation(node, argument=value))
         if isinstance(node.func, ast.Attribute) and node.func.attr in {"update", "setdefault"}:
             patches = list(node.args)
             if node.func.attr == "setdefault":
@@ -630,8 +659,10 @@ class _Flow(ast.NodeVisitor):
         if isinstance(target, (ast.For, ast.Subscript)):
             # Calls and guaranteed first-iteration exits are known only after
             # the visitor has finished. Keep writes separate until then.
-            certain = (not self.scopes[self.function].offsets and isinstance(target, ast.Subscript)
-                       and self._index(target.slice, None) is not None)
+            certain = (len(self.scopes[self.function].offsets) == len(self.loops)
+                       and all(loop and not loop.may_skip and not loop.stops for loop in self.loops)
+                       and isinstance(target, ast.Subscript) and self._index(target.slice, None) is not None
+                       and not (isinstance(statement, ast.Call) and _name(statement.func) == "setdefault"))
             self.pending_updates[target].extend(
                 _RowUpdate(statement, patch, certain) for patch in patches
             )
@@ -642,10 +673,13 @@ class _Flow(ast.NodeVisitor):
         for selection, updates in self.pending_updates.items():
             for member, _, active, _ in self._selected_items(selection, patch=True):
                 for origin in self.origins(member, bindings=active):
-                    if active:
-                        self.row_updates[origin, tuple(active.items())].extend(updates)
-                    else:
-                        self.updates[origin].extend(update.patch for update in updates)
+                    for update in updates:
+                        stmt = update.statement
+                        if (isinstance(stmt, ast.Call) and _name(stmt.func) == "setdefault"
+                                and isinstance(origin, ast.Dict) and (key := _string(stmt.args[0])) is not None
+                                and any(_string(k) == key for k in origin.keys)):
+                            continue
+                        self.row_updates[origin, tuple((active or {}).items())].append(update)
 
     def origins(self, node: ast.AST, *, at: int | None = None,
                 bindings: _Bindings | None = None) -> Iterator[ast.AST]:
@@ -816,7 +850,8 @@ class _Flow(ast.NodeVisitor):
                         seen.add(key)
                         pending.extend((returned, returned, {**bound, batch: returned}, argument or delivery)
                                        for returned in self.sources[batch])
-                elif isinstance(batch, (ast.List, ast.Tuple)):
+                else:
+                    # An opaque alternative prevents proving emptiness.
                     yield batch, argument or site, active, argument or delivery
 
     def _batch_items(self, sequence: ast.expr, at: ast.AST, *, index: int | None = None,
@@ -827,10 +862,20 @@ class _Flow(ast.NodeVisitor):
             for item, args in _members(batches, index):
                 yield item, site, dict(args) if args else None, delivery
 
-    def _list_snapshot(self, batch: ast.List | ast.Tuple, at: ast.AST, bindings,
+    def _expanded(self, value, at, bindings, ancestors, cache, caller=None) -> _Batches:
+        """Both a starred element and an extension read their source here."""
+        result: _Batches = {}
+        for source, site, active, _ in self._batch_sources(value, at, bindings):
+            captured = caller and self.owners.get(source) is not self.owners.get(at)
+            cutoff = site or (caller if captured else at)
+            snapshot = self._list_snapshot(source, cutoff, active, ancestors, cache, within=at)
+            _merge_batches(result, snapshot)
+        return result or {None: ()}
+
+    def _list_snapshot(self, batch: ast.AST, at: ast.AST, bindings,
                        ancestors: frozenset[ast.AST] = frozenset(),
                        cache: _SnapshotCache | None = None, *, within: ast.AST | None = None) -> _Batches:
-        if batch in ancestors:
+        if not isinstance(batch, (ast.List, ast.Tuple)) or batch in ancestors:
             # Repeated self-extensions can grow exponentially. The existing
             # elements still reach a loop, but don't infer their new offsets.
             return {None: ()}
@@ -842,16 +887,23 @@ class _Flow(ast.NodeVisitor):
         if key in cache:
             return cache[key]
         initial: _Batches = {}
-        _add_batch(initial, tuple(_slot(bindings, item) for item in batch.elts),
-                   fixed=not any(isinstance(item, ast.Starred) for item in batch.elts))
+        if any(isinstance(item, ast.Starred) for item in batch.elts):
+            initial[0] = ()
+            for item in batch.elts:
+                extra = (self._expanded(item.value, item, bindings, ancestors | {batch}, cache)
+                         if isinstance(item, ast.Starred) else {1: (_slot(bindings, item),)})
+                initial = _concat(initial, extra)
+        else:
+            _add_batch(initial, tuple(_slot(bindings, item) for item in batch.elts))
         if isinstance(batch, ast.Tuple):
+            cache[key] = initial
             return initial
 
         # Replaying a nested helper for every caller can form a diamond. The
         # budget bounds expansion without guessing a slot after an opaque call.
-        remaining = max(32, len(self.calls) * 2)
+        remaining = min(_MAX_BATCH_SLOTS, max(32, len(self.calls) * 2))
 
-        def apply(edits: list[_ListEdit], batches: _Batches, until: ast.AST | None, active) -> _Batches:
+        def apply(edits: list[_ListEdit], batches: _Batches, until: ast.AST | None, active, caller=None) -> _Batches:
             nonlocal remaining
             for edit in edits:
                 if isinstance(edit, _ListBranch):
@@ -868,30 +920,65 @@ class _Flow(ast.NodeVisitor):
                     if remaining <= 0:
                         return {None: (frozenset(_members(batches)),)}
                     remaining -= 1
-                    bound = {**(active or {}), **self.arguments.get(edit.statement, {})}
-                    batches = apply(edit.edits, batches, None, bound)
+                    params = self.arguments.get(edit.statement, {})
+                    changes = edit.edits
+                    if changes is None:
+                        # Resolve parameter effects after linking, without
+                        # moving the mutation away from its actual call site.
+                        param = next((p for p, v in params.items() if v is edit.argument), None)
+                        if param is None:
+                            batches = {None: (frozenset(_members(batches)),)}
+                            continue
+                        changes = self.scopes[self.owners.get(param)].edits.get(param, [])
+                    batches = apply(changes, batches, None, {**(active or {}), **params}, edit.statement)
                 elif isinstance(edit, _ListBranch):
                     branch = edit.statement
                     inside = next((n for n in (until, batch) if n and branch.lineno <= n.lineno <= branch.end_lineno), None)
+                    entering = batches
                     side = edit.outside
                     if inside:
-                        side = not (branch.orelse and inside.lineno >= branch.orelse[0].lineno)
-                    if side is not None:
-                        batches = apply(edit.yes if side else edit.no, batches, until, active)
-                    else:
-                        merged = dict(apply(edit.yes, batches, until, active))
-                        _merge_batches(merged, apply(edit.no, batches, until, active))
-                        batches = merged
+                        in_else = branch.orelse and inside.lineno >= branch.orelse[0].lineno
+                        if not (in_else and isinstance(branch, ast.For)):
+                            side = not in_else
+                    arm = edit.no if side is False else edit.yes
+                    batches = apply(arm, entering, until, active, caller)
+                    if not inside and edit.repetitions != 1 and batches != entering:
+                        # Repeat only short, fixed list histories. Never run a
+                        # loop body or infer a fixed width from one iteration.
+                        count = edit.repetitions
+                        if count is None or count > min(remaining, _MAX_BATCH_LENGTHS):
+                            if batches.keys() != {0}:
+                                batches = {None: (frozenset(_members(batches)),)}
+                        else:
+                            remaining -= count - 1
+                            for _ in range(1, count):
+                                batches = apply(edit.yes, batches, until, active, caller)
+                    if side is None:
+                        # Widen only the repeated arm. Skipping the loop leaves
+                        # the original offsets intact.
+                        batches = dict(batches)
+                        _merge_batches(batches, apply(edit.no, entering, until, active, caller))
+                    if edit.stops and not inside:
+                        # Each early exit retains precisely its preceding
+                        # edits. Reuse the branch cutoff and bounded join.
+                        batches = dict(batches)
+                        for stop in edit.stops:
+                            remaining -= 1
+                            if remaining < 0:
+                                _merge_batches(batches, entering)
+                                break
+                            _merge_batches(batches, apply(edit.yes, entering, stop, active, caller))
                 else:
-                    batches = self._apply_edit(edit, batches, active, ancestors | {batch}, cache)
+                    batches = self._apply_edit(edit, batches, active, ancestors | {batch}, cache, caller)
             return batches
 
         owner = self.owners.get(batch)
         result = apply(self.scopes[owner].edits.get(batch, []), initial, at, bindings)
         # Replay only the prefix preceding a selection inside this invocation.
-        if within in self.captured:
+        local = self.captured.get(within) or self.owners.get(within)
+        if local and local is not owner:
             context = {**(bindings or {}), **self.arguments.get(at, {})}
-            result = apply(self.scopes[self.captured[within]].edits.get(batch, []), result, within, context)
+            result = apply(self.scopes[local].edits.get(batch, []), result, within, context, at)
         # Replacing a slot on a returned list is local to that call's result.
         if within is not None:
             for call in reversed(tuple(bindings or {})):
@@ -903,7 +990,7 @@ class _Flow(ast.NodeVisitor):
 
     def _apply_edit(self, edit: _Mutation, batches: _Batches,
                     bindings, ancestors: frozenset[ast.AST],
-                    cache: _SnapshotCache) -> _Batches:
+                    cache: _SnapshotCache, caller: ast.Call | None) -> _Batches:
         result: _Batches = {}
         if isinstance(edit, (ast.Call, ast.AugAssign)):
             if isinstance(edit, ast.AugAssign):
@@ -923,12 +1010,6 @@ class _Flow(ast.NodeVisitor):
             else:
                 operation = edit.func.attr if isinstance(edit.func, ast.Attribute) else ""
                 args = edit.args
-                if operation not in _LIST_METHODS:
-                    # Do not lose precision after a known read-only helper.
-                    params = self.arguments.get(edit)
-                    if params and self.mutated_args.isdisjoint(params):
-                        return batches
-                    return {None: (frozenset(_members(batches)),)}
             if operation == "clear":
                 return {0: ()}
             if operation == "reverse":
@@ -953,16 +1034,8 @@ class _Flow(ast.NodeVisitor):
                 if operation == "append":
                     extra = {len(args): tuple(_slot(bindings, item) for item in args)}
                 else:
-                    extra = {}
-                    for source, site, active, _ in self._batch_sources(args[0], edit, bindings) if args else ():
-                        snapshot = self._list_snapshot(source, site or edit, active, ancestors, cache)
-                        _merge_batches(extra, snapshot)
-                    if not extra:
-                        extra = {None: ()}
-                for width, slots in batches.items():
-                    for added, values in extra.items():
-                        _add_batch(result, slots + values, fixed=width is not None and added is not None)
-                return result
+                    extra = self._expanded(args[0], edit, bindings, ancestors, cache, caller) if args else {None: ()}
+                return _concat(batches, extra)
             slot = self._index(args[0], bindings) if args else -1  # pop
         else:
             slot = self._index(edit.slice if isinstance(edit, ast.Subscript) else edit.keys[0], bindings)
@@ -988,8 +1061,8 @@ class _Flow(ast.NodeVisitor):
             expr, complete, cutoff, bindings, delivery = todo.pop()
             origins = list(self.origins(expr, at=cutoff, bindings=bindings))
             tag_owner = None
-            if delivery and bindings and self.row_updates:
-                args = tuple(bindings.items())
+            if delivery and self.row_updates:
+                args = tuple((bindings or {}).items())
                 for origin in tuple(origins):
                     for update in self.row_updates.get((origin, args), ()):
                         stmt = update.statement
@@ -1123,12 +1196,11 @@ class _Flow(ast.NodeVisitor):
     def collect(self) -> set[Event]:
         self.link_calls()
         events = set(self._actions())
-        empty = {
-            loop for loop, fn in self.captured.items()
-            if isinstance(loop, ast.For) and self.callers[fn]
-            and all(self._literal_batches(self.iterables[loop], site, loop).keys() == {0}
-                    for site in self.callers[fn])
-        }
+        empty = set()
+        for loop in {loop for parents in self.enclosing.values() for loop in parents}:
+            sites = self.callers[self.captured[loop]] if loop in self.captured else (loop,)
+            if sites and all(self._literal_batches(self.iterables[loop], site, loop).keys() == {0} for site in sites):
+                empty.add(loop)
         for call in self.calls:
             if any(loop in empty for loop in self.enclosing.get(call, ())):
                 continue
