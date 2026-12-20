@@ -65,6 +65,11 @@ async def _handoff(
         return ActionOutcome("no_player")
     if is_stale() or not ticket.claim():
         return ActionOutcome("stale")
+    # A newer command can finish while send_json is suspended. Only the
+    # latest may update pending playback or reach another window.
+    manager._toolkit_music_request_id = payload["request_id"]
+    receipt = actions.capture(manager, ticket.capability, scope="session")
+    session = getattr(manager, "session", None)  # Legacy tickets have no session clock.
     sent = False
     try:
         if payload["op"] == "stop":
@@ -73,17 +78,23 @@ async def _handoff(
         for ws in connections:
             try:
                 await ws.send_json(payload)
-                sent = True
+                delivered = True
             except Exception as exc:
                 logger.debug("toolkit music command not delivered: %s", type(exc).__name__)
-            # A stop or a session replacement can arrive during the first send.
-            # Never start the old track on the second window or restore its name.
-            if is_stale() or not ticket.current():
-                return ActionOutcome("stale")
-        if not sent:
-            return ActionOutcome("no_player")
-        manager._toolkit_music_handed_name = payload.get("name")
-        return None
+                delivered = False
+            current = (
+                manager._toolkit_music_request_id == payload["request_id"]
+                and getattr(manager, "session", None) is session
+                and receipt.current()
+            )
+            # Record the first success immediately. A later turn cannot
+            # unsend it, and a second send must not undo an ended receipt.
+            if delivered and not sent and current:
+                manager._toolkit_music_handed_name = payload.get("name")
+            sent = sent or delivered
+            if not current or is_stale() or not ticket.current():
+                return None if sent else ActionOutcome("stale")
+        return None if sent else ActionOutcome("no_player")
     finally:
         # A successful WebSocket send is only a handoff, never proof of sound.
         ticket.finish("accepted" if sent else "failed")
