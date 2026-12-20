@@ -485,7 +485,7 @@ describe('desktop role confirmation routing', () => {
       const merged = attempts === 2 ? asks.sync() : undefined;
       await vi.advanceTimersByTimeAsync(22000);
       await Promise.all([first, merged]);
-      const ready = { topic: 'role-action-terminal', senderRole: 'pet', targetScope: 'chat',
+      const ready = { topic: 'role-action-terminal', senderRole: 'pet', senderId: 'pet', msgId: 7, targetScope: 'chat',
         payload: { ready: true, lanlan_name: 'Lan' } } as const;
       bus.deliver({ ...ready, payload: { ready: true, lanlan_name: 'Else' } });
       bus.deliver({ ...ready, senderRole: 'compact-chat' });
@@ -497,6 +497,110 @@ describe('desktop role confirmation routing', () => {
       await vi.advanceTimersByTimeAsync(1000);
       expect(publish).toHaveBeenCalledTimes(attempts + (source === 'hud' ? 0 : 1));
       expect(messages.map(m => m.blocks[0].state)).toEqual(responds ? ['pending'] : []);
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it.each(['/chat', '/chat_full'])('refreshes a bound %s on a new pet readiness notice without reopening', async path => {
+    vi.useFakeTimers();
+    const previous = window.location.href;
+    window.history.replaceState(null, '', path);
+    let current = 'old';
+    const publish = vi.fn<HostBus['publish']>((topic, value) => {
+      bus.deliver({ topic, senderRole: 'pet', senderId: current, msgId: current === 'old' ? 40 : 2,
+        targetScope: 'chat', payload: { ...(value as object), action_scope: current } });
+      return { ok: true };
+    });
+    const bus = desktopBus(publish);
+    const notice = (senderId: string, msgId: number) => bus.deliver({
+      topic: 'role-action-terminal', senderRole: 'pet', senderId, msgId, targetScope: 'chat',
+      payload: { ready: true, lanlan_name: 'Lan' },
+    });
+    try {
+      const next = { ...card, task_id: 'role-action:next', question: { ...card.question, id: 'next' } };
+      vi.stubGlobal('fetch', async (_url: string, options: { headers: Record<string, string> }) => {
+        calls.push(options);
+        const rows = current === 'old' ? [card] : [next];
+        return { ok: true, json: async () => ({ questions: options.headers['X-Neko-Action-Scope'] === current ? rows : [] }) };
+      });
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      await asks.sync();
+      current = 'new';
+      notice('new', 1);
+      notice('new', 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual(['old', 'new']);
+      expect(messages.map(m => m.blocks[0].state)).toEqual(['closed', 'pending']);
+      notice('old', 39);
+      notice('new', 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(publish).toHaveBeenCalledTimes(2);
+      expect((await asks.answer(next.task_id, 'next', { choice: 'yes' })).ok).toBe(true);
+      expect(calls[2].headers['X-Neko-Action-Scope']).toBe('new');
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it.each(['frame', 'reply'])('keeps an earlier %s when a notice confirms the same controller', async source => {
+    vi.useFakeTimers();
+    const previous = window.location.href;
+    window.history.replaceState(null, '', '/chat');
+    const publish = vi.fn<HostBus['publish']>((topic, value) => {
+      bus.deliver({ topic, senderRole: 'pet', senderId: 'active', msgId: publish.mock.calls.length * 2, targetScope: 'chat',
+        payload: { ...(value as object), action_scope: 'pet-Lan' } });
+      return { ok: true };
+    });
+    const bus = desktopBus(publish);
+    try {
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      if (source === 'frame') asks.receive({ ...card, action_scope: 'pet-Lan' });
+      else {
+        waiting = true;
+        await asks.sync();
+        waiting = false; // An unnecessary second snapshot would close the live card.
+      }
+      const initialReads = calls.length;
+      const ready = { topic: 'role-action-terminal', senderRole: 'pet', senderId: 'active', msgId: 3,
+        targetScope: 'chat', payload: { ready: true, lanlan_name: 'Lan' } } as const;
+      bus.deliver(ready);
+      bus.deliver(ready);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(initialReads);
+      expect(messages[0]?.blocks[0].state).toBe('pending');
+      expect((await asks.answer(taskId, 'q2', { choice: 'yes' })).ok).toBe(true);
+      expect(calls[initialReads].headers['X-Neko-Action-Scope']).toBe('pet-Lan');
+      expect(publish.mock.calls.length).toBeLessThanOrEqual(initialReads + 1);
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it('can reconcile successive pet changes on a bridge without message numbers', async () => {
+    vi.useFakeTimers();
+    const previous = window.location.href;
+    window.history.replaceState(null, '', '/chat');
+    let scope = 'first';
+    const bus = desktopBus((topic, value) => {
+      bus.deliver({ topic, senderRole: 'pet', targetScope: 'chat', payload: { ...(value as object), action_scope: scope } });
+      return { ok: true };
+    });
+    try {
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      await asks.sync();
+      for (scope of ['second', 'second', 'third']) {
+        bus.deliver({ topic: 'role-action-terminal', senderRole: 'pet', targetScope: 'chat',
+          payload: { ready: true, lanlan_name: 'Lan' } });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual(['first', 'second', 'third']);
     } finally {
       bus.destroy();
       window.history.replaceState(null, '', previous);

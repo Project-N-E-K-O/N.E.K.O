@@ -15,6 +15,7 @@
  *   - `questions`: `questions` (each `{header?, header_key?, question, question_key?, question_params?, options?, multi_select?}`);
  *   - anything else (`report`): `question`, `details`; answered in words.
  */
+import type { BusEnvelope } from '../foundation/messaging-types';
 import type {
     AgentQuestion, Answer, AnswerResponse, AnswerResult, AskBlock, AskBox, AskButton, AskCard, AskChatHost,
     AskControls, AskMessage, AskOption, AskQuestion, AskTarget, AskView, AskWindow, ButtonVariant, ChatMessage,
@@ -583,13 +584,16 @@ export function init(): void {
     type PetPage = { name: string; socket?: WebSocket | null } & (
         | { state: 'restore' }
         | { state: 'bound'; scope: string }
-        | { state: 'pending' | 'late' | 'retry' | 'await-ready'; ready: Promise<void>; dispose(): void }
+        | { state: 'await-ready' }
+        | { state: 'pending' | 'late' | 'retry'; request: string; recoverChat: boolean;
+            previousScope?: string; ready: Promise<void>; dispose(): void }
     );
     let petPage: PetPage | null = null;
     let waitingForScope = false;
     let requestSeq = 0;
 
-    // One owner for the subscription, both deadlines and all its waiters.
+    // One owner for both deadlines and all lookup waiters. The bus listener
+    // belongs to this chat view and outlives any one request.
     // Replacing it also releases a sync that is still waiting on the old pet.
     function replacePetPage(next: PetPage | null = null) {
         const old = petPage;
@@ -626,9 +630,54 @@ export function init(): void {
         return window.__NEKO_MULTI_WINDOW__ === true && bus?.getTransportMode?.() === 'electron-ipc' ? bus : null;
     }
 
-    function listenForFollowers() {
+    // Compare IPC deliveries within a sender. Remember only the active pet
+    // and its predecessor. An unnumbered notice can still prompt a scope check.
+    const petMessages = new Map<string, number>();
+
+    function notePetMessage(senderId?: string, msgId?: number) {
+        if (senderId == null || msgId === undefined || !Number.isSafeInteger(msgId)) return true;
+        const sender = String(senderId);
+        if (msgId <= (petMessages.get(sender) ?? -1)) return false;
+        petMessages.delete(sender);
+        petMessages.set(sender, msgId);
+        if (petMessages.size > 2) petMessages.delete(Array.from(petMessages.keys())[0]);
+        return true;
+    }
+
+    function receivePetMessage({ senderRole, senderId, msgId, targetScope, payload }: BusEnvelope) {
+        if (senderRole !== 'pet' || targetScope !== 'chat') return;
+        const page = currentPetPage();
+        const reply = payload as { request?: string; lanlan_name?: string; action_scope?: string; ready?: boolean } | null;
+        if (!page || reply?.lanlan_name !== page.name || window.nekoTerminalControl?.isReadonly?.()) return;
+        if (reply.ready === true) {
+            if (!notePetMessage(senderId, msgId)) return;
+            if (page.state === 'bound') {
+                // Readiness alone says nothing about an already displayed
+                // question. Compare scopes before reconciling the list.
+                void findPetPage(page.scope);
+            } else if (page.state === 'await-ready'
+                    || ((page.state === 'pending' || page.state === 'late') && page.recoverChat)) {
+                replacePetPage();
+                void sync(false); // One recovery, without arming another wait.
+            }
+            return;
+        }
+
+        if ((page.state !== 'pending' && page.state !== 'late') || reply.request !== page.request) return;
+        const scope = text(reply.action_scope);
+        if (!scope) return;
+        notePetMessage(senderId, msgId);
+        replacePetPage({ name: page.name, socket: page.socket, state: 'bound', scope });
+        if (page.previousScope ? scope !== page.previousScope : page.state === 'late') void sync(false);
+    }
+
+    function listenForDesktopTerminal() {
         const bus = desktopBus();
-        if (!bus || bus.getRole() !== 'pet') return;
+        if (!bus) return;
+        if (bus.getRole() !== 'pet') {
+            bus.subscribe(TERMINAL_TOPIC, receivePetMessage);
+            return;
+        }
         // A follower can ask before our socket has received its first scope.
         // Keep at most one request per desktop view, never a question or scope.
         const pending = new Map<string, { name: string; request: string; until: number }>();
@@ -664,13 +713,15 @@ export function init(): void {
     }
 
     // The pet initializes asks before the bus, the chat in the reverse order.
-    if (window.nekoCrossWindowBus) listenForFollowers();
-    else if (window.__NEKO_MULTI_WINDOW__ === true) window.addEventListener('DOMContentLoaded', listenForFollowers);
+    if (window.nekoCrossWindowBus) listenForDesktopTerminal();
+    else if (window.__NEKO_MULTI_WINDOW__ === true) window.addEventListener('DOMContentLoaded', listenForDesktopTerminal);
 
-    function findPetPage() {
+    function findPetPage(previousScope?: string) {
         if (!desktopFollower() || window.nekoTerminalControl?.isReadonly?.()) return;
         const current = currentPetPage();
-        if (current && current.state !== 'restore') return current.state === 'pending' ? current.ready : undefined;
+        if (current && current.state !== 'restore' && !previousScope) {
+            return current.state === 'pending' && !current.previousScope ? current.ready : undefined;
+        }
         const recoverChat = current?.state === 'restore';
         const name = character();
         const bus = desktopBus();
@@ -681,11 +732,10 @@ export function init(): void {
         let release!: () => void;
         const ready = new Promise<void>(resolve => { release = resolve; });
         const page: PetPage = {
-            name, socket, state: 'pending', ready,
+            name, socket, state: 'pending', ready, request, recoverChat, previousScope,
             dispose() {
                 clearTimeout(timer);
                 clearTimeout(expiry);
-                unsubscribe();
                 release();
             },
         };
@@ -699,31 +749,15 @@ export function init(): void {
         const timer = setTimeout(backoff, 500);
         const expiry = setTimeout(() => {
             if (currentPetPage() !== page) return;
-            if (recoverChat && page.state === 'late') {
-                // Retain only the readiness listener, not a valid request.
-                // There is no timer, poll or retry until the pet becomes ready.
-                page.state = 'await-ready';
-                return;
+            if (page.state === 'retry') {
+                replacePetPage({ name, socket, state: 'restore' });
+                void sync(false);
+            } else if (previousScope) {
+                replacePetPage({ name, socket, state: 'bound', scope: previousScope });
+            } else {
+                replacePetPage(recoverChat ? { name, socket, state: 'await-ready' } : null);
             }
-            const retry = page.state === 'retry';
-            replacePetPage(retry ? { name, socket, state: 'restore' } : null);
-            if (retry) void sync(false);
         }, LOOKUP_RETRY_MS);
-        const unsubscribe = bus.subscribe(TERMINAL_TOPIC, ({ senderRole, targetScope, payload }) => {
-            const reply = payload as { request?: string; lanlan_name?: string; action_scope?: string; ready?: boolean } | null;
-            if (senderRole !== 'pet' || targetScope !== 'chat' || reply?.lanlan_name !== name
-                    || currentPetPage() !== page || page.state === 'retry') return;
-            if (recoverChat && reply.ready === true) {
-                replacePetPage();
-                void sync(false); // One recovery, without arming another readiness wait.
-                return;
-            }
-            if (page.state === 'await-ready' || reply.request !== request) return;
-            const scope = text(reply.action_scope);
-            if (!scope) return;
-            replacePetPage({ name, socket, state: 'bound', scope });
-            if (page.state === 'late') void sync(false);
-        });
         const sent = bus.publish(TERMINAL_TOPIC, { request, lanlan_name: name }, { targetScope: 'pet' });
         if (!sent.ok) backoff();
         else if (sent.transport === 'electron-ipc') void sent.ack.then(ack => { if (!ack?.ok) backoff(); });
@@ -733,7 +767,8 @@ export function init(): void {
     function rolePageHeaders(): Record<string, string> | null {
         if (window.nekoTerminalControl?.isReadonly?.()) return null;
         const owner = currentPetPage();
-        const scope = desktopFollower() ? (owner?.state === 'bound' ? owner.scope : '') : localScope();
+        const bound = owner?.state === 'bound' ? owner.scope : owner && 'previousScope' in owner ? owner.previousScope : '';
+        const scope = desktopFollower() ? bound : localScope();
         return scope ? { [SCOPE_HEADER]: scope } : null;
     }
 
