@@ -35,7 +35,7 @@ logger = get_module_logger(__name__, "Main")
 
 def gemini_tts_worker(request_queue, response_queue, audio_api_key, voice_id):
     """Gemini TTS worker — per-sentence synthesis, direct async httpx connection."""
-    import httpx
+    import httpx2 as httpx
 
     requested_voice_id = (voice_id or "").strip()
     voice_id, voice_recognized = normalize_gemini_tts_voice(voice_id)

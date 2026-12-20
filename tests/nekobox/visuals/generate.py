@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-import httpx
+import httpx2 as httpx
 
 from tests.nekobox import keys
 from tests.nekobox.atomic_io import atomic_write_json

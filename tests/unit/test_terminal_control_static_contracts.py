@@ -15,6 +15,8 @@ import re
 from pathlib import Path
 
 from main_routers import terminal_control
+from scripts.check_ws_events import SOURCES
+from scripts.ws_event_scan import may_send, scan_source
 
 from tests.support.shell_template import expand_init_domains
 from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
@@ -54,23 +56,24 @@ def _handled_types() -> set[str]:
     return set(websocket_handlers())
 
 
-def _backend_sources() -> str:
-    parts = []
-    for folder in ("main_routers", "main_logic", "utils"):
-        for path in sorted((ROOT / folder).rglob("*.py")):
-            parts.append(path.read_text(encoding="utf-8", errors="replace"))
-    return "\n".join(parts)
-
-
 def test_excluded_types_are_still_sent_or_handled() -> None:
     handled = _handled_types()
     assert len(handled) > 40, "socket handler not found; update this scan"
-    backend = _backend_sources()
-    stale = sorted(
-        t for t in terminal_control.UNMIRRORED_TYPES
-        if t not in handled and not re.search(rf"[\"']type[\"']\s*:\s*[\"']{t}[\"']", backend)
-    )
-    assert stale == [], f"no longer sent or handled, drop from UNMIRRORED_TYPES: {stale}"
+    # Reuse the wire checker for both typed and literal frames. An enum
+    # reference alone or a send on a different protocol is not a producer.
+    stale = set(terminal_control.UNMIRRORED_TYPES) - handled
+    for folder in SOURCES:
+        for path in (ROOT / folder).rglob("*.py"):
+            if not stale:
+                return
+            relative = path.relative_to(ROOT)
+            if "tests" in relative.parts or not may_send(source := path.read_bytes()):
+                continue
+            stale.difference_update(
+                event.name for event in scan_source(relative, source, root=ROOT)
+                if event.protocol == "WsEventType" and not event.reference_only
+            )
+    assert not stale, f"no longer sent or handled, drop from UNMIRRORED_TYPES: {sorted(stale)}"
 
 
 def test_device_and_session_frames_are_not_copied_and_display_frames_are() -> None:

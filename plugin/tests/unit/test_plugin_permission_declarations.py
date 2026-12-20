@@ -201,6 +201,8 @@ def _bases(report: dict) -> dict[str, str]:
         ("import socket\nsocket.create_connection(('a', 1))", "system.network:connect"),
         ("from urllib.request import urlopen\nurlopen('https://a')", "system.network:connect"),
         ("import httpx as h\nasync def f():\n    async with h.AsyncClient() as c:\n        pass", "system.network:connect"),
+        ("import httpx2 as h\nasync def f():\n    async with h.AsyncClient() as c:\n        pass", "system.network:connect"),
+        ("from httpx2 import get\nget('https://example.invalid')", "system.network:connect"),
         ("import requests\nrequests.Session().get('x')", "system.network:connect"),
         ("from websockets.asyncio.client import connect\nasync def f():\n    await connect('ws://a')", "system.network:connect"),
         ("from websockets.sync.client import connect\nconnect('ws://a')", "system.network:connect"),

@@ -34,17 +34,17 @@ async function tellMasterSaveFailed(resp) {
     }
 }
 
-let _cardSaveProblemShown = false;
+const _cardSaveProblems = new Set();
+let _cardSaveNotice = Promise.resolve();
 
-/** 角色卡自动保存没存上，标题写是哪张卡。和上面一样，已经在说了就不再叠一个 */
-async function tellCardSaveProblem(catgirlName, message) {
-    if (_cardSaveProblemShown) return;
-    _cardSaveProblemShown = true;
-    try {
-        await showAlert(message, catgirlName);
-    } finally {
-        _cardSaveProblemShown = false;
-    }
+/** 角色卡没存上，标题写是哪张卡。自动保存和手动保存共用：同一张卡已经在说了就不再说，别的卡等前一个弹窗点掉再弹 */
+function tellCardSaveProblem(catgirlName, message) {
+    if (_cardSaveProblems.has(catgirlName)) return;
+    _cardSaveProblems.add(catgirlName);
+    _cardSaveNotice = _cardSaveNotice
+        .then(() => showAlert(message, catgirlName))
+        .catch(e => console.error('保存失败的弹窗没能显示:', e))
+        .finally(() => _cardSaveProblems.delete(catgirlName));
 }
 
 /** 左栏窄，删除钮只放一个小图标 */
@@ -342,7 +342,7 @@ function trackAutoSave(form) {
         });
     }
 
-    return { accept, reject };
+    return { order, accept, reject };
 }
 
 async function autoSaveMasterField(input) {
@@ -422,10 +422,13 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
         console.error('自动保存猫娘字段失败:', e);
     }
     if (!saved) {
+        // 几次回应可能先后颠倒。每次都是整份存，更晚发出的已经存上，这一次没存上也不缺什么
+        if (autoSave.order < (form._autoSavedOrder || 0)) return;
         autoSave.reject();
         showActionButtons(true);
-        // 面板已经关掉，或者点取消换了一张新表单，就没有地方可以手动保存这些内容了，只说没存上
-        const failed = form._cardPanelClosed || !form.isConnected
+        // 面板已经关掉，或者点了取消（表单锁着等这次结果，或已经换了一张新的），
+        // 就没有地方可以手动保存这些内容了，只说没存上
+        const failed = form._cardPanelClosed || form.inert || !form.isConnected
             ? (window.t ? window.t('character.saveFailed') : '保存失败')
             : (window.t ? window.t('character.autoSaveFailed') : '自动保存失败，请手动保存后再关闭页面');
         tellCardSaveProblem(catgirlName, result?.error ? `${failed}\n${result.error}` : failed);
@@ -433,6 +436,7 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
     }
     panelSave.accept(result);
     panelSave.publish(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
+    form._autoSavedOrder = Math.max(autoSave.order, form._autoSavedOrder || 0);
     if (autoSave.accept() && !form._hasManualOnlyEdits) showActionButtons(false);
 }
 
@@ -720,10 +724,10 @@ function panelAttachAutoSaveListener(input, catgirlName) {
         // 同一张表单的保存按钮将提交全部字段，不能在 click 前并发写入相同内容。
         if (!hasInputChanged(input) || handlesEdit(e.relatedTarget)) return;
         setTimeout(() => {
-            // 表单重建也会触发 blur，旧表单不能再次写回。
-            if (!input.isConnected || handlesEdit(document.activeElement)) return;
+            // 表单重建、点取消时锁住表单，也会触发 blur，旧表单不能再次写回。
+            if (!input.isConnected || input.form.inert || handlesEdit(document.activeElement)) return;
             if (hasInputChanged(input)) {
-                panelAutoSaveCatgirlField(input, catgirlName);
+                trackCatgirlSave(catgirlName, panelAutoSaveCatgirlField(input, catgirlName));
             }
         }, 0);
     });

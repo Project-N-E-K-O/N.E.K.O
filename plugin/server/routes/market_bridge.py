@@ -30,7 +30,7 @@ from urllib.parse import quote, urlparse, urlencode
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2 as httpx
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import HTMLResponse, JSONResponse, Response

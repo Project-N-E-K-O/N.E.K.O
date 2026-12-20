@@ -1553,7 +1553,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             ? (window.t ? window.t('character.confirmNewCatgirl') : '确认新猫娘')
             : (window.t ? window.t('character.saveChanges') : '保存修改'))
         + '</span>';
-    saveButton.onclick = function () { saveCatgirlFromPanel(form, name, isNew); };
+    saveButton.onclick = function () { trackCatgirlSave(name, saveCatgirlFromPanel(form, name, isNew)); };
 
     const cancelButton = document.createElement('button');
     cancelButton.type = 'button';
@@ -1564,19 +1564,15 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     cancelButton.innerHTML = '<img src="/static/icons/close_button.png" alt="" class="cancel-icon"> <span data-i18n="character.cancel">'
         + (window.t ? window.t('character.cancel') : '取消') + '</span>';
     cancelButton.onclick = function () {
+        // 手动保存已经交出去了：存上会自己换一张新表单，没存上按钮还在，可以再点取消
+        if (!isNew && form.dataset.submitting === 'true') return;
         if (saveButton) saveButton.style.display = 'none';
         if (cancelButton) cancelButton.style.display = 'none';
         if (isNew) {
             closeCatgirlPanel();
-        } else {
-            const container = form.parentNode;
-            try {
-                buildCatgirlDetailForm(name, cat, false, container);
-            } catch (e) {
-                console.error('恢复猫娘数据失败:', e);
-                closeCatgirlPanel();
-            }
+            return;
         }
+        reloadCatgirlForm(form, name, cat);
     };
     btnArea.appendChild(cancelButton);
     btnArea.appendChild(saveButton);
@@ -2725,12 +2721,78 @@ async function _loadPanelGsvVoices(selectEl, currentVoiceId, isLatestLoad) {
     }
 }
 
+// 角色名 → 这张卡在本页发出过的所有保存都有结果。新建的卡还没有名字，不记。
+// 有了结果也留着：存过以后列表里那份只是推测，再打开这张卡、或点取消，都要以后端存着的为准
+const _catgirlSaves = new Map();
+
+function trackCatgirlSave(name, saving) {
+    if (!name) return saving;
+    _catgirlSaves.set(name, Promise.allSettled([_catgirlSaves.get(name), saving]));
+    return saving;
+}
+
+/** 重读这张卡在后端存着的内容。带 language=zh-CN 拿到的是原文；不带的话，别的界面语言会收到翻译过的昵称和性别 */
+async function loadStoredCatgirl(name) {
+    try {
+        const resp = await fetch('/api/characters?language=zh-CN', { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return (await resp.json())['猫娘']?.[name];
+    } catch (e) {
+        console.error('重读角色卡失败:', e);
+        return null;
+    }
+}
+
+function listedCatgirl(name) {
+    return window.characterCards?.find?.(card => card?.originalName === name)?.rawData;
+}
+
+/**
+ * 锁住表单，等这张卡的保存都有了结果，再按后端存着的内容换一张新表单。
+ * 没有存过东西就不用重读；读不到，或同名的已经是另一张卡，就用手上的
+ */
+function reloadCatgirlForm(form, name, opened) {
+    const identityOf = card => catgirlDeleteIdentity(card?._reserved);
+    const isOpenedCard = card => {
+        const [before, now] = [identityOf(opened), identityOf(card)];
+        return card && before?.expected_character_uid === now?.expected_character_uid
+            && before?.expected_character_id === now?.expected_character_id;
+    };
+    form.inert = true;
+    form._reloading = (async () => {
+        let card = opened;
+        if (_catgirlSaves.has(name)) {
+            let waited;
+            while (waited !== _catgirlSaves.get(name)) {
+                waited = _catgirlSaves.get(name);
+                await waited;
+            }
+            const stored = await loadStoredCatgirl(name);
+            card = [stored, listedCatgirl(name)].find(isOpenedCard) || opened;
+        }
+        if (form._cardPanelClosed) return;
+        try {
+            if (card !== opened) {
+                // 面板显示的换成了现在这一版，删除和之后的保存也跟着认这一版
+                const selection = form.closest('.catgirl-panel-wrapper')
+                    ?.querySelector('.card-panel-actions .delete-btn')?._deleteSelection;
+                if (selection?.name === name) selection.expected = identityOf(card);
+                syncCharacterCardCache(name, card);
+            }
+            buildCatgirlDetailForm(name, card, false, form.parentNode);
+        } catch (e) {
+            console.error('恢复猫娘数据失败:', e);
+            closeCatgirlPanel();
+        }
+    })();
+}
+
 async function rebuildSavedCatgirlPanel(form, catgirlName) {
     const container = form?.parentNode;
     if (!container || !catgirlName) return;
     try {
-        const freshData = await loadCharacterData();
-        const rawData = freshData?.['猫娘']?.[catgirlName] || {};
+        // 读不到就用刚存下、已经放进列表的那份，不能给一张空表单，不然下次保存会把内容清掉
+        const rawData = await loadStoredCatgirl(catgirlName) || listedCatgirl(catgirlName) || {};
         const wrapper = container.closest('.catgirl-panel-wrapper');
         // 新建→已创建 原地切换：跟 openCatgirlPanel 那条路径对偶，给 wrapper 也补上
         // dataset.catgirlName，否则 _refreshOpenCatgirlPanelActions 找不到面板对应的角色名、
@@ -2753,15 +2815,22 @@ async function rebuildSavedCatgirlPanel(form, catgirlName) {
     }
 }
 
-async function saveCatgirlFromPanel(form, originalName, isNew) {
+async function saveCatgirlFromPanel(form, originalName, isNew, options = {}) {
     // 返回 true 表示真正落库成功；false 表示任一失败/早退分支（重复提交、
     // 校验失败、HTTP 错、success:false）。调用方（如 card-assist 的"应用并保存"）
     // 依赖这个返回值决定是否关闭面板/弹成功提示，否则会出现保存失败但 UI 报成功的假象。
-    if (form.dataset.submitting === 'true' || form._creatingTemporary) {
+    // 点了取消的表单（inert）马上会换成新的，不能再从它保存。
+    if (form.dataset.submitting === 'true' || form._creatingTemporary || form.inert) {
         console.log('表单正在提交中，忽略重复提交');
         return false;
     }
     form.dataset.submitting = 'true';
+    // 没存上、或只存上一部分时怎么告诉用户。这一页的 showMessage 会丢掉这些，所以弹窗；
+    // 猫猫辅助生成自己写在聊天里，写了就返回真值，不再弹。弹窗不等人点掉，免得表单一直算在提交中
+    const tellProblem = message => {
+        if (options.tellProblem?.(message)) return;
+        tellCardSaveProblem(originalName || form.querySelector('input[name="档案名"]')?.value.trim(), message);
+    };
     const pendingCreation = form._autoCreated;
     // Save grants only the choice visible at this click, before any async form work.
     // A disabled/loading preference stays unknown; a late load cannot authorize history.
@@ -2804,7 +2873,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             excludeFieldNames: ['档案名', 'voice_id', 'chat_sync_enabled'],
         });
         if (duplicateKey) {
-            showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+            tellProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
             return false;
         }
         attachCharacterFieldOrderPayload(data, fieldOrder);
@@ -2816,7 +2885,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         if (!isNew && (temporary !== pendingCreation || (temporary
                 ? temporary.name !== profileName
                 : !originalName || form._isNew))) {
-            showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
+            tellProblem(catgirlDeleteTargetChangedMessage());
             return false;
         }
         if (isNew && temporary?.name !== profileName) {
@@ -2824,7 +2893,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             // cleanup into a POST that silently creates another copy.
             const matching = [...(form._temporaryCatgirls || [])].filter(item => item.name === profileName);
             if (matching.length > 1) {
-                showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
+                tellProblem(catgirlDeleteTargetChangedMessage());
                 return false;
             }
             temporary = matching[0];
@@ -2833,7 +2902,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         let url = '/api/characters/catgirl';
         if (temporary) {
             if (temporary.deleting || temporary.targetUnavailable || !catgirlDeleteIdentity({ character_uid: temporary.uid })) {
-                showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
+                tellProblem(catgirlDeleteTargetChangedMessage());
                 return false;
             }
             url += '/' + encodeURIComponent(temporary.name) + '/profile/checked?expected_character_uid='
@@ -2842,6 +2911,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             url += '/' + encodeURIComponent(originalName);
         }
         const body = JSON.stringify(data);
+        form._submittedFields = { ...data };
         const panelSave = trackCatgirlPanelSave(form, isNew || temporary ? null : originalName);
         // The backend persists the profile before refreshing its runtime.
         // A lost response or a failed refresh cannot authorize deleting it.
@@ -2861,7 +2931,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             } catch (e) { /* keep the original text */ }
             if (temporary && isTemporaryCatgirlTargetUnavailable(response.status, errorJson)) {
                 temporary.targetUnavailable = true;
-                showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
+                tellProblem(catgirlDeleteTargetChangedMessage());
                 return false;
             }
             // Only an explicit pre-write rejection resolves this attempt.
@@ -2870,13 +2940,16 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                 temporary.saveUnconfirmed = false;
             }
             const errorMessage = errorJson?.error || errorText;
-            showMessage(window.t ? window.t('character.saveFailedWithError', { error: errorMessage }) : '保存失败: ' + errorMessage, 'error');
+            tellProblem(window.t ? window.t('character.saveFailedWithError', { error: errorMessage }) : '保存失败: ' + errorMessage);
             return false;
         }
 
         const result = await response.json();
         if (result?.success === false || (temporary && result?.success !== true)) {
-            showMessage(result?.error || (window.t ? window.t('character.saveFailed') : '保存失败'), 'error');
+            const reason = result?.error;
+            tellProblem(reason
+                ? (window.t ? window.t('character.saveFailedWithError', { error: reason }) : '保存失败: ' + reason)
+                : (window.t ? window.t('character.saveFailed') : '保存失败'));
             return false;
         }
         // 只保留本次实际提交的临时卡，其他改名留下的回执仍按各自的窗口归属收尾。
@@ -2899,6 +2972,8 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         }
         let savedVoiceIdForLocalRawData = null;
         let savedRawDataForCache = localRawData;
+        // 资料存上了、但别的没跟上的地方，最后合在一起说
+        const partialProblems = [];
         panelSave.publish(savedCatgirlName, localRawData, { render: !shouldSelectAfterSave });
         if (form._temporaryCatgirls?.size) await rollbackAutoCreatedCatgirl(form);
 
@@ -2930,9 +3005,8 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                         if (voiceResult && Array.isArray(voiceResult.available_voices)) {
                             console.warn('[character voice PUT] backend 当前合法音色:', voiceResult.available_voices);
                         }
-                        showMessage(
-                            window.t ? window.t('character.partialSaveVoiceFailed', { error: detail }) : '角色已保存，但音色更新失败: ' + detail,
-                            'error'
+                        partialProblems.push(
+                            window.t ? window.t('character.partialSaveVoiceFailed', { error: detail }) : '角色已保存，但音色更新失败: ' + detail
                         );
                     } else {
                         panelSave.accept(voiceResult);
@@ -2940,9 +3014,8 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                         applyLocalVoiceIdToRawData(localRawData, savedVoiceIdForLocalRawData);
                     }
                 } catch (voiceErr) {
-                    showMessage(
-                        window.t ? window.t('character.partialSaveVoiceFailed', { error: voiceErr.message || String(voiceErr) }) : '角色已保存，但音色更新失败: ' + (voiceErr.message || String(voiceErr)),
-                        'error'
+                    partialProblems.push(
+                        window.t ? window.t('character.partialSaveVoiceFailed', { error: voiceErr.message || String(voiceErr) }) : '角色已保存，但音色更新失败: ' + (voiceErr.message || String(voiceErr))
                     );
                 } finally {
                     notifyVoiceConfigSwitching(savedCatgirlName, false, voiceSwitchOpId);
@@ -2957,9 +3030,8 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                     const clearResult = await clearResp.json().catch(() => ({}));
                     if (!clearResp.ok || clearResult.success === false) {
                         const detail = (clearResult && clearResult.error) || (clearResp.status + ' ' + clearResp.statusText);
-                        showMessage(
-                            window.t ? window.t('character.partialSaveVoiceFailed', { error: detail }) : '角色已保存，但音色更新失败: ' + detail,
-                            'error'
+                        partialProblems.push(
+                            window.t ? window.t('character.partialSaveVoiceFailed', { error: detail }) : '角色已保存，但音色更新失败: ' + detail
                         );
                     } else {
                         panelSave.accept(clearResult);
@@ -2967,9 +3039,8 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                         applyLocalVoiceIdToRawData(localRawData, savedVoiceIdForLocalRawData);
                     }
                 } catch (clearErr) {
-                    showMessage(
-                        window.t ? window.t('character.partialSaveVoiceFailed', { error: clearErr.message || String(clearErr) }) : '角色已保存，但音色更新失败: ' + (clearErr.message || String(clearErr)),
-                        'error'
+                    partialProblems.push(
+                        window.t ? window.t('character.partialSaveVoiceFailed', { error: clearErr.message || String(clearErr) }) : '角色已保存，但音色更新失败: ' + (clearErr.message || String(clearErr))
                     );
                 } finally {
                     notifyVoiceConfigSwitching(savedCatgirlName, false, voiceSwitchOpId);
@@ -3028,12 +3099,20 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                         });
                         const l2dResult = await l2dResp.json().catch(() => ({}));
                         if (!l2dResp.ok || l2dResult.success === false) {
-                            console.warn('[saveCatgirlFromPanel] 保存待机动作失败:', l2dResult.error || l2dResp.statusText);
-                        } else {
-                            panelSave.accept(l2dResult);
+                            throw new Error(l2dResult.error || (l2dResp.status + ' ' + l2dResp.statusText));
                         }
+                        panelSave.accept(l2dResult);
+                        // 等的时候又换了一个的话，新选的还没存
+                        if ((motionSelect.value || '') === idleAnimation) motionSelect.dataset.userChanged = 'false';
                     } catch (l2dErr) {
-                        console.warn('[saveCatgirlFromPanel] 保存待机动作请求失败:', l2dErr);
+                        console.warn('[saveCatgirlFromPanel] 保存待机动作失败:', l2dErr);
+                        // 没动过动作的话，存着的还是原来那个，不用打扰
+                        if (motionUserChanged) {
+                            const detail = l2dErr.message || String(l2dErr);
+                            partialProblems.push(
+                                window.t ? window.t('character.partialSaveMotionFailed', { error: detail }) : '角色已保存，但待机动作保存失败: ' + detail
+                            );
+                        }
                     }
                 }
             }
@@ -3044,19 +3123,14 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             try {
                 selectedAfterSave = await applyCurrentCatgirlSelection(savedCatgirlName, { showError: false });
                 if (!selectedAfterSave) {
-                    showMessage(
-                        window.t ? window.t('character.switchFailed') : '切换失败',
-                        'warning'
-                    );
+                    partialProblems.push(window.t ? window.t('character.switchFailed') : '切换失败');
                 }
             } catch (switchError) {
                 console.warn('[角色面板] 新建角色已保存，但自动切换当前角色失败:', switchError);
-                showMessage(
-                    window.t ? window.t('character.switchError') : '切换猫娘时发生错误',
-                    'warning'
-                );
+                partialProblems.push(window.t ? window.t('character.switchError') : '切换猫娘时发生错误');
             }
         }
+        if (partialProblems.length) tellProblem(partialProblems.join('\n'));
 
         if (result.recovery_backup_cleanup_failed) {
             // Show the warning before refresh requests can stall, without waiting for dismissal.
@@ -3133,7 +3207,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
     } catch (error) {
         console.error('保存猫娘失败:', error);
         const errorMessage = error.message || String(error);
-        showMessage(window.t ? window.t('character.saveError', { error: errorMessage }) : '保存时发生错误: ' + errorMessage, 'error');
+        tellProblem(window.t ? window.t('character.saveError', { error: errorMessage }) : '保存时发生错误: ' + errorMessage);
         return false;
     } finally {
         form.dataset.submitting = 'false';

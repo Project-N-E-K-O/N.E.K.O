@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 import pytest
-import httpx
+import httpx2 as httpx
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 

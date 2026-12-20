@@ -632,7 +632,7 @@ def test_extra_content_survives_openai_sdk_into_request_body():
     would happily strip afterwards."""
     import json
 
-    import httpx
+    import httpx2 as httpx
     import openai
 
     captured = {}

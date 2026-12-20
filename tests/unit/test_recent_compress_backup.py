@@ -332,7 +332,7 @@ async def test_admission_lease_survives_a_hold_flip_through_the_real_middleware(
     own task, so it cannot show whether Starlette's middleware task spawn
     carries the lease downstream. Drive a real ASGI stack instead.
     """
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
 
     from app import memory_server

@@ -12,7 +12,7 @@ import stat
 import threading
 import zipfile
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 pytestmark = pytest.mark.runtime

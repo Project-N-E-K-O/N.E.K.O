@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
-import httpx
+import httpx2 as httpx
 import pytest
 from plugin.plugins.lifekit import _poi
 from plugin.plugins.lifekit._coordinates import wgs84_to_gcj02

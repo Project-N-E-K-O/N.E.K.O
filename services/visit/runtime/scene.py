@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Optional
 
+from config.ws_events import WsEventType
 from services.visit.runtime_common import PHASE_ACTIVE
 from utils.visit_wire import (
     CAT_POSE_FACINGS,
@@ -68,14 +69,13 @@ class CatSceneMixin:
             seq = self.outbox.send(payload, now=self.clock())
         except ValueError:
             return 409, {"ok": False, "code": "VISIT_CAT_SCENE_NOT_ACTIVE"}
-        self._post_display({
-            "type": "visit_cat_scene",
-            "visit_id": self.visit_id,
-            "actor": "self",
-            "kind": kind,
-            "seq": seq,
-            "seed": payload["seed"],
-        })
+        self._post_display(WsEventType.VISIT_CAT_SCENE.frame(
+            visit_id=self.visit_id,
+            actor="self",
+            kind=kind,
+            seq=seq,
+            seed=payload["seed"],
+        ))
         self.kick()
         return 202, {"ok": True, "seq": seq}
 
@@ -109,13 +109,12 @@ class CatSceneMixin:
     def _cat_pose_frame(
         self, actor: str, phase: str, pose: Mapping[str, Any], *, seq: Optional[int] = None,
     ) -> dict:
-        frame = {
-            "type": "visit_cat_pose",
-            "visit_id": self.visit_id,
-            "actor": actor,
-            "phase": phase,
+        frame = WsEventType.VISIT_CAT_POSE.frame(
+            visit_id=self.visit_id,
+            actor=actor,
+            phase=phase,
             **{field: pose[field] for field in CAT_POSE_FIELDS},
-        }
+        )
         if seq is not None:
             frame["seq"] = seq
         return frame
@@ -235,10 +234,10 @@ class CatSceneMixin:
     def _cat_world_frame(
         self, phase: str, state: Mapping[str, Any], *, seq: Optional[int] = None,
     ) -> dict:
-        frame = {
-            "type": "visit_cat_world", "visit_id": self.visit_id, "phase": phase,
+        frame = WsEventType.VISIT_CAT_WORLD.frame(
+            visit_id=self.visit_id, phase=phase,
             **{field: state[field] for field in CAT_WORLD_STATE_FIELDS},
-        }
+        )
         if seq is not None:
             frame["seq"] = seq
         return frame
@@ -289,10 +288,10 @@ class CatSceneMixin:
                 return 409, {"ok": False, "code": "VISIT_CAT_SCENE_NOT_ACTIVE"}
             self.kick()
         self._cat_world_intent_cursor["self"] = intent_id
-        self._post_display({
-            "type": "visit_cat_world_intent", "visit_id": self.visit_id, "actor": "self",
+        self._post_display(WsEventType.VISIT_CAT_WORLD_INTENT.frame(
+            visit_id=self.visit_id, actor="self",
             **{field: intent[field] for field in CAT_WORLD_INTENT_FIELDS},
-        })
+        ))
         return 202, {"ok": True, "intent_id": intent_id, "seq": seq}
 
     async def request_cat_world_pointer(self, pointer: Mapping[str, Any]) -> tuple[int, dict]:
@@ -311,10 +310,10 @@ class CatSceneMixin:
             except ValueError:
                 return 409, {"ok": False, "code": "VISIT_CAT_SCENE_NOT_ACTIVE"}
             self.kick()
-        self._post_display({
-            "type": "visit_cat_world_intent", "visit_id": self.visit_id,
-            "actor": "self", "kind": "pointer", **pointer,
-        }, droppable=True)
+        self._post_display(WsEventType.VISIT_CAT_WORLD_INTENT.frame(
+            visit_id=self.visit_id,
+            actor="self", kind="pointer", **pointer,
+        ), droppable=True)
         return 202, {"ok": True, "intent_id": pointer["intent_id"]}
 
     async def request_cat_world_state(

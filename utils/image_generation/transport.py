@@ -11,7 +11,7 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 import aiohttp
-import httpx
+import httpx2 as httpx
 from yarl import URL
 
 from .types import GeneratedImage, ImageGenerationError

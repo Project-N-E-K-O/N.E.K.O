@@ -23,12 +23,13 @@ from ._shared import logger
 
 import asyncio
 import json
-import httpx
+import httpx2 as httpx
 import uuid
 from pathlib import Path
 from config import (
     MEMORY_SERVER_PORT,
 )
+from config.ws_events import WsEventType
 
 
 def create_derived_task_claim_token() -> str:
@@ -88,10 +89,10 @@ async def send_reload_page_notice(
 
     try:
         notice_code = _resolve_reload_page_notice_code(message_text, message_code)
-        await session.websocket.send_text(json.dumps({
-            "type": "reload_page",
-            "message": json.dumps({"code": notice_code, "details": {"message": message_text}})
-        }))
+        notice = WsEventType.RELOAD_PAGE.frame(
+            message=json.dumps({"code": notice_code, "details": {"message": message_text}}),
+        )
+        await session.websocket.send_text(json.dumps(notice))
         logger.info("已通知前端刷新页面")
         return True
     except Exception as e:

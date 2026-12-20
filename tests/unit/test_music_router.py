@@ -39,7 +39,7 @@ async def _read_streaming_body(response):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('recover',[True,False])
 async def test_music_proxy_retries_connection_failure_before_headers(monkeypatch,recover):
-    import httpx
+    import httpx2 as httpx
     real_client=httpx.AsyncClient
     count=0
     clients=[]
@@ -71,7 +71,7 @@ async def test_music_proxy_retries_connection_failure_before_headers(monkeypatch
     ('malformed-length',206),('malformed-range',206),
 ])
 async def test_proxy_rejects_broken_upstream_and_closes_resources(monkeypatch,mode,expected):
-    import httpx
+    import httpx2 as httpx
     real_client=httpx.AsyncClient
     clients=[]
     calls=[]
@@ -607,7 +607,7 @@ async def test_fallback_probe_queue_pressure_does_not_mark_song_unavailable(monk
 @pytest.mark.parametrize('failure', ['denied', 'connect', 'success'])
 async def test_netease_playback_failure_invalidates_checked_song_and_only_its_owner(monkeypatch, failure):
     import asyncio
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
     from unittest.mock import AsyncMock
     from urllib.parse import urlparse, parse_qs

@@ -27,6 +27,7 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from ._live_dialogue import LiveDelegation, LiveDialogue, LiveResult
+from ._live_judgment import LiveJudgment
 from ._live_updates import LiveUpdates
 from ._shared import logger
 from ._transport_contract import (
@@ -72,8 +73,11 @@ class LiveConnection:
         self.socket = socket
         self.updates = LiveUpdates(self)
         self.dialogue = LiveDialogue(
-            client, self.current, output_caption=self.updates.output_caption
+            client, self.current, output_caption=self.updates.output_caption,
+            on_admitted=self._admitted,
         )
+        self.judgment = None
+        self._judging = None
         self.closing = False
         self.closed = asyncio.Event()
         self.receiver = None
@@ -124,37 +128,53 @@ class LiveConnection:
         # https://developers.openai.com/api/docs/guides/live-delegation#reply-to-a-typed-message-aloud
         return await self.updates.submit(text, typed=True)
 
+    def _admitted(self, text):
+        judge = getattr(self.client, "on_live_intent", None)
+        if judge is None or not self.current():
+            return
+        if self._judging is not None and not self._judging.done():
+            self._judging.cancel()
+        self.judgment = LiveJudgment(self, text)
+        self._judging = asyncio.create_task(self.judgment.run(judge))
+        self.pending.add(self._judging)
+        self._judging.add_done_callback(self._submitted)
+
     async def _delegate(self, request_id, offset, input_epoch):
         # A delegation has a timestamp, not a transcript. It can arrive before
         # the input does. Never call the backend on provisional/rejected speech.
         callback = self.client.on_live_delegation
         if callback is None or input_epoch != self.dialogue.input_epoch:
             return
-        async with asyncio.timeout(5):
-            await self.dialogue.delegation_ready(offset).wait()
-            await asyncio.sleep(0)  # Deferred role providers can publish now.
-            revision = self.dialogue.revision
-            if (
-                not self.current()
-                or not self.dialogue.input_ready.is_set()
-                or input_epoch != self.dialogue.input_epoch
-            ):
+        deadline = await self.dialogue.wait_for_delegation_input(offset, input_epoch)
+        if deadline is None:
+            return
+        revision = self.dialogue.revision
+
+        def current():
+            return (
+                self.current() and self.dialogue.input_ready.is_set()
+                and input_epoch == self.dialogue.input_epoch
+                and self.dialogue.revision == revision and not self.dialogue.muted
+                and self.dialogue.committed_input_current()
+            )
+
+        async with asyncio.timeout_at(deadline):
+            if not current():
                 return
             text = self.dialogue.delegation_text(offset)
             if not text or len(text) > 500:
                 return
             request = LiveDelegation(request_id, offset, text)
+            judgment = self.judgment
+            if judgment is not None and judgment.text == text and judgment.current():
+                await judgment.read(request)
+                return
             result = await callback(request)
-        if (
-            isinstance(result, LiveResult)
-            and self.current()
-            and self.dialogue.revision == revision
-            and not self.dialogue.muted
-        ):
-            submitted = await self.append(
-                result.content, announce=result.announce, delegation_id=request_id
+        if isinstance(result, LiveResult) and current():
+            submitted = await self.updates.submit(
+                result.content, announce=result.announce, delegation_id=request_id, guard=current
             )
-            if submitted and self.dialogue.revision == revision:
+            if submitted and current():
                 self.client._note_live_result_sent()
 
     def _submitted(self, task):
@@ -209,9 +229,18 @@ class LiveConnection:
             "session.input_transcript.delta",
             "session.output_transcript.delta",
         ):
-            self.dialogue.transcript(
-                event, user=kind == "session.input_transcript.delta"
-            )
+            user = kind == "session.input_transcript.delta"
+            if (
+                user and isinstance(event.get("delta"), str) and event["delta"]
+                and self.dialogue.timeline.separates(
+                    self.dialogue.user.parts, start, event.get("end_ms")
+                )
+            ):
+                epoch = self.dialogue.input_epoch
+                await self.dialogue.commit_input()
+                if not self.current() or self.dialogue.input_epoch != epoch:
+                    return
+            self.dialogue.transcript(event, user=user)
             if kind == "session.output_transcript.delta":
                 await self.dialogue.flush_captions()
         elif kind == "session.delegation.created":
@@ -228,6 +257,8 @@ class LiveConnection:
                 and request_id not in self.delegations
             ):
                 self.delegations.add(request_id)
+                if self.dialogue.external_input is None:
+                    self.dialogue.note_delegation(offset)
                 task = asyncio.create_task(
                     self._delegate(request_id, offset, self.dialogue.input_epoch)
                 )
@@ -367,6 +398,7 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
         audio_chunk,
         *,
         handoff_input_sequence,
+        ingress_route_identity=None,
         raise_on_error=False,
         require_output_commit=False,
     ):
@@ -387,10 +419,19 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
         )
         if not connection.current():
             return False if require_output_commit else None
+        loud = handoff_input_sequence > getattr(client, "_voice_handoff_sent_input_sequence", 0)
+        samples = len(audio) // 2
         client._note_voice_handoff_audio_append(
-            samples=len(audio) // 2,
+            samples=samples,
             input_sequence=handoff_input_sequence,
         )
+        if loud:
+            end = client._voice_handoff_audio_samples
+            connection.dialogue.timeline.sent(
+                (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity
+            )
+            if connection.dialogue.input_ready.is_set():
+                connection.dialogue.notify_input_change()
         return True if require_output_commit else None
 
     async def clear_audio_buffer(self, client):

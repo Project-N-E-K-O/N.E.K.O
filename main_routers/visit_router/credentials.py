@@ -32,7 +32,7 @@ import sys
 import time
 from typing import Any, Awaitable, Callable, Iterable, Mapping
 
-import httpx
+import httpx2 as httpx
 
 import config.visit_settings as visit_settings  # noqa: F401
 from config.visit_settings import VISIT_VENDOR_REFRESH_MARGIN_S, VISIT_VIDEO_TIER_DEFAULT

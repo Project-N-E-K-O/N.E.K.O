@@ -12,6 +12,7 @@ from main_logic.voice_turn.transcript_admission import TranscriptDisposition
 import asyncio
 import json
 from dataclasses import replace
+from config.ws_events import WsEventType
 from main_logic.asr_client.lifecycle import VoiceLifecycleState
 from main_logic.turn_context import with_task_note
 from main_logic.voice_input import VoiceInputDispatchResult
@@ -606,10 +607,7 @@ async def _dispatch_core_asr_transcript(
             send_json = getattr(websocket_ref, "send_json", None)
             if callable(send_json):
                 try:
-                    await send_json({
-                        "type": "user_transcript",
-                        "text": event.text.strip(),
-                    })
+                    await send_json(WsEventType.USER_TRANSCRIPT.frame(text=event.text.strip()))
                 except Exception:
                     _asr_facade.logger.warning(
                         "[%s] Offline VLM voice transcript delivery failed",
@@ -894,11 +892,10 @@ async def _send_core_asr_preview(
         getattr(self, "current_speech_id", None)
         or f"asr-preview-{event.session_epoch}"
     )
-    payload = {
-        "type": "user_transcript_preview",
-        "text": event.text,
-        "turn_id": turn_id,
-    }
+    payload = WsEventType.USER_TRANSCRIPT_PREVIEW.frame(
+        text=event.text,
+        turn_id=turn_id,
+    )
     # ``turn_id`` stays the Core speech id (unchanged legacy field). The
     # ASR turn identity travels in its own key so the frontend compares
     # like with like; it is omitted while no turn is prepared, which keeps
@@ -1000,12 +997,11 @@ async def _send_core_asr_preview_clear(self, turn_id: str) -> None:
         self._core_asr_preview_turn_token = None
     try:
         await send_json(
-            {
-                "type": "user_transcript_preview",
-                "text": "",
-                "turn_id": turn_id,
-                "asr_turn_id": turn_id,
-            }
+            WsEventType.USER_TRANSCRIPT_PREVIEW.frame(
+                text="",
+                turn_id=turn_id,
+                asr_turn_id=turn_id,
+            )
         )
     except Exception:
         _asr_facade.logger.debug(

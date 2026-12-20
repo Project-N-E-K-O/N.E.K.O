@@ -131,7 +131,7 @@ async def test_research_sources_need_a_fresh_anonymous_anysearch_result(monkeypa
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    import httpx
+    import httpx2 as httpx
 
     from plugin.plugins import web_search
     from plugin.plugins.web_search import _resilience

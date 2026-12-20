@@ -18,7 +18,7 @@ import json
 import time
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.nekobox import engine as engine_module

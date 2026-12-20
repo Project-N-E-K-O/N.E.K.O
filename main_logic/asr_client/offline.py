@@ -46,7 +46,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-import httpx
+import httpx2 as httpx
 import numpy as np
 
 from . import (

@@ -362,7 +362,7 @@ def _mini_game_launch_url(game_type: str, lanlan_name: str, session_id: str) -> 
 
 async def _select_theater_story():
     """Freeze a public random selection before delivery; never read player memory."""
-    import httpx
+    import httpx2 as httpx
     from services.theater.market_selection import market_story
     try:
         return await market_story()

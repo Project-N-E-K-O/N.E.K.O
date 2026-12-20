@@ -2425,6 +2425,12 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 /* ---------- 8. 设定表单网格排版（角色卡面板 + 我的档案复用） ---------- */
+/* 锁着等保存有结果。半秒内就等到的不变淡，免得闪一下 */
+.settings-form-layout form[inert] {
+  opacity: 0.5;
+  transition: opacity var(--nk-t-base) var(--nk-ease) 0.5s;
+}
+
 .settings-form-layout form {
   display: flex;
   flex-direction: column;
@@ -4709,6 +4715,7 @@ body.nk-standalone-page.character-card-manager-page {
 
 .card-companion-bubble-system {
   display: flex;
+  white-space: pre-line;
   align-items: flex-start;
   gap: 5px;
   align-self: center;

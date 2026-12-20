@@ -196,6 +196,7 @@ class LiveUpdates:
         guard=None,
         notice=False,
         confirm=False,
+        fact_write=None,
     ):
         live = self.live
         if not isinstance(text, str) or not text.strip() or not live.current():
@@ -249,6 +250,7 @@ class LiveUpdates:
                 self.commands[event_id] = (
                     dialogue.input_epoch if typed else None,
                     self.notice if notice else None,
+                    fact_write,
                 )
                 if len(self.commands) > 128:
                     self.commands.popitem(last=False)
@@ -323,6 +325,7 @@ class LiveUpdates:
             dialogue.output_floor = max(dialogue.output_floor, end)
             dialogue.muted = False
             dialogue.input_ready.set()
+            dialogue.notify_input_change()
         if (
             event["type"] == "session.commentary.appended"
             and client_id == self.notice_id
@@ -349,7 +352,9 @@ class LiveUpdates:
             return True
         if client_id not in self.commands:
             return False
-        epoch, notice = self.commands.pop(client_id)
+        epoch, notice, fact_write = self.commands.pop(client_id)
+        if fact_write is not None:
+            fact_write.rejected = True
         if notice is not None and notice is self.notice:
             self.finish()
         if epoch == self.live.dialogue.input_epoch:

@@ -4,7 +4,7 @@ import math
 import re
 import sys
 
-import httpx
+import httpx2 as httpx
 
 from . import dashscope, openai
 from .config import ImageConfig, supports_image_edit, supports_text_to_image

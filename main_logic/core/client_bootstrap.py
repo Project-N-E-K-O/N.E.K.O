@@ -310,5 +310,8 @@ class ClientBootstrapCoordinator(SessionCollaborator):
             turn_admission_lock=host._voice_proactive_inject_lock,
         )
         if getattr(session, "_is_openai_live", False) is True:
+            from main_logic.live_intent import bind_live_intent
+
+            session.on_live_intent = bind_live_intent(host, session)
             session.on_live_delegation = _live_delegate(host, session)
         return session

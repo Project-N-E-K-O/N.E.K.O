@@ -107,7 +107,7 @@ def qwen_token_plan_tts_worker(
     model=None,
     configured_voice=None,
 ):
-    import httpx
+    import httpx2 as httpx
 
     tts_model = (model or QWEN_TOKEN_PLAN_TTS_DEFAULT_MODEL).strip()
     # The character's voice first, then the configured fallback voice. Voices of

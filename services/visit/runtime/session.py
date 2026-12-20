@@ -58,6 +58,7 @@ from config.visit_settings import (
     VISIT_SPOOL_DIRNAME,
     VISIT_VIDEO_TIER_DEFAULT,
 )
+from config.ws_events import WsEventType
 from services.visit import credentials as cr
 from services.visit import inbox_handoff
 from services.visit.runtime_common import (
@@ -347,9 +348,11 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
         one. ``ended`` alone is written directly, once the queue has been
         sent or retired (``_exit_steps``); after it the queue takes nothing.
         """
-        payload = {"type": "visit_state_change", "action": action, "side": self.side,
-                   "visit_mode": self.visit_mode,
-                   "visit_id": self.visit_id, "ts": self.wall()}
+        payload = WsEventType.VISIT_STATE_CHANGE.frame(
+            action=action, side=self.side,
+            visit_mode=self.visit_mode,
+            visit_id=self.visit_id, ts=self.wall(),
+        )
         payload.update({k: v for k, v in fields.items() if v is not None})
         if action == PHASE_ENDED:
             display = self._display_task
@@ -966,10 +969,12 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
         creds = self.creds
         frames: list[dict] = []
         if self.side == "host" and self.phase == PHASE_INVITE_READY and creds is not None:
-            frame = {"type": "visit_state_change", "action": PHASE_INVITE_READY, "side": self.side,
-                     "visit_mode": self.visit_mode,
-                     "visit_id": self.visit_id, "invite_expires_at": creds.invite_expires_at,
-                     "transport": creds.transport, "ts": self.wall()}
+            frame = WsEventType.VISIT_STATE_CHANGE.frame(
+                action=PHASE_INVITE_READY, side=self.side,
+                visit_mode=self.visit_mode,
+                visit_id=self.visit_id, invite_expires_at=creds.invite_expires_at,
+                transport=creds.transport, ts=self.wall(),
+            )
             if self.direct:
                 frame["target_user_id"] = self.target_user_id
             else:

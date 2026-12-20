@@ -34,7 +34,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_routers.visit_router import credentials as vr_creds

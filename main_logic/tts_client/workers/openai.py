@@ -18,7 +18,7 @@ from functools import partial
 from inspect import signature
 from urllib.parse import urlparse
 
-import httpx
+import httpx2 as httpx
 import numpy as np
 import soxr
 

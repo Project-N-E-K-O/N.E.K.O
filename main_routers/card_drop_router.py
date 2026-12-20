@@ -28,7 +28,7 @@ from pathlib import Path
 from urllib.parse import quote, urlparse
 from starlette.requests import ClientDisconnect
 
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 

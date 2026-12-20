@@ -39,6 +39,7 @@ from .notify import (
     send_reload_page_notice,
 )
 from config import CHARACTER_GENDER_FIELD_KEYS, CHARACTER_NICKNAME_FIELD_KEYS, get_character_gender_kind
+from config.ws_events import WsEventType
 from .user_avatar import broadcast_user_avatar_changed
 from .voice_registry import _is_current_catgirl_voice_session_starting, _voice_session_starting_response
 
@@ -1812,10 +1813,9 @@ async def _rename_catgirl_transaction(
             sockets.append(socket)
         if not sockets:
             return
-        frame = json.dumps({
-            "type": "catgirl_switched", "new_catgirl": new_name,
-            "old_catgirl": old_name, "switch_revision": switch_revision,
-        })
+        frame = json.dumps(WsEventType.CATGIRL_SWITCHED.frame(
+            new_catgirl=new_name, old_catgirl=old_name, switch_revision=switch_revision,
+        ))
         await asyncio.gather(
             *(asyncio.wait_for(socket.send_text(frame), timeout=1) for socket in sockets),
             return_exceptions=True,
@@ -2398,12 +2398,11 @@ async def set_current_catgirl(request: Request):
     notification_count = 0
     logger.info(f"开始通知WebSocket客户端：猫娘从 {old_catgirl} 切换到 {catgirl_name}")
 
-    message = json.dumps({
-        "type": "catgirl_switched",
-        "new_catgirl": catgirl_name,
-        "old_catgirl": old_catgirl,
-        "switch_revision": switch_revision,
-    })
+    message = json.dumps(WsEventType.CATGIRL_SWITCHED.frame(
+        new_catgirl=catgirl_name,
+        old_catgirl=old_catgirl,
+        switch_revision=switch_revision,
+    ))
 
     # Notify all session_managers concurrently: send_text calls are independent and failures clear only that manager's ws;
     # sequential delivery lets one slow/stuck websocket delay later notifications.
@@ -3122,12 +3121,11 @@ async def _delete_synced_character(uid: str, before_delete):
                 )
                 notify_old_catgirl = fallback if rollback_switch_revision else name
                 async def notify_committed_switch():
-                    frame = json.dumps({
-                        'type': 'catgirl_switched',
-                        'old_catgirl': notify_old_catgirl,
-                        'new_catgirl': notify_new_catgirl,
-                        'switch_revision': notify_revision,
-                    })
+                    frame = json.dumps(WsEventType.CATGIRL_SWITCHED.frame(
+                        old_catgirl=notify_old_catgirl,
+                        new_catgirl=notify_new_catgirl,
+                        switch_revision=notify_revision,
+                    ))
                     await asyncio.gather(
                         *(asyncio.wait_for(socket.send_text(frame), timeout=1) for socket in sockets),
                         return_exceptions=True,

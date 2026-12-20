@@ -1230,6 +1230,8 @@ function openCatgirlPanel(card, originEl) {
     overlay.appendChild(wrapper);
     document.body.appendChild(overlay);
     updateCatgirlPanelSteamCardLayout(wrapper);
+    // 存过东西的卡，列表里的 rawData 不一定是最后存下的那份，换成后端存着的；还有保存没回来就先等它
+    if (_catgirlSaves.has(name)) reloadCatgirlForm(settingsContent.querySelector('form'), name, rawData);
 
     // 动画 Phase 1: 卡面移动到中间
     requestAnimationFrame(() => {

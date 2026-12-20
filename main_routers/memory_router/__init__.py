@@ -49,7 +49,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import quote
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name

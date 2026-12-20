@@ -438,7 +438,8 @@ def test_official_metadata_worker_captures_import_logs(tmp_path):
 
 def test_embedded_agent_keeps_httpx_failure_logs(tmp_path):
     run_scenario(tmp_path, '''
-        import httpx, logging
+        import logging
+        import httpx2 as httpx
         from utils.logger_config import setup_logging
         _, agent = setup_logging(service_name='Agent', silent=True)
         import uvicorn

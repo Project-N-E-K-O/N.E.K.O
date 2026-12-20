@@ -1,6 +1,6 @@
 """Parallel providers preserve diagnostics without inferring safe resubmission."""
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from utils.voice_management.providers._shared import request_json

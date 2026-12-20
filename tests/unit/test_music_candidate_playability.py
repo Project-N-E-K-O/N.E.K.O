@@ -6,7 +6,7 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.proactive_chat import delivery, music_recommendation, state

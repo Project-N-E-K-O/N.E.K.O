@@ -3149,7 +3149,7 @@ async def test_stopping_everything_drops_the_notes_that_wait_for_sessions(wiring
 
 async def test_the_console_routes_are_mounted_and_ask_for_the_token_of_this_launch(wiring, monkeypatch):
     """The agent process offers ``/console/...`` over its own host, to whoever holds the launch's token."""
-    import httpx
+    import httpx2 as httpx
 
     import config
     from app.agent_server.api_console import TOKEN_HEADER
@@ -3171,7 +3171,7 @@ async def test_the_console_routes_are_mounted_and_ask_for_the_token_of_this_laun
 
 
 async def test_the_console_reads_the_switches_without_using_up_the_notification_for_the_main_page(wiring, monkeypatch):
-    import httpx
+    import httpx2 as httpx
 
     import config
     from app.agent_server.api_console import TOKEN_HEADER

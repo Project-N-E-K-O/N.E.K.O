@@ -64,6 +64,7 @@ from config.visit_settings import (
     VISIT_DEBRIEF_MAX_TOKENS,
     VISIT_PEER_NGRAM_N,
 )
+from config.ws_events import WsEventType
 from services.visit.host import HostBinding
 from services.visit.sanitize import PeerNgramHit, assert_no_peer_ngram, redact_outbound, strip_emotion_tags
 from utils.logger_config import get_module_logger
@@ -215,8 +216,8 @@ async def _push_owed(host: Any, visit_id: str, state: Mapping[str, Any], lang: O
     if interrupted and state["debrief_choice"] in _CHIP_CHOICES:
         # Interruption notices and accompanying blocks use the same locked state; send only with chips, matching bind replay.
         # Same outlet as chips: validate/write one connection object rather than send_status rereading mgr.websocket.
-        if not await host.send_frame({"type": "status", "message": json.dumps(
-                {"code": "VISIT_INTERRUPTED_LAST_TIME", "details": {"visit_id": visit_id}}, ensure_ascii=False)}):
+        if not await host.send_frame(WsEventType.STATUS.frame(message=json.dumps(
+                {"code": "VISIT_INTERRUPTED_LAST_TIME", "details": {"visit_id": visit_id}}, ensure_ascii=False))):
             # If the notice was not delivered, e.g. connection replacement, withhold the chip too and replay both on next visit_bind.
             return False
         if await ports().own_uid() != state.get("own_uid"):
@@ -335,8 +336,10 @@ async def run_debrief(rt: Any, *, input_stamp: float) -> None:
 
 async def _push_state(rt: Any, phase: str) -> None:
     """``visit_debrief{phase}`` status frame (§4.5; the chips themselves are ``chat_blocks``)."""
-    await rt.host.send_frame({"type": "visit_debrief", "visit_id": rt.visit_id, "phase": phase,
-                              "request_id": chips_request_id(rt.visit_id), "ts": rt.wall()})
+    await rt.host.send_frame(WsEventType.VISIT_DEBRIEF.frame(
+        visit_id=rt.visit_id, phase=phase,
+        request_id=chips_request_id(rt.visit_id), ts=rt.wall(),
+    ))
 
 
 async def _offer_chips(rt: Any, *, has_lines: bool) -> None:
@@ -479,8 +482,10 @@ def failed_blocks(visit_id: str, state: Mapping[str, Any], lang: Optional[str]) 
 
 
 def _state_frame(visit_id: str, phase: str, request_id: str, **extra: Any) -> dict:
-    return {"type": "visit_debrief", "visit_id": visit_id, "phase": phase, "request_id": request_id,
-            **extra, "ts": ports().now()}
+    extra["ts"] = ports().now()
+    return WsEventType.VISIT_DEBRIEF.frame(
+        visit_id=visit_id, phase=phase, request_id=request_id, **extra,
+    )
 
 
 def committing_frame(state: Mapping[str, Any]) -> dict:

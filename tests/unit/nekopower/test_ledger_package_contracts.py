@@ -1226,7 +1226,7 @@ def test_fresh_import_entry_forms_no_heavy_sdks_or_threads(entry_module: str, tm
         f"mod = importlib.import_module({entry_module!r})\n"
         "facade = importlib.import_module('nekopower.host.ledger')\n"
         "assert hasattr(facade, 'Ledger') and hasattr(facade, 'Commission')\n"
-        "heavy = sorted(name for name in ('openai', 'anthropic', 'httpx', 'bs4', 'PIL', 'tiktoken',"
+        "heavy = sorted(name for name in ('openai', 'anthropic', 'httpx', 'httpx2', 'bs4', 'PIL', 'tiktoken',"
         " 'utils.config_manager', 'utils.logger_config', 'utils.llm_client') if name in sys.modules)\n"
         "print('heavy=' + ','.join(heavy))\n"
         "print('threads=' + str(threading.active_count()))\n"

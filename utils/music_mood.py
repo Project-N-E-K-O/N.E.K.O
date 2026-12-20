@@ -157,7 +157,7 @@ async def fetch_lyrics(track: MoodTrack) -> str:
     """Public lyrics of ``track.netease_id`` from a fixed origin, no credentials."""
     if not track.netease_id:
         return ""
-    import httpx
+    import httpx2 as httpx
 
     async with httpx.AsyncClient(
         timeout=5, follow_redirects=False, headers={"Referer": "https://music.163.com/"},
