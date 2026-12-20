@@ -216,7 +216,12 @@ async def resume_live(host, session, token):
         finally:
             if not success and close_on_failure:
                 session.waiting_for_voice_activation = True
-                await session.close()
+                try:
+                    await session.close()
+                except Exception as exc:
+                    # No PCM was submitted. Preserve NOT_SENT (or the original
+                    # cancellation) so the activation writer owns its retry.
+                    logger.warning("Live wake cleanup failed (%s)", type(exc).__name__)
 
 
 def _standby_required(host, runtime):

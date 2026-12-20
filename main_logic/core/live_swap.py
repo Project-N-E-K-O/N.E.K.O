@@ -411,7 +411,15 @@ async def _deliver_passive(host, session, connection):
         logger.warning("Live background context deferred (%s)", type(exc).__name__)
     finally:
         session._passive_delivery_task = None
-        if host.session is session and session.ws is not connection:
+        # A complete receipt on the same socket settles that item even
+        # if standby began in transit. Mark any unwritten tail for wake,
+        # including a quick reactivation before the physical close.
+        if host.session is session and (
+            session.ws is not connection
+            or _standby_required(
+                host, getattr(host, "_voice_session_activation_runtime", None)
+            )
+        ):
             schedule_passive_delivery(host)
 
 

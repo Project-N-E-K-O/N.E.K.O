@@ -1930,3 +1930,64 @@ def test_live_wire_budget_counts_tokens_not_utf8_bytes(monkeypatch, typed, annou
             )
             == text
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_live_wake_preserves_original_outcome_if_cleanup_fails(cancelled):
+    from main_logic.core.live_activation import defer_live_start, resume_live
+    from tests.support.asr_fakes import _Runtime
+
+    host = _Runtime()
+    host.is_active = host._voice_session_activation_required = True
+    host._asr_route_mode = "native"
+    client = host.session = make_client()
+    assert defer_live_start(host, client, "test", native_audio=True)
+    client.connect = AsyncMock(
+        side_effect=asyncio.CancelledError() if cancelled else ConnectionError()
+    )
+    client.close = AsyncMock(side_effect=RuntimeError("synthetic cleanup error"))
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            await resume_live(host, client, None)
+    else:
+        assert await resume_live(host, client, None) is False
+    assert client.waiting_for_voice_activation
+    client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_event", ["wait", "correct", "interrupt"])
+async def test_live_result_during_output_keeps_only_the_original_reply_deadline(
+    monkeypatch, next_event
+):
+    from main_logic.omni_realtime_client import _responses
+
+    client, socket = await open_client(monkeypatch)
+    live = client.ws
+    now = [10.0]
+    clock = Mock(wraps=_responses.time)
+    clock.monotonic = live.dialogue.clock = lambda: now[0]
+    monkeypatch.setattr(_responses, "time", clock)
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("ready"))
+    try:
+        await live.handle(caption("查询计时"))
+        await live.dialogue.commit_input()
+        await live.handle(caption("checking", user=False))
+        assert client._is_responding
+        await live.handle(delegation())
+        await asyncio.gather(*tuple(live.pending))
+        assert socket.sent[-1]["type"] == "session.thinking.append"
+        expiry = now[0] + client._ai_recent_activity_window
+        now[0] += live.dialogue.QUIET_S + 0.01
+        await live.dialogue.settle()
+        assert not client._is_responding
+        if next_event == "correct":
+            await live.handle(caption("new input", 400))
+        elif next_event == "interrupt":
+            await client.handle_interruption()
+        assert client.live_reply_pending() is (next_event == "wait")
+        now[0] = expiry
+        assert not client.live_reply_pending()
+    finally:
+        await client.close()

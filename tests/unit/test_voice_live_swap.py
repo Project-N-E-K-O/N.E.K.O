@@ -656,14 +656,18 @@ async def test_gpt_live_slow_tokenizer_does_not_block_audio_or_retry_during_swap
     )
     monkeypatch.setattr("main_logic.core.live_swap._PREVIEW_SECONDS", 0.25)
     event_loop_thread = threading.get_ident()
+    entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
+    timed_out = threading.Event()
     origins = []
 
     def cold_load(*args, **kwargs):
         origins.append(threading.get_ident())
         try:
-            release.wait(1.0)
+            entered.set()
+            if not release.wait(15):
+                timed_out.set()
             return None
         finally:
             finished.set()
@@ -671,11 +675,14 @@ async def test_gpt_live_slow_tokenizer_does_not_block_audio_or_retry_during_swap
     monkeypatch.setattr(tokenize, "_ENCODERS", {})
     monkeypatch.setattr(tiktoken, "get_encoding", cold_load)
     try:
-        await _prepare(host, target)
+        preparing = asyncio.create_task(_prepare(host, target))
+        assert await asyncio.to_thread(entered.wait, 3)
+        await preparing
         host.is_hot_swap_imminent = True
         await _run_swap_as_final_swap_task(host)
         assert origins and event_loop_thread not in origins
-        assert not finished.is_set()
+        assert not timed_out.is_set(), "worker safety timeout, check runner health"
+        assert not release.is_set()
         assert (
             host.session is target
             and image in host.pending_agent_callbacks
@@ -684,8 +691,9 @@ async def test_gpt_live_slow_tokenizer_does_not_block_audio_or_retry_during_swap
         target._analyze_image_with_vision_model.assert_not_awaited()
     finally:
         release.set()
+        await asyncio.gather(preparing, return_exceptions=True)
         if origins:
-            await asyncio.to_thread(finished.wait, 1)
+            assert await asyncio.to_thread(finished.wait, 3)
         await _drain_task(host.message_handler_task)
         await target.close()
 
@@ -976,7 +984,7 @@ async def test_wake_does_not_submit_a_prefix_or_ack_an_indivisible_cue(monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "result", ["accepted", "refused", "timeout", "cancelled", "switched"]
+    "result", ["accepted", "refused", "timeout", "cancelled", "switched", "waiting"]
 )
 async def test_active_silent_delivery_cannot_hold_pcm_or_invent_receipts(
     monkeypatch, result
@@ -1027,13 +1035,26 @@ async def test_active_silent_delivery_cannot_hold_pcm_or_invent_receipts(
                     },
                 }
             )
-        if result in ("accepted", "switched"):
+        if result == "waiting":
+            from main_logic.voice_input.activation import ActivationState
+
+            host._voice_session_activation_runtime = SimpleNamespace(
+                state=ActivationState.WAITING
+            )
+        if result in ("accepted", "switched", "waiting"):
             socket.incoming.put_nowait(_live_receipt(event, 100))
         if result == "cancelled":
             task.cancel()
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2)
         assert not any(cb.get(SWAP_PRIME_DELIVERY_CLAIM_KEY) for cb in (first, second))
-        if result == "accepted":
+        if result == "waiting":
+            # The socket accepted A before it closed. Only the unwritten
+            # successor belongs on the next authorized audio boundary.
+            assert accepted.result() and not later.done()
+            assert host.pending_agent_callbacks == [second]
+            assert "cue B" not in str(socket.sent)
+            assert client.pending_passive_wake
+        elif result == "accepted":
             assert accepted.result() and later.result()
             assert [e["type"] for e in socket.sent] == [
                 "session.start",

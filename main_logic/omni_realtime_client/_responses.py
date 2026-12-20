@@ -445,7 +445,9 @@ class _ResponseMixin(
     def _note_live_result_sent(self) -> None:
         # The reply may start after the last tool task exits. Reuse the
         # short output grace period only in this connection and turn.
-        if not self._live_reply_expects_terminal():
+        # GPT-Live settles on a local quiet gap. Current speech may be
+        # the preamble, with the answer to this result still outstanding.
+        if self._is_openai_live or not self._live_reply_expects_terminal():
             self._live_result_grace = (
                 self._connection_generation,
                 self._turn_epoch,

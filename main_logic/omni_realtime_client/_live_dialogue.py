@@ -111,6 +111,7 @@ class LiveDialogue:
             # Every correction invalidates the earlier task's projection, even
             # if both fragments still belong to the same conversation bubble.
             self.revision += 1
+            self.client._live_result_grace = None
             # Keep the sequence from the last fragment, not the most recent
             # PCM by the time the quiet timer or the callback finally runs.
             self.input_sequence = getattr(
@@ -289,6 +290,7 @@ class LiveDialogue:
         self.next_commit = asyncio.Event()
         self.external_input = None
         self.external_offset = None
+        self.client._live_result_grace = None
         self.muted = True
         self.revision += 1
         self.assistant = _Transcript()
