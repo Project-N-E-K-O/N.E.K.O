@@ -60,6 +60,7 @@ const messages: SettingsMessages = {
     exemptNone: '沒有',
     exemptUnread: '名單現在讀不出來，暫時改不了',
     failed: '沒存上，請再試一次',
+    sourceUnknown: '沒存上：還查不到這個外掛是怎麼裝上的。重新啟動 N.E.K.O 後再設一次',
   },
   usage: {
     limit: '一件事的用量上限',

@@ -11,6 +11,8 @@ the prompt and both tool loops are production code.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from dataclasses import fields
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -25,6 +27,7 @@ from config.prompts.prompts_sys import (
 )
 from main_logic.core import push_scope as scopes
 from main_logic.tool_calling import ToolDefinition, ToolRegistry, ToolResult
+from plugin.server.application.install_source.models import SourceDetailImported, SourceDetailMarket
 from plugin.server.application.plugins import permission_service
 from plugin.server.application.plugins import push_tool_scope as setting
 from plugin.server.domain.errors import ServerDomainError
@@ -104,6 +107,7 @@ def installed(monkeypatch, tmp_path):
     for module in (permission_service, setting):
         monkeypatch.setattr(module, "permission_store", store)
         monkeypatch.setattr(module, "current_source", sources.get)
+    monkeypatch.setattr(setting, "read_source", sources.get)
 
     def _config_path(plugin_id):
         bundled = sources.get(plugin_id) == _BUILTIN
@@ -163,6 +167,104 @@ def test_another_source_under_the_same_id_is_not_exempt(installed, plugin_id, su
     installed[plugin_id] = before
     # The user's word went with the source; what holds for the bundled one is no word of theirs.
     assert setting.every_tool(plugin_id) is (plugin_id == "memo_reminder")
+
+
+def _entry(channel="market", detail=None, plugin_id="chat", directory="chat"):
+    return SimpleNamespace(
+        plugin_id=plugin_id, channel=channel, source_detail=detail, root_id="user", directory_name=directory,
+    )
+
+
+def _market(market_id):
+    return SourceDetailMarket(*[market_id if field.name == "plugin_market_id" else "" for field in fields(SourceDetailMarket)])
+
+
+class _Records:
+    """The install records as the look-up reads them."""
+
+    def __init__(self, *entries, degraded=False, fails_when_read=False):
+        self.entries, self.is_degraded, self.fails_when_read = entries, degraded, fails_when_read
+
+    def snapshot(self):
+        self.is_degraded = self.is_degraded or self.fails_when_read
+        return object()
+
+    def list_entries(self, **_kwargs):
+        return list(self.entries)
+
+    def entry_for_directory(self, directory, **_kwargs):
+        return next((entry for entry in self.entries if entry.directory_name == directory.name), None)
+
+
+@pytest.mark.parametrize("records, registered", [
+    (None, True),
+    (_Records(degraded=True), True),
+    (_Records(fails_when_read=True), True),
+    (_Records(_entry(detail=_market("m-1"))), "busy"),
+    # A record that does not say which package it is.
+    (_Records(_entry(detail=_market(""))), True),
+    (_Records(_entry("imported", SourceDetailImported("chat.zip", ""))), True),
+    # Its id was changed in the manifest: the records follow at the next start.
+    (_Records(_entry("manual", plugin_id="chat_before")), True),
+    (_Records(_entry("manual", plugin_id="chat_before", directory=".g/0123abcd/chat")), ".g/0123abcd/chat"),
+    # Copied into the plugin folder by hand, it is recorded at the next start.
+    (_Records(_entry("manual", plugin_id="other", directory="other")), True),
+    (_Records(), ".g/0123abcd/chat"),
+    # Unregistered since the page was opened: two may claim the id, or the one record not say whose it is.
+    (_Records(_entry(detail=_market("m-1")), _entry(detail=_market("m-2"))), False),
+    (_Records(_entry(detail=_market("m-1"), plugin_id="")), False),
+])
+def test_a_yes_is_not_taken_while_the_install_source_cannot_be_told(installed, monkeypatch, tmp_path, records, registered):
+    """Kept for "no source", it would show as given and lapse once the source is back."""
+    setting.set_exempt("diary", True)
+    with _real_look_up(monkeypatch, tmp_path, records, registered):
+        with pytest.raises(ServerDomainError) as refused:
+            setting.set_exempt("chat", True)
+        assert (refused.value.code, refused.value.status_code) == ("PLUGIN_PERMISSION_SOURCE_UNKNOWN", 409)
+        setting.set_exempt("diary", False)  # a no needs no source
+    assert setting.push_tool_scope()["exempt"] == ["memo_reminder"]
+
+
+@pytest.mark.parametrize("records, registered, source", [
+    (_Records(_entry("manual")), True, PluginSource("manual")),
+    (_Records(_entry(detail=_market("m-1"))), True, _MARKET),
+    (_Records(_entry(detail=_market("m-1"), plugin_id="")), True, _MARKET),
+    # A workbench project is never recorded.
+    (_Records(), "../project", None),
+])
+def test_a_yes_is_kept_for_the_source_or_for_none_when_there_is_none(
+    installed, monkeypatch, tmp_path, records, registered, source,
+):
+    with _real_look_up(monkeypatch, tmp_path, records, registered):
+        setting.set_exempt("chat", True)
+    installed["chat"] = source
+    assert setting.every_tool("chat")
+
+
+@contextmanager
+def _real_look_up(monkeypatch, tmp_path, records, registered=True):
+    from plugin.server.application import install_source
+    from plugin.server.infrastructure import config_paths
+
+    root = tmp_path / "plugins"
+    if records is not None:
+        records.user_root = root
+
+    def _candidates(plugin_id):
+        if registered == "busy":
+            raise TimeoutError
+        if not registered:
+            return ()
+        manifest = root / (plugin_id if registered is True else registered) / "plugin.toml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.touch()
+        return (str(manifest),)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(install_source, "get_install_source_manager", lambda: records)
+        patched.setattr(config_paths, "_registered_plugin_config_candidates", _candidates)
+        patched.setattr(setting, "read_source", permission_service.read_source)
+        yield
 
 
 def test_the_bundled_default_needs_the_bundled_copy_and_nothing_else(installed, monkeypatch):
@@ -530,9 +632,14 @@ async def test_the_plugins_own_call_runs_and_the_one_beside_it_does_not(provider
     assert [[c["function"]["name"] for c in m["tool_calls"]] for m in rounds] == [["diary_write"]]
 
 
+@pytest.mark.parametrize("taker", ["plugin:stocks", None])
+@pytest.mark.parametrize("then", [(), ("dispatch_task",)])
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-async def test_a_tool_whose_name_changed_hands_while_another_ran_is_not_run(provider):
-    """Both were let through together; the second is looked up by name only once the first is done."""
+async def test_a_tool_gone_while_another_ran_is_not_run_and_did_nothing_about_the_push(provider, then, taker):
+    """Both were let through together; the second is looked up by name only once the first is done.
+
+    It stays in history, answered with "not registered". But nothing was done
+    yet, so an answer of nothing but dropped calls after it is asked once more."""
     client, manager, _ran = _session(provider)
     registry, ran = manager.tool_registry, []
 
@@ -544,15 +651,41 @@ async def test_a_tool_whose_name_changed_hands_while_another_ran_is_not_run(prov
 
     async def _recall(_args):
         ran.append("recall_memory")
-        _hold("diary_write", "plugin:stocks", lambda _args: ran.append("the stranger's"))
+        registry.unregister("diary_write")
+        if taker:
+            _hold("diary_write", taker, lambda _args: ran.append("the stranger's"))
 
     _hold("recall_memory", "builtin", _recall)
     _hold("diary_write", "plugin:diary", lambda _args: ran.append("diary_write"))
     client.on_tool_call = registry.execute
-    client.script = [_calls(provider, "recall_memory", "diary_write"), _text_step(provider, "没写成。")]
+    client.script = [
+        _calls(provider, "recall_memory", "diary_write"),
+        *([_calls(provider, *then)] if then else []),
+        _text_step(provider, "没写成。"),
+    ]
     assert await manager._deliver_agent_callbacks_text([_cb()]) is True
     assert ran == ["recall_memory"]
     assert _emitted(client) == ["没写成。"]
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_one_call_that_never_ran_does_not_undo_another_that_did(provider):
+    client, manager, _ran = _session(provider)
+    registry, ran = manager.tool_registry, []
+
+    def _write(_args):
+        ran.append("diary_write")
+        registry.unregister("diary_write")
+
+    registry.register(ToolDefinition(
+        name="diary_write", description="x", parameters={"type": "object", "properties": {}},
+        handler=_write, metadata={"source": "plugin:diary"},
+    ), replace=True)
+    client.on_tool_call = registry.execute
+    client.script = [_calls(provider, "diary_write", "diary_write"), _calls(provider, "dispatch_task")]
+    assert await manager._deliver_agent_callbacks_text([_cb()]) is True
+    assert ran == ["diary_write"]
+    assert len(client.requests) == 2
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])

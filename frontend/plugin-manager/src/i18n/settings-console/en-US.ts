@@ -63,6 +63,7 @@ const messages = {
     exemptNone: 'None',
     exemptUnread: 'The list can’t be read right now, so it can’t be changed',
     failed: 'Not saved. Please try again',
+    sourceUnknown: 'Not saved: where this plugin was installed from isn’t known yet. Restart N.E.K.O, then set it again',
   },
   usage: {
     limit: 'Most one task may use',
