@@ -1348,7 +1348,7 @@ async def test_withhold_revoked_vision_sources_keeps_other_sources(monkeypatch, 
 async def test_community_source_uses_round_locale_through_http(
     monkeypatch, auth_status, request_locale, render_locale, manager_locale, explicit, expected,
 ):
-    import httpx
+    import httpx2 as httpx
     from utils.web_scraper import trending_content
 
     # Coverage can preload the compatibility facade before the collector is

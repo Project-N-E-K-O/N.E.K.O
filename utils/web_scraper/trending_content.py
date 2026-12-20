@@ -22,7 +22,7 @@ import json
 import logging
 import os
 from pathlib import Path
-import httpx
+import httpx2 as httpx
 from utils.cookies_login import load_cookies_from_file
 from utils.external_http_client import get_external_http_client
 from utils.social_base import DEFAULT_SOCIAL_BASE_URL, social_base_url

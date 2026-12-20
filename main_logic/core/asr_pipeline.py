@@ -25,6 +25,7 @@ import asyncio
 import json
 from typing import TYPE_CHECKING, Callable, Literal
 
+from config.ws_events import WsEventType
 from main_logic import core as _core_facade
 from main_logic.voice_turn.contracts import AsrStatusEvent
 
@@ -152,7 +153,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
                 "text_session_active",
                 operation_generation=operation_generation,
                 voice_owner_notice=(
-                    {"type": "session_started", "input_mode": "text"}
+                    WsEventType.SESSION_STARTED.frame(input_mode="text")
                     if input_mode == "text"
                     else None
                 ),

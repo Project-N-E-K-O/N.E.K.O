@@ -934,9 +934,9 @@ def test_a_user_call_refused_in_an_unrelated_inject_window_does_not_taint_the_tu
 
 
 def test_a_proactive_voice_rotation_does_not_continue_the_turn_before_it():
-    source = (REPO_ROOT / "main_logic" / "core" / "proactive.py").read_text(encoding="utf-8")
-    start = source.index("                        await voice_sess.on_sid_rotate()")
-    assert "self._tool_continued_from.pop(str(self.current_speech_id" in source[start:start + 400]
+    source = (REPO_ROOT / "main_logic" / "core" / "callback_voice.py").read_text(encoding="utf-8")
+    start = source.index("                await voice_sess.on_sid_rotate()")
+    assert "host._tool_continued_from.pop(str(host.current_speech_id" in source[start:start + 400]
 
 
 def test_every_realtime_proactive_inject_records_its_turn():
@@ -1075,7 +1075,7 @@ def test_every_turn_she_starts_records_its_speech_id():
 
     sources = {
         "proactive_stream.py": ("prepare_proactive_delivery",),
-        "proactive.py": ("_deliver_agent_callbacks_text",),
+        "callback_delivery.py": ("_deliver_agent_callbacks_text",),
         "greeting.py": (
             "handle_avatar_interaction", "trigger_greeting",
             "trigger_cat_greeting", "trigger_new_character_greeting",
@@ -1105,7 +1105,11 @@ def test_every_turn_she_starts_records_its_speech_id():
             assert rotate_calls, (module, function)
             # The coordinator must use the current proactive hook. Check every
             # rotation, including an accidentally added direct call.
-            expected = "bridge.rotate_manager_speech_id" if module == "proactive_stream.py" else "rotate_manager_speech_id"
+            expected = (
+                "bridge.rotate_manager_speech_id"
+                if module in {"proactive_stream.py", "callback_delivery.py"}
+                else "rotate_manager_speech_id"
+            )
             assert all(ast.unparse(call.func) == expected for call in rotate_calls), (module, function)
             assert all(
                 any(

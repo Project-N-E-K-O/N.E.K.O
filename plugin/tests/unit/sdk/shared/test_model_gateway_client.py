@@ -5,7 +5,7 @@ import json
 import threading
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 from openai import AsyncOpenAI
 
@@ -485,3 +485,16 @@ def test_get_client_rechecks_after_every_suspending_priming(undetected, monkeypa
 
     asyncio.run(main())
     assert len(attempts) == 2
+
+
+def test_linux_fallback_warms_the_release_data_read_by_openai(undetected, monkeypatch):
+    import platform
+    from openai import _base_client
+
+    calls = []
+    monkeypatch.delattr(_base_client, "get_platform")
+    monkeypatch.setattr(platform, "platform", lambda: "Linux")
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "freedesktop_os_release", lambda: calls.append(1) or {"ID": "linux"})
+    assert undetected._detect_platform() is None
+    assert calls == [1]

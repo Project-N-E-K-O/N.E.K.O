@@ -1,6 +1,6 @@
 """Public Market selection only; no user memory or theater evaluation."""
 
-import httpx
+import httpx2 as httpx
 
 
 async def market_story(share_id: int | None = None) -> dict:

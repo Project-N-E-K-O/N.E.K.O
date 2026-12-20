@@ -1730,7 +1730,7 @@ async def test_two_dsh_processes_keep_their_sessions_model_requests_apart(tmp_pa
 
 
 async def test_a_slot_dsh_did_not_let_go_of_is_given_to_no_other_session(tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch) -> None:
-    import httpx
+    import httpx2 as httpx
 
     from config import nekopower_settings
 
@@ -1782,7 +1782,7 @@ async def test_the_request_after_a_closing_report_is_not_sent_to_the_model(tmp_p
 
 
 async def test_a_session_that_was_closed_can_no_longer_reach_the_model_or_the_hosts_tools(tmp_path: Path, dsh) -> None:
-    import httpx
+    import httpx2 as httpx
 
     host, _calls = _host()
     driver = dsh(host)

@@ -50,7 +50,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.parse import quote
 
-import httpx
+import httpx2 as httpx
 
 from config.prompts.prompts_visit import (
     build_visit_diary_prompt,

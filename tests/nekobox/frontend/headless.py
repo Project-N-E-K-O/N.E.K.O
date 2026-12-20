@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+import httpx2 as httpx
 import websockets
 
 START_SESSION_TIMEOUT_SECONDS = 15.0  # the page's own limit (static/app/app-buttons.js)

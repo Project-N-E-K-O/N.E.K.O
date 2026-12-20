@@ -184,7 +184,7 @@ class EcapaDownload:
         return self.status()
 
     async def _download(self) -> None:
-        import httpx
+        import httpx2 as httpx
 
         staging = self.directory / (".ecapa-" + uuid.uuid4().hex + ".part")
         try:
@@ -275,7 +275,7 @@ async def _finish_io(call, *args, **kwargs):
 @asynccontextmanager
 async def _asset_response(client, url: str):
     """Check every redirect before making a request, including CDN hops."""
-    import httpx
+    import httpx2 as httpx
 
     target = httpx.URL(url)
     for _ in range(6):

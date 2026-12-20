@@ -1,7 +1,7 @@
 import json
 import os
 
-import httpx
+import httpx2 as httpx
 from fastapi import FastAPI, Request
 
 import config as cfg

@@ -6,7 +6,7 @@ or consumer state belongs here.
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-import httpx
+import httpx2 as httpx
 
 from utils.http.url import same_endpoint
 

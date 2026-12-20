@@ -25,6 +25,7 @@ from collections.abc import Callable
 
 from fastapi import WebSocketDisconnect
 
+from config.ws_events import WsEventType
 from main_logic.proactive_delivery import DELIVERY_RETRACTED_KEY
 from main_logic.session_state import (
     bump_manager_user_session_abandon_epoch,
@@ -123,12 +124,11 @@ class SessionShutdownCoordinator(SessionCollaborator):
             if is_free_timeout:
                 # Pure display toast; send_status guards its own socket.
                 await host.send_status(json.dumps({"code": "FREE_API_AUTO_CLOSE_VOICE"}))
-            auto_close_payload = {
-                "type": "auto_close_mic",
-                "reason_code": timeout_reason_code,
-                "api_type": timeout_api_type,
-                "message": f"{host.lanlan_name}检测到长时间无语音输入，已自动关闭麦克风"
-            }
+            auto_close_payload = WsEventType.AUTO_CLOSE_MIC.frame(
+                reason_code=timeout_reason_code,
+                api_type=timeout_api_type,
+                message=f"{host.lanlan_name}检测到长时间无语音输入，已自动关闭麦克风"
+            )
             # The toast above awaits without host.lock, so a replacement session
             # can take over meanwhile; the display stops whatever microphone is
             # live on auto_close_mic, so a stale timeout must not send it there.
@@ -360,10 +360,9 @@ class SessionShutdownCoordinator(SessionCollaborator):
 
             # Send a duplicate warning to the frontend using an i18n key.
             if host.websocket and hasattr(host.websocket, 'client_state') and host.websocket.client_state == host.websocket.client_state.CONNECTED:
-                await host.websocket.send_json({
-                    "type": "repetition_warning",
-                    "name": host.lanlan_name  # The frontend fills its i18n template with this name.
-                })
+                await host.websocket.send_json(WsEventType.REPETITION_WARNING.frame(
+                    name=host.lanlan_name  # The frontend fills its i18n template with this name.
+                ))
 
         except Exception as e:
             logger.error(f"处理重复度检测时出错: {e}")

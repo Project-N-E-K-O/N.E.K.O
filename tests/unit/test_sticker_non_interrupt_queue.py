@@ -388,6 +388,21 @@ async def test_stickers_flush_immediately_at_turn_end_when_tts_disabled(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_sticker_ack_accepts_legacy_wire_names_and_omits_empty_fields(tmp_path):
+    mgr = _make_manager(tmp_path, session=None, use_tts=False)
+    await mgr._send_sticker_status_ack("sticker_deferred", reason="voice_session_active")
+    await mgr._send_sticker_status_ack(
+        "sticker_queued", reason="assistant_speaking", request_id="req", queued_count=2,
+    )
+
+    assert mgr._sent_ws == [
+        {"type": "sticker_deferred", "reason": "voice_session_active"},
+        {"type": "sticker_queued", "reason": "assistant_speaking", "request_id": "req", "queued_count": 2},
+    ]
+    assert all(type(payload["type"]) is str for payload in mgr._sent_ws)
+
+
+@pytest.mark.asyncio
 async def test_sticker_never_tears_down_active_realtime_voice_session(tmp_path):
     realtime = OmniRealtimeClient.__new__(OmniRealtimeClient)
     mgr = _make_manager(tmp_path, session=realtime, use_tts=False)

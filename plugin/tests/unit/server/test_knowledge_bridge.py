@@ -1,6 +1,6 @@
 """``/market/knowledge/*``: same-origin bridge from the manager page to Main."""
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

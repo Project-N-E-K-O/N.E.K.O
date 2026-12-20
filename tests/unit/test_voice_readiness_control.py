@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import weakref
 
 from fastapi import FastAPI
-import httpx
+import httpx2 as httpx
 import pytest
 from starlette.websockets import WebSocketState
 

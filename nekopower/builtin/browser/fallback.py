@@ -35,7 +35,7 @@ import logging
 import os
 from urllib.parse import urlsplit
 
-import httpx
+import httpx2 as httpx
 
 logger = logging.getLogger(__name__)
 

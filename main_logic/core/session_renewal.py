@@ -26,7 +26,7 @@ import inspect
 from datetime import datetime
 from typing import Any, Callable, Protocol
 
-import httpx
+import httpx2 as httpx
 
 from main_logic.session_state import (
     set_manager_hot_swap_imminent,

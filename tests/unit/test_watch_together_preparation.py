@@ -349,7 +349,7 @@ async def test_missing_vision_prevents_paid_speech_probe(tmp_path, monkeypatch):
 def _provider_connection_failure():
     """Synthetic SDK error wrapping a transport error wrapping an OSError."""
     import errno
-    import httpx
+    import httpx2 as httpx
     import openai
     request = httpx.Request('POST', 'https://user:pw@free.example.test:8443/v1/chat/completions?api_key=sk-secretquery')
     try:
@@ -487,7 +487,7 @@ def test_error_message_masks_common_credential_formats(raw, leak, kept):
 
 
 def test_provider_status_errors_keep_status_but_not_the_echoed_body():
-    import httpx
+    import httpx2 as httpx
     import openai
     request = httpx.Request('POST', 'https://api.example.test/v1/chat/completions')
     body = {'error': {'message': 'content flagged: 私密弹幕内容', 'code': 'content_filter'}}
@@ -573,7 +573,7 @@ def test_cause_chain_honours_from_none():
 
 
 def test_openai_status_error_hides_the_suppressed_httpx_error():
-    import httpx
+    import httpx2 as httpx
     import openai
     request = httpx.Request('POST', 'https://api.example.test/v1/chat/completions')
     response = httpx.Response(413, request=request, json={'error': {'message': 'echoed 弹幕', 'code': 'too_large'}})
@@ -672,7 +672,7 @@ async def test_failure_detail_masks_the_engine_credentials(tmp_path, monkeypatch
 
 
 def test_numeric_provider_error_codes_are_kept():
-    import httpx
+    import httpx2 as httpx
     import openai
     response = httpx.Response(400, request=httpx.Request('POST', 'https://api.example.test/v1'), json={})
     exc = openai.APIStatusError('Error code: 400', response=response, body=None)

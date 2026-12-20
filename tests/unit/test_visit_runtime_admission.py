@@ -445,6 +445,38 @@ async def test_invite_code_only_after_joined_and_never_in_the_state(tmp_path, mo
         await teardown(side, clock=clocks[0])
 
 
+@pytest.mark.parametrize("direct", [False, True])
+async def test_invite_ready_replay_keeps_the_original_deadline_and_address(tmp_path, monkeypatch, clocks, direct):
+    patch_admission(monkeypatch)
+    clock, wall = clocks
+    side = make_side(tmp_path, "host", clock=clock, wall=wall)
+    rt = await start_side(side, clock=clock, wall=wall)
+    wire = Wire()
+    try:
+        wire.attach(rt, None, HOST_VID)
+        await through_gate(rt)
+        rt.direct = direct
+        rt.target_user_id = GUEST_UID if direct else None
+        await rt.on_transport_state({"state": "joined", "peer_present": False})
+        await settle()
+        (initial,) = side.host.frames_of("visit_state_change", "invite_ready")
+        wall.advance(10)
+        rt.replay_for_bind()
+        await settle()
+        _, replay = side.host.frames_of("visit_state_change", "invite_ready")
+        assert replay["ts"] > initial["ts"]
+        assert replay == {**initial, "ts": replay["ts"]}
+        assert replay == {
+            "type": "visit_state_change", "action": "invite_ready", "side": "host",
+            "visit_mode": "model", "visit_id": VISIT_ID, "invite_expires_at": NOW + 600,
+            "transport": "livekit", "ts": replay["ts"],
+            **({"target_user_id": GUEST_UID} if direct else {"invite_code": INVITE}),
+        }
+        assert type(replay["type"]) is str
+    finally:
+        await teardown(side, wire=wire, clock=clock)
+
+
 async def test_gate_passed_but_never_joined_is_relay_lost_without_invite(tmp_path, monkeypatch, clocks):
     patch_admission(monkeypatch)
     clock, wall = clocks

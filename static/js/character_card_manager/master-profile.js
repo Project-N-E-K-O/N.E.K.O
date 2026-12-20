@@ -421,10 +421,9 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
     } catch (e) {
         console.error('自动保存猫娘字段失败:', e);
     }
-    // 几次回应可能先后颠倒。每次都是整份存，更晚发出的已经存上，这一次没存上也不缺什么
-    const superseded = autoSave.order < (form._autoSaved?.order || 0);
     if (!saved) {
-        if (superseded) return;
+        // 几次回应可能先后颠倒。每次都是整份存，更晚发出的已经存上，这一次没存上也不缺什么
+        if (autoSave.order < (form._autoSavedOrder || 0)) return;
         autoSave.reject();
         showActionButtons(true);
         // 面板已经关掉，或者点了取消（表单锁着等这次结果，或已经换了一张新的），
@@ -437,8 +436,7 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
     }
     panelSave.accept(result);
     panelSave.publish(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
-    // 点取消时退回到这一份
-    if (!superseded) form._autoSaved = { order: autoSave.order, data, fieldOrder };
+    form._autoSavedOrder = Math.max(autoSave.order, form._autoSavedOrder || 0);
     if (autoSave.accept() && !form._hasManualOnlyEdits) showActionButtons(false);
 }
 
@@ -729,8 +727,7 @@ function panelAttachAutoSaveListener(input, catgirlName) {
             // 表单重建、点取消时锁住表单，也会触发 blur，旧表单不能再次写回。
             if (!input.isConnected || input.form.inert || handlesEdit(document.activeElement)) return;
             if (hasInputChanged(input)) {
-                const form = input.form;
-                form._autoSaving = Promise.allSettled([form._autoSaving, panelAutoSaveCatgirlField(input, catgirlName)]);
+                trackCatgirlSave(catgirlName, panelAutoSaveCatgirlField(input, catgirlName));
             }
         }, 0);
     });

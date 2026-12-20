@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Optional
 
+from config.ws_events import WsEventType
 from services.visit import inbox_handoff, transcript_upload
 from services.visit.runtime_common import (
     ABORT_REASONS,
@@ -112,10 +113,10 @@ class FinalizeMixin:
         #   - the voice-off ``media`` snapshot (finalizing is already true), so the iframe unpublishes as well.
         # Writes are awaited, never cancelled (a cut-off frame is worse than a late one).
         if self.ready_exchanged and self._audio_gate and not self.cat_scene_active:
-            page_off = self.spawn(self.host.send_frame({
-                "type": "visit_state_change", "action": "voice_off", "side": self.side,
-                "visit_id": self.visit_id, "ts": self.wall(),
-            }), name="voice-off-page")
+            page_off = self.spawn(self.host.send_frame(WsEventType.VISIT_STATE_CHANGE.frame(
+                action="voice_off", side=self.side,
+                visit_id=self.visit_id, ts=self.wall(),
+            )), name="voice-off-page")
             media_off = self.spawn(self.send_media(), name="voice-off") if self.transport_alive() else None
             await asyncio.wait([page_off], timeout=timeouts().voice_off_page())
             if media_off is not None:

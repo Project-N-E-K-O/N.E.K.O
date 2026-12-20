@@ -18,7 +18,7 @@ import {
   VALID_SUPPRESSION_REASONS,
 } from '@neko/shared-contracts/chat-surface-protocol';
 
-const hostNames = new Set(['window', 'win', 'w', 'global', 'globalThis', 'root']);
+const hostNames = new Set(['window', 'targetWindow', 'win', 'w', 'global', 'globalThis', 'root']);
 const protocolFile = repoPath('frontend/app-shell/src/chat-host/bootstrap-01-surface-protocol.ts');
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -29,14 +29,16 @@ function unwrap(node: ts.Expression): ts.Expression {
   return node;
 }
 
-function member(node: ts.Node) {
-  if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return;
-  const receiver = unwrap(node.expression);
-  if (!ts.isIdentifier(receiver)) return;
-  if (ts.isPropertyAccessExpression(node)) return { receiver: receiver.text, name: node.name.text };
-  if (ts.isStringLiteralLike(node.argumentExpression)) {
-    return { receiver: receiver.text, name: node.argumentExpression.text };
+function staticMember(node: ts.Node) {
+  if (ts.isPropertyAccessExpression(node)) return { receiver: unwrap(node.expression), name: node.name.text };
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+    return { receiver: unwrap(node.expression), name: node.argumentExpression.text };
   }
+}
+
+function member(node: ts.Node) {
+  const prop = staticMember(node);
+  if (prop && ts.isIdentifier(prop.receiver)) return { receiver: prop.receiver.text, name: prop.name };
 }
 
 // Only inspect executable files. Declarations, comments, sample strings and
@@ -76,16 +78,62 @@ function scanBindings(sources: Iterable<readonly [string, string]> = pageSources
   for (const [file, source] of sources) {
     if (file !== protocolFile && !names.some(name => source.includes(name))) continue;
     const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false);
-    // The preview and voice controllers cache their window bridge in a local
-    // const. Follow that binding only within its lexical scope.
-    let aliases = new Map<string, string>();
+    // Follow direct bridge aliases in the current lexical scope.
+    let aliases = new Map<string, { value?: string; getter?: string }>();
+    function absent(expr: ts.Expression) {
+      const node = unwrap(expr);
+      return node.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(node) && node.text === 'undefined');
+    }
     function bridgeName(expr: ts.Expression): string | undefined {
       const node = unwrap(expr);
-      if (ts.isIdentifier(node)) return aliases.get(node.text);
+      if (ts.isIdentifier(node)) return aliases.get(node.text)?.value;
+      if (ts.isCallExpression(node) && !node.arguments.length && ts.isIdentifier(node.expression)) {
+        return aliases.get(node.expression.text)?.getter;
+      }
+      if (ts.isConditionalExpression(node)) {
+        if (absent(node.whenFalse)) return bridgeName(node.whenTrue);
+        if (absent(node.whenTrue)) return bridgeName(node.whenFalse);
+      }
+      if (ts.isBinaryExpression(node)) {
+        const op = node.operatorToken.kind;
+        if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.EqualsToken) {
+          return bridgeName(node.right);
+        }
+        if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+          if (absent(node.right)) return bridgeName(node.left);
+          if (absent(node.left)) return bridgeName(node.right);
+        }
+      }
       const prop = member(node);
-      return prop && hostNames.has(prop.receiver) ? prop.name : undefined;
+      return prop && hostNames.has(prop.receiver) && contract.windows.preload.includes(prop.name)
+        ? prop.name : undefined;
+    }
+    function bindAlias(id: ts.Identifier, value?: ts.Expression) {
+      const key = value && bridgeName(value);
+      if (key) aliases.set(id.text, { value: key });
+      else aliases.delete(id.text);
     }
     function visit(node: ts.Node, access: 'read' | 'write' | 'update' | 'delete' = 'read') {
+      // Only follow a local zero-argument getter with a single return and
+      // an optional nullish catch (the legacy shell's getWindowBridge).
+      if (ts.isFunctionDeclaration(node) && node.name) {
+        aliases.delete(node.name.text);
+        if (!node.parameters.length && node.body?.statements.length === 1) {
+          let statement = node.body.statements[0];
+          if (ts.isTryStatement(statement) && !statement.finallyBlock) {
+            const fallback = statement.catchClause?.block.statements;
+            if (fallback?.length === 1 && ts.isReturnStatement(fallback[0])
+                && fallback[0].expression && absent(fallback[0].expression)
+                && statement.tryBlock.statements.length === 1) {
+              statement = statement.tryBlock.statements[0];
+            }
+          }
+          if (ts.isReturnStatement(statement) && statement.expression) {
+            const getter = bridgeName(statement.expression);
+            if (getter) aliases.set(node.name.text, { getter });
+          }
+        }
+      }
       if (ts.isBlock(node) || ts.isFunctionLike(node)) {
         const outer = aliases;
         aliases = new Map(outer);
@@ -97,9 +145,7 @@ function scanBindings(sources: Iterable<readonly [string, string]> = pageSources
         return;
       }
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-        const key = node.initializer && bridgeName(node.initializer);
-        if (key && contract.windows.preload.includes(key)) aliases.set(node.name.text, key);
-        else aliases.delete(node.name.text);
+        bindAlias(node.name, node.initializer);
       }
       if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === 'kind'
           && ts.isStringLiteralLike(node.initializer) && contract.surface.commands.includes(node.initializer.text)) {
@@ -109,8 +155,10 @@ function scanBindings(sources: Iterable<readonly [string, string]> = pageSources
         const op = node.operatorToken.kind;
         if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) {
           // Only the immediate target of '=' is write-only. Its receiver and the RHS are reads.
-          visit(unwrap(node.left), op === ts.SyntaxKind.EqualsToken ? 'write' : 'update');
+          const target = unwrap(node.left);
+          visit(target, op === ts.SyntaxKind.EqualsToken ? 'write' : 'update');
           visit(node.right);
+          if (op === ts.SyntaxKind.EqualsToken && ts.isIdentifier(target)) bindAlias(target, node.right);
           return;
         }
       }
@@ -130,13 +178,12 @@ function scanBindings(sources: Iterable<readonly [string, string]> = pageSources
       }
       if (ts.isCallExpression(node)) {
         const callee = unwrap(node.expression);
-        if (ts.isPropertyAccessExpression(callee)) {
-          const owner = bridgeName(callee.expression);
-          const name = owner ? owner + '.' + callee.name.text : bridgeName(callee);
-          if (name && Object.prototype.hasOwnProperty.call(contract.windows.preloadCalls, name)) {
-            recordCall(preloadCalls, name, node.arguments.length);
-          }
-        }
+        // Collect independently of the expected methods. A misspelling at one
+        // call site must still fail when a second site uses the correct name.
+        const prop = staticMember(callee);
+        const owner = prop && bridgeName(prop.receiver);
+        const name = prop && owner ? owner + '.' + prop.name : bridgeName(callee);
+        if (name) recordCall(preloadCalls, name, node.arguments.length);
         const method = member(callee);
         if (file === protocolFile && method?.receiver === 'surface') {
           recordCall(surfaceCalls, method.name, node.arguments.length);
@@ -278,10 +325,75 @@ describe('desktop contract v1', () => {
     ]));
   });
 
+  it('reports additions and spelling changes even when the registered call still exists', () => {
+    const { preloadCalls } = scanBindings([[protocolFile, `
+      const pet = window.nekoPet;
+      pet.focusChatWindow({});
+      targetWindow.nekoPet?.focusChatWidnow?.({});
+      pet['focusChatWindow']();
+      const chat = window.nekoChatWindow || null;
+      chat?.prepareExpandedForTutorial();
+      const preview = window.__nekoRequestAvatarPreview;
+      preview();
+      window.applicationLocal.render();
+    `]]);
+    expect(preloadCalls).toEqual(new Map([
+      ['nekoPet.focusChatWindow', new Set([1, 0])],
+      ['nekoPet.focusChatWidnow', new Set([1])],
+      ['nekoChatWindow.prepareExpandedForTutorial', new Set([0])],
+      ['__nekoRequestAvatarPreview', new Set([0])],
+    ]));
+  });
+
+  it('uses the current receiver after a nullable alias is reassigned', () => {
+    const { preloadCalls } = scanBindings([[protocolFile, `
+      const chat = window.nekoChatWindow ?? (null);
+      chat?.prepareExpandedForTutorail();
+      let bridge = window.nekoPet;
+      bridge = window.nekoChatWindow;
+      bridge.prepareExpandedForTutorial();
+      bridge = localOnly();
+      bridge.close();
+    `]]);
+    expect(preloadCalls).toEqual(new Map([
+      ['nekoChatWindow.prepareExpandedForTutorail', new Set([0])],
+      ['nekoChatWindow.prepareExpandedForTutorial', new Set([0])],
+    ]));
+  });
+
+  it('counts guarded bridges and legacy getters without counting unrelated factories', () => {
+    const { preloadCalls } = scanBindings([[protocolFile, `
+      const same = targetWindow && targetWindow.__nekoSameWindowChat;
+      same.syncBound({}, {});
+      const handoff = hasWindow ? (window as any).__nekoDesktopCompactBallHandoff : null;
+      handoff?.shouldHoldUnfol?.();
+      function getBridge() {
+        try { return targetWindow && targetWindow.nekoChatWindow ? targetWindow.nekoChatWindow : null; }
+        catch { return null; }
+      }
+      const legacy = getBridge();
+      legacy.setBounds(0, 0, 1, 2);
+      legacy.setCompactChatBallTemporarilyHidden(true);
+      function unrelated(getBridge) { getBridge().hide(); }
+      const either = enabled ? window.nekoChatWindow : another;
+      either.hide();
+      const maybe = window.nekoPet ?? undefined;
+      maybe?.focusChatWindow({});
+    `]]);
+    expect(preloadCalls).toEqual(new Map([
+      ['__nekoSameWindowChat.syncBound', new Set([2])],
+      ['__nekoDesktopCompactBallHandoff.shouldHoldUnfol', new Set([0])],
+      ['nekoChatWindow.setBounds', new Set([4])],
+      ['nekoChatWindow.setCompactChatBallTemporarilyHidden', new Set([1])],
+      ['nekoPet.focusChatWindow', new Set([1])],
+    ]));
+  });
+
   it('keeps page exports, preload consumers and surface calls connected', () => {
     const { writes, reads, surfaceCalls, preloadCalls, commands } = scanBindings();
     const pageCommands = contract.surface.commands.filter(name => !contract.surface.desktopOnlyCommands.includes(name));
     expect(commands).toEqual(new Set(pageCommands));
+    expect(new Set(preloadCalls.keys())).toEqual(new Set(Object.keys(contract.windows.preloadCalls)));
     for (const [name, arities] of Object.entries(contract.windows.preloadCalls)) {
       expect(preloadCalls.get(name), name).toEqual(new Set(arities));
     }

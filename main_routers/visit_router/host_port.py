@@ -38,6 +38,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Optional
 
+from config.ws_events import WsEventType
 from services.visit.line_speaker import SpeechStream
 from services.visit.runtime.ports import VisitHost  # noqa: F401
 from utils.logger_config import get_module_logger
@@ -211,7 +212,7 @@ class ManagerHost:
         # Visit status codes contain visit_id and sometimes request_id/failure details; use the same locked-connection outlet as visit_* frames,
         # only for visit_bind connections. Unauthorized responses for unbound connections go directly through display_socket to their origin.
         message = json.dumps({"code": code, "details": dict(details or {})}, ensure_ascii=False)
-        return await self.send_frame({"type": "status", "message": message})
+        return await self.send_frame(WsEventType.STATUS.frame(message=message))
 
     def acquire_takeover(self, dispatcher: Callable[..., Awaitable[bool]], sink: Callable[[dict], bool]) -> Any:
         return self._mgr.acquire_takeover(TAKEOVER_OWNER, dispatcher, callback_sink=sink)

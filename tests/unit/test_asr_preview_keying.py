@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import textwrap
 from pathlib import Path
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -22,8 +23,6 @@ from tests.support.websocket_source_harness import read_websocket_js, websocket_
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ASR_RUNTIME_PATH = REPO_ROOT / "main_logic" / "core" / "asr_runtime.py"
-ASR_TURN_DISPATCH_PATH = REPO_ROOT / "main_logic" / "core" / "asr_turn_dispatch.py"
 
 
 def _slice(source: str, start: str, end: str) -> str:
@@ -50,20 +49,45 @@ def test_preview_clear_is_keyed_by_asr_turn_id():
     assert "S.externalAsrPreviewMessage.asrTurnId = externalPreviewTurnId;" in else_branch
 
 
-def test_user_transcript_removal_is_repaired_backend_side():
-    # user_transcript is emitted by main_logic/core/turn.py without any turn
-    # identity, so the frontend cannot key it; the negative half of the fix
-    # lives in Core, which re-sends the newer turn's preview behind it.
-    final_block = websocket_handlers()["user_transcript"]
-    assert "removeExternalAsrPreview();" in final_block
-    assert "_restore_core_asr_preview_after_final" in final_block
+@pytest.mark.asyncio
+async def test_user_transcript_removal_is_repaired_backend_side():
+    from main_logic.asr_client.lifecycle import VoiceTurnToken
+    from main_logic.voice_turn.contracts import VoicePartialEvent
+    from tests.support.asr_fakes import _Runtime
 
-    runtime_source = ASR_RUNTIME_PATH.read_text(encoding="utf-8")
-    dispatch_source = ASR_TURN_DISPATCH_PATH.read_text(encoding="utf-8")
-    assert "async def _restore_core_asr_preview_after_final(" in runtime_source
-    assert "async def _restore_core_asr_preview_after_final(" in dispatch_source
-    # The clear message carries the key the frontend compares against.
-    assert '"asr_turn_id": turn_id,' in dispatch_source
+    # The identity-free final removes the current bubble. Core must re-send
+    # the newer preview even after a delayed clear for the previous turn.
+    assert "removeExternalAsrPreview();" in websocket_handlers()["user_transcript"]
+
+    runtime = _Runtime()
+    runtime._set_microphone_route("independent")
+    runtime.websocket = AsyncMock()
+    runtime.session.prepare_external_voice_turn = AsyncMock(return_value=False)
+    runtime.current_speech_id = "speech-8"
+    ingress = runtime._capture_ingress_token()
+    token = VoiceTurnToken(ingress=ingress, turn_id=8)
+    assert await runtime._prepare_core_voice_turn(token)
+    old_id = f"asr-{ingress.session_epoch}-7"
+    current_id = f"asr-{ingress.session_epoch}-8"
+
+    await runtime._send_core_asr_preview(VoicePartialEvent(turn_token=token, text="new text"))
+    await runtime._send_core_asr_preview_clear(old_id)
+    await runtime._restore_core_asr_preview_after_final(old_id, session_epoch=ingress.session_epoch)
+    await runtime._send_core_asr_preview_clear(current_id)
+    await runtime._restore_core_asr_preview_after_final(old_id, session_epoch=ingress.session_epoch)
+
+    preview = {
+        "type": "user_transcript_preview", "text": "new text",
+        "turn_id": "speech-8", "asr_turn_id": current_id,
+    }
+    sent = runtime.websocket.send_json.await_args_list
+    assert sent == [
+        call(preview),
+        call({"type": "user_transcript_preview", "text": "", "turn_id": old_id, "asr_turn_id": old_id}),
+        call(preview),
+        call({"type": "user_transcript_preview", "text": "", "turn_id": current_id, "asr_turn_id": current_id}),
+    ]
+    assert all(type(item.args[0]["type"]) is str for item in sent)
 
 
 def _run_preview_node_harness(script: str) -> subprocess.CompletedProcess[str]:

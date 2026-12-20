@@ -20,7 +20,7 @@ import io
 import wave
 from typing import Literal
 
-import httpx
+import httpx2 as httpx
 
 # Segmented workers buffer one 16 kHz mono PCM16 utterance and cap it at 28
 # seconds before submitting a single WAV request.

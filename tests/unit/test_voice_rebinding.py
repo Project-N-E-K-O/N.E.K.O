@@ -465,7 +465,7 @@ class _Request:
 @pytest.fixture
 def save(manager, monkeypatch):
     """POST a body to the save route; no network, no sessions, the real reload cleanup."""
-    import httpx
+    import httpx2 as httpx
 
     class _NoNetwork:
         def __init__(self, **_kwargs):

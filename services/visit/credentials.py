@@ -55,7 +55,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
 from urllib.parse import urlsplit
 
-import httpx
+import httpx2 as httpx
 
 import config.visit_settings as visit_settings
 from config.application import APP_VERSION
@@ -137,7 +137,7 @@ class InviteCodeLogRedactor(logging.Filter):
         return redact_invite_paths(text)
 
 
-INVITE_LOGGERS = ("httpx", "uvicorn.access")
+INVITE_LOGGERS = ("httpx2", "httpx", "uvicorn.access")
 """Loggers that can see an invite preview path (outbound client, inbound access log)."""
 
 

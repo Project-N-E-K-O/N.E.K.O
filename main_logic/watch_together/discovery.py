@@ -3,7 +3,7 @@ import asyncio
 import math
 from urllib.parse import urlparse
 
-import httpx
+import httpx2 as httpx
 
 from .engine import MAX_SECONDS, parse_video_url
 

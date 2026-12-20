@@ -61,6 +61,7 @@ from config.prompts.prompts_self_settings import (
     normalize_self_settings_lang,
     setting_human_label,
 )
+from config.ws_events import WsEventType
 from main_logic.activity.system_signals import is_remote_backend_deployment
 from main_logic.self_settings import cards
 from main_logic.self_settings.conflicts import ConflictChecker
@@ -3108,15 +3109,14 @@ async def _apply_setting_mutation(
                             reload_sent = True if sent_res is None else bool(sent_res)
                         elif old_ws is not None and callable(getattr(old_ws, "send_json", None)):
                             await old_ws.send_json(
-                                {
-                                    "type": "reload_page",
-                                    "message": json.dumps(
+                                WsEventType.RELOAD_PAGE.frame(
+                                    message=json.dumps(
                                         {
                                             "code": "RELOAD_PAGE_PERSONA",
                                             "details": {"message": reload_msg},
                                         }
                                     ),
-                                }
+                                )
                             )
                             reload_sent = True
                         if reload_sent and mgr is not None:

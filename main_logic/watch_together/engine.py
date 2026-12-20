@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-import httpx
+import httpx2 as httpx
 from config.prompts.prompts_watch_together import (
     LAUGH_TEXT,
     LAUGH_TEXT_BY_LANGUAGE,
