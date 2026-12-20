@@ -4,6 +4,20 @@ import type { createChatStreamHandlers } from './handlers/chat-stream';
 import type { createVoiceAndAudioHandlers } from './handlers/voice-and-audio';
 import type { createSystemTurnHandlers } from './handlers/system-turn';
 import type { WsFrame, WsHandlers } from './types';
+import type { AvatarRecord } from '../chat/avatar-contracts';
+
+test('avatar tokens and numeric settings revisions stay distinct on the wire', () => {
+    type Avatar = WsFrame<'chat_avatar_changed'>;
+    type Settings = WsFrame<'conversation_settings_changed'>;
+    expectTypeOf<Avatar['revision']>().toEqualTypeOf<AvatarRecord['revision']>();
+    expectTypeOf<Settings['revision']>().toEqualTypeOf<number>();
+    const avatar: Avatar = { type: 'chat_avatar_changed', character_uid: 'u', revision: 'f6b3' };
+    const settings: Settings = { type: 'conversation_settings_changed', changed_keys: [], revision: 7 };
+    // @ts-expect-error Avatar revisions are opaque tokens, not counters.
+    avatar.revision = settings.revision;
+    // @ts-expect-error A chat avatar token cannot order settings changes.
+    settings.revision = avatar.revision;
+});
 
 // Inspect the actual factory methods inferred by "satisfies WsHandlers".
 // Testing the generated protocol alone would miss an untyped consumer.

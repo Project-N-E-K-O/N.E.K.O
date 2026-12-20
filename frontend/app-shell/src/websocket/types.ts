@@ -1,4 +1,5 @@
 import type { WS_EVENTS, WsFrame as WireFrame, WsEventType as RegisteredEvent } from '@neko/shared-contracts/ws-events';
+import type { AvatarRecord } from '../chat/avatar-contracts';
 
 /**
  * The renderer progressively installs its classic-script APIs on window. Keep the
@@ -77,7 +78,7 @@ interface OptionalKeys {
 
 // A handler can forward unknown data, but cannot assume a value type merely
 // because its name exists in the schema.
-interface FieldValues {
+interface FieldValues<K extends RegisteredEvent> {
     text: string;
     message: string;
     data: string;
@@ -93,7 +94,8 @@ interface FieldValues {
     tts_enabled: boolean;
     ui_enabled: boolean;
     tts_cutover: boolean;
-    revision: number;
+    revision: K extends 'chat_avatar_changed' ? AvatarRecord['revision']
+        : K extends 'conversation_settings_changed' ? number : unknown;
     ui_language_revision: number;
     activity: { group: string; state: string; commission_id?: string };
     task_id: string;
@@ -116,9 +118,9 @@ type Extensions<K extends RegisteredEvent> = K extends keyof OptionalKeys ? Opti
 // Pick only declared fields from the open wire format. A new backend can send
 // extras, but a misspelling in a known handler must be a compile-time error.
 export type WsFrame<K extends RegisteredEvent = RegisteredEvent> = K extends RegisteredEvent ? {
-    [F in WireKeys<K>]: F extends keyof FieldValues ? FieldValues[F] : WireFrame<K>[F];
+    [F in WireKeys<K>]: F extends keyof FieldValues<K> ? FieldValues<K>[F] : WireFrame<K>[F];
 } & {
-    [F in Extensions<K>]?: F extends keyof FieldValues ? FieldValues[F] : unknown;
+    [F in Extensions<K>]?: F extends keyof FieldValues<K> ? FieldValues<K>[F] : unknown;
 } & {
     meta?: Payload;
     metadata?: Payload;
