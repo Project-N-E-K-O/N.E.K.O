@@ -78,13 +78,12 @@ function scanBindings(sources: Iterable<readonly [string, string]> = pageSources
   for (const [file, source] of sources) {
     if (file !== protocolFile && !names.some(name => source.includes(name))) continue;
     const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false);
-    // The preview and voice controllers cache their window bridge in a local
-    // const. Follow that binding only within its lexical scope.
+    // Follow direct bridge aliases in the current lexical scope.
     let aliases = new Map<string, string>();
     function bridgeName(expr: ts.Expression): string | undefined {
       const node = unwrap(expr);
       if (ts.isIdentifier(node)) return aliases.get(node.text);
-      if (ts.isBinaryExpression(node) && node.right.kind === ts.SyntaxKind.NullKeyword
+      if (ts.isBinaryExpression(node) && unwrap(node.right).kind === ts.SyntaxKind.NullKeyword
           && (node.operatorToken.kind === ts.SyntaxKind.BarBarToken
               || node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
         return bridgeName(node.left);
@@ -92,6 +91,11 @@ function scanBindings(sources: Iterable<readonly [string, string]> = pageSources
       const prop = member(node);
       return prop && hostNames.has(prop.receiver) && contract.windows.preload.includes(prop.name)
         ? prop.name : undefined;
+    }
+    function bindAlias(id: ts.Identifier, value?: ts.Expression) {
+      const key = value && bridgeName(value);
+      if (key) aliases.set(id.text, key);
+      else aliases.delete(id.text);
     }
     function visit(node: ts.Node, access: 'read' | 'write' | 'update' | 'delete' = 'read') {
       if (ts.isBlock(node) || ts.isFunctionLike(node)) {
@@ -105,9 +109,7 @@ function scanBindings(sources: Iterable<readonly [string, string]> = pageSources
         return;
       }
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-        const key = node.initializer && bridgeName(node.initializer);
-        if (key) aliases.set(node.name.text, key);
-        else aliases.delete(node.name.text);
+        bindAlias(node.name, node.initializer);
       }
       if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === 'kind'
           && ts.isStringLiteralLike(node.initializer) && contract.surface.commands.includes(node.initializer.text)) {
@@ -117,8 +119,10 @@ function scanBindings(sources: Iterable<readonly [string, string]> = pageSources
         const op = node.operatorToken.kind;
         if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) {
           // Only the immediate target of '=' is write-only. Its receiver and the RHS are reads.
-          visit(unwrap(node.left), op === ts.SyntaxKind.EqualsToken ? 'write' : 'update');
+          const target = unwrap(node.left);
+          visit(target, op === ts.SyntaxKind.EqualsToken ? 'write' : 'update');
           visit(node.right);
+          if (op === ts.SyntaxKind.EqualsToken && ts.isIdentifier(target)) bindAlias(target, node.right);
           return;
         }
       }
@@ -302,6 +306,22 @@ describe('desktop contract v1', () => {
       ['nekoPet.focusChatWidnow', new Set([1])],
       ['nekoChatWindow.prepareExpandedForTutorial', new Set([0])],
       ['__nekoRequestAvatarPreview', new Set([0])],
+    ]));
+  });
+
+  it('uses the current receiver after a nullable alias is reassigned', () => {
+    const { preloadCalls } = scanBindings([[protocolFile, `
+      const chat = window.nekoChatWindow ?? (null);
+      chat?.prepareExpandedForTutorail();
+      let bridge = window.nekoPet;
+      bridge = window.nekoChatWindow;
+      bridge.prepareExpandedForTutorial();
+      bridge = localOnly();
+      bridge.close();
+    `]]);
+    expect(preloadCalls).toEqual(new Map([
+      ['nekoChatWindow.prepareExpandedForTutorail', new Set([0])],
+      ['nekoChatWindow.prepareExpandedForTutorial', new Set([0])],
     ]));
   });
 
