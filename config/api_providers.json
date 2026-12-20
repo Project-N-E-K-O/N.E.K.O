@@ -457,7 +457,7 @@
       "decision_model": "z-ai/glm-5.3",
       "decision_protocol": "chat_fallback",
       "vision_model": "z-ai/glm-5.3-flash",
-      "agent_model": "z-ai/glm-5.3"
+      "agent_model": "z-ai/glm-5.3-flash"
     },
     "vllm_omni": {
       "key": "vllm_omni",

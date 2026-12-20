@@ -621,7 +621,7 @@ def test_hopscotch_glm_sends_top_level_effort_both_ways():
 
 @pytest.mark.unit
 def test_hopscotch_glm_flash_keeps_the_registered_low_effort():
-    """z-ai/glm-5.3-flash (conversation / vision) maps onto glm-5.3-flash, whose low effort Hopscotch accepts."""
+    """z-ai/glm-5.3-flash (conversation / vision / agent) maps onto glm-5.3-flash, whose low effort Hopscotch accepts."""
     model = 'z-ai/glm-5.3-flash'
     assert P.resolve_router_model(model, _dialect(HOPSCOTCH)) == 'glm-5.3-flash'
     bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
@@ -634,3 +634,18 @@ def test_hopscotch_rules_stay_on_the_hopscotch_dialect():
     """A custom slot or the native GLM provider keeps the registered thinking body."""
     assert P.resolve_router_model('z-ai/glm-5.3', '') == 'z-ai/glm-5.3'
     assert P.get_extra_body('glm-5.3', 'glm') == P.EXTRA_BODY_CLAUDE
+
+
+@pytest.mark.unit
+def test_hopscotch_maps_only_measured_glm_ids():
+    """z-ai/glm-5.1 and 5.2 keep the GLM forms Hopscotch accepts (measured 2026-12-20); other
+    z-ai/ ids stay unregistered, so no unmeasured thinking body is sent."""
+    for model, upstream in (('z-ai/glm-5.1', 'glm-5.1'), ('z-ai/glm-5.2', 'glm-5.2')):
+        assert P.resolve_router_model(model, _dialect(HOPSCOTCH)) == upstream
+        bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
+        assert bodies[0]['thinking'] == {'type': 'disabled'}
+    for model in ('z-ai/glm-5.4', 'z-ai/glm-4.7-flash', 'z-ai/glm-5-turbo'):
+        assert P.resolve_router_model(model, _dialect(HOPSCOTCH)) == model
+        bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
+        assert 'thinking' not in bodies[0]
+        assert 'reasoning_effort' not in bodies[0]

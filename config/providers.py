@@ -660,14 +660,25 @@ _WORLDROUTER_REASONING = RouterReasoningConfig(
 #     are ignored. Top-level reasoning_effort=low gives 0 (3/3) and high is accepted (low|high|max
 #     only), so the effort table replaces both registered forms.
 #   - Tools work with reasoning_effort low and high (finish_reason tool_calls).
-#   - z-ai/glm-5.3-flash (the conversation / vision default, GLM-5.3 takes no images) resolves
-#     to the registered glm-5.3-flash entry; its reasoning_effort=low passes through as is
-#     (1 reasoning token, image_url and tools work).
+#   - z-ai/glm-5.3-flash (the conversation / vision / agent default, GLM-5.3 takes no images)
+#     resolves to the registered glm-5.3-flash entry; its reasoning_effort=low passes through as
+#     is (1-3 reasoning tokens, image_url and tools work). It also answers 400 to
+#     thinking:{type:disabled}, which its entry does not send.
+#   - z-ai/glm-5.1 and z-ai/glm-5.2 accept the registered GLM forms (2026-12-20):
+#     thinking:{type:disabled} gives 0 reasoning tokens, thinking:{type:enabled} 121-125.
+# Only these measured ids are aliased onto registry entries; any other z-ai/ id stays
+# unregistered and sends no thinking body.
 HOPSCOTCH_REASONING_EFFORT: dict[str, tuple[str, str]] = {
     "z-ai/glm-5.3": ("low", "high"),
 }
 _HOPSCOTCH_REASONING = RouterReasoningConfig(
-    strip_prefixes=("z-ai/",),
+    strip_prefixes=("",),
+    model_aliases={
+        "z-ai/glm-5.1": "glm-5.1",
+        "z-ai/glm-5.2": "glm-5.2",
+        "z-ai/glm-5.3": "glm-5.3",
+        "z-ai/glm-5.3-flash": "glm-5.3-flash",
+    },
     efforts=HOPSCOTCH_REASONING_EFFORT,
 )
 # Subscription plan gateways that list upstream models under their own ids. They pass
@@ -1370,6 +1381,8 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
     # Hopscotch passes each upstream's prompt cache through. GLM behind it ignores
     # max_completion_tokens and stops at max_tokens (measured 2026-12-17, cap 40: glm-5.3 wrote
     # 253 tokens under max_completion_tokens and 40 under max_tokens; glm-5.3-flash the same).
+    # max_tokens is also accepted for non-GLM upstreams (2026-12-20: openai-main/gpt-5.4-nano,
+    # anthropic/claude-haiku-5-5, google-aistudio/gemini-3.1-flash-lite all return 200).
     "hopscotch": CacheProviderConfig(
         provider_id="hopscotch",
         name="Hopscotch",
