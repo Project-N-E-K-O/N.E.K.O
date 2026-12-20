@@ -36,8 +36,8 @@ def _observe_drain(client):
     entered = asyncio.Event()
     pending = client.live_reply_pending
 
-    def probe():
-        result = pending()
+    def probe(**options):
+        result = pending(**options)
         if result:
             entered.set()
         return result
@@ -1841,3 +1841,57 @@ async def test_gemini_tool_result_during_late_audio_has_bounded_reply_time(
     finally:
         release.set()
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["gemini", "openai"])
+@pytest.mark.parametrize("outcome", ["confirmed", "changed_turn", "no_result"])
+async def test_live_stall_deadline_honors_only_remaining_result_grace(
+    monkeypatch, provider, outcome
+):
+    from main_logic.core import live_activation
+    from main_logic.omni_realtime_client import _responses
+    from main_logic.voice_input.activation import ActivationState
+
+    client = (
+        make_client("gemini-live-1", "gemini")
+        if provider == "gemini"
+        else make_client()
+    )
+    runtime = SimpleNamespace(
+        state=ActivationState.WAITING, output_inflight=False, pending_output_bytes=0
+    )
+    host = SimpleNamespace(
+        session=client,
+        _voice_session_activation_runtime=runtime,
+        _capture_voice_session_activation_generation=lambda: 1,
+        _core_voice_session_swap_lock=asyncio.Lock(),
+    )
+    # An unrelated unfinished request must not gain a new 30-second period.
+    client._proactive_inject_awaiting_outcome = True
+    client.close = AsyncMock()
+    now = [0.0]
+    timeout = live_activation._REPLY_STALL_SECONDS
+    result_at = timeout - 1
+    grace_end = result_at + client._ai_recent_activity_window
+    ticks = iter([result_at, timeout, grace_end - 0.01, grace_end])
+    clock = Mock(wraps=_responses.time)
+    clock.monotonic = lambda: now[0]
+    monkeypatch.setattr(_responses, "time", clock)
+
+    async def advance(_delay):
+        now[0] = next(ticks)
+        if now[0] == result_at and outcome != "no_result":
+            client._note_live_result_sent()
+        if now[0] == timeout and outcome == "changed_turn":
+            client._turn_epoch += 1
+
+    scheduler = Mock(wraps=asyncio)
+    scheduler.get_running_loop = lambda: SimpleNamespace(time=clock.monotonic)
+    scheduler.sleep = advance
+    monkeypatch.setattr(live_activation, "asyncio", scheduler)
+    await live_activation.park_live(
+        host, client, 1, runtime, client._connection_generation
+    )
+    client.close.assert_awaited_once()
+    assert now[0] == (grace_end if outcome == "confirmed" else timeout)

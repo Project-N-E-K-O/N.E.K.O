@@ -447,18 +447,20 @@ class _ResponseMixin(
                 time.monotonic() + self._ai_recent_activity_window,
             )
 
-    def live_reply_pending(self) -> bool:
-        """Only for parking a gated connection, not for ordinary turn admission."""
-        if (
-            self._proactive_inject_awaiting_outcome
-            or self._live_reply_expects_terminal()
-            or self._response_reserved()
-        ):
-            return True
+    def live_reply_pending(self, *, stalled: bool = False) -> bool:
+        """Only the remaining grace of a current result can outlast an output stall."""
         grace = getattr(self, "_live_result_grace", None)
         if (
             grace and grace[:2] == (self._connection_generation, self._turn_epoch)
             and time.monotonic() < grace[2]
+        ):
+            return True
+        if stalled:
+            return False
+        if (
+            self._proactive_inject_awaiting_outcome
+            or self._live_reply_expects_terminal()
+            or self._response_reserved()
         ):
             return True
         if self._is_openai_live:

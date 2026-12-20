@@ -267,12 +267,14 @@ async def park_live(host, session, generation, runtime, connection):
             return False
         if runtime.output_inflight or runtime.pending_output_bytes:
             return True
-        if not session.live_reply_pending():
-            return False
         if last_output != session._ai_recent_activity_time:
             last_output = session._ai_recent_activity_time
             last_progress = loop.time()
-        return loop.time() - last_progress < _REPLY_STALL_SECONDS
+        # Do not give every pending task another stall interval just because
+        # one tool finished. The client owns the result's shorter deadline.
+        return session.live_reply_pending(
+            stalled=loop.time() - last_progress >= _REPLY_STALL_SECONDS
+        )
 
     # Microphone idle and reply completion are different boundaries. Never hold
     # the swap lock while waiting for a reply or for authorized PCM to drain.
