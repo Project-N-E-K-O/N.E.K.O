@@ -1490,22 +1490,49 @@ async def _start_numeric_session(request: Request):
                         previous_receipt,
                     )
                 )
-                if pending_written_archive:
+                # An interrupted forget froze its delete list from the visible archives. Publishing
+                # a staged copy now would leave a cold archive that the retried forget never targets,
+                # so the replacement only drops the old receipts instead of resurrecting them.
+                forget_pending = await asyncio.to_thread(
+                    archive_store.pending_forget,
+                    str(existing.session.story_package_id or ""),
+                    str(binding.get("character_id") or ""),
+                ) is not None
+                if pending_written_archive and not forget_pending:
                     # Publish the written receipt's own staged copy before replacing the Session;
                     # rewriting it from the newer Session snapshot would disagree with the summary
                     # already stored in memory. A failure keeps the old Session, receipt and staged
                     # copy intact and aborts the replacement.
                     await archive_store.acommit_staged_public_archive(previous_receipt)
-                else:
+                elif not forget_pending:
+                    # Another still-staged confirmed version can outlive the pointer. Publish it
+                    # from its own receipt first: the Session snapshot may hold turns the player
+                    # chose not to record, which the receipt never covers.
+                    for staged_receipt in await asyncio.to_thread(
+                        archive_store.list_unpublished_written_receipts,
+                        existing.session.session_id,
+                        str(binding.get("character_id") or ""),
+                    ):
+                        await archive_store.acommit_staged_public_archive(
+                            staged_receipt,
+                            allow_non_pointed=True,
+                        )
+                if not pending_written_archive and not forget_pending:
+                    session_revision = getattr(existing.session, "revision", None)
                     written_receipt = (
                         previous_receipt
                         if previous_receipt is not None
                         and previous_receipt.get("status") == "written"
+                        and previous_receipt.get("revision") == session_revision
                         else None
                     )
+                    # Only a receipt confirmed at this Session's own revision can stand for it:
+                    # a stale written receipt of an older revision must never turn the latest
+                    # snapshot (including turns the player did not record) into its archive.
                     needs_legacy_archive = written_receipt is not None or await asyncio.to_thread(
                         archive_store.has_written_receipt_for_session,
                         existing.session.session_id,
+                        session_revision,
                     )
                     if needs_legacy_archive:
                         legacy_story_id = (
