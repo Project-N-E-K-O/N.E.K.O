@@ -1199,12 +1199,14 @@ _CAST_ROSTER_RETRY_PRESERVES_MANUAL_SELECTION_SCENARIO = r"""async function run(
   await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
   await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
   await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
-  // 角色切换后的重读失败，且名册也读取失败：页面保留旧列表并显示页内重试。
+  // 角色切换后的重读失败，且名册也读取失败：先确认绑定再重读，页面保留旧列表并显示页内重试。
   window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
-  const failedList = await waitFor(/\/stories\?character_id=cast_b$/);
-  await resolveRequest(failedList, 503, { ok: false, reason: 'stories_unavailable' });
+  assert.equal(requests.some(request => /\/stories\?/.test(request.url)), false,
+    '角色切换后必须先确认绑定，再按确认后的绑定请求列表');
   await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
   await respond(/\/cast\/options$/, { ok: false, reason: 'numeric_cast_options_unavailable' });
+  const failedList = await waitFor(/\/stories\?character_id=cast_b$/);
+  await resolveRequest(failedList, 503, { ok: false, reason: 'stories_unavailable' });
   await tick(); await tick();
   assert.equal(element('#theater-cast-error').hidden, false, '名册与列表失败应显示页内重试');
   element('#theater-cast-retry-btn').listeners.click();
@@ -1244,6 +1246,75 @@ _CAST_ROSTER_RETRY_PRESERVES_MANUAL_SELECTION_SCENARIO = r"""async function run(
   const cards = element('#theater-story-list').children;
   assert.equal(cards[1].getAttribute('aria-selected'), 'true',
     '名册重试触发的列表重载返回后应保留玩家重试期间选中的 Story B');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_SWITCH_CONFIRMS_BINDING_BEFORE_RELOADING_STORIES_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
+  // 另一窗口关闭选角后收到角色切换：不得先用旧登台角色请求列表（会 409 并短暂显示加载失败），
+  // 应先确认服务端绑定，再按确认后的绑定重载列表。
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  assert.equal(requests.some(request => /character_id=cast_b/.test(request.url)), false,
+    '绑定确认前不得继续使用旧登台角色请求列表或会话');
+  const castStateIndex = requests.findIndex(request => /\/cast\/state$/.test(request.url));
+  assert.ok(castStateIndex >= 0, '角色切换后应先读取选角开关状态');
+  const [castState] = requests.splice(castStateIndex, 1);
+  castState.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: false, character_id: '' }) });
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.equal(requests.some(request => /\/stories\?character_id=cast_b$/.test(request.url)), false,
+    '服务端确认关闭选角后不得再带旧登台角色读取列表');
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_c', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_c', stories: [] });
+  assert.equal(element('#theater-inline-feedback').hidden, true, '确认绑定后按新绑定重载不应显示列表加载失败');
+  assert.equal(element('#theater-start-btn').disabled, false, '确认后的当前角色路径应可开演');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_SWITCH_STALE_BINDING_READ_DOES_NOT_RELOAD_NEW_VIEW_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
+  // 连续两次角色切换：第一轮开关读取已过期，返回后不得无条件重载而作废第二轮刚建立的视图。
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  assert.equal(requests.filter(request => /\/cast\/state$/.test(request.url)).length, 2,
+    '两次角色切换应各发出一次开关读取');
+  const firstStateIndex = requests.findIndex(request => /\/cast\/state$/.test(request.url));
+  const [firstState] = requests.splice(firstStateIndex, 1);
+  firstState.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: false, character_id: '' }) });
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.equal(requests.some(request => /\/stories/.test(request.url)), false,
+    '过期开关结果不得触发列表重载');
+  assert.equal(requests.filter(request => /\/cast\/state$/.test(request.url)).length, 1,
+    '第二轮开关读取仍应在途');
+  assert.equal(element('#theater-cast-toggle').checked, true, '过期结果不得改写页面绑定');
+  const secondStateIndex = requests.findIndex(request => /\/cast\/state$/.test(request.url));
+  const [secondState] = requests.splice(secondStateIndex, 1);
+  secondState.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: true, character_id: 'cast_c' }) });
+  await tick(); await tick(); await tick();
+  assert.equal(requests.some(request => /\/stories/.test(request.url)), false,
+    '第二轮绑定确认前不得请求列表');
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_c', name: '三号猫娘' },
+  ] });
+  assert.equal(requests.some(request => /\/stories\?character_id=cast_b$/.test(request.url)), false,
+    '最新绑定确认后不得再按旧登台角色请求列表');
+  await respond(/\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_c$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [] });
+  assert.equal(element('#theater-cast-select').value, 'cast_c', '最新绑定应落到下拉框');
+  assert.equal(element('#theater-start-btn').disabled, false, '最新绑定重载完成后开演入口应可用');
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -3360,6 +3431,14 @@ def test_selector_waits_for_confirmed_casting_before_prompting_for_the_active_re
 
 def test_selector_rereads_the_cast_options_when_the_character_switched_during_a_save():
     _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_DURING_SAVE_SCENARIO)
+
+
+def test_selector_confirms_binding_before_reloading_stories_after_character_switch():
+    _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_CONFIRMS_BINDING_BEFORE_RELOADING_STORIES_SCENARIO)
+
+
+def test_selector_stale_binding_read_does_not_reload_new_character_view():
+    _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_STALE_BINDING_READ_DOES_NOT_RELOAD_NEW_VIEW_SCENARIO)
 
 
 def test_selector_keeps_the_cast_controls_locked_while_a_session_runs():

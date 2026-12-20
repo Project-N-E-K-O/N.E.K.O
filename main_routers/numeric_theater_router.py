@@ -759,10 +759,23 @@ def _retraction_cast_authorized(
     config_manager: Any,
     binding: Mapping[str, str],
     cast_authorized: bool,
+    *,
+    admission_name: str | None = None,
 ) -> bool:
-    """Re-check the identity fields for every by-name retraction request."""  # noqa: DOCSTRING_CJK
+    """Re-check the identity fields for every by-name retraction request.
 
-    return cast_authorized or _admitted_through_casting(config_manager, binding)
+    Besides cast admissions, a character admitted on the current-character path
+    must carry its id once an unlocked round trip re-resolves it under a new
+    name: that name can be handed to a successor before the receiver admits
+    the by-name request, and only the id check can refuse it.
+    """  # noqa: DOCSTRING_CJK
+
+    if cast_authorized or _admitted_through_casting(config_manager, binding):
+        return True
+    return (
+        admission_name is not None
+        and str(binding.get("catgirl_name") or "") != str(admission_name)
+    )
 
 
 def _require_casting_still_on(config_manager: Any, cast_admitted: bool) -> None:
@@ -2560,6 +2573,7 @@ async def archive_numeric_session(request: Request):
                     # Remember how this request was admitted: a cast Session loses that admission
                     # when the switch goes off, while the current character's own Session does not.
                     cast_admitted = _admitted_through_casting(config_manager, current_binding)
+                    admitted_catgirl_name = str(current_binding.get("catgirl_name") or "")
                     if stored.session.status != "ended" or stored.session.revision != receipt["revision"]:
                         return _error("numeric_archive_session_not_ended", 409)
                     public = (await _numeric_payload(
@@ -2633,6 +2647,7 @@ async def archive_numeric_session(request: Request):
                         store,
                         retraction_binding,
                         cast_authorized=cast_admitted,
+                        admission_name=admitted_catgirl_name,
                         guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                     )
                     if drained is None:
@@ -2650,6 +2665,7 @@ async def archive_numeric_session(request: Request):
                         retraction_binding,
                         receipt,
                         cast_authorized=cast_admitted,
+                        admission_name=admitted_catgirl_name,
                         guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                     )
                     if carried is False:
@@ -2716,7 +2732,13 @@ async def archive_numeric_session(request: Request):
                         # The name below is only a route; the receiver verifies it
                         # still belongs to this id before writing into its memory.
                         **_theater_character_identity_fields(
-                            retraction_binding, cast_authorized=cast_admitted,
+                            retraction_binding,
+                            cast_authorized=_retraction_cast_authorized(
+                                config_manager,
+                                retraction_binding,
+                                cast_admitted,
+                                admission_name=admitted_catgirl_name,
+                            ),
                         ),
                     },
                     timeout=8.0,
@@ -2976,6 +2998,7 @@ async def skip_numeric_session_archive(request: Request):
                     # Only a Session admitted through casting is revoked by the switch going off;
                     # the current character's own Session keeps its skip/archive rights.
                     cast_admitted = _admitted_through_casting(config_manager, binding)
+                    admitted_catgirl_name = str(binding.get("catgirl_name") or "")
                     # A staged copy means an earlier archive attempt already sent (or
                     # was about to send) the summary, and the memory service may have
                     # committed it even though this server timed out. A pending story
@@ -3007,6 +3030,7 @@ async def skip_numeric_session_archive(request: Request):
                         store,
                         binding,
                         cast_authorized=cast_admitted,
+                        admission_name=admitted_catgirl_name,
                         guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                     ) is None:
                         return _error("numeric_end_receipt_character_mismatch", 409)
@@ -3031,6 +3055,7 @@ async def skip_numeric_session_archive(request: Request):
                             store,
                             retraction_binding,
                             cast_authorized=cast_admitted,
+                            admission_name=admitted_catgirl_name,
                             guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                         )
                         if drained is None:
@@ -3044,6 +3069,7 @@ async def skip_numeric_session_archive(request: Request):
                             retraction_binding,
                             receipt,
                             cast_authorized=cast_admitted,
+                            admission_name=admitted_catgirl_name,
                             guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                         )
                         if carried is False:
@@ -3071,7 +3097,10 @@ async def skip_numeric_session_archive(request: Request):
                                 retraction_binding,
                                 receipt,
                                 cast_authorized=_retraction_cast_authorized(
-                                    config_manager, retraction_binding, cast_admitted
+                                    config_manager,
+                                    retraction_binding,
+                                    cast_admitted,
+                                    admission_name=admitted_catgirl_name,
                                 ),
                             )
                             if outcome == "failed":
@@ -3147,11 +3176,14 @@ def _theater_character_identity_fields(
     *,
     cast_authorized: bool,
 ) -> dict[str, str]:
-    """Carry the character id only for requests the casting switch expanded access to.
+    """Carry the character id for cast admissions and renamed rebinding.
 
     The current character's own archive, skip and forget paths already existed before
-    casting; they must not gain a new authoritative-roster read as a completion
-    condition. Cast targets keep the receiver-side ownership check.
+    casting; an unchanged current-character request must not gain a new
+    authoritative-roster read as a completion condition. Cast targets keep the
+    receiver-side ownership check, and so does a current-character request that was
+    re-resolved under a new name after admission: that name can be handed to a
+    successor before the receiver admits the by-name request.
     """
 
     if not cast_authorized:
@@ -3223,6 +3255,7 @@ async def _retract_carried_episodes(
     receipt: Mapping[str, Any],
     *,
     cast_authorized: bool,
+    admission_name: str | None = None,
     guard: Callable[[], None] | None = None,
 ) -> dict[str, str] | Literal[False] | None:
     """Retract every attempt a replaced end receipt handed over to this one.
@@ -3266,7 +3299,9 @@ async def _retract_carried_episodes(
             outcome = await _retract_archived_episode(
                 settled,
                 payload,
-                cast_authorized=_retraction_cast_authorized(config_manager, settled, cast_authorized),
+                cast_authorized=_retraction_cast_authorized(
+                    config_manager, settled, cast_authorized, admission_name=admission_name
+                ),
             )
             if outcome == "failed":
                 return False
@@ -3300,6 +3335,7 @@ async def _drain_queued_retractions(
     binding: Mapping[str, str],
     *,
     cast_authorized: bool,
+    admission_name: str | None = None,
     guard: Callable[[], None] | None = None,
 ) -> dict[str, str] | None:
     """Retract memory writes of end receipts that were deleted without a successor.
@@ -3363,7 +3399,9 @@ async def _drain_queued_retractions(
             outcome = await _retract_archived_episode(
                 settled,
                 intent,
-                cast_authorized=_retraction_cast_authorized(config_manager, settled, cast_authorized),
+                cast_authorized=_retraction_cast_authorized(
+                    config_manager, settled, cast_authorized, admission_name=admission_name
+                ),
             )
             if outcome == "failed":
                 logger.warning(
@@ -3430,6 +3468,7 @@ async def _retract_forgotten_attempts(
     obligations: list[Mapping[str, Any]],
     *,
     cast_authorized: bool,
+    admission_name: str | None = None,
 ) -> None:
     """Best-effort retract of the unresolved archive attempts a forget deletes.
 
@@ -3458,7 +3497,9 @@ async def _retract_forgotten_attempts(
             outcome = await _retract_archived_episode(
                 settled,
                 obligation,
-                cast_authorized=_retraction_cast_authorized(config_manager, settled, cast_authorized),
+                cast_authorized=_retraction_cast_authorized(
+                    config_manager, settled, cast_authorized, admission_name=admission_name
+                ),
             )
             if outcome == "failed":
                 logger.warning(
@@ -3682,6 +3723,7 @@ async def forget_numeric_story_memory(request: Request):
                     # current may acquire the lock after B became current and must then follow the
                     # current-character path without a receiver-side roster requirement.
                     cast_admitted = _admitted_through_casting(config_manager, binding)
+                    admitted_catgirl_name = str(binding.get("catgirl_name") or "")
                     await _assert_numeric_writable(config_manager, "memory")
                     archive_store = _archive_store(config_manager)
                     archive_scope = {
@@ -3728,6 +3770,7 @@ async def forget_numeric_story_memory(request: Request):
                     archive_store,
                     binding,
                     cast_authorized=cast_admitted,
+                    admission_name=admitted_catgirl_name,
                 )
                 if retraction_binding is None:
                     # No name to address now; the durable intent keeps the forget retryable.
@@ -3754,6 +3797,7 @@ async def forget_numeric_story_memory(request: Request):
                     retraction_binding,
                     in_flight,
                     cast_authorized=cast_admitted,
+                    admission_name=admitted_catgirl_name,
                 )
                 # The durable intent above makes every later step retryable. The current
                 # character's round trip runs without the global character lock (the memory
@@ -3775,7 +3819,13 @@ async def forget_numeric_story_memory(request: Request):
                     json={
                         "story_id": story_id,
                         **_theater_character_identity_fields(
-                            retraction_binding, cast_authorized=cast_admitted,
+                            retraction_binding,
+                            cast_authorized=_retraction_cast_authorized(
+                                config_manager,
+                                retraction_binding,
+                                cast_admitted,
+                                admission_name=admitted_catgirl_name,
+                            ),
                         ),
                     },
                     timeout=8.0,

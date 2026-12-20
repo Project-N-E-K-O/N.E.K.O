@@ -2878,12 +2878,13 @@
                 invalidateCharacterView();
                 return;
             }
-            // 清除旧角色详情和确认框，并让所有已经发出的同 story_id 请求失效后重新读取当前角色。
-            // 先递增角色世代再读登台选项：读取必须落在新世代上，否则会被自己的过期检查丢掉；
-            // 登台角色是否仍可登台取决于当前角色，若记忆角色因此失效，再按新绑定重读一次。
-            reloadStoriesForCharacter();
+            // 清除旧角色详情和确认框，并让所有已经发出的同 story_id 请求失效。
+            // 先递增角色世代再读登台选项，读取必须落在新世代上；确认前不能按旧登台角色请求列表
+            // （选角已关闭或旧候选失效时会被 409 拒绝并短暂显示加载失败）。确认结果不是过期链路时，
+            // 再按确认后的绑定重载列表；过期链路直接退出，避免再次作废更新链路的视图。
+            invalidateCharacterView();
             loadCastOptions().then(function (outcome) {
-                if (!outcome.ok || !outcome.bindingChanged) return;
+                if (outcome.stale) return;
                 return reloadStoriesForCharacter();
             }).catch(function () {});
         }

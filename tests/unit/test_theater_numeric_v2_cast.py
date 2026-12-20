@@ -828,12 +828,12 @@ def test_an_unrelated_broken_card_does_not_block_archiving_the_current_character
     """Only the cast path needs the whole roster; the current character's own card is enough."""
 
     manager, client = _cast_client(tmp_path, monkeypatch)
-    writes: list[str] = []
+    writes: list[tuple[str, dict]] = []
 
     async def post(url, **kwargs):
+        writes.append((unquote(url), kwargs.get("json") or {}))
         if url.endswith("/theater/retract"):
             return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
-        writes.append(unquote(url))
         return SimpleNamespace(
             is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1}
         )
@@ -865,8 +865,149 @@ def test_an_unrelated_broken_card_does_not_block_archiving_the_current_character
         )
 
     assert archived.status_code == 200, archived.text
-    assert writes and "/cache/测试猫娘" in writes[0], writes
+    urls = [url for url, _payload in writes]
+    assert urls and urls[0].endswith("/theater/retract"), urls
+    assert len(writes) == 2 and urls[1].endswith("/cache/测试猫娘"), urls
+    assert all("theater_character_id" not in payload for _url, payload in writes), writes
     assert _receipt_of(tmp_path, ended)["status"] == "written"
+
+
+def test_rename_after_current_character_admission_carries_id_credential(tmp_path, monkeypatch):
+    """默认当前角色路径在准入后被改名重绑：后续退擦和归档都必须带 id 凭据。"""
+
+    manager = _RenamableCurrentManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    writes: list[tuple[str, dict]] = []
+
+    async def post(url, **kwargs):
+        writes.append((unquote(url), kwargs.get("json") or {}))
+        if url.endswith("/theater/retract"):
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    original_pending = numeric_theater_router.NumericV2ArchiveStore.pending_retract_intents
+
+    def pending_then_rename(store, **kwargs):
+        manager.current_name = "改名猫娘"
+        return original_pending(store, **kwargs)
+
+    with client:
+        ended = _end_current_session(client, "renamed_current_turn")
+        _carry_a_pending_retraction(tmp_path, ended)
+        monkeypatch.setattr(
+            numeric_theater_router.NumericV2ArchiveStore,
+            "pending_retract_intents",
+            pending_then_rename,
+        )
+        archived = client.post(
+            f"{_BASE}/session/archive",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "current_session",
+                "revision": 1,
+                "end_receipt_id": ended["end_receipt_id"],
+                "archive_request_id": ended["archive_request_id"],
+            },
+        )
+
+    assert archived.status_code == 200, archived.text
+    retracts = [(url, payload) for url, payload in writes if url.endswith("/theater/retract")]
+    caches = [(url, payload) for url, payload in writes if "/cache/" in url]
+    assert retracts and retracts[0][0].endswith("/internal/memory/改名猫娘/theater/retract"), retracts
+    assert retracts[0][1].get("theater_character_id") == _CURRENT_ID, retracts
+    assert caches and caches[0][0].endswith("/cache/改名猫娘"), caches
+    assert caches[0][1].get("theater_character_id") == _CURRENT_ID, caches
+    assert _receipt_of(tmp_path, ended)["status"] == "written"
+
+
+def test_rename_after_current_character_admission_carries_id_credential_for_skip(tmp_path, monkeypatch):
+    """跳过归档在准入后被改名重绑：退擦同样必须带 id 凭据。"""
+
+    manager = _RenamableCurrentManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    posted: list[tuple[str, dict]] = []
+
+    async def post(url, **kwargs):
+        posted.append((unquote(url), kwargs.get("json") or {}))
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    original_pending = numeric_theater_router.NumericV2ArchiveStore.pending_retract_intents
+
+    def pending_then_rename(store, **kwargs):
+        manager.current_name = "改名猫娘"
+        return original_pending(store, **kwargs)
+
+    with client:
+        ended = _end_current_session(client, "renamed_skip_turn")
+        _carry_a_pending_retraction(tmp_path, ended)
+        monkeypatch.setattr(
+            numeric_theater_router.NumericV2ArchiveStore,
+            "pending_retract_intents",
+            pending_then_rename,
+        )
+        skipped = client.post(
+            f"{_BASE}/session/archive/skip",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "current_session",
+                "revision": 1,
+                "end_receipt_id": ended["end_receipt_id"],
+            },
+        )
+
+    assert skipped.status_code == 200, skipped.text
+    retracts = [(url, payload) for url, payload in posted if url.endswith("/theater/retract")]
+    assert retracts and retracts[0][0].endswith("/internal/memory/改名猫娘/theater/retract"), posted
+    assert retracts[0][1].get("theater_character_id") == _CURRENT_ID, retracts
+
+
+def test_rename_after_current_character_admission_carries_id_credential_for_forget(tmp_path, monkeypatch):
+    """遗忘记忆在准入后被改名重绑：最终遗忘请求必须带 id 凭据。"""
+
+    manager = _RenamableCurrentManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    posted: list[tuple[str, dict]] = []
+
+    async def post(url, **kwargs):
+        posted.append((unquote(url), kwargs.get("json") or {}))
+        return SimpleNamespace(
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"ok": True, "forget_marker": "renamed_forget_marker"},
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    original_pending = numeric_theater_router.NumericV2ArchiveStore.pending_retract_intents
+
+    def pending_then_rename(store, **kwargs):
+        manager.current_name = "改名猫娘"
+        return original_pending(store, **kwargs)
+
+    with client:
+        monkeypatch.setattr(
+            numeric_theater_router.NumericV2ArchiveStore,
+            "pending_retract_intents",
+            pending_then_rename,
+        )
+        forgotten = client.post(
+            f"{_BASE}/memory/forget",
+            json={"story_id": _STORY_ID, "character_id": _CURRENT_ID},
+        )
+
+    assert forgotten.status_code == 200, forgotten.text
+    forgets = [(url, payload) for url, payload in posted if url.endswith("/theater/forget")]
+    assert forgets and forgets[0][0].endswith("/internal/memory/改名猫娘/theater/forget"), posted
+    assert forgets[0][1].get("theater_character_id") == _CURRENT_ID, forgets
 
 
 def test_ordinary_start_does_not_become_a_cast_start_when_character_switches_during_opening(
