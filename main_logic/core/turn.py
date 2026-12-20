@@ -1567,18 +1567,11 @@ class TurnMixin:
             and active_request_id is not None
         )
 
+        coordinator = ReplyTurnCoordinator.for_manager(self)
+
         def may_clear_shared_output() -> bool:
-            # Legacy / proactive callbacks have no request owner and keep their
-            # historical global-clear behavior. Request-bound callbacks may
-            # mutate shared TTS/queue state only while their owner is current.
-            # A reply whose close was taken over owns nothing any more, with
-            # or without a request id to tell it so.
-            return (
-                not request_has_owner
-                or self._active_text_request_id == active_request_id
-            ) and (
-                reply_turn is None
-                or (self._reply_turn_is_current(reply_turn) and not reply_turn.taken_over)
+            return coordinator.owns_discard_output(
+                reply_turn, active_request_id, request_bound=request_has_owner,
             )
 
         logger.warning(f"[{self.lanlan_name}] 响应异常已丢弃 (reason={reason}, attempt={attempt}/{max_attempts}, will_retry={will_retry})")
@@ -1700,7 +1693,12 @@ class TurnMixin:
         # this one over in it may already be feeding the TTS pipeline (the
         # taker clears what this reply left there itself).
         if owns_shared_output and may_clear_shared_output():
-            await self._finish_tts_clear(tts_interrupt)
+            if reply_turn is None:
+                await self._finish_tts_clear(tts_interrupt)
+            else:
+                # The pending request can start generating while the discard
+                # waits for the cache lock. Recheck under that lock as well.
+                await self._finish_tts_clear(tts_interrupt, still_owned=may_clear_shared_output)
             if discarded_sid and discarded_sid == self.current_speech_id and may_clear_shared_output():
                 self._tts_retry_waiting_for_text = discarded_sid if will_retry else None
 

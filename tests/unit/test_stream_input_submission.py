@@ -424,3 +424,158 @@ async def test_interleaved_text_delivers_each_visible_reply_under_its_own_reques
     assert pending_reply.request_id == "req-B"
     assert manager._active_text_request_id is None
     assert manager._open_reply_turn is None
+
+
+@pytest.mark.parametrize("second", ["cancel", "submit"])
+@pytest.mark.parametrize("guard", ["retry", "truncated", "too_long"])
+async def test_live_discard_owns_recovery_while_a_newer_request_is_only_preparing(
+    monkeypatch, guard, second,
+):
+    import json
+    from tests.unit.test_offline_reply_ownership import _LONG_BODY, _system, _text, _wire_text_path
+
+    session, manager, notes = _wire_text_path(monkeypatch)
+    del manager.send_lanlan_response
+    session.on_text_delta = manager.handle_text_data
+    session.enable_response_guard = True
+    session.max_response_rerolls = 1 if guard == "retry" else 0
+    manager._get_text_guard_max_length = lambda: 8
+    manager.use_tts = True
+    manager.send_status = AsyncMock()
+    ready = {name: asyncio.Event() for name in ("A", "B")}
+    release = {name: asyncio.Event() for name in ("A", "B")}
+
+    async def decide(text):
+        ready[text].set()
+        await release[text].wait()
+        return False
+
+    manager._focus_inline_decision = decide
+    body = _LONG_BODY
+    session.script = [[_text(body), _text("", "stop")]]
+    if guard == "retry":
+        session.script.append([_text("ok"), _text("", "stop")])
+    session.script.append([_text("next"), _text("", "stop")])
+    discard = manager.handle_response_discarded
+    owners = []
+
+    async def checked(*args, **kwargs):
+        owner = kwargs["reply_turn"]
+        owners.append((owner, session._active_reply_owner, manager._active_text_request_id))
+        if guard == "truncated":
+            # The current client normally commits a readable prefix directly.
+            # Exercise the explicit truncation callback on this same live generation.
+            args = (*args[:4], '{"code":"RESPONSE_LENGTH_TRUNCATED","text":"你好。"}')
+        await discard(*args, **kwargs)
+
+    manager.handle_response_discarded = checked
+    async with asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(manager.stream_data({"input_type": "text", "data": "A", "request_id": "a"}))
+        await asyncio.wait_for(ready["A"].wait(), timeout=3)
+        later = tasks.create_task(manager.stream_data({"input_type": "text", "data": "B", "request_id": "b"}))
+        await asyncio.wait_for(ready["B"].wait(), timeout=3)
+        release["A"].set()
+        await asyncio.wait_for(first, timeout=3)
+        assert manager._active_text_request_id == "b"
+        assert manager._open_reply_turn.request_id == "b"
+        if second == "submit":
+            release["B"].set()
+        else:
+            later.cancel()
+
+    manager.send_status.assert_not_awaited()
+    assert len(owners) == 1
+    reply, live, reserved = owners[0]
+    assert reply is live and reply.request_id == "a" and reserved == "b"
+    notices = [m for m in manager.websocket.sent if m["type"] == "response_discarded"]
+    assert [m["request_id"] for m in notices] == ["a"]
+    assert notices[0]["will_retry"] == (guard == "retry")
+    assert [m["data"] for m in manager.sync_message_queue.messages if m["type"] == "system"].count(
+        "response_discarded_clear"
+    ) == 1
+    if guard != "retry":
+        payload = json.loads(notices[0]["message"])
+        assert payload["code"] == ("RESPONSE_LENGTH_TRUNCATED" if guard == "truncated" else "RESPONSE_TOO_LONG")
+    published = manager.websocket.sent[manager.websocket.sent.index(notices[0]) + 1:]
+    answer = [m for m in published if m["type"] == "gemini_response" and m.get("request_id") == "a"]
+    assert {m["turn_id"] for m in answer} == {reply.speech_id}
+    recovered = "".join(m["text"] for m in answer)
+    assert recovered and recovered != body
+    assert notes[0] == recovered
+    if guard == "retry":
+        assert recovered == "ok"
+    if guard == "truncated":
+        assert recovered == "你好。"
+    assert [m["request_id"] for m in _system(manager) if m["data"] == "turn end"] == (
+        ["a", "b"] if second == "submit" else ["a"]
+    )
+    assert manager._active_text_request_id is None
+
+
+@pytest.mark.parametrize("boundary", ["handle_response_discarded", "_finish_tts_clear"])
+async def test_late_discard_from_displaced_generator_cannot_recover_over_new_text(monkeypatch, boundary):
+    from tests.unit.test_offline_reply_ownership import _LONG_BODY, _system, _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    del manager.send_lanlan_response
+    session.on_text_delta = manager.handle_text_data
+    session.enable_response_guard = True
+    session.max_response_rerolls = 0
+    manager._get_text_guard_max_length = lambda: 8
+    manager.use_tts = True
+    paused, resume = asyncio.Event(), asyncio.Event()
+    discard = getattr(manager, boundary)
+    first_ready, second_ready = asyncio.Event(), asyncio.Event()
+    start_first, start_second = asyncio.Event(), asyncio.Event()
+    newer_live, finish = asyncio.Event(), asyncio.Event()
+
+    async def decide(text):
+        if text == "A":
+            first_ready.set()
+            await start_first.wait()
+        else:
+            second_ready.set()
+            await start_second.wait()
+        return False
+
+    async def wait_discard(*args, **kwargs):
+        paused.set()
+        await resume.wait()
+        await discard(*args, **kwargs)
+
+    async def park_newer():
+        newer_live.set()
+        await finish.wait()
+
+    manager._focus_inline_decision = decide
+    session.script = [[_text(_LONG_BODY), _text("", "stop")], [_text("next!"), park_newer, _text("", "stop")]]
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(manager.stream_data({"input_type": "text", "data": "A", "request_id": "a"}))
+        await first_ready.wait()
+        tasks.create_task(manager.stream_data({"input_type": "text", "data": "B", "request_id": "b"}))
+        await second_ready.wait()
+        setattr(manager, boundary, wait_discard)
+        start_first.set()
+        await paused.wait()
+        start_second.set()
+        await newer_live.wait()
+        assert session._active_reply_owner.request_id == "b"
+        sid = manager.current_speech_id
+        manager.tts_pending_chunks.append((sid, "keep"))
+        manager._tts_done_pending_until_ready = True
+        resume.set()
+        await first
+        assert (sid, "keep") in manager.tts_pending_chunks
+        assert manager._tts_done_pending_until_ready
+        assert manager.current_speech_id == sid
+        assert manager._active_text_request_id == "b"
+        finish.set()
+
+    # At the later boundary the original notice already landed before B started.
+    notices = [m for m in manager.websocket.sent if m["type"] == "response_discarded"]
+    assert [m["request_id"] for m in notices] == (["a"] if boundary == "_finish_tts_clear" else [])
+    assert sum(m.get("data") == "response_discarded_clear" for m in manager.sync_message_queue.messages) == len(notices)
+    assert all(m["request_id"] == "b" for m in manager.websocket.sent if m["type"] == "gemini_response")
+    assert [(m["data"], m.get("request_id")) for m in _system(manager)] == [
+        ("turn abandoned", "a"), ("turn end", "b"),
+    ]

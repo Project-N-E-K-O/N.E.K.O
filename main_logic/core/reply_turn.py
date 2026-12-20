@@ -613,6 +613,32 @@ class ReplyTurnCoordinator(SessionCollaborator):
                 if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
                     schedule_flush()
 
+    def _generating_reply(self) -> _ReplyTurn | None:
+        """The client's producer can still own A while the host prepares B."""
+        session = getattr(self._host, "session", None)
+        owner = getattr(session, "_active_reply_owner", None)
+        if isinstance(owner, _ReplyTurn) and owner.session is session:
+            return owner
+        return None
+
+    def owns_discard_output(self, reply_turn, request_id, *, request_bound: bool) -> bool:
+        host = self._host
+        if reply_turn is not None:
+            if reply_turn.taken_over or reply_turn.turn_ended or not host._reply_turn_is_current(reply_turn):
+                return False
+            generating = self._generating_reply()
+            if generating is not None:
+                # Output belongs to the live producer, not the pending request.
+                # A different speaker can take the audio without replacing the
+                # client, so also check the reply's own speech id.
+                return (
+                    generating is reply_turn
+                    and (not request_bound or reply_turn.request_id == request_id)
+                    and self.same_reply_speech(reply_turn.speech_id)
+                )
+        # Legacy callbacks and clients without a bound generation.
+        return not request_bound or host._active_text_request_id == request_id
+
     def _carry_reply_turn(self, previous_speech_id: str | None, *, reply_in_progress: bool = False) -> None:
         """Move the open reply onto the speech id that just replaced ``previous_speech_id``.
 
@@ -626,6 +652,8 @@ class ReplyTurnCoordinator(SessionCollaborator):
 
         host = self._host
         reply_turn = getattr(host, "_open_reply_turn", None)
+        if reply_turn is None or reply_turn.speech_id != previous_speech_id:
+            reply_turn = self._generating_reply()
         moved_open_reply = reply_turn is not None and reply_turn.speech_id == previous_speech_id
         if moved_open_reply:
             reply_turn.speech_id = host.current_speech_id
