@@ -281,8 +281,8 @@ The user binds each usage to a model in N.E.K.O. A model call easily exceeds the
 
 ### Activity
 
-- A `get_os_activity_snapshot(include_window=True, include_privacy=True, timeout=...)`: Reads OS activity snapshot through system signals. Use for context-aware plugins that need foreground/idle/privacy state.
-- A `OsActivitySnapshot`: Dataclass snapshot returned by activity helpers. Use for typed inspection of activity state.
+- A `await get_os_activity_snapshot(source, *, now=None)`: Async helper that reads the narrow OS activity view from host system signals (respecting global privacy mode automatically; `source` identifies the caller and optional `now` is reserved for timestamp overrides). Returns an `OsActivitySnapshot` with foreground category, idle seconds, and privacy state.
+- A `OsActivitySnapshot`: Frozen dataclass snapshot (`os_signals_available`, `foreground_category`, `system_idle_seconds`, `privacy_state`: `"visible" | "private" | "unavailable"`) returned by `get_os_activity_snapshot(...)`. Use for typed inspection of activity state.
 
 ## Push Message
 

@@ -62,13 +62,71 @@ _SDK_CONTEXT_METHOD_NAMES = (
 )
 
 
-class _HostContextProtocol(Protocol):
+class _HostModelGatewayContextProtocol(Protocol):
+    """Host-injected credentials and lifecycle flag consumed by ``PluginModels``."""
+
+    _model_gateway_base_url: str
+    _model_gateway_token: str
+    _model_gateway_closed: bool
+
+
+class _HostServiceContextProtocol(Protocol):
+    """Host-injected managed service fields consumed by ``PluginServiceFacade``."""
+
+    _service_enabled: bool
+    _service_websocket: bool
+    _service_token: str
+    _service_host_base_url: str
+    _service_public_path: str
+    _service_permission_checks_disabled: bool
+    _service_startup_ok: bool
+
+
+class _HostImageUploadContextProtocol(Protocol):
+    """Host-private temporary image upload hooks consumed by ``PluginImages``."""
+
+    def _ensure_image_upload_available(self) -> None: ...
+
+    async def _upload_image(
+        self,
+        data: bytes,
+        *,
+        mime: str,
+        deadline: float | None = None,
+        timeout: float,
+    ) -> dict[str, object]: ...
+
+
+class _HostReplyTailContextProtocol(Protocol):
+    """Optional host-injected base URLs consumed by ``ReplyTailClient`` before config fallback."""
+
+    _main_server_base_url: str | None
+    _plugin_server_base_url: str | None
+
+
+class _HostContextProtocol(
+    _HostModelGatewayContextProtocol,
+    _HostServiceContextProtocol,
+    _HostImageUploadContextProtocol,
+    Protocol,
+):
     plugin_id: object
     metadata: object
     logger: object
     config_path: object
     bus: object
+    message_queue: Any
     _effective_config: object
+
+    async def _send_request_and_wait_async(
+        self,
+        *,
+        method_name: str,
+        request_type: str,
+        request_data: dict[str, Any],
+        timeout: float,
+        wrap_result: bool = True,
+    ) -> object: ...
 
     async def get_own_config(self, timeout: float = 5.0) -> object: ...
 
