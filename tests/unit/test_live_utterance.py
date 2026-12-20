@@ -1080,7 +1080,7 @@ async def test_disputed_audio_cannot_recover_by_silence_or_unmatched_caption(mon
 
 
 @pytest.mark.asyncio
-async def test_prior_tail_keeps_its_route_without_invalidating_next_game(monkeypatch):
+async def test_drop_prior_tail_without_invalidating_next_game(monkeypatch):
     client, _ = await open_client(monkeypatch)
     first, second = ("game", "1", "a"), ("game", "2", "b")
     route = first
@@ -1214,5 +1214,102 @@ async def test_game_speech_cannot_reuse_a_verified_chat_span_after_exit(monkeypa
             await deliver("same burst", 1100)
         assert recorded == ["ordinary chat"]
         client.on_live_intent.assert_awaited_once_with("ordinary chat")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_game", [False, True])
+@pytest.mark.parametrize("loud", [False, True])
+async def test_unmatched_tail_keeps_the_only_uploaded_source(monkeypatch, exit_game, loud):
+    client, _ = await open_client(monkeypatch)
+    game = ("game", "1", "a")
+    route = game
+    client.get_input_route_identity = lambda: route
+    seen = []
+
+    async def accept(text, *, source_game_route_identity, **_):
+        seen.append(source_game_route_identity)
+        return source_game_route_identity == route
+
+    client.on_input_transcript_with_route = accept
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=loud)
+        await live.handle(caption("first", 100))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_live_intent.reset_mock()
+        if exit_game:
+            route = None
+        await live.handle(caption("tail", 900))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        assert seen == [game, game]
+        if exit_game:
+            client.on_live_intent.assert_not_called()
+        else:
+            client.on_live_intent.assert_awaited_once_with("tail")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loud", [False, True])
+async def test_unmatched_caption_cannot_borrow_an_inflight_frame(monkeypatch, loud):
+    client, _ = await open_client(monkeypatch)
+    route = ("game", "1", "a")
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=loud)
+        await live.handle(caption("first", 100))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_live_intent.reset_mock()
+        client.on_input_transcript_with_route.reset_mock()
+        route = ("game", "2", "b")
+        async with live.updates.lock:
+            sending = asyncio.create_task(_pcm(client, 1, loud=False))
+            await asyncio.sleep(0)
+            assert not sending.done()
+            await live.handle(caption("late tail", 900))
+            await live.dialogue.commit_input()
+        await sending
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("return_audio", ["none", "quiet", "new_speech"])
+async def test_pending_chat_cannot_bridge_a_game_even_with_quiet_audio(monkeypatch, return_audio):
+    client, _ = await open_client(monkeypatch)
+    route = None
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = ("game", "1", "a")
+        await _pcm(client, 8, loud=return_audio != "new_speech")
+        route = None
+        if return_audio != "none":
+            await _pcm(client, 16, loud=False)
+        if return_audio == "new_speech":
+            await _pcm(client, 8, loud=True)
+        offset = 4900 if return_audio == "new_speech" else 300
+        await live.handle(caption("game speech", offset))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
     finally:
         await client.close()

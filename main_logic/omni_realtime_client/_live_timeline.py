@@ -73,41 +73,57 @@ class SpeechTimeline:
                 return span
         return None
 
+    def _dispute_pending(self):
+        self._source_generation += 1
+        for item in self.spans:
+            if item.source_state == "pending":
+                item.source_state = "disputed"
+        return False, None
+
     def claim_route(self, span, captured):
         """A time estimate cannot override the sources recorded at upload."""
         if span is None:
-            # Without a matching recording the latest snapshot alone can
-            # identify a caption only on a single-source connection.
             if self._source_generation:
                 return False, None
-            route = None if captured is Ellipsis else captured
-            if any(s.source_state == "pending" and s.route != route for s in self.spans):
-                return False, None
-            return True, route
+            # Before the first upload, preserve the ingress-only path. After
+            # upload even quiet audio identifies the sole recorded source.
+            if self._source is Ellipsis:
+                return True, None if captured is Ellipsis else captured
+            if captured is not Ellipsis and captured != self._source:
+                # The next route may already be at ingress but not on the wire.
+                return self._dispute_pending()
+            return True, self._source
 
         if span.source_state == "disputed":
             return False, None
+        stale = span.source_generation != self._source_generation
+        conflict = captured is not Ellipsis and captured != span.route
         if span.source_state == "verified":
             # A conflicting tail does not invalidate the newer recording.
-            if span.source_generation != self._source_generation:
+            if stale:
                 return False, None
-            if captured is not Ellipsis and captured != span.route:
+            if conflict:
                 span.source_state = "disputed"
-                self._source_generation += 1
-                return False, None
+                return self._dispute_pending()
             return True, span.route
 
-        # A cough can produce a local span without producing a caption. Check
-        # the entire unclaimed prefix even if fresh PCM supplied a snapshot.
-        pending = [s for s in self.spans if s.source_state == "pending"]
-        prefix = [s for s in pending if s.first_sequence <= span.first_sequence]
-        if (captured is not Ellipsis and captured != span.route) or any(
-            s.route != span.route for s in prefix
-        ):
-            self._source_generation += 1
-            for item in pending:
-                item.source_state = "disputed"
-            return False, None
+        # A quiet game can separate two ordinary-chat spans without adding a
+        # span of its own. Compare the recorded generations, not just routes.
+        prefix = [
+            item for item in self.spans
+            if item.source_state == "pending" and item.first_sequence <= span.first_sequence
+        ]
+        conflict = conflict or any(item.source_generation != span.source_generation for item in prefix)
+        if stale:
+            # A distinct game instance has its own ID for the host to check.
+            # Ordinary chat (None) and a repeated owner cannot identify an old
+            # occurrence. Retire only its prefix, preserving newer recordings.
+            if conflict or span.route is None or span.route == self._source:
+                for item in prefix:
+                    item.source_state = "disputed"
+                return False, None
+        elif conflict:
+            return self._dispute_pending()
         for item in prefix:
             item.source_state = "verified"
         return True, span.route
