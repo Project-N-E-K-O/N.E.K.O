@@ -424,20 +424,33 @@ async def test_gemini_live_one_never_submits_passive_facts_as_user(monkeypatch):
     ],
 )
 async def test_actual_bootstrap_selects_provider_without_changing_saved_config(
-    monkeypatch, provider, default, flag, expected
+    monkeypatch,
+    provider,
+    default,
+    flag,
+    expected,
+    clean_user_data_dir,
+    no_sibling_services,
 ):
     from main_logic.core.client_bootstrap import ClientBootstrapCoordinator
+    from utils.config_manager import get_config_manager
 
     monkeypatch.setenv(flag, "1")
     host = Mock(core_api_type=provider, lanlan_name="Test")
     host._resolve_realtime_voice.return_value = None
     host._is_livestream_active.return_value = False
     host._voice_proactive_inject_lock = asyncio.Lock()
-    cfg = {
-        "model": default,
-        "api_key": "synthetic",
-        "base_url": "wss://api.openai.com/v1/realtime" if provider == "openai" else "",
-    }
+    manager = get_config_manager("N.E.K.O")
+    manager.config_dir.mkdir(parents=True, exist_ok=True)
+    manager.get_config_path("core_config.json").write_text(
+        json.dumps(
+            {"coreApi": provider, "assistApi": provider, "coreApiKey": "synthetic"}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(manager, "_core_config_cache", None, raising=False)
+    cfg = manager.get_model_api_config("realtime")
+    assert cfg["is_custom"] is False
     client = ClientBootstrapCoordinator(host).create_realtime_client(
         OmniRealtimeClient,
         realtime_config=cfg,
@@ -449,6 +462,17 @@ async def test_actual_bootstrap_selects_provider_without_changing_saved_config(
         assert (client.on_live_delegation is not None) == (provider == "openai")
     finally:
         await client.close()
+
+    custom = ClientBootstrapCoordinator(host).create_realtime_client(
+        OmniRealtimeClient,
+        realtime_config={**cfg, "is_custom": True},
+        tool_definitions=[],
+        noise_reduction_enabled=False,
+    )
+    try:
+        assert custom.model == default
+    finally:
+        await custom.close()
 
     host._is_livestream_active.return_value = True
     streaming = ClientBootstrapCoordinator(host).create_realtime_client(
@@ -1091,3 +1115,15 @@ async def test_live_plaintext_notice_at_voice_start(monkeypatch, base, warn):
         assert notices == ([{"code": "LIVE_PLAINTEXT_CONNECTION"}] if warn else [])
     finally:
         await host._close_owned_session(host.session)
+
+
+@pytest.mark.asyncio
+async def test_live_malformed_prime_frame_is_a_connection_failure(monkeypatch):
+    client, sock = await open_client(monkeypatch)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(sock, "recv", AsyncMock(return_value="{"))
+            with pytest.raises(ConnectionError, match="control frame"):
+                await client.prime_context("passive update", skipped=True)
+    finally:
+        await client.close()

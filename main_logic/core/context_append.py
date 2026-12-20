@@ -527,18 +527,27 @@ class ContextAppendMixin:
         )
         if payload is None:
             return ContextAppendResult(appended=False, reason="invalid_context")
-        pending_needed = (
+        # Standby retains the logical session, but has no socket to accept
+        # even an immediate update. Queue only facts that still need delivery.
+        waiting = payload["lifetime"] != "next_session" and self._waiting_for_context_connection()
+        pending_needed = waiting or (
             payload["timing"] == "when_ready"
             and (
                 not bool(getattr(self, "session_ready", False))
                 or getattr(self, "session", None) is None
-                or (payload["lifetime"] != "next_session" and self._waiting_for_context_connection())
             )
         )
         if pending_needed and payload["lifetime"] == "current_session":
-            payload["_dedup_pending_ready"] = True
+            # Already delivered on this logical session before it went idle.
+            if not (waiting and self._context_append_request_seen(payload)):
+                payload["_dedup_pending_ready"] = True
         request_key = self._context_append_request_key(payload)
-        if self._context_append_request_seen(payload):
+        # A pending item can outlive the bounded request-id cache.
+        queued = waiting and request_key is not None and any(
+            self._context_append_request_key(entry) == request_key
+            for entry in (getattr(self, "pending_context_appends", None) or ())
+        )
+        if queued or self._context_append_request_seen(payload):
             inflight = getattr(self, "_context_append_inflight_results", None)
             if isinstance(inflight, dict) and request_key in inflight:
                 original_result = await asyncio.shield(inflight[request_key])
@@ -550,7 +559,10 @@ class ContextAppendMixin:
                         reason="duplicate_request_id",
                     )
                 return original_result
-            return ContextAppendResult(appended=False, deduped=True, reason="duplicate_request_id")
+            return ContextAppendResult(
+                appended=False, deduped=True, reason="duplicate_request_id",
+                targets=("pending_ready",) if queued else (),
+            )
         reserved_request_id = bool(payload["request_id"])
         inflight_result: asyncio.Future[ContextAppendResult] | None = None
         if reserved_request_id:

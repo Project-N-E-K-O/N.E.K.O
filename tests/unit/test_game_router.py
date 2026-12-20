@@ -9850,3 +9850,36 @@ def test_soccer_pregame_opening_line_non_cjk_locale_allows_cjk_names():
         assert issues == [
             {"field": "openingLine", "reason": "too_long", "actual_length": len(mixed_line), "maximum": 15}
         ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_live_standby_game_context_queued_without_voice_nudge(monkeypatch, _fake_realtime):
+    session = _fake_realtime(model_lower="gpt-live-1.2", delivered=True)
+    queued = SimpleNamespace(appended=True, deduped=False, targets=("pending_ready",))
+    mgr = _FakeRealtimeManager(session, append_context_result=queued)
+    _gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
+
+    with reset_game_route_state():
+        state = gr_runtime._activate_game_route("example-game", "context-session", "Lan")
+        state["_sdk_route_instance_id"] = "context-route"
+        context = await gr_runtime.game_realtime_context(
+            "example-game",
+            _FakeRequest({
+                "lanlan_name": "Lan",
+                "session_id": "context-session",
+                "sdk_route_instance_id": "context-route",
+                "source": "game_event",
+                "currentState": {"phase": "active"},
+                "pendingItems": [{"type": "game_event", "kind": "phase-changed"}],
+            }),
+        )
+
+    summary = await gr_runtime._deliver_postgame_to_realtime(
+        mgr,
+        {"game_type": "soccer", "session_id": "match_1", "lanlan_name": "Lan", "ended_at": "100.0"},
+        {"trigger_voice": True},
+    )
+    for result in (context, summary):
+        assert result["ok"] and result["context_queued"] and not result["context_injected"]
+    assert not summary["nudge_scheduled"] and not mgr.voice_nudge_calls

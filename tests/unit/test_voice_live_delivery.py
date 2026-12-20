@@ -730,8 +730,9 @@ async def test_native_delivery_result_requires_a_successful_frame(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retry", [False, True])
 @pytest.mark.parametrize("lifetime", ["current_session", "session_family"])
+@pytest.mark.parametrize("timing", ["when_ready", "now"])
 async def test_live_wake_drains_context_before_pcm_and_replays_failed_batch(
-    monkeypatch, retry, lifetime
+    monkeypatch, retry, lifetime, timing
 ):
     from main_logic.core.context_append import ContextAppendMixin
     from main_logic.core.live_activation import defer_live_start, resume_live
@@ -758,7 +759,7 @@ async def test_live_wake_drains_context_before_pcm_and_replays_failed_batch(
     kwargs = dict(
         source="game.realtime_context",
         role="system",
-        timing="when_ready",
+        timing=timing,
         lifetime=lifetime,
     )
     original_prime = client.prime_context
@@ -782,6 +783,8 @@ async def test_live_wake_drains_context_before_pcm_and_replays_failed_batch(
             await host.append_context(**kwargs, text="second", request_id="2")
         ).targets == ("pending_ready",)
         assert client.ws is None
+        duplicate = await host.append_context(**kwargs, text="second", request_id="2")
+        assert duplicate.deduped and duplicate.targets == ("pending_ready",)
         if retry:
             assert not await resume_live(host, client, None)
             assert client.waiting_for_voice_activation and sock.closed
@@ -805,6 +808,11 @@ async def test_live_wake_drains_context_before_pcm_and_replays_failed_batch(
         assert (
             await host.append_context(**kwargs, text="first", request_id="1")
         ).deduped
+        await client.close()
+        client.waiting_for_voice_activation = True
+        delivered = await host.append_context(**kwargs, text="first", request_id="1")
+        assert delivered.deduped and not delivered.targets
+        assert not host.pending_context_appends
     finally:
         await client.close()
 
@@ -1251,3 +1259,146 @@ async def test_live_timed_out_tts_id_cannot_confirm_following_notice(monkeypatch
             request.cancel()
         await asyncio.gather(*requests, return_exceptions=True)
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", ["create", "prepare", "retry_create", "retry_prepare"]
+)
+async def test_live_activation_setup_failure_releases_open_connection(
+    monkeypatch, failure
+):
+    from main_logic.voice_input.activation import ActivationState
+    from tests.support.asr_fakes import _CoreActivationFactory
+    from tests.unit.test_voice_readiness_control import manager, retry_message, cleanup
+
+    host = manager()
+    host.is_active = True
+    host.session, sock = await open_client(monkeypatch)
+    factory = _CoreActivationFactory()
+    factory.enforce = True
+    create = factory.create
+
+    def fail(*args, **kwargs):
+        if failure.endswith("create"):
+            raise RuntimeError("synthetic")
+        runtime = create(*args, **kwargs)
+        runtime.prepare = AsyncMock(side_effect=RuntimeError("synthetic"))
+        return runtime
+
+    factory.create = fail
+    try:
+        await host.set_voice_session_activation_factory(
+            factory, activation_generation="profile", activation_required=True
+        )
+        if failure.startswith("retry"):
+            result = await host._handle_voice_identity_control(
+                retry_message(host), connection_id="producer-a"
+            )
+            assert not result["ok"]
+        else:
+            await host._route_microphone_audio(b"\xd0\x07" * 160, sample_rate_hz=16000)
+        async with asyncio.timeout(3):
+            while host._core_asr_cleanup_tasks:
+                await asyncio.gather(*tuple(host._core_asr_cleanup_tasks))
+        assert host._voice_session_activation_status[1] is ActivationState.UNAVAILABLE
+        assert host._voice_session_activation_runtime is None
+        assert host._voice_session_activation_degraded
+        assert sock.closed and host.session.ws is None
+        assert host.session.waiting_for_voice_activation
+        assert [e["type"] for e in sock.sent] == ["session.start", "session.close"]
+    finally:
+        await cleanup(host)
+        await host.session.close()
+
+
+@pytest.mark.asyncio
+async def test_live_late_activation_cleanup_leaves_recovered_gate_alone(monkeypatch):
+    from main_logic.voice_input.activation import ActivationState
+    from tests.support.asr_fakes import _Runtime
+
+    host = _Runtime()
+    host.is_active = True
+    host._asr_route_mode = "native"
+    host.session, sock = await open_client(monkeypatch)
+    generation = host._capture_voice_session_activation_generation()
+    failed = SimpleNamespace(
+        prepare=AsyncMock(side_effect=RuntimeError("synthetic")),
+        mark_unavailable=AsyncMock(),
+        close=AsyncMock(),
+    )
+    host._voice_session_activation_runtime = failed
+    try:
+        async with host._core_voice_session_swap_lock:
+            await host._prepare_voice_session_activation_runtime(failed, generation)
+            assert host._voice_session_activation_degraded
+            tasks = tuple(host._core_asr_cleanup_tasks)
+            assert tasks
+            host._voice_session_activation_runtime = SimpleNamespace(
+                state=ActivationState.ACTIVE
+            )
+            host._voice_session_activation_degraded = False
+        await asyncio.wait_for(asyncio.gather(*tasks), 1)
+        assert not sock.closed and not host.session.waiting_for_voice_activation
+    finally:
+        await host.session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("speech", "end"), [("嗯", 300), ("等一下，先说另一件事", 1600)]
+)
+async def test_live_native_overlap_leaves_playback_to_provider(
+    monkeypatch, speech, end
+):
+    client, socket = await open_client(monkeypatch)
+    live = client.ws
+    now = [0.0]
+    live.dialogue.clock = lambda: now[0]
+    frame = {"type": "session.output_audio.delta", "delta": "AQI="}
+    try:
+        await live.handle(frame)
+        first_epoch = client._turn_epoch
+        incoming = caption(speech, 200)
+        incoming["end_ms"] = end
+        await live.handle(incoming)
+        await live.handle(frame)
+        assert client._turn_epoch == first_epoch
+        client.on_new_message.assert_awaited_once()
+        assert client.on_audio_delta.await_count == 2
+        client.on_audio_done.assert_not_awaited()
+
+        # A natural quiet gap still closes the reply exactly once.
+        now[0] += 3
+        await live.dialogue.settle()
+        client.on_input_transcript.assert_awaited_once_with(speech)
+        client.on_audio_done.assert_awaited_once()
+        client.on_response_done.assert_awaited_once()
+        await live.handle(frame)
+        assert client.on_new_message.await_count == 2
+        assert client._turn_epoch != first_epoch
+        await client.handle_interruption()
+        await live.handle(frame)
+        assert client.on_audio_delta.await_count == 3
+        assert [event["type"] for event in socket.sent] == ["session.start"]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_standby_dedup_survives_request_cache_eviction():
+    from main_logic.core.context_append import ContextAppendMixin
+
+    host = ContextAppendMixin()
+    host.session = SimpleNamespace(
+        supports_deferred_context=True, waiting_for_voice_activation=True
+    )
+    host.session_ready = True
+    summary = dict(
+        source="game.postgame", role="system", text="summary", request_id="game-1"
+    )
+    assert (await host.append_context(**summary)).targets == ("pending_ready",)
+    host._context_append_request_ids.clear()
+    retried = await host.append_context(**summary)
+    assert retried.deduped and retried.targets == ("pending_ready",)
+    assert len(host.pending_context_appends) == 1

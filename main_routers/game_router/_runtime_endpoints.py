@@ -1200,6 +1200,17 @@ async def _game_realtime_context_impl(game_type: str, request: Request):
             "lanlan_name": lanlan_name,
         }
 
+    if "pending_ready" in getattr(append_result, "targets", ()):
+        return {
+            "ok": True,
+            "lanlan_name": lanlan_name,
+            "context_injected": False,
+            "context_queued": True,
+            "reason": "pending_ready",
+            "bytes": len(text),
+            "items": len(data.get("pendingItems") or []),
+        }
+
     _rt.logger.info("🎮 Realtime 上下文已注入: game=%s lanlan=%s bytes=%d", game_type, lanlan_name, len(text))
     _rt._append_game_session_debug_log(
         game_type,

@@ -1112,6 +1112,18 @@ async def _deliver_postgame_to_realtime(
             "reason": getattr(append_result, "reason", None) or "context_inject_failed",
         }
 
+    if "pending_ready" in getattr(append_result, "targets", ()):
+        return {
+            "ok": True,
+            "mode": "realtime",
+            "action": "context",
+            "context_injected": False,
+            "context_queued": True,
+            "nudge_scheduled": False,
+            "reason": "pending_ready",
+            "bytes": len(text),
+        }
+
     active_log.info(
         "🎮 赛后 Realtime 上下文已注入: game=%s session=%s lanlan=%s bytes=%d",
         archive.get("game_type"),

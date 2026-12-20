@@ -239,16 +239,19 @@ class LiveConnection:
     async def read_prime_receipts(self, done):
         """No listener yet. Process control frames only, never pre-promote audio."""
         while not done.done() and self.current():
-            event = json.loads(await self.socket.recv())
-            if not isinstance(event, dict) or event.get("type") not in (
-                "session.thinking.appended",
-                "session.commentary.appended",
-                "session.usage.updated",
-                "session.closed",
-                "error",
-            ):
-                raise ConnectionError("Unexpected output while priming Live context")
-            await self.handle(event)
+            try:
+                event = json.loads(await self.socket.recv())
+                if not isinstance(event, dict) or event.get("type") not in (
+                    "session.thinking.appended",
+                    "session.commentary.appended",
+                    "session.usage.updated",
+                    "session.closed",
+                    "error",
+                ):
+                    raise ConnectionError("Unexpected output while priming Live context")
+                await self.handle(event)
+            except ValueError:
+                raise ConnectionError("Invalid Live control frame while priming") from None
         if not done.done():
             done.set_result(False)
 

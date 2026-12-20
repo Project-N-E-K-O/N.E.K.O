@@ -1165,7 +1165,9 @@ async def _route_microphone_audio(
                     ),
                 )
             except Exception:
-                self._voice_session_activation_degraded = True
+                from .asr_activation import detach_failed_activation
+
+                detach_failed_activation(self)
                 _asr_facade.logger.warning(
                     "[%s] voice-session activation runtime creation failed",
                     self.lanlan_name,
