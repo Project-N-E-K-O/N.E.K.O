@@ -1110,6 +1110,7 @@ async def _deliver_postgame_to_realtime(
                 ordering_key=postgame_request_id,
                 deferred_guard=deferred_guard,
                 metadata={
+                    "game_route_activation_id": (source_state or {}).get("_route_activation_id"),
                     "game_type": archive.get("game_type"),
                     "lanlan_name": archive.get("lanlan_name"),
                     "kind": "postgame",

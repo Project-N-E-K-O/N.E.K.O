@@ -200,7 +200,7 @@ class _ResponseMixin(
                 raise RuntimeError("Live announcement unavailable")
             return
         if self._is_gemini:
-            if skipped and self.model.removeprefix("models/") == "gemini-live-1":
+            if skipped and self._gemini_live_one_model:
                 # A passive handoff must not elicit a synthetic user turn on
                 # older Bidi SDKs. The host retains the original session on error.
                 update = getattr(self._gemini_session, "send_context_update", None)
@@ -296,7 +296,7 @@ class _ResponseMixin(
             if not instructions or not instructions.strip():
                 logger.info("Gemini: skipping empty content in create_response")
                 return
-            if skipped and self.model.removeprefix("models/") == "gemini-live-1":
+            if skipped and self._gemini_live_one_model:
                 return await self.prime_context(instructions, skipped=True)
             await self._create_response_gemini_with_skip_guard(
                 instructions,

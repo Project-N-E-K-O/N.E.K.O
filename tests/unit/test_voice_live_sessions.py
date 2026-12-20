@@ -396,8 +396,9 @@ async def test_live_interruption_and_explicit_input_never_create_realtime_events
 
 
 @pytest.mark.asyncio
-async def test_gemini_live_one_never_submits_passive_facts_as_user(monkeypatch):
-    client = make_client("gemini-live-1", "gemini")
+@pytest.mark.parametrize("model", ["gemini-live-1", "models/gemini-live-1"])
+async def test_gemini_live_one_never_submits_passive_facts_as_user(monkeypatch, model):
+    client = make_client(model, "gemini")
     session = SimpleNamespace(send_client_content=AsyncMock())
     client._gemini_session = session
     client.instructions = "persona"

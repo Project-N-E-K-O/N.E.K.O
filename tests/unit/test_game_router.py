@@ -9997,7 +9997,10 @@ async def test_gemini_standby_attaches_only_latest_summary_once(monkeypatch, _fa
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["realtime", "postgame"])
-async def test_live_game_retry_cannot_restore_or_claim_a_replaced_update(monkeypatch, _fake_realtime, source):
+@pytest.mark.parametrize("new_connection", [False, True])
+async def test_live_game_retry_cannot_restore_or_claim_a_replaced_update(
+    monkeypatch, _fake_realtime, source, new_connection,
+):
     mgr, session = _waiting_game_manager(monkeypatch, _fake_realtime)
 
     async def submit(request_id):
@@ -10006,14 +10009,14 @@ async def test_live_game_retry_cannot_restore_or_claim_a_replaced_update(monkeyp
                 "example-game",
                 _FakeRequest({
                     "lanlan_name": "Lan", "session_id": "match",
-                    "sdk_route_instance_id": "first", "source": "game_event",
+                    "sdk_route_instance_id": state["_sdk_route_instance_id"], "source": "game_event",
                     "state": {"phase": request_id}, "request_id": request_id,
                 }),
             )
         return await gr_runtime._deliver_postgame_to_realtime(
             mgr,
             {"game_type": "example-game", "session_id": "match", "lanlan_name": "Lan",
-             "ended_at": "100" if request_id == "old" else "101", "summary": request_id},
+             "ended_at": {"old": "100", "new": "101", "latest": "102"}[request_id], "summary": request_id},
             {"trigger_voice": True}, source_state=state,
         )
 
@@ -10025,6 +10028,16 @@ async def test_live_game_retry_cannot_restore_or_claim_a_replaced_update(monkeyp
         for value in ["old", "new"]:
             result = await submit(value)
             assert result["context_queued"]
+        if new_connection:
+            # The game and role continue after replacing the voice client.
+            assert await mgr._flush_context_at_voice_activation(lambda: True)
+            session.waiting_for_voice_activation = False
+            original = session
+            session = _fake_realtime(model_lower="gpt-live-1.2")
+            session.supports_deferred_context = session.waiting_for_voice_activation = True
+            mgr.session = session
+            assert (await submit("latest"))["context_queued"]
+            assert len(original.prime_context_calls) == 1
         for awake in [False, True]:
             if awake:
                 flushed = await mgr._flush_context_at_voice_activation(lambda: True)
@@ -10035,4 +10048,16 @@ async def test_live_game_retry_cannot_restore_or_claim_a_replaced_update(monkeyp
             assert not previous["context_injected"] and not previous["context_queued"]
             assert not mgr.voice_nudge_calls
         assert len(session.prime_context_calls) == 1
-        assert "new" in session.prime_context_calls[0][0]
+        assert ("latest" if new_connection else "new") in session.prime_context_calls[0][0]
+
+        # Even the same public game/session/request IDs can be used in a
+        # genuinely new match. The previous game's tombstone must not apply.
+        state = gr_runtime._activate_game_route("example-game", "match", "Lan")
+        state["_sdk_route_instance_id"] = "second"
+        if source == "postgame":
+            state["game_route_active"] = False
+        session.waiting_for_voice_activation = True
+        assert (await submit("old"))["context_queued"]
+        assert await mgr._flush_context_at_voice_activation(lambda: True)
+        assert len(session.prime_context_calls) == 2
+        assert "old" in session.prime_context_calls[-1][0]

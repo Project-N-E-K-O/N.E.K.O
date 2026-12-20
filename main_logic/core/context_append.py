@@ -73,14 +73,24 @@ class ContextAppendMixin:
         source = str(payload.get("source") or "").strip()
         lifetime = str(payload.get("lifetime") or "current_session").strip().lower()
         if lifetime == "current_session":
+            key = (source, request_id, lifetime)
+            if source in _WAKE_GAME_SOURCES:
+                # A match outlives a voice client, but a rematch can reuse
+                # every public identifier. Only the route owner knows its
+                # activation ID. Keep supersession scoped to that match.
+                activation = (payload.get("metadata") or {}).get("game_route_activation_id")
+                if isinstance(activation, str) and activation:
+                    key += (activation,)
+                    if payload.get("_dedup_superseded"):
+                        return (*key, "superseded")
             if payload.get("_dedup_superseded"):
-                return (source, request_id, lifetime, id(getattr(self, "session", None)), "superseded")
+                return (*key, id(getattr(self, "session", None)), "superseded")
             if payload.get("_dedup_pending_ready"):
-                return (source, request_id, lifetime, "pending_ready")
+                return (*key, "pending_ready")
             session_id = payload.get("_dedup_session_id")
             if session_id is None:
                 session_id = id(getattr(self, "session", None))
-            return (source, request_id, lifetime, session_id)
+            return (*key, session_id)
         return (source, request_id, lifetime)
 
     def _context_append_durable_cache_key(self, payload: Mapping[str, Any]) -> tuple[Any, ...] | None:

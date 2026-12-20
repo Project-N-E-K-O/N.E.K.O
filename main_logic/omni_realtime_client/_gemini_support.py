@@ -178,6 +178,12 @@ def _emit_gemini_import_diagnostic(import_error) -> None:
 
 
 class _GeminiMixin:
+    @property
+    def _gemini_live_one_model(self) -> bool:
+        """Only an explicit Live 1 model selects the new Bidi behavior."""
+        model = getattr(self, "model", None)
+        return isinstance(model, str) and model.lower().removeprefix("models/") == "gemini-live-1"
+
     def _tools_for_gemini_live(self) -> List[Any]:
         """Gemini Live SDK ``tools`` config — list of ``types.Tool``.
         Returns ``[]`` if no tools so caller can decide to keep the
@@ -199,7 +205,7 @@ class _GeminiMixin:
 
         try:
             # Create the Gemini client.
-            minimal = self.model.removeprefix("models/") == "gemini-live-1"
+            minimal = self._gemini_live_one_model
             self._gemini_client = genai.Client(
                 api_key=self.api_key, http_options={"api_version": "v1beta" if minimal else "v1alpha"},
             )

@@ -734,6 +734,8 @@ async def test_clear_character_persona_selection_closes_original_session_when_re
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_update_catgirl_voice_id_ends_active_session_without_reload_page():
+    from main_routers.characters_router._card_identity import legacy_card_revision
+
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -745,6 +747,9 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
         characters = config_manager.load_characters()
         characters["猫娘"][current_name].setdefault("_reserved", {})["voice_id"] = "old-voice"
         config_manager.save_characters(characters)
+        before = config_manager.load_characters()["猫娘"][current_name]
+        card_id = before["_reserved"]["character_id"]
+        previous_revision = legacy_card_revision(before)
 
         current_session = SimpleNamespace(
             is_active=True,
@@ -786,7 +791,21 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
                     _DummyRequest({"voice_id": "new-voice"}),
                 )
 
-        assert result == {"success": True, "session_restarted": True, "voice_id_changed": True}
+        saved = config_manager.load_characters()["猫娘"][current_name]
+        assert saved["_reserved"]["character_id"] == card_id
+        assert saved["_reserved"]["voice_id"] == "new-voice"
+        new_revision = legacy_card_revision(saved)
+        assert new_revision != previous_revision
+        assert result == {
+            "success": True,
+            "session_restarted": True,
+            "voice_id_changed": True,
+            "delete_snapshot": {
+                "character_id": card_id,
+                "previous_revision": previous_revision,
+                "delete_revision": new_revision,
+            },
+        }
         reload_notice.assert_not_awaited()
         current_session.send_session_ended_by_server.assert_awaited_once_with()
         current_session.end_session.assert_awaited_once_with(by_server=True)

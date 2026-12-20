@@ -511,10 +511,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._turn_admission_lock = (
             asyncio.Lock() if self._is_openai_live else turn_admission_lock or asyncio.Lock()
         )
-        gemini_live_one = (
-            self._is_gemini and self._model_lower.removeprefix("models/") == "gemini-live-1"
-            and not livestream_mode
-        )
+        gemini_live_one = self._is_gemini and self._gemini_live_one_model and not livestream_mode
         self.supports_activation_standby = self._is_openai_live or gemini_live_one
         # SDKs without context updates can still hand off a complete snapshot.
         self.seed_swap_ready_in_setup = gemini_live_one

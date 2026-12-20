@@ -183,18 +183,22 @@ async def stage_passive_on_wake(host, session, cutoff, claims):
     # Stay claimed until all wake writes have settled. A disconnect during a
     # later game update closes this socket and must preserve the whole batch.
     claims.callback(host._release_swap_prime_passive_claims, selected)
-    ready, text = host._render_claimed_passive_callbacks_for_swap_prime(
-        selected, waking_session=session
-    )
-    if not text or loop.time() >= cutoff:
-        return []
     try:
+        ready, text = host._render_claimed_passive_callbacks_for_swap_prime(
+            selected, waking_session=session
+        )
+        if not text or loop.time() >= cutoff:
+            return []
         async with asyncio.timeout_at(cutoff):
             await session.prime_context(text, skipped=True)
-    except (TimeoutError, RuntimeError):
-        # No receipt: keep the original for a natural handoff. A lost socket
-        # raises ConnectionError instead so activation can use its one retry.
+        return ready
+    except ConnectionError:
+        # The activation writer can reconnect a lost transport once.
+        raise
+    except Exception as exc:
         if session.ws is None:
             raise ConnectionError("Live connection closed during activation") from None
+        # A local formatting or provider error must not make the audio writer
+        # retry the same optional cue on every frame. No receipt, no dequeue.
+        logger.warning("Live passive cue deferred (%s)", type(exc).__name__)
         return []
-    return ready

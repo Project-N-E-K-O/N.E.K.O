@@ -1165,6 +1165,7 @@ async def _game_realtime_context_impl(game_type: str, request: Request):
                     ordering_key=route_session_id or None,
                     deferred_guard=route_guard,
                     metadata={
+                        "game_route_activation_id": route_state.get("_route_activation_id"),
                         "game_type": game_type,
                         "lanlan_name": lanlan_name,
                         "items": len(data.get("pendingItems") or []),

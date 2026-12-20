@@ -382,7 +382,10 @@ async def _waiting_handoff(monkeypatch, *, parked=False):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["accepted", "expired", "timeout", "replaced"])
+@pytest.mark.parametrize(
+    "outcome",
+    ["accepted", "expired", "timeout", "replaced", "render_error", "encoding_error"],
+)
 async def test_reactivated_handoff_checks_cues_before_first_pcm(monkeypatch, outcome):
     from main_logic.proactive_delivery import (
         CALLBACK_EXPIRES_AT_KEY,
@@ -431,6 +434,12 @@ async def test_reactivated_handoff_checks_cues_before_first_pcm(monkeypatch, out
                 require_output_commit=True,
             )
 
+        if outcome == "render_error":
+            fail = MagicMock(side_effect=ValueError("cannot format the cue"))
+            host._render_claimed_passive_callbacks_for_swap_prime = fail
+        if outcome == "encoding_error":
+            fail = AsyncMock(side_effect=ValueError("cannot encode the cue"))
+            target.prime_context = fail
         if outcome == "replaced":
             successor = AsyncMock()
 
@@ -463,6 +472,10 @@ async def test_reactivated_handoff_checks_cues_before_first_pcm(monkeypatch, out
         assert len(audio) == 2
         if outcome == "expired":
             assert not sent and ack.result() is False
+        elif outcome in {"render_error", "encoding_error"}:
+            assert not sent and fail.call_count == 1
+            assert not ack.done() and original in host.pending_agent_callbacks
+            assert not original.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
         else:
             assert len(sent) == 1 and sent[0] < audio[0]
             if outcome == "timeout":
