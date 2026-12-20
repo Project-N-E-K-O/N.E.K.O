@@ -22,7 +22,7 @@ Each item ends with what the plugin has to do:
 **Pushes (`push_message`)**
 
 - In the turn a push starts, she can by default use only the tools **your own plugin** registered, plus two read-only built-in lookups ([#5046](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5046)). If your plugin relies on her calling another plugin in that turn, call it yourself with `self.plugins.call_entry(...)` and push the result. The user can allow a plugin in the settings; a plugin cannot ask for that itself. A few cases, such as live voice, are not limited; see [Which tools a push may use](/plugins/push-message#which-tools-a-push-may-use).
-- New `metadata={"speech_only": True}` ([#5035](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5035)): in this turn she only speaks and runs no tool. Add it to pushes that relay chat comments, group messages or match commentary. See [Speech only](/plugins/push-message#speech-only-speech-only).
+- New `metadata={"speech_only": True}` ([#5035](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5035)): when **every** push in a turn declares it, she only speaks and runs no tool. It has no effect if the same turn also has a push without it, if the push arrives with the user's next message, or in realtime voice. Add it to pushes that relay chat comments, group messages or match commentary, but do not rely on it alone. See [Speech only](/plugins/push-message#speech-only-speech-only).
 - She retells the text of a push in her own words; it is not read out word for word, and very long text is cut ([#4637](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4637), [#4687](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4687)). Content the user must see exactly as written goes out with `visibility=["chat", "hud"], ai_behavior="blind"`, plus a short push with the facts for her. The length limits are in [Size limits](/plugins/push-message#size-limits).
 
 **Freezing (freeze / `can_freeze`)**
@@ -42,14 +42,15 @@ Only the connections between services inside the N.E.K.O main program changed. T
 | has a `startup` / `freeze` / `unfreeze` hook written as plain `def` | Make it `async def` | [#4886](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4886) |
 | has a `@plugin_entry` or `@llm_tool` written as plain `def`, or `@llm_tool(timeout=...)` above 300 | Make it `async def`; `timeout` at most 300. `neko-plugin check` and the Verify workflow on GitHub now report these as errors | [#5058](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5058) |
 | relies on her calling another plugin's tool in the turn a push starts | Call it in your code with `self.plugins.call_entry(...)`, then push the result. The cases that are not limited are listed in [Which tools a push may use](/plugins/push-message#which-tools-a-push-may-use) | [#5046](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5046) |
-| lets other plugins or the host call a method **by its name** that is not declared as an entry (including `entry_<id>` aliases, names starting with `_`, and properties) | Add `@plugin_entry(id=...)` to the method, or declare it in `plugin.toml` with `[[plugin.entries]] id = "<method name>"`. Undeclared public methods still work in this version (`async` ones log a deprecation warning saying a later version will refuse them) | [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) |
+| lets other plugins call a method **by its name** that is neither a `@plugin_entry` nor registered with `register_dynamic_entry()` (including methods only listed in `[[plugin.entries]]`) | Other plugins reach only registered entries: add `@plugin_entry(id=...)` to the method or register it with `register_dynamic_entry()`. Methods starting with `_` and properties cannot be reached at all; wrap them in a public `async` method with `@plugin_entry`. Callers that used `entry_<id>` aliases switch to the registered id. For calls by name from the host (UI, panels, the Agent), `[[plugin.entries]]` still works, and undeclared public methods still work in this version (`async` ones log a deprecation warning saying a later version will refuse them) | [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) |
 | subscribes with `ctx.reply_tail.subscribe(entry_id)` to an entry that is not a registered public entry | Make the target a `@plugin_entry`, an entry in `__routers__`, a method declared in `[[plugin.entries]]`, or an entry from `register_dynamic_entry()` | [#4009](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4009) |
-| uses `plugins.call` / `call_event` to trigger another plugin's `lifecycle`, `timer` or `message` handler | Expose what others should call as a `@plugin_entry` (callers use `call_entry`) or a `@custom_event` (callers use `call_event`) | [#4574](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4574) |
-| has `[plugin] dependencies` in `plugin.toml` that is not a plain list of plugin ids, or contains an empty string or the plugin itself | Put only plugin id strings in `dependencies`; for version ranges use `[[plugin.dependency]]` (with `untested`, unless `conflicts = true`) | [#4089](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4089) |
+| uses `plugins.call` / `call_event` to trigger another plugin's `lifecycle`, `timer` or `message` handler | Such calls now get no result (error type `PluginEntryNotFoundError`). Expose what others should call as a `@plugin_entry` (callers use `call_entry`) or a `@custom_event` (callers use `call_event`) | [#4574](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4574) |
+| has `[plugin] dependencies` in `plugin.toml` that is not a plain list of plugin ids (for example tables), or contains an empty string or the plugin itself | Such items never took effect; the dependency is skipped (since #4089 loading also logs a warning). Put only plugin id strings in `dependencies`; for version ranges use `[[plugin.dependency]]` (with `untested`, unless `conflicts = true`) | [#4089](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4089) |
 | calls or depends on a removed built-in plugin: `game_agent_minecraft`, `claude_companion`, `netease_music`, `music_pusher`, `jukebox_controller`, `app_launcher` | Remove those calls and dependencies, or make them optional | [#4131](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4131) |
 | opens a path outside the plugin folder and the data folder with `FileDownload` in a hosted panel | Open only files in the plugin folder or under `self.data_path()`; copy other files into the data folder first, or use `href` / `dataUrl`. Buttons and forms with `confirm` now really show a confirmation, so test them again | [#4125](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4125) |
-| registers chat tools with its own HTTP requests (and its own server for the calls) | Use `@llm_tool`, or `self.register_llm_tool(...)` / `register_llm_tool_async(...)`. See the [`@llm_tool` change note](/changelog/plugin-llm-tool-sdk) | [#4353](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4353) |
+| registers chat tools other than through the SDK | Use `@llm_tool`, or `self.register_llm_tool(...)` / `register_llm_tool_async(...)`. See the [`@llm_tool` change note](/changelog/plugin-llm-tool-sdk) | [#4353](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4353) |
 | has a `[permissions]` table in `plugin.toml` that misses permissions the code uses | Complete it in `[permissions.require]` / `[permissions.ask]`, each item with a `reason`. A missing item makes `neko-plugin check` report an error and stops publishing. For plugins with no table at all, see "Should change" below | [#3940](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3940) |
+| writes `persist_mode = "always"` / `"disabled"` or `backend = "sqlite"` in `[plugin_state]`, or `enabled` in `[plugin.database]` / `[plugin.store]` as a string | `persist_mode` accepts only `"auto"`, `"manual"` and `"off"`; `backend` only `"file"`, `"memory"` and `"off"` (a wrong one keeps the plugin from starting); write `enabled` as a boolean (a string such as `"false"` is read as on). `neko-plugin check` reports these as errors and publishing stops | [#3850](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3850), [#3887](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3887) |
 
 A plain hook made async:
 
@@ -68,7 +69,7 @@ async def on_startup(self, **_):
 `dependencies` rewritten:
 
 ```toml
-# Before (tables inside dependencies are no longer accepted)
+# Before (tables inside dependencies: this never took effect, the dependency is skipped)
 # [plugin]
 # dependencies = [{ id = "weather", untested = ">=1.0.0,<3.0.0" }]
 
@@ -86,19 +87,18 @@ untested = ">=1.0.0,<3.0.0"
 
 | If your plugin… | What to do | PR |
 |---|---|---|
-| is installed from the Market and makes blocking calls in `async` code (`time.sleep`, `requests`, `subprocess.run`, large file reads and writes, long computations) | A plugin installed from the Market may share one process and one event loop with other plugins. Move blocking calls into `await asyncio.to_thread(...)`, or write `isolation = "dedicated"` in `[plugin]`. A plugin that keeps blocking is moved back to a process of its own. See [Where your plugin runs](/plugins/runtime-model#where-your-plugin-runs) | [#4714](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4714) |
+| makes blocking calls in `async` code (`time.sleep`, `requests`, `subprocess.run`, large file reads and writes, long computations) | A plugin may share one process and one event loop with other plugins. Move blocking calls into `await asyncio.to_thread(...)`, or write `isolation = "dedicated"` in `[plugin]`. See [Where your plugin runs](/plugins/runtime-model#where-your-plugin-runs) | [#4714](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4714) |
 | has entries without `timeout` and relies on them stopping after about 30 seconds | Entries without `timeout` called from the UI, a panel or a card now get 300 seconds instead of 30. Write `@plugin_entry(timeout=...)` if you need another limit | [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) |
-| uses `asyncio.create_subprocess_*`, treats `self.plugins.require_enabled()` as "the plugin exists", or filters with `self.plugins.list(enabled=...)` | A plugin with the former always runs in a process of its own; prefer `asyncio.to_thread(subprocess.run, ...)`. `require_enabled()` now returns an error for a disabled plugin; `list(enabled=...)` now filters by the real enabled state | [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) |
-| keeps the absolute path of its code folder, or edits `plugin.toml` in the code folder at run time | After an install or upgrade, each version's code lives in a different folder. Build resource paths from `self.plugin_dir` or `Path(__file__).parent` when you need them; keep lasting data under `self.data_path()`; read and write settings with `ctx.get_own_config()` / `update_own_config()` and their siblings. A `config_change` handler must accept `mode="sync"`, which passes the complete settings | [#4510](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4510) |
+| treats `self.plugins.require_enabled()` as "the plugin exists", or filters with `self.plugins.list(enabled=...)` | `require_enabled()` now returns an error for a disabled plugin; `list(enabled=...)` now filters by the real enabled state | [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) |
+| keeps the absolute path of its code folder, or edits `plugin.toml` in the code folder at run time | After an install or upgrade, each version's code lives in a different folder. Build resource paths from `self.plugin_dir` or `Path(__file__).parent` when you need them; keep lasting data under `self.data_path()`; read and write settings with `ctx.get_own_config()` / `update_own_config()` and their siblings. A `config_change` handler must accept the new `mode="sync"` | [#4510](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4510) |
 | uses `ctx.query_memory` and checks the old placeholder text for "no memory" | It now returns what was really recalled, or an empty string. Also handle the new `MEMORY_QUERY_NOT_READY` and `BUSY` errors | [#3799](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3799) |
-| uses memory, conversations, models, network, files, child processes or other abilities that need permission (including plugins with no `[permissions]` table yet) | Declare them truthfully in `[permissions]`. Without the table, `neko-plugin check` warns and the user sees the undeclared items when starting the plugin. For `ask` items used in timers, at start-up or in background threads, add `background = true` and `background_reason`. Handle refusals (`PermissionDeniedError`, `PermissionError`) as shown in [Handle a refusal](/plugins/permissions#handle-a-refusal). Simulate refusals in tests with `FakePermissions` | [#3938](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3938), [#3961](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3961), [#4126](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4126), [#4219](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4219) |
-| calls other plugins from a top-level entry, or starts tasks with `create_task` that send requests before the entry returns | Those nested calls get at most the time the entry has left, otherwise `DEADLINE_EXCEEDED`. For long work, raise the entry's `timeout` (`0` means no limit) | [#3952](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3952) |
-| writes `persist_mode = "always"` / `"disabled"` in `[plugin_state]`, or `enabled` as a string | `persist_mode` accepts only `"auto"`, `"manual"` and `"off"`; write `enabled` in `[plugin.database]` / `[plugin.store]` as a boolean | [#3850](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3850), [#3887](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3887) |
+| uses memory, conversations, models, network, files, child processes or other abilities that need permission (including plugins with no `[permissions]` table yet) | Declare them truthfully in `[permissions]`. Without the table, `neko-plugin check` warns and the user sees the undeclared items when starting the plugin. When you add the table, give every `ask` item used in timers, at start-up or in background threads `background = true` and `background_reason`, or the user can no longer choose "allow any time" (plugins without a table are not limited this way). Handle refusals (`PermissionDeniedError`, `PermissionError`) as shown in [Handle a refusal](/plugins/permissions#handle-a-refusal). Simulate refusals in tests with `FakePermissions` | [#3938](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3938), [#3961](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3961), [#4126](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4126), [#4219](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4219) |
+| calls other plugins from a top-level entry, or starts tasks with `create_task` that send requests before the entry returns | Those nested calls get at most the time the entry has left, otherwise `DEADLINE_EXCEEDED`. For long work, raise the entry's `timeout` (`0` means no limit) and also pass enough time to `self.plugins.call_entry(..., timeout=...)`, which waits only 10 seconds by default | [#3952](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3952) |
 | relies on `__freezable__` to keep state across a freeze | The listed attributes must be serializable. If the state cannot be saved, the freeze no longer counts as done | [#4092](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4092) |
 | uses `window.confirm`, `<form action>` or `form.submit()` in a hosted panel | Use `useConfirm()` for confirmations; use only `<form onSubmit>` and call `props.api` in it | [#3982](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3982), [#5074](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5074) |
 | has top-level names `require`, `exports` or `module` in a hosted TSX panel | Rename them | [#4705](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4705) |
-| branches on the `error` returned by `register_llm_tool_async` / `unregister_llm_tool_async` | `plugin_stopped` is new; a request that was never sent now gives `busy` (retry is fine) instead of `timeout` | [#4124](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4124), [#4161](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4161) |
-| talks to host ports with its own HTTP requests | Reach the host only through the SDK: `ctx.models`, `push_message`, `ctx.reply_tail` and so on | [#3978](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3978) |
+| branches on the `error` returned by `register_llm_tool_async` / `unregister_llm_tool_async` | `register_llm_tool_async` can return the new `plugin_stopped`; some cases of a request that was never sent, which used to give `timeout`, now give `busy` (retry is fine) | [#4124](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4124), [#4161](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4161) |
+| reaches the host other than through the SDK | Use the SDK: `ctx.models`, `push_message`, `ctx.reply_tail` and so on | [#3978](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3978) |
 | has entry parameters without descriptions | Give every field in the entry's `input_schema` a clear `description`; the Agent fills in arguments from it | [#3673](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3673) |
 
 ## Full list (newest first) {#full-list}
@@ -107,7 +107,7 @@ Dates are the merge times on GitHub (UTC).
 
 ### 2026-12-20
 
-- [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) A plugin that uses `asyncio.create_subprocess_*` or the same methods on the event loop always runs in a process of its own. `self.plugins.require_enabled()` returns an error for a disabled plugin; `self.plugins.list(enabled=...)` / `list_ids(enabled=...)` used to treat every plugin as enabled and now filter by the real state. A plugin on standby that became unusable is started by the host. **Should change** (see the table).
+- [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) `self.plugins.require_enabled()` returns an error for a disabled plugin; `self.plugins.list(enabled=...)` / `list_ids(enabled=...)` used to treat every plugin as enabled and now filter by the real state. A plugin on standby that became unusable is started by the host. **Should change** (see the table).
 - [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) Entries without `timeout` called by the user from the UI, a panel or a card get 300 seconds, like calls from the Agent (before: 30). The default `timeoutMs` of `props.api.call` in hosted panels follows. **Should change** (see the table).
 - [#5058](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5058) `neko-plugin check` reports new errors: `@plugin_entry`, `@llm_tool` and the `startup` / `freeze` / `unfreeze` hooks written as plain `def`, and `@llm_tool(timeout=...)` above 300. A plugin with a TSX panel keeps running even with `activation = "on_demand"`. `check` knows `[plugin.toolbar]`. **Must change** (with these patterns).
 - [#5074](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5074) A `<form>` in a hosted panel: the submit button and Enter both run `onSubmit`; the browser's own submit no longer happens and `form.submit()` does nothing. **Should change** (with `action` or `form.submit()`).
@@ -118,7 +118,7 @@ Dates are the merge times on GitHub (UTC).
 ### 2026-12-19
 
 - [#5046](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5046) In a push turn she can by default use only this plugin's tools plus two read-only built-in lookups; the user can allow more in the settings, a plugin cannot ask for it. **Must change** (if you rely on her calling another plugin in that turn). See [Which tools a push may use](/plugins/push-message#which-tools-a-push-may-use).
-- [#5035](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5035) `push_message(..., metadata={"speech_only": True})`: in this turn she only speaks and runs no tool; only the boolean `True` counts. **Should change** (for pushes that relay what others said).
+- [#5035](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5035) `push_message(..., metadata={"speech_only": True})`: when every push in a turn declares it, she only speaks and runs no tool; only the boolean `True` counts. No effect in a turn with an undeclared push, for a push that arrives with the user's next message, or in realtime voice. **Should change** (for pushes that relay what others said).
 - [#5048](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5048) Fixed occasional wrong refusals when `can_freeze` is asked several times in a row. **No change**.
 - [#5043](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5043) In merged mode the services inside the main program talk directly; the plugin server and plugin processes work as before. **No change**.
 
@@ -142,8 +142,8 @@ Dates are the merge times on GitHub (UTC).
 ### 2026-12-11
 
 - [#4766](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4766) `[plugin_runtime]` gets `activation = "always" | "on_demand"` (default `always`) and `idle_freeze_seconds`; the new hook `@lifecycle(id="can_freeze")` can veto a freeze by returning `False` or `{"allow": False, "reason": ..., "wake_at": ...}`. Without these nothing changes. **Optional**; a plugin with `on_demand` and timers or background work should handle `can_freeze`. See [Start on demand](/plugins/runtime-model#start-on-demand).
-- [#4777](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4777) An `on_demand` plugin goes on standby only if every entry has an `input_schema` with `properties`. Parameters marked `writeOnly` or `x-sensitive` are left out of call records. **Optional**.
-- [#4714](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4714) Shared processes: a plugin installed from the Market may share one process and event loop with other plugins. New `isolation = "auto" | "shared" | "dedicated"`. **Should change** (see the table).
+- [#4777](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4777) A plugin with `on_demand` should be packaged with the current `neko-plugin build` (with an up-to-date `plugin.meta.json`) so the host can confirm every entry's parameters and put the plugin on standby. **Optional**.
+- [#4714](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4714) Shared processes: a plugin may share one process and event loop with other plugins. New `isolation = "auto" | "shared" | "dedicated"`. **Should change** (see the table).
 - [#4705](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4705) Most compile rules for hosted TSX panels are looser; new rule: no top-level names `require`, `exports` or `module`. **Should change** (if you use those names).
 
 ### 2026-12-10
@@ -161,11 +161,11 @@ Dates are the merge times on GitHub (UTC).
 
 ### 2026-12-07
 
-- [#4608](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4608) The last assistant message sent through `ctx.models.get_client()` may carry `"prefix": true` so the model continues from it. **Optional**.
+- [#4608](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4608) The last assistant message sent through `ctx.models.get_client()` may carry `"prefix": true` so the model continues from it; an upstream model without support may return an error, so handle it. **Optional**.
 
 ### 2026-12-06
 
-- [#4574](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4574) Triggering another plugin's `lifecycle`, `timer` or `message` handlers gives `PluginEntryNotFoundError`. **Must change** (with this pattern; see the table).
+- [#4574](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4574) Triggering another plugin's `lifecycle`, `timer` or `message` handlers gets no result (error type `PluginEntryNotFoundError`). **Must change** (with this pattern; see the table).
 
 ### 2026-12-05
 
@@ -174,20 +174,20 @@ Dates are the merge times on GitHub (UTC).
 
 ### 2026-12-04
 
-- [#4422](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4422) A plugin can run its own local HTTP / SSE / WebSocket service that its panel reaches on the same address: `[plugin.service]`, `@service.asgi()`, `self.service`, panel `mode = "service"`; declare `system.network:listen` in `[permissions.require]`. The base class has a new `service` attribute, so rename a member of yours with that name. **Optional**.
+- [#4422](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4422) A plugin can run its own local HTTP / SSE / WebSocket service that its panel reaches on the same address: `[plugin.service]`, `@service.asgi()`, `self.service`, panel `mode = "service"`; declare `system.network:listen` in `[permissions.require]`. A member of your own named `service` keeps working; rename it only if you want to use the new `self.service`. **Optional**.
 
 ### 2026-12-02
 
-- [#4353](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4353) Chat tools can only be registered through `@llm_tool` or `self.register_llm_tool(...)` / `register_llm_tool_async(...)`; registering with your own HTTP requests no longer works. **Must change** (with this pattern). See the [`@llm_tool` change note](/changelog/plugin-llm-tool-sdk).
+- [#4353](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4353) Chat tools are registered only through `@llm_tool` or `self.register_llm_tool(...)` / `register_llm_tool_async(...)`; other ways are no longer supported. **Must change** (if you use another way). See the [`@llm_tool` change note](/changelog/plugin-llm-tool-sdk).
 
 ### 2026-12-01
 
-- [#4289](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4289) A Plugin Workshop project marked "in development" registers no chat tools (`register_llm_tool` returns `in_development`) and is not hot-reloaded automatically. Plugins in the normal plugin folder are not affected. **No change**.
+- [#4289](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4289) A Plugin Workshop project marked "in development" registers no chat tools: `register_llm_tool_async` returns `error="in_development"`; the synchronous `register_llm_tool` still returns `True`, but the tool is not registered. Such projects are not hot-reloaded automatically either. Plugins in the normal plugin folder are not affected. **No change**.
 
 ### 2026-11-30
 
 - [#4285](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4285) For a plugin without declared permissions, the user confirms the high-risk items found by the check before a manual start. **Should change**: declare `[permissions]`.
-- [#4300](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4300) A permission `reason` can be a table by language, such as `reason = { en = "...", zh-CN = "..." }`, shown in the user's language. **Optional**.
+- [#4300](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4300) A permission `reason` or `background_reason` written as a table by language (such as `reason = { en = "...", zh-CN = "..." }`) is now shown in the user's language. **Optional**.
 - [#4291](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4291) A new optional contract for image generation plugins: an entry takes `mode`, `prompt` and `output_path` and returns `{output_path, mime, alt, ...}`. **Optional**.
 
 ### 2026-11-29
@@ -201,24 +201,24 @@ Dates are the merge times on GitHub (UTC).
 ### 2026-11-27
 
 - [#4089](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4089) A set of contract fixes:
-  - `[plugin] dependencies` accepts only a list of plugin id strings; use `[[plugin.dependency]]` for version ranges. **Must change** (if yours does not fit; see the table).
+  - Tables, empty strings or the plugin's own id in `[plugin] dependencies` never took effect (the dependency is skipped); loading the settings now also logs a warning. Use `[[plugin.dependency]]` for version ranges. **Must change** (if yours does not fit; see the table).
   - A run that times out has the status `timeout`; an entry's own `timeout` applies, and cancellation reaches the plugin.
   - `self.config.profile_create` / `profile_update` / `profile_delete` / `profile_activate` work, for the plugin's own profiles only.
   - `NaN` and `±Inf` in panel data and panel action results become `null`.
   - `BusList.filter` gets `<field>_re` regular-expression filters and `since_ts` / `until_ts` time filters.
   - `_ctx` is filled in by the host; plugins should not put fields into it.
-- [#4164](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4164) Network, process and file use in the plugin's own threads, thread pools and `asyncio.to_thread` is attributed to the plugin and shown in the user's permission audit. **Should change**: add `background = true` to `ask` items used in the background.
+- [#4164](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4164) Network, process and file use in the plugin's own threads, thread pools and `asyncio.to_thread` also counts as the plugin using the matching permission. **Should change**: add `background = true` to `ask` items used in the background.
 - [#4161](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4161) `register_llm_tool_async` can return the `error` `plugin_stopped`. **Should change** (if you branch on `error`).
 
 ### 2026-11-26
 
 - [#4131](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4131) Six built-in plugins were removed: `game_agent_minecraft`, `claude_companion`, `netease_music`, `music_pusher`, `jukebox_controller`, `app_launcher`. **Must change** (if you call or depend on them).
 - [#4125](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4125) In hosted panels, `FileDownload` opens only paths in the plugin folder or the data folder; `confirm` on `ActionButton` and `ActionForm` now shows a confirmation (before, it never appeared in a panel). **Must change** (if you open other paths).
-- [#4126](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4126) The user can choose "allow any time" only for `ask` items with `background = true` (or items in `require`). **Should change**.
-- [#4099](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4099) Network use, child processes and file access outside the plugin folder are shown in the user's permission audit. **Should change**: declare them in `[permissions]`.
+- [#4126](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4126) For a plugin with a `[permissions]` table, the user can choose "allow any time" only for `ask` items with `background = true` (or items in `require`); plugins without the table are not limited this way. **Should change**: when you add the table, give `ask` items used in the background `background = true`.
+- [#4099](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4099) Network use, child processes and file access outside the plugin folder in the plugin process count as the plugin using the matching permission. **Should change**: declare them in `[permissions]`.
 - [#4092](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4092) If the state cannot be saved during a freeze, the freeze no longer counts as done; `PluginStatePersistence` writes atomically. **Should change** (see the table).
-- [#4118](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4118) The 401 from `ctx.models.get_client()` in Docker / remote mode is fixed. **No change**.
-- [#3978](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3978) Reach the host only through the SDK; do not send your own HTTP requests to host ports. **Should change** (if you do).
+- [#4118](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4118) Calls through `ctx.models.get_client()` that did not work in some setups (such as Docker) are fixed. **No change**.
+- [#3978](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3978) Reach the host only through the SDK (`ctx.models`, `push_message`, `ctx.reply_tail` and so on). **Should change** (if you use another way).
 - [#4124](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4124), [#4150](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4150), [#4157](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4157) Results of chat tool registration and removal are more precise: a request that was never sent gives `busy` (before: `timeout`); tool names made only of dots (`.`, `..`) also raise `ValueError` with the synchronous method. **Should change** (if you branch on `error`).
 
 ### 2026-11-25
@@ -227,7 +227,7 @@ Dates are the merge times on GitHub (UTC).
 
 ### 2026-11-24
 
-- [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) Calls by name resolve only to declared entries: `@plugin_entry`, entries in `__routers__`, dynamic entries and `[[plugin.entries]]`. `entry_<id>` aliases, names starting with `_` and properties stop working now; members with SDK decorators such as `@llm_tool` and `@ui.context` are reached only by their registered id. Undeclared public methods still work in this version (`async` ones log a deprecation warning saying a later version will refuse them). **Must change** (see the table).
+- [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) Calls by name resolve only to registered entries. Other plugins (`call_entry`) reach only `@plugin_entry`, entries in `__routers__` and entries from `register_dynamic_entry()`; methods only listed in `[[plugin.entries]]` and undeclared public methods are out of their reach. Calls by name from the host (UI, panels, the Agent) also accept `[[plugin.entries]]`, and undeclared public methods still work there in this version (`async` ones log a deprecation warning saying a later version will refuse them). `entry_<id>` aliases, names starting with `_` and properties cannot be reached at all; members with SDK decorators such as `@llm_tool` and `@ui.context` are reached only by their registered id. **Must change** (see the table).
 
 ### 2026-11-23
 
@@ -251,7 +251,7 @@ Dates are the merge times on GitHub (UTC).
 - [#3961](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3961) New `self.ctx.permissions.get(id)` (returns the state) and `self.ctx.permissions.on_change(callback)` (synchronous callbacks only). **Optional**.
 - [#3938](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3938) `plugin.sdk.plugin` exports `PermissionDeniedError`, `SystemPermissionDeniedError`, `PermissionState` and `FakePermissions`. On a refusal, `MemoryClient`, `plugins.call`, `call_entry` and `call_event` return `Err(PermissionDeniedError)`. **Should change**: handle refusals. See [Handle a refusal](/plugins/permissions#handle-a-refusal).
 - [#3975](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3975) New `await self.register_llm_tool_async(...)` / `unregister_llm_tool_async(name)`, which return the main program's real answer (`ok`, `error` and more). The synchronous methods are unchanged. **Optional**.
-- [#3952](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3952) `loop.run_in_executor(None, ...)` carries the caller's context; nested calls in a top-level entry get at most the entry's remaining time. **Should change** (long-running plugins; see the table).
+- [#3952](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3952) `loop.run_in_executor(None, ...)` carries the caller's context; nested calls in a top-level entry get at most the entry's remaining time. `call_entry` itself waits 10 seconds by default; pass `timeout` for longer calls. **Should change** (long-running plugins; see the table).
 - [#3964](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3964) `idempotency_key` in `POST /runs` works: the same plugin, entry and key give back the earlier run. **Should change**: create a new key for each new action and reuse one only to resend the same request.
 - [#3947](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3947) Errors from `call_entry` carry the callee's `error_type` and `issues`; `/runs` passes `PLUGIN_OUTPUT_SCHEMA_VIOLATION` through. **No change**.
 - [#3974](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3974), [#3960](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3960) After a Market upgrade, a local package install or a replaced built-in plugin, the user may have to decide on permissions again. **No change**.
@@ -260,7 +260,7 @@ Dates are the merge times on GitHub (UTC).
 
 ### 2026-11-21
 
-- [#3887](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3887), [#3850](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3850) An explicit `[plugin_state] persist_mode = "off"` really turns persistence off; `check` reports `persist_mode = "always"` or `"disabled"`, `backend = "sqlite"` and non-boolean `enabled` as errors. **Should change** (see the table).
+- [#3887](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3887), [#3850](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3850) An explicit `[plugin_state] persist_mode = "off"` really turns persistence off; `check` reports `persist_mode = "always"` or `"disabled"`, `backend = "sqlite"` and non-boolean `enabled` as errors, so publishing stops; a wrong `backend` keeps the plugin from starting, and a string such as `enabled = "false"` is read as on. **Must change** (see the table).
 
 ### 2026-11-19
 
