@@ -59,7 +59,7 @@ async def test_one_lookup_per_accepted_input(monkeypatch, route, name, field, or
         handler.assert_awaited_once_with({field: "question"})
         client.on_live_intent.assert_awaited_once()
         sent = [e for e in sock.sent if e["type"] != "session.start"]
-        assert len(sent) == 1 and sent[0]["type"] == "session.thinking.append"
+        assert len(sent) == 1 and sent[0]["type"] == "session.commentary.append"
         assert json.loads(sent[0]["content"]) == {
             "tool": name, "result": "blue", "action_confirmed": False,
         }

@@ -73,6 +73,6 @@ def bind_live_lookup(host, session):
         if result.is_error or result.images or not valid():
             return None
         content = await asyncio.to_thread(_project, name, result.output)
-        return LiveResult(content, valid=valid) if content and valid() else None
+        return LiveResult(content, announce=True, valid=valid) if content and valid() else None
 
     return lookup

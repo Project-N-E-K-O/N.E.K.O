@@ -114,7 +114,7 @@ class LiveJudgment:
                     deadline=deadline,
                     valid=result.valid,
                     delegation_id=self.request.request_id if self.request else None,
-                    announce=request is not None and result.announce,
+                    announce=result.announce and (request is not None or result is self._tool_result),
                 ):
                     self._last_fact = write
                     return
