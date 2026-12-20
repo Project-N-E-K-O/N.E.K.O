@@ -528,7 +528,7 @@ def test_workspace_selection_tracks_the_build_graph():
     consumers = {}
     for spec in FRONTEND_BUNDLE_SPECS:
         for directory in spec.extra_source_dirs:
-            if directory.startswith("frontend/"):
+            if directory.startswith(("frontend/", "plugin/sdk/")):
                 consumers.setdefault(directory, set()).add(spec.source_dir)
     assert consumers == sel.FRONTEND_SHARED_CONSUMERS
 
@@ -552,7 +552,8 @@ def test_workspace_dependency_changes_select_all_consumers(frontend_index, direc
 @pytest.mark.parametrize(
     "path,expected",
     [
-        ("frontend/shared-contracts/index.ts", {"test_protocol", "test_shell", "test_docker"}),
+        ("frontend/shared-contracts/index.ts", {"test_protocol", "test_shell", "test_chat", "test_docker"}),
+        ("plugin/sdk/hosted-ui/index.d.ts", {"test_plugin", "test_docker"}),
         ("frontend/shared-yui-guide/geometry.ts", {"test_guide", "test_shell", "test_plugin", "test_docker"}),
         ("frontend/shared/plugin-motifs/index.ts", {"test_chat", "test_plugin", "test_docker"}),
         ("frontend/app-shell/src/chat/new.ts", {"test_shell", "test_docker"}),

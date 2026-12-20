@@ -71,6 +71,30 @@ def test_a_log_directory_resolved_without_a_writer_does_not_fall_back_to_the_rea
     assert resolve_log_directory(log_subdir="plugin_call_audit").is_relative_to(process_isolation.TEST_LOG_ROOT)
 
 
+def test_plugin_conftest_alone_keeps_the_logs_of_a_plugin_out_of_the_real_tree(tmp_path, monkeypatch):
+    # Plain pytest on plugin/plugins/<name>/tests: neither tests/conftest.py nor
+    # plugin/tests/conftest.py runs there, only plugin/conftest.py. Without its
+    # redirect the guard refuses the log file and fails the test.
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[3]
+    (tmp_path / "test_demo.py").write_text(
+        "def test_demo():\n"
+        "    from plugin.logging_config import get_logger\n\n"
+        "    get_logger('demo').info('hello')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("NEKO_STORAGE_SELECTED_ROOT", raising=False)
+    command = [sys.executable, "-m", "pytest", "-c", str(repo_root / "pytest.ini"), "--rootdir", str(tmp_path)]
+    command += ["--confcutdir", str(tmp_path), "-p", "plugin.conftest", str(tmp_path)]
+
+    run = subprocess.run(command, cwd=repo_root, capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
 def test_the_storage_root_env_guard_wraps_every_test(request):
     hook = request.config.pluginmanager.hook
     for name in ("pytest_runtest_setup", "pytest_runtest_teardown", "pytest_sessionstart"):

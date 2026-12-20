@@ -766,6 +766,34 @@ class TestLifecycleRecord:
         assert rec.timestamp == 10.0
         assert rec.lifecycle_id == "lc1"
 
+    def test_detail_reads_what_the_host_emits(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from plugin.core.bus.lifecycle import LifecycleRecord
+        from plugin.server.application.plugins import lifecycle_service
+
+        emitted: list[dict[str, object]] = []
+        monkeypatch.setattr(lifecycle_service, "emit_lifecycle_event", emitted.append)
+        extra = {"wake_at": "2026-12-21T00:00:00+00:00"}
+        lifecycle_service._emit_lifecycle_event(event_type="plugin_idle_frozen", plugin_id="p", data=extra)
+        lifecycle_service._emit_lifecycle_event(event_type="plugin_started", plugin_id="p")
+        with_extra, without_extra = emitted
+
+        assert LifecycleRecord.from_raw(with_extra).detail == extra
+        assert LifecycleRecord.from_index({"type": "plugin_idle_frozen"}, with_extra).detail == extra
+        assert SdkBusLifecycleRecord.from_raw(with_extra).detail == extra
+        assert SdkBusLifecycleRecord.from_raw(LifecycleRecord.from_raw(with_extra).dump()).detail == extra
+        # The host's own field stays readable, and an event without extras has none.
+        assert LifecycleRecord.from_raw(with_extra).raw["data"] == extra
+        assert LifecycleRecord.from_raw(without_extra).detail is None
+        assert SdkBusLifecycleRecord.from_raw(without_extra).detail is None
+
+    def test_detail_field_wins_over_data(self) -> None:
+        from plugin.core.bus.lifecycle import LifecycleRecord
+
+        raw = {"type": "x", "detail": {"from": "detail"}, "data": {"from": "data"}}
+        assert LifecycleRecord.from_raw(raw).detail == {"from": "detail"}
+        assert LifecycleRecord.from_index({"type": "x"}, raw).detail == {"from": "detail"}
+        assert SdkBusLifecycleRecord.from_raw(raw).detail == {"from": "detail"}
+
 
 class TestConversationRecord:
     def test_from_raw_with_metadata_fields(self) -> None:

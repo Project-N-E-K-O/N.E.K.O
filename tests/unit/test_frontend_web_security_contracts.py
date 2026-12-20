@@ -69,14 +69,27 @@ def test_plugin_manager_frames_sandbox_without_allow_same_origin():
     source = _read("frontend/plugin-manager/src/components/plugin/HostedSurfaceFrame.vue")
     srcdoc_iframes = re.findall(r"<iframe\b[^>]*:srcdoc=[^>]*>", source, flags=re.DOTALL)
     assert srcdoc_iframes, "Expected srcdoc iframe in HostedSurfaceFrame.vue"
-    for tag in srcdoc_iframes:
-        sandbox_match = re.search(r'\bsandbox="([^"]*)"', tag)
-        assert sandbox_match is not None, f"Expected sandbox attribute on srcdoc iframe: {tag}"
-        tokens = sandbox_match.group(1).split()
-        assert "allow-scripts" in tokens
-        assert "allow-same-origin" not in tokens, (
-            f"Hosted srcdoc iframe must not combine allow-scripts with allow-same-origin: {sandbox_match.group(1)}"
+    # The sandbox is bound to constants. Only the exact choice between two of them is accepted, so that
+    # no other value can reach the attribute, and each constant is checked by what it holds.
+    constants = dict(
+        re.findall(
+            r"^export const (\w+_SANDBOX) = '([^'\n]*)'$",
+            _read("frontend/plugin-manager/src/components/plugin/hosted/hostedSandbox.ts"),
+            flags=re.MULTILINE,
         )
+    )
+    for tag in srcdoc_iframes:
+        bindings = re.findall(r'([\w:.-]*sandbox)="([^"]*)"', tag)
+        assert [name for name, _ in bindings] == [":sandbox"], f"Expected one :sandbox on srcdoc iframe: {tag}"
+        choice = re.fullmatch(r"surface\.mode === 'hosted-tsx' \? (\w+) : (\w+)", bindings[0][1])
+        assert choice is not None, f"Unexpected :sandbox expression on srcdoc iframe: {bindings[0][1]}"
+        for name in choice.groups():
+            assert name in constants, f"{name} is not a plain string constant in hostedSandbox.ts"
+            tokens = constants[name].split()
+            assert "allow-scripts" in tokens
+            assert "allow-same-origin" not in tokens, (
+                f"Hosted srcdoc iframe must not combine allow-scripts with allow-same-origin: {name}"
+            )
 
 
 @pytest.mark.unit

@@ -743,7 +743,7 @@ def test_spawn_records_context_in_the_outbox_payload(monkeypatch):
 
     monkeypatch.setattr(post_turn.runtime, "outbox", SimpleNamespace(aappend_pending=_append), raising=False)
     monkeypatch.setattr(post_turn.runtime, "_spawn_background_task", lambda coro: coro.close() or MagicMock())
-    monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda name, task: task)
+    monkeypatch.setattr(post_turn, "_character_post_turn_tasks", {})
     turn_a = [HumanMessage(content="最近在准备考研"), AIMessage(content="考研复习得怎么样了？")]
     turn_b = [HumanMessage(content="别提这个了")]
     asyncio.run(post_turn._spawn_outbox_post_turn_signals("Neko", turn_a))
@@ -774,7 +774,7 @@ def test_snapshot_survives_an_earlier_turn_still_suspended(monkeypatch):
 
     monkeypatch.setattr(post_turn.runtime, "outbox", SimpleNamespace(aappend_pending=_append), raising=False)
     monkeypatch.setattr(post_turn.runtime, "_spawn_background_task", lambda coro: coro.close() or MagicMock())
-    monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda name, task: task)
+    monkeypatch.setattr(post_turn, "_character_post_turn_tasks", {})
     turn_a = [HumanMessage(content="最近在准备考研"), AIMessage(content="考研复习得怎么样了？")]
     turn_b = [HumanMessage(content="别提这个了")]
 
@@ -896,7 +896,9 @@ def _post_turn_env(monkeypatch, *, powerful):
     spawned = []
     runtime = post_turn.runtime
     monkeypatch.setattr(runtime, "_spawn_background_task", lambda coro: spawned.append(coro) or MagicMock())
-    monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda name, task: task)
+    # long_term_sync can first import the tracker here and retain it after teardown.
+    # Isolate the registry contents without replacing the function.
+    monkeypatch.setattr(post_turn, "_character_post_turn_tasks", {})
     monkeypatch.setattr(post_turn.gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=powerful))
     monkeypatch.setattr(post_turn, "_record_user_profile_activity", AsyncMock())
     monkeypatch.setattr(post_turn, "_record_pinned_mentions", AsyncMock())

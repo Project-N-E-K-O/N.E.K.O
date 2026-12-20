@@ -21,6 +21,7 @@ Split out of the former monolithic ``main_routers/workshop_router.py``.
 
 from ._shared import logger, router
 from .meta import _write_deleted_character_tombstone
+from .memory_release_intent import ReleaseIntent, begin_release, recover_pending_releases, recover_release
 from .ugc import _ITEM_STATE_SUBSCRIBED
 
 import os
@@ -28,6 +29,7 @@ import json
 import asyncio
 import threading
 import time
+from collections.abc import Awaitable, Callable, Hashable
 from contextlib import suppress
 from typing import NamedTuple
 from fastapi import Request
@@ -58,38 +60,25 @@ def _forget_retained_request(item_id: int, owner: _RetainedRequest) -> None:
 
 _RESUME_RETRY_INITIAL_DELAY_SECONDS = 1.0
 _RESUME_RETRY_MAX_DELAY_SECONDS = 30.0
-_released_derived_task_resume_tasks: dict[
-    tuple[int, tuple[tuple[str, str], ...]], asyncio.Task[None]
-] = {}
+_released_derived_task_resume_tasks: dict[Hashable, asyncio.Task[None]] = {}
 
 
-def _schedule_released_derived_task_resume_retry(
-    config_mgr, released_claims: dict[str, str], item_id: int,
-) -> None:
-    """Keep retrying one failed admission recovery until it is acknowledged."""
-    claims = dict(released_claims)
-    key = (item_id, tuple(sorted(claims.items())))
+def _schedule_memory_retry(
+    key: Hashable, recover: Callable[[], Awaitable[None]],
+) -> asyncio.Task[None]:
+    """Retry one failed Workshop publication or withdrawal until settled."""
     existing = _released_derived_task_resume_tasks.get(key)
     if existing is not None and not existing.done():
-        return
+        return existing
 
     async def _retry() -> None:
         delay = _RESUME_RETRY_INITIAL_DELAY_SECONDS
         while True:
             await asyncio.sleep(delay)
             try:
-                await _resume_released_derived_tasks(
-                    config_mgr,
-                    claims,
-                    item_id,
-                    schedule_retry=False,
-                )
+                await recover()
             except Exception as exc:
-                logger.warning(
-                    "取消订阅派生任务恢复重试失败: item_id=%s err=%s",
-                    item_id,
-                    exc,
-                )
+                logger.warning("工坊角色记忆状态恢复重试失败: %s", type(exc).__name__)
                 delay = min(delay * 2, _RESUME_RETRY_MAX_DELAY_SECONDS)
                 continue
             return
@@ -102,6 +91,27 @@ def _schedule_released_derived_task_resume_retry(
             _released_derived_task_resume_tasks.pop(key, None)
 
     task.add_done_callback(_discard)
+    return task
+
+
+def schedule_workshop_claim_recovery(config_mgr) -> asyncio.Task[None]:
+    """A new Main may have no Steam session or subscribed cards left to scan."""
+    return _schedule_memory_retry(("recover", id(config_mgr)), lambda: recover_pending_releases(config_mgr))
+
+
+def _schedule_released_derived_task_resume_retry(
+    config_mgr, released_claims: dict[str, str], item_id: int,
+    uncertain_deletions: tuple[str, ...] = (),
+) -> None:
+    claims = dict(released_claims)
+
+    async def recover() -> None:
+        await _resume_released_derived_tasks(
+            config_mgr, claims, item_id, schedule_retry=False,
+            uncertain_deletions=uncertain_deletions,
+        )
+
+    _schedule_memory_retry((item_id, tuple(sorted(claims.items()))), recover)
 
 
 async def _await_thread_call_to_completion(func, *args, **kwargs):
@@ -155,40 +165,47 @@ async def _resume_released_derived_tasks(
     config_mgr, released_claims: dict[str, str], item_id: int,
     *,
     schedule_retry: bool = True,
+    uncertain_deletions: tuple[str, ...] = (),
+    intent: ReleaseIntent | None = None,
 ) -> bool:
-    """Release this transaction's claims without reopening a replaced identity."""
+    """Reload and withdraw our uncommitted claims, preserving committed holds."""
     try:
-        characters_after = await config_mgr.aload_characters()
-        catgirls_after = (
-            characters_after.get('猫娘')
-            if isinstance(characters_after, dict)
-            else None
-        )
-        active_names = set(catgirls_after) if isinstance(catgirls_after, dict) else set()
-        claim_releases = {
-            name: (token,)
-            for name, token in released_claims.items()
-        }
-        if not claim_releases:
-            return True
         from ..characters_router import notify_memory_server_reload
 
+        active_names = set()
+        if released_claims:
+            from ..characters_router.crud import _aload_authoritative_characters
+
+            characters = await _aload_authoritative_characters(config_mgr)
+            active_names = set(characters["猫娘"])
+            # A save can raise after replacing the file. Only our attempted
+            # deletions need this check. On an unrelated abort we still owe
+            # withdrawal of our exact tokens even if another caller deleted a
+            # name. Drop confirmed deletions before scheduling any retry.
+            for name in uncertain_deletions:
+                if name not in active_names:
+                    released_claims.pop(name, None)
+        claim_releases = {name: (token,) for name, token in released_claims.items()}
         resumed = await notify_memory_server_reload(
             reason=(
-                f"取消订阅流程结束，释放派生任务声明: {item_id}; "
+                f"取消订阅后重载角色配置: item_id={item_id}; "
                 f"仍存在={sorted(active_names & set(released_claims))}"
             ),
             release_derived_task_claims=claim_releases,
+            replay_released_outbox=bool(claim_releases),
         )
         if not resumed:
             raise RuntimeError("notify_memory_server_reload returned False")
         return True
     except Exception as exc:
-        if schedule_retry:
+        if schedule_retry and intent is not None and released_claims:
+            _schedule_memory_retry(("withdraw", intent.path), lambda: recover_release(config_mgr, intent.path))
+        elif schedule_retry:
             _schedule_released_derived_task_resume_retry(
                 config_mgr,
                 released_claims,
                 item_id,
+                uncertain_deletions=uncertain_deletions,
             )
         logger.warning(
             "取消订阅流程结束后恢复角色派生任务失败: item_id=%s err=%s",
@@ -211,7 +228,7 @@ async def _release_workshop_character_handles(
     """Attempt releases while retaining every client-owned claim token."""
     claim_sink.update({
         name: create_claim_token()
-        for name in candidate_names
+        for name in candidate_names if name not in claim_sink
     })
 
     async def _release_one(name: str) -> tuple[str, bool, str | None]:
@@ -220,6 +237,7 @@ async def _release_workshop_character_handles(
                 release_character(
                     name,
                     reason=f"取消订阅前释放 SQLite 句柄: {name}（item_id={item_id}）",
+                    hold_derived_task_admission=True,
                     derived_task_claim_token=claim_sink[name],
                 ),
                 timeout=per_call_timeout,
@@ -445,7 +463,10 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
     Accepts a POST request containing the item ID.
     """
     steamworks = get_steamworks()
-    released_derived_task_claims: dict[str, str] = {}
+    claims_to_resume: dict[str, str] = {}
+    release_intent = None
+    uncertain_deletions: tuple[str, ...] = ()
+    reload_pending = False
     retain_local = False
     mutation_lock_acquired = False
     reserved_names: list[str] = []  # Character names reserved during transaction, blocking route admission.
@@ -584,6 +605,10 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
         confirmed_names = sorted(
             name for name in candidate_names if _is_confirmed_workshop_character(current_characters, name)
         )
+        confirmed_uids = {
+            name: get_character_uid(current_characters["猫娘"][name])
+            for name in confirmed_names
+        }
         busy_names = [name for name in confirmed_names if is_character_lifecycle_locked(name)]
         if busy_names:
             logger.warning(f"取消订阅被阻止: item_id={item_id_int} 对应角色 {busy_names} 正在串门或小游戏中")
@@ -598,8 +623,8 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
         reserved_names = confirmed_names
         begin_character_mutation(*reserved_names)
 
-        # A successful release fences periodic writes even when there is no SQLite
-        # handle to dispose. An ambiguous timeout still allows the Steam request,
+        # Hold publication through deletion, including foreground imports and
+        # post-turn writes. An ambiguous timeout still allows the Steam request,
         # but we keep all roles belonging to this item together. Asset-only items
         # skip the release phase entirely.
         loop = asyncio.get_running_loop()
@@ -629,13 +654,34 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                     "details": {"error": str(exc)},
                 }, status_code=500)
 
-            release_results = await _release_workshop_character_handles(
-                confirmed_names,
-                item_id_int,
-                release_memory_server_character,
-                create_derived_task_claim_token,
-                released_derived_task_claims,
-            )
+            async def release_workshop_role(name, **kwargs):
+                # Main can restart independently while Memory still holds
+                # a deleted UID. Empty means unverified, never a name-only hold.
+                return await release_memory_server_character(
+                    name, workshop_character_uid=confirmed_uids[name] or "", **kwargs,
+                )
+
+            prepared = {name: create_derived_task_claim_token() for name in confirmed_names}
+            try:
+                release_intent, cancelled = await _await_thread_call_to_completion(
+                    begin_release, config_mgr, confirmed_uids, prepared,
+                )
+            except Exception as exc:
+                # No durable withdrawal means no safe release. Steam can still
+                # unsubscribe while all local roles and memories stay intact.
+                logger.warning("工坊退订恢复记录写入失败，保留本地角色和记忆: %s", type(exc).__name__)
+                release_results = []
+            else:
+                if cancelled:
+                    raise asyncio.CancelledError
+                claims_to_resume.update(prepared)
+                release_results = await _release_workshop_character_handles(
+                    confirmed_names,
+                    item_id_int,
+                    release_workshop_role,
+                    create_derived_task_claim_token,
+                    claims_to_resume,
+                )
 
             acknowledged = {name for name, ok, _ in release_results if ok}
             release_warnings = [name for name in confirmed_names if name not in acknowledged]
@@ -703,11 +749,20 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 "details": {"character_name": current_catgirl_now},
             }, status_code=400)
 
+        # An acknowledgement belongs to a particular card. A new member or
+        # a same-name replacement invalidates deletion of the entire group.
+        associated = sorted(
+            name for name in characters_mut["猫娘"]
+            if _is_confirmed_workshop_character(characters_mut, name)
+        )
+        for name in associated:
+            if name not in confirmed_uids or get_character_uid(characters_mut["猫娘"][name]) != confirmed_uids[name]:
+                retain_local = True
+                if name not in release_warnings:
+                    release_warnings.append(name)
+
         if retain_local:
-            cleanup_summary["retained_characters"] = [
-                name for name in confirmed_names
-                if _is_confirmed_workshop_character(characters_mut, name)
-            ]
+            cleanup_summary["retained_characters"] = associated
             if subscribed is False:
                 # Retrying a completed unsubscribe, even after a restart, must
                 # not convert a retained character into an ordinary deletion.
@@ -725,10 +780,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             )
         elif candidate_names:
             try:
-                from ..characters_router import (
-                    _build_character_tombstones_state,
-                    notify_memory_server_reload,
-                )
+                from ..characters_router import _build_character_tombstones_state
                 from utils.character_memory import (
                     begin_character_recent_transaction,
                     delete_character_memory_storage,
@@ -835,7 +887,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 # snapshot loaded under the guard: an origin-index hit can have
                 # been deleted/replaced while this request waited, just like a
                 # disk-only same-name candidate can be unrelated from the start.
-                if name not in confirmed_names or not _is_confirmed_workshop_character(characters_mut, name):
+                if name not in confirmed_names or name not in associated:
                     logger.warning(
                         f"取消订阅同步清理: 跳过锁内未确认来源的候选角色 '{name}' "
                         f"(item_id={item_id_int})"
@@ -993,7 +1045,15 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             # Batch characters.json write (N deletions → one atomic write).
             if pending_del_names and not theater_preflight_failed and not visit_marker_failed:
                 try:
-                    await config_mgr.asave_characters(characters_mut)
+                    uncertain_deletions = tuple(pending_del_names)
+                    await await_retirement(config_mgr.asave_characters(characters_mut))
+                    # The roster commit is irreversible. These holds, like the
+                    # ordinary delete's, expire on a new publication. Remove
+                    # them before any fallible cleanup, cancellation or retry.
+                    for name in pending_del_names:
+                        claims_to_resume.pop(name, None)
+                    uncertain_deletions = ()
+                    reload_pending = True
                     cleanup_summary["cleaned_characters"] = list(pending_del_names)
                     logger.info(
                         f"取消订阅同步清理: 批量删除 {len(pending_del_names)} 个角色并写入 characters.json: "
@@ -1124,21 +1184,18 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             # characters.json committed: retire visit residue (visits/roster/personas) for these characters.
             await _settle_visit_items()
 
-            # Notify memory_server reload once.
-            try:
-                reload_succeeded = await notify_memory_server_reload(
-                    reason=f"取消订阅 item_id={item_id_int}",
-                    release_derived_task_claims={
-                        name: (token,)
-                        for name, token in released_derived_task_claims.items()
-                    },
-                )
-                if reload_succeeded:
-                    released_derived_task_claims.clear()
-            except Exception as exc:
-                logger.warning(
-                    f"取消订阅同步清理: notify_memory_server_reload 失败: {exc}"
-                )
+            # Reload even if all roles were deleted and no claims are due back.
+            # On failure the finally block retries after releasing the Main lock.
+            if reload_pending or claims_to_resume:
+                try:
+                    await _resume_released_derived_tasks(
+                        config_mgr, claims_to_resume, item_id_int, schedule_retry=False,
+                    )
+                except Exception:
+                    pass  # Already logged, leave both obligations pending.
+                else:
+                    claims_to_resume.clear()
+                    reload_pending = False
 
         # Everything that touches characters.json is done.  Release the shared
         # transaction here instead of in the ``finally``: the remaining work is
@@ -1416,20 +1473,28 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 character_config_mutation_lock.release()
             _end_reservation(reserved_names)
         finally:
-            if released_derived_task_claims:
-                try:
+            try:
+                if reload_pending or claims_to_resume:
                     await _finish_resume_preserving_cancellation(
                         _resume_released_derived_tasks(
                             config_mgr,
-                            released_derived_task_claims,
+                            claims_to_resume,
                             item_id_int,
+                            uncertain_deletions=uncertain_deletions,
+                            intent=release_intent,
                         )
                     )
-                except Exception:
-                    # If roles were retained, Steam's response still stands.
-                    # Recovery retries these exact tokens only, never deletion.
-                    if not retain_local:
-                        raise
+                    claims_to_resume.clear()
+            except Exception:
+                # The registered retry only reloads and resumes.
+                if not retain_local and not reload_pending:
+                    raise
+            finally:
+                if release_intent is not None:
+                    try:
+                        await await_retirement(asyncio.to_thread(release_intent.finish, not claims_to_resume))
+                    except OSError as exc:
+                        logger.warning("工坊退订恢复记录清理失败: %s", type(exc).__name__)
 
 
 def _end_reservation(names: list[str]) -> None:

@@ -1,377 +1,411 @@
-# Message Delivery
+# Message delivery
 
-This page explains how a plugin gets content into the conversation: the two delivery axes of `push_message()`, `parts` types and size limits, image upload, and the delivery modes, result semantics, and role placeholders of `finish()`. For the method list, see the [Plugin Capabilities and SDK Reference](./sdk-reference).
+`push_message()` sends something from your plugin into the conversation at any time: news for the character to talk about, background she should know, a chat bubble, or a song. This page also explains how the result of an entry reaches her.
 
-## `push_message(**kwargs) -> PushMessageResult`
-
-`push_message` is the **only** plugin → host message entry point. Two independent axes decide downstream behavior, and an ordered `parts` list carries OpenAI-style multimodal content. The full schema lives in `plugin/sdk/shared/core/push_message_schema.py`.
+The smallest complete example. She suggests a stretch right after the plugin starts, and then every hour:
 
 ```python
-self.push_message(
-    visibility=[],                  # ["chat"] / ["hud"] / ["chat","hud"] / []
-    ai_behavior="respond",          # "respond" / "read" / "blind"
-    parts=[                         # ordered parts (chat keeps order; see the model-path limits below)
-        {"type": "text",  "text": "Look at this"},
-        {"type": "image", "data": img_bytes, "mime": "image/png"},
-        {"type": "ui_action",
-         "action": "media_play_url",
-         "url": "https://example.com/song.mp3",
-         "media_type": "audio"},
-    ],
-    source="my_feature",
-    target_lanlan="Ling",           # optional: route to a specific session
-    metadata={...},
-    priority=0,                     # higher number = higher priority
-)
+from plugin.sdk.plugin import NekoPluginBase, neko_plugin, timer_interval
+
+
+@neko_plugin
+class StretchPlugin(NekoPluginBase):
+    @timer_interval(id="stretch", seconds=3600, description="Suggest a short stretch.")
+    async def stretch(self, **_):
+        self.push_message(
+            parts=[{"type": "text", "text": "It would do {MASTER_NAME} good to stand up and stretch for a minute."}],
+            metadata={"speech_only": True},
+        )
 ```
 
-### Submission result
+She does not read the text out. She gets it as a message from your plugin and answers in her own words. [`speech_only`](#speech-only-speech-only) says that she only has to speak, not to use a tool. How to write such texts: [Writing for the character](./character-dialogue).
 
-The return value is a local submission receipt:
+Declare the permission in `plugin.toml`, with a reason for the user. See [Permissions](./permissions#declare-what-you-use).
 
-```python
-result = self.push_message(
-    visibility=[],
-    ai_behavior="respond",
-    parts=[{"type": "text", "text": "Please respond to this event"}],
-)
-if not result["submitted"]:
-    # Keep local work; your plugin decides whether and when to retry.
-    # Never log the message body.
-    self.logger.warning("message submission failed: %s", result.get("reason"))
+```toml
+[permissions.require]
+"plugin_sdk.main_agent.messages:push" = { reason = "Let her suggest a short stretch" }
 ```
 
-`submitted=True` means only that the SDK handed the payload to its authoritative local submission path and took over responsibility for it. It does not mean the host consumed it, the AI replied, or audio played.
+## Which call do I need
 
-`submitted=False` carries a stable `reason`: `backpressure`, `transport_error`, `transport_unavailable`, or `payload_too_large`. The first three describe transport conditions at that moment (congestion / send failure / no channel), so resending the same payload later is meaningful. `payload_too_large` is different: the SDK measures it locally **before sending** — the packed payload exceeded `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` minus a 227-byte host headroom (see [Size limits](#size-limits)) — so an identical retry will always fail the same way. The only fix is a smaller push: move inline images to `ctx.images.upload()` and send the returned URL part instead; `audio` / `video` have no upload API yet, so either shrink them yourself (shorter clips, lower bitrate or resolution) or host them yourself and pass `url=` instead of `data=`.
+| You want to | Use |
+|---|---|
+| Tell her something, show text or an image, play a song | `self.push_message(...)`, this page |
+| Report the result of an entry she was asked to run | The entry's return value, see [`finish()` delivery modes](#finish-delivery-modes) |
+| Answer a tool she called | The tool's return value, see [What to return](./tool-calling#what-to-return) |
+| Show buttons or your own layout in the chat or in the task window | `create_card()` / `create_view()`, see [Cards](./chat-cards) |
+| Put an image right after one of her replies | `ctx.reply_tail`, see [Images after a reply](./reply-tail) |
 
-Results never expose internal transport names and never echo the message body or exception text. Rejections also carry `ok=False` for legacy callers; new code should treat `submitted` as authoritative. Retry and deduplication remain plugin policy.
+Use one way for one event. An entry that pushes with `ai_behavior="respond"` and also returns a normal result gives her the same news twice.
+
+## Parameters
+
+`self.push_message(...)` is a normal function. Do not `await` it. Pass every argument by name.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `parts` | none | The content: a list of dicts, see [`parts` types](#parts-types) |
+| `visibility` | `[]` | Where the user sees the parts: `"chat"`, `"hud"`, both, or nowhere |
+| `ai_behavior` | `"respond"` | What she does with the parts: `"respond"`, `"read"` or `"blind"` |
+| `target_lanlan` | none | Name of the character who gets it, see [Who receives it](#who-receives-it) |
+| `priority` | `0` | Order among waiting `respond` pushes. The higher number goes first |
+| `coalesce_key` | none | A newer push replaces a waiting one with the same key, see [below](#keep-waiting-pushes-fresh) |
+| `metadata` | none | Two keys have a meaning: [`speech_only`](#speech-only-speech-only) and [`expires_in_s`](#keep-waiting-pushes-fresh). Your own keys are stored with the message |
+| `source` | `""` | A free tag stored with the message. The user does not see it: chat bubbles carry your plugin ID |
+
+- An unknown value in `visibility` or `ai_behavior` raises `ValueError`.
+- A wrong type raises `TypeError`, for example `visibility="chat"` instead of `["chat"]`, a part that is not a dict, or `data` that is not bytes.
+- An unknown part `type` or an unknown `action` raises nothing and does nothing.
+
+The older parameters (`message_type`, `content`, `binary_data`, `delivery`, `reply` and others) still work, but `neko-plugin check` warns about them. They will be removed in a later release. See the [old-to-new table](/changelog/plugin-push-message-v2).
 
 ### The two axes
 
-**`visibility`** — where the plugin's parts are displayed to the user (**independent of the AI**). Values can be combined, e.g. `["chat", "hud"]`:
+`visibility` and `ai_behavior` are independent. The first is about the user, the second about the character.
 
-| Value | Meaning |
+| `visibility` | What the user sees |
 |---|---|
-| `"chat"` | The chat window shows the plugin's parts in a source-labeled bubble |
-| `"hud"`  | Parts show in the agent UI / HUD notification panel |
-| `[]` (default) | The user does **not** see the parts directly; with `ai_behavior="respond"` they see the AI's reply |
+| `[]` (default) | Nothing from your plugin, only her reply if there is one |
+| `["chat"]` | Text and images in a chat bubble with your plugin ID on it |
+| `["hud"]` | The text in the status line of the small panel that opens from the **NekoPower** button next to her. Nothing pops up and the next status replaces the text, so the user hardly ever sees it |
 
-**`ai_behavior`** — how the LLM treats the parts:
+Use `"chat"` for everything the user must see. Both need her page, the window that shows her, to be open at that moment. Otherwise the text is lost.
 
-| Value | In LLM context | Starts a reply turn | When it is mentioned |
-|---|---|---|---|
-| `"respond"` (default) | ✅ | ✅ immediately | The AI responds right away |
-| `"read"`  | ✅ | ❌ no interruption | The AI mentions it naturally on the next user turn |
-| `"blind"` | ❌ | ❌ | The AI never sees it |
+| `ai_behavior` | What she does |
+|---|---|
+| `"respond"` (default) | Reads the parts and starts a reply as soon as she is free |
+| `"read"` | Reads the parts and stays quiet. She may mention them later |
+| `"blind"` | Never learns about them |
+
+## Common combinations
+
+```python
+# 1. She says something about it
+self.push_message(
+    parts=[{"type": "text", "text": "{MASTER_NAME} won the match 3 to 1."}],
+    metadata={"speech_only": True},
+)
+
+# 2. She knows it, but does not start talking
+self.push_message(
+    ai_behavior="read",
+    parts=[{"type": "text", "text": "{MASTER_NAME} started a new match."}],
+)
+
+# 3. A chat bubble for the user. She does not learn about it
+self.push_message(
+    visibility=["chat"],
+    ai_behavior="blind",
+    parts=[{"type": "text", "text": "Replay: https://example.com/replays/42"}],
+)
+
+# 4. Text and an image, for both of them
+self.push_message(
+    visibility=["chat"],
+    parts=[
+        {"type": "text", "text": "The final scoreboard of {MASTER_NAME}'s match."},
+        {"type": "image", "data": image_bytes, "mime": "image/png"},
+    ],
+)
+```
+
+To show the user all details and have her say only the main point, send two pushes: one like number 3 with the details, one like number 1 with the short version.
+
+## `parts` types
+
+| `type` | Fields | Effect |
+|---|---|---|
+| `text` | `text` (a string) | Text |
+| `image` | `data` (bytes) and `mime`, or the part that [`ctx.images.upload()`](#image-upload-ctx-images-upload) returns | An image |
+| `ui_action` | `action` and its own fields | Plays audio, see [below](#play-audio) |
+| `audio`, `video` | | Accepted but never delivered, neither to her nor to the chat |
+
+- **Write sentences, not JSON.** If the whole text of a push is a JSON object, she gets only the value of its `message` or `content` key. If it has neither, or if the text is a JSON array, she gets just "Notification received". The HUD shows the same cut version. The chat bubble shows the original text.
+- **Image addresses do not work.** An image part whose `url` points to a website is ignored. Download the image in your plugin and send the bytes. A part with both `data` and `url` is dropped.
+- **Image formats.** The chat bubble shows PNG, JPEG, GIF, WebP and BMP, and only if `mime` starts with `image/`. An image may have at most 300 frames, and frames × width × height may be at most 16777216. A still image counts as one frame. Above that, the bubble leaves the image out.
+- **Order.** The chat bubble keeps the order of your parts. She gets all images first and then all texts as one block. To say which image is which, write it in one text: "The first image is …, the second is …".
+- **Animation.** A GIF, WebP or APNG moves in the chat bubble if you send its bytes in `data`. She sees only the first frame.
+- **Formatting.** Chat bubbles render Markdown. If spaces and line breaks must stay exactly as they are, use a [card](./chat-cards) with `<pre><code>`.
+- **Links, file paths and code** can be shortened before she reads them, see [Links, paths and code](./character-dialogue#links-paths-and-code). Put them in a chat bubble.
+
+### Role-aware text
+
+Write `{MASTER_NAME}` for the user and `{LANLAN_NAME}` for the character. N.E.K.O fills in the names. In an f-string you need double braces: `{{MASTER_NAME}}`. Details: [Names in your text](./character-dialogue#names-in-your-text).
+
+### Play audio
+
+The chat page plays audio only from a built-in list of music sites. For any other source, add the host. Do it in every push that plays something, because the page forgets added hosts when it reloads.
+
+```python
+from urllib.parse import quote
+
+from plugin.sdk.plugin import Err, NekoPluginBase, Ok, SdkError, neko_plugin, plugin_entry
+
+MUSIC_HOST = "music.example.com"
+
+
+@neko_plugin
+class RadioPlugin(NekoPluginBase):
+    @plugin_entry(id="play_track", description="Play one track of the radio archive by its ID.")
+    async def play_track(self, track_id: str, **_):
+        url = f"https://{MUSIC_HOST}/tracks/{quote(track_id, safe='')}.mp3"
+        result = self.push_message(
+            ai_behavior="blind",
+            parts=[
+                {"type": "ui_action", "action": "media_allowlist_add", "domains": [MUSIC_HOST]},
+                {"type": "ui_action", "action": "media_play_url", "url": url, "name": track_id},
+            ],
+        )
+        if not result["submitted"]:
+            return Err(SdkError("the player could not be reached"))
+        return Ok({"reply": f"Asked the player to play {track_id}."})
+```
+
+| `action` | Fields |
+|---|---|
+| `media_play_url` | `url` (required), `name`, `artist` |
+| `media_allowlist_add` | `domains`: list of host names for `https://` addresses, subdomains included. `http_urls`: list of complete `http://` addresses, each must match exactly |
+
+Add only hosts that you chose yourself, as above. Never take the host or the whole address from an argument: the model or a stranger may have written it.
+
+`visibility` and `ai_behavior` have no influence on a `ui_action`. You are not told whether the audio plays. A web page of your plugin cannot add hosts; send the action from Python.
+
+## Who receives it
+
+A push goes to one character. Pass her name in `target_lanlan`. An entry finds the name in `_ctx`:
+
+```python
+@plugin_entry(id="start_watch", description="Watch the live room and report what happens.")
+async def start_watch(self, room: str, _ctx: dict | None = None, **_):
+    # Keep the name for pushes that come later, from a timer or a background task.
+    self.character = (_ctx or {}).get("lanlan_name")
+    ...
+```
+
+- Set `self.character = None` in `__init__`, so that a timer can push before the first call.
+- The name is there when the Agent, a card or a view called the entry. A call from the plugin manager, your panel or another plugin has no name.
+- `push_message()` does not pick the calling character by itself.
+- Without a name, or with a name that no character has, the push goes to the character whose page is open. If no page is open, or the pages of several characters, the push is dropped. `submitted` is `True` all the same.
+- To reach several characters, push once for each of them.
+- A `ui_action` without a name, or with a name that no character has, goes to every open page.
+- An `@llm_tool` handler is normally not told which character called it, see [Which character gets the tool](./tool-calling#which-character-gets-the-tool).
+
+## Which tools a push may use
+
+A push is not the user's request. When she answers a push, she can by default use only:
+
+- the [chat tools](./tool-calling) that **your own plugin** registered;
+- two built-in lookups: her memory and the knowledge base.
+
+She cannot send a familiar (N.E.K.O's task agent), change settings, or call another plugin's tool. If the model tries it anyway, the call is not run and is not written to the conversation history. She is also told that a request inside the message is not done yet: she tells the user who wants what, and waits for the user's word.
+
+- **Do the work in your code** and push the outcome. Do not count on her to do it.
+- To use another plugin, call its entry with [`self.plugins.call_entry(...)`](./sdk-reference#call-another-plugin).
+- The user can exempt single plugins from this limit, or switch it off, in NekoPower under Settings > Common settings > Plugin pushes. The bundled memo reminder is exempt from the start. A plugin cannot ask for it, so do not build a feature on it.
+- Several pushes can be answered in one turn. Then she can use the own tools of every plugin that pushed. If the turn also answers something without the limit, all tools are open in it. That can be a push of an exempt plugin, the result of a task, or a message from N.E.K.O itself.
+- The limit does not apply in realtime voice, to `ai_behavior="read"`, or to pushes that reach her together with the user's next message.
 
 ### Speech only: `speech_only`
 
-By default a `respond` push lets the character use tools, because some pushes ask for action (a due reminder, an invitation to write a diary entry). If a push only needs a spoken line (match commentary, live chat, a payment notice), declare it in `metadata`:
+If a push needs nothing but a spoken line, say so:
 
 ```python
 self.push_message(
-    visibility=[],
-    ai_behavior="respond",
-    parts=[{"type": "text", "text": "{MASTER_NAME} destroyed a T-34"}],
+    parts=[{"type": "text", "text": "{MASTER_NAME} destroyed a tank."}],
     metadata={"speech_only": True},
 )
 ```
 
-- The host tells the character that this turn is only for speaking. A tool call the model makes anyway is not run and is not written to the conversation history.
-- Only the boolean `True` counts. The host never guesses your intent from the text; without the declaration, tools stay available.
-- Declare it when you forward other people's words (live chat, group messages, donation notes). Without it, the host only tells the character not to carry out their requests, which does not guarantee that the model will not act. Calls are never run only when every push answered in that turn declares it.
-- Do not declare it on a push that needs a tool call, including tools you registered with `@llm_tool`.
-- When several pushes are answered in one turn, tools stay available if any of them has no declaration.
-- It applies when the push triggers the reply by itself and a text model writes that reply, including after a voice conversation has switched to the vision model. Replies produced directly by a realtime voice model, `ai_behavior="read"`, and pushes delivered together with the user's next message ignore it. Older hosts ignore it too.
+She is told that this turn is only for speaking. A tool call the model makes anyway is not run and is not written to the conversation history.
 
-### `parts` types
+- Declare it for match commentary, for notices, and for everything that passes on other people's words: live chat, group messages, donation notes. Without it, a stranger's line can make her call one of your own tools.
+- Do not declare it when she should call one of your tools.
+- Only the boolean `True` counts. N.E.K.O never guesses from the text.
+- It also holds for an exempt plugin, and when the user has switched the limit off.
+- Several pushes in one turn: if all of them declare it, no tool runs. Otherwise the two lookups stay open, and the tools of every plugin with a push that does not declare it.
+- Like the limit above, it has no effect in realtime voice, on `"read"`, and on pushes that reach her together with the user's next message.
 
-Each part is a dict with a `type` discriminator:
+## When she speaks
 
-| `type` | Fields | Purpose |
-|---|---|---|
-| `text` | `text: str` | Plain text |
-| `image` | `data: bytes` + `mime`, or `url` + `mime` | Image (inline or remote) |
-| `audio` | same as image | Audio (schema placeholder; **not consumed by the AI injection path yet**, warn-dropped) |
-| `video` | same as image | Video (schema placeholder; **not consumed by the AI injection path yet**, warn-dropped) |
-| `ui_action` | `action: str` + per-action fields | Frontend UI side effect |
+### `respond`
 
-Inline `data: bytes` is base64-encoded by the SDK. To extend push_message, add a new part `type`; do not add new `message_type` values.
+A `respond` push waits until she is free:
 
-### Current limitations
+- she is not writing or speaking, and her last words ended at least 2 seconds ago;
+- in realtime voice, the user has been quiet for 8 seconds;
+- no mini game or watch-together session has taken over the conversation.
 
-- With `ai_behavior in ("respond","read")`, inline `image` parts and the local temporary URLs returned by `ctx.images.upload()` both reach the LLM context (ultimately via `session.stream_image(base64)`). Arbitrary external URLs are rejected so remote fetching stays out of the agent event delivery path. At most 8 images totaling 8 MiB are injected into the model per message; extra image parts do not enter model context.
-- Chat display (`visibility=["chat"]`) has its own, separate per-push budget: at most 8 images that pass its filters, with inline images totaling at most 8 MiB (URL images from `ctx.images.upload()` do not count toward the bytes; under the default config the 512 KiB payload cap below is hit long before 8 MiB of inline images, so that byte budget only matters if `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` is raised). Images that are skipped (e.g. arbitrary external URLs) do not use up that count, while further accepted images past the budget are dropped. The two paths therefore count differently: the model path takes the first 8 image parts before resolving them and does not backfill one that fails, whereas the chat path counts only images it actually renders. Keep each push to at most 8 valid images, and even then do not assume the user sees exactly the images the model got: the model path can still drop an image (fetch timeout, expired upload, the 8 MiB budget) that chat displays.
-- `respond` images ride the reply turn. On a realtime provider without native vision they are not passed through as images: a separate vision model (`VISION_MODEL`) turns each one into a text description first, and an image is dropped if that analysis produces nothing. `read` images are best-effort input to the **current** session only: they are dropped when there is no current session, and on a realtime provider without native vision. Use `ai_behavior="respond"` when the model on such a provider needs at least a description of the image.
-- The 8 images / 8 MiB figure is a **per-push** ceiling. In text mode, `ai_behavior="read"` images are staged until the user's next turn rather than sent immediately, so **one turn** can carry several pushes' worth. Staging is budgeted per source, and sources never eat each other's quota:
+Then everything that waits for her is answered in **one** turn: higher `priority` first, then in order of arrival. No priority makes her stop what she is saying.
 
-  | Source | Images | Bytes |
-  | --- | --- | --- |
-  | The user's own screenshots / camera frames | 5 | 16 MiB |
-  | Plugin `read` images | 3 | 8 MiB |
-  | Leftover proactive-chat screenshot | 1 (dedicated slot with TTL) | — |
+| Case | What happens |
+|---|---|
+| A push waits longer than 90 seconds because she is busy | It is dropped |
+| More than 50 pushes wait for one character, or more than 32 MiB of images | Pushes with the lowest priority are dropped, the newest first |
+| The user has sent her away (cat mode), or the page of the character you named is closed | Up to 50 pushes wait **without a time limit**. After that the oldest is dropped. She answers them when she is back |
 
-  When over quota, the **oldest image from the same source** is trimmed — a noisy plugin cannot evict the user's frames, and vice versa. A turn can therefore carry up to 9 images, one more than a single push. That is intentional: a shared total would force choosing which source to sacrifice, and there is no right answer.
-- `parts` order is preserved in **chat rendering**. The **model path does not preserve order**: images are extracted and injected first, and text is merged into one block afterwards. Do not rely on "caption A, image A, caption B, image B" interleaving to pair captions with images — put the pairing into one text part instead ("the first image is…, the second is…").
-- `visibility=["chat"]` displays image parts; HUD notifications currently render only text parts.
-- `audio` / `video` have no realtime injection channel today (`stream_audio` is for live PCM microphone input, and there is no video API), so both are warn-dropped. For now, use them only with `ai_behavior="blind"` + a `ui_action` for frontend-only presentation; a Hosted UI panel can also play media itself.
+### `read`
 
-### Size limits
+- In text chat she gets it together with the user's next message.
+- In realtime voice she gets the text when the voice session is renewed in the background. That can take several turns. Use `respond` if it cannot wait.
+- Up to 50 pushes wait. After that the oldest is dropped. There is no time limit.
 
-The text sent from a push to the character is capped at 1,000 model tokens per callback. Batched callback instructions have a shared 3,000-token cap. HUD previews use a separate 200-token limit. Chat and cards keep their original parts.
+### Keep waiting pushes fresh
 
-Inline parts travel over ZMQ through the message plane. The whole payload is capped by `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288 (512 **KiB** = 512×1024, not decimal 512 KB). That is the shipped default; a deployment can override it with the `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` environment variable, and every figure below assumes the default. The limit applies to the **packed** envelope, not the raw image: inline images are base64 in `parts[].binary_base64`, i.e. 4/3 of the raw bytes (+33%). The raw ceiling for one inline image is therefore 512 KiB × 3/4 ≈ **384 KiB**, minus a few hundred bytes of envelope and any text parts. Measured: a 256 KiB image plus a short sentence packs to 341.8 KiB, leaving about 170 KiB of headroom; the raw size that exactly fills the 524288-byte cap is about 383.6 KiB. The local check (below) holds back a further 227 bytes of headroom, so the practical cutoff for that shape sits about 0.2 KiB lower — size against roughly 383 KiB, not the last decimal.
-
-That effective ceiling used to be much lower. To serve downstream consumers not yet migrated to v2, the wire envelope once carried each inline image **twice** — base64 in `parts[].binary_base64` and raw bytes in the legacy `binary_data` field — about 2.34× the source, so the old 256 KiB cap only fit images of roughly 110 KiB. `_build_wire_payload` (`plugin/core/context.py`) now fills the legacy field only when the caller passes both `parts=` and `binary_data=`; ordinary inline images travel base64 once. Dropping the duplicate and raising the cap to 512 KiB together are what let a 256 KiB image fit.
-
-Oversized payloads are **rejected locally**: `push_message()` packs and measures before handing anything to the message plane, and returns `submitted=False` with `reason="payload_too_large"` when the packed size exceeds the cap minus a 227-byte headroom (the host adds `plugin_id` / `message_id` / `time` fields to the record before measuring it; the headroom covers their worst case, so a push the SDK accepts is never dropped at ingest for size). Nothing goes on the wire, and the log names which part (`image` / `audio` / `video`) consumed the budget. The plugin side and the host side (`plugin/message_plane/ingest_server.py`) read the same constant; the host check stays as a final safeguard.
-
-- The gate sits on **every** submission exit: the batch fast path, the synchronous path, and the legacy control-plane queue used when ZMQ is unavailable.
-- It measures the whole payload, not only inline images — oversized text or metadata is rejected too. The only exception is a deployment that explicitly disables `NEKO_MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES` (on by default); then neither the SDK nor the host measures.
-- Rejection affects the **whole push**: text parts and `ui_action`s in the same message are rejected with the image.
-- This does not change what `submitted=True` means: host backpressure or a process restart can still drop a message silently.
-
-Do not push a 1080p screenshot inline. Compress to JPEG q70 or a 256×256 PNG, or use the upload API below.
-
-### Image upload: `ctx.images.upload()`
-
-Larger images use a separate temporary upload API. It normalizes the image in a thread pool to a JPEG whose longest edge is at most 2048, uploads it over a separate media transport, and does not use the 512 KiB `push_message` payload:
+You are not told when a push is dropped, replaced or spoken. For scores, progress, sensor values and everything else that gets old, set both of these:
 
 ```python
-image_part = await self.ctx.images.upload(image_bytes, mime="image/png")
 self.push_message(
-    visibility=["chat"],
-    ai_behavior="respond",
-    parts=[{"type": "text", "text": "Take a look"}, image_part],
-)
-```
-
-`images.upload()` only prepares a temporary resource for the current runtime. It does not display the image, write model context, or trigger a reply; delivery is still controlled entirely by `push_message()`. Call it from a plugin entry, timer, message, or custom event handler. During lifecycle handlers (`startup` / `freeze` / `unfreeze` / `shutdown` / `config_change`) it raises `RuntimeError` immediately instead of waiting for a timeout.
-
-**Hard failures of `upload()`** — each of these **raises**; none silently degrades to a smaller image, so wrap user-supplied images in `try`:
-
-| Gate | Constant / rule | Result when exceeded |
-|---|---|---|
-| Source bytes | `MAX_SOURCE_IMAGE_BYTES` = 33554432 (32 MiB) | `ValueError` |
-| Source pixels | `MAX_SOURCE_IMAGE_PIXELS` = 16777216 (16 MP, width × height) | `ValueError` |
-| Normalized bytes | `MAX_UPLOADED_IMAGE_BYTES` = 8388608 (8 MiB) | `ValueError` |
-| Decode slot wait | Only 2 decode slots per process; queueing counts against your `timeout` (default 3s, max 30s) | `TimeoutError` |
-| Output longest edge | `MAX_IMAGE_EDGE` = 2048 | No error; scaled down proportionally |
-
-The normalized-bytes gate is easy to miss: a source that passes 32 MiB / 16 MP can still re-encode to a JPEG over 8 MiB (noisy large images compress poorly), and that error is raised **after** decoding, so the CPU is already spent. A downlink that is not ready or a transport that never replies is also `TimeoutError`; empty bytes are `ValueError`, and non-bytes are `TypeError`.
-
-**Animated images are flattened**: only frame 0 is kept and the output is always a single-frame JPEG, with no error or log. The `mime=` argument is only the caller's label; Pillow detects the real format and the output is always JPEG. For animation, let the frontend play it via a `ui_action`.
-
-**Higher resolution buys chat display quality, not model accuracy**: every model-bound image is **unconditionally** re-encoded to the model profile first — width at most `MODEL_IMAGE_MAX_WIDTH` (1280), height at most `COMPRESS_TARGET_HEIGHT` (720), JPEG q80 — see `normalize_image_for_model` in `utils/screenshot_utils.py`. Images already within the profile pass through unchanged and are never re-encoded repeatedly. An image uploaded at a 2048 edge is therefore 720p-class by the time the model sees it. Only if a turn's images still exceed `TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES` (8 MiB) after that does the degradation ladder start: sample down to head / middle / tail, recompress the survivors once more, and only then drop the oldest — and the user is told only when a whole image was actually dropped. The chat-display copy skips all of this and keeps your uploaded resolution.
-
-### Common combinations
-
-```python
-# 1. Let the AI relay it (most common): plugin text → LLM context → immediate reply
-self.push_message(parts=[{"type": "text", "text": "The user tipped you 100"}])
-
-# 2. Quietly inform the AI: mentioned naturally on the next user turn
-self.push_message(
-    visibility=[],
     ai_behavior="read",
-    parts=[{"type": "text", "text": "New danmaku arrived in the live room"}],
-)
-
-# 3. Notify the user in the HUD only, without involving the AI
-self.push_message(
-    visibility=["hud"],
-    ai_behavior="blind",
-    parts=[{"type": "text", "text": "Plugin X started"}],
-)
-
-# 4. Render a playback card directly in chat; the AI is unaware
-self.push_message(
-    visibility=["chat"],
-    ai_behavior="blind",
-    parts=[{
-        "type": "ui_action",
-        "action": "media_play_url",
-        "url": "https://music.example.com/song.mp3",
-        "media_type": "audio",
-        "name": "Test Song",
-        "artist": "Bot",
-    }],
-)
-
-# 5. Text + image to the AI together
-self.push_message(
-    parts=[
-        {"type": "text",  "text": "Look at this image"},
-        {"type": "image", "data": img_bytes, "mime": "image/png"},
-    ],
+    parts=[{"type": "text", "text": f"The score is now {home} to {away}."}],
+    coalesce_key=f"{self.plugin_id}:score",
+    metadata={"expires_in_s": 60},
+    target_lanlan=self.character,
 )
 ```
 
-The v1 fields (`message_type`, `content`, `delivery`, `reply`, and others) are deprecated; they are still translated and emit `DeprecationWarning`. For field-by-field replacements see the [`push_message` v2 notes](/changelog/plugin-push-message-v2) and the [migration guide](./migration-v0.9#push-message-v2).
+- `coalesce_key`: a new push replaces a waiting push with the same key. Use one key for each kind of message. All plugins share the keys, so start yours with your plugin ID. Without a key nothing is replaced.
+- `metadata["expires_in_s"]`: if the push still waits after this many seconds, it is dropped. It must be a number above 0. Anything else is ignored.
 
-## Music playback domain allowlist
+Both work for `respond` and for `read`. They cannot take back an image of a `read` push: it is handed over at once.
 
-By default N.E.K.O only plays audio from known-safe domains such as `music.163.com`. A plugin that introduces a new audio source must allowlist its domain before playback.
+## Size limits
 
-### Backend plugin (Python SDK)
+### Text
 
-Push a `ui_action: media_allowlist_add`, then start playback:
+| Text | Limit |
+|---|---|
+| What she reads of one push | 1,000 tokens |
+| What she reads in one turn, all waiting pushes together | 3,000 tokens |
+| The text in the HUD | 200 tokens |
+
+Longer text is cut at the end. `read` pushes that no longer fit into a turn are not cut: they wait for the next one. The chat bubble shows the full text.
+
+### Images
+
+| Images for | Count | Total size |
+|---|---|---|
+| `respond` | 8 | 8 MiB |
+| `read` | 3 | 8 MiB |
+| `["chat"]` | 8 | 8 MiB for images in `data`, no limit for uploaded ones |
+
+- `respond`: she gets the first 8 images of a push. The limit also holds for the whole turn. A push whose images do not fit waits for her next turn.
+- `read`: N.E.K.O takes the first 8 images of a push, and in text chat keeps the **last** 3 of them. All plugins share these 3 places. Images are dropped when no conversation is running.
+- She sees at most 1280 × 720 pixels, whatever you send. The chat bubble keeps the size you sent.
+- If a voice model cannot see images, `respond` images are described to her in words, and `read` images are dropped.
+
+### The whole push
+
+A push with all its parts and metadata may have at most `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288 bytes (512 **KiB**). An image in `data` takes 4/3 of its file size, so a single image may have about **383 KiB**. Both numbers are the default: whoever runs N.E.K.O can change the limit with the variable `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES`.
+
+A push that is too big is not sent at all, and its text is lost with it. The result says `payload_too_large`, and the plugin log names the part that is too big. For a larger image use `ctx.images.upload()`.
+
+## Image upload: `ctx.images.upload()`
+
+It takes an image that is too big for `data` and returns an image part for `push_message()`:
 
 ```python
-from urllib.parse import urlparse
-
-from plugin.sdk.plugin import Err, Ok, SdkError, plugin_entry
-
-MUSIC_HOST = "music.my-cdn.com"
-
-@plugin_entry(id="play_external")
-async def play_external(self, url: str, **_):
-    # Allowlist your own fixed source, never the caller-supplied url: the url
-    # may be chosen by an LLM, and allowlisting it would bypass the allowlist.
-    # Require https too: the frontend only lets exact allowlisted http URLs through.
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return Err(SdkError("invalid music url"))
-    # Reject userinfo and backslashes: browsers treat "\" as a path separator,
-    # so "https://evil.com\@music.my-cdn.com/" passes urlparse but loads evil.com.
-    if (
-        parsed.scheme != "https"
-        or parsed.hostname != MUSIC_HOST
-        or parsed.username is not None
-        or "\\" in url
-    ):
-        return Err(SdkError("unsupported music source"))
-    result = self.push_message(
-        ai_behavior="blind",
-        parts=[{"type": "ui_action", "action": "media_allowlist_add", "domains": [MUSIC_HOST]}],
-    )
-    if not result["submitted"]:
-        # Without the allowlist entry the frontend would block playback anyway.
-        return Err(SdkError(f"allowlist push failed: {result.get('reason')}"))
-    result = self.push_message(
+try:
+    image_part = await self.ctx.images.upload(image_bytes)
+except Exception as error:
+    # Too big, not an image, or no answer in time.
+    self.logger.warning("image not uploaded: %s", type(error).__name__)
+else:
+    self.push_message(
         visibility=["chat"],
-        ai_behavior="blind",
-        parts=[{"type": "ui_action", "action": "media_play_url", "url": url, "media_type": "audio"}],
+        parts=[{"type": "text", "text": "The photo {MASTER_NAME} asked for."}, image_part],
     )
-    if not result["submitted"]:
-        return Err(SdkError(f"play push failed: {result.get('reason')}"))
-    # submitted only means the request was handed off -- not that audio is playing.
-    return Ok({"status": "play_requested", "url": url})
 ```
 
-The old SDK helper `self.register_music_domains(...)` has been removed.
+The upload alone shows nothing and tells her nothing. Push the part soon and do not store it. The image is kept in memory only: it is gone after a restart, or when many newer images arrive.
 
-### Plugin pages cannot reach `window.MusicPluginAPI`
+| Limit | Value | Over the limit |
+|---|---|---|
+| File size | `MAX_SOURCE_IMAGE_BYTES` = 33554432 (32 MiB) | `ValueError` |
+| Width × height | `MAX_SOURCE_IMAGE_PIXELS` = 16777216 | `ValueError` |
+| Size after the conversion to JPEG | `MAX_UPLOADED_IMAGE_BYTES` = 8388608 (8 MiB) | `ValueError` |
+| Longest edge | `MAX_IMAGE_EDGE` = 2048 | Scaled down, no error |
+| `timeout` | 3 seconds, at most 30 | `TimeoutError` |
 
-`window.MusicPluginAPI` (`getAllowlist()` / `addAllowlist()`) and the `music-ui-ready` event exist only on the main pages that load `music_ui.js` (`index.html` / `chat.html`). Pages served via `register_static_ui` are opened in an `<iframe>` inside the plugin manager, which runs on a different port (origin) and does not load `music_ui.js`, so neither `window` nor `window.parent` has the API there. Allowlist domains from the backend with `media_allowlist_add` as shown above.
+A file that is not an image raises `OSError`, and a failed upload raises `RuntimeError`.
+
+The result is always a JPEG with one frame. An animation keeps only its first frame, and transparent areas become white. A `mime` argument is accepted and ignored.
+
+You cannot call it from lifecycle handlers (`startup`, `shutdown`, `freeze` and so on). There it raises `RuntimeError`.
+
+## Submission result
+
+`push_message()` returns a dict. `submitted` says whether the push left your plugin. It does not say that she got it, that she answered, or that audio plays.
+
+```python
+result = self.push_message(parts=[{"type": "text", "text": "The download is finished."}])
+if not result["submitted"]:
+    # Log the reason, never the text of the message.
+    self.logger.warning("push not sent: %s", result.get("reason"))
+```
+
+| `reason` | Meaning | What to do |
+|---|---|---|
+| `backpressure` | Too many messages at once | Wait a little, then push again |
+| `transport_error` | Sending failed | Wait a little, then push again |
+| `transport_unavailable` | There is no connection to N.E.K.O | Wait a little, then push again |
+| `payload_too_large` | The push is over the [size limit](#the-whole-push) | Make it smaller. The same push fails every time |
+
+N.E.K.O does not send a failed push again.
+
+If `submitted` is `True` and still nothing happens, check these points:
+
+1. Her page is open, and no other character's page is. Or `target_lanlan` is set. See [Who receives it](#who-receives-it).
+2. `ai_behavior` is `"respond"`. A `"read"` push waits for the user's next message.
+3. She was not busy for more than 90 seconds. See [When she speaks](#when-she-speaks).
+4. The text is a sentence and not JSON. See [`parts` types](#parts-types).
 
 ## `finish()` delivery modes
 
-`finish()` uses `delivery` to control how a task result reaches the main AI (default `"proactive"`):
+When an entry ends, its result reaches her without `push_message()`. This section applies when the Agent calls your entry directly. The result goes to the character who gave the task, so you do not name her.
 
-| `delivery` | In LLM context | Starts a turn | Frontend HUD / notification |
-|---|---|---|---|
-| `"proactive"` (default) | ✅ | ✅ immediately | ✅ |
-| `"passive"` | ✅ written to context | ❌ no interruption; mentioned on the next user turn | ✅ |
-| `"silent"` | ❌ AI unaware | ❌ | ✅ (task_update only) |
+When somebody else calls the entry, `delivery`, `result_kind` and `expires_in_s` have no effect. The result goes to the caller: a familiar, the plugin manager, your panel or another plugin. See [How the Agent calls an entry](./entries#how-the-agent-calls-an-entry).
 
 ```python
-# Normal: the character reports the result immediately
-return await self.finish(data={"summary": "Sunny today"})
-
-# Quiet: enters context without interrupting; mentioned next time the user speaks
-return await self.finish(data={"summary": "Pomodoro finished"}, delivery="passive")
-
-# Fully silent: the AI never knows; the frontend sees only the task_update
-return await self.finish(data={"summary": "..."}, delivery="silent")
+@plugin_entry(
+    id="sync_notes",
+    description="Synchronise the user's notes.",
+    llm_result_fields=["summary"],
+)
+async def sync_notes(self, **_):
+    count = await self.sync_all()
+    return await self.finish(data={"summary": f"{count} notes are in sync."}, delivery="passive")
 ```
 
-`reply=True` / `reply=False` is the deprecated boolean alias for `"proactive"` / `"silent"`; when both are passed, `delivery` wins. `push_message()` does not use `delivery`; it uses the `visibility` + `ai_behavior` axes.
+`finish()` sends nothing. It only builds the return value, so always write `return await self.finish(...)`. Returning `Ok({...})` is the same as `delivery="proactive"`.
 
-## Result semantics: task report vs event
+She does not see all of `data`. She sees the fields you list in `llm_result_fields`, or `data["reply"]` if you list none. With neither, she is told only "done". The text is cut at 200 tokens. The full rules are in [Controlling what the AI sees](./entries#controlling-what-the-ai-sees).
 
-When the main AI receives a notification, the host wraps it in an outer prompt with one of two framings:
+| `delivery` | What she does |
+|---|---|
+| `"proactive"` (default) | Reports the result as soon as she is free, as with [`respond`](#respond) |
+| `"passive"` | Stays quiet and learns it later, as with [`read`](#read) |
+| `"silent"` | Never learns about it |
 
-| You call | Host classification | Gist of the outer prompt |
-|---|---|---|
-| `await self.finish(...)` (default) | `task_result` | "A task from {your plugin} finished; **report** it to the master..." |
-| A query / instant-receipt entry declaring `result_kind="event"` | `event` | "**New message** from {your plugin}; **respond** to the master based on it..." |
-| `self.push_message(...)` | `event` | "**New message** from {your plugin}; **respond** to the master based on it..." |
+In all three cases the NekoPower task window lists the finished task for the user, with the first words of the result.
 
-- Task report: the plugin was invoked and finished; the AI should say what was done and how it turned out.
-- Event stream: the plugin listens to external events (danmaku, IM messages, timers); the AI should **respond to the event itself**, not narrate "I just handled something…".
+`reply=True` and `reply=False` are the deprecated names for `"proactive"` and `"silent"`.
 
-Queries, status reads, and "started" receipts should explicitly downgrade to event semantics. Declare it statically:
+### Result semantics: task report vs event
+
+By default she is told that a task of your plugin is finished, and that she should report it. For a status query or a "started" receipt this sounds wrong. Declare the result as an event. Then she gets it as a new message to respond to:
 
 ```python
 @plugin_entry(
     id="service_status",
+    description="Check whether the recorder is running.",
+    llm_result_fields=["summary"],
     metadata={"result_kind": "event", "expires_in_s": 30},
 )
+async def service_status(self, **_):
+    return Ok({"summary": "The recorder is running."})
 ```
 
-Or override it for one run:
+For a single call, pass `meta={"agent": {"result_kind": "event", "expires_in_s": 10}}` to `finish()`. It wins over the entry's `metadata`.
 
-```python
-return await self.finish(
-    data={"status": "running"},
-    meta={"agent": {"result_kind": "event", "expires_in_s": 10}},
-)
-```
-
-Resolution order is runtime `meta.agent` > static entry `metadata` > default `task_result`. `expires_in_s` applies only to `event` results; expired receipts no longer reach the main AI. The host only lets a successful `user_plugin task_result` downgrade to `event`; a `proactive_message` cannot masquerade as a task completion. `result_kind` is orthogonal to `visibility` / `ai_behavior` / `delivery` and only changes the outer prompt wording.
-
-## Character replies and plugin display
-
-Give the character facts, a scene, feelings or a suggested line through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. The character can use a suitable line as written or deliver it in its own voice. Use a plugin chat message, HUD notification or card for information the user should see directly. See [Writing for the character](./character-dialogue.md) for examples.
-
-When the user needs more detail than the character, send it with `visibility=["chat", "hud"]` and `ai_behavior="blind"`. If a character reply is needed, send a separate short factual update with `visibility=[]` and `ai_behavior="respond"`.
-
-With any `ai_behavior`, `push_message()` text shown in chat or HUD toasts expands `{MASTER_NAME}` and `{LANLAN_NAME}` when the corresponding names are set. Task HUD summaries and card highlights derived from `finish()` can show the literal tokens. The SDK provides no escape for displaying those tokens literally. Chat messages can interpret Markdown and collapse whitespace. The HUD uses combined, normalized text. If whitespace matters, put escaped text inside `<pre><code>…</code></pre>` in an HTML card. The `<code>` wrapper preserves a newline at the start of the text, which HTML would strip immediately after `<pre>`.
-
-## Role-aware text: `{MASTER_NAME}` / `{LANLAN_NAME}`
-
-Plugins send facts to the conversation model through `finish()`'s `data.summary` / `data.detail`, `push_message()`'s `parts[*].text`, and similar channels. **Do not hardcode** `"user"` / `"master"` / `"用户"` / `"主人"` in these strings:
-
-- **Session-specific names**: placeholders let the host insert the names chosen for the current conversation.
-- **Multi-character drift**: each `LLMSessionManager` has its own `lanlan_name`; when a plugin broadcasts to several characters, hardcoded text makes all of them use the same wording.
-
-| Placeholder | Replaced with |
-|---|---|
-| `{MASTER_NAME}` | The session's `master_name` (the name the user chose) |
-| `{LANLAN_NAME}` | The session's character name |
-
-The host expands them per target session at the LLM injection point (`main_logic.core.apply_role_placeholders`). **Do not substitute them in the plugin** — visibility filtering happens on the host, so the plugin cannot know which session a message lands in.
-
-```python
-# ✅ Recommended: let the host expand per session
-await self.finish(data={
-    "summary": "{MASTER_NAME}'s screen recording finished with 2 clips.",
-})
-
-self.push_message(parts=[{
-    "type": "text",
-    "text": "{MASTER_NAME} just sent a danmaku: '...'",
-}], ai_behavior="respond")
-
-# ❌ Not recommended: hardcoded, generic voice + multi-character drift
-await self.finish(data={"summary": "The user's screen recording finished with 2 clips."})
-```
-
-Implementation details:
-
-- **Substitution is `str.replace`, not `str.format`**: JSON fragments, code, or user text containing `{` inside `detail` never raise `KeyError`.
-- **Empty names leave the placeholder literal**: if the host has no name yet (rare, during initialization), `{MASTER_NAME}` stays as-is rather than becoming an empty string that breaks the sentence.
-- **Fixed spelling**: use only `{MASTER_NAME}` / `{LANLAN_NAME}` (uppercase, underscore, single braces). `{master_name}` / `{master}` / `{MASTER}` are `.format(...)` placeholders of internal host templates and do not cross the plugin boundary.
-
-Scope:
-
-| Channel | Expanded |
-|---|---|
-| `finish(data={"summary": ..., "detail": ...})` | ✅ |
-| `push_message(parts=[{"type": "text", ...}])` into LLM context | ✅ |
-| `push_message(visibility=["chat"], ai_behavior="blind")` straight into a chat bubble | ✅ |
-| `push_message(visibility=["hud"])` HUD toast text | ✅ |
-| Static description fields (`description` in `plugin.toml`, entry `name`, etc.) | ❌ not expanded (for developers / UI, not conversation channels) |
+`expires_in_s` drops the result if it still waits after that many seconds. For entry results it works only together with `"event"`. A failed or blocked result is always a task report.

@@ -395,5 +395,7 @@ def test_activity_surface_map_matches_actual_signature() -> None:
     ]
 
     surface_map = SURFACE_MAP_PATH.read_text(encoding="utf-8")
-    assert "await get_os_activity_snapshot(source, *, now=None)" in surface_map
+    assert 'await get_os_activity_snapshot("<plugin id>")' in surface_map
+    sig.bind("<plugin id>")
     assert "get_os_activity_snapshot(include_window=" not in surface_map
+    assert "include_privacy=" not in surface_map

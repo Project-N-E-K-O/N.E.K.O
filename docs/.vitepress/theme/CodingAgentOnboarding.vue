@@ -43,7 +43,7 @@ const generatedPrompt = computed(() =>
 )
 
 // Route A opens an empty folder and the AI creates the plugin later; route B
-// opens the plugin folder Plugin studio generated. The agent card follows the
+// opens the plugin folder Plugin forge generated. The agent card follows the
 // route picked above so its instructions match the steps the reader follows.
 const openFolderText = computed(() =>
   activeAgent.value.openFolder.replace(

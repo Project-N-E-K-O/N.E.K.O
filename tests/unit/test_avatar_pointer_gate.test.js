@@ -487,6 +487,149 @@ function createGateSandbox({ loadDrag = false } = {}) {
 // Suite 1: NekoPointerGate + Real CSS Cascade
 // ===========================================================================
 
+test('avatar runtimes do not introduce new inline pointer overrides', () => {
+    // Existing locks and preview controls can be retired independently. Only their
+    // exact statements are exempt, so a new writer cannot use another file’s quota.
+    const legacy = new Map([
+        ['avatar/avatar-3d-ui-anchor.js', [
+            ["el.style.setProperty('pointer-events', 'auto', '');", 1],
+        ]],
+        ['avatar/avatar-popup-common.js', [
+            ["panel.style.pointerEvents = 'none';", 1],
+        ]],
+        ['avatar/avatar-ui-menu.js', [
+            ["control.input.style.pointerEvents = 'none';", 2],
+        ]],
+        ['avatar/avatar-ui-popup.js', [
+            ["if (element.style) element.style.pointerEvents = 'none';", 1],
+            ["modeClickArea.style.pointerEvents = isEnabled ? 'auto' : 'none';", 1],
+        ]],
+        ['live2d/live2d-core.js', [
+            ["container.style.pointerEvents = locked ? 'none' : 'auto';", 1],
+        ]],
+        ['live2d/live2d-init.js', [
+            ["live2dCanvasForPngtuber.style.pointerEvents = 'none';", 1],
+            ["canvas.style.pointerEvents = 'none';", 1],
+            ["canvas.style.pointerEvents = '';", 1],
+        ]],
+        ['live2d/live2d-interaction.js', [
+            ["canvas.style.pointerEvents = 'none';", 1],
+            ["if (canvas.style.pointerEvents === 'none') canvas.style.pointerEvents = snapshot.pointerEvents || '';", 1],
+            ["if (edgeCanvas.style.pointerEvents === 'none') edgeCanvas.style.pointerEvents = this._edgePeekInputSnapshot.pointerEvents || '';", 1],
+        ]],
+        ['live2d/live2d-ui-buttons.js', [
+            ["element.style.setProperty('pointer-events', 'none', 'important');", 1],
+            ["container.style.pointerEvents = 'auto';", 4],
+            ["container.style.pointerEvents = this.isLocked ? 'none' : 'auto';", 2],
+        ]],
+        ['mmd/mmd-core.js', [
+            ["container.style.setProperty('pointer-events', 'auto');", 1],
+            ["canvas.style.setProperty('pointer-events', 'auto');", 1],
+        ]],
+        ['mmd/mmd-init.js', [
+            ["mmdCanvas.style.pointerEvents = 'none';", 1],
+            ["mmdCanvas.style.pointerEvents = 'auto';", 1],
+        ]],
+        ['pngtuber-core.js', [
+            ["this.container.style.pointerEvents = modelManagerPage ? 'auto' : 'none';", 1],
+            ["this.image.style.pointerEvents = pointerEvents;", 2],
+            ["this.image.style.pointerEvents = this.isLocked ? 'none' : 'auto';", 2],
+            ["if (this.image) this.image.style.pointerEvents = 'auto';", 1],
+            ["if (lockIcon.style) lockIcon.style.pointerEvents = 'none';", 1],
+            ["this.container.style.pointerEvents = isModelManagerPage() ? 'auto' : 'none';", 1],
+        ]],
+        ['vrm/vrm-core.js', [
+            ["this.manager.container.style.setProperty('pointer-events', 'auto');", 1],
+            ["canvas.style.setProperty('pointer-events', 'auto');", 1],
+        ]],
+    ]);
+    const root = path.join(PROJECT_ROOT, 'static');
+    const files = ['pngtuber-core.js'];
+    for (const dir of ['live2d', 'vrm', 'mmd', 'avatar']) {
+        for (const file of fs.readdirSync(path.join(root, dir), { recursive: true })) {
+            if (file.endsWith('.js')) files.push(dir + '/' + file.replaceAll('\\', '/'));
+        }
+    }
+    for (const file of files) {
+        const remaining = new Map(legacy.get(file) || []);
+        const source = fs.readFileSync(path.join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+        const writes = /\bstyle\s*(?:\.\s*pointerEvents|\[\s*['"]pointerEvents['"]\s*\])\s*=(?!=)|\bstyle\s*\.\s*setProperty\s*\(\s*['"]pointer-events['"]/g;
+        for (const match of source.matchAll(writes)) {
+            const start = source.lastIndexOf('\n', match.index) + 1;
+            const end = source.indexOf('\n', match.index);
+            const statement = source.slice(start, end === -1 ? undefined : end).trim();
+            if (statement.startsWith('//')) continue;
+            const count = remaining.get(statement) || 0;
+            assert.ok(count > 0, file + ' must use NekoPointerGate or CSS: ' + statement);
+            remaining.set(statement, count - 1);
+        }
+    }
+});
+
+for (const kind of ['vrm', 'mmd']) {
+    test(kind + ' scene setup leaves the main avatar container click-through and respects preview hosts', async () => {
+        const { window: win, body, byId, ctx, getRules } = createGateSandbox();
+        const container = createFakeElement('div', { id: kind + '-container' });
+        const canvas = createFakeElement('canvas', { id: kind + '-canvas' });
+        body.appendChild(container);
+        container.appendChild(canvas);
+        byId.set(container.id, container);
+        byId.set(canvas.id, canvas);
+        const file = path.join(PROJECT_ROOT, 'static', kind, kind + '-core.js');
+        vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+        // Both cores set up the host before allocating any scene or WebGL resources.
+        const stop = new Error('stop before scene allocation');
+        win.THREE = {
+            WebGLRenderer: class {}, Scene: class {}, PerspectiveCamera: class {},
+            Clock: class { constructor() { throw stop; } },
+            PCFSoftShadowMap: 1, SRGBColorSpace: 'srgb',
+        };
+        const core = Object.create(win[kind.toUpperCase() + 'Core'].prototype);
+        core.manager = {};
+        const init = (options = {}) => assert.rejects(
+            kind === 'vrm' ? core.init(canvas.id, container.id, null, options)
+                : core.init(canvas.id, container.id, options),
+            error => error === stop,
+        );
+        container.style.pointerEvents = 'none';
+        await init({ embed: true });
+        assert.equal(container.style.pointerEvents, 'none', 'the embed owner keeps control');
+        await init();
+        assert.equal(container.style.pointerEvents, 'auto', 'standalone previews retain their input');
+
+        container.setAttribute('data-neko-avatar-passthrough', '');
+        await init();
+        assert.equal(container.style.pointerEvents, '', 'release stale preview styles on the main surface');
+        assert.equal(computePointerEvents(container, getRules()), 'none');
+        canvas.style.pointerEvents = 'auto';
+        win.NekoPointerGate.blockElement(canvas, 'tutorial');
+        assert.equal(computePointerEvents(canvas, getRules()), 'none');
+        win.NekoPointerGate.unblockElement(canvas, 'tutorial');
+        assert.equal(computePointerEvents(canvas, getRules()), 'auto');
+        assert.equal(computePointerEvents(container, getRules()), 'none');
+    });
+}
+
+test('VRM recovery releases old inline suppression without lifting tutorial or goodbye blocks', () => {
+    const { body, window: { NekoPointerGate: gate }, getRules } = createGateSandbox();
+    const canvas = createFakeElement('canvas', { id: 'vrm-canvas' });
+    body.appendChild(canvas);
+    const source = fs.readFileSync(path.join(PROJECT_ROOT, 'static/vrm/vrm-init.js'), 'utf8');
+    const unlock = source.slice(source.indexOf('function restoreVrmCanvasInput('), source.indexOf('const restoreVrmFloatingButtonsIfNeeded'));
+    const window = { vrmManager: { canvas, interaction: { setLocked() {} } } };
+    vm.runInNewContext(unlock, { window });
+    canvas.style.pointerEvents = 'none';
+    gate.blockElement(canvas, 'tutorial');
+    gate.blockElement(canvas, 'goodbye');
+    window.forceUnlockVRM();
+    assert.equal(canvas.style.getPropertyValue('pointer-events'), '');
+    assert.equal(computePointerEvents(canvas, getRules()), 'none');
+    gate.unblockElement(canvas, 'tutorial');
+    assert.equal(computePointerEvents(canvas, getRules()), 'none');
+    gate.unblockElement(canvas, 'goodbye');
+    assert.equal(computePointerEvents(canvas, getRules()), 'auto');
+});
+
 test('NekoPointerGate: real CSS cascade keeps desktop floor none and controls auto without inline styles', () => {
     const { body, getRules } = createGateSandbox({ loadDrag: true });
     const rules = getRules();
@@ -1532,7 +1675,7 @@ test('Goodbye pointer blocks clear on character-switch event (neko:goodbye-state
     // preserves unrelated tokens, and preserves #pngtuber-container passthrough
     blockAllForGoodbye();
     gate.blockElement(mmdCanvas, 'custom-lock');
-    // Simulate app-character.js writing normal inline pointerEvents='auto' on character switch:
+    // Simulate stale inline pointerEvents='auto' left by an older character switch:
     // while 'goodbye' token is still held, CSS [data-neko-pe-blocked="true"] keeps them 'none'.
     vrmContainer.style.pointerEvents = 'auto';
     vrmCanvas.style.pointerEvents = 'auto';

@@ -1376,9 +1376,12 @@ def test_yui_guide_native_relay_uses_defined_chat_helpers():
     assert "rt.applyYuiGuideChatInputLocked(message.locked === true, message.reason || '')" in relay_block
     assert "rt.applyYuiGuideAvatarToolMenuOpen(message.open === true, message.reason || '')" in relay_block
     assert "rt.applyYuiGuideCompactHistoryOpen(message.open === true, message.reason || '')" in relay_block
-    assert "rt.applyYuiGuideCompactToolFanOpen(message.open === true, message.reason || '')" in relay_block
-    assert "rt.applyYuiGuideCompactToolWheelRotate(message)" in relay_block
-    assert "rt.applyYuiGuideCompactToolWheelIndex(message)" in relay_block
+    assert "case 'yui_guide_set_compact_tool_drawer_open':" in relay_block
+    assert "case 'yui_guide_set_compact_tool_fan_open':" in relay_block
+    assert "rt.applyYuiGuideCompactToolDrawerOpen(message.open === true, message.reason || '')" in relay_block
+    assert "rt.applyYuiGuideCompactToolDrawerOpen = applyYuiGuideCompactToolDrawerOpen;" in interpage
+    assert "rt.applyYuiGuideCompactToolFanOpen(" not in relay_block
+    assert "CompactToolWheel" not in relay_block
     assert "setYuiGuideChatInputLocked(" not in relay_block
     assert "setYuiGuideAvatarToolMenuOpen(" not in relay_block
     assert "setYuiGuideCompactHistoryOpen(" not in relay_block

@@ -29,7 +29,7 @@ def gr_patch_all(monkeypatch, name, value, raising=True):
 
     from services.game.runtime import (
         archive as archive_service, chat, external, lifecycle, maintenance, organizer,
-        passive_guard, pregame as pregame_service, protocol, termination,
+        passive_guard, pregame as pregame_service, protocol, startup, termination,
     )
 
     consumers = (
@@ -42,7 +42,7 @@ def gr_patch_all(monkeypatch, name, value, raising=True):
     services = (
         persona, plans, review, rounds, turns, vision,
         archive_service, chat, external, lifecycle, maintenance, organizer,
-        passive_guard, pregame_service, protocol, termination,
+        passive_guard, pregame_service, protocol, startup, termination,
     )
     # Only shared bindings cross the boundary. A service implementation
     # can have the same name as a router wrapper but a different signature

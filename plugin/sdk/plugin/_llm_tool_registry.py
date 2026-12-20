@@ -447,6 +447,11 @@ class LlmToolRegistry:
         reply_tail: bool = False,
         permissions: list[str] | None = None,
     ) -> bool:
+        """Register an LLM tool at runtime (fire-and-forget).
+
+        ``timeout`` is the per-call timeout in seconds, at most 300:
+        ``main_server`` refuses a larger one and the tool is not registered.
+        """
         meta = self.build_meta(
             name=name,
             description=description,
@@ -779,6 +784,7 @@ class LlmToolRegistry:
 
         Idempotent across calls — the second invocation is a no-op
         because ``_auto_registered`` is set after the first pass.
+        Called automatically at the end of ``NekoPluginBase.__init__``.
         Returns the number of tools registered on this call.
         """
         if self._auto_registered:

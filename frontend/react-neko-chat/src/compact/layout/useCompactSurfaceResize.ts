@@ -5,6 +5,7 @@ import {
   useCallback,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import type { ChatSurfaceGeometry } from '../../../../shared-contracts/chat-surface-protocol';
 import {
   COMPACT_SURFACE_RESIZE_MIN_WIDTH,
   COMPACT_SURFACE_DEFAULT_WIDTH,
@@ -46,6 +47,25 @@ function clampCompactSurfaceResizeWidth(
   );
   const minWidth = Math.min(minAvailableWidth, maxWidth || minAvailableWidth);
   return Math.round(Math.max(minWidth, Math.min(width, Math.max(minWidth, maxWidth))));
+}
+
+// A hosted WebContentsView can move independently of its native window.
+// Read the view origin once at pointer-down, in the same units as the
+// preload's surfaceScreenRect. Standalone windows use their live position.
+function getResizeOrigin() {
+  const desktop = window as typeof window & {
+    nekoDesktopHost?: { chatSurface?: { getGeometry?: () => ChatSurfaceGeometry | null } };
+  };
+  try {
+    const geometry = desktop.nekoDesktopHost?.chatSurface?.getGeometry?.();
+    const bounds = geometry?.bounds;
+    if (geometry?.hostKind !== 'standalone' && bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)) {
+      return bounds;
+    }
+  } catch {
+    // Older desktop builds can lose the bridge while the window is moving.
+  }
+  return { x: window.screenX, y: window.screenY };
 }
 
 function getCompactSurfaceResizePointerX(event: ReactPointerEvent<HTMLDivElement>): number {
@@ -288,12 +308,13 @@ export function useCompactSurfaceResize({ compactInputShellRef, isCompactSurface
       };
     }).__nekoDesktopCompactLayout;
     const desktopSurface = desktopLayout?.surfaceScreenRect;
+    const origin = getResizeOrigin();
     const anchorLeftScreen = frameRect
-      ? window.screenX + frameRect.left
+      ? origin.x + frameRect.left
       : (
         Number.isFinite(desktopSurface?.left)
           ? Number(desktopSurface?.left)
-          : (shellRect ? window.screenX + shellRect.left : 0)
+          : (shellRect ? origin.x + shellRect.left : 0)
       );
     const anchorRightScreen = frameRect
       ? anchorLeftScreen + startWidth
@@ -303,11 +324,11 @@ export function useCompactSurfaceResize({ compactInputShellRef, isCompactSurface
           : anchorLeftScreen + startWidth
       );
     const anchorTopScreen = frameRect
-      ? window.screenY + frameRect.top
+      ? origin.y + frameRect.top
       : (
         Number.isFinite(desktopSurface?.top)
           ? Number(desktopSurface?.top)
-          : (shellRect ? window.screenY + shellRect.top : 0)
+          : (shellRect ? origin.y + shellRect.top : 0)
       );
     const surfaceHeight = frameRect
       ? Math.max(1, frameRect.height)

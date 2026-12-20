@@ -51,6 +51,16 @@ def local_state(owner):
     return owner.adapter.read_local(owner.binding, owner.runtime.writer.epoch())
 
 
+def _published_view_bytes(owner, *extra):
+    """Cleanup must not recreate the legacy file or change the native file set."""
+    assert not (owner.directory / FILES['archive']).exists()
+    paths = [owner.directory / filename for key, filename in FILES.items() if key != 'archive']
+    paths.extend((owner.directory / 'fact_archive').glob('*.json'))
+    paths.extend(owner.directory / name for name in extra)
+    paths.append(owner.adapter.local_path(owner.binding))
+    return {path: path.read_bytes() for path in paths}
+
+
 def cold_views(views, **rows_by_kind):
     """``views`` plus cold rows as read_views presents them: stubs, never text."""
     from memory import cold_store
@@ -891,14 +901,14 @@ async def test_obsolete_inbox_is_removed_without_appending_replacement_events(ow
     await stage(owner, revision=2)
     assert await owner.native.consume(UID)
     await stage(owner, revision=1, leftover=True)
-    before = {filename: (owner.directory / filename).read_bytes() for filename in FILES.values()}
+    before = _published_view_bytes(owner)
     events = owner.directory / 'events.ndjson'
     original_events = events.read_bytes() if events.exists() else b''
     for _ in range(3):
         assert not await owner.native.consume(UID)
     assert not owner.adapter.incoming_path(UID).exists()
     assert (events.read_bytes() if events.exists() else b'') == original_events
-    assert before == {filename: (owner.directory / filename).read_bytes() for filename in FILES.values()}
+    assert before == _published_view_bytes(owner)
 
 
 @pytest.mark.asyncio
@@ -2014,12 +2024,12 @@ async def test_failed_rollback_retains_journal_without_masking_write_error(owner
             raise original_error
         return write(path, *args, **kwargs)
     monkeypatch.setattr(owner.native, 'atomic_write_json', fail_write)
-    restore = owner.native.atomic_write_text
+    restore = owner.native.atomic_write_bytes
     def fail_restore(path, *args, **kwargs):
         if path.name == 'facts.json':
             raise OSError('synthetic rollback failure')
         return restore(path, *args, **kwargs)
-    monkeypatch.setattr(owner.native, 'atomic_write_text', fail_restore)
+    monkeypatch.setattr(owner.native, 'atomic_write_bytes', fail_restore)
     with pytest.raises(ValueError) as raised:
         await owner.native.consume(UID)
     if isinstance(original_error, OSError):
@@ -2436,21 +2446,21 @@ async def test_failed_rollback_blocks_reads_and_recovers_without_sync_authority(
     for row in payload['head']['document']['entries']:
         row['text'] = 'new incoming ' + row['kind']
     inbox.write_text(json.dumps(payload))
-    original_json, original_text = owner.native.atomic_write_json, owner.native.atomic_write_text
+    original_json, original_bytes = owner.native.atomic_write_json, owner.native.atomic_write_bytes
     def fail_new(path, *args, **kwargs):
         if path.name == 'reflections.json': raise OSError('ongoing write failure')
         return original_json(path, *args, **kwargs)
     def fail_rollback(path, *args, **kwargs):
         if path.name == 'persona.json': raise OSError('rollback failure')
-        return original_text(path, *args, **kwargs)
+        return original_bytes(path, *args, **kwargs)
     monkeypatch.setattr(owner.native, 'atomic_write_json', fail_new)
-    monkeypatch.setattr(owner.native, 'atomic_write_text', fail_rollback)
+    monkeypatch.setattr(owner.native, 'atomic_write_bytes', fail_rollback)
     with pytest.raises(Exception, match='long_term_memory_recovery_required'):
         await owner.native.consume_for_name('Neko')
     with pytest.raises(Exception, match='long_term_memory_recovery_required'):
         read_views(owner.directory)
     monkeypatch.setattr(owner.native, 'atomic_write_json', original_json)
-    monkeypatch.setattr(owner.native, 'atomic_write_text', original_text)
+    monkeypatch.setattr(owner.native, 'atomic_write_bytes', original_bytes)
     monkeypatch.setattr(owner.native, '_authority', lambda: None)
     assert await owner.native.consume_for_name('Neko') is False
     assert read_views(owner.directory) == before
@@ -2657,9 +2667,7 @@ async def test_archive_notice_cleanup_failure_retries_durably_without_reapplying
     journal = owner.directory / JOURNAL
     assert json.loads(journal.read_text(encoding='utf-8'))['phase'] == 'closed'
     assert read_views(owner.directory)['facts'][0]['id'] == 'f1'
-    before = {path: path.read_bytes() for path in [
-        *(owner.directory / name for name in FILES.values()), owner.directory / 'events.ndjson',
-        owner.directory / 'events_applied.json', owner.adapter.local_path(owner.binding)]}
+    before = _published_view_bytes(owner, 'events.ndjson', 'events_applied.json')
     assert await owner.native.consume_for_name('Neko') is False
     assert journal.is_file()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == ['long_term_archive_subject_unavailable']
@@ -2670,7 +2678,7 @@ async def test_archive_notice_cleanup_failure_retries_durably_without_reapplying
     assert await owner.native.consume_for_name('Neko') is False
     assert not journal.exists()
     assert scheduler.local_memory_diagnostics(DOMAIN.key()) == []
-    assert before == {path: path.read_bytes() for path in before}
+    assert before == _published_view_bytes(owner, 'events.ndjson', 'events_applied.json')
     owner.runtime.writer.check()
 
 
@@ -2760,9 +2768,7 @@ async def test_repeated_snapshot_restores_cleanup_marker_before_removing_inbox(o
     owner.runtime.scheduler.record_long_term_capture_error(DOMAIN.key(), owner.binding['generation'],
                                                           'long_term_archive_subject_unavailable')
     monkeypatch.setattr(owner.native, '_capture_scheduler', lambda _: owner.runtime.scheduler)
-    before = {path: path.read_bytes() for path in [
-        *(owner.directory / name for name in FILES.values()), owner.directory / '.long_term_generation',
-        owner.adapter.local_path(owner.binding)]}
+    before = _published_view_bytes(owner, '.long_term_generation')
     attempts = []
     original_clear = owner.runtime.scheduler.clear_archive_subject_error
     def denied_clear(*args):
@@ -2793,7 +2799,7 @@ async def test_repeated_snapshot_restores_cleanup_marker_before_removing_inbox(o
     assert await owner.native.consume_for_name('Neko') is False
     assert not journal.exists()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == []
-    assert before == {path: path.read_bytes() for path in before}
+    assert before == _published_view_bytes(owner, '.long_term_generation')
 
 
 @pytest.mark.asyncio
@@ -2833,16 +2839,14 @@ async def test_committed_snapshot_cleanup_survives_crash_before_inbox_removal(ow
     owner.native._recover_snapshot('Neko')
     assert journal.is_file()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == ['long_term_archive_subject_unavailable']
-    before = {path: path.read_bytes() for path in [
-        *(owner.directory / name for name in FILES.values()), owner.directory / '.long_term_generation',
-        owner.adapter.local_path(owner.binding)]}
+    before = _published_view_bytes(owner, '.long_term_generation')
     def no_reapply(*args, **kwargs):
         pytest.fail('A committed snapshot must not be written again')
     monkeypatch.setattr(owner.native, 'atomic_write_json', no_reapply)
     assert await owner.native.consume(UID)
     assert not inbox.exists() and not journal.exists()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == []
-    assert before == {path: path.read_bytes() for path in before}
+    assert before == _published_view_bytes(owner, '.long_term_generation')
 
 
 @pytest.mark.asyncio
@@ -2989,6 +2993,163 @@ def test_archived_entries_of_an_older_snapshot_become_listings_without_shard_wri
     exported = export_document(result, 3000)
     assert exported['entries'] == []
     assert cold_ids(exported) == {f'archived-{i}' for i in range(ARCHIVE_FILE_MAX_ENTRIES + 1)} | {'old-private'}
+
+
+async def _stage_archived_facts(owner):
+    """A searchable age archive is distinct from a cold retirement."""
+    await stage(owner)
+    path = owner.adapter.incoming_path(UID)
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    fact = next(row for row in payload['head']['document']['entries'] if row['kind'] == 'fact')
+    fact['metadata'].update(archived=True, archivedAt=1500, absorbed=True)
+    atomic_write_json(path, payload)
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_download_publishes_searchable_shards_before_recall_and_replay(owner):
+    from memory.archive_shards import fact_archive_file_paths, fact_archive_shard_relatives
+    from memory.hybrid_recall import _aload_archive_facts
+
+    flat = owner.directory / FILES['archive']
+    store = SimpleNamespace(_facts_archive_path=lambda _: str(flat))
+    assert await _aload_archive_facts(store, 'Neko') == []
+    staged = await _stage_archived_facts(owner)
+    # Same entry as a foreground context read, without restarting the owner.
+    assert await owner.native.consume_for_name('Neko')
+    assert not flat.exists()
+    shards = fact_archive_shard_relatives(str(owner.directory))
+    assert len(shards) == 1
+    assert fact_archive_file_paths(str(owner.directory)) == [str(owner.directory / shards[0])]
+    assert [row['id'] for row in await _aload_archive_facts(store, 'Neko')] == ['f1']
+    assert [row['id'] for row in read_views(owner.directory)['archive']] == ['f1']
+    assert not owner.native._capture('Neko', False)
+    original = (owner.directory / shards[0]).read_bytes()
+    # A lost response can replay an already committed inbox.
+    atomic_write_json(owner.adapter.incoming_path(UID), staged)
+    assert await owner.native.consume(UID)
+    assert fact_archive_shard_relatives(str(owner.directory)) == shards
+    assert (owner.directory / shards[0]).read_bytes() == original
+    assert not flat.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['shard', 'index'])
+async def test_download_restores_retired_files_and_discards_new_shards_on_failure(owner, monkeypatch, failure):
+    from memory.archive_shards import MIGRATION_SENTINEL_FILENAME, fact_archive_shard_relatives
+    from memory.long_term_sync import JOURNAL
+
+    folder = owner.directory / 'fact_archive'
+    old = folder / '2025-01-01_12345678.json'
+    marker = folder / MIGRATION_SENTINEL_FILENAME
+    flat = owner.directory / FILES['archive']
+    atomic_write_json(old, [{'id': 'local', 'entity': 'master', 'text': 'local fact', 'absorbed': True}])
+    atomic_write_json(marker, {'source': flat.name})
+    before = {path: path.read_bytes() for path in (old, marker, flat)}
+    await _stage_archived_facts(owner)
+    write = owner.native.atomic_write_json
+
+    def fail_shard(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        if path.parent == folder:
+            raise OSError('interrupted after writing a new shard')
+
+    def fail_index(_name, _views):
+        raise OSError('index unavailable')
+
+    with monkeypatch.context() as during_commit:
+        if failure == 'shard':
+            during_commit.setattr(owner.native, 'atomic_write_json', fail_shard)
+        else:
+            during_commit.setattr(owner.native, '_replace_fact_index', fail_index)
+        with pytest.raises(ValueError, match='long_term_memory_save_failed'):
+            await owner.native.consume(UID)
+    assert {path: path.read_bytes() for path in before} == before
+    assert fact_archive_shard_relatives(str(owner.directory)) == ['fact_archive/' + old.name]
+    assert owner.adapter.incoming_path(UID).is_file()
+    if failure == 'index':
+        # A persistent index outage also interrupted rollback. Recover it on retry.
+        assert (owner.directory / JOURNAL).is_file()
+    assert await owner.native.consume(UID)
+    assert not (owner.directory / JOURNAL).exists()
+    assert not old.exists() and not flat.exists() and not marker.exists()
+    assert {row['id'] for row in read_views(owner.directory)['archive']} == {'local', 'f1'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('newline', [b'\n', b'\r\n'], ids=['lf', 'crlf'])
+@pytest.mark.parametrize('committed', [True, False], ids=['retired-source', 'pending-source'])
+async def test_archive_replay_preserves_source_bytes_and_migration_receipt(owner, monkeypatch, newline, committed):
+    """A different newline invalidates an unlink-failure receipt and reintroduces retired facts."""
+    import hashlib
+    from memory.archive_shards import MIGRATION_SENTINEL_FILENAME
+    from memory.long_term_sync import JOURNAL
+    from utils.archive_layout import archive_source_stamp, pending_flat_archive
+
+    def encoded(data):
+        return json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8').replace(b'\n', newline)
+
+    folder = owner.directory / 'fact_archive'
+    folder.mkdir()
+    flat = owner.directory / FILES['archive']
+    marker = folder / MIGRATION_SENTINEL_FILENAME
+    shard = folder / '2025-01-01_12345678.json'
+    source = {'id': 'source', 'entity': 'master', 'text': '\u65e7\u6863\U0001f408', 'absorbed': True}
+    flat.write_bytes(encoded([source]))
+    shard.write_bytes(encoded([{**source, 'id': 'local', 'text': '\u672c\u5730\u5206\u7247'}]))
+    marker.write_bytes(encoded({
+        'source': flat.name,
+        'source_sha256': hashlib.sha256(flat.read_bytes() if committed else b'[]').hexdigest(),
+        'source_stamp': archive_source_stamp(flat) if committed else [],
+    }))
+    assert pending_flat_archive(flat, folder) is not committed
+    expected = {'local'} if committed else {'local', 'source'}
+    assert {row['id'] for row in read_views(owner.directory)['archive']} == expected
+
+    owner.adapter.write_local(owner.binding, owner.runtime.writer.epoch(), base=None, pending=None)
+    receipt = owner.adapter.local_path(owner.binding)
+    receipt.write_bytes(encoded(json.loads(receipt.read_bytes())))
+    staged = await _stage_archived_facts(owner)
+    before = {path: path.read_bytes() for path in (flat, shard, marker, receipt)}
+
+    def index_unavailable(*args):
+        raise OSError('index unavailable during commit and rollback')
+
+    with monkeypatch.context() as outage:
+        outage.setattr(owner.native, '_replace_fact_index', index_unavailable)
+        with pytest.raises(ValueError, match='long_term_memory_save_failed'):
+            await owner.native.consume(UID)
+    assert (owner.directory / JOURNAL).is_file()
+    assert {path: path.read_bytes() for path in before} == before
+    assert pending_flat_archive(flat, folder) is not committed
+    assert await owner.native.consume(UID)
+    assert not (owner.directory / JOURNAL).exists()
+    assert not flat.exists() and not marker.exists()
+    rows = read_views(owner.directory)['archive']
+    assert {row['id'] for row in rows} == expected | {'f1'}
+    published = _published_view_bytes(owner)
+    atomic_write_json(owner.adapter.incoming_path(UID), staged)
+    assert await owner.native.consume(UID)
+    assert _published_view_bytes(owner) == published
+
+
+@pytest.mark.asyncio
+async def test_download_never_retires_conflicting_mixed_archive(owner):
+    from memory.long_term_sync import JOURNAL
+
+    flat = owner.directory / FILES['archive']
+    shard = owner.directory / 'fact_archive' / '2025-01-01_12345678.json'
+    row = {'id': 'same', 'entity': 'master', 'text': 'old copy', 'absorbed': True}
+    atomic_write_json(flat, [row])
+    atomic_write_json(shard, [{**row, 'text': 'other copy'}])
+    before = flat.read_bytes(), shard.read_bytes()
+    await _stage_archived_facts(owner)
+    with pytest.raises(ValueError, match='conflicting archived fact'):
+        await owner.native.consume(UID)
+    assert before == (flat.read_bytes(), shard.read_bytes())
+    assert not (owner.directory / 'events.ndjson').exists()
+    assert owner.adapter.incoming_path(UID).is_file()
+    assert not (owner.directory / JOURNAL).exists()
 
 
 @pytest.mark.asyncio

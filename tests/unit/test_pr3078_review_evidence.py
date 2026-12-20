@@ -114,7 +114,14 @@ def revision_method(revision, path, class_name, method_name, namespace):
 
 
 def swap_method(revision):
-    return revision_method(revision, "main_logic/core/lifecycle.py", "LifecycleMixin", "_perform_final_swap_sequence", vars(lifecycle_module))
+    # Both pinned methods imported this registry from _shared. The current
+    # implementation moved its ownership to the shutdown coordinator. Keep
+    # the historical tasks local to each replay, including its helper methods.
+    namespace = dict(vars(lifecycle_module), _ORPHAN_SESSION_REAPER_TASKS=set())
+    return revision_method(
+        revision, "main_logic/core/lifecycle.py", "LifecycleMixin",
+        "_perform_final_swap_sequence", namespace,
+    )
 
 
 def manager():
@@ -201,6 +208,8 @@ async def test_c9_replacement_close_exception_changes_cleanup():
             await swap_method(revision)(mgr)
         except RuntimeError as exc:
             error = str(exc)
+        finally:
+            await _drain_task(mgr.message_handler_task)
         outcomes[label] = {"error": error, "cleanup_calls": mgr._cleanup_pending_session_resources.await_count, "reset_calls": mgr._reset_preparation_state.await_count}
     print("C9", json.dumps(outcomes))
     assert outcomes["BASE"] == {"error": None, "cleanup_calls": 1, "reset_calls": 1}
@@ -329,7 +338,10 @@ async def test_c9_cancel_before_replacement_close_first_step():
         target = Replacement("new")
         mgr.pending_session = target
         task = asyncio.create_task(swap_method(revision)(mgr))
-        await asyncio.gather(task, return_exceptions=True)
+        # A broken historical namespace must fail the audit, not masquerade
+        # as the queued cancellation because a detached close ran afterwards.
+        with pytest.raises(asyncio.CancelledError):
+            await task
         outcomes[label] = target.closed
     print("C9_CANCEL_CLOSE_STARTED", outcomes)
     assert outcomes == {"BASE": True, "HEAD": False}
@@ -387,10 +399,56 @@ async def test_current_head_c9_close_failure_still_resets_swap():
     mgr.session, mgr.pending_session = Old("old"), Broken("new")
     mgr._cleanup_pending_session_resources = AsyncMock()
     mgr._reset_preparation_state = AsyncMock()
-    await mgr._perform_final_swap_sequence()
+    try:
+        await mgr._perform_final_swap_sequence()
+    finally:
+        await _drain_task(mgr.message_handler_task)
     assert mgr._cleanup_pending_session_resources.await_count == 1
     assert mgr._reset_preparation_state.await_count == 1
     assert mgr.is_hot_swap_imminent is False
+
+
+@pytest.mark.asyncio
+async def test_current_head_c9_queued_cancellation_keeps_replacement_close_owned():
+    from main_logic.core._shared import _ORPHAN_SESSION_REAPER_TASKS
+
+    mgr = manager()
+    baseline = set(_ORPHAN_SESSION_REAPER_TASKS)
+    owned = []
+    events = []
+
+    def cancel_again():
+        events.append("cancel")
+        owned.extend(_ORPHAN_SESSION_REAPER_TASKS - baseline)
+        mgr.final_swap_task.cancel()
+
+    class Old(_FakeSession):
+        async def close(self):
+            # The live manager closes the old session in a separate worker.
+            # Cancel the swap itself, then queue another cancellation ahead
+            # of the replacement close's first scheduler step.
+            mgr.final_swap_task.cancel()
+            asyncio.get_running_loop().call_soon(cancel_again)
+
+    class Replacement(_FakeSession):
+        async def close(self):
+            events.append("close")
+            await super().close()
+
+    target = Replacement("new")
+    mgr.session, mgr.pending_session = Old("old"), target
+    mgr.final_swap_task = asyncio.create_task(mgr._perform_final_swap_sequence())
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await mgr.final_swap_task
+        assert len(owned) == 1
+        await asyncio.wait_for(owned[0], timeout=1)
+        assert owned[0] not in _ORPHAN_SESSION_REAPER_TASKS
+        assert events == ["cancel", "close"]
+        assert target.closed and mgr.session is not target
+        assert not mgr.is_hot_swap_imminent
+    finally:
+        await _drain_task(mgr.message_handler_task)
 
 
 def test_ci_audit_job_fetches_every_pinned_revision():

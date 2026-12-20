@@ -1,3 +1,4 @@
+import { getShellInitScript } from '../runtime-registry';
 import type { NekoIconsApi } from '../foundation/neko-icons-types';
 
 // Storage settings are initialized from either the startup barrier or the memory browser.
@@ -236,10 +237,7 @@ export function init(): void {
         'storage-location-' + Date.now() + '-' + Math.random().toString(36).slice(2)
     );
     window.__nekoStorageLocationPageId = STORAGE_RESTART_PAGE_ID;
-    var autoStart = !(
-        document.currentScript
-        && document.currentScript.getAttribute('data-storage-location-auto-start') === 'false'
-    );
+    const autoStart = getShellInitScript()?.getAttribute?.('data-storage-location-auto-start') !== 'false';
 
     var state: StorageState = {
         initialized: false,

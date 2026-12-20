@@ -711,19 +711,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                         handleYuiGuideClickAvatarToolButtonCommand(event.data);
                         break;
                     }
+                    case 'yui_guide_set_compact_tool_drawer_open':
                     case 'yui_guide_set_compact_tool_fan_open': {
                         if (!isStandaloneChatPage() || !document.body) break;
-                        applyYuiGuideCompactToolFanOpen(event.data.open === true, event.data.reason || '');
-                        break;
-                    }
-                    case 'yui_guide_rotate_compact_tool_wheel': {
-                        if (!isStandaloneChatPage() || !document.body) break;
-                        applyYuiGuideCompactToolWheelRotate(event.data);
-                        break;
-                    }
-                    case 'yui_guide_set_compact_tool_wheel_index': {
-                        if (!isStandaloneChatPage() || !document.body) break;
-                        applyYuiGuideCompactToolWheelIndex(event.data);
+                        applyYuiGuideCompactToolDrawerOpen(event.data.open === true, event.data.reason || '');
                         break;
                     }
                     case 'yui_guide_chat_ready': {
@@ -1989,26 +1980,12 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         }
     }
 
-    function applyYuiGuideCompactToolFanOpen(open: boolean, reason?: string): void {
+    function applyYuiGuideCompactToolDrawerOpen(open: boolean, reason?: string): void {
         const host = getReactChatWindowHost();
-        if (host && typeof host.setCompactToolFanOpen === 'function') {
-            host.setCompactToolFanOpen(open === true, reason || 'externalized-chat-guide');
+        const command = host?.setCompactToolDrawerOpen ?? host?.setCompactToolFanOpen;
+        if (typeof command === 'function') {
+            command.call(host, open === true, reason || 'externalized-chat-guide');
         }
-    }
-
-    function applyYuiGuideCompactToolWheelRotate(payload: Record<string, any> | null | undefined): void {
-        const host = getReactChatWindowHost();
-        if (!host || typeof host.rotateCompactToolWheel !== 'function') return;
-        host.rotateCompactToolWheel(payload && payload.direction, payload && payload.stepCount, {
-            reason: payload && payload.reason,
-            forceFast: !payload || payload.forceFast !== false
-        });
-    }
-
-    function applyYuiGuideCompactToolWheelIndex(payload: Record<string, any> | null | undefined): void {
-        const host = getReactChatWindowHost();
-        if (!host || typeof host.setCompactToolWheelIndex !== 'function') return;
-        host.setCompactToolWheelIndex(payload && payload.index, payload && payload.reason);
     }
 
     function dispatchCrossWindowIdleActivity(detail?: Record<string, any>): void {
@@ -2209,8 +2186,6 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
     rt.applyYuiGuideCompactChatFixedLayout = applyYuiGuideCompactChatFixedLayout;
     rt.applyYuiGuideCompactHistoryOpen = applyYuiGuideCompactHistoryOpen;
     rt.applyYuiGuideAvatarToolMenuOpen = applyYuiGuideAvatarToolMenuOpen;
-    rt.applyYuiGuideCompactToolFanOpen = applyYuiGuideCompactToolFanOpen;
-    rt.applyYuiGuideCompactToolWheelRotate = applyYuiGuideCompactToolWheelRotate;
-    rt.applyYuiGuideCompactToolWheelIndex = applyYuiGuideCompactToolWheelIndex;
+    rt.applyYuiGuideCompactToolDrawerOpen = applyYuiGuideCompactToolDrawerOpen;
     rt.dispatchCrossWindowIdleActivity = dispatchCrossWindowIdleActivity;
 }

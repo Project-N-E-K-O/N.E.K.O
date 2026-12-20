@@ -526,9 +526,11 @@ class SdkContext:
         ``reply`` is the deprecated bool alias (``True``→proactive,
         ``False``→silent). When both are provided ``delivery`` wins.
 
-        ``data['summary']`` and ``data['detail']`` may contain
-        ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. In callbacks to the
-        conversation model, the host expands each token whose corresponding
+        When the Agent called the entry, the conversation model gets the
+        fields of ``data`` listed in the entry's ``llm_result_fields``, or
+        ``data['reply']`` when none are listed, or else the run's message.
+        Those texts may contain ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. In
+        callbacks to the conversation model, the host expands each token whose corresponding
         name is set. Other tokens remain literal. Task-agent tool results,
         task HUD summaries and card highlights can show the literal tokens.
         In conversation callback facts, prefer
@@ -601,7 +603,7 @@ class SdkContext:
         details.
 
         All other parameters are deprecated and emit ``DeprecationWarning``;
-        scheduled for removal in v0.9 (``docs/changelog``).
+        they will be removed in a later release (``docs/changelog``).
 
         The returned ``submitted`` flag only confirms that an SDK-owned local
         socket or queue accepted responsibility for the payload, not host

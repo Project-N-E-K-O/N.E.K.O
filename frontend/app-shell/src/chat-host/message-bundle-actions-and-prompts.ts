@@ -9,26 +9,38 @@
  * - Exposes a stable bridge for host code / IPC adapters
  */
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+import { getChatHostContext, requireBinding, requireHostFields } from './context';
+import type { CompactCaption, DrainPromise, MessageBlock } from '../chat/adapter-contracts';
+import type { AudioMessage, DetailEvent, Emotion, HistoryDrop } from '../media/app-buttons-contracts';
+import type {
+    AvatarInteraction, AvatarToolState, BubbleWait, ChoicePrompt, ChromeSlice,
+    GalgameOption, HistorySnapshot, HostMessage, HostState, IncomingMessage,
+    MessageAction, SwitchSnapshot, TurnLifecycle, ViewProps,
+} from './host-contracts';
+import type {
+    CaptionInput, ChatBundle, ComposerDetail, ComposerSlice, GalgameHandoff, GalgamePayload,
+    GameLaunch, GameResolution, HistoryRow, HostChatStore, HostEventMap, HostTimer, LaunchIntent, LiveBubble,
+    MessageWindow, NonMessageSlices, PreparePopup, PromptOption,
+    ReactionTarget, RenderHint, SliceName, StickerDetail, StoreMount, StoreSyncState,
+    SubtitleChange, SurfaceSlice, SwitchOptions, WatchLaunch,
+} from './message-contracts';
 
-import { getChatHostContext } from './context';
-
-function getDefaultWindow(): any {
-    if (typeof window !== 'undefined') return window;
-    return globalThis as any;
+function getDefaultWindow(): MessageWindow {
+    if (typeof window !== 'undefined') return window as MessageWindow;
+    return globalThis as MessageWindow;
 }
 
-function getDefaultDocument(targetWindow: any): any {
+function getDefaultDocument(targetWindow: MessageWindow): Document | null {
     if (targetWindow && targetWindow.document) return targetWindow.document;
     if (typeof document !== 'undefined') return document;
     return null;
 }
 
-export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDocument?: any): void {
-    const window: any = targetWindow || getDefaultWindow();
-    const document: any = targetDocument || getDefaultDocument(window);
+export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targetDocument?: unknown): void {
+    const window = (targetWindow || getDefaultWindow()) as MessageWindow;
+    const document = (targetDocument || getDefaultDocument(window)) as Document;
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I: any = getChatHostContext(window);
+    const I = getChatHostContext(window);
     I.ensureBundleLoaded = function ensureBundleLoaded() {
         if (hasReactChatMountApi(window.NekoChatWindow)) {
             return Promise.resolve(window.NekoChatWindow);
@@ -36,20 +48,20 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
 
         if (I.loadedPromise) return I.loadedPromise;
 
-        I.loadedPromise = new Promise(function (resolve, reject) {
-            var existing = document.querySelector('script[data-react-chat-window-bundle="true"]');
+        I.loadedPromise = new Promise<ChatBundle>(function (resolve, reject) {
+            const existing = document.querySelector<HTMLScriptElement & { readyState?: string }>('script[data-react-chat-window-bundle="true"]');
             if (existing) {
                 // Script already finished loading but API is missing — re-create it
                 if (existing.readyState === 'loaded' || existing.readyState === 'complete' || existing.dataset.loaded === 'true') {
                     if (hasReactChatMountApi(window.NekoChatWindow)) {
                         resolve(window.NekoChatWindow);
                     } else {
-                        existing.parentNode.removeChild(existing);
+                        existing.parentNode?.removeChild(existing);
                         // Fall through to create a fresh script element below
                     }
                 } else if (existing.dataset.error === 'true') {
                     // Script previously failed to load — remove stale element and recreate
-                    existing.parentNode.removeChild(existing);
+                    existing.parentNode?.removeChild(existing);
                     // Fall through to create a fresh script element below
                 } else {
                     existing.addEventListener('load', function () {
@@ -100,8 +112,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
 
     I.getStoredPosition = function getStoredPosition() {
         try {
-            var rawLeft = localStorage.getItem(I.STORAGE_LEFT_KEY);
-            var rawTop = localStorage.getItem(I.STORAGE_TOP_KEY);
+            var rawLeft = localStorage.getItem(requireBinding(I, 'STORAGE_LEFT_KEY'));
+            var rawTop = localStorage.getItem(requireBinding(I, 'STORAGE_TOP_KEY'));
             if (rawLeft === null || rawTop === null) return null;
             var left = Number(rawLeft);
             var top = Number(rawTop);
@@ -112,15 +124,15 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return null;
     }
 
-    I.persistPosition = function persistPosition(left: any, top: any) {
+    I.persistPosition = function persistPosition(left: number, top: number) {
         try {
-            localStorage.setItem(I.STORAGE_LEFT_KEY, String(Math.round(left)));
-            localStorage.setItem(I.STORAGE_TOP_KEY, String(Math.round(top)));
+            localStorage.setItem(requireBinding(I, 'STORAGE_LEFT_KEY'), String(Math.round(left)));
+            localStorage.setItem(requireBinding(I, 'STORAGE_TOP_KEY'), String(Math.round(top)));
         } catch (_) {}
     }
 
-    I.rememberExpandedShellPosition = function rememberExpandedShellPosition(left: any, top: any) {
-        if (I.isMobileWidth()) return;
+    I.rememberExpandedShellPosition = function rememberExpandedShellPosition(left: number, top: number) {
+        if (requireBinding(I, 'isMobileWidth')()) return;
         if (!Number.isFinite(left) || !Number.isFinite(top)) return;
         I.savedExpandedShellPosition = {
             left: Math.round(left),
@@ -129,24 +141,24 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     function snapshotExpandedShellPositionFromShell() {
-        var shell = I.getShell();
-        if (!shell || I.isMobileWidth()) return;
+        var shell = requireBinding(I, 'getShell')();
+        if (!shell || requireBinding(I, 'isMobileWidth')()) return;
         var rect = shell.getBoundingClientRect();
-        I.rememberExpandedShellPosition(rect.left, rect.top);
+        requireBinding(I, 'rememberExpandedShellPosition')(rect.left, rect.top);
     }
     void snapshotExpandedShellPositionFromShell;
 
-    I.persistSize = function persistSize(width: any, height: any) {
+    I.persistSize = function persistSize(width: number, height: number) {
         try {
-            localStorage.setItem(I.STORAGE_WIDTH_KEY, String(Math.round(width)));
-            localStorage.setItem(I.STORAGE_HEIGHT_KEY, String(Math.round(height)));
+            localStorage.setItem(requireBinding(I, 'STORAGE_WIDTH_KEY'), String(Math.round(width)));
+            localStorage.setItem(requireBinding(I, 'STORAGE_HEIGHT_KEY'), String(Math.round(height)));
         } catch (_) {}
     }
 
     function getStoredSize() {
         try {
-            var rawWidth = localStorage.getItem(I.STORAGE_WIDTH_KEY);
-            var rawHeight = localStorage.getItem(I.STORAGE_HEIGHT_KEY);
+            var rawWidth = localStorage.getItem(requireBinding(I, 'STORAGE_WIDTH_KEY'));
+            var rawHeight = localStorage.getItem(requireBinding(I, 'STORAGE_HEIGHT_KEY'));
             if (rawWidth === null || rawHeight === null) return null;
             var width = Number(rawWidth);
             var height = Number(rawHeight);
@@ -158,8 +170,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     function restoreSize() {
-        var shell = I.getShell();
-        if (!shell || I.isMobileWidth()) return;
+        var shell = requireBinding(I, 'getShell')();
+        if (!shell || requireBinding(I, 'isMobileWidth')()) return;
 
         var stored = getStoredSize();
         if (stored) {
@@ -168,8 +180,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    I.clampPosition = function clampPosition(left: any, top: any, options: any) {
-        var shell = I.getShell();
+    I.clampPosition = function clampPosition(left: number, top: number, options?: { fullHeight?: boolean }) {
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) {
             return { left: left, top: top };
         }
@@ -190,23 +202,23 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     I.ensureChatSurfaceVisible = function ensureChatSurfaceVisible() {
-        var mode = I.getCurrentChatSurfaceMode();
+        var mode = requireBinding(I, 'getCurrentChatSurfaceMode')();
         var isMinimized = typeof I.isSurfaceMinimized === 'function'
             ? I.isSurfaceMinimized()
             : (mode === 'minimized' || !!I.minimized);
         if (mode === 'compact' && !isMinimized) {
-            var currentCompactRect = I.getCurrentCompactSurfaceRect();
-            var compactTarget = I.getCompactSurfaceTarget();
+            var currentCompactRect = requireBinding(I, 'getCurrentCompactSurfaceRect')();
+            var compactTarget = requireBinding(I, 'getCompactSurfaceTarget')();
             if (!currentCompactRect || !compactTarget) return false;
 
-            var compactHeight = compactTarget.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT;
+            var compactHeight = compactTarget.height || requireBinding(I, 'COMPACT_SURFACE_DEFAULT_HEIGHT');
             var compactChanged = Math.abs(compactTarget.left - currentCompactRect.left) >= 0.5
                 || Math.abs(compactTarget.top - currentCompactRect.top) >= 0.5
                 || Math.abs(compactTarget.width - currentCompactRect.width) >= 0.5
                 || Math.abs(compactHeight - currentCompactRect.height) >= 0.5;
             if (!compactChanged) return false;
 
-            return !!I.applyCompactSurfaceRect(
+            return !!requireBinding(I, 'applyCompactSurfaceRect')(
                 compactTarget.left,
                 compactTarget.top,
                 compactTarget.width,
@@ -216,13 +228,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
 
         if (mode !== 'full' || isMinimized) return false;
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return false;
 
         var rect = shell.getBoundingClientRect();
         if (!(rect.width > 0) || !(rect.height > 0)) return false;
 
-        var clamped = I.clampPosition(rect.left, rect.top, { fullHeight: true });
+        var clamped = requireBinding(I, 'clampPosition')(rect.left, rect.top, { fullHeight: true });
         if (Math.abs(clamped.left - rect.left) < 0.5 && Math.abs(clamped.top - rect.top) < 0.5) {
             return false;
         }
@@ -233,44 +245,44 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return true;
     }
 
-    I.applyPosition = function applyPosition(left: any, top: any) {
-        var shell = I.getShell();
+    I.applyPosition = function applyPosition(left: number, top: number) {
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return;
 
-        var clamped = I.clampPosition(left, top);
+        var clamped = requireBinding(I, 'clampPosition')(left, top);
         shell.style.left = clamped.left + 'px';
         shell.style.top = clamped.top + 'px';
         shell.style.transform = 'none';
     }
 
-    I.applyCompactSurfacePosition = function applyCompactSurfacePosition(left: any, top: any) {
-        var shell = I.getShell();
+    I.applyCompactSurfacePosition = function applyCompactSurfacePosition(left: number, top: number) {
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return;
 
         var rect = shell.getBoundingClientRect();
-        var metrics = I.getCompactSurfaceMetrics();
-        var width = metrics.width || rect.width || I.COMPACT_SURFACE_MAX_WIDTH;
-        var height = metrics.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT;
-        I.applyCompactSurfaceRect(left, top, width, height, { persist: true });
+        var metrics = requireBinding(I, 'getCompactSurfaceMetrics')();
+        var width = metrics.width || rect.width || requireBinding(I, 'COMPACT_SURFACE_MAX_WIDTH');
+        var height = metrics.height || requireBinding(I, 'COMPACT_SURFACE_DEFAULT_HEIGHT');
+        requireBinding(I, 'applyCompactSurfaceRect')(left, top, width, height, { persist: true });
     }
 
     function positionWindowAtLeftMiddle() {
-        var shell = I.getShell();
-        if (!shell || I.isMobileWidth()) return;
+        var shell = requireBinding(I, 'getShell')();
+        if (!shell || requireBinding(I, 'isMobileWidth')()) return;
 
         var rect = shell.getBoundingClientRect();
-        var left = Math.max(0, Math.round(window.innerWidth * I.DESKTOP_DEFAULT_LEFT_RATIO));
+        var left = Math.max(0, Math.round(window.innerWidth * requireBinding(I, 'DESKTOP_DEFAULT_LEFT_RATIO')));
         var top = Math.max(0, Math.round((window.innerHeight - rect.height) / 2));
-        I.applyPosition(left, top);
-        I.rememberExpandedShellPosition(left, top);
-        I.persistPosition(left, top);
+        requireBinding(I, 'applyPosition')(left, top);
+        requireBinding(I, 'rememberExpandedShellPosition')(left, top);
+        requireBinding(I, 'persistPosition')(left, top);
     }
 
     I.restorePosition = function restorePosition() {
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return;
 
-        if (I.isMobileWidth()) {
+        if (requireBinding(I, 'isMobileWidth')()) {
             // 宽度由 CSS calc(100vw - 12px) 控制；transform 的 translate 会污染 applyPosition 坐标。
             shell.style.removeProperty('width');
             shell.style.removeProperty('transform');
@@ -291,10 +303,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
 
         restoreSize();
 
-        var stored = I.getStoredPosition();
+        var stored = requireBinding(I, 'getStoredPosition')();
         if (stored) {
-            I.applyPosition(stored.left, stored.top);
-            I.rememberExpandedShellPosition(stored.left, stored.top);
+            requireBinding(I, 'applyPosition')(stored.left, stored.top);
+            requireBinding(I, 'rememberExpandedShellPosition')(stored.left, stored.top);
         } else {
             positionWindowAtLeftMiddle();
         }
@@ -306,14 +318,14 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     I.restoreFullPosition = function restoreFullPosition() {
         // Electron 完整窗自引入起就由桌面端按 fullChat 保存和恢复原生尺寸与位置。
         if (document.body?.matches('.neko-electron-runtime[data-chat-host-kind="full"]')) return;
-        if (I.isMobileWidth()) return;
-        var shell = I.getShell();
+        if (requireBinding(I, 'isMobileWidth')()) return;
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return;
-        var stored = I.getStoredPosition();
+        var stored = requireBinding(I, 'getStoredPosition')();
         if (!stored) return; // 无记忆位置 → 维持 CSS 居中
         restoreSize();
-        I.applyPosition(stored.left, stored.top);
-        I.rememberExpandedShellPosition(stored.left, stored.top);
+        requireBinding(I, 'applyPosition')(stored.left, stored.top);
+        requireBinding(I, 'rememberExpandedShellPosition')(stored.left, stored.top);
     }
 
     function hasChatStoreSliceBuilders() {
@@ -324,7 +336,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             && typeof I.buildHandlersSlice === 'function';
     }
 
-    function hasReactChatStoreApi(api: any) {
+    function hasReactChatStoreApi(api: ChatBundle | undefined): api is ChatBundle & StoreMount {
         return !!(
             api
             && typeof api.createStore === 'function'
@@ -333,7 +345,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         );
     }
 
-    function hasReactChatMountApi(api: any) {
+    function hasReactChatMountApi(api: ChatBundle | undefined): api is ChatBundle {
         return !!(
             api
             && (
@@ -344,7 +356,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         );
     }
 
-    function isValidChatStore(store: any) {
+    function isValidChatStore(store: Partial<HostChatStore> | null): store is HostChatStore {
         return !!(
             store
             && typeof store.appendMessage === 'function'
@@ -363,7 +375,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         );
     }
 
-    function createEmptyStoreSyncState() {
+    function createEmptyStoreSyncState(): StoreSyncState {
         return {
             messagesDirty: true,
             nonMessageDirty: true,
@@ -384,14 +396,14 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         };
     }
 
-    function ensureStoreSyncState() {
+    function ensureStoreSyncState(): StoreSyncState {
         if (!I._chatStoreSyncState) {
             I._chatStoreSyncState = createEmptyStoreSyncState();
         }
         return I._chatStoreSyncState;
     }
 
-    function markChatStoreDirtyFromHint(renderHint: any) {
+    function markChatStoreDirtyFromHint(renderHint: RenderHint | undefined) {
         var syncState = ensureStoreSyncState();
         if (!renderHint || typeof renderHint !== 'object') {
             syncState.messagesDirty = true;
@@ -430,7 +442,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    function teardownOwnedChatStore(releaseAudioLease: any) {
+    function teardownOwnedChatStore(releaseAudioLease: boolean) {
         var oldStore = I.chatStore;
         if (!oldStore) return;
         if (releaseAudioLease) {
@@ -453,7 +465,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    function recordSurfaceScalars(syncState: any, surface: any) {
+    function recordSurfaceScalars(syncState: StoreSyncState, surface: SurfaceSlice) {
         syncState.chatSurfaceMode = surface.chatSurfaceMode;
         syncState.compactChatState = surface.compactChatState;
         syncState.catLocalTextOnly = surface.catLocalTextOnly;
@@ -462,29 +474,29 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         syncState.compactMinimizeCancelSeq = surface.compactMinimizeCancelSeq;
     }
 
-    function recordComposerScalars(syncState: any, composer: any) {
+    function recordComposerScalars(syncState: StoreSyncState, composer: ComposerSlice) {
         syncState.rollbackDraft = composer.rollbackDraft || '';
         syncState.rollbackKey = composer._rollbackKey || '';
         syncState.avatarToolDeactivationKey = composer._avatarToolDeactivationKey || '';
     }
 
-    function recordChromeScalars(syncState: any, chrome: any) {
+    function recordChromeScalars(syncState: StoreSyncState, chrome: ChromeSlice) {
         syncState.userName = chrome.userName;
         syncState.assistantName = chrome.assistantName;
     }
 
-    function buildAllNonMessageSlices() {
+    function buildAllNonMessageSlices(): NonMessageSlices {
         var visitView = typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null;
         return {
-            surface: I.buildSurfaceSlice(),
-            composer: I.buildComposerSlice(visitView),
-            extensions: I.buildExtensionsSlice(visitView),
-            chrome: I.buildChromeSlice(),
-            handlers: I.buildHandlersSlice()
+            surface: requireBinding(I, 'buildSurfaceSlice')(),
+            composer: requireBinding(I, 'buildComposerSlice')(visitView),
+            extensions: requireBinding(I, 'buildExtensionsSlice')(visitView),
+            chrome: requireBinding(I, 'buildChromeSlice')(),
+            handlers: requireBinding(I, 'buildHandlersSlice')()
         };
     }
 
-    function syncAllNonMessageSlices(store: any, syncState: any) {
+    function syncAllNonMessageSlices(store: HostChatStore, syncState: StoreSyncState) {
         var slices = buildAllNonMessageSlices();
         store.patchSurface(slices.surface);
         store.patchComposer(slices.composer);
@@ -499,7 +511,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return slices;
     }
 
-    function buildErrorResetLegacyProps(syncedSlices: any, store: any, fallbackMessages: any) {
+    function buildErrorResetLegacyProps(syncedSlices: NonMessageSlices, store: HostChatStore, fallbackMessages: HostMessage[]) {
         var snapshot = typeof store.getSnapshot === 'function' ? store.getSnapshot() : null;
         var extensions = syncedSlices && syncedSlices.extensions ? syncedSlices.extensions : null;
         var avatarToolRequests = extensions && extensions.avatarToolRequests ? extensions.avatarToolRequests : null;
@@ -521,7 +533,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return props;
     }
 
-    function triggerErrorResetIfFlat(store: any, errorResetSeqBefore: any, syncedSlices: any, fallbackMessages: any) {
+    function triggerErrorResetIfFlat(store: HostChatStore, errorResetSeqBefore: number | null, syncedSlices: NonMessageSlices | null, fallbackMessages: HostMessage[]) {
         if (errorResetSeqBefore === null
                 || store.getErrorResetSeq() !== errorResetSeqBefore
                 || typeof store.ingestLegacyProps !== 'function') {
@@ -535,7 +547,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         store.ingestLegacyProps(buildErrorResetLegacyProps(slices, store, fallbackMessages));
     }
 
-    function syncDriftedScalarsToStore(store: any, syncState: any, skipSlices: any) {
+    function syncDriftedScalarsToStore(store: HostChatStore, syncState: StoreSyncState, skipSlices: SliceName[] | null) {
         var skipSurface = Array.isArray(skipSlices) && skipSlices.indexOf('surface') >= 0;
         var skipComposer = Array.isArray(skipSlices) && skipSlices.indexOf('composer') >= 0;
         var skipChrome = Array.isArray(skipSlices) && skipSlices.indexOf('chrome') >= 0;
@@ -563,7 +575,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                     || currentInputLocked !== syncState.compactInputLocked
                     || currentUnfoldFrom !== syncState.compactUnfoldFrom
                     || currentCancelSeq !== syncState.compactMinimizeCancelSeq) {
-                var surface = I.buildSurfaceSlice();
+                var surface = requireBinding(I, 'buildSurfaceSlice')();
                 store.patchSurface(surface);
                 recordSurfaceScalars(syncState, surface);
             }
@@ -578,7 +590,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             if (currentRollbackDraft !== syncState.rollbackDraft
                     || currentRollbackKey !== syncState.rollbackKey
                     || currentDeactivationKey !== syncState.avatarToolDeactivationKey) {
-                var composer = I.buildComposerSlice();
+                var composer = requireBinding(I, 'buildComposerSlice')();
                 store.patchComposer(composer);
                 recordComposerScalars(syncState, composer);
             }
@@ -592,16 +604,16 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 ? I.getConfiguredAssistantNameForStore()
                 : undefined;
             if (currentUserName !== syncState.userName || currentAssistantName !== syncState.assistantName) {
-                var chrome = I.buildChromeSlice();
+                var chrome = requireBinding(I, 'buildChromeSlice')();
                 store.patchChrome(chrome);
                 recordChromeScalars(syncState, chrome);
             }
         }
     }
 
-    function applySlicePatches(store: any, slices: any, syncState: any) {
+    function applySlicePatches(store: HostChatStore, slices: SliceName[], syncState: StoreSyncState) {
         var list = Array.isArray(slices) ? slices : [];
-        var seen = Object.create(null);
+        var seen: Partial<Record<SliceName, boolean>> = Object.create(null);
         var needsVisitView = list.indexOf('composer') >= 0 || list.indexOf('extensions') >= 0 || syncState.extensionsDirty;
         var visitView = needsVisitView
             ? (typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null)
@@ -611,31 +623,31 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             if (!sliceName || seen[sliceName]) continue;
             seen[sliceName] = true;
             if (sliceName === 'surface') {
-                var surface = I.buildSurfaceSlice();
+                var surface = requireBinding(I, 'buildSurfaceSlice')();
                 store.patchSurface(surface);
                 recordSurfaceScalars(syncState, surface);
             } else if (sliceName === 'composer') {
-                var composer = I.buildComposerSlice(visitView);
+                var composer = requireBinding(I, 'buildComposerSlice')(visitView);
                 store.patchComposer(composer);
                 recordComposerScalars(syncState, composer);
             } else if (sliceName === 'extensions') {
-                store.patchExtensions(I.buildExtensionsSlice(visitView));
+                store.patchExtensions(requireBinding(I, 'buildExtensionsSlice')(visitView));
                 syncState.extensionsDirty = false;
             } else if (sliceName === 'chrome') {
-                var chrome = I.buildChromeSlice();
+                var chrome = requireBinding(I, 'buildChromeSlice')();
                 store.patchChrome(chrome);
                 recordChromeScalars(syncState, chrome);
             } else if (sliceName === 'handlers') {
-                store.setHandlers(I.buildHandlersSlice());
+                store.setHandlers(requireBinding(I, 'buildHandlersSlice')());
             }
         }
         if (syncState.extensionsDirty && !seen.extensions) {
-            store.patchExtensions(I.buildExtensionsSlice(visitView));
+            store.patchExtensions(requireBinding(I, 'buildExtensionsSlice')(visitView));
             syncState.extensionsDirty = false;
         }
     }
 
-    function syncChatStore(store: any, renderHint: any) {
+    function syncChatStore(store: HostChatStore, renderHint: RenderHint | undefined) {
         var syncState = ensureStoreSyncState();
         try {
             syncChatStoreBody(store, renderHint, syncState);
@@ -646,7 +658,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    function syncChatStoreBody(store: any, renderHint: any, syncState: any) {
+    function syncChatStoreBody(store: HostChatStore, renderHint: RenderHint | undefined, syncState: StoreSyncState) {
+        requireHostFields(I, 'state');
         var errorResetSeqBefore = typeof store.getErrorResetSeq === 'function'
             ? store.getErrorResetSeq()
             : null;
@@ -695,7 +708,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 if (renderHint.type === 'patchSlices') {
                     applySlicePatches(store, renderHint.slices, syncState);
                 } else if (renderHint.patchExtensions || syncState.extensionsDirty) {
-                    store.patchExtensions(I.buildExtensionsSlice());
+                    store.patchExtensions(requireBinding(I, 'buildExtensionsSlice')());
                     syncState.extensionsDirty = false;
                 }
             }
@@ -712,7 +725,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 syncState.lastHostMessagesRef = hostMessages;
             }
             if (!syncedAllNonMessage && syncState.extensionsDirty) {
-                store.patchExtensions(I.buildExtensionsSlice());
+                store.patchExtensions(requireBinding(I, 'buildExtensionsSlice')());
                 syncState.extensionsDirty = false;
             }
             return;
@@ -733,7 +746,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
             syncState.lastHostMessagesRef = hostMessages;
             if (!syncedAllNonMessage && (renderHint.patchExtensions || syncState.extensionsDirty)) {
-                store.patchExtensions(I.buildExtensionsSlice());
+                store.patchExtensions(requireBinding(I, 'buildExtensionsSlice')());
                 syncState.extensionsDirty = false;
             }
             return;
@@ -756,7 +769,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
             syncState.lastHostMessagesRef = hostMessages;
             if (!syncedAllNonMessage && syncState.extensionsDirty) {
-                store.patchExtensions(I.buildExtensionsSlice());
+                store.patchExtensions(requireBinding(I, 'buildExtensionsSlice')());
                 syncState.extensionsDirty = false;
             }
             return;
@@ -775,7 +788,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
             syncState.lastHostMessagesRef = hostMessages;
             if (!syncedAllNonMessage && syncState.extensionsDirty) {
-                store.patchExtensions(I.buildExtensionsSlice());
+                store.patchExtensions(requireBinding(I, 'buildExtensionsSlice')());
                 syncState.extensionsDirty = false;
             }
             return;
@@ -786,7 +799,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             syncState.hadCatMessages = hasCatMessages;
             syncState.lastHostMessagesRef = hostMessages;
             if (!syncedAllNonMessage && (renderHint.patchExtensions || syncState.extensionsDirty)) {
-                store.patchExtensions(I.buildExtensionsSlice());
+                store.patchExtensions(requireBinding(I, 'buildExtensionsSlice')());
                 syncState.extensionsDirty = false;
             }
             return;
@@ -814,7 +827,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         syncState.lastHostMessagesRef = hostMessages;
     }
 
-    function mountOrSyncWithStore(root: any, api: any, renderHint: any) {
+    function mountOrSyncWithStore(root: HTMLElement, api: ChatBundle & StoreMount, renderHint: RenderHint | undefined) {
+        requireHostFields(I, 'state');
         if (I.chatStore && I.chatStoreRoot === root && I.chatStoreApi === api && I.mounted) {
             syncChatStore(I.chatStore, renderHint);
             return true;
@@ -823,7 +837,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         var hasLegacyFallback = !!(api && (typeof api.mount === 'function' || typeof api.mountChatWindow === 'function'));
         var preserveSameRootStoreOnFail = !hasLegacyFallback && !!(I.chatStore && I.chatStoreRoot === root);
 
-        var store = null;
+        var store: Partial<HostChatStore> | null = null;
         try {
             store = api.createStore();
         } catch (error) {
@@ -907,14 +921,14 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return true;
     }
 
-    function normalizeHostCompactCaptionText(text: any) {
+    function normalizeHostCompactCaptionText(text: unknown) {
         return String(text || '')
             .replace(/\[play_music:[^\]]*(\]|$)/g, '')
             .replace(/\s+/g, ' ')
             .trim();
     }
 
-    function accumulateHostCompactCaption(current: any, incoming: any) {
+    function accumulateHostCompactCaption(current: CompactCaption | null | undefined, incoming: CaptionInput | null): CompactCaption | null {
         if (!incoming || typeof incoming !== 'object') return null;
         var turnId = incoming.turnId ? String(incoming.turnId) : '';
         if (!turnId) return null;
@@ -928,7 +942,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 if (!seg || typeof seg !== 'object') continue;
                 var segText = normalizeHostCompactCaptionText(seg.text);
                 if (!segText) continue;
-                var segId: any = seg.segmentId ? String(seg.segmentId) : ('legacy-segment-' + clonedSegments.length);
+                var segId: string = seg.segmentId ? String(seg.segmentId) : ('legacy-segment-' + clonedSegments.length);
                 clonedSegments.push({ segmentId: segId, text: segText });
             }
             if (clonedSegments.length === 0) return null;
@@ -951,7 +965,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 return current || null;
             }
             var settledSegments = (Array.isArray(current.segments) && current.segments.length > 0)
-                ? current.segments.map(function (s: any) { return { segmentId: s.segmentId, text: s.text }; })
+                ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
                 : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
             return {
                 turnId: turnId,
@@ -981,7 +995,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
 
         var currentSegments = (Array.isArray(current.segments) && current.segments.length > 0)
-            ? current.segments.map(function (s: any) { return { segmentId: s.segmentId, text: s.text }; })
+            ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
             : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
 
         var prevSegText = current.lastSegmentText || '';
@@ -1010,14 +1024,15 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             segmentId: resolvedSegId,
             lastSegmentText: text,
             segments: currentSegments,
-            text: normalizeHostCompactCaptionText(currentSegments.map(function (s: any) { return s.text; }).join(' ')),
+            text: normalizeHostCompactCaptionText(currentSegments.map(function (s) { return s.text; }).join(' ')),
             isEnded: isEnded,
             isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
         };
     }
 
-    I.setCompactCaption = function setCompactCaption(caption: any) {
-        var incoming: any = null;
+    I.setCompactCaption = function setCompactCaption(caption: CaptionInput | null) {
+        requireHostFields(I, 'state');
+        var incoming: CaptionInput | null = null;
         if (caption && typeof caption === 'object') {
             var turnId = caption.turnId ? String(caption.turnId) : null;
             var text = typeof caption.text === 'string' ? caption.text : '';
@@ -1034,8 +1049,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 if (settlementOnly) {
                     incoming.settlementOnly = true;
                 }
-                if (hasSegments) {
-                    incoming.segments = caption.segments.map(function (seg: any) {
+                if (hasSegments && caption.segments) {
+                    incoming.segments = caption.segments.map(function (seg) {
                         return { segmentId: String(seg.segmentId || ''), text: String(seg.text || '') };
                     });
                 }
@@ -1054,7 +1069,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                         I.state.compactCaption = null;
                         return null;
                     }
-                    if (Array.isArray(storeSnap.caption.segments) && storeSnap.caption.segments.length > 0) {
+                    if (storeSnap.caption && Array.isArray(storeSnap.caption.segments) && storeSnap.caption.segments.length > 0) {
                         I.state.compactCaption = accumulateHostCompactCaption(null, storeSnap.caption);
                         return I.state.compactCaption;
                     }
@@ -1078,8 +1093,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return current ? accumulateHostCompactCaption(null, current) : null;
     };
 
-    I.setTurnLifecycle = function setTurnLifecycle(lifecycle: any) {
-        var next: any = null;
+    I.setTurnLifecycle = function setTurnLifecycle(lifecycle: TurnLifecycle | null) {
+        requireHostFields(I, 'state');
+        var next: TurnLifecycle | null = null;
         if (lifecycle && typeof lifecycle === 'object') {
             var turnId = lifecycle.turnId ? String(lifecycle.turnId).trim() : '';
             if (turnId) {
@@ -1100,8 +1116,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return next;
     };
 
-    I.mountWindow = function mountWindow(renderHint: any) {
-        var root = I.getRoot();
+    I.mountWindow = function mountWindow(renderHint?: RenderHint) {
+        var root = requireBinding(I, 'getRoot')();
         if (!root) {
             if (I.chatStore) markChatStoreDirtyFromHint(renderHint);
             return false;
@@ -1138,31 +1154,32 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             teardownOwnedChatStore(true);
         }
 
-        mount(root, I.buildRenderProps());
+        mount(root, requireBinding(I, 'buildRenderProps')());
         I.mounted = true;
         return true;
     }
 
-    I.renderWindow = function renderWindow(renderHint: any) {
+    I.renderWindow = function renderWindow(renderHint?: RenderHint) {
         if (window.nekoChatHistory) window.nekoChatHistory.publish();
         else if (typeof I.persistWebAskHistory === 'function') I.persistWebAskHistory();
-        var overlay = I.getOverlay();
+        var overlay = requireBinding(I, 'getOverlay')();
         if (!overlay || overlay.hidden) {
             markChatStoreDirtyFromHint(renderHint);
             return;
         }
-        if (!I.mounted && I.getCurrentChatSurfaceMode() === 'compact') {
-            I.seedCompactSurfaceAnchorForRender();
+        if (!I.mounted && requireBinding(I, 'getCurrentChatSurfaceMode')() === 'compact') {
+            requireBinding(I, 'seedCompactSurfaceAnchorForRender')();
         }
-        I.mountWindow(renderHint);
-        I.scheduleMobileContentLayout();
+        requireBinding(I, 'mountWindow')(renderHint);
+        requireBinding(I, 'scheduleMobileContentLayout')();
     }
 
-    I.dispatchHostEvent = function dispatchHostEvent(name: any, detail: any) {
+    I.dispatchHostEvent = function dispatchHostEvent(name, detail) {
         window.dispatchEvent(new CustomEvent(I.EVENT_PREFIX + name, { detail: detail }));
     }
 
-    I.handleMessageAction = function handleMessageAction(message: any, action: any) {
+    I.handleMessageAction = function handleMessageAction(message: HostMessage, action: MessageAction) {
+        requireHostFields(I, 'state');
         var detail = {
             message: message,
             action: action
@@ -1176,10 +1193,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
         }
 
-        I.dispatchHostEvent('action', detail);
+        requireBinding(I, 'dispatchHostEvent')('action', detail);
     }
 
-    function requestAutoCollapseAfterAcceptedEnter(detail: any) {
+    function requestAutoCollapseAfterAcceptedEnter(detail: ComposerDetail) {
         if (
             !detail
             || detail.submitMethod !== 'enter'
@@ -1196,19 +1213,20 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     // 返回值交回 React：false（或兑现为 false 的 Promise）表示没发出去，紧凑条据此不再等她回复
-    I.handleComposerSubmit = function handleComposerSubmit(payload: any) {
+    I.handleComposerSubmit = function handleComposerSubmit(payload) {
+        requireHostFields(I, 'state');
         if (
             I.state.homeTutorialInteractionLocked
             || I.state.homeTutorialInputLocked
-            || I.isHomeTutorialInteractionLocked()
-            || I.getEffectiveComposerHidden()
+            || requireBinding(I, 'isHomeTutorialInteractionLocked')()
+            || requireBinding(I, 'getEffectiveComposerHidden')()
         ) {
             return false;
         }
         var requestId = payload && typeof payload.requestId === 'string' && payload.requestId
             ? payload.requestId
             : ('req-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
-        var detail = {
+        var detail: ComposerDetail = {
             text: payload && typeof payload.text === 'string' ? payload.text : '',
             requestId: requestId,
             submitMethod: payload && (payload.submitMethod === 'enter' || payload.submitMethod === 'button')
@@ -1235,8 +1253,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         // the in-flight fetch (so a still-pending wait callback or response
         // can't land into the new turn context); we only re-render when the
         // visible state actually changed.
-        if (I.invalidatePendingGalgameRequest()) {
-            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        if (requireBinding(I, 'invalidatePendingGalgameRequest')()) {
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         }
 
         // Store last submitted text for rollback on RESPONSE_TOO_LONG
@@ -1272,9 +1290,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             };
             I.state.choicePrompt = null;
             delete I.state.pendingRollbackDrafts[detail.requestId];
-            I.renderWindow({ type: 'patchSlices', slices: ['composer', 'extensions'] });
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer', 'extensions'] });
             window.dispatchEvent(new CustomEvent('neko:icebreaker-free-text-submitted', { detail: icebreakerDetail }));
-            I.dispatchHostEvent('icebreaker-free-text-submit', icebreakerDetail);
+            requireBinding(I, 'dispatchHostEvent')('icebreaker-free-text-submit', icebreakerDetail);
             try {
                 var interpage = window.appInterpage;
                 if (interpage && typeof interpage.postIcebreakerFreeTextSubmitted === 'function') {
@@ -1291,7 +1309,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             return;
         }
 
-        var submitResult;
+        var submitResult: false | void | ReturnType<NonNullable<HostState['onComposerSubmit']>>;
         if (typeof I.state.onComposerSubmit === 'function') {
             try {
                 submitResult = I.state.onComposerSubmit(detail);
@@ -1306,8 +1324,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 submitMethod: detail.submitMethod
             });
         } else {
-            var input = I.$('textInputBox');
-            var sendButton = I.$('textSendButton');
+            var input = requireBinding(I, '$')('textInputBox') as HTMLInputElement | null;
+            var sendButton = requireBinding(I, '$')('textSendButton');
             if (input && sendButton) {
                 input.value = detail.text;
                 sendButton.click();
@@ -1316,18 +1334,19 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
         }
 
-        I.dispatchHostEvent('submit', detail);
+        requireBinding(I, 'dispatchHostEvent')('submit', detail);
         return submitResult;
     }
 
-    I.prepareCompactHistoryDropSubmit = function prepareCompactHistoryDropSubmit(payload: any) {
+    I.prepareCompactHistoryDropSubmit = function prepareCompactHistoryDropSubmit(payload: HistoryDrop) {
+        requireHostFields(I, 'state');
         var detail = payload || {};
         var text = typeof detail.text === 'string' ? detail.text.trim() : '';
         var images = Array.isArray(detail.images) ? detail.images : [];
         if (!text && images.length === 0) return false;
 
-        if (I.invalidatePendingGalgameRequest()) {
-            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        if (requireBinding(I, 'invalidatePendingGalgameRequest')()) {
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         }
 
         var requestId = typeof detail.requestId === 'string' ? detail.requestId : '';
@@ -1345,11 +1364,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return true;
     }
 
-    I.queuePendingAvatarInteraction = function queuePendingAvatarInteraction(detail: any) {
+    I.queuePendingAvatarInteraction = function queuePendingAvatarInteraction(detail: AvatarInteraction) {
+        requireHostFields(I, 'state');
         var interactionId = String(
             detail && (detail.interactionId || detail.interaction_id) || ''
         ).trim();
-        if (interactionId && I.state.pendingAvatarInteractions.some(function (pending: any) {
+        if (interactionId && I.state.pendingAvatarInteractions.some(function (pending) {
             return String(pending && (pending.interactionId || pending.interaction_id) || '').trim() === interactionId;
         })) {
             return;
@@ -1360,23 +1380,27 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     };
 
-    I.handleTheaterSuggestedInputSelect = function handleTheaterSuggestedInputSelect(text: any) {
+    I.handleTheaterSuggestedInputSelect = function handleTheaterSuggestedInputSelect(text: string) {
+        requireHostFields(I, 'state');
         if (typeof I.state.onTheaterSuggestedInputSelect === 'function') {
             I.state.onTheaterSuggestedInputSelect(String(text || ''));
         }
     };
 
-    I.handleTheaterSubmit = function handleTheaterSubmit(text: any) {
+    I.handleTheaterSubmit = function handleTheaterSubmit(text: string) {
+        requireHostFields(I, 'state');
         if (typeof I.state.onTheaterSubmit === 'function') {
             I.state.onTheaterSubmit(String(text || ''));
         }
     };
 
     I.handleTheaterEnd = function handleTheaterEnd() {
+        requireHostFields(I, 'state');
         if (typeof I.state.onTheaterEnd === 'function') I.state.onTheaterEnd();
     };
 
-    I.handleAvatarInteraction = function handleAvatarInteraction(payload: any) {
+    I.handleAvatarInteraction = function handleAvatarInteraction(payload: AvatarInteraction) {
+        requireHostFields(I, 'state');
         var detail = payload || {};
 
         if (typeof I.state.onAvatarInteraction === 'function') {
@@ -1389,14 +1413,15 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             // React can become interactive before app-buttons binds the
             // authoritative Host callback. Preserve the committed interaction;
             // the auxiliary DOM event is not a delivery acknowledgement.
-            I.queuePendingAvatarInteraction(detail);
+            requireBinding(I, 'queuePendingAvatarInteraction')(detail);
             console.warn('[ReactChatWindow] avatar interaction handler not ready; queued for host binding');
         }
 
-        I.dispatchHostEvent('avatar-interaction', detail);
+        requireBinding(I, 'dispatchHostEvent')('avatar-interaction', detail);
     }
 
-    I.handleAvatarToolStateChange = function handleAvatarToolStateChange(payload: any) {
+    I.handleAvatarToolStateChange = function handleAvatarToolStateChange(payload: AvatarToolState) {
+        requireHostFields(I, 'state');
         var detail = payload || {};
 
         if (typeof I.state.onAvatarToolStateChange === 'function') {
@@ -1407,10 +1432,11 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
         }
 
-        I.dispatchHostEvent('avatar-tool-state', detail);
+        requireBinding(I, 'dispatchHostEvent')('avatar-tool-state', detail);
     }
 
     I.handleComposerImportImage = function handleComposerImportImage() {
+        requireHostFields(I, 'state');
         if (typeof I.state.onComposerImportImage === 'function') {
             try {
                 I.state.onComposerImportImage();
@@ -1423,13 +1449,14 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             console.warn('[ReactChatWindow] no import image handler available');
         }
 
-        I.dispatchHostEvent('import-image', {});
+        requireBinding(I, 'dispatchHostEvent')('import-image', {});
     }
 
     // 语音消息：聊天窗等待这个 Promise；拒绝时 Error.name 为 AudioMessageRejected，
     // message 为 'busy' 表示会话忙，其余视为一般失败（草稿保留，可用同一 requestId 重试）
-    I.handleComposerAudioMessage = function handleComposerAudioMessage(payload: any) {
-        var handler = I.state.onComposerAudioMessage;
+    I.handleComposerAudioMessage = function handleComposerAudioMessage(payload: AudioMessage) {
+        requireHostFields(I, 'state');
+        const handler = I.state.onComposerAudioMessage;
         if (typeof handler !== 'function') {
             var unavailable = new Error('unavailable');
             unavailable.name = 'AudioMessageRejected';
@@ -1440,7 +1467,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         });
     };
 
-    I.handleAudioMessageActiveChange = function handleAudioMessageActiveChange(active: any, phase: any) {
+    I.handleAudioMessageActiveChange = function handleAudioMessageActiveChange(active: boolean, phase?: HostState['audioMessagePhase']) {
+        requireHostFields(I, 'state');
         I.state.audioMessageActive = active === true;
         I.state.audioMessagePhase = typeof phase === 'string' ? phase : (active === true ? 'active' : 'idle');
         if (I.shellStateMachine && typeof I.shellStateMachine.syncAudioMessageLease === 'function') {
@@ -1450,11 +1478,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             // 草稿刚结束：被推迟的收起马上生效，不留可以再点麦克风的空档
             I.state.audioMessageTarget = I.state.deferredAudioMessageTarget;
             I.state.deferredAudioMessageTarget = null;
-            I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer'] });
         }
     };
 
     I.handleComposerScreenshot = function handleComposerScreenshot() {
+        requireHostFields(I, 'state');
         var handled = false;
         if (typeof I.state.onComposerScreenshot === 'function') {
             try {
@@ -1476,11 +1505,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             console.warn('[ReactChatWindow] no screenshot handler available');
         }
 
-        I.dispatchHostEvent('screenshot', { handled: handled });
+        requireBinding(I, 'dispatchHostEvent')('screenshot', { handled: handled });
         return handled;
     }
 
-    I.handleComposerRemoveAttachment = function handleComposerRemoveAttachment(attachmentId: any) {
+    I.handleComposerRemoveAttachment = function handleComposerRemoveAttachment(attachmentId: string) {
+        requireHostFields(I, 'state');
         if (typeof I.state.onComposerRemoveAttachment === 'function') {
             try {
                 I.state.onComposerRemoveAttachment(String(attachmentId || ''));
@@ -1493,14 +1523,15 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             console.warn('[ReactChatWindow] no remove attachment handler available');
         }
 
-        I.dispatchHostEvent('remove-attachment', { attachmentId: attachmentId });
+        requireBinding(I, 'dispatchHostEvent')('remove-attachment', { attachmentId: attachmentId });
     }
 
     /**
      * Rollback last submitted text to the React composer input.
      * Called when backend discards response due to RESPONSE_TOO_LONG.
      */
-    I.rollbackLastDraft = function rollbackLastDraft(requestId: any) {
+    I.rollbackLastDraft = function rollbackLastDraft(requestId: string) {
+        requireHostFields(I, 'state');
         var rollbackText = (requestId && Object.prototype.hasOwnProperty.call(I.state.pendingRollbackDrafts, requestId))
             ? I.state.pendingRollbackDrafts[requestId]
             : '';
@@ -1510,10 +1541,11 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         I.state._rollbackKey = 'rb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
         delete I.state.pendingRollbackDrafts[requestId];
         console.log('[ROLLBACK] rollbackLastDraft: rollbackDraftPresent=true length=' + I.state.rollbackDraft.length + ' key=' + I.state._rollbackKey);
-        I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer'] });
     }
 
-    I.clearPendingRollbackDraft = function clearPendingRollbackDraft(requestId: any) {
+    I.clearPendingRollbackDraft = function clearPendingRollbackDraft(requestId: string) {
+        requireHostFields(I, 'state');
         if (!requestId) return;
         delete I.state.pendingRollbackDrafts[requestId];
     }
@@ -1529,7 +1561,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 console.warn('[ReactChatWindow] Jukebox not available');
             }
         } finally {
-            I.dispatchHostEvent('jukebox-click', {});
+            requireBinding(I, 'dispatchHostEvent')('jukebox-click', {});
         }
     }
 
@@ -1589,7 +1621,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return '';
     }
 
-    function storeWatchTogetherLaunchIntent(intent: any) {
+    function storeWatchTogetherLaunchIntent(intent: LaunchIntent) {
         var token = createWatchTogetherLaunchToken();
         if (!token) return null;
         try {
@@ -1630,8 +1662,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    function openToolbarActivityWindow(pathname: any, extraParams?: any, dedupeKey?: any, beforeOpen?: any) {
-        if (I.isHomeTutorialInteractionLocked()) return;
+    function openToolbarActivityWindow(pathname: string, extraParams?: Record<string, string> | null, dedupeKey?: string, beforeOpen?: PreparePopup | null) {
+        if (requireBinding(I, 'isHomeTutorialInteractionLocked')()) return;
         var now = Date.now();
         var key = dedupeKey || pathname;
         if (key === lastToolbarLaunchKey && (now - lastToolbarLaunchAt) < TOOLBAR_LAUNCH_DEDUPE_MS) {
@@ -1669,20 +1701,20 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             if (typeof cleanupOnBlock === 'function') {
                 cleanupOnBlock();
             }
-            I.showToast(
-                I.getI18nText('chat.toolbarPopupBlocked', '浏览器拦截了新窗口，请允许弹出窗口后再试'),
+            requireBinding(I, 'showToast')(
+                requireBinding(I, 'getI18nText')('chat.toolbarPopupBlocked', '浏览器拦截了新窗口，请允许弹出窗口后再试'),
                 3500
             );
         }
     }
 
-    I.handleMiniGameLaunch = function handleMiniGameLaunch(gameType: any) {
+    I.handleMiniGameLaunch = function handleMiniGameLaunch(gameType: string) {
         var pathname = TOOLBAR_MINI_GAME_URLS[gameType];
         if (!pathname) return;
         openToolbarActivityWindow(pathname, null, 'game:' + gameType);
     }
 
-    I.handleStickerOptimisticUpdate = function handleStickerOptimisticUpdate(detail: any) {
+    I.handleStickerOptimisticUpdate = function handleStickerOptimisticUpdate(detail: StickerDetail) {
         if (!detail || !detail.messageId || !Array.isArray(detail.items) || detail.items.length === 0) return;
         if (detail.visitMode && typeof I.upsertVisitStickerBubble === 'function') {
             I.upsertVisitStickerBubble(detail);
@@ -1693,7 +1725,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     };
 
-    I.handleStickerOptimisticDiscard = function handleStickerOptimisticDiscard(messageId: any) {
+    I.handleStickerOptimisticDiscard = function handleStickerOptimisticDiscard(messageId: string) {
         if (!messageId) return;
         if (typeof I.discardVisitStickerBubble === 'function') {
             I.discardVisitStickerBubble(String(messageId));
@@ -1704,7 +1736,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     };
 
-    I.handleStickerBatchSubmit = function handleStickerBatchSubmit(detail: any) {
+    I.handleStickerBatchSubmit = function handleStickerBatchSubmit(detail: StickerDetail) {
         if (!detail || !Array.isArray(detail.items) || detail.items.length === 0) return false;
         if (detail.visitMode && typeof I.submitVisitStickers === 'function') {
             return I.submitVisitStickers(detail);
@@ -1713,14 +1745,14 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             return window.appButtons.sendStickerBatchPayload(detail);
         }
         if (detail.messageId) {
-            I.handleStickerOptimisticDiscard(String(detail.messageId));
+            requireBinding(I, 'handleStickerOptimisticDiscard')(String(detail.messageId));
         }
         return false;
     };
 
-    I.handleWatchTogetherLaunch = function handleWatchTogetherLaunch(request: any) {
-        var payload = request && typeof request === 'object' ? request : { mode: 'open' };
-        var mode = payload.mode === 'prepare' || payload.mode === 'discover' ? payload.mode : 'open';
+    I.handleWatchTogetherLaunch = function handleWatchTogetherLaunch(request?: WatchLaunch) {
+        var payload: WatchLaunch = request && typeof request === 'object' ? request : { mode: 'open' };
+        var mode: WatchLaunch['mode'] = payload.mode === 'prepare' || payload.mode === 'discover' ? payload.mode : 'open';
         var prepareUrl = mode === 'prepare' && typeof payload.url === 'string' ? payload.url.trim() : '';
         var topic = mode === 'discover' && typeof payload.topic === 'string' ? payload.topic.trim() : '';
         if (mode === 'prepare' && !prepareUrl) {
@@ -1728,7 +1760,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
         // 自动准备/发现只通过同源短时一次性、绑定 session_id 的 launch_token 交接，
         // 绝不信任外部通过 URL query 直接传入的 prepare_url / discover=1。
-        var beforeOpen = mode === 'open' ? null : function (params: any, sessionId: any, lanlanName: any) {
+        var beforeOpen = mode === 'open' ? null : function (params: URLSearchParams, sessionId: string, lanlanName: string) {
             var stored = storeWatchTogetherLaunchIntent({
                 sessionId: sessionId,
                 lanlanName: lanlanName,
@@ -1754,25 +1786,25 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                         window.dispatchEvent(new CustomEvent('chat-avatar-preview-updated', {
                             detail: { dataUrl: cached, source: 'cached' }
                         }));
-                        I.showToast(I.getI18nText('chat.avatarPreviewReady', '头像已更新'), 2500);
+                        requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.avatarPreviewReady', '头像已更新'), 2500);
                         return;
                     }
                 }
-                I.showToast(I.getI18nText('chat.avatarPreviewGenerating', '正在生成当前头像...'), 2000);
+                requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.avatarPreviewGenerating', '正在生成当前头像...'), 2000);
                 var finished = false;
-                var timerId: any = null;
-                var finish = function (success: any) {
+                var timerId: ReturnType<typeof setTimeout> | null = null;
+                var finish = function (success: boolean) {
                     if (finished) return;
                     finished = true;
                     window.removeEventListener('neko:avatar-preview-ipc-result', onResult);
                     if (timerId) { clearTimeout(timerId); timerId = null; }
                     if (success) {
-                        I.showToast(I.getI18nText('chat.avatarPreviewReady', '头像已更新'), 2500);
+                        requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.avatarPreviewReady', '头像已更新'), 2500);
                     } else {
-                        I.showToast(I.getI18nText('chat.avatarPreviewFailed', '生成头像失败'), 3000);
+                        requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.avatarPreviewFailed', '生成头像失败'), 3000);
                     }
                 };
-                var onResult = function (e: any) {
+                var onResult = function (e: DetailEvent<{ dataUrl?: string }>) {
                     finish(!!(e.detail && e.detail.dataUrl));
                 };
                 window.addEventListener('neko:avatar-preview-ipc-result', onResult);
@@ -1785,18 +1817,18 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 }
                 return;
             }
-            I.showToast(I.getI18nText('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'), 3000);
+            requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'), 3000);
             return;
         }
 
-        I.showToast(I.getI18nText('chat.avatarPreviewGenerating', '正在生成当前头像...'), 2000);
+        requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.avatarPreviewGenerating', '正在生成当前头像...'), 2000);
 
         window.avatarPortrait.capture({
             width: 320, height: 320, padding: 0.035,
             shape: 'rounded', radius: 40,
             background: 'rgba(255, 255, 255, 0.96)',
             includeDataUrl: true
-        }).then(function (result: any) {
+        }).then(function (result) {
             if (result && result.dataUrl) {
                 // Dispatch the same event that app-chat-adapter.js already listens to
                 window.dispatchEvent(new CustomEvent('chat-avatar-preview-updated', {
@@ -1806,14 +1838,14 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                         source: 'react-chat-window'
                     }
                 }));
-                I.showToast(I.getI18nText('chat.avatarPreviewReady', '头像已更新'), 2500);
+                requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.avatarPreviewReady', '头像已更新'), 2500);
             } else {
                 console.warn('[ReactChatWindow] Avatar capture completed without dataUrl');
-                I.showToast(I.getI18nText('chat.avatarPreviewFailed', '生成头像失败'), 3000);
+                requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.avatarPreviewFailed', '生成头像失败'), 3000);
             }
-        }).catch(function (error: any) {
+        }).catch(function (error: unknown) {
             console.error('[ReactChatWindow] Avatar capture failed:', error);
-            I.showToast(I.getI18nText('chat.avatarPreviewFailed', '生成头像失败'), 3000);
+            requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.avatarPreviewFailed', '生成头像失败'), 3000);
         });
     }
 
@@ -1830,7 +1862,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             // 极端兜底：弹窗模块加载失败时仍保持原有直采逻辑。
             captureAvatarDirect();
         } finally {
-            I.dispatchHostEvent('avatar-generator-click', {});
+            requireBinding(I, 'dispatchHostEvent')('avatar-generator-click', {});
         }
     }
 
@@ -1845,13 +1877,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 exportButton.click();
                 return;
             }
-            I.showToast(I.getI18nText('chat.exportPreviewFailed', '导出预览生成失败'), 3000);
+            requireBinding(I, 'showToast')(requireBinding(I, 'getI18nText')('chat.exportPreviewFailed', '导出预览生成失败'), 3000);
         } finally {
-            I.dispatchHostEvent('chat-export-click', {});
+            requireBinding(I, 'dispatchHostEvent')('chat-export-click', {});
         }
     }
 
-    function syncSubtitleWindowFromTranslateToggle(enabled: any) {
+    function syncSubtitleWindowFromTranslateToggle(enabled: boolean) {
         var subtitleWindow = window.nekoSubtitleWindow;
         if (!subtitleWindow) return;
         try {
@@ -1867,7 +1899,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    I.setTranslateEnabled = function setTranslateEnabled(enabled: any, options: any) {
+    I.setTranslateEnabled = function setTranslateEnabled(enabled, options) {
+        requireHostFields(I, 'state');
         var requestOptions = options || {};
         var next = !!enabled;
         var shouldPersist = requestOptions.persist !== false;
@@ -1922,17 +1955,18 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
         }
 
-        I.state.viewProps = Object.assign({}, I.ensureViewProps(), { translateEnabled: next });
+        I.state.viewProps = Object.assign({}, requireBinding(I, 'ensureViewProps')(), { translateEnabled: next });
         syncSubtitleWindowFromTranslateToggle(next);
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
 
         if (requestOptions.suppressHostEvent !== true) {
-            I.dispatchHostEvent('translate-toggle', { enabled: next });
+            requireBinding(I, 'dispatchHostEvent')('translate-toggle', { enabled: next });
         }
         return next;
     }
 
     I.handleTranslateToggle = function handleTranslateToggle() {
+        requireHostFields(I, 'state');
         var bridge = window.subtitleBridge;
         var next;
 
@@ -1951,7 +1985,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             var subtitleState = subtitleStore && typeof subtitleStore.getSettings === 'function'
                 ? subtitleStore.getSettings()
                 : null;
-            var viewProps = I.ensureViewProps();
+            var viewProps = requireBinding(I, 'ensureViewProps')();
             var current = (viewProps && typeof viewProps.translateEnabled !== 'undefined')
                 ? !!viewProps.translateEnabled
                 : (
@@ -1976,24 +2010,25 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
 
         // Update React prop to reflect new state
-        I.state.viewProps = Object.assign({}, I.ensureViewProps(), { translateEnabled: next });
+        I.state.viewProps = Object.assign({}, requireBinding(I, 'ensureViewProps')(), { translateEnabled: next });
         syncSubtitleWindowFromTranslateToggle(next);
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
 
-        I.dispatchHostEvent('translate-toggle', { enabled: next });
+        requireBinding(I, 'dispatchHostEvent')('translate-toggle', { enabled: next });
     }
 
-    function syncTranslateEnabledFromSubtitleState(enabled: any) {
+    function syncTranslateEnabledFromSubtitleState(enabled: boolean) {
+        requireHostFields(I, 'state');
         var next = !!enabled;
-        var props = I.ensureViewProps();
+        var props = requireBinding(I, 'ensureViewProps')();
         if (props.translateEnabled === next) {
             return;
         }
         I.state.viewProps = Object.assign({}, props, { translateEnabled: next });
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
     }
 
-    function handleSubtitleSettingsChange(event: any) {
+    function handleSubtitleSettingsChange(event: DetailEvent<SubtitleChange> | { detail: SubtitleChange }) {
         var detail = event && event.detail ? event.detail : {};
         var changedKeys = Array.isArray(detail.changedKeys) ? detail.changedKeys : [];
         if (changedKeys.length && changedKeys.indexOf('subtitleEnabled') === -1) {
@@ -2008,7 +2043,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     I.bindSubtitleSettingsSync = function bindSubtitleSettingsSync() {
         var subtitleStore = window.nekoSubtitleShared;
         if (subtitleStore && typeof subtitleStore.subscribeSettings === 'function') {
-            subtitleStore.subscribeSettings(function(stateValue: any, detail: any) {
+            subtitleStore.subscribeSettings(function(stateValue, detail) {
                 var syncDetail = detail || {};
                 if (!syncDetail.state) {
                     syncDetail = Object.assign({}, syncDetail, { state: stateValue });
@@ -2022,6 +2057,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
 
     // ============================ GalGame mode ============================
     function isGalgameModeTemporarilyDisabled() {
+        requireHostFields(I, 'state');
         return !!I.state.galgameTemporarilyDisabled;
     }
 
@@ -2035,7 +2071,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     I.isHomeTutorialInteractionLocked = function isHomeTutorialInteractionLocked() {
-        if (I.state.homeTutorialInteractionLocked || I.isHomeTutorialRunning()) {
+        requireHostFields(I, 'state');
+        if (I.state.homeTutorialInteractionLocked || requireBinding(I, 'isHomeTutorialRunning')()) {
             return true;
         }
         try {
@@ -2046,19 +2083,20 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    I.setGalgameModeTemporarilyDisabled = function setGalgameModeTemporarilyDisabled(disabled: any, options: any) {
+    I.setGalgameModeTemporarilyDisabled = function setGalgameModeTemporarilyDisabled(disabled, options) {
+        requireHostFields(I, 'state');
         var requestOptions = options || {};
         var next = !!disabled;
         var changed = I.state.galgameTemporarilyDisabled !== next;
         I.state.galgameTemporarilyDisabled = next;
 
         if (next) {
-            I.setGalgameModeEnabled(false, {
+            requireBinding(I, 'setGalgameModeEnabled')(false, {
                 persist: false,
                 skipRender: requestOptions.skipRender === true
             });
         } else if (changed) {
-            I.setGalgameModeEnabled(I.readGalgameModePreference(), {
+            requireBinding(I, 'setGalgameModeEnabled')(requireBinding(I, 'readGalgameModePreference')(), {
                 persist: false,
                 suppressRefetch: true,
                 skipRender: requestOptions.skipRender === true
@@ -2067,16 +2105,18 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     function syncTutorialGalgameSuppression() {
-        I.setGalgameModeTemporarilyDisabled(
-            I.state.homeTutorialInputLocked || I.isHomeTutorialInteractionLocked(),
+        requireHostFields(I, 'state');
+        requireBinding(I, 'setGalgameModeTemporarilyDisabled')(
+            I.state.homeTutorialInputLocked || requireBinding(I, 'isHomeTutorialInteractionLocked')(),
             { skipRender: true }
         );
     }
 
-    I.setGalgameModeEnabled = function setGalgameModeEnabled(enabled: any, options: any) {
+    I.setGalgameModeEnabled = function setGalgameModeEnabled(enabled, options) {
+        requireHostFields(I, 'state');
         var requestOptions = options || {};
         var next = !!enabled;
-        if (next && !requestOptions.force && (isGalgameModeTemporarilyDisabled() || I.isHomeTutorialInteractionLocked())) {
+        if (next && !requestOptions.force && (isGalgameModeTemporarilyDisabled() || requireBinding(I, 'isHomeTutorialInteractionLocked')())) {
             next = false;
         }
         var changed = I.state.galgameModeEnabled !== next;
@@ -2090,12 +2130,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             // the 30s timeout (or finishes and is silently discarded).
             abortPendingGalgameFetch();
         }
-        I.applyGalgameBodyClass();
+        requireBinding(I, 'applyGalgameBodyClass')();
         if ((!requestOptions || requestOptions.persist !== false) && !isGalgameModeTemporarilyDisabled()) {
-            I.persistGalgameModePreference(next);
+            requireBinding(I, 'persistGalgameModePreference')(next);
         }
         if (!requestOptions.skipRender) {
-            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         } else {
             ensureStoreSyncState().extensionsDirty = true;
         }
@@ -2103,7 +2143,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             // 派发 effective 值（与 body class 一致）：composer 隐藏期间即使
             // setGalgameModeEnabled(true) 也广播 enabled=false，避免监听器
             // (chat.html syncWindowToGalgameMin 等) 与 body class 状态分歧。
-            I.dispatchHostEvent('galgame-mode-change', { enabled: I.getEffectiveGalgameEnabled() });
+            requireBinding(I, 'dispatchHostEvent')('galgame-mode-change', { enabled: requireBinding(I, 'getEffectiveGalgameEnabled')() });
             // OFF→ON: if the chat overlay is currently visible, refetch the
             // latest turn's options so the user sees A/B/C immediately rather
             // than waiting for the next turn-end. Gating on overlay visibility
@@ -2111,22 +2151,22 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             // window is still hidden) and respects the same skip rule the
             // turn-end handler uses for voice-only / proactive paths.
             if (next && !requestOptions.suppressRefetch) {
-                var overlay = I.getOverlay();
+                var overlay = requireBinding(I, 'getOverlay')();
                 if (overlay && !overlay.hidden) {
-                    I.fetchPendingIcebreakerGalgameHandoffOrLatest();
+                    requireBinding(I, 'fetchPendingIcebreakerGalgameHandoffOrLatest')();
                 }
             }
         }
     }
 
-    function scheduleHostTimeout(fn: any, delay: any) {
+    function scheduleHostTimeout(fn: () => void, delay: number) {
         if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
             return window.setTimeout(fn, delay);
         }
         return setTimeout(fn, delay);
     }
 
-    function clearHostTimeout(id: any) {
+    function clearHostTimeout(id: HostTimer) {
         if (id === null || id === undefined) return;
         if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
             window.clearTimeout(id);
@@ -2135,7 +2175,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         clearTimeout(id);
     }
 
-    I.handleCancelledGalgameBubbleWait = function handleCancelledGalgameBubbleWait(seqAtSchedule: any) {
+    I.handleCancelledGalgameBubbleWait = function handleCancelledGalgameBubbleWait(seqAtSchedule: number) {
         if (typeof seqAtSchedule !== 'number'
                 || !I.state
                 || I.state._galgameRequestSeq !== seqAtSchedule
@@ -2152,7 +2192,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return true;
     };
 
-    I.waitForAssistantBubblesFlushed = function waitForAssistantBubblesFlushed(maxWaitMs: any, turnId: any) {
+    I.waitForAssistantBubblesFlushed = function waitForAssistantBubblesFlushed(maxWaitMs?: number, turnId?: string | null) {
         // Pure wait utility backed by AssistantTurnPipeline.whenDrained() (zero polling).
         // Cancels the underlying waiter immediately on timeout so _drainWaiters never leaks;
         // business callers explicitly consume `{ drained, cancelled }` rather than relying
@@ -2165,18 +2205,19 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         if (pipeline && typeof pipeline.whenDrained === 'function') {
             var abortController = typeof AbortController === 'function' ? new AbortController() : null;
             var drainOptions = abortController ? { signal: abortController.signal } : undefined;
-            var drainPromise: any = null;
+            let pendingDrain: DrainPromise | null = null;
             try {
-                drainPromise = arguments.length >= 2
+                pendingDrain = arguments.length >= 2
                     ? (drainOptions ? pipeline.whenDrained(turnId, drainOptions) : pipeline.whenDrained(turnId))
                     : (drainOptions ? pipeline.whenDrained(undefined, drainOptions) : pipeline.whenDrained());
             } catch (_) {
-                drainPromise = null;
+                pendingDrain = null;
             }
-            if (drainPromise && typeof drainPromise.then === 'function') {
-                return new Promise(function (resolve) {
+            if (pendingDrain && typeof pendingDrain.then === 'function') {
+                const drainPromise = pendingDrain;
+                return new Promise<BubbleWait>(function (resolve) {
                     var settled = false;
-                    var timeoutId: any = null;
+                    var timeoutId: HostTimer | null = null;
 
                     function cancelUnderlyingWaiter() {
                         if (abortController) {
@@ -2187,7 +2228,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                         }
                     }
 
-                    function finish(result: any, shouldCancelWaiter: any) {
+                    function finish(result: BubbleWait, shouldCancelWaiter: boolean) {
                         if (settled) return;
                         settled = true;
                         if (timeoutId !== null) {
@@ -2207,12 +2248,14 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                         }, waitMs);
                     }
 
-                    drainPromise.then(function (status: any) {
+                    drainPromise.then(function (status) {
                         var cancelled = !!(status && status.cancelled === true);
                         var drained = status && typeof status.drained === 'boolean'
                             ? status.drained
                             : !cancelled;
-                        finish({ drained: drained, cancelled: cancelled }, false);
+                        if (cancelled) finish({ drained: false, cancelled: true }, false);
+                        else if (drained) finish({ drained: true, cancelled: false }, false);
+                        else finish({ drained: false, cancelled: false }, false);
                     }, function () {
                         finish({ drained: false, cancelled: true }, false);
                     });
@@ -2226,7 +2269,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
         }
 
-        return new Promise(function (resolve) {
+        return new Promise<BubbleWait>(function (resolve) {
             function isDrained() {
                 var q = window._realisticGeminiQueue;
                 var processing = !!window._isProcessingRealisticQueue;
@@ -2242,8 +2285,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 return;
             }
             var settled = false;
-            var timeoutId: any = null;
-            function finish(result: any) {
+            var timeoutId: HostTimer | null = null;
+            function finish(result: BubbleWait) {
                 if (settled) return;
                 settled = true;
                 if (timeoutId !== null) {
@@ -2266,12 +2309,14 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             timeoutId = scheduleHostTimeout(function () {
                 timeoutId = null;
                 var drainedNow = isDrained();
-                finish({ drained: drainedNow, cancelled: false, timedOut: !drainedNow });
+                finish(drainedNow
+                    ? { drained: true, cancelled: false, timedOut: false }
+                    : { drained: false, cancelled: false, timedOut: true });
             }, waitMs);
         });
     }
 
-    function isNewUserIcebreakerChatMessage(message: any) {
+    function isNewUserIcebreakerChatMessage(message: HostMessage) {
         if (!message) return false;
         var messageId = typeof message.id === 'string' ? message.id : '';
         if (messageId.indexOf('icebreaker-user-') === 0
@@ -2285,12 +2330,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return icebreaker.source === 'new_user_icebreaker';
     }
 
-    function getRecentGalgameMessageHistory(...args: Array<any>): any[];
-    function getRecentGalgameMessageHistory() {
-        var requestOptions = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
+    function getRecentGalgameMessageHistory(options?: GalgameHandoff): HistoryRow[] {
+        requireHostFields(I, 'state', 'GALGAME_HISTORY_LIMIT');
+        var requestOptions = options && typeof options === 'object' ? options : {};
         var icebreakerHandoffMessageId = String(requestOptions.icebreakerHandoffMessageId || '');
         var msgs = Array.isArray(I.state.messages) ? I.state.messages : [];
-        var collected = [];
+        var collected: HistoryRow[] = [];
         for (var i = msgs.length - 1; i >= 0 && collected.length < I.GALGAME_HISTORY_LIMIT; i--) {
             var m = msgs[i];
             if (!m) continue;
@@ -2355,7 +2400,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     var GALGAME_FETCH_TIMEOUT_MS = 30000;
-    var _galgameAbortController: any = null;
+    var _galgameAbortController: AbortController | null = null;
 
     function abortPendingGalgameFetch() {
         if (_galgameAbortController) {
@@ -2364,16 +2409,18 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    function isTheaterPresentationActive(viewProps: any) {
+    function isTheaterPresentationActive(viewProps: ViewProps | null) {
         return !!(viewProps && viewProps.theaterPresentation && viewProps.theaterPresentation.active === true);
     }
 
     I.isTheaterPresentationActive = function () {
+        requireHostFields(I, 'state');
         return isTheaterPresentationActive(I.state.viewProps);
     };
 
-    I.fetchGalgameOptionsForLatestTurn = function fetchGalgameOptionsForLatestTurn() {
-        var requestOptions = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
+    I.fetchGalgameOptionsForLatestTurn = function fetchGalgameOptionsForLatestTurn(options) {
+        requireHostFields(I, 'state');
+        var requestOptions = options && typeof options === 'object' ? options : {};
         if (isGalgameModeTemporarilyDisabled()) return;
         if (!I.state.galgameModeEnabled) return;
         // Re-verify terminal control at submit time: a terminal that lost control
@@ -2404,7 +2451,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         var requestSeq = ++I.state._galgameRequestSeq;
         I.state.galgameOptions = [];
         I.state.galgameOptionsLoading = true;
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
 
         // 30s timeout cleanup: clears loading state in addition to aborting,
         // so the catch's blanket AbortError swallow doesn't leave the panel
@@ -2420,10 +2467,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             if (requestSeq !== I.state._galgameRequestSeq) return;
             I.state.galgameOptions = [];
             I.state.galgameOptionsLoading = false;
-            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         }, GALGAME_FETCH_TIMEOUT_MS) : null;
 
-        var payload: Record<string, any> = {
+        var payload: GalgamePayload = {
             messages: history,
             language: pickAcceptLanguage()
         };
@@ -2437,7 +2484,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             // when no real user name can be resolved. Sending that overrides the
             // backend's localized GALGAME_DEFAULT_MASTER_PLACEHOLDER fallback,
             // so we only forward a name when it's a genuine user-set value.
-            var currentUserName = I.getCurrentUserName();
+            var currentUserName = requireBinding(I, 'getCurrentUserName')();
             if (typeof currentUserName === 'string' && currentUserName && currentUserName !== 'You') {
                 payload.master_name = currentUserName;
             }
@@ -2461,18 +2508,18 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }).then(function (resp) {
             if (!resp || !resp.ok) throw new Error('HTTP ' + (resp && resp.status));
             return resp.json();
-        }).then(function (data) {
+        }).then(function (data: { options?: GalgameOption[] }) {
             clearTimer();
             if (requestSeq !== I.state._galgameRequestSeq) return;
             var opts = (data && Array.isArray(data.options)) ? data.options.slice(0, 3) : [];
-            opts = opts.filter(function (o: any) {
+            opts = opts.filter(function (o: Partial<GalgameOption>) {
                 return o && typeof o.label === 'string' && typeof o.text === 'string';
-            }).map(function (o: any) {
+            }).map(function (o: GalgameOption) {
                 return { label: String(o.label).slice(0, 4), text: String(o.text) };
             });
             I.state.galgameOptions = opts;
             I.state.galgameOptionsLoading = false;
-            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         }).catch(function (err) {
             clearTimer();
             if (requestSeq !== I.state._galgameRequestSeq) return;
@@ -2482,11 +2529,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             console.warn('[ReactChatWindow] galgame options fetch failed:', err);
             I.state.galgameOptions = [];
             I.state.galgameOptionsLoading = false;
-            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         });
     }
 
-    I.rememberIcebreakerGalgameHandoff = function rememberIcebreakerGalgameHandoff(messageId: any) {
+    I.rememberIcebreakerGalgameHandoff = function rememberIcebreakerGalgameHandoff(messageId: string) {
+        requireHostFields(I, 'state');
         var normalizedMessageId = String(messageId || '');
         if (!normalizedMessageId) return false;
         I.state.pendingIcebreakerGalgameHandoffMessageId = normalizedMessageId;
@@ -2494,6 +2542,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     };
 
     I.fetchPendingIcebreakerGalgameHandoffOrLatest = function fetchPendingIcebreakerGalgameHandoffOrLatest() {
+        requireHostFields(I, 'state');
         var messageId = String(I.state.pendingIcebreakerGalgameHandoffMessageId || '');
         var handoffOptions = messageId ? {
             icebreakerHandoffMessageId: messageId
@@ -2505,25 +2554,27 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             I.state.pendingIcebreakerGalgameHandoffMessageId = '';
             handoffOptions = null;
         }
-        I.fetchGalgameOptionsForLatestTurn(handoffOptions || undefined);
+        requireBinding(I, 'fetchGalgameOptionsForLatestTurn')(handoffOptions || undefined);
     };
 
     I.handleGalgameModeToggle = function handleGalgameModeToggle() {
-        if (I.isHomeTutorialInteractionLocked()) {
-            I.setGalgameModeEnabled(false, { persist: false });
+        requireHostFields(I, 'state');
+        if (requireBinding(I, 'isHomeTutorialInteractionLocked')()) {
+            requireBinding(I, 'setGalgameModeEnabled')(false, { persist: false });
             return;
         }
         if (isGalgameModeTemporarilyDisabled()) {
-            I.setGalgameModeEnabled(false, { persist: false });
+            requireBinding(I, 'setGalgameModeEnabled')(false, { persist: false });
             return;
         }
         // setGalgameModeEnabled handles the OFF→ON refetch internally.
-        I.setGalgameModeEnabled(!I.state.galgameModeEnabled);
+        requireBinding(I, 'setGalgameModeEnabled')(!I.state.galgameModeEnabled);
     }
 
     // 和 handleComposerSubmit 一样把发送结果交回 React（false 或兑现为 false 的 Promise 表示没发出去）
-    I.handleGalgameOptionSelect = function handleGalgameOptionSelect(option: any) {
-        if (I.isHomeTutorialInteractionLocked() || I.getEffectiveComposerHidden()) return false;
+    I.handleGalgameOptionSelect = function handleGalgameOptionSelect(option) {
+        requireHostFields(I, 'state');
+        if (requireBinding(I, 'isHomeTutorialInteractionLocked')() || requireBinding(I, 'getEffectiveComposerHidden')()) return false;
         if (!option || typeof option.text !== 'string') return false;
         var text = option.text.trim();
         if (!text) return false;
@@ -2532,16 +2583,16 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         I.state.galgameOptions = [];
         I.state.galgameOptionsLoading = false;
         I.state._galgameRequestSeq += 1;
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
 
-        var detail = {
+        var detail: HostEventMap['galgame-option-select'] = {
             text: text,
             requestId: 'galgame-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
             source: 'galgame-option',
             label: option.label
         };
-        var submitResult = I.handleComposerSubmit(detail);
-        I.dispatchHostEvent('galgame-option-select', detail);
+        var submitResult = requireBinding(I, 'handleComposerSubmit')(detail);
+        requireBinding(I, 'dispatchHostEvent')('galgame-option-select', detail);
         return submitResult;
     }
 
@@ -2550,7 +2601,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     // 走旧路径（dummy fallback，正常不会到这里——galgame 仍然走 onGalgameOptionSelect
     // 直接 callback；这里只是 BC 兜底）。
 
-    I.handleChoiceSelect = function handleChoiceSelect(option: any, source: any) {
+    I.handleChoiceSelect = function handleChoiceSelect(option, source) {
+        requireHostFields(I, 'state');
         if (!option || typeof option.choice !== 'string') return;
         if (source === 'new_user_icebreaker') {
             var prompt = I.state.choicePrompt;
@@ -2563,11 +2615,11 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 option: option
             };
             I.state.choicePrompt = null;
-            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
             window.dispatchEvent(new CustomEvent('neko:icebreaker-choice-selected', {
                 detail: detail
             }));
-            I.dispatchHostEvent('icebreaker-choice-selected', detail);
+            requireBinding(I, 'dispatchHostEvent')('icebreaker-choice-selected', detail);
             try {
                 var interpage = window.appInterpage;
                 if (interpage && typeof interpage.postIcebreakerChoiceSelected === 'function') {
@@ -2584,11 +2636,11 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
             return;
         }
-        if (I.isHomeTutorialInteractionLocked() || I.getEffectiveComposerHidden()) return;
+        if (requireBinding(I, 'isHomeTutorialInteractionLocked')() || requireBinding(I, 'getEffectiveComposerHidden')()) return;
         if (source === 'galgame') {
             // Forward to legacy galgame handler if it shows up here
             if (typeof option.text === 'string') {
-                I.handleGalgameOptionSelect(option);
+                requireBinding(I, 'handleGalgameOptionSelect')(option);
             }
             return;
         }
@@ -2598,9 +2650,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    I.handleCompactChatStateChange = function handleCompactChatStateChange(nextCompactChatState: any) {
-        var normalized = I.normalizeCompactChatState(nextCompactChatState);
-        if (normalized === 'input' && (I.state.homeTutorialInputLocked || I.isHomeTutorialInteractionLocked())) {
+    I.handleCompactChatStateChange = function handleCompactChatStateChange(nextCompactChatState) {
+        requireHostFields(I, 'state');
+        var normalized = requireBinding(I, 'normalizeCompactChatState')(nextCompactChatState);
+        if (normalized === 'input' && (I.state.homeTutorialInputLocked || requireBinding(I, 'isHomeTutorialInteractionLocked')())) {
             return;
         }
         if (typeof I.isCatLocalChatActive === 'function'
@@ -2608,7 +2661,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             && normalized !== 'input') {
             return;
         }
-        I.setCompactChatState(normalized);
+        requireBinding(I, 'setCompactChatState')(normalized);
     }
 
     // 聊天条左边的毛线球点下去以后，React 自己把条收成小球（拉线头，compactYarnFold.ts）；收到头时调这里，
@@ -2623,21 +2676,21 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
     I.handleCompactMinimizeRequest = function handleCompactMinimizeRequest() {
         if (I.isMinimizeTransitioning) return false;
-        if (I.getCurrentChatSurfaceMode() !== 'compact') return false;
-        I.rememberCompactMinimizeBallTargetAnchor();
+        if (requireBinding(I, 'getCurrentChatSurfaceMode')() !== 'compact') return false;
+        requireBinding(I, 'rememberCompactMinimizeBallTargetAnchor')();
         var desktopHandoff = window.__nekoDesktopCompactBallHandoff;
-        if (I.isElectronChatWindow()
+        if (requireBinding(I, 'isElectronChatWindow')()
             && desktopHandoff
             && typeof desktopHandoff.requestCollapseHandoff === 'function') {
             var cancelSeq = I.compactMinimizeCancelSeq;
             var handled = false;
             try {
                 handled = desktopHandoff.requestCollapseHandoff({
-                    commit: function (options: any) {
+                    commit: function (options: { fallbackToLegacy?: boolean }) {
                         if (I.compactMinimizeCancelSeq !== cancelSeq) return;
-                        if (I.getCurrentChatSurfaceMode() !== 'compact') return;
+                        if (requireBinding(I, 'getCurrentChatSurfaceMode')() !== 'compact') return;
                         var takenOver = !(options && options.fallbackToLegacy === true);
-                        I.setChatSurfaceMode('minimized', {
+                        requireBinding(I, 'setChatSurfaceMode')('minimized', {
                             skipShellCollapseAnimation: true,
                             fromCompactMinimizeButton: true,
                             desktopBallAlreadyTakenOver: takenOver
@@ -2652,12 +2705,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
             if (handled) return true;
         }
-        I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
+        requireBinding(I, 'setChatSurfaceMode')('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
         return true;
     }
 
-    function handleMiniGameInviteChoice(option: any) {
-        if (I.isHomeTutorialInteractionLocked()) return;
+    function handleMiniGameInviteChoice(option: PromptOption) {
+        requireHostFields(I, 'state');
+        if (requireBinding(I, 'isHomeTutorialInteractionLocked')()) return;
         var prompt = I.state.choicePrompt;
         if (!prompt || prompt.source !== 'mini_game_invite') return;
         var sessionId = prompt.sessionId || '';
@@ -2666,7 +2720,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         // 啥）。立即清 prompt 防连点；fail catch 里恢复。
         var rollbackPrompt = prompt;
         I.state.choicePrompt = null;
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
 
         var lanlanName = '';
         try {
@@ -2690,7 +2744,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         // 识别为非手势触发拦截——pre-open 后 .location.href 注入 URL 不会被拦
         // （codex P2 指出原版 fetch 后 window.open 失败时 state 已 responded
         // 用户失去重试入口）。decline / later 路径不开窗口，无此处理。
-        var preOpenedWindow: any = null;
+        var preOpenedWindow: Window | null = null;
         // theater 复用具名窗口（桌面壳靠窗口名识别窗控），所以 window.open 可能返回
         // 用户上一次邀约或「更多剧本」留下的旧选剧窗口。只有本次新建的空白窗口才归
         // 我们写占位和关闭——接管旧窗口会擦掉用户正在浏览的页面。
@@ -2708,7 +2762,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                     // 给个临时占位文本免得用户看到 about:blank 一闪
                     try {
                         if (preOpenedIsFresh) preOpenedWindow.document.write(
-                            '<title>Loading…</title><body style="background:#111;color:#888;font:14px sans-serif;padding:20px">Loading mini-game…</body>'
+                            '<title>Loading mini-game…</title><body style="background:#111;color:#888;font:14px sans-serif;padding:20px">Loading mini-game…</body>'
                         );
                     } catch (_) {}
                 }
@@ -2731,22 +2785,22 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         // 共享 helper（其它 prompt endpoint 同款），含 token 缺失时 refresh + 重
         // 试一次的协议。
         var bodyJson = JSON.stringify(requestBody);
-        var doFetch = function (headers: any) {
+        var doFetch = function (headers: Record<string, string>) {
             return fetch('/api/mini_game/invite/respond', {
                 method: 'POST',
                 headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {}),
                 body: bodyJson
             });
         };
-        var sec = window.nekoLocalMutationSecurity;
+        const sec = window.nekoLocalMutationSecurity;
         var firstHeadersPromise = sec && typeof sec.getMutationHeaders === 'function'
             ? sec.getMutationHeaders()
             : Promise.resolve({});
-        firstHeadersPromise.then(doFetch).then(function (resp: any) {
+        firstHeadersPromise.then(doFetch).then(function (resp: Response) {
             // 403 + csrf_validation_failed → refresh token 重试一次（与 prompt
             // endpoint 同协议）
             if (resp.status === 403 && sec && typeof sec.refreshToken === 'function') {
-                return resp.clone().json().catch(function () { return null; }).then(function (errBody: any) {
+                return resp.clone().json().catch(function () { return null; }).then(function (errBody: { error_code?: string } | null) {
                     var code = errBody && errBody.error_code;
                     if (code === 'csrf_validation_failed') {
                         return sec.refreshToken().then(function () {
@@ -2757,9 +2811,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 });
             }
             return resp;
-        }).then(function (resp: any) {
+        }).then(function (resp: Response) {
             return resp.ok ? resp.json() : Promise.reject(new Error('HTTP ' + resp.status));
-        }).then(function (data: any) {
+        }).then(function (data: { action?: string; game_type?: string; game_url?: string }) {
             if (!data || data.action !== 'open_game' || !data.game_url) {
                 // 非 accept outcome（cooldown / suppress / expired）→ 关掉占位 popup
                 closePreOpened();
@@ -2788,7 +2842,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 url: data.game_url,
                 source: 'button'
             });
-        }).catch(function (err: any) {
+        }).catch(function (err: unknown) {
             console.warn('[MiniGameInvite] respond endpoint failed:', err);
             closePreOpened();
             // 网络/服务异常 → 回滚 prompt 让用户能再试。但只在当前 prompt 仍是
@@ -2798,12 +2852,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                     && sessionId
                     && !I.state._launchedMiniGameSessionIds[sessionId]) {
                 I.state.choicePrompt = rollbackPrompt;
-                I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+                requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
             }
         });
     }
 
-    I.setMiniGameInvitePrompt = function setMiniGameInvitePrompt(payload: any) {
+    I.setMiniGameInvitePrompt = function setMiniGameInvitePrompt(payload) {
+        requireHostFields(I, 'state');
         if (!payload) return;
         var sessionId = String(payload.sessionId || '');
         if (!sessionId) return;
@@ -2814,12 +2869,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         if (!rawOptions.length) return;
         // map → filter，再 recheck 长度——后端数据异常导致全部 filter 掉时不
         // 渲染空按钮 prompt（CodeRabbit Minor 指出原版只检 raw 长度漏了这条）。
-        var cleanedOptions = rawOptions.map(function (o: any) {
+        var cleanedOptions = rawOptions.map(function (o) {
             return {
                 choice: String((o && o.choice) || ''),
                 label: String((o && o.label) || '')
             };
-        }).filter(function (o: any) { return o.choice && o.label; });
+        }).filter(function (o) { return o.choice && o.label; });
         if (!cleanedOptions.length) {
             console.warn('[MiniGameInvite] all options filtered out, skipping render', payload);
             return;
@@ -2840,11 +2895,11 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         //   2) 防止 fetch 在 invite 解决前才返回，写回 state.galgameOptions
         //      让 invite dismiss 后老结果突然冒出来（A/B/C 选项是基于 invite
         //      文本生成的，与后续对话无关）
-        I.invalidatePendingGalgameRequest();
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'invalidatePendingGalgameRequest')();
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
     }
 
-    var choicePromptRevealTimer: any = null;
+    var choicePromptRevealTimer: number | null = null;
 
     // icebreaker choicePrompt 的「视觉揭示」延迟：state.choicePrompt 一旦设置就立刻生效
     // （handleComposerSubmit 据此把间隙内的自由文本判为 icebreaker free-text 而非普通
@@ -2852,11 +2907,12 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     // + buildRenderProps）。延迟只藏按钮、不扣状态，这样既保留「选项晚于台词露出」的观感，
     // 又不会重新打开间隙内输入落到普通聊天的窗口。
     function scheduleChoicePromptReveal() {
+        requireHostFields(I, 'state');
         if (choicePromptRevealTimer) {
             window.clearTimeout(choicePromptRevealTimer);
             choicePromptRevealTimer = null;
         }
-        var prompt = I.state.choicePrompt;
+        const prompt = I.state.choicePrompt;
         if (!prompt || !prompt.revealAt) return;
         var remaining = prompt.revealAt - Date.now();
         if (remaining <= 0) {
@@ -2868,7 +2924,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             // 仅当同一个 prompt 仍在台上才揭示——期间被新 prompt 覆盖或清空则什么都不做。
             if (I.state.choicePrompt === prompt) {
                 prompt.revealAt = 0;
-                I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+                requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
             }
         }, remaining);
     }
@@ -2876,6 +2932,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     // 渲染层取用的 choicePrompt：揭示时刻未到的 icebreaker prompt 先把按钮藏起来（返回
     // null，视觉等同于尚未下发），其他 source 或已到点的照常返回。
     I.getRevealedChoicePrompt = function getRevealedChoicePrompt() {
+        requireHostFields(I, 'state');
         var prompt = I.state.choicePrompt;
         if (!prompt) return null;
         // 串门接管输入框期间不出选项按钮（小游戏邀请等：点了会让正在接待客人的她去开普通活动）
@@ -2884,19 +2941,20 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return prompt;
     }
 
-    I.setNewUserIcebreakerPrompt = function setNewUserIcebreakerPrompt(payload: any) {
+    I.setNewUserIcebreakerPrompt = function setNewUserIcebreakerPrompt(payload) {
+        requireHostFields(I, 'state');
         if (!payload) return;
         var sessionId = String(payload.sessionId || '');
         if (!sessionId) return;
         var rawOptions = Array.isArray(payload.options) ? payload.options : [];
         if (!rawOptions.length) return;
-        var cleanedOptions = rawOptions.map(function (o: any) {
+        var cleanedOptions = rawOptions.map(function (o) {
             return {
                 choice: String((o && o.choice) || ''),
                 label: String((o && o.label) || ''),
                 sessionId: sessionId
             };
-        }).filter(function (o: any) { return o.choice && o.label; });
+        }).filter(function (o) { return o.choice && o.label; });
         if (!cleanedOptions.length) {
             console.warn('[NewUserIcebreaker] all options filtered out, skipping render', payload);
             return;
@@ -2909,28 +2967,29 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             options: cleanedOptions,
             revealAt: revealDelayMs > 0 ? Date.now() + revealDelayMs : 0
         };
-        I.invalidatePendingGalgameRequest();
+        requireBinding(I, 'invalidatePendingGalgameRequest')();
         scheduleChoicePromptReveal();
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
     }
 
-    I.setChoicePrompt = function setChoicePrompt(payload: any) {
+    I.setChoicePrompt = function setChoicePrompt(payload) {
         if (!payload || typeof payload !== 'object') return;
         var source = String(payload.source || '');
         if (source === 'new_user_icebreaker') {
-            I.setNewUserIcebreakerPrompt(payload);
+            requireBinding(I, 'setNewUserIcebreakerPrompt')(payload);
             return;
         }
         if (source === 'mini_game_invite') {
-            I.setMiniGameInvitePrompt(payload);
+            requireBinding(I, 'setMiniGameInvitePrompt')(payload);
         }
     }
 
-    I.setIcebreakerChoicePrompt = function setIcebreakerChoicePrompt(payload: any) {
-        I.setNewUserIcebreakerPrompt(payload);
+    I.setIcebreakerChoicePrompt = function setIcebreakerChoicePrompt(payload) {
+        requireBinding(I, 'setNewUserIcebreakerPrompt')(payload);
     }
 
-    I.clearChoicePromptBySource = function clearChoicePromptBySource(source: any, reason: any) {
+    I.clearChoicePromptBySource = function clearChoicePromptBySource(source, reason) {
+        requireHostFields(I, 'state');
         var normalizedSource = String(source || '');
         if (!normalizedSource) return false;
         if (normalizedSource !== 'new_user_icebreaker') return false;
@@ -2951,12 +3010,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             window.clearTimeout(choicePromptRevealTimer);
             choicePromptRevealTimer = null;
         }
-        I.invalidatePendingGalgameRequest();
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'invalidatePendingGalgameRequest')();
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         return true;
     }
 
-    I.clearIcebreakerChoicePrompt = function clearIcebreakerChoicePrompt(sessionId: any) {
+    I.clearIcebreakerChoicePrompt = function clearIcebreakerChoicePrompt(sessionId) {
+        requireHostFields(I, 'state');
         if (!I.state.choicePrompt || I.state.choicePrompt.source !== 'new_user_icebreaker') return false;
         if (sessionId && I.state.choicePrompt.sessionId !== String(sessionId)) return false;
         I.state.choicePrompt = null;
@@ -2964,21 +3024,22 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             window.clearTimeout(choicePromptRevealTimer);
             choicePromptRevealTimer = null;
         }
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         return true;
     }
 
-    function dismissChoicePromptIfMatches(sessionId: any) {
+    function dismissChoicePromptIfMatches(sessionId: string) {
+        requireHostFields(I, 'state');
         if (!sessionId) return;
         if (I.state.choicePrompt
                 && I.state.choicePrompt.source === 'mini_game_invite'
                 && I.state.choicePrompt.sessionId === sessionId) {
             I.state.choicePrompt = null;
-            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+            requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
         }
     }
 
-    I.handleMiniGameInviteResolved = function handleMiniGameInviteResolved(payload: any) {
+    I.handleMiniGameInviteResolved = function handleMiniGameInviteResolved(payload: GameResolution) {
         if (!payload) return;
         var sessionId = String(payload.sessionId || '');
         // 任一 outcome（open_game / cooldown / suppress）都 dismiss 当前 prompt——
@@ -3008,7 +3069,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    function launchMiniGameInternal(payload: any) {
+    function launchMiniGameInternal(payload: GameLaunch) {
+        requireHostFields(I, 'state');
         if (!payload || !payload.url) return;
         var sessionId = String(payload.sessionId || '');
         // 同一 session 只 open 一次：按钮 endpoint 直接 open 后，backend 还会 push
@@ -3035,7 +3097,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    var VIEW_PROP_SLICE_BY_KEY: Record<string, string> = {
+    var VIEW_PROP_SLICE_BY_KEY: Record<string, SliceName> = {
         chatSurfaceMode: 'surface',
         compactChatState: 'surface',
         compactMinimizeCancelSeq: 'surface',
@@ -3060,10 +3122,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         theaterPresentation: 'extensions',
         visitBar: 'extensions',
         avatarToolMenuOpenRequest: 'extensions',
-        compactToolFanOpenRequest: 'extensions',
+        compactToolDrawerOpenRequest: 'extensions',
         compactHistoryOpenRequest: 'extensions',
-        compactToolWheelRotateRequest: 'extensions',
-        compactToolWheelIndexRequest: 'extensions',
         title: 'chrome',
         iconSrc: 'chrome',
         userName: 'chrome',
@@ -3093,16 +3153,16 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         onOpenPowerDetail: 'handlers'
     };
 
-    function classifyViewPropsSlices(nextProps: any, surfaceModeChanged: any) {
+    function classifyViewPropsSlices(nextProps: ViewProps, surfaceModeChanged: boolean): SliceName[] {
         var keys = nextProps && typeof nextProps === 'object' ? Object.keys(nextProps) : [];
         if (keys.length === 0) {
             return surfaceModeChanged
                 ? ['surface']
                 : ['surface', 'composer', 'extensions', 'chrome', 'handlers'];
         }
-        var slices: any = [];
-        var seen = Object.create(null);
-        function add(name: any) {
+        var slices: SliceName[] = [];
+        var seen: Partial<Record<SliceName, boolean>> = Object.create(null);
+        function add(name: SliceName) {
             if (!seen[name]) {
                 seen[name] = true;
                 slices.push(name);
@@ -3121,22 +3181,29 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return slices;
     }
 
-    I.setViewProps = function setViewProps(nextViewProps: any) {
+    I.setViewProps = function setViewProps(nextViewProps) {
+        requireHostFields(I, 'state');
         var nextProps = nextViewProps || {};
+        // Older desktop preloads still send the fan prop through set-view-props.
+        // Normalize each patch before merging so a previous drawer request cannot win.
+        if (Object.prototype.hasOwnProperty.call(nextProps, 'compactToolFanOpenRequest')) {
+            const { compactToolFanOpenRequest, ...normalized } = nextProps;
+            nextProps = { compactToolDrawerOpenRequest: compactToolFanOpenRequest, ...normalized };
+        }
         var surfaceModeChanged = false;
         var restorableModeToPersist = null;
         if (Object.prototype.hasOwnProperty.call(nextProps, 'chatSurfaceMode')) {
             var normalizedChatSurfaceMode;
-            var coercedRequestedMode = I.coerceChatSurfaceModeForHost(nextProps.chatSurfaceMode);
+            var coercedRequestedMode = requireBinding(I, 'coerceChatSurfaceModeForHost')(nextProps.chatSurfaceMode);
             if (
                 coercedRequestedMode === 'minimized'
                 && typeof I.setChatSurfaceMode === 'function'
             ) {
                 // Route minimize transitions through setChatSurfaceMode so lease checks
                 // (e.g. audio-message) and shell collapse run before minimized state commits.
-                var modeBeforeMinimize = I.getCurrentChatSurfaceMode();
+                var modeBeforeMinimize = requireBinding(I, 'getCurrentChatSurfaceMode')();
                 I.setChatSurfaceMode('minimized', { source: 'set-view-props' });
-                normalizedChatSurfaceMode = I.getCurrentChatSurfaceMode();
+                normalizedChatSurfaceMode = requireBinding(I, 'getCurrentChatSurfaceMode')();
                 surfaceModeChanged = normalizedChatSurfaceMode !== modeBeforeMinimize;
             } else if (I.shellStateMachine && typeof I.shellStateMachine.applyViewPropsSurfaceMode === 'function') {
                 var sameWindowHost = typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost();
@@ -3155,15 +3222,15 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 }
                 if (surfaceModeChanged
                     && !Object.prototype.hasOwnProperty.call(nextProps, 'compactChatState')) {
-                    I.resetCompactChatState();
+                    requireBinding(I, 'resetCompactChatState')();
                 }
             } else {
-                normalizedChatSurfaceMode = I.coerceChatSurfaceModeForHost(nextProps.chatSurfaceMode);
-                var previousChatSurfaceMode = I.getCurrentChatSurfaceMode();
+                normalizedChatSurfaceMode = requireBinding(I, 'coerceChatSurfaceModeForHost')(nextProps.chatSurfaceMode);
+                var previousChatSurfaceMode = requireBinding(I, 'getCurrentChatSurfaceMode')();
                 surfaceModeChanged = normalizedChatSurfaceMode !== previousChatSurfaceMode;
                 if (surfaceModeChanged
                     && !Object.prototype.hasOwnProperty.call(nextProps, 'compactChatState')) {
-                    I.resetCompactChatState();
+                    requireBinding(I, 'resetCompactChatState')();
                 }
                 if (normalizedChatSurfaceMode !== 'minimized') {
                     I.lastRestorableChatSurfaceMode = normalizedChatSurfaceMode;
@@ -3184,7 +3251,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             if (surfaceModeChanged) {
                 // 同 setChatSurfaceMode：mode 经此公开入口变更时取消挂起的延时折叠，防 full→compact
                 // hop 内陈旧折叠回调误折叠刚恢复的表面（Codex P2）。timer 已=0 时为 no-op。
-                I.clearCompactMinimizePressTimer();
+                requireBinding(I, 'clearCompactMinimizePressTimer')();
                 // setViewProps is a public entry point (exposed + the
                 // `set-view-props` event), so it can land a real surface change —
                 // e.g. an external `{chatSurfaceMode:'full'}`. Mirror
@@ -3196,28 +3263,28 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 // (entering render included, before viewProps is merged), never
                 // as the user's preference.
                 if (!isTheaterPresentationActive(Object.assign({}, I.state.viewProps, nextProps))) {
-                    I.persistChatSurfaceModePreference(normalizedChatSurfaceMode);
+                    requireBinding(I, 'persistChatSurfaceModePreference')(normalizedChatSurfaceMode);
                 }
             } else if (
                 restorableModeToPersist
                 && !isTheaterPresentationActive(Object.assign({}, I.state.viewProps, nextProps))
             ) {
-                I.persistChatSurfaceModePreference(restorableModeToPersist);
+                requireBinding(I, 'persistChatSurfaceModePreference')(restorableModeToPersist);
             }
         }
         if (Object.prototype.hasOwnProperty.call(nextProps, 'compactChatState')) {
-            I.state.compactChatState = I.normalizeCompactChatState(nextProps.compactChatState);
+            I.state.compactChatState = requireBinding(I, 'normalizeCompactChatState')(nextProps.compactChatState);
         }
         var theaterWasActive = isTheaterPresentationActive(I.state.viewProps);
-        I.state.viewProps = Object.assign({}, I.ensureViewProps(), nextProps, {
-            chatSurfaceMode: I.getCurrentChatSurfaceMode(),
-            compactChatState: I.getCurrentCompactChatState()
+        I.state.viewProps = Object.assign({}, requireBinding(I, 'ensureViewProps')(), nextProps, {
+            chatSurfaceMode: requireBinding(I, 'getCurrentChatSurfaceMode')(),
+            compactChatState: requireBinding(I, 'getCurrentCompactChatState')()
         });
         if (!theaterWasActive && isTheaterPresentationActive(I.state.viewProps)) {
             // 进入小剧场时丢弃普通聊天仍在进行的 Galgame 请求，避免迟到的 A/B/C 写进剧场选项槽。
-            I.invalidatePendingGalgameRequest();
+            requireBinding(I, 'invalidatePendingGalgameRequest')();
         }
-        I.renderWindow({
+        requireBinding(I, 'renderWindow')({
             type: 'patchSlices',
             slices: classifyViewPropsSlices(nextProps, surfaceModeChanged)
         });
@@ -3229,12 +3296,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         // the stale mode and compact chrome leaks onto the new surface. (Minimize
         // transitions still route through setChatSurfaceMode/setMinimized.)
         if (surfaceModeChanged) {
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
         }
         return I.state.viewProps;
     }
 
     I.invalidatePendingGalgameRequest = function invalidatePendingGalgameRequest() {
+        requireHostFields(I, 'state');
         // Conversation advanced / switched / cleared — drop any in-flight
         // options fetch (or pending wait callback that hasn't fired yet) so
         // its response can't render stale A/B/C into the new context.
@@ -3255,7 +3323,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return hadVisibleState;
     }
 
-    function retainIncomingMessage(message: any) {
+    function retainIncomingMessage(message: HostMessage | null): boolean {
         if (!message) return false;
         if (message.status === 'sending' || message.status === 'streaming'
                 || message.blocks.length > 0 || message.actions?.length) return true;
@@ -3263,7 +3331,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return false;
     }
 
-    function replaceMessages(messages: any, restoredMessageCount?: any, keepClearedScreen?: any) {
+    function replaceMessages(messages: IncomingMessage[] | undefined, restoredMessageCount?: number | null, keepClearedScreen?: boolean) {
+        requireHostFields(I, 'state', '_sortKeySeq');
         cancelMessageReactions();
         var historyRestore = restoredMessageCount !== null;
         var restoredReplyKeys: string[] | undefined = historyRestore ? [] : undefined;
@@ -3278,17 +3347,17 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         var nextSortKey = Math.max(I._sortKeySeq, maxIncomingSortKey + 1);
         var normalized = Array.isArray(messages)
             ? messages.map(function (message, index) {
-                var row = I.normalizeMessage(message, nextSortKey++);
-                if (!retainIncomingMessage(row)) return null;
-                if (restoredReplyKeys && index < restoredMessageCount && row.role === 'assistant') {
+                var row = requireBinding(I, 'normalizeMessage')(message, nextSortKey++);
+                if (!row || !retainIncomingMessage(row)) return null;
+                if (restoredReplyKeys && index < (restoredMessageCount ?? 0) && row.role === 'assistant') {
                     restoredReplyKeys.push(row.turnId ? 'turn:' + row.turnId : 'message:' + row.id);
                 }
                 return row;
-            }).filter(Boolean)
+            }).filter((row): row is HostMessage => row !== null)
             : [];
-        I.state.messages = I.sortMessages(normalized);
+        I.state.messages = requireBinding(I, 'sortMessages')(normalized);
         if (I.state.pendingIcebreakerGalgameHandoffMessageId
-                && !I.state.messages.some(function (message: any) {
+                && !I.state.messages.some(function (message) {
                     return String(message.id || '') === I.state.pendingIcebreakerGalgameHandoffMessageId;
                 })) {
             I.state.pendingIcebreakerGalgameHandoffMessageId = '';
@@ -3297,10 +3366,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         if (I.state.messages.length > MAX_MESSAGES) {
             I.state.messages = I.state.messages.slice(-MAX_MESSAGES);
         }
-        var galgameChanged = !!I.invalidatePendingGalgameRequest();
-        var streamingTurnIds = historyRestore ? I.state.messages.filter(function (message: any) {
+        var galgameChanged = !!requireBinding(I, 'invalidatePendingGalgameRequest')();
+        var streamingTurnIds = historyRestore ? I.state.messages.filter(function (message) {
             return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
-        }).map(function (message: any) { return message.turnId; }) : undefined;
+        }).map(function (message) { return message.turnId; }) : undefined;
         if (I.state.compactCaption) {
             var keepCompactCaption = !!(
                 historyRestore
@@ -3310,7 +3379,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 && streamingTurnIds.indexOf(I.state.compactCaption.turnId) >= 0
             );
             if (!keepCompactCaption) {
-                I.setCompactCaption(null);
+                requireBinding(I, 'setCompactCaption')(null);
             }
         }
         if (I.state.messages.length === 0 && typeof I.setTurnLifecycle === 'function') {
@@ -3325,20 +3394,20 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 streamingTurnIds: streamingTurnIds
             }
         }));
-        I.renderWindow({ type: 'replaceMessages', patchExtensions: galgameChanged });
+        requireBinding(I, 'renderWindow')({ type: 'replaceMessages', patchExtensions: galgameChanged });
         return I.state.messages;
     }
 
-    I.setMessages = function setMessages(messages: any, options: any) {
+    I.setMessages = function setMessages(messages?: IncomingMessage[], options?: { keepClearedScreen?: boolean }) {
         return replaceMessages(messages, null, !!(options && options.keepClearedScreen));
     };
 
-    function mergeChatHistoryReplyBlocks(savedBlocks: any, liveBlocks: any, pendingMusicCommand?: any) {
+    function mergeChatHistoryReplyBlocks(savedBlocks: MessageBlock[], liveBlocks: MessageBlock[], pendingMusicCommand?: string): MessageBlock[] {
         savedBlocks = Array.isArray(savedBlocks) ? savedBlocks : [];
-        var savedText = savedBlocks[0];
+        const savedText = savedBlocks[0];
         var liveText = liveBlocks[0];
         if (liveText?.type !== 'text' || typeof liveText.text !== 'string') return liveBlocks.length ? liveBlocks : savedBlocks;
-        var hasSavedText = savedText?.type === 'text' && typeof savedText.text === 'string';
+        const hasSavedText = savedText?.type === 'text' && typeof savedText.text === 'string';
         var prefix = liveText.text;
         if (pendingMusicCommand && prefix.endsWith(pendingMusicCommand)) {
             prefix = prefix.slice(0, -pendingMusicCommand.length).trimEnd();
@@ -3350,48 +3419,49 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return [text].concat(extras);
     }
 
-    I.restoreChatHistory = function restoreChatHistory(snapshot: any) {
+    I.restoreChatHistory = function restoreChatHistory(snapshot: HistorySnapshot) {
+        requireHostFields(I, 'state');
         if (!Array.isArray(snapshot?.messages) || !Number.isFinite(snapshot.updatedAt)) return;
-        var resetAt = Number.isFinite(snapshot.resetAt) ? snapshot.resetAt
+        var resetAt = typeof snapshot.resetAt === 'number' && Number.isFinite(snapshot.resetAt) ? snapshot.resetAt
             : (snapshot.messages.length ? 0 : snapshot.updatedAt);
-        function clearedByReset(message: any) {
-            return resetAt > 0 && message.createdAt <= resetAt;
+        function clearedByReset(message: HostMessage) {
+            return resetAt > 0 && message.createdAt !== undefined && message.createdAt <= resetAt;
         }
-        var currentBubbles = new Map();
+        var currentBubbles = new Map<string, LiveBubble>();
         var trackedBubbles = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getTurnBubbles === 'function')
             ? window.AssistantTurnPipeline.getTurnBubbles()
             : (window.currentTurnGeminiBubbles || []);
-        trackedBubbles.forEach(function (bubble: any) {
+        trackedBubbles.forEach(function (bubble) {
             var id = bubble?.dataset?.reactChatMessageId;
             if (id) currentBubbles.set(id, bubble);
         });
         // Preserve the destination adapter's references to bubbles it is still streaming.
-        var liveMessages = I.state.messages.filter(function (message: any) {
+        var liveMessages = I.state.messages.filter(function (message) {
             return !clearedByReset(message) && currentBubbles.has(message.id);
         });
-        var liveById = new Map(liveMessages.map(function (message: any) { return [message.id, message]; }));
-        var snapshotIds = new Set(snapshot.messages.map(function (message: any) { return message.id; }));
-        var unmatchedLive = liveMessages.filter(function (message: any) { return !snapshotIds.has(message.id); });
-        var unmatchedSaved = snapshot.messages.filter(function (message: any) { return !liveById.has(message.id); });
+        var liveById = new Map(liveMessages.map(function (message) { return [message.id, message]; }));
+        var snapshotIds = new Set(snapshot.messages.map(function (message) { return message.id; }));
+        var unmatchedLive = liveMessages.filter(function (message) { return !snapshotIds.has(message.id); });
+        var unmatchedSaved = snapshot.messages.filter(function (message) { return !liveById.has(message.id); });
         var mergeMessages = window.mergeMessagesEnabled ?? window.appState?.mergeMessagesEnabled;
 
-        function hasMatchingReplyPrefix(saved: any, live: any) {
+        function hasMatchingReplyPrefix(saved: HostMessage, live: HostMessage) {
             if (saved.role !== 'assistant' || live.role !== 'assistant'
                     || saved.status !== 'streaming' || live.status !== 'streaming'
                     || !saved.turnId || saved.turnId !== live.turnId) return false;
-            var savedText = saved.blocks?.length === 1 && saved.blocks[0].text;
-            var liveText = live.blocks.length === 1 && live.blocks[0].text;
+            var savedText = saved.blocks?.length === 1 && 'text' in saved.blocks[0] && saved.blocks[0].text;
+            var liveText = live.blocks.length === 1 && 'text' in live.blocks[0] && live.blocks[0].text;
             return typeof savedText === 'string' && savedText.length > 0
                 && typeof liveText === 'string' && liveText.length > 0
                 && (savedText === liveText || (mergeMessages
                     && (liveText.startsWith(savedText) || savedText.startsWith(liveText))));
         }
 
-        var messages = snapshot.messages.map(function (saved: any) {
-            var live: any = liveById.get(saved.id);
+        var messages = snapshot.messages.map(function (saved) {
+            var live: HostMessage | undefined = liveById.get(saved.id);
             if (!live) {
-                var candidates = unmatchedLive.filter(function (message: any) { return hasMatchingReplyPrefix(saved, message); });
-                if (candidates.length === 1 && unmatchedSaved.filter(function (message: any) {
+                var candidates = unmatchedLive.filter(function (message) { return hasMatchingReplyPrefix(saved, message); });
+                if (candidates.length === 1 && unmatchedSaved.filter(function (message) {
                     return hasMatchingReplyPrefix(message, candidates[0]);
                 }).length === 1) {
                     live = candidates[0];
@@ -3400,7 +3470,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             if (live) {
                 var blocks = mergeChatHistoryReplyBlocks(saved.blocks, live.blocks);
                 // The adapter may still be catching up with the restored text on its own socket.
-                if (live.status === 'streaming') currentBubbles.get(live.id).restoredHistoryBlocks = blocks;
+                var currentBubble = currentBubbles.get(live.id);
+                if (live.status === 'streaming' && currentBubble) currentBubble.restoredHistoryBlocks = blocks;
                 return Object.assign({}, live, {
                     blocks: blocks,
                     sortKey: saved.sortKey
@@ -3409,12 +3480,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             if (saved.status === 'streaming') return Object.assign({}, saved, { status: 'sent' });
             return saved;
         });
-        var savedIds = new Set(messages.map(function (message: any) { return message.id; }));
+        var savedIds = new Set(messages.map(function (message) { return message.id; }));
         var isHandoff = Number.isFinite(snapshot.handoffStartedAt);
-        replaceMessages(messages.concat(I.state.messages.filter(function (message: any) {
+        replaceMessages(messages.concat(I.state.messages.filter(function (message) {
             if (savedIds.has(message.id) || clearedByReset(message)) return false;
             var liveReply = message.role === 'assistant' && message.status === 'streaming' && liveById.has(message.id);
-            return message.createdAt > snapshot.updatedAt || (isHandoff && message.createdAt >= snapshot.handoffStartedAt)
+            return (message.createdAt !== undefined && (message.createdAt > snapshot.updatedAt
+                || (isHandoff && snapshot.handoffStartedAt !== undefined && message.createdAt >= snapshot.handoffStartedAt)))
                 || (liveReply && (isHandoff || snapshot.messages.length > 0));
         })), messages.length);
     };
@@ -3422,9 +3494,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     var WEB_ASK_HISTORY_KEY = 'neko:web_ask_history:v1';
     var WEB_ASK_HISTORY_MAX_CARDS = 20;
     var WEB_ASK_HISTORY_MAX_CHARS = 8;
-    var restoredWebAskChars = Object.create(null);
+    var restoredWebAskChars: Record<string, boolean> = Object.create(null);
 
-    function webAskCharKey(explicitName: any) {
+    function webAskCharKey(explicitName?: string) {
         var name = typeof explicitName === 'string' && explicitName.trim()
             ? explicitName.trim()
             : ((window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string'
@@ -3440,7 +3512,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    function readWebAskStore() {
+    function readWebAskStore(): Record<string, HostMessage[]> {
         try {
             var storage = safeWebAskStorage();
             if (!storage) return {};
@@ -3453,12 +3525,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    I.persistWebAskHistory = function persistWebAskHistory(explicitName: any) {
+    I.persistWebAskHistory = function persistWebAskHistory(explicitName?: string) {
+        requireHostFields(I, 'state');
         if (window.nekoChatHistory) return;
         try {
             var storage = safeWebAskStorage();
             if (!storage) return;
-            var terminal = I.state.messages.filter(function (message: any) {
+            var terminal = I.state.messages.filter(function (message) {
                 if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return false;
                 var b = message.blocks[0];
                 return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
@@ -3467,8 +3540,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             var store = readWebAskStore();
             var charKey = webAskCharKey(explicitName);
             var existing = Array.isArray(store[charKey]) ? store[charKey] : [];
-            var byId = new Map();
-            existing.concat(terminal).forEach(function (message: any) {
+            var byId = new Map<string, HostMessage>();
+            existing.concat(terminal).forEach(function (message) {
                 if (!message || !message.id || !Array.isArray(message.blocks) || !message.blocks.length) return;
                 byId.delete(message.id);
                 byId.set(message.id, message);
@@ -3485,53 +3558,56 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     };
 
-    I.restoreWebAskHistory = function restoreWebAskHistory(explicitName: any) {
+    I.restoreWebAskHistory = function restoreWebAskHistory(explicitName?: string) {
+        requireHostFields(I, 'state');
         if (window.nekoChatHistory) return false;
         if (!safeWebAskStorage()) return false;
         var charKey = webAskCharKey(explicitName);
         if (restoredWebAskChars[charKey]) return false;
         restoredWebAskChars[charKey] = true;
         var store = readWebAskStore();
-        var saved = Array.isArray(store[charKey]) ? store[charKey].filter(function (message: any) {
+        var saved = Array.isArray(store[charKey]) ? store[charKey].filter(function (message) {
             if (!message || !message.id || !Array.isArray(message.blocks) || !message.blocks.length) return false;
             var b = message.blocks[0];
             return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
         }).slice(-WEB_ASK_HISTORY_MAX_CARDS) : [];
         if (!saved.length) return false;
-        var existingIds = new Set(I.state.messages.map(function (message: any) { return message && message.id; }));
-        var missing = saved.filter(function (message: any) { return !existingIds.has(message.id); });
+        var existingIds = new Set(I.state.messages.map(function (message) { return message && message.id; }));
+        var missing = saved.filter(function (message) { return !existingIds.has(message.id); });
         if (!missing.length) return false;
-        I.restoreChatHistory({
+        requireBinding(I, 'restoreChatHistory')({
             messages: missing.concat(I.state.messages),
             updatedAt: Date.now()
         });
         return true;
     };
 
-    I.setComposerHidden = function setComposerHidden(hidden: any) {
+    I.setComposerHidden = function setComposerHidden(hidden) {
+        requireHostFields(I, 'state');
         var next = !!hidden;
-        var wasEffectiveHidden = I.getEffectiveComposerHidden();
-        var previousAttachmentsVisible = I.getEffectiveComposerAttachmentsVisible();
+        var wasEffectiveHidden = requireBinding(I, 'getEffectiveComposerHidden')();
+        var previousAttachmentsVisible = requireBinding(I, 'getEffectiveComposerAttachmentsVisible')();
         I.state.composerHidden = next;
-        var effectiveChanged = wasEffectiveHidden !== I.getEffectiveComposerHidden();
+        var effectiveChanged = wasEffectiveHidden !== requireBinding(I, 'getEffectiveComposerHidden')();
         if (effectiveChanged) {
-            I.syncComposerAttachmentsVisibility(previousAttachmentsVisible);
+            requireBinding(I, 'syncComposerAttachmentsVisibility')(previousAttachmentsVisible);
             // composer 隐藏/显示切换会改变 effective galgame body class（参见
             // applyGalgameBodyClass），同步刷新一次；否则在 galgame ON 期间
             // 触发请她离开，body 仍带 galgame-mode-enabled，min-height:385px 撑住
             // 窗口底部一片空白，被用户感知为"输入框没隐藏"。
-            I.applyGalgameBodyClass();
+            requireBinding(I, 'applyGalgameBodyClass')();
             // 复用现有 change 事件通知 chat.html 的 syncWindowToGalgameMin 等监听器
             // 重新评估窗口最小高度；effective OFF 时它会跳过撑高（b.height >= minH 兜底）。
-            I.dispatchHostEvent('galgame-mode-change', { enabled: I.getEffectiveGalgameEnabled() });
+            requireBinding(I, 'dispatchHostEvent')('galgame-mode-change', { enabled: requireBinding(I, 'getEffectiveGalgameEnabled')() });
         }
-        I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer'] });
     }
 
-    I.setGoodbyeComposerHidden = function setGoodbyeComposerHidden(hidden: any, reason: any) {
+    I.setGoodbyeComposerHidden = function setGoodbyeComposerHidden(hidden, reason) {
+        requireHostFields(I, 'state');
         var next = !!hidden;
-        var wasEffectiveHidden = I.getEffectiveComposerHidden();
-        var previousAttachmentsVisible = I.getEffectiveComposerAttachmentsVisible();
+        var wasEffectiveHidden = requireBinding(I, 'getEffectiveComposerHidden')();
+        var previousAttachmentsVisible = requireBinding(I, 'getEffectiveComposerAttachmentsVisible')();
         try {
             window.__nekoGoodbyeChatComposerHidden = {
                 hidden: next,
@@ -3540,45 +3616,45 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             };
         } catch (_) {}
         if (I.state.goodbyeComposerHidden === next) {
-            if (wasEffectiveHidden !== I.getEffectiveComposerHidden()) {
-                I.syncComposerAttachmentsVisibility(previousAttachmentsVisible);
-                I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
+            if (wasEffectiveHidden !== requireBinding(I, 'getEffectiveComposerHidden')()) {
+                requireBinding(I, 'syncComposerAttachmentsVisibility')(previousAttachmentsVisible);
+                requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer'] });
             }
             return;
         }
         I.state.goodbyeComposerHidden = next;
-        var isEffectiveHidden = I.getEffectiveComposerHidden();
+        var isEffectiveHidden = requireBinding(I, 'getEffectiveComposerHidden')();
         var restoredEffectiveComposer = wasEffectiveHidden && !isEffectiveHidden;
-        I.syncComposerAttachmentsVisibility(previousAttachmentsVisible);
+        requireBinding(I, 'syncComposerAttachmentsVisibility')(previousAttachmentsVisible);
         if (next) {
             if (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive()) {
-                I.setCompactChatState('input');
+                requireBinding(I, 'setCompactChatState')('input');
             } else {
-                I.resetCompactChatState();
+                requireBinding(I, 'resetCompactChatState')();
             }
-            I.invalidatePendingGalgameRequest();
+            requireBinding(I, 'invalidatePendingGalgameRequest')();
         }
         if (wasEffectiveHidden !== isEffectiveHidden) {
-            I.applyGalgameBodyClass();
-            I.dispatchHostEvent('galgame-mode-change', { enabled: I.getEffectiveGalgameEnabled() });
-            if (restoredEffectiveComposer && I.getEffectiveGalgameEnabled()) {
-                var overlay = I.getOverlay();
+            requireBinding(I, 'applyGalgameBodyClass')();
+            requireBinding(I, 'dispatchHostEvent')('galgame-mode-change', { enabled: requireBinding(I, 'getEffectiveGalgameEnabled')() });
+            if (restoredEffectiveComposer && requireBinding(I, 'getEffectiveGalgameEnabled')()) {
+                var overlay = requireBinding(I, 'getOverlay')();
                 if (overlay && !overlay.hidden) {
-                    I.fetchGalgameOptionsForLatestTurn();
+                    requireBinding(I, 'fetchGalgameOptionsForLatestTurn')();
                 }
             }
         }
-        I.renderWindow({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
     }
 
-    I.syncGoodbyeComposerHidden = function syncGoodbyeComposerHidden(reason: any, options: any) {
-        if (options && options.localOnly && !I.hasLocalGoodbyeModeSource()) {
+    I.syncGoodbyeComposerHidden = function syncGoodbyeComposerHidden(reason: string, options: { localOnly?: boolean }) {
+        if (options && options.localOnly && !requireBinding(I, 'hasLocalGoodbyeModeSource')()) {
             return;
         }
-        I.setGoodbyeComposerHidden(I.getNekoGoodbyeModeActive(), reason || 'sync');
+        requireBinding(I, 'setGoodbyeComposerHidden')(requireBinding(I, 'getNekoGoodbyeModeActive')(), reason || 'sync');
     }
 
-    I.requestGoodbyeComposerHiddenState = function requestGoodbyeComposerHiddenState(reason: any) {
+    I.requestGoodbyeComposerHiddenState = function requestGoodbyeComposerHiddenState(reason) {
         var resolvedReason = reason || 'react-chat-window';
         try {
             if (typeof window.requestGoodbyeChatComposerHiddenState === 'function') {
@@ -3600,93 +3676,69 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         }
     }
 
-    I.setHomeTutorialInteractionLocked = function setHomeTutorialInteractionLocked(locked: any, reason?: any) {
+    I.setHomeTutorialInteractionLocked = function setHomeTutorialInteractionLocked(locked, reason) {
+        requireHostFields(I, 'state');
         void reason;
         var next = !!locked;
         if (I.state.homeTutorialInteractionLocked === next) {
             return;
         }
-        if (next && I.getCurrentCompactChatState() === 'input') {
-            I.resetCompactChatState();
+        if (next && requireBinding(I, 'getCurrentCompactChatState')() === 'input') {
+            requireBinding(I, 'resetCompactChatState')();
         }
         I.state.homeTutorialInteractionLocked = next;
         if (!next && !I.state.homeTutorialInputLocked) {
-            I.restoreHomeTutorialCompactChatState(true);
+            requireBinding(I, 'restoreHomeTutorialCompactChatState')(true);
         }
-        I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
-            compactChatState: I.getCurrentCompactChatState(),
+        I.state.viewProps = Object.assign({}, requireBinding(I, 'ensureViewProps')(), {
+            compactChatState: requireBinding(I, 'getCurrentCompactChatState')(),
             composerDisabled: !!next
         });
         syncTutorialGalgameSuppression();
-        I.renderWindow({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
     }
 
-    I.setHomeTutorialInputLocked = function setHomeTutorialInputLocked(locked: any, reason?: any) {
+    I.setHomeTutorialInputLocked = function setHomeTutorialInputLocked(locked, reason) {
+        requireHostFields(I, 'state');
         void reason;
         var next = locked === true;
         if (I.state.homeTutorialInputLocked === next) {
             return;
         }
-        var previousAttachmentsVisible = I.getEffectiveComposerAttachmentsVisible();
-        if (next && I.getCurrentCompactChatState() === 'input') {
-            I.resetCompactChatState();
+        var previousAttachmentsVisible = requireBinding(I, 'getEffectiveComposerAttachmentsVisible')();
+        if (next && requireBinding(I, 'getCurrentCompactChatState')() === 'input') {
+            requireBinding(I, 'resetCompactChatState')();
         }
         I.state.homeTutorialInputLocked = next;
         if (!next && !I.state.homeTutorialInteractionLocked) {
-            I.restoreHomeTutorialCompactChatState(true);
+            requireBinding(I, 'restoreHomeTutorialCompactChatState')(true);
         }
-        I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
-            compactChatState: I.getCurrentCompactChatState(),
+        I.state.viewProps = Object.assign({}, requireBinding(I, 'ensureViewProps')(), {
+            compactChatState: requireBinding(I, 'getCurrentCompactChatState')(),
             compactInputLocked: next,
             composerDisabled: !!I.state.homeTutorialInteractionLocked
         });
-        I.syncComposerAttachmentsVisibility(previousAttachmentsVisible);
+        requireBinding(I, 'syncComposerAttachmentsVisibility')(previousAttachmentsVisible);
         syncTutorialGalgameSuppression();
-        I.renderWindow({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
     }
 
-    // 轮盘已换成聊天条里的工具抽屉（七个工具一直全部摆着，不能转）。这两个接口名字留给旧调用方：
-    // 聊天窗收到「转几格」当「打开抽屉」，「转到第几个」（引导结束时恢复轮盘位置用）不做事；新代码直接用 setCompactToolFanOpen。
-    I.rotateCompactToolWheel = function rotateCompactToolWheel(direction: any, stepCount: any, options: any) {
-        var normalizedDirection = direction === -1 ? -1 : 1;
-        var normalizedStepCount = Number.isFinite(stepCount)
-            ? Math.max(1, Math.min(7, Math.floor(stepCount)))
-            : 1;
-        var normalizedOptions = typeof options === 'string'
-            ? { reason: options }
-            : (options || {});
-        return I.setTutorialChatRequest('compactToolWheelRotateRequest', {
-            direction: normalizedDirection,
-            stepCount: normalizedStepCount,
-            reason: typeof normalizedOptions.reason === 'string' ? normalizedOptions.reason : '',
-            forceFast: normalizedOptions.forceFast !== false
-        });
-    }
-
-    I.setCompactToolWheelIndex = function setCompactToolWheelIndex(index: any, reason: any) {
-        var normalizedIndex = Number.isFinite(index)
-            ? Math.max(0, Math.min(6, Math.floor(index)))
-            : 0;
-        return I.setTutorialChatRequest('compactToolWheelIndexRequest', {
-            index: normalizedIndex,
-            reason: typeof reason === 'string' ? reason : ''
-        });
-    }
-
-    I.setCompactHistoryOpen = function setCompactHistoryOpen(open: any, reason: any) {
-        return I.setTutorialChatRequest('compactHistoryOpenRequest', {
+    I.setCompactHistoryOpen = function setCompactHistoryOpen(open, reason) {
+        return requireBinding(I, 'setTutorialChatRequest')('compactHistoryOpenRequest', {
             open: open === true,
             reason: typeof reason === 'string' ? reason : ''
         });
     }
 
     I.deactivateAvatarTool = function deactivateAvatarTool() {
+        requireHostFields(I, 'state');
         I.state._avatarToolDeactivationKey = 'atd-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
-        I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer'] });
     }
 
-    I.setComposerAttachments = function setComposerAttachments(attachments: any) {
-        var previousVisible = I.getEffectiveComposerAttachmentsVisible();
+    I.setComposerAttachments = function setComposerAttachments(attachments) {
+        requireHostFields(I, 'state');
+        var previousVisible = requireBinding(I, 'getEffectiveComposerAttachmentsVisible')();
         I.state.composerAttachments = Array.isArray(attachments)
             ? attachments.map(function (attachment, index) {
                 if (!attachment || typeof attachment !== 'object' || !attachment.url) return null;
@@ -3695,25 +3747,25 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                     url: String(attachment.url),
                     alt: attachment.alt ? String(attachment.alt) : ''
                 };
-            }).filter(Boolean)
+            }).filter(attachment => attachment !== null)
             : [];
-        I.syncComposerAttachmentsVisibility(previousVisible);
-        I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
+        requireBinding(I, 'syncComposerAttachmentsVisibility')(previousVisible);
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['composer'] });
         return I.state.composerAttachments;
     }
 
     var reactionGeneration = 0;
-    var reactionCandidates = new Map();
-    var reactionAttempts = new Set();
+    var reactionCandidates = new Map<string, ReactionTarget>();
+    var reactionAttempts = new Set<string>();
     // Any one emoji (owner decision D20): one grapheme matched whole as an emoji
     // sequence (keycap, flag, tag flag, or pictographs with emoji presentation or
     // the variation selector, skin tones and joiners). Plain text, letters, digits,
     // text-style symbols and emoji carrying other marks are refused.
     var REACTION_EMOJI_SEQUENCE = /^(?:[0-9#*]\u{FE0F}?\u{20E3}|\p{Regional_Indicator}\p{Regional_Indicator}|\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}|(?:(?:\p{Emoji_Presentation}\u{FE0F}?|\p{Extended_Pictographic}\u{FE0F})\p{Emoji_Modifier}?|\p{Extended_Pictographic}\p{Emoji_Modifier})(?:\u{200D}\p{Extended_Pictographic}\u{FE0F}?\p{Emoji_Modifier}?)*)$/u;
-    var IntlAny: any = typeof Intl !== 'undefined' ? Intl : null;
+    var IntlAny = typeof Intl !== 'undefined' ? Intl : null;
     var reactionGraphemes = (IntlAny && typeof IntlAny.Segmenter === 'function')
         ? new IntlAny.Segmenter(undefined, { granularity: 'grapheme' }) : null;
-    function isSingleReactionEmoji(value: any) {
+    function isSingleReactionEmoji(value: unknown) {
         if (typeof value !== 'string' || !value || value !== value.trim() || !REACTION_EMOJI_SEQUENCE.test(value)) return false;
         if (reactionGraphemes) return Array.from(reactionGraphemes.segment(value)).length === 1;
         return Array.from(value).length <= 8;
@@ -3723,10 +3775,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return (window.appState && window.appState.lanlan_name)
             || (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
     }
-    function getReactionMessageText(message: any) {
-        return (message.blocks || []).filter(function (block: any) {
+    function getReactionMessageText(message: HostMessage) {
+        return (message.blocks || []).filter(function (block): block is Extract<MessageBlock, { type: 'text' }> {
             return block && block.type === 'text' && typeof block.text === 'string';
-        }).map(function (block: any) { return block.text; }).join('\n').trim();
+        }).map(function (block) { return block.text; }).join('\n').trim();
     }
     function cancelMessageReactions() {
         reactionGeneration++;
@@ -3734,16 +3786,17 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         reactionCandidates.clear();
     }
     function pruneMessageReactions() {
-        var ids = new Set(I.state.messages.map(function (m: any) { return m.id; }));
+        requireHostFields(I, 'state');
+        var ids = new Set(I.state.messages.map(function (m) { return m.id; }));
         reactionAttempts.forEach(function (id) { if (!ids.has(id)) reactionAttempts.delete(id); });
         reactionCandidates.forEach(function (target, id) {
-            if (!I.state.messages.some(function (m: any) { return m === target.message; })) reactionCandidates.delete(id);
+            if (!I.state.messages.some(function (m) { return m === target.message; })) reactionCandidates.delete(id);
         });
     }
-    function scheduleMessageReaction(message: any) {
+    function scheduleMessageReaction(message: HostMessage | null) {
         // Capture identity when the optimistic message is created, before a
         // later send can replace the shared submission ID during async work.
-        if (!message || message.role !== 'user' || ['sending', 'sent'].indexOf(message.status) < 0 || message.reaction || reactionAttempts.has(message.id)
+        if (!message || message.role !== 'user' || ['sending', 'sent'].indexOf(message.status || '') < 0 || message.reaction || reactionAttempts.has(message.id)
                 || isYuiGuideChatMessage(message) || isNewUserIcebreakerChatMessage(message)
                 || (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive())) return;
         var text = getReactionMessageText(message);
@@ -3752,7 +3805,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         if (text && name) reactionCandidates.set(message.id, { message: message, text: text, name: name,
             generation: reactionGeneration, requestId: previous ? previous.requestId : (window._lastSubmittedRequestId || null) });
     }
-    window.captureMessageReactionTarget = function (requestId: any) {
+    window.captureMessageReactionTarget = function (requestId: string) {
         // Transcripts without turn identity can arrive after reply start. Never
         // guess which user message belongs to such a reply from arrival order.
         if (!requestId) return null;
@@ -3765,15 +3818,16 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         reactionAttempts.add(target.message.id);
         return target;
     };
-    window.applyMessageReactionFromEmotion = function (target: any, result: any) {
+    window.applyMessageReactionFromEmotion = function (target: ReactionTarget | null, result: Partial<Emotion> | null) {
+        requireHostFields(I, 'state');
         if (!target || target.generation !== reactionGeneration || getReactionCharacterName() !== target.name
                 || !result || result.error || !result.reaction
                 || result.reaction.author !== target.name || !isSingleReactionEmoji(result.reaction.emoji)
                 || (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive())) return;
-        var current = I.state.messages.find(function (m: any) { return m.id === target.message.id; });
+        var current = I.state.messages.find(function (m) { return m.id === target.message.id; });
         if (current !== target.message || current.role !== 'user' || current.status !== 'sent'
                 || current.reaction || getReactionMessageText(current) !== target.text) return;
-        I.updateMessage(current.id, { reaction: { emoji: result.reaction.emoji, author: target.name } });
+        requireBinding(I, 'updateMessage')(current.id, { reaction: { emoji: result.reaction.emoji, author: target.name } });
         if (window.appChatExport && typeof window.appChatExport.refreshMessageReaction === 'function') {
             window.appChatExport.refreshMessageReaction(current.id);
         }
@@ -3783,8 +3837,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     window.reactChatWindowHost.maxMessages = MAX_MESSAGES;
 
     function getNextAppendSortKey() {
+        requireHostFields(I, 'state', '_sortKeySeq');
         var maxExistingSortKey = Array.isArray(I.state.messages)
-            ? I.state.messages.reduce(function (max: any, message: any) {
+            ? I.state.messages.reduce(function (max, message) {
                 var key = message && typeof message.sortKey === 'number' && Number.isFinite(message.sortKey)
                     ? message.sortKey : null;
                 return (key !== null && key > max) ? key : max;
@@ -3795,17 +3850,18 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return nextSortKey;
     }
 
-    I.appendMessage = function appendMessage(message: any) {
-        var normalized = I.normalizeMessage(message, getNextAppendSortKey());
-        if (!retainIncomingMessage(normalized)) return null;
+    I.appendMessage = function appendMessage(message) {
+        requireHostFields(I, 'state');
+        var normalized = requireBinding(I, 'normalizeMessage')(message, getNextAppendSortKey());
+        if (!normalized || !retainIncomingMessage(normalized)) return null;
 
-        var sortedMessages = I.sortMessages(I.state.messages.concat([normalized]));
+        var sortedMessages = requireBinding(I, 'sortMessages')(I.state.messages.concat([normalized]));
         var evictedIds = [];
         var hasEvictedIdCollision = false;
         if (sortedMessages.length > MAX_MESSAGES) {
             var evicted = sortedMessages.slice(0, sortedMessages.length - MAX_MESSAGES);
             I.state.messages = sortedMessages.slice(-MAX_MESSAGES);
-            var keptIds = Object.create(null);
+            var keptIds: Record<string, boolean> = Object.create(null);
             for (var ki = 0; ki < I.state.messages.length; ki += 1) {
                 if (I.state.messages[ki] && I.state.messages[ki].id !== undefined && I.state.messages[ki].id !== null) {
                     keptIds[String(I.state.messages[ki].id)] = true;
@@ -3841,9 +3897,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         var galgameChanged = false;
         if (normalized.role === 'user' || isNewUserIcebreakerChatMessage(normalized)
                 || clearedIcebreakerHandoff) {
-            galgameChanged = !!I.invalidatePendingGalgameRequest();
+            galgameChanged = !!requireBinding(I, 'invalidatePendingGalgameRequest')();
         }
-        I.renderWindow({
+        requireBinding(I, 'renderWindow')({
             type: 'appendMessage',
             message: normalized,
             appendedAtEnd: appendedAtEnd,
@@ -3856,8 +3912,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return normalized;
     }
 
-    I.updateMessage = function updateMessage(messageId: any, patch: any, options: any) {
-        var updatedMessage: any = null;
+    I.updateMessage = function updateMessage(messageId, patch, options) {
+        requireHostFields(I, 'state');
+        var updatedMessage = null as HostMessage | null;
         var targetId = String(messageId);
         var beforeIndex = -1;
         var matchCount = 0;
@@ -3879,10 +3936,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             patch = Object.assign({}, patch, { blocks: blocks });
         }
 
-        var removedOnReject: any = [];
-        I.state.messages = I.state.messages.map(function (message: any, index: any) {
+        var removedOnReject: HostMessage[] = [];
+        I.state.messages = I.state.messages.map(function (message, index) {
             if (String(message.id) !== targetId) return message;
-            var nextMessage = I.normalizeMessage(Object.assign({}, message, patch || {}), index);
+            var nextMessage = requireBinding(I, 'normalizeMessage')(Object.assign({}, message, patch || {}), index);
             updatedMessage = nextMessage;
             if (nextMessage) {
                 removedOnReject.push(nextMessage);
@@ -3894,22 +3951,22 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
 
         if (updatedMessage && !retainIncomingMessage(updatedMessage)) {
             if (String(updatedMessage.id) === targetId) {
-                I.removeMessage(messageId);
+                requireBinding(I, 'removeMessage')(messageId);
             } else {
-                I.state.messages = I.state.messages.filter(function (message: any) {
+                I.state.messages = I.state.messages.filter(function (message) {
                     return removedOnReject.indexOf(message) < 0 && (!message || String(message.id) !== targetId);
                 });
                 pruneMessageReactions();
-                I.renderWindow({ type: 'replaceMessages' });
+                requireBinding(I, 'renderWindow')({ type: 'replaceMessages' });
             }
             return null;
         }
 
-        I.state.messages = I.sortMessages(I.state.messages);
+        I.state.messages = requireBinding(I, 'sortMessages')(I.state.messages);
         var afterIndex = updatedMessage ? I.state.messages.indexOf(updatedMessage) : -1;
         var idUnchanged = !!(updatedMessage && String(updatedMessage.id) === targetId);
         var orderUnchanged = !!(idUnchanged && matchCount === 1 && beforeIndex >= 0 && beforeIndex === afterIndex);
-        I.renderWindow(updatedMessage ? {
+        requireBinding(I, 'renderWindow')(updatedMessage ? {
             type: 'patchMessage',
             messageId: targetId,
             message: updatedMessage,
@@ -3919,16 +3976,17 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return updatedMessage;
     }
 
-    I.removeMessage = function removeMessage(messageId: any) {
+    I.removeMessage = function removeMessage(messageId?: string) {
+        requireHostFields(I, 'state');
         var targetId = String(messageId);
         var beforeLength = I.state.messages.length;
-        I.state.messages = I.state.messages.filter(function (message: any) {
+        I.state.messages = I.state.messages.filter(function (message) {
             return String(message.id) !== targetId;
         });
         pruneMessageReactions();
         var changed = I.state.messages.length !== beforeLength;
         if (changed) {
-            I.renderWindow({
+            requireBinding(I, 'renderWindow')({
                 type: 'removeMessages',
                 ids: [targetId],
                 hasRemainingIdCollision: false
@@ -3937,7 +3995,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         return changed;
     }
 
-    function isYuiGuideChatMessage(message: any) {
+    function isYuiGuideChatMessage(message: HostMessage) {
         if (!message) return false;
         if (typeof message.id === 'string' && message.id.indexOf('yui-guide-') === 0) return true;
         var source = typeof message.source === 'string' ? message.source : '';
@@ -3945,26 +4003,27 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     I.clearGuideMessages = function clearGuideMessages() {
+        requireHostFields(I, 'state');
         var beforeLength = I.state.messages.length;
-        var removedIds: any = [];
-        I.state.messages.forEach(function (message: any) {
+        var removedIds: string[] = [];
+        I.state.messages.forEach(function (message) {
             if (isYuiGuideChatMessage(message) && message && message.id !== undefined && message.id !== null) {
                 removedIds.push(String(message.id));
             }
         });
-        I.state.messages = I.state.messages.filter(function (message: any) {
+        I.state.messages = I.state.messages.filter(function (message) {
             return !isYuiGuideChatMessage(message);
         });
         var changed = I.state.messages.length !== beforeLength;
         if (changed) {
-            var remainingIds = Object.create(null);
+            var remainingIds: Record<string, boolean> = Object.create(null);
             for (var ri = 0; ri < I.state.messages.length; ri += 1) {
                 if (I.state.messages[ri] && I.state.messages[ri].id !== undefined && I.state.messages[ri].id !== null) {
                     remainingIds[String(I.state.messages[ri].id)] = true;
                 }
             }
-            var hasRemainingIdCollision = removedIds.some(function (id: any) { return !!remainingIds[id]; });
-            I.renderWindow({
+            var hasRemainingIdCollision = removedIds.some(function (id) { return !!remainingIds[id]; });
+            requireBinding(I, 'renderWindow')({
                 type: 'removeMessages',
                 ids: removedIds,
                 hasRemainingIdCollision: hasRemainingIdCollision
@@ -3974,16 +4033,17 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     I.clearMessages = function clearMessages() {
+        requireHostFields(I, 'state');
         cancelMessageReactions();
         I.state.messages = [];
-        I.setCompactCaption(null);
+        requireBinding(I, 'setCompactCaption')(null);
         if (typeof I.setTurnLifecycle === 'function') {
             I.setTurnLifecycle(null);
         }
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-cleared'));
         I.state.pendingIcebreakerGalgameHandoffMessageId = '';
         I._sortKeySeq = 0;
-        I.invalidatePendingGalgameRequest();
+        requireBinding(I, 'invalidatePendingGalgameRequest')();
         // 角色切换 / cloud reload 等触发 clearMessages 的路径也必须清掉 mini-game
         // invite prompt——否则旧角色的按钮残留在新 context 里，用户点了 endpoint
         // 会按新 lanlan_name 查旧 session_id 直接 expired。dedupe set 也清，防止
@@ -3995,21 +4055,21 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         Object.keys(restoredWebAskChars).forEach(function (key) {
             delete restoredWebAskChars[key];
         });
-        I.renderWindow({ type: 'replaceMessages', patchExtensions: true });
+        requireBinding(I, 'renderWindow')({ type: 'replaceMessages', patchExtensions: true });
     }
 
-    function cloneChoicePrompt(prompt: any) {
+    function cloneChoicePrompt(prompt: ChoicePrompt | null) {
         if (!prompt || typeof prompt !== 'object') return null;
         return Object.assign({}, prompt, {
             options: Array.isArray(prompt.options)
-                ? prompt.options.map(function (opt: any) {
+                ? prompt.options.map(function (opt) {
                     return opt && typeof opt === 'object' ? Object.assign({}, opt) : opt;
                 })
                 : []
         });
     }
 
-    function findLatestDialogueMessage(messages: any) {
+    function findLatestDialogueMessage(messages: HostMessage[]) {
         var list = Array.isArray(messages) ? messages : [];
         for (var i = list.length - 1; i >= 0; i -= 1) {
             var m = list[i];
@@ -4022,6 +4082,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     function isLiveAssistantTurnInProgress() {
+        requireHostFields(I, 'state');
         var tl = I.state.turnLifecycle;
         if (tl && typeof tl === 'object' && tl.acceptStreaming === true && tl.turnEnded !== true) {
             return true;
@@ -4044,6 +4105,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     I.isLiveAssistantTurnInProgress = isLiveAssistantTurnInProgress;
 
     function isLiveAssistantTurnComplete() {
+        requireHostFields(I, 'state');
         if (isLiveAssistantTurnInProgress()) return false;
         var latestMsg = findLatestDialogueMessage(I.state.messages);
         return Boolean(latestMsg && latestMsg.role === 'assistant');
@@ -4051,6 +4113,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     I.isLiveAssistantTurnComplete = isLiveAssistantTurnComplete;
 
     I.captureSwitchSnapshot = function captureSwitchSnapshot() {
+        requireHostFields(I, 'state');
         var pipelineForSnap = window.AssistantTurnPipeline;
         var pipeSnapAtCapture = null;
         if (pipelineForSnap && typeof pipelineForSnap.getSnapshot === 'function') {
@@ -4079,7 +4142,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             || lifecycleTurnActiveAtCapture
         );
         return {
-            messages: I.state.messages.map(I.cloneMessage),
+            messages: I.state.messages.map<HostMessage>(requireBinding(I, 'cloneMessage')),
             choicePrompt: cloneChoicePrompt(I.state.choicePrompt),
             launchedMiniGameSessionIds: Object.keys(I.state._launchedMiniGameSessionIds || {}),
             pendingIcebreakerGalgameHandoffMessageId: String(I.state.pendingIcebreakerGalgameHandoffMessageId || ''),
@@ -4088,7 +4151,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                 : null,
             galgameOptionsLoading: !!I.state.galgameOptionsLoading,
             hadGalgameOptions: Array.isArray(I.state.galgameOptions) && I.state.galgameOptions.length > 0,
-            hadAssistantTurnInMessages: I.state.messages.some(function (msg: any) {
+            hadAssistantTurnInMessages: I.state.messages.some(function (msg) {
                 return Boolean(msg && msg.role === 'assistant');
             }),
             hadCompletedAssistantTurnInMessages: Boolean(
@@ -4100,7 +4163,8 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         };
     }
 
-    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot: any, options: any) {
+    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot: SwitchSnapshot, options?: SwitchOptions) {
+        requireHostFields(I, 'state');
         if (!snapshot || typeof snapshot !== 'object') return;
         var opts = options && typeof options === 'object' ? options : {};
         var liveTurnLifecycle = (I.state.turnLifecycle && typeof I.state.turnLifecycle === 'object')
@@ -4108,11 +4172,11 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             : null;
         var liveMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
         var snapshotMessages = Array.isArray(snapshot.messages)
-            ? snapshot.messages.map(I.cloneMessage).filter(Boolean)
+            ? snapshot.messages.map<HostMessage>(requireBinding(I, 'cloneMessage')).filter(Boolean)
             : [];
-        var seenIds = Object.create(null);
+        var seenIds: Record<string, boolean> = Object.create(null);
         var maxSnapshotSortKey = -1;
-        snapshotMessages.forEach(function (msg: any, idx: any) {
+        snapshotMessages.forEach(function (msg, idx) {
             if (msg.id !== undefined && msg.id !== null && msg.id !== '') {
                 seenIds[String(msg.id)] = true;
             }
@@ -4124,18 +4188,18 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             }
         });
         var nextPostClearSortKey = maxSnapshotSortKey + 1;
-        var postClearMessages: any = [];
-        liveMessages.forEach(function (msg: any) {
+        var postClearMessages: HostMessage[] = [];
+        liveMessages.forEach(function (msg) {
             if (!msg) return;
             var msgId = (msg.id !== undefined && msg.id !== null && msg.id !== '') ? String(msg.id) : '';
             if (msgId && seenIds[msgId]) return;
             if (msgId) seenIds[msgId] = true;
-            var cloned = I.cloneMessage(msg);
+            var cloned = requireBinding(I, 'cloneMessage')(msg);
             if (!cloned) return;
             cloned.sortKey = nextPostClearSortKey++;
             postClearMessages.push(cloned);
         });
-        var hasLivePostClearMessages = postClearMessages.some(function (msg: any) {
+        var hasLivePostClearMessages = postClearMessages.some(function (msg) {
             return Boolean(msg && !(msg.role === 'user' && msg.status === 'failed'));
         });
         var settleStreamingSnapshotMessages = opts.restoreTurnLifecycle === false
@@ -4146,13 +4210,13 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             // or dropped a terminal turn_end while retired, or a newer turn took over),
             // settle orphaned snapshot streaming bubbles to 'sent' so live-turn guards
             // and Markdown rendering never stay stuck in streaming state.
-            snapshotMessages.forEach(function (msg: any) {
+            snapshotMessages.forEach(function (msg) {
                 if (msg && msg.role === 'assistant' && msg.status === 'streaming') {
                     msg.status = 'sent';
                 }
             });
         }
-        I.setMessages(snapshotMessages.concat(postClearMessages));
+        requireBinding(I, 'setMessages')(snapshotMessages.concat(postClearMessages));
         if (typeof I.setTurnLifecycle === 'function') {
             if (liveTurnLifecycle) {
                 I.setTurnLifecycle(liveTurnLifecycle);
@@ -4173,7 +4237,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
             if (!I.state._launchedMiniGameSessionIds || typeof I.state._launchedMiniGameSessionIds !== 'object') {
                 I.state._launchedMiniGameSessionIds = Object.create(null);
             }
-            snapshot.launchedMiniGameSessionIds.forEach(function (sessionId: any) {
+            snapshot.launchedMiniGameSessionIds.forEach(function (sessionId) {
                 var normalizedId = String(sessionId || '');
                 if (normalizedId) {
                     I.state._launchedMiniGameSessionIds[normalizedId] = true;
@@ -4184,11 +4248,11 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
         var restoredHandoffId = String(snapshot.pendingIcebreakerGalgameHandoffMessageId || '');
         if (!I.state.pendingIcebreakerGalgameHandoffMessageId
                 && restoredHandoffId
-                && I.state.messages.some(function (msg: any) { return String(msg.id || '') === restoredHandoffId; })) {
+                && I.state.messages.some(function (msg) { return String(msg.id || '') === restoredHandoffId; })) {
             I.state.pendingIcebreakerGalgameHandoffMessageId = restoredHandoffId;
         }
 
-        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
 
         // Failed character-switch rollback (issue #4958 #3): clearMessages() and
         // pipeline reset invalidated any in-flight or rendered GalGame options for
@@ -4215,15 +4279,15 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                             && snapshot.hadAssistantTurnInMessages)))
             );
         if (shouldRescheduleGalgame) {
-            var overlay = I.getOverlay();
+            var overlay = requireBinding(I, 'getOverlay')();
             if (overlay && !overlay.hidden) {
                 if (typeof I.refetchGalgameOptionsAfterOpen === 'function') {
                     I.refetchGalgameOptionsAfterOpen();
                 } else {
                     var seqAtRollback = I.state._galgameRequestSeq;
-                    I.waitForAssistantBubblesFlushed(2000).then(function (drainResult: any) {
+                    requireBinding(I, 'waitForAssistantBubblesFlushed')(2000).then(function (drainResult) {
                         if (drainResult && drainResult.cancelled === true) {
-                            I.handleCancelledGalgameBubbleWait(seqAtRollback);
+                            requireBinding(I, 'handleCancelledGalgameBubbleWait')(seqAtRollback);
                             return;
                         }
                         if (!I.state.galgameModeEnabled) return;
@@ -4233,7 +4297,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
                             return;
                         }
                         if (!isLiveAssistantTurnComplete()) return;
-                        var overlayNow = I.getOverlay();
+                        var overlayNow = requireBinding(I, 'getOverlay')();
                         if (!overlayNow || overlayNow.hidden) return;
                         if (typeof I.fetchPendingIcebreakerGalgameHandoffOrLatest === 'function') {
                             I.fetchPendingIcebreakerGalgameHandoffOrLatest();
@@ -4245,18 +4309,19 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDoc
     }
 
     I.getStateSnapshot = function getStateSnapshot() {
-        var currentSurfaceMode = I.getCurrentChatSurfaceMode();
+        requireHostFields(I, 'state', 'mounted');
+        var currentSurfaceMode = requireBinding(I, 'getCurrentChatSurfaceMode')();
         return {
             mounted: I.mounted,
             minimized: typeof I.isSurfaceMinimized === 'function'
                 ? I.isSurfaceMinimized()
                 : currentSurfaceMode === 'minimized',
             chatSurfaceMode: currentSurfaceMode,
-            compactChatState: I.getCurrentCompactChatState(),
-            viewProps: Object.assign({}, I.ensureViewProps()),
-            messages: I.state.messages.map(I.cloneMessage),
+            compactChatState: requireBinding(I, 'getCurrentCompactChatState')(),
+            viewProps: Object.assign({}, requireBinding(I, 'ensureViewProps')()),
+            messages: I.state.messages.map<HostMessage>(requireBinding(I, 'cloneMessage')),
             composerAttachments: I.state.composerAttachments.slice(),
-            composerHidden: I.getEffectiveComposerHidden(),
+            composerHidden: requireBinding(I, 'getEffectiveComposerHidden')(),
             composerHiddenRequested: I.state.composerHidden,
             goodbyeComposerHidden: I.state.goodbyeComposerHidden,
             // External input locks (home tutorial) the theater must compose with

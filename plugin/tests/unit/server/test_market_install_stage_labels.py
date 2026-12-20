@@ -16,7 +16,9 @@ from pathlib import Path
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
-_BRIDGE_DIR = _REPO_ROOT / "plugin" / "server" / "routes"
+_SERVER_DIR = _REPO_ROOT / "plugin" / "server"
+_BRIDGE_DIR = _SERVER_DIR / "routes"
+_INSTALL_DIR = _SERVER_DIR / "application" / "plugins" / "market_install"
 _BRIDGE = _BRIDGE_DIR / "market_bridge.py"
 _LOCALE_DIR = _REPO_ROOT / "frontend" / "plugin-manager" / "src" / "i18n" / "locales"
 
@@ -48,19 +50,23 @@ def _string_constants(node: ast.AST) -> set[str]:
 
 
 def _backend_stages() -> set[str]:
-    """Every stage value market_bridge can publish on a task."""
+    """Every stage published by the Market queue, worker and HTTP adapters."""
 
-    bridge_files = (_BRIDGE, *sorted(_BRIDGE_DIR.glob("_market_bridge_*.py")))
+    sources = (
+        _BRIDGE,
+        *sorted(_BRIDGE_DIR.glob("_market_bridge_*.py")),
+        *sorted(_INSTALL_DIR.rglob("*.py")),
+    )
     stages: set[str] = set()
 
-    for bridge_path in bridge_files:
-        tree = ast.parse(bridge_path.read_text(encoding="utf-8"))
+    for source in sources:
+        tree = ast.parse(source.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             # _set_task_stage(..., stage="download", ...)
             if isinstance(node, ast.Call):
                 func = node.func
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name == "_set_task_stage":
+                if name in {"_set_task_stage", "set_stage"}:
                     for keyword in node.keywords:
                         if keyword.arg == "stage":
                             stages |= _string_constants(keyword.value)

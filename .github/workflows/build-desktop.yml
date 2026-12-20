@@ -472,9 +472,8 @@ jobs:
             test -f "static/$model/$model.moc3"
           done
           npm ci
-          npm run build-only --workspace=frontend/plugin-manager
-          npm run build --workspace=frontend/react-neko-chat
-          npm run build --workspace=frontend/app-shell
+          npm run build
+          bash scripts/verify_frontend_build.sh
 
       # --- Build with Nuitka ---
       - name: Build with Nuitka (Unix)
@@ -995,10 +994,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            .venv/Scripts/python.exe scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins
+            uv run --no-sync python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins --frontend-source .
             .venv/Scripts/python.exe scripts/check_frozen_media.py dist/Xiao8
           else
-            .venv/bin/python scripts/check_nuitka_dist.py "$NEKO_NUITKA_RUNTIME_DIR" --plugin-stage build/nuitka-plugins
+            uv run --no-sync python scripts/check_nuitka_dist.py "$NEKO_NUITKA_RUNTIME_DIR" --plugin-stage build/nuitka-plugins --frontend-source .
             .venv/bin/python scripts/check_frozen_media.py "$NEKO_NUITKA_RUNTIME_DIR"
           fi
 

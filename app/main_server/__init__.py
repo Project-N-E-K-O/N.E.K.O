@@ -826,6 +826,7 @@ _preload_task: asyncio.Task = None
 _game_cleanup_task: asyncio.Task = None
 _facts_sync_worker_task: asyncio.Task = None
 _client_registration_task: asyncio.Task = None
+_workshop_claim_recovery_task: asyncio.Task | None = None
 _runtime_startup_init_lock = asyncio.Lock()
 _runtime_startup_init_completed = False
 
@@ -882,7 +883,14 @@ def _start_neko_servers_integration_workers() -> None:
 
 async def _stop_neko_servers_integration_workers() -> None:
     """Cancel storage-backed integration workers during graceful shutdown."""
-    global _facts_sync_worker_task, _client_registration_task
+    global _facts_sync_worker_task, _client_registration_task, _workshop_claim_recovery_task
+
+    await _cancel_task_if_running(
+        _workshop_claim_recovery_task,
+        name="workshop admission recovery",
+        timeout=1.0,
+    )
+    _workshop_claim_recovery_task = None
 
     await _cancel_task_if_running(
         _facts_sync_worker_task,
@@ -1072,6 +1080,7 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
         steamworks, \
         _preload_task, \
         _game_cleanup_task, \
+        _workshop_claim_recovery_task, \
         agent_event_bridge, \
         _runtime_startup_init_completed
 
@@ -1277,6 +1286,15 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
                 start_screenshot_janitor(_config_manager)
             except Exception as _e:
                 logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
+
+            # A retained role may have no Steam subscription left. Recovery
+            # belongs to this successful root activation, independently of UGC.
+            try:
+                from main_routers.workshop_router.unsubscribe import schedule_workshop_claim_recovery
+
+                _workshop_claim_recovery_task = schedule_workshop_claim_recovery(_config_manager)
+            except Exception as exc:
+                logger.warning("Workshop admission recovery not started: %s", type(exc).__name__)
 
             # Start heavyweight lazy-module background warmup after runtime init, preimporting the
             # SDKs the current config can reach (genai/mcp, router dependencies) before

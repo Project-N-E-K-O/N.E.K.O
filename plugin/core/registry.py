@@ -1066,9 +1066,8 @@ def _build_plugin_meta(
             if isinstance(kw, str) and kw.strip():
                 keywords.append(kw.strip())
     short_desc = str(pdata.get("short_description", "") or "").strip()
-    # Defensive cap on plugin manifest short_description. 200 tokens — same
-    # as task_executor's downstream short_description LLM-prompt cap, so the
-    # value is consistent across "plugin descriptive blurb" callsites.
+    # Defensive cap on plugin manifest short_description, in tokens. The prompt
+    # that uses it has a lower one of its own (AGENT_PLUGIN_SHORTDESC_MAX_TOKENS).
     # Byte-level tokenization cannot exceed the UTF-8 byte count. Match the
     # tokenizer fallback's surrogate handling and avoid initializing its large
     # encoding table for descriptions that already fit this upper bound.
@@ -1239,7 +1238,7 @@ def _normalized_entry_declaration(declaration: Dict[str, Any]) -> Dict[str, Any]
     fields = entry_contract_fields(declaration)
     # The output contract runs in the plugin process from the decorator; a
     # manifest override would be published but never enforced, so it is not
-    # taken (neko-plugin validate warns about it).
+    # taken (neko-plugin check warns about it).
     # ``permissions`` (component narrowing) is checked at registration from
     # the decorator; a manifest value would skip that check, so it is not taken.
     for name in ("output_schema", "strict_output", "permissions"):

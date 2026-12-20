@@ -1,4 +1,5 @@
 import type { AppShellRegistry } from '@neko/shared-contracts';
+import { createYarnThread, THREAD_FEEL, type YarnThread } from './minimized-yarn-thread';
 
 type PreviewAction =
     | { kind: 'focus_chat'; taskId: string }
@@ -23,9 +24,27 @@ interface PreviewMessage extends PreviewLabels {
     openId: number;
     closeId?: number;
 }
+interface PreviewBall {
+    /** The ball's picture, when this page draws the ball; it turns while the yarn runs. */
+    picture?: HTMLElement | null;
+    /** The unread star is on its shoulder. */
+    unread?: boolean;
+    /** A helper's mark (a question, a paw...) is on its top right. */
+    marked?: boolean;
+}
 interface PreviewViewOptions {
     onGesture: (name: string) => void;
     onAction?: ((action: PreviewAction) => void) | null;
+    getBall?: (() => PreviewBall) | null;
+}
+interface WordSplitter {
+    segment(text: string): Iterable<{ segment: string; isWordLike?: boolean }>;
+}
+interface PreviewPlacement {
+    /** Center of the ball, from the bubble's top left corner. Without it the ball is taken to sit right beside the bubble. */
+    ballX?: number;
+    ballY?: number;
+    ballRadius?: number;
 }
 interface DesktopPreview {
     gesture(name: string, detail?: Record<string, number>): void;
@@ -46,14 +65,27 @@ export function registerMinimizedMessageViewDomain(registry: AppShellRegistry): 
 }
 
 export function initMinimizedMessageView(): void {
-    function createView({ onGesture, onAction }: PreviewViewOptions) {
+    function createView({ onGesture, onAction, getBall }: PreviewViewOptions) {
         const frame = document.createElement('section');
         frame.className = 'neko-minimized-message-frame';
         frame.inert = true;
+        // The frame itself is clear: it holds the glass cards (her words, her helpers) and keeps room for the
+        // yarn that ties them to the ball, so every host can keep measuring this one box.
         frame.innerHTML = `
-            <button class="nk-winbtn neko-minimized-message-close" type="button"></button>
-            <div class="neko-minimized-tasks" hidden></div>
-            <div class="neko-minimized-message-copy" tabindex="0"><div class="message-block-text"></div></div>`;
+            <div class="neko-minimized-pack">
+                <div class="neko-minimized-card neko-minimized-card-copy">
+                    <div class="neko-minimized-message-copy" tabindex="0"><div class="message-block-text"></div></div>
+                    <i class="neko-minimized-scroll-thumb" aria-hidden="true"></i>
+                </div>
+                <div class="neko-minimized-card neko-minimized-card-tasks">
+                    <div class="neko-minimized-tasks" role="group" hidden></div>
+                </div>
+                <button class="nk-winbtn neko-minimized-message-close" type="button"></button>
+            </div>`;
+        const pack = frame.querySelector<HTMLElement>('.neko-minimized-pack');
+        const copyCard = frame.querySelector<HTMLElement>('.neko-minimized-card-copy');
+        const tasksCard = frame.querySelector<HTMLElement>('.neko-minimized-card-tasks');
+        const thumb = frame.querySelector<HTMLElement>('.neko-minimized-scroll-thumb');
         const tasksWrap = frame.querySelector<HTMLElement>('.neko-minimized-tasks')!;
         const copy = frame.querySelector<HTMLElement>('.neko-minimized-message-copy')!;
         const textBlock = copy.firstElementChild as HTMLElement;
@@ -65,6 +97,10 @@ export function initMinimizedMessageView(): void {
         let messageKey: string | undefined;
         let lastTasksSignature = '';
         let visibilityAnimation: Animation | undefined;
+        let thread: YarnThread | null = null;
+        if (pack && typeof document.createElementNS === 'function') thread = createYarnThread(frame, pack);
+        // Placing the bubble again where it already is must not draw the yarn again.
+        let arrangedAs = '';
 
         const STATUS_FALLBACKS: Record<string, [string, string]> = {
             waiting_user: ['agent.taskHud.statusWaitingUser', '等你回话'],
@@ -93,6 +129,24 @@ export function initMinimizedMessageView(): void {
             return status;
         }
 
+        // The marks the task panel hangs on her helpers (static/css/agent-task-hud.css): a question, a paw, an exclamation.
+        function createMark(status: string) {
+            const mark = document.createElement('span');
+            mark.className = 'neko-minimized-task-mark';
+            mark.dataset.status = status;
+            mark.setAttribute('aria-hidden', 'true');
+            const glyph = status === 'waiting_user' ? 'question'
+                : status === 'failed' || status === 'blocked' ? 'exclaim'
+                    : status === 'cancelled' ? 'x' : '';
+            if (glyph && window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+                mark.appendChild(window.NekoIcons.create(glyph, { className: 'nk-icon--bold' }));
+            } else if (glyph) {
+                // Linux 的预览窗口只加载两个脚本，没有图标登记表：退回字符
+                mark.textContent = glyph === 'question' ? '?' : glyph === 'exclaim' ? '!' : '×';
+            }
+            return mark;
+        }
+
         function emitAction(payload: PreviewAction) {
             if (typeof onAction === 'function') {
                 onAction(payload);
@@ -113,12 +167,8 @@ export function initMinimizedMessageView(): void {
             }
             tasksWrap.hidden = false;
             frame.setAttribute('data-has-tasks', 'true');
-            if (labels.tasksLabel) {
-                const heading = document.createElement('div');
-                heading.className = 'neko-minimized-tasks-heading';
-                heading.textContent = labels.tasksLabel;
-                tasksWrap.appendChild(heading);
-            }
+            if (labels.tasksLabel) tasksWrap.setAttribute('aria-label', labels.tasksLabel);
+            else tasksWrap.removeAttribute('aria-label');
             list.forEach(item => {
                 if (!item || typeof item !== 'object') return;
                 const row = document.createElement('div');
@@ -126,12 +176,7 @@ export function initMinimizedMessageView(): void {
                 const status = typeof item.status === 'string' ? item.status : 'running';
                 const statusLabel = resolveStatusLabel(status, labels);
                 row.dataset.status = status;
-
-                const dot = document.createElement('span');
-                dot.className = 'neko-minimized-task-dot';
-                dot.dataset.status = status;
-                dot.setAttribute('aria-hidden', 'true');
-                row.appendChild(dot);
+                row.appendChild(createMark(status));
 
                 const body = document.createElement('div');
                 body.className = 'neko-minimized-task-body';
@@ -139,17 +184,23 @@ export function initMinimizedMessageView(): void {
                 statusSr.className = 'neko-minimized-task-status-sr';
                 statusSr.textContent = statusLabel;
                 body.appendChild(statusSr);
-                const headline = document.createElement('div');
-                headline.className = 'neko-minimized-task-headline';
-                const fam = typeof item.familiar_title === 'string' ? item.familiar_title.trim() : '';
-                const title = typeof item.title === 'string' ? item.title.trim() : '';
-                const line = typeof item.line === 'string' ? item.line.trim() : '';
-                const primaryText = [fam ? '[' + fam + ']' : '', title && title !== fam ? title : '', line].filter(Boolean).join(' · ');
-                const displayHeadline = primaryText || fam || title || item.id || '';
-                headline.textContent = displayHeadline;
-                headline.title = displayHeadline;
-                row.setAttribute('aria-label', [statusLabel, displayHeadline].filter(Boolean).join(' · '));
-                body.appendChild(headline);
+                const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+                const who = text(item.familiar_title);
+                const title = text(item.title);
+                const headlineText = [who, title === who ? '' : title].filter(Boolean).join(' · ') || text(item.id) || statusLabel;
+                // What she is asked, what is being done, how it went; the state itself when there is nothing to add.
+                const detailText = text(item.line) || statusLabel;
+                for (const [className, value] of [
+                    ['neko-minimized-task-headline', headlineText],
+                    ['neko-minimized-task-detail', detailText],
+                ]) {
+                    const line = document.createElement('div');
+                    line.className = className;
+                    line.textContent = value;
+                    line.title = value;
+                    body.appendChild(line);
+                }
+                row.setAttribute('aria-label', [statusLabel, headlineText, text(item.line)].filter(Boolean).join(' · '));
                 row.appendChild(body);
 
                 if (canAct) {
@@ -173,14 +224,15 @@ export function initMinimizedMessageView(): void {
                     if (detailRef) {
                         const detailBtn = document.createElement('button');
                         detailBtn.type = 'button';
-                        detailBtn.className = 'neko-minimized-task-btn';
+                        detailBtn.className = 'neko-minimized-task-more';
                         detailBtn.dataset.previewAction = 'open_power_detail';
-                        // 行尾「去外面看」的记号走图标登记表（external）；登记表没加载时退回字符
+                        detailBtn.setAttribute('aria-label', labels.detailLabel || '详文');
+                        detailBtn.title = labels.detailLabel || '详文';
+                        // 行尾「去外面看」只留记号，走图标登记表（external）；登记表没加载时退回字符
                         if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
-                            detailBtn.textContent = labels.detailLabel || '详文';
-                            detailBtn.appendChild(window.NekoIcons.create('external', { className: 'nk-icon--xs' }));
+                            detailBtn.appendChild(window.NekoIcons.create('external'));
                         } else {
-                            detailBtn.textContent = (labels.detailLabel || '详文') + ' ↗';
+                            detailBtn.textContent = '↗';
                         }
                         detailBtn.addEventListener('click', event => {
                             event.stopPropagation();
@@ -196,12 +248,20 @@ export function initMinimizedMessageView(): void {
             });
         }
 
-        // A long message scrolls inside the bubble; fade its bottom edge until the end is reached
-        // so a cut-off line reads as "there is more" instead of a clipped bubble.
+        // A long message scrolls inside its card. Whichever end still has words fades out, and a thin mark
+        // on the right tells how far along it is.
         function syncCopyOverflow() {
+            // The rows scroll only when the window is too low for them: a scrolling box would cut off the glow around the button.
+            frame.toggleAttribute('data-tasks-overflow', !tasksWrap.hidden && tasksWrap.scrollHeight - tasksWrap.clientHeight > 1);
             const hidden = copy.hidden ? 0 : copy.scrollHeight - copy.clientHeight;
-            frame.toggleAttribute('data-copy-overflow', hidden > 1);
-            frame.toggleAttribute('data-copy-at-end', hidden <= 1 || copy.scrollTop >= hidden - 1);
+            const overflows = hidden > 1;
+            frame.toggleAttribute('data-copy-overflow', overflows);
+            frame.toggleAttribute('data-copy-at-start', !overflows || copy.scrollTop <= 1);
+            frame.toggleAttribute('data-copy-at-end', !overflows || copy.scrollTop >= hidden - 1);
+            if (!thumb || !overflows) return;
+            const length = Math.max(22, copy.clientHeight * copy.clientHeight / copy.scrollHeight);
+            thumb.style.height = length + 'px';
+            thumb.style.top = copy.offsetTop + (copy.clientHeight - length) * (copy.scrollTop / hidden) + 'px';
         }
         copy.addEventListener('scroll', syncCopyOverflow, { passive: true });
 
@@ -209,20 +269,127 @@ export function initMinimizedMessageView(): void {
             return frame.hasAttribute('data-preview-open');
         }
 
+        function reducedMotion() {
+            return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        }
+
         function setOpen(open: boolean) {
             if (open === isOpen()) return Promise.resolve(false);
             const style = getComputedStyle(frame);
-            const start = { opacity: style.opacity, transform: style.transform };
+            const start = { opacity: style.opacity };
             visibilityAnimation?.cancel();
             frame.toggleAttribute('data-preview-open', open);
             frame.inert = !open;
-            if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve(true);
-            const end = { opacity: style.opacity, transform: style.transform };
+            if (reducedMotion()) {
+                thread?.stop();
+                return Promise.resolve(true);
+            }
+            if (thread?.canPlay()) {
+                const ball = getBall?.() || {};
+                return thread.play(open ? 'open' : 'close', { fromStar: ball.unread === true, ball: ball.picture });
+            }
+            const end = { opacity: style.opacity };
             visibilityAnimation = frame.animate([start, end], {
                 duration: open ? 110 : 90,
                 easing: open ? 'cubic-bezier(0.16, 1, 0.3, 1)' : 'cubic-bezier(0.3, 0.3, 0.6, 1)',
             });
             return visibilityAnimation.finished.then(() => true, () => false);
+        }
+
+        // Keep a word on one line: a break between the two characters of a word reads as a stumble.
+        // The text itself is unchanged, so copying it gives the same characters.
+        let wordSplitter: WordSplitter | null | undefined;
+        function writeText(text: string) {
+            if (textBlock.textContent === text) return;
+            textBlock.textContent = text;
+            if (!/[\u3400-\u9fff]/.test(text) || typeof document.createDocumentFragment !== 'function') return;
+            if (wordSplitter === undefined) {
+                // Newer than this project's TypeScript library setting; browsers without it break lines as usual.
+                const Splitter = (Intl as unknown as {
+                    Segmenter?: new (locale: string, options: { granularity: 'word' }) => WordSplitter;
+                }).Segmenter;
+                wordSplitter = typeof Splitter === 'function' ? new Splitter('zh', { granularity: 'word' }) : null;
+            }
+            if (!wordSplitter) return;
+            const words = document.createDocumentFragment();
+            let plain = '';
+            const flush = () => {
+                if (plain) words.append(plain);
+                plain = '';
+            };
+            for (const { segment, isWordLike } of wordSplitter.segment(text)) {
+                if (!isWordLike || segment.length < 2 || segment.length > 6 || !/^[\u3400-\u9fff]+$/.test(segment)) {
+                    plain += segment;
+                    continue;
+                }
+                flush();
+                const word = document.createElement('span');
+                word.className = 'neko-minimized-word';
+                word.textContent = segment;
+                words.append(word);
+            }
+            flush();
+            textBlock.textContent = '';
+            textBlock.append(words);
+        }
+
+        const px = (value: string | undefined) => parseFloat(value || '') || 0;
+        // What a card adds around what is written on it.
+        function cardEdges(card: HTMLElement | null) {
+            if (!card) return 0;
+            const style = getComputedStyle(card);
+            return px(style.paddingTop) + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth);
+        }
+
+        // Each card sits over (or under) the ball as far as the frame lets it, and the yarn is drawn to the nearest one.
+        function arrangeCards(side: string, tailOffset: number, placement: PreviewPlacement) {
+            const shown = [
+                tasksWrap.hidden ? null : { card: tasksCard, content: tasksWrap },
+                copy.hidden ? null : { card: copyCard, content: copy },
+            ].filter((entry): entry is { card: HTMLElement; content: HTMLElement } => Boolean(entry && entry.card));
+            for (const { card } of shown) {
+                const left = Math.max(0, Math.min(tailOffset - card.offsetWidth / 2, frame.offsetWidth - card.offsetWidth));
+                // A relative offset, not a margin: a margin would widen the frame it is measured against.
+                card.style.left = left + 'px';
+            }
+            const top = side === 'below' ? shown[0] : shown[shown.length - 1];
+            if (top && close.parentNode !== top.card) top.card.appendChild(close);
+            if (!thread) return;
+            const radius = placement.ballRadius ?? 18.7;
+            const beside = radius + THREAD_FEEL.gap - px(getComputedStyle(frame).getPropertyValue?.('--message-yarn-room'));
+            const ball = {
+                x: placement.ballX ?? tailOffset,
+                y: placement.ballY ?? (side === 'below' ? -beside : frame.offsetHeight + beside),
+            };
+            const avoidMark = getBall?.().marked === true;
+            const arrangement = JSON.stringify([
+                side, ball, radius, avoidMark, frame.offsetHeight,
+                shown.map(({ card }) => [card.className, card.style.left, card.offsetWidth, card.offsetHeight]),
+            ]);
+            if (arrangement === arrangedAs) return;
+            arrangedAs = arrangement;
+            thread.layout({ side: side === 'below' ? 'below' : 'above', ball, ballRadius: radius, avoidMark, cards: shown });
+        }
+
+        function fitWidthAtRest() {
+            frame.style.removeProperty('--message-fit-inline-size');
+            if (copy.hidden || typeof document.createRange !== 'function') return;
+            const range = document.createRange();
+            range.selectNodeContents(textBlock);
+            // The open animation scales the cards; layout sizes are unscaled.
+            const scale = textBlock.offsetWidth ? textBlock.getBoundingClientRect().width / textBlock.offsetWidth : 0;
+            if (!(scale > 0)) return;
+            let left = Infinity;
+            let right = -Infinity;
+            const lineTops = new Set();
+            for (const rect of range.getClientRects()) {
+                if (!rect.width) continue;
+                left = Math.min(left, rect.left);
+                right = Math.max(right, rect.right);
+                lineTops.add(Math.round(rect.top / scale));
+            }
+            if (lineTops.size < 2) return;
+            frame.style.setProperty('--message-fit-inline-size', Math.ceil((right - left) / scale) + 'px');
         }
 
         close.addEventListener('click', () => onGesture('dismiss'));
@@ -241,53 +408,37 @@ export function initMinimizedMessageView(): void {
             frame,
             isOpen,
             setOpen,
-            // tailOffset: where the tail should point, from the bubble's left outer edge.
-            // Call it after the bubble has its final width: the far edge's distance is taken from it.
-            setPlacement(side: string, tailOffset: number) {
+            // tailOffset: where the ball is, from the frame's left edge.
+            // Call it after the bubble has its final size: the yarn is drawn to the edge of the nearest card.
+            setPlacement(side: string, tailOffset: number, placement: PreviewPlacement = {}) {
                 frame.dataset.previewSide = side;
                 frame.style.setProperty('--message-tail-offset', tailOffset + 'px');
-                frame.style.setProperty('--message-tail-offset-end', (frame.offsetWidth - tailOffset) + 'px');
+                arrangeCards(side, tailOffset, placement);
             },
-            // Shrink the bubble to its widest line. CSS alone keeps a wrapped (and balanced)
+            // Shrink her card to its widest line. CSS alone keeps a wrapped (and balanced)
             // paragraph as wide as the max width, leaving a gap beside every line.
             fitWidth() {
-                frame.style.removeProperty('--message-fit-inline-size');
-                if (copy.hidden || !tasksWrap.hidden || typeof document.createRange !== 'function') return;
-                const range = document.createRange();
-                range.selectNodeContents(textBlock);
-                // The open animation scales the frame; layout sizes are unscaled.
-                const scale = frame.offsetWidth ? frame.getBoundingClientRect().width / frame.offsetWidth : 0;
-                if (!(scale > 0)) return;
-                let left = Infinity;
-                let right = -Infinity;
-                const lineTops = new Set();
-                for (const rect of range.getClientRects()) {
-                    if (!rect.width) continue;
-                    left = Math.min(left, rect.left);
-                    right = Math.max(right, rect.right);
-                    lineTops.add(Math.round(rect.top / scale));
-                }
-                if (lineTops.size < 2) return;
-                frame.style.setProperty('--message-fit-inline-size', Math.ceil((right - left) / scale) + 'px');
+                // While it moves the text is scaled and tilted and cannot be measured.
+                if (thread) thread.atRest(fitWidthAtRest);
+                else fitWidthAtRest();
             },
             preferredHeight() {
                 const style = getComputedStyle(frame);
-                const edgeHeight = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
-                    + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-                const tasksHeight = tasksWrap.hidden ? 0 : tasksWrap.offsetHeight;
-                const copyHeight = copy.hidden ? 0 : textBlock.offsetHeight;
-                const rowGap = tasksHeight && copyHeight ? parseFloat(style.rowGap) || 0 : 0;
-                const closeStyle = getComputedStyle(close);
-                const closeHeight = close.offsetHeight + parseFloat(closeStyle.marginTop) + parseFloat(closeStyle.marginBottom);
-                const contentHeight = Math.max(tasksHeight + rowGap + copyHeight, closeHeight || 0);
+                const own = (name: string) => px(style.getPropertyValue?.(name));
+                // Their full height, also while a low window makes them scroll.
+                const tasksHeight = tasksWrap.hidden ? 0
+                    : Math.max(tasksWrap.offsetHeight, tasksWrap.scrollHeight) + cardEdges(tasksCard);
+                const copyHeight = copy.hidden ? 0
+                    : Math.min(textBlock.offsetHeight, px(getComputedStyle(copy).maxHeight) || Infinity) + cardEdges(copyCard);
+                const joint = tasksHeight && copyHeight ? THREAD_FEEL.joint : 0;
                 // The desktop window caps the bubble at 100% of itself, which would cap the height
                 // reported to the shell at the current window height; the shared cap lives in a variable.
-                const maxHeight = parseFloat(style.getPropertyValue?.('--message-max-block-size')) || parseFloat(style.maxHeight);
-                return Math.min(maxHeight, Math.ceil(edgeHeight + contentHeight));
+                const maxHeight = own('--message-max-block-size') || px(style.maxHeight) || Infinity;
+                return Math.min(maxHeight, Math.ceil(own('--message-yarn-room') + tasksHeight + joint + copyHeight));
             },
             syncCopyOverflow,
-            observeLayout(onLayout: ResizeObserverCallback) {
-                const observer = new ResizeObserver(onLayout);
+            observeLayout(onLayout: () => void) {
+                const observer = new ResizeObserver(() => onLayout());
                 observer.observe(tasksWrap);
                 observer.observe(textBlock);
             },
@@ -305,10 +456,12 @@ export function initMinimizedMessageView(): void {
                 const nextText = typeof safeNext.text === 'string' ? safeNext.text : '';
                 const hasText = nextText.length > 0;
                 copy.hidden = !hasText;
+                if (copyCard) copyCard.hidden = !hasText;
+                if (tasksCard) tasksCard.hidden = tasksWrap.hidden;
                 frame.toggleAttribute('data-has-text', hasText);
                 const scrollTop = messageKey === safeNext.key ? copy.scrollTop : 0;
                 messageKey = safeNext.key;
-                if (textBlock.textContent !== nextText) textBlock.textContent = nextText;
+                writeText(nextText);
                 copy.scrollTop = scrollTop;
                 frame.setAttribute('aria-label', safeNext.chatLabel || '');
                 close.setAttribute('aria-label', safeNext.closeLabel || '');
@@ -334,7 +487,14 @@ export function initMinimizedMessageView(): void {
             const width = view.frame.offsetWidth;
             const left = Math.max(0, Math.min(tailOffset - width / 2, available - width));
             view.frame.style.marginInlineStart = left + 'px';
-            view.setPlacement(previewSide, tailOffset - left);
+            // The ball is in a window of its own, just past this one's edge: run the yarn to that edge.
+            const radius = 21;
+            const edge = (previewSide === 'below' ? parseFloat(bodyStyle.paddingTop) : parseFloat(bodyStyle.paddingBottom)) || 0;
+            const beyond = edge + radius - 4;
+            view.setPlacement(previewSide, tailOffset - left, {
+                ballRadius: radius,
+                ballY: previewSide === 'below' ? -beyond : view.frame.offsetHeight + beyond,
+            });
         }
         function reportLayout() {
             if (!hasMessage) return;
@@ -362,13 +522,13 @@ export function initMinimizedMessageView(): void {
             }
             previewSide = message.previewSide;
             tailOffset = Number.isFinite(message.tailOffset) ? message.tailOffset : 0;
-            view.setPlacement(previewSide, tailOffset);
             view.update(message);
             hasMessage = true;
             reportLayout();
             if (open !== view.isOpen()) {
-                void view.setOpen(open).then(finished => {
-                    if (finished && message.closeId) desktop.gesture('closed', { closeId: message.closeId });
+                // Closed is closed, also when the motion was cut short. Only being opened again calls it off.
+                void view.setOpen(open).then(() => {
+                    if (!view.isOpen() && message.closeId) desktop.gesture('closed', { closeId: message.closeId });
                 });
             }
             const openId = open ? message.openId : 0;
@@ -381,9 +541,15 @@ export function initMinimizedMessageView(): void {
             }
         });
         // The shell resizes the window to the reported height; the visible part of a long message changes with it.
-        window.addEventListener('resize', () => view.syncCopyOverflow());
+        window.addEventListener('resize', () => {
+            if (hasMessage) placeInWindow();
+            view.syncCopyOverflow();
+        });
         window.addEventListener('keydown', event => { if (event.key === 'Escape') view.escape(); });
+        // The shell only hands this window the focus when the bubble was opened with the keyboard or a long press.
+        window.addEventListener('focus', () => { view.frame.dataset.pinned = 'true'; });
         window.addEventListener('blur', () => {
+            view.frame.dataset.pinned = 'false';
             if (!document.hasFocus()) desktop.gesture('blur');
         });
     }

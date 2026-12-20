@@ -2418,7 +2418,7 @@ export function init(): void {
                     vrmContainer.classList.remove('hidden');
                     vrmContainer.style.display = 'block';
                     vrmContainer.style.visibility = 'visible';
-                    vrmContainer.style.pointerEvents = 'auto';
+                    vrmContainer.style.removeProperty('pointer-events');
                     console.log('[猫娘切换] VRM容器已设置为可见');
 
                     // 检查容器的实际状态

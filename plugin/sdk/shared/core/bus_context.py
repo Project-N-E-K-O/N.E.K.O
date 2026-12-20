@@ -201,7 +201,8 @@ class SdkBusLifecycleRecord:
 
     @classmethod
     def from_raw(cls, raw: object) -> "SdkBusLifecycleRecord":
-        detail = _read_first(raw, "detail")
+        # The host writes an event's extra fields under ``data``.
+        detail = _read_first(raw, "detail", "data")
         return cls(
             type=_as_str(_read_first(raw, "type")) or "lifecycle",
             timestamp=_as_float(_read_first(raw, "timestamp", "time", "at")),

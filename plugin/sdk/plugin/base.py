@@ -296,11 +296,14 @@ class NekoPluginBase(_SharedNekoPluginBase):
         return await self.ctx.export_push(**kwargs)
 
     async def finish(self, **kwargs: Any) -> Any:
-        """Mark the current task done and hand a summary back to the host.
+        """Build the result of the current call; the entry has to return it.
 
-        ``summary`` and ``detail`` may contain ``{MASTER_NAME}`` and
-        ``{LANLAN_NAME}``. In callbacks to the conversation model, the host
-        expands each token whose corresponding name is set. Other tokens
+        When the Agent made the call, the conversation model gets the fields
+        of ``data`` that the entry lists in ``llm_result_fields``, or
+        ``data["reply"]`` when it lists none, or else the run's message.
+
+        Those texts may contain ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. In
+        callbacks to the conversation model, the host expands each token whose corresponding name is set. Other tokens
         remain literal. Task-agent tool results, task HUD summaries and card
         highlights can show the literal tokens.
 
@@ -315,10 +318,9 @@ class NekoPluginBase(_SharedNekoPluginBase):
     def push_message(self, **kwargs: Any) -> PushMessageResult:
         """Stream a message from the plugin into the dialog channel.
 
-        Role-aware text contract: ``text`` / ``summary`` / ``detail`` (and
-        any text in ``parts``) MAY contain ``{MASTER_NAME}`` /
-        ``{LANLAN_NAME}`` placeholders; the host substitutes them at the
-        injection boundary, per session. See :meth:`finish` for the rationale
+        Role-aware text contract: the text in ``parts`` MAY contain
+        ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders; the host
+        substitutes them at the injection boundary, per session. See :meth:`finish` for the rationale
         and docs/plugins/push-message.md ("Role-aware text") for the
         full guide.
 
@@ -739,11 +741,41 @@ class NekoPluginBase(_SharedNekoPluginBase):
     ) -> bool:
         """Register an LLM tool at runtime (fire-and-forget).
 
-        Records the tool locally as a dynamic entry and notifies the host.
-        Use :meth:`register_llm_tool_async` to wait for ``main_server``'s
-        confirmed outcome. Raises ``ValueError`` for invalid names,
-        ``EntryConflictError`` for duplicates, and ``PermissionDeniedError``
-        for undeclared permission narrowing.
+        Use this for tools whose schema or set of arguments isn't known
+        at class-definition time (e.g. driven by user configuration).
+        Otherwise prefer the ``@llm_tool`` decorator which is auto-
+        registered during startup.
+
+        This is fire-and-forget: ``True`` means the tool was recorded
+        locally and the host was notified, not that main_server accepted
+        it. Use :meth:`register_llm_tool_async` to get the real outcome.
+
+        Parameters
+        ----------
+        name:
+            Model-visible tool identifier. Validated against the same
+            pattern as the decorator (see ``validate_tool_name``).
+        description:
+            Free-text shown to the LLM. Be specific about behaviour.
+        parameters:
+            JSON Schema for the tool's arguments. ``None`` means no
+            arguments.
+        handler:
+            Callable invoked when the LLM picks the tool. Receives the
+            parsed JSON arguments as kwargs.
+        timeout:
+            Per-call timeout in seconds, at most 300: main_server refuses
+            a larger one and the tool is not registered.
+        role:
+            Optional role/character to scope to. ``None`` is global.
+        permissions:
+            Optional narrowing, as on ``@llm_tool``: a subset of plugin.toml's
+            declared permissions.
+
+        Returns ``True`` on success. Raises ``ValueError`` for invalid
+        names (including names made only of dots), ``EntryConflictError``
+        for duplicates and ``PermissionDeniedError`` for a narrowing outside
+        the declarations.
         """
         return self._ensure_llm_tool_registry().register(
             name=name,
@@ -836,6 +868,14 @@ class NekoPluginBase(_SharedNekoPluginBase):
         return self._ensure_llm_tool_registry().list_tools()
 
     def _register_decorated_llm_tools(self) -> int:
+        """Discover every ``@llm_tool``-decorated method on ``self`` and
+        register them as LLM tools.
+
+        Idempotent across calls — the second invocation is a no-op
+        because ``self._llm_tools`` already holds the registrations.
+        Called automatically at the end of ``__init__``.
+        Returns the number of tools registered on this call.
+        """
         return self._ensure_llm_tool_registry().register_decorated()
 
 

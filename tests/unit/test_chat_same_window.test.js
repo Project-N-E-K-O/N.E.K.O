@@ -171,7 +171,8 @@ function installWindowApi(w, page) {
 // adapter: true 时连 app-chat-adapter.js 一起加载：它在页面加载完 100 毫秒后自己打开聊天。
 async function createPage(t, { flag = { enabled: true }, web = false, host = true, adapter = false, barrier = null } = {}) {
   const dom = new JSDOM(`<!doctype html><head><style>
-      .neko-minimized-message-frame { padding: 12px 0; border: 1px solid; --message-max-block-size: 280px; }
+      .neko-minimized-message-frame { --message-max-block-size: 280px; }
+      .neko-minimized-card { padding: 12px 0; border: 1px solid; }
       .neko-minimized-message-frame button { margin: 0; }
     </style></head><body class="${web ? '' : 'electron-chat-window'}">${OVERLAY}</body>`, {
     url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true,
@@ -880,6 +881,44 @@ test('the bubble opens once the viewport has caught up, then the view is tighten
   assert.ok(page.view.height < 324, 'the view only covers the ball and the bubble');
   await page.resizeContent({});
   assert.deepEqual(page.fits, [], 'same size: the view is not opened up for nothing');
+});
+
+test('a short message over a ball near the top asks for no room outside the work area', async (t) => {
+  for (const ballY of [150, 760]) {
+    const page = await openChat(t);
+    const rooms = [];
+    const fit = page.w.__nekoSameWindowChat.fitMinimized;
+    page.w.__nekoSameWindowChat.fitMinimized = (options) => {
+      for (const rect of options.extraRects || []) rooms.push({ top: page.view.y + rect.top, bottom: page.view.y + rect.top + rect.height });
+      return fit(options);
+    };
+    await openBubbleOn(page, { text: { width: 200, height: 26 }, ballY });
+    const ballTop = ballY + VIEW_PAD;
+    assert.equal(rooms.length, 1);
+    assert.ok(rooms[0].bottom < ballTop + BALL / 2, 'above the ball: the message fits there');
+    assert.ok(rooms[0].top >= page.workArea.y, JSON.stringify(rooms));
+    assert.ok(rooms[0].bottom - rooms[0].top >= 26 + 28, 'and still holds the bubble');
+  }
+});
+
+test('a short message goes above the ball as soon as it fits there', async (t) => {
+  for (let ballY = 30; ballY <= 130; ballY += 5) {
+    const page = await openChat(t);
+    let room = null;
+    const fit = page.w.__nekoSameWindowChat.fitMinimized;
+    page.w.__nekoSameWindowChat.fitMinimized = (options) => {
+      if (options.reason === 'preview-room') room = page.view.y + options.extraRects[0].top;
+      return fit(options);
+    };
+    await openBubbleOn(page, { text: { width: 200, height: 26 }, ballY });
+    await page.quiet();
+    assert.equal(page.isOpen(), true);
+    const ball = page.parts.getMinimizedBallAnchorRect(page.w.document.getElementById('react-chat-window-drag-handle'));
+    const free = page.view.y + ball.top - page.workArea.y - 16;      // 8 px of air on either side
+    const side = free >= parseFloat(page.bubble().style.height) ? 'above' : 'below';
+    assert.equal(page.bubble().dataset.previewSide, side, `ball at ${ballY}, ${free} px free`);
+    assert.equal(room < ballY + VIEW_PAD ? 'above' : 'below', side, `room for a ball at ${ballY}`);
+  }
 });
 
 test('the bubble still opens at the 150ms safety fallback when the viewport never reports, whatever the refresh rate', async (t) => {

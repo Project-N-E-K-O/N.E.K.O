@@ -48,8 +48,9 @@ def test_mobile_screen_share_state_reconciles_after_capture_attempts():
 
     assert "document.getElementById('screenButton')" not in state_source
     assert "const sessionControl: any = window.nekoSessionControl;" in state_source
-    assert "sessionControl.isScreenSharing()" in state_source
-    assert "this.setButtonActive('screen', readSessionScreenSharing());" in state_source
+    assert "window.nekoReadSessionScreenSharing?.()" in state_source
+    assert "this.setButtonActive('screen', window.nekoReadSessionScreenSharing?.() ?? false);" in state_source
+    assert "sessionControl.getState()" not in state_source
     assert re.search(
         r"window\.addEventListener\('live2d-screen-toggle', async \(e(?::\s*any)?\) => \{.*?"
         r"\} finally \{\s*"

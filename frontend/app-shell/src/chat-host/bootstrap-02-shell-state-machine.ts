@@ -24,11 +24,13 @@
  * `I.minimized` shim are attached only when `initBootstrapShellStateMachine()` runs.
  */
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
-import { getChatHostContext, resolveChatHostContext } from './context';
+import type { ChatSurfaceMode } from '@neko/shared-contracts';
+import type { LeaseInput, LeaseRelease, LeaseResult, SurfaceRect } from './host-contracts';
+import { getChatHostContext, resolveChatHostContext, type ChatHostContext } from './context';
 
 import {
+    type ChatSurfaceCommand, type ChatSurfaceCommandResult, type ChatSurfaceOwnerLease,
+    type ChatSurfaceSnapshot, type CompactChatState, type MinimizedImplementation, type RestorableChatSurfaceMode,
     CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT,
     VALID_COMPACT_CHAT_STATES,
     VALID_MINIMIZED_IMPLEMENTATIONS,
@@ -56,62 +58,161 @@ export const HARD_VISIBILITY_SUPPRESSIONS = Object.freeze([
     'storage-gate',
 ]);
 
+type LeaseOwner = keyof typeof LEASE_PRIORITIES;
+type RankedLease = ChatSurfaceOwnerLease & { priority: number };
+type LeaseMap = Partial<Record<LeaseOwner, RankedLease>>;
+
+// A desktop bridge can deliver numeric strings. The state machine keeps the
+// original snapshot for replay and orders updates by the normalized sequence.
+type SnapshotInput = {
+    [K in keyof ChatSurfaceSnapshot]: K extends 'seq' ? string | number : ChatSurfaceSnapshot[K]
+};
+
+interface ShellState {
+    surfaceMode: ChatSurfaceMode;
+    lastRestorableSurfaceMode: RestorableChatSurfaceMode;
+    basePresentation: 'expanded' | 'minimized';
+    compactPresentation: string;
+    compactChatState: CompactChatState;
+    visible: boolean;
+    renderActive: boolean;
+    suppressions: string[];
+    leases: LeaseMap;
+    ownerLease: ChatSurfaceOwnerLease | null;
+    activeGameRoute: ChatSurfaceSnapshot['activeGameRoute'] | null;
+    userOverriddenGameRoundKey: string | null;
+    authoritativeSnapshotActive: boolean;
+    lastSnapshotSeq: number;
+    lastSnapshotEpoch: string | null;
+    retiredSnapshotEpochs: Record<string, true>;
+    lastSnapshot: SnapshotInput | null;
+    initialMinimized: boolean;
+    hostKind: string;
+    hostKindExplicit: boolean;
+    minimizedImplementation: MinimizedImplementation | null;
+    hostDragActive: boolean;
+    clientSeq: number;
+    rendererSession: string;
+    deprecatedMinimizedWriteCount: number;
+}
+
+type ShellView = Omit<ShellState, 'retiredSnapshotEpochs' | 'lastSnapshot' | 'clientSeq' | 'rendererSession'>
+    & { minimized: boolean };
+type ModeChange = { previousMode: ChatSurfaceMode; mode: ChatSurfaceMode };
+type SnapshotChange = ModeChange & { previousVisible: boolean; visible: boolean; seq: number };
+type ShellChange =
+    | (SnapshotChange & { kind: 'authoritative-snapshot'; snapshot: SnapshotInput })
+    | (ModeChange & { kind: 'local-surface-mode'; source: string })
+    | (ModeChange & { kind: 'view-props-surface-mode' })
+    | (ModeChange & { kind: 'request-surface-mode'; source: string; owner: string | null })
+    | { kind: 'lease-acquired'; owner: LeaseOwner; lease: RankedLease; ownerLease: ChatSurfaceOwnerLease | null }
+    | { kind: 'lease-released'; owner: LeaseOwner; ownerLease: ChatSurfaceOwnerLease | null };
+type ShellEvent = ShellChange & { state: ShellView };
+type ShellListener = (payload: ShellEvent) => void;
+
+interface ModeOptions {
+    owner?: string;
+    source?: string;
+    roundKey?: string;
+    force?: boolean;
+    fromCompactMinimizeButton?: boolean;
+    userAction?: boolean;
+    preserveRestorable?: boolean;
+    isSameWindowHost?: boolean;
+    preserveMinimizedShell?: boolean;
+    anchorRect?: SurfaceRect;
+}
+
+type SnapshotResult =
+    | { applied: false; reason: string; state: ShellView }
+    | (SnapshotChange & { applied: true; state: ShellView });
+type CommitResult = ModeChange & { state: ShellView } & (
+    | { accepted: true; changed: boolean }
+    | { accepted: false; delegatedToHost: true }
+);
+type RequestResult = ModeChange & (
+    | { accepted: true; changed: boolean; state: ShellView }
+    | { accepted: false; blocked: true; reason: string; ownerLease: ChatSurfaceOwnerLease | null }
+    | {
+        accepted: false; delegatedToHost: true; requestedMode: ChatSurfaceMode;
+        command: ChatSurfaceCommand; promise: Promise<ChatSurfaceCommandResult>;
+    }
+);
+
+interface SnapshotSource {
+    capabilities?: { supportsSurfaceSnapshot?: boolean };
+    supportsSurfaceSnapshot?: boolean;
+    getLatestSnapshot?(): SnapshotInput | null;
+    dispatchCommand?(command: ChatSurfaceCommand): ChatSurfaceCommandResult | Promise<ChatSurfaceCommandResult>;
+}
+type ShellWindow = Partial<Pick<Window, 'addEventListener' | 'document'>> & {
+    reactChatWindowHost?: unknown;
+    __LANLAN_IS_ELECTRON_PET__?: boolean;
+    nekoDesktopHost?: { chatSurface?: SnapshotSource };
+    // Legacy standby windows can expose just the idle target probe.
+    nekoChatWindow?: SnapshotSource & { isIdleTargetAvailable?(): boolean };
+};
+
+function isLeaseOwner(value: unknown): value is LeaseOwner {
+    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(LEASE_PRIORITIES, value);
+}
+
+function isInlineSnapshot(result: ChatSurfaceCommandResult): result is ChatSurfaceSnapshot {
+    return typeof result.seq === 'number' && result.protocolVersion === 1;
+}
+
 export interface ChatShellStateMachineConfig {
-    window?: any;
-    parts?: Record<string, any>;
-    eventTarget?: any;
+    window?: ShellWindow;
+    parts?: ChatHostContext;
+    eventTarget?: ShellWindow;
     now?: () => number;
-    initialSurfaceMode?: string;
-    initialRestorableSurfaceMode?: string;
-    initialCompactChatState?: string;
-    coerceMode?: (mode: any) => string;
+    initialSurfaceMode?: ChatSurfaceMode;
+    initialRestorableSurfaceMode?: RestorableChatSurfaceMode;
+    initialCompactChatState?: CompactChatState;
+    coerceMode?: (mode: unknown) => ChatSurfaceMode;
     supportsSurfaceSnapshot?: boolean | (() => boolean);
     isAudioMessageActive?: () => boolean;
-    dispatchCommand?: (command: any) => any;
-    getDesktopChatSurface?: () => any;
+    dispatchCommand?: SnapshotSource['dispatchCommand'];
+    getDesktopChatSurface?: () => SnapshotSource | null;
     onDeprecatedMinimizedWrite?: (nextMinimized: boolean, meta: { previousMode: string; count: number }) => void;
 }
 
-function getDefaultWindow(): any {
+function getDefaultWindow(): ShellWindow {
     if (typeof window !== 'undefined') return window;
-    return globalThis as any;
+    return globalThis;
 }
 
-function normalizeSurfaceMode(mode: any): string {
-    return (SURFACE_MODES as readonly string[]).indexOf(mode) >= 0 ? mode : 'compact';
+function normalizeSurfaceMode(mode: unknown): ChatSurfaceMode {
+    return SURFACE_MODES.find(candidate => candidate === mode) ?? 'compact';
 }
 
-function normalizeRestorableSurfaceMode(mode: any): string {
-    return (RESTORABLE_SURFACE_MODES as readonly string[]).indexOf(mode) >= 0 ? mode : 'compact';
+function normalizeRestorableSurfaceMode(mode: unknown): RestorableChatSurfaceMode {
+    return RESTORABLE_SURFACE_MODES.find(candidate => candidate === mode) ?? 'compact';
 }
 
-function normalizeCompactChatState(mode: any): string {
-    return (COMPACT_CHAT_STATES as readonly string[]).indexOf(mode) >= 0 ? mode : 'default';
+function normalizeCompactChatState(mode: unknown): CompactChatState {
+    return COMPACT_CHAT_STATES.find(candidate => candidate === mode) ?? 'default';
 }
 
-function normalizeRoundKey(value: any): string {
+function normalizeRoundKey(value: unknown): string {
     if (value === null || value === undefined) return '';
     return String(value).trim();
 }
 
-function clonePlainObject(value: any): any {
+function clonePlainObject<T extends object>(value: T | null | undefined): T | null {
     if (!value || typeof value !== 'object') return null;
     return Object.assign({}, value);
 }
 
-function cloneLeasesMap(leases: Record<string, any>): Record<string, any> {
-    const out: Record<string, any> = Object.create(null);
-    const keys = Object.keys(leases);
-    for (let i = 0; i < keys.length; i += 1) {
-        const key = keys[i];
-        if (leases[key]) {
-            out[key] = Object.assign({}, leases[key]);
-        }
+function cloneLeasesMap(leases: LeaseMap): LeaseMap {
+    const out: LeaseMap = Object.create(null);
+    for (const key of Object.keys(leases)) {
+        if (isLeaseOwner(key) && leases[key]) out[key] = Object.assign({}, leases[key]);
     }
     return out;
 }
 
-function isElectronPetHostWindow(targetWindow: any): boolean {
+function isElectronPetHostWindow(targetWindow: ShellWindow): boolean {
     const win = targetWindow || getDefaultWindow();
     try {
         if (win && win.__LANLAN_IS_ELECTRON_PET__ === true) {
@@ -124,7 +225,7 @@ function isElectronPetHostWindow(targetWindow: any): boolean {
     return false;
 }
 
-function mapCommandSource(source: any): string {
+function mapCommandSource(source: unknown): string {
     if (
         source === 'user-button'
         || source === 'user-ball-click'
@@ -140,10 +241,10 @@ function mapCommandSource(source: any): string {
 }
 
 function deriveEffectiveSurfaceModeFromSnapshot(
-    snapshot: any,
-    coerceMode: (mode: any) => string,
-): string {
-    if ((SURFACE_MODES as readonly string[]).indexOf(snapshot.effectiveSurfaceMode) >= 0) {
+    snapshot: SnapshotInput,
+    coerceMode: (mode: unknown) => ChatSurfaceMode,
+): ChatSurfaceMode {
+    if (SURFACE_MODES.some(mode => mode === snapshot.effectiveSurfaceMode)) {
         return coerceMode(snapshot.effectiveSurfaceMode);
     }
     if (
@@ -155,11 +256,9 @@ function deriveEffectiveSurfaceModeFromSnapshot(
     return coerceMode(snapshot.surfaceMode);
 }
 
-function deriveDesiredPresentationFromState(state: any): { ownerLease: any; desired: string } {
-    let winner: any = null;
-    const owners = Object.keys(state.leases);
-    for (let i = 0; i < owners.length; i += 1) {
-        const lease = state.leases[owners[i]];
+function deriveDesiredPresentationFromState(state: ShellState) {
+    let winner: RankedLease | null = null;
+    for (const lease of Object.values(state.leases)) {
         if (!lease) continue;
         if (
             lease.owner === 'game'
@@ -171,30 +270,32 @@ function deriveDesiredPresentationFromState(state: any): { ownerLease: any; desi
         if (
             !winner
             || lease.priority > winner.priority
-            || (lease.priority === winner.priority && lease.acquiredAt > winner.acquiredAt)
+            || (lease.priority === winner.priority
+                && lease.acquiredAt !== undefined && winner.acquiredAt !== undefined
+                && lease.acquiredAt > winner.acquiredAt)
         ) {
             winner = lease;
         }
     }
     return {
         ownerLease: winner ? Object.assign({}, winner) : null,
-        desired: winner ? winner.desiredPresentation : state.basePresentation,
+        desired: winner?.desiredPresentation ?? state.basePresentation,
     };
 }
 
-export function createChatShellStateMachine(config?: ChatShellStateMachineConfig): any {
+export function createChatShellStateMachine(config?: ChatShellStateMachineConfig) {
     const opts: ChatShellStateMachineConfig = config && typeof config === 'object' ? config : {};
-    const targetWindow: any = opts.window || getDefaultWindow();
-    let I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
-    let fallbackCoerceFn: ((mode: any) => any) | null = null;
+    const targetWindow = opts.window || getDefaultWindow();
+    let I = resolveChatHostContext(targetWindow, opts.parts);
+    let fallbackCoerceFn: ChatHostContext['coerceChatSurfaceModeForHost'] | null = null;
     const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
-    const listeners: Array<(payload: any) => void> = [];
-    const notifyQueue: any[] = [];
+    const listeners: ShellListener[] = [];
+    const notifyQueue: ShellEvent[] = [];
     let isNotifying = false;
     let shimWarnedOnce = false;
     let snapshotBridgeInstalled = false;
 
-    const state: Record<string, any> = {
+    const state: ShellState = {
         surfaceMode: normalizeSurfaceMode(opts.initialSurfaceMode || 'compact'),
         lastRestorableSurfaceMode: normalizeRestorableSurfaceMode(opts.initialRestorableSurfaceMode || 'compact'),
         basePresentation: 'expanded',
@@ -226,7 +327,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         state.lastRestorableSurfaceMode = state.surfaceMode;
     }
 
-    function defaultGetDesktopChatSurface(): any {
+    function defaultGetDesktopChatSurface(): SnapshotSource | null {
         if (isElectronPetHostWindow(targetWindow)) {
             return null;
         }
@@ -271,7 +372,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return false;
     }
 
-    function defaultDispatchDesktopCommand(command: any): Promise<any> {
+    function defaultDispatchDesktopCommand(command: ChatSurfaceCommand): Promise<ChatSurfaceCommandResult> {
         try {
             const chatSurface = defaultGetDesktopChatSurface();
             if (chatSurface && typeof chatSurface.dispatchCommand === 'function') {
@@ -283,7 +384,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return Promise.resolve({ accepted: false, reason: 'no-desktop-dispatcher' });
     }
 
-    function coerceMode(mode: any): string {
+    function coerceMode(mode: unknown): ChatSurfaceMode {
         if (typeof opts.coerceMode === 'function') {
             return normalizeSurfaceMode(opts.coerceMode(mode));
         }
@@ -297,12 +398,12 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
                 : null)
             || fallbackCoerceFn;
         if (coerceFn) {
-            return normalizeSurfaceMode(coerceFn(mode));
+            return normalizeSurfaceMode(coerceFn(normalizeSurfaceMode(mode)));
         }
         return normalizeSurfaceMode(mode);
     }
 
-    function coerceRestorable(mode: any): string {
+    function coerceRestorable(mode: unknown): RestorableChatSurfaceMode {
         const coerced = coerceMode(mode);
         return coerced === 'minimized' ? normalizeRestorableSurfaceMode(state.lastRestorableSurfaceMode) : coerced;
     }
@@ -330,15 +431,16 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
 
     // FIFO drain queue ensures re-entrant transitions inside a subscriber
     // never deliver newer snapshots to downstream subscribers before older ones.
-    function notify(change?: Record<string, any>): void {
+    function notify(change: ShellChange): void {
         const snapshot = getState();
-        const payload = Object.assign({ state: snapshot }, change || {});
+        const payload = Object.assign({ state: snapshot }, change);
         notifyQueue.push(payload);
         if (isNotifying) return;
         isNotifying = true;
         try {
             while (notifyQueue.length > 0) {
                 const nextPayload = notifyQueue.shift();
+                if (!nextPayload) break;
                 const copy = listeners.slice();
                 for (let i = 0; i < copy.length; i += 1) {
                     try {
@@ -360,22 +462,22 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return state.clientSeq;
     }
 
-    function dispatchAuthoritativeCommand(command: any): Promise<any> {
+    function dispatchAuthoritativeCommand(command: ChatSurfaceCommand): Promise<ChatSurfaceCommandResult> {
         const dispatcher = typeof opts.dispatchCommand === 'function'
             ? opts.dispatchCommand
             : defaultDispatchDesktopCommand;
-        let resultPromise: Promise<any>;
+        let resultPromise: Promise<ChatSurfaceCommandResult>;
         try {
             resultPromise = Promise.resolve(dispatcher(command));
         } catch (error) {
             return Promise.resolve({ accepted: false, error });
         }
-        return resultPromise.then(function (response: any) {
+        return resultPromise.then(function (response) {
             // Contract A6.2: consume returned authoritative snapshot even when accepted === false.
             if (response && typeof response === 'object') {
                 if (response.snapshot && typeof response.snapshot === 'object') {
                     applyAuthoritativeSnapshot(response.snapshot);
-                } else if (typeof response.seq === 'number' && response.protocolVersion === 1) {
+                } else if (isInlineSnapshot(response)) {
                     applyAuthoritativeSnapshot(response);
                 }
             }
@@ -385,13 +487,13 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         });
     }
 
-    function recomputeDerivedLeases(): { ownerLease: any; desired: string } {
+    function recomputeDerivedLeases() {
         const derived = deriveDesiredPresentationFromState(state);
         state.ownerLease = derived.ownerLease;
         return derived;
     }
 
-    function getSurfaceMode(): string {
+    function getSurfaceMode(): ChatSurfaceMode {
         return coerceMode(state.surfaceMode);
     }
 
@@ -399,20 +501,20 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return getSurfaceMode() === 'minimized';
     }
 
-    function getCompactChatState(): string {
+    function getCompactChatState(): CompactChatState {
         return normalizeCompactChatState(state.compactChatState);
     }
 
-    function setCompactChatState(nextCompactState: any): string {
+    function setCompactChatState(nextCompactState: CompactChatState): CompactChatState {
         state.compactChatState = normalizeCompactChatState(nextCompactState);
         return state.compactChatState;
     }
 
-    function getLastRestorableSurfaceMode(): string {
+    function getLastRestorableSurfaceMode(): RestorableChatSurfaceMode {
         return coerceRestorable(state.lastRestorableSurfaceMode);
     }
 
-    function setLastRestorableSurfaceMode(mode: any): string {
+    function setLastRestorableSurfaceMode(mode: RestorableChatSurfaceMode): RestorableChatSurfaceMode {
         // Hard invariant: never optimistically overwrite restorable mode under Electron snapshot authority.
         if (isAuthoritativeSnapshotDriven()) {
             return getLastRestorableSurfaceMode();
@@ -424,7 +526,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return getLastRestorableSurfaceMode();
     }
 
-    function getState(): Record<string, any> {
+    function getState(): ShellView {
         const mode = getSurfaceMode();
         return {
             surfaceMode: mode,
@@ -452,7 +554,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function applyAuthoritativeSnapshot(snapshot: any): Record<string, any> {
+    function applyAuthoritativeSnapshot(snapshot: SnapshotInput): SnapshotResult {
         if (isElectronPetHostWindow(opts.eventTarget || targetWindow)) {
             return { applied: false, reason: 'pet-host-ignored', state: getState() };
         }
@@ -533,10 +635,9 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         state.leases = Object.create(null);
         if (
             state.ownerLease
-            && typeof state.ownerLease.owner === 'string'
-            && Object.prototype.hasOwnProperty.call(LEASE_PRIORITIES, state.ownerLease.owner)
+            && isLeaseOwner(state.ownerLease.owner)
         ) {
-            const ownerKey = state.ownerLease.owner as keyof typeof LEASE_PRIORITIES;
+            const ownerKey = state.ownerLease.owner;
             state.leases[ownerKey] = Object.assign(
                 { priority: LEASE_PRIORITIES[ownerKey] },
                 state.ownerLease,
@@ -547,7 +648,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             && typeof state.ownerLease.desiredCompactState === 'string'
             && (COMPACT_CHAT_STATES as readonly string[]).indexOf(state.ownerLease.desiredCompactState) >= 0
         ) {
-            state.compactChatState = state.ownerLease.desiredCompactState;
+            state.compactChatState = normalizeCompactChatState(state.ownerLease.desiredCompactState);
         }
 
         state.activeGameRoute = clonePlainObject(snapshot.activeGameRoute);
@@ -572,7 +673,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             previousVisible,
             visible: state.visible,
             seq,
-            snapshot: clonePlainObject(state.lastSnapshot),
+            snapshot: Object.assign({}, state.lastSnapshot),
         });
         return {
             applied: true,
@@ -585,13 +686,13 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function attachAuthoritativeSnapshotBridge(eventTargetWindow?: any): boolean {
+    function attachAuthoritativeSnapshotBridge(eventTargetWindow?: ShellWindow): boolean {
         if (snapshotBridgeInstalled) return false;
         const eventTarget = eventTargetWindow || opts.eventTarget || targetWindow;
         if (isElectronPetHostWindow(eventTarget)) return false;
         if (!eventTarget || typeof eventTarget.addEventListener !== 'function') return false;
         snapshotBridgeInstalled = true;
-        eventTarget.addEventListener(SNAPSHOT_EVENT_NAME, function (event: any) {
+        eventTarget.addEventListener(SNAPSHOT_EVENT_NAME, function (event: Event & { detail?: SnapshotInput }) {
             const detail = event && event.detail;
             if (detail && typeof detail === 'object') {
                 applyAuthoritativeSnapshot(detail);
@@ -613,7 +714,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return true;
     }
 
-    function canOwnerCollapse(owner: any, options?: Record<string, any>): boolean {
+    function canOwnerCollapse(owner?: string, options?: ModeOptions): boolean {
         const collapseOpts = options && typeof options === 'object' ? options : {};
         if (collapseOpts.fromCompactMinimizeButton === true || collapseOpts.force === true) {
             return true;
@@ -625,7 +726,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         ) {
             return false;
         }
-        const hasOwner = typeof owner === 'string' && Object.prototype.hasOwnProperty.call(LEASE_PRIORITIES, owner);
+        const hasOwner = isLeaseOwner(owner);
         if (!hasOwner) {
             return true;
         }
@@ -637,7 +738,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
                 return false;
             }
         }
-        const requesterPriority = LEASE_PRIORITIES[owner as keyof typeof LEASE_PRIORITIES];
+        const requesterPriority = LEASE_PRIORITIES[owner];
         if (
             state.ownerLease
             && state.ownerLease.desiredPresentation === 'expanded'
@@ -645,9 +746,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         ) {
             return false;
         }
-        const owners = Object.keys(state.leases);
-        for (let i = 0; i < owners.length; i += 1) {
-            const lease = state.leases[owners[i]];
+        for (const lease of Object.values(state.leases)) {
             if (!lease || lease.desiredPresentation !== 'expanded') continue;
             if (lease.priority > requesterPriority) {
                 return false;
@@ -656,7 +755,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return true;
     }
 
-    function recordUserGameOverrideIfApplicable(nextMode: string, options?: Record<string, any>): void {
+    function recordUserGameOverrideIfApplicable(nextMode: ChatSurfaceMode, options?: ModeOptions): void {
         if (nextMode === 'minimized') return;
         const meta = options && typeof options === 'object' ? options : {};
         if (meta.userAction === false) return;
@@ -675,7 +774,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         }
     }
 
-    function commitLocalSurfaceMode(nextMode: any, options?: Record<string, any>): Record<string, any> {
+    function commitLocalSurfaceMode(nextMode: ChatSurfaceMode, options?: ModeOptions): CommitResult {
         const commitOpts = options && typeof options === 'object' ? options : {};
         const previousMode = getSurfaceMode();
         if (isAuthoritativeSnapshotDriven()) {
@@ -724,7 +823,14 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function applyInitialSurfaceMode(initialMode: any): Record<string, any> {
+    function applyInitialSurfaceMode(initialMode: RestorableChatSurfaceMode): CommitResult | {
+        applied: boolean;
+        mode: ChatSurfaceMode;
+        lastRestorableSurfaceMode: RestorableChatSurfaceMode;
+        preSnapshotDefault?: boolean;
+        delegatedToHost?: boolean;
+        preservedMinimized?: boolean;
+    } {
         const coercedRestorable = coerceRestorable(initialMode);
         if (isAuthoritativeSnapshotDriven()) {
             // Once an authoritative snapshot has arrived, never overwrite locally.
@@ -764,7 +870,13 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         });
     }
 
-    function applyViewPropsSurfaceMode(nextMode: any, options?: Record<string, any>): Record<string, any> {
+    function applyViewPropsSurfaceMode(nextMode: ChatSurfaceMode | undefined, options?: ModeOptions): ModeChange & {
+        surfaceModeChanged: boolean;
+        delegatedToHost?: boolean;
+        preservedMinimized?: boolean;
+        restorableModeChanged?: boolean;
+        restorableMode?: RestorableChatSurfaceMode;
+    } {
         const viewOpts = options && typeof options === 'object' ? options : {};
         const normalized = coerceMode(nextMode);
         const previousMode = getSurfaceMode();
@@ -819,13 +931,13 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function requestSurfaceMode(nextMode: any, options?: Record<string, any>): Record<string, any> {
+    function requestSurfaceMode(nextMode: ChatSurfaceMode, options?: ModeOptions): RequestResult {
         const reqOpts = options && typeof options === 'object' ? options : {};
         const target = coerceMode(nextMode);
         const previousMode = getSurfaceMode();
 
         if (isAuthoritativeSnapshotDriven()) {
-            const command: Record<string, any> = {
+            const command: ChatSurfaceCommand = {
                 protocolVersion: 1,
                 clientSeq: nextClientSeq(),
                 rendererSession: state.rendererSession,
@@ -893,10 +1005,10 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function acquireLease(leaseInput?: Record<string, any>): Record<string, any> {
+    function acquireLease(leaseInput?: Partial<LeaseInput>): LeaseResult {
         const input = leaseInput && typeof leaseInput === 'object' ? leaseInput : {};
         const owner = String(input.owner || '');
-        if (!Object.prototype.hasOwnProperty.call(LEASE_PRIORITIES, owner)) {
+        if (!isLeaseOwner(owner)) {
             return { accepted: false, reason: 'unknown-owner', ownerLease: clonePlainObject(state.ownerLease) };
         }
         const desiredPresentation = input.desiredPresentation === 'minimized' ? 'minimized' : 'expanded';
@@ -906,7 +1018,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         const normalizedRoundKey = normalizeRoundKey(input.roundKey);
 
         if (isAuthoritativeSnapshotDriven()) {
-            const command: Record<string, any> = {
+            const command: ChatSurfaceCommand = {
                 protocolVersion: 1,
                 clientSeq: nextClientSeq(),
                 rendererSession: state.rendererSession,
@@ -938,7 +1050,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         const record = {
             owner,
             leaseId,
-            priority: LEASE_PRIORITIES[owner as keyof typeof LEASE_PRIORITIES],
+            priority: LEASE_PRIORITIES[owner],
             desiredPresentation,
             desiredCompactState: input.desiredCompactState ? normalizeCompactChatState(input.desiredCompactState) : undefined,
             roundKey: normalizedRoundKey || undefined,
@@ -961,16 +1073,16 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function releaseLease(owner: any, options?: Record<string, any>): Record<string, any> {
+    function releaseLease(owner: string, options?: LeaseRelease): LeaseResult {
         const relOpts = options && typeof options === 'object' ? options : {};
         const normalizedOwner = String(owner || '');
-        if (!Object.prototype.hasOwnProperty.call(LEASE_PRIORITIES, normalizedOwner)) {
+        if (!isLeaseOwner(normalizedOwner)) {
             return { accepted: false, reason: 'unknown-owner', ownerLease: clonePlainObject(state.ownerLease) };
         }
         const normalizedRoundKey = normalizeRoundKey(relOpts.roundKey);
 
         if (isAuthoritativeSnapshotDriven()) {
-            const command: Record<string, any> = {
+            const command: ChatSurfaceCommand = {
                 protocolVersion: 1,
                 clientSeq: nextClientSeq(),
                 rendererSession: state.rendererSession,
@@ -1015,7 +1127,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function syncAudioMessageLease(active: any, phase?: any): Record<string, any> {
+    function syncAudioMessageLease(active: boolean, phase?: string): LeaseResult {
         if (active === true) {
             return acquireLease({
                 owner: 'audio-message',
@@ -1027,11 +1139,11 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
     }
 
     function hasLease(owner: string): boolean {
-        if (state.leases[owner]) return true;
+        if (isLeaseOwner(owner) && state.leases[owner]) return true;
         return !!(state.ownerLease && state.ownerLease.owner === owner);
     }
 
-    function deriveDesiredPresentation(): { ownerLease: any; desired: string } {
+    function deriveDesiredPresentation() {
         return deriveDesiredPresentationFromState(state);
     }
 
@@ -1052,7 +1164,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         }
     }
 
-    function applyMinimizedShimWrite(nextMinimized: any): Record<string, any> {
+    function applyMinimizedShimWrite(nextMinimized: boolean): CommitResult | RequestResult {
         const shouldMinimize = !!nextMinimized;
         const previousMode = getSurfaceMode();
         notifyDeprecatedMinimizedWrite(shouldMinimize, previousMode);
@@ -1076,7 +1188,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function installMinimizedShim(targetI: Record<string, any>): boolean {
+    function installMinimizedShim(targetI: ChatHostContext): boolean {
         if (!targetI || typeof targetI !== 'object') return false;
         Object.defineProperty(targetI, 'minimized', {
             configurable: true,
@@ -1084,14 +1196,14 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             get: function () {
                 return isMinimized();
             },
-            set: function (value: any) {
+            set: function (value: boolean) {
                 applyMinimizedShimWrite(value);
             },
         });
         return true;
     }
 
-    function bindHostParts(targetI: Record<string, any>): boolean {
+    function bindHostParts(targetI: ChatHostContext): boolean {
         if (!targetI || typeof targetI !== 'object') return false;
         if (typeof I.coerceChatSurfaceModeForHost === 'function') {
             fallbackCoerceFn = I.coerceChatSurfaceModeForHost;
@@ -1113,7 +1225,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             get: function () {
                 return getLastRestorableSurfaceMode();
             },
-            set: function (value: any) {
+            set: function (value: RestorableChatSurfaceMode) {
                 setLastRestorableSurfaceMode(value);
             },
         });
@@ -1136,7 +1248,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
                 get: function () {
                     return getSurfaceMode();
                 },
-                set: function (value: any) {
+                set: function (value: ChatSurfaceMode) {
                     commitLocalSurfaceMode(value, {
                         source: 'state-chatSurfaceMode-setter',
                         preserveRestorable: true,
@@ -1154,7 +1266,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
                 get: function () {
                     return getCompactChatState();
                 },
-                set: function (value: any) {
+                set: function (value: CompactChatState) {
                     setCompactChatState(value);
                 },
             });
@@ -1162,7 +1274,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return true;
     }
 
-    function subscribe(listener: (payload: any) => void): () => void {
+    function subscribe(listener: ShellListener): () => void {
         if (typeof listener !== 'function') return function () {};
         listeners.push(listener);
         return function unsubscribe() {
@@ -1171,7 +1283,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function setVisible(nextVisible: any): boolean {
+    function setVisible(nextVisible: boolean): boolean {
         if (isAuthoritativeSnapshotDriven()) return state.visible;
         state.visible = nextVisible === true;
         return state.visible;
@@ -1181,7 +1293,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return state.rendererSession;
     }
 
-    function getLastSnapshot(): any {
+    function getLastSnapshot(): SnapshotInput | null {
         return clonePlainObject(state.lastSnapshot);
     }
 
@@ -1218,7 +1330,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         bindHostParts,
         subscribe,
     };
-    stateMachinePartsRebinders.set(api, function rebindParts(nextParts: Record<string, any>) {
+    stateMachinePartsRebinders.set(api, function rebindParts(nextParts: ChatHostContext) {
         if (nextParts && typeof nextParts === 'object') {
             if (typeof I.coerceChatSurfaceModeForHost === 'function') {
                 fallbackCoerceFn = I.coerceChatSurfaceModeForHost;
@@ -1229,18 +1341,18 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
     return api;
 }
 
-const installedStateMachines = new WeakMap<object, any>();
+const installedStateMachines = new WeakMap<object, ReturnType<typeof createChatShellStateMachine>>();
 const stateMachinePartsRebinders = new WeakMap<
     object,
-    (nextParts: Record<string, any>) => void
+    (nextParts: ChatHostContext) => void
 >();
 
-export function initBootstrapShellStateMachine(targetWindow?: any): any {
+export function initBootstrapShellStateMachine(targetWindow?: ShellWindow) {
     const w = targetWindow || getDefaultWindow();
     w.reactChatWindowHost = w.reactChatWindowHost || {};
     const I = getChatHostContext(w);
 
-    const boundCreate = function (config?: ChatShellStateMachineConfig): any {
+    const boundCreate = function (config?: ChatShellStateMachineConfig) {
         const merged: ChatShellStateMachineConfig = Object.assign(
             { window: w, parts: I },
             config && typeof config === 'object' ? config : {},
@@ -1265,12 +1377,12 @@ export function initBootstrapShellStateMachine(targetWindow?: any): any {
         installedStateMachines.set(w, machine);
     }
     I.shellStateMachine = machine;
-    I.shellStateMachine.installMinimizedShim(I);
+    machine.installMinimizedShim(I);
     // B3 eager startup hook: attach snapshot listener and hydrate any cached snapshot
     // immediately on init so pre-openWindow pushes are never missed.
-    I.shellStateMachine.attachAuthoritativeSnapshotBridge(w);
+    machine.attachAuthoritativeSnapshotBridge(w);
     I.isSurfaceMinimized = function isSurfaceMinimized() {
-        return I.shellStateMachine.isMinimized();
+        return machine.isMinimized();
     };
     return I.shellStateMachine;
 }

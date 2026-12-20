@@ -304,12 +304,15 @@ class DecisionModel(Protocol):
     async def select(self, request: DecisionRequest, triage: Triage) -> Selection:
         """Run the second round."""
 
-    async def judge_turn(self, user_text: str, reply_text: str, lang: str) -> TurnVerdict:
+    async def judge_turn(
+        self, user_text: str, reply_text: str, lang: str, *, before_text: str = "",
+    ) -> TurnVerdict:
         """Say what her reply did with the user's request, when she called no task tool.
 
         One of: nothing to do or she declined on purpose ("none"); she said she
         cannot ("unable"); she agreed to do it ("promised"); she said it is
         done ("claimed_done"). It does not judge whether it can be done.
+        ``before_text`` is her line before the user's sentence, as context.
         """
 
 
@@ -1871,9 +1874,11 @@ class LexicalDecisionModel:
 
     # -- turn check -------------------------------------------------------
 
-    async def judge_turn(self, user_text: str, reply_text: str, lang: str) -> TurnVerdict:
+    async def judge_turn(
+        self, user_text: str, reply_text: str, lang: str, *, before_text: str = "",
+    ) -> TurnVerdict:
         """Ask the small model once (plus D28 second look); anything unreadable counts as "none"."""
-        return await judge_turn_with_llm(self._llm, user_text, reply_text, lang)
+        return await judge_turn_with_llm(self._llm, user_text, reply_text, lang, before_text=before_text)
 
     # -- second round -----------------------------------------------------
 

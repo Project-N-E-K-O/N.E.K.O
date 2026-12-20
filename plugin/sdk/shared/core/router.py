@@ -25,7 +25,7 @@ from .types import EntryHandler, JsonObject, JsonValue
 class RouteHandler(Protocol):
     """Async route handler contract."""
 
-    def __call__(self, payload: Mapping[str, JsonValue]) -> Awaitable[Result[JsonObject | JsonValue | None, RouterErrorLike]]: ...
+    def __call__(self, **kwargs: JsonValue) -> Awaitable[Result[JsonObject | JsonValue | None, RouterErrorLike]]: ...
 
 
 @dataclass(slots=True)

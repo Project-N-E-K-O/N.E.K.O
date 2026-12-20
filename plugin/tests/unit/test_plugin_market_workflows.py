@@ -151,6 +151,7 @@ def test_reusable_release_workflow_publishes_package_digest_evidence() -> None:
     assert (
         plugin_test_step_names.index("Download exact release build output")
         < plugin_test_step_names.index("Restore release vendor payload")
+        < plugin_test_step_names.index("Restore locked test dependencies")
         < plugin_test_step_names.index("Run plugin tests")
     )
     assert jobs["evidence"]["needs"] == ["release", "plugin-tests"]
@@ -163,3 +164,24 @@ def test_reusable_release_workflow_publishes_package_digest_evidence() -> None:
         verify_neko = _step(job, "Verify N.E.K.O checkout ref")["run"]
         assert "git -C neko rev-parse HEAD" in verify_neko
         assert "git -C neko rev-parse 'FETCH_HEAD^{commit}'" in verify_neko
+
+
+@pytest.mark.parametrize("mode", ["verify", "release"])
+def test_plugin_tests_job_hands_nothing_to_the_signed_package(mode: str) -> None:
+    """plugin-tests installs dependencies and runs plugin code; evidence must sign the build job's bytes."""
+    jobs = _load_workflow(f"plugin-market-{mode}.yml")["jobs"]
+    plugin_tests = jobs["plugin-tests"]
+    assert plugin_tests["permissions"] == {"contents": "read"}
+    assert set(plugin_tests["outputs"]) == {"neko-commit"}
+    assert not any("upload-artifact" in step.get("uses", "") for step in plugin_tests["steps"])
+    download = _step(jobs["evidence"], "Download exact build output")
+    assert download["with"]["artifact-ids"] == f"${{{{ needs.{mode}.outputs.artifact-id }}}}"
+
+
+def test_release_and_verify_restore_locked_test_dependencies_the_same_way() -> None:
+    steps = {
+        mode: _step(_load_workflow(f"plugin-market-{mode}.yml")["jobs"]["plugin-tests"], "Restore locked test dependencies")
+        for mode in ("verify", "release")
+    }
+    assert steps["release"] == steps["verify"]
+    assert steps["release"]["if"] == "steps.restore-vendor.outputs.needs-lock-sync == '1'"

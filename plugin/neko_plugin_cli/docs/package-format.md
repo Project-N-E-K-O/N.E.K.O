@@ -1,396 +1,168 @@
-# N.E.K.O Plugin Package Format
+# N.E.K.O plugin package format
 
-## Overview
+For maintainers of the packager, the installer, and the Market. Plugin authors
+need [Publish a plugin](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/cli.md)
+and the [CLI reference](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/cli-reference.md)
+instead.
 
-`neko_plugin_cli` defines two package types:
+There are two package types. Both are ordinary ZIP archives with the same
+layout:
 
-- `.neko-plugin`: single plugin package
-- `.neko-bundle`: multi-plugin bundle package
-
-The two package types share the same internal directory layout. Their semantic difference is determined by:
-
-- the file extension
-- `package_type` in `manifest.toml`
-
-Both package types are standard ZIP archives and must remain compatible with normal archive tools.
-
-## Design Goals
-
-- Human-readable package metadata
-- Simple implementation in Python
-- Compatible with normal unzip tools
-- Unified reader/writer for plugin package and bundle package
-- Optional trust/signature support without blocking basic use
-
-## CLI Entry
-
-`neko_plugin_cli` now uses a single CLI entry:
+| File | `package_type` in `manifest.toml` | Contains |
+| --- | --- | --- |
+| `.neko-plugin` | `plugin` | exactly one plugin |
+| `.neko-bundle` | `bundle` | several plugins |
 
 ```bash
-uv run neko-plugin <command> ...
+uv run neko-plugin build web_search
+uv run neko-plugin build web_search memo_reminder --bundle
 ```
 
-Current commands:
+The archive layout and the identity rules are compatibility-sensitive: installed
+copies of N.E.K.O read packages that newer ones wrote.
 
-- `init`
-- `setup-repo`
-- `check` (use `check -r` / `check --release` for the pre-release readiness check, `check --release --market-release` for the Market-publication variant)
-- `sync` (deps): reinstall all declared dependencies into `vendor/` from `pyproject.toml`; a plugin with a `uv.lock` gets exactly what the lock pins (see below)
-- `build` (`--include-vendor` also packs `vendor/` of a plugin with a `uv.lock`)
-- `install` (compatibility command; runtime installation is handled by Plugin Center)
-- `analyze`
-- `publish`
-
-Examples:
-
-```bash
-uv run neko-plugin check qq_auto_reply
-uv run neko-plugin check -r qq_auto_reply
-uv run neko-plugin check --release --market-release qq_auto_reply
-uv run neko-plugin sync qq_auto_reply --clean
-uv run neko-plugin build qq_auto_reply
-uv run neko-plugin analyze qq_auto_reply mijia
-```
-
-Release checks temporarily default to the Market's legacy review mode: the
-paused source/package security scan (including binary and scan-size limits) is
-skipped. Set `NEKO_PLUGIN_MARKET_SECURITY_CHECKS=1` to enable package scanning
-(`package-security`) in `check -r` and `precheck`. The release checks in
-`check -r --market-release`, `publish <plugin>`, and `publish github <plugin>`
-also scan committed files when Git can list them in the plugin repository
-(`source-security`).
-`publish market <github-release-url>` only notifies Market and performs no local
-scanning. Release checks validate the package and verify its payload hash in
-all modes. They run plugin tests when the plugin has a `tests/` directory and
-tests have not been skipped with `--skip-tests`.
-
-To install a built package, open the N.E.K.O Plugin Center and use **Import**.
-The compatibility `neko-plugin install` command intentionally refuses to write
-plugin runtime directories so command-line tools cannot bypass the same
-confirmation, rollback, locking, and source-tracking workflow used by Core.
-
-To add or safely upgrade the standard Market GitHub Actions files in an
-existing plugin repository, run from the N.E.K.O checkout:
-
-```bash
-uv run neko-plugin setup-repo qq_auto_reply \
-  --upgrade-github-actions
-```
-
-Add `--dry-run` to preview the plan. The migration only manages `ruff.toml`,
-`.github/workflows/verify.yml`, and `.github/workflows/release.yml`. If any of
-those files contains unrecognized custom content, no files are changed.
-
-## Backend API Response Surface
-
-The plugin manager backend exposes the same package workflow with explicit response models:
-
-- `POST /plugin-cli/build` returns `built`, `built_count`, `failed`, `failed_count`, and `ok`.
-- Each build result reports `package_path`, `package_type`, `plugin_ids`, `package_size_bytes`, `payload_hash`, and counts.
-- `staged_files` and `profile_files` are filesystem paths from the temporary staging directory. They are only populated when `keep_staging = true`; otherwise their counts are `0`.
-- `POST /plugin-cli/install-plan` classifies the request as `install`, `upgrade`, `reinstall`, `downgrade`, `override_builtin`, or `blocked`, and returns identity, version, reason, and confirmation-token fields.
-- `POST /plugin-cli/install` returns `installed_plugins` and `installed_plugin_count`.
-- `upgrade`, `reinstall`, and `downgrade` require the current plan token plus explicit confirmation; the server rebuilds the plan before changing files.
-- `POST /plugin-cli/upload-and-install` returns `{ upload, install }`, where `install` uses the same shape as `/plugin-cli/install`.
-- `POST /plugin-cli/upload`, `/plugin-cli/upload-and-install`, `/plugin-cli/install` and their legacy aliases (`/plugin-cli/upload-and-unpack`, `/plugin-cli/unpack`) require the plugin mutation CSRF contract: a browser request needs a trusted `Origin` plus `X-CSRF-Token` from `GET /security/csrf-token`; a native caller on the same loopback host may omit both. See `docs/design/security/local-mutation-auth.md`.
-
-## Archive Layout
+## Archive layout
 
 ```text
-package.neko-plugin / package.neko-bundle
+hello_world.neko-plugin
 ├── manifest.toml
 ├── metadata.toml
-├── sign.toml              # optional
 └── payload/
-    ├── dependencies.toml  # auto-generated, do not edit
+    ├── dependencies.toml      # generated
     ├── plugins/
-    │   ├── <plugin_id>/
-    │   │   ├── plugin.toml
-    │   │   ├── pyproject.toml
-    │   │   ├── vendor/
-    │   │   └── ...
-    │   └── ...
+    │   └── hello_world/
+    │       ├── plugin.toml
+    │       ├── pyproject.toml
+    │       ├── plugin.meta.json   # generated
+    │       ├── vendor/            # or uv.lock
+    │       └── ...
     └── profiles/
-        ├── default.toml
-        └── ...
+        └── default.toml       # generated
 ```
 
-## Top-Level Files
-
-### `manifest.toml`
-
-Primary package descriptor. This file is required.
-
-Responsibilities:
-
-- identify package type
-- describe package identity and version
-- provide lightweight package-level display metadata
-- declare included plugins for bundle packages when needed
-
-This file should stay small and stable.
-
-### `metadata.toml`
-
-Supplementary package metadata. This file is recommended.
-
-Responsibilities:
-
-- payload hash
-- source information
-
-This file must not carry core loading rules that are required for basic extraction.
-
-### `sign.toml`
-
-Optional trust/signature metadata.
-
-Responsibilities:
-
-- declare whether the package is signed
-- identify signer and algorithm
-- carry signature material for manifest or payload hashes
-
-Packages without `sign.toml` are treated as unsigned, not invalid.
-
-## Payload Layout
-
-### `payload/plugins/`
-
-Contains packaged plugin directories.
-
-Each plugin directory should be restorable into a runtime plugin directory. In other words, it should contain the plugin runtime files, not only configuration fragments.
-
-Each plugin directory must contain:
-
-- `plugin.toml`
-
-Recommended:
-
-- `pyproject.toml`
-- `vendor/` when `pyproject.toml [project].dependencies` declares runtime Python packages, unless the plugin ships a `uv.lock` instead (see below)
-- plugin source files
-- static assets
-- runtime resources that belong to the distributed plugin
-
-Python dependency rules:
-
-- `[plugin].dependencies` in `plugin.toml` declares dependencies on other N.E.K.O plugins only.
-- Python runtime dependencies must be declared in `pyproject.toml [project].dependencies`.
-- `requirements.txt` is not supported for plugin packages.
-- Python runtime dependencies must not be installed into the shared N.E.K.O interpreter. Packages that need third-party libraries must vendor them under their own `vendor/` directory, or ship `pyproject.toml` + `uv.lock` and let N.E.K.O install them into `vendor/` on the user's machine.
-
-Plugins with a `uv.lock`:
-
-- `neko-plugin sync` installs exactly what the lock pins, with the same uv arguments N.E.K.O uses on users' machines: hashes required, wheels only, no resolution (`--no-deps`), the plugin's own uv configuration ignored, for the target Python (`--python`). It installs into a staging directory and swaps it in, so `vendor/` ends up holding only what the lock pins, and stays as it was when the install fails. A lock out of date with `pyproject.toml` is refused (`uv lock --check`). The index is `UV_DEFAULT_INDEX` / `UV_INDEX_URL` from the environment (pip's `PIP_INDEX_URL` is not read), else PyPI. uv is required.
-- `neko-plugin build` packs `pyproject.toml` and `uv.lock` (whatever the build rules say) and leaves `vendor/` out, unless `--include-vendor` is given; a package with `vendor/` is used as it is.
-- `build` refuses to pack the lock when it is out of date with `pyproject.toml` (`uv lock --check`), when a package has no wheel (only a source archive), comes from git, a local path or a URL, or from an index other than PyPI or one of its mirrors (Tsinghua, Aliyun, USTC, Tencent).
-- It also refuses when `requires-python` (the project's or the lock's) excludes N.E.K.O's Python version, and only warns when a package has no wheel for that version on Windows, macOS or Linux for each x64 and ARM64 machine of those where the lock needs it (on Linux a `manylinux` wheel: N.E.K.O's release builds run on glibc, so a `musllinux` one does not count).
-- A plugin whose lock has nothing for users' machines to install (no dependencies beyond what N.E.K.O provides) is packed and synced as before: no uv needed, nothing checked, and `sync` treats it like a plugin without a lock.
-
-Must not include:
-
-- `__pycache__/`
-- `.pytest_cache/`
-- `.mypy_cache/`
-- `.venv/`
-- `dist/`
-- `build/`
-- other temporary or development-only artifacts
-
-### `payload/profiles/`
-
-Contains extracted package profiles.
-
-Profiles are the portable configuration layer for distribution. This replaces a separate `configs/` directory in the package format.
-
-Profiles may define:
-
-- enabled plugins
-- per-plugin runtime flags
-- per-plugin config values
-
-Current lightweight rule for single-plugin builds:
-
-- `[plugin_runtime]` contributes runtime flags such as `auto_start`
-- the top-level table whose name equals the plugin id is migrated into the default profile as plugin config
-- other metadata tables stay in `plugin.toml`
-
-### `payload/dependencies.toml` (internal, auto-generated)
-
-This file is automatically generated by the build tool and included in the payload hash. Plugin developers never create or edit this file — it is produced entirely from each plugin's `plugin.toml` and `pyproject.toml` during `neko-plugin build`.
-
-It is consumed only during package install validation to verify that vendored dependencies satisfy declared requirements without needing to re-parse each plugin's source files from the archive.
-
-Contents (for reference only):
-
-- Python runtime requirements (from `pyproject.toml [project].dependencies`)
-- host-provided Python requirements (e.g. `N.E.K.O`)
-- simple plugin dependencies (from `[plugin].dependencies`)
-- advanced plugin dependency tables (from `[[plugin.dependency]]`)
-- whether the package ships `vendor/`
-
-## Package Type Rules
-
-### `.neko-plugin`
-
-Rules:
-
-- file extension should be `.neko-plugin`
-- `manifest.toml` must declare `package_type = "plugin"`
-- `payload/plugins/` must contain exactly one plugin directory
-
-### `.neko-bundle`
-
-Rules:
-
-- file extension should be `.neko-bundle`
-- `manifest.toml` must declare `package_type = "bundle"`
-- `payload/plugins/` must contain one or more plugin directories
-- bundle plugin list should be declared in `manifest.toml`
-
-## `manifest.toml` Schema
-
-### Common Fields
-
-```toml
-schema_version = "1.0"
-package_type = "plugin" # or "bundle"
-
-id = "qq_auto_reply"
-package_name = "QQ 自动回复"
-version = "0.2.0"
-package_description = "读取 QQ 消息并根据权限自动回复。"
-```
-
-### Single Plugin Package Example
+### `manifest.toml` (required)
 
 ```toml
 schema_version = "1.0"
 package_type = "plugin"
 
-id = "qq_auto_reply"
-package_name = "QQ 自动回复"
-version = "0.2.0"
-package_description = "读取 QQ 消息并根据权限自动回复。"
+id = "hello_world"
+package_name = "Hello World"
+version = "0.1.0"
+package_description = "Says hello."
 ```
 
-### Bundle Package Example
+`package_type` and `id` must be there. `package_name`, `version`, and
+`package_description` describe the package; they do not replace the plugin's own
+`plugin.toml`. A bundle has the same fields. Its plugins are the folders under
+`payload/plugins/`; the manifest does not list them.
 
-```toml
-schema_version = "1.0"
-package_type = "bundle"
-
-id = "streaming_suite"
-package_name = "Streaming Suite"
-version = "1.0.0"
-package_description = "适合直播场景的插件整合包。"
-
-[[plugins]]
-id = "qq_auto_reply"
-path = "payload/plugins/qq_auto_reply"
-
-[[plugins]]
-id = "mijia"
-path = "payload/plugins/mijia"
-```
-
-## `metadata.toml` Schema
-
-Suggested fields:
+### `metadata.toml`
 
 ```toml
 [payload]
 hash_algorithm = "sha256"
-hash = "..."
+hash = "4d0e..."
 
 [source]
 kind = "local"
-path = "plugin/plugins/qq_auto_reply"
+paths = ["hello_world"]
 ```
 
-Notes:
+- `hash` is computed over the files in `payload/`, sorted by path, not over the
+  ZIP file. The installer compares it when the file is present.
+- `kind` is `local` for a plugin and `local_bundle` for a bundle. `paths` holds
+  folder names, never absolute paths.
 
-- `payload.hash` should be computed over normalized `payload/` contents, not over the entire zip file
-- metadata is allowed to evolve more freely than manifest
-- `package_name` and `package_description` are package summary fields, not a replacement for the plugin's own `plugin.toml`
+### `payload/plugins/<plugin_id>/`
 
-## `sign.toml` Schema
+The plugin as it runs, with its `plugin.toml`. Left out are Git data, caches,
+virtual environments, editor and agent files, top-level `build/` and `dist/`,
+and what `[tool.neko.build]` in the plugin's `pyproject.toml` excludes
+([rules](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/neko_plugin_cli/core/build_rules.py)).
 
-Suggested fields:
+`plugin.meta.json` holds the entry metadata. The build imports the plugin once to
+compute it; the host only reads it, so it never runs a plugin to list its
+entries. If the import fails, the build warns and the package has no such file.
 
-```toml
-signed = true
-algorithm = "ed25519"
-signer = "neko-official"
-public_key_id = "official-key-1"
+### `payload/profiles/default.toml`
 
-[target]
-payload_hash = "sha256:..."
+Generated: the enabled plugins, `auto_start` from `[plugin_runtime]`, and the
+default settings, taken from the table named after the plugin id in
+`config.example.toml` (or in `plugin.toml` when there is no such file).
+Installing a package does not read it. It is only exported by the lower-level
+`unpack` function.
 
-[signature]
-value = "base64:..."
-```
+### `payload/dependencies.toml`
 
-## Validation Rules
+Generated from each plugin's `plugin.toml` and `pyproject.toml`, and part of the
+payload hash. The installer reads it to check the packages in `vendor/` without
+parsing every plugin. It lists Python requirements, those the host provides,
+dependencies on other plugins, and whether the plugin ships `vendor/`.
 
-Minimal validation:
+## Python dependencies
 
-1. archive must contain `manifest.toml`
-2. archive must contain `payload/plugins/`
-3. each packaged plugin directory must contain `plugin.toml`
-4. `package_type = "plugin"` requires exactly one plugin directory
-5. `package_type = "bundle"` requires at least one plugin directory
+- Declared in `pyproject.toml` `[project].dependencies`. `[plugin].dependencies`
+  in `plugin.toml` names other plugins. `requirements.txt` makes the build fail.
+- Never installed into N.E.K.O's own interpreter.
+- Either the package ships `vendor/`, or it ships `pyproject.toml` and
+  `uv.lock`. In the second case N.E.K.O installs the locked wheels on the user's
+  machine after the user agreed, into a shared folder outside the plugin. Until
+  then the start is refused with `PLUGIN_PYTHON_DEPENDENCIES_PENDING`.
 
-Recommended validation:
+A plugin with a `uv.lock` and at least one dependency N.E.K.O does not provide:
 
-1. `metadata.toml` exists
-2. bundle `[[plugins]]` entries match packaged plugin directory names
-3. `metadata.payload.hash` matches computed payload hash
-4. each packaged plugin directory contains `plugin.toml`
+- `sync` installs exactly what the lock pins, with the same arguments the host
+  uses: hashes required, wheels only, no resolution, the plugin's own uv
+  configuration ignored. The index is `UV_DEFAULT_INDEX` or `UV_INDEX_URL`, else
+  PyPI. uv is required. A failed install leaves `vendor/` as it was.
+- `build` packs `pyproject.toml` and `uv.lock`, whatever the build rules say, and
+  leaves `vendor/` out. `--include-vendor` packs it too, and the host then uses
+  it as it is.
+- Unless the package ships `vendor/`, `build` fails when the lock is out of date (`uv lock --check`), when a package
+  has no wheel at all, when one comes from git, a path, a URL, or an index other
+  than PyPI and its mirrors (Tsinghua, Aliyun, USTC, Tencent), and when
+  `requires-python` excludes N.E.K.O's Python.
+- `build` only warns when a package has no wheel for that Python on one of
+  Windows, macOS, or Linux (x64 and ARM64). On Linux a `manylinux` wheel is
+  needed; `musllinux` does not count.
 
-Optional trust validation:
+Without such a dependency, the lock is packed and nothing is checked.
 
-1. `sign.toml` exists
-2. `target.payload_hash` matches `metadata.toml`
-3. signature verifies against the configured public key
+## Validation
 
-## Packaging Pipeline Guidance
+The reader refuses a package unless:
 
-Recommended pipeline for a single plugin:
+1. `manifest.toml` exists and names a known `package_type`;
+2. `payload/plugins/` has exactly one folder for `plugin`, at least one for
+   `bundle` (`build --bundle` itself needs two or more);
+3. every plugin folder has a `plugin.toml` of a supported type;
+4. the payload hash matches, when `metadata.toml` is present.
 
-1. Read plugin source directory
-2. Parse `plugin.toml`
-3. Optionally parse `pyproject.toml`
-4. Extract plugin profiles into `payload/profiles/`
-5. Copy runtime plugin files into `payload/plugins/<plugin_id>/`
-6. Generate `manifest.toml`
-7. Generate `metadata.toml`
-8. Optionally generate `sign.toml`
-9. Export ZIP archive with `.neko-plugin` extension
+Packages are not signed. Nothing writes or reads a signature file.
 
-Current implementation notes:
+## Installing
 
-- single-plugin builds package one supported runtime type (`plugin` or `adapter`) as `package_type = "plugin"`
-- install verifies `metadata.toml` payload hash when metadata exists
-- executable plugin directories use their declared identity and fail on an occupied or mismatched destination; they are never installed as suffixed copies
-- the lower-level archive/profile compatibility API still accepts `rename`, but the Plugin Manager backend accepts only `fail` and replacement actions are selected through `/plugin-cli/install-plan`
+Packages are imported in the app: Plugins > Installed > More > Import.
+`neko-plugin install` refuses on purpose, so that the command line cannot bypass
+the confirmation, rollback, locking, and source tracking of the app.
 
-Recommended pipeline for a bundle:
+A plugin folder is installed under its declared id. An occupied or mismatching
+target fails; nothing is installed as a copy with a suffix.
 
-1. Collect multiple plugin sources or `.neko-plugin` inputs
-2. Build unified `payload/plugins/`
-3. Build shared `payload/profiles/`
-4. Generate bundle `manifest.toml`
-5. Generate bundle `metadata.toml`
-6. Optionally generate `sign.toml`
-7. Export ZIP archive with `.neko-bundle` extension
+| Endpoint | Returns |
+| --- | --- |
+| `POST /plugin-cli/build` | `built`, `built_count`, `failed`, `failed_count`, `ok`. Each result has `package_path`, `package_type`, `plugin_ids`, `package_size_bytes`, `payload_hash`, and counts. `staged_files` and `profile_files` are filled only with `keep_staging = true`. |
+| `POST /plugin-cli/install-plan` | `action`: `install`, `upgrade`, `reinstall`, `downgrade`, `override_builtin`, or `blocked`; identity, versions, reason, and a `confirmation_token`. |
+| `POST /plugin-cli/install` | `installed_plugins`, `installed_plugin_count`, and the state of the rollback. |
+| `POST /plugin-cli/upload-and-install` | `upload` and `install`, the latter as above. |
 
-## Status
-
-This document describes the current `neko_plugin_cli` package and backend contract.
-
-Current intent:
-
-- archive layout and identity rules are compatibility-sensitive
-- backend replacement behavior is canonicalized by the install-plan and transaction implementations
+- `upgrade`, `reinstall`, and `downgrade` need the current plan token and an
+  explicit confirmation. The server builds the plan again before it changes
+  files.
+- `override_builtin` is refused here. Only an installation from the Market can
+  replace a built-in plugin.
+- The write routes, the legacy aliases `unpack` and `upload-and-unpack`
+  included, need a trusted `Origin` and `X-CSRF-Token` from a browser. A native
+  caller on the same machine may leave both out. See
+  [local mutation auth](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/security/local-mutation-auth.md).

@@ -1,6 +1,6 @@
 import vm from 'node:vm';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { readBuiltShell } from '../../test/built-shell';
+import { readBuiltShell, templateScriptSlots } from '../../test/built-shell';
 import { CHAT_HOST_FEATURES_DOMAIN, CHAT_HOST_API_DOMAIN } from './interactions';
 import { initChatHostCoreDomain } from './index';
 import { getChatHostContext } from './context';
@@ -466,6 +466,13 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
   });
 
   it.each(['chat-shell', 'pet-shell'])('activates %s in template order and installs one host', (entry) => {
+    const template = entry === 'chat-shell' ? 'chat.html' : 'index.html';
+    const required = [
+      '/static/game/system/game-audio-system.js', CHAT_HOST_CORE_DOMAIN,
+      '/static/react/neko-chat/neko-chat-window.iife.js', CHAT_HOST_SURFACE_DOMAIN, CHAT_HOST_FEATURES_DOMAIN,
+      'visit-persona-panel', CHAT_HOST_API_DOMAIN,
+    ];
+    expect(templateScriptSlots(template).filter(slot => required.includes(slot))).toEqual(required);
     const env = createChatHostSandbox({ deferReactGlobal: true });
     expect(env.win.NekoChatWindow).toBeUndefined();
     const code = entry === 'chat-shell' ? chatBundleCode : petBundleCode;

@@ -566,6 +566,7 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
             settings_write_generation=settings_write_generation,
             user_turn_serial=user_turn_serial,
             builtin_toolkit=event.get("builtin_toolkit") is not False,
+            before_text=str(event.get("before_text") or ""),
         )
         result = await operation
         logger.info(

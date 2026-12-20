@@ -27,8 +27,8 @@ def chat(monkeypatch):
     return machine
 
 
-def ask(chat):
-    return chat._make_tool_call_handler(chat.session)(ToolCall("score", {}, "c1"))
+def ask(chat, **call):
+    return chat._make_tool_call_handler(chat.session)(ToolCall("score", {}, "c1", **call))
 
 
 @pytest.mark.parametrize("error", [False, True])
@@ -99,7 +99,9 @@ async def test_superseded_plugin_turn_never_replays_or_projects_old_body(chat, m
 
     chat._push_focus_thinking = wait
     chat.tool_registry.execute = AsyncMock(side_effect=local)
-    result = await ask(chat)
+    never_ran = []
+    result = await ask(chat, never_ran=never_ran)
+    assert never_ran == (["score"] if before else [])
     error = "plugin_unavailable" if before else "plugin_outcome_unknown"
     assert result.is_error and result.output == {"error": error, "retry": False}
     assert chat.tool_registry.execute.await_count == fork.call_count == int(not before)

@@ -9,6 +9,11 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import expect, sync_playwright
 
+try:
+    import pytest
+except ModuleNotFoundError:  # Running directly only requires Playwright.
+    pytest = None
+
 
 ROOT = Path(__file__).resolve().parents[2]
 PANEL = '.neko-social-hub-panel'
@@ -24,27 +29,39 @@ BODY = {
 }
 
 
-class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
-    """Exercise the real first-reveal deadline with browser fetch scheduling."""
+class _SocialHubBrowserCase(unittest.TestCase):
+    browser = None
 
     @classmethod
     def setUpClass(cls):
-        cls.playwright = sync_playwright().start()
-        cls.browser = cls.playwright.chromium.launch(headless=True)
+        super().setUpClass()
+        if cls.browser is None:
+            # Standalone unittest owns both resources. Register each cleanup
+            # immediately so a failed launch still stops the driver.
+            playwright = cls.enterClassContext(sync_playwright())
+            cls.browser = cls.enterClassContext(playwright.chromium.launch(headless=True))
+            cls.addClassCleanup(delattr, cls, 'browser')
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.playwright.stop()
+
+if pytest is not None:
+    @pytest.fixture(scope='module', autouse=True)
+    def _use_session_browser(browser):
+        # Module fixtures run before unittest's class setup. Only pytest's
+        # session fixture may close this browser or stop its Playwright loop.
+        _SocialHubBrowserCase.browser = browser
+        try:
+            yield
+        finally:
+            _SocialHubBrowserCase.browser = None
+
+
+class SocialHubAccountSwitchBrowserTests(_SocialHubBrowserCase):
+    """Exercise the real first-reveal deadline with browser fetch scheduling."""
 
     def test_global_presence_recovery_uses_one_compact_read_on_all_desktop_routes(self):
         for entry in ['/', '/chat', '/chat_full']:
             with self.subTest(entry=entry):
-                context = self.browser.new_context()
-                page = context.new_page()
-                page.clock.install()
                 reads, errors = [], []
-                page.on('pageerror', lambda error: errors.append(str(error)))
 
                 def route(request_route):
                     path = urlparse(request_route.request.url).path
@@ -72,7 +89,10 @@ class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
                             body=asset.read_bytes() if asset.is_file() else b'',
                             content_type=(mimetypes.guess_type(asset.name)[0] or 'application/octet-stream') + '; charset=utf-8')
 
-                try:
+                with self.browser.new_context() as context:
+                    page = context.new_page()
+                    page.clock.install()
+                    page.on('pageerror', lambda error: errors.append(str(error)))
                     page.route('**/*', route)
                     page.goto('http://neko.test' + entry)
                     self.assertEqual(errors, [])
@@ -96,16 +116,11 @@ class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
                     page.wait_for_timeout(600)
                     self.assertEqual(reads.count('compact'), 2)
                     self.assertEqual(errors, [])
-                finally:
-                    context.close()
 
     def test_account_switch_before_first_reveal_does_not_leave_hidden_or_reopen_closed_panel(self):
         for outcome in ['fast', 'slow', 'closed']:
             with self.subTest(outcome=outcome):
-                context = self.browser.new_context(viewport={'width': 1280, 'height': 800})
-                page = context.new_page()
                 pending, errors = [], []
-                page.on('pageerror', lambda error: errors.append(str(error)))
 
                 def route(request_route):
                     path = urlparse(request_route.request.url).path
@@ -128,7 +143,9 @@ class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
                             body=asset.read_bytes() if asset.is_file() else b'',
                             content_type=mimetypes.guess_type(asset.name)[0] or 'application/octet-stream')
 
-                try:
+                with self.browser.new_context(viewport={'width': 1280, 'height': 800}) as context:
+                    page = context.new_page()
+                    page.on('pageerror', lambda error: errors.append(str(error)))
                     page.route('**/*', route)
                     page.goto('http://neko.test/')
                     page.wait_for_function('window.__changeOwner && window.nekoSocialHub')
@@ -160,24 +177,13 @@ class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
                         expect(page.locator(PANEL)).to_be_visible()
                         page.wait_for_function("nekoSocialHub._state.accountId === 'account-b' && !nekoSocialHub._state.loading")
                     self.assertEqual(errors, [])
-                finally:
-                    context.close()
 
 
-class SocialHubPresenceBrowserTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.playwright = sync_playwright().start()
-        cls.browser = cls.playwright.chromium.launch(headless=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.playwright.stop()
-
+class SocialHubPresenceBrowserTests(_SocialHubBrowserCase):
     def setUp(self):
         self.context = self.browser.new_context(viewport={'width': 1280, 'height': 800},
                                                 screen={'width': 1280, 'height': 800}, reduced_motion='reduce')
+        self.addCleanup(self.context.close)
         self.page = self.context.new_page()
         self.pending = []
         self.reads = 0
@@ -186,18 +192,15 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
         self.page.route('**/*', self.route)
         self.page.goto('http://neko.test/static/social-hub-preview.html')
-        self.page.wait_for_function('window.nekoSocialHub && !nekoSocialHub._state.loading')
+        self.wait_for_preview('window.nekoSocialHub && !nekoSocialHub._state.loading')
         self.page.locator('#preview-btn-social').click()
         expect(self.page.locator(PANEL)).to_be_visible()
 
     def tearDown(self):
-        try:
-            for route in self.pending:
-                route.abort()
-            self.page.unroute_all(behavior='wait')
-            self.assertEqual(self.errors, [])
-        finally:
-            self.context.close()
+        for route in self.pending:
+            route.abort()
+        self.page.unroute_all(behavior='wait')
+        self.assertEqual(self.errors, [])
 
     def route(self, route):
         path = urlparse(route.request.url).path
@@ -220,11 +223,20 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
                           body=asset.read_bytes() if asset.is_file() else b'',
                           content_type=(mimetypes.guess_type(asset.name)[0] or 'application/octet-stream') + '; charset=utf-8')
 
+    def wait_for_preview(self, condition):
+        # Playwright's wait_for_function uses string eval inside the page.
+        # Keep script-src 'self' enforced and evaluate through the driver.
+        deadline = time.monotonic() + 10
+        while not self.page.evaluate(condition):
+            if time.monotonic() >= deadline:
+                self.fail(f"Preview condition timed out: {condition}")
+            self.page.wait_for_timeout(25)
+
     def complete_refresh(self, body=BODY):
-        self.page.wait_for_function('nekoSocialHub._state.loading')
+        self.wait_for_preview('nekoSocialHub._state.loading')
         self.assertTrue(self.pending)
         self.pending.pop(0).fulfill(json=body)
-        self.page.wait_for_function('!nekoSocialHub._state.loading')
+        self.wait_for_preview('!nekoSocialHub._state.loading')
 
     def open_menu(self):
         self.page.locator(TOGGLE).click()
@@ -250,7 +262,7 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
             return AvatarPopupUI.isRectOverlappedByVisibleOverlay(r);
         }'''))
         self.page.locator('[data-neko-focus-key="presence-invisible"]').click()
-        self.page.wait_for_function('!nekoSocialHub._state.presenceSaving')
+        self.wait_for_preview('!nekoSocialHub._state.presenceSaving')
         self.assertEqual(self.presence_updates, ['invisible'])
         expect(self.page.locator(PANEL)).to_be_visible()
         expect(self.page.locator(TOGGLE)).to_be_focused()
@@ -269,7 +281,7 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         self.complete_refresh()
         expect(self.page.locator('[data-neko-focus-key="presence-invisible"]')).to_be_focused()
         self.assert_options_hit_test()
-        self.page.wait_for_function('''() => {
+        self.wait_for_preview('''() => {
             const m=document.querySelector('.neko-social-hub-presence-menu').getBoundingClientRect();
             const a=document.querySelector('.neko-social-hub-presence-picker').getBoundingClientRect();
             return Math.abs(m.top-a.bottom-6)<2 || Math.abs(a.top-m.bottom-6)<2;
@@ -327,7 +339,7 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
                 self.page.locator('#preview-btn-social').evaluate("e=>{e.style.top='90vh';e.style.left='80vw'}")
                 self.page.evaluate("window.dispatchEvent(new Event('resize'))")
                 self.open_menu()
-                self.page.wait_for_function('''() => {
+                self.wait_for_preview('''() => {
                     const r=document.querySelector('.neko-social-hub-presence-menu').getBoundingClientRect();
                     return r.left>=11 && r.top>=11 && r.right<=innerWidth-11 && r.bottom<=innerHeight-11;
                 }''')

@@ -9,7 +9,7 @@
  * 「正」的定义：只看主体（不算旁边的散星和圆点），墨迹重心和外框中心各占一半，落在格子正中。
  * 只看外框，半边轻半边重的（蛋糕、月牙）看着还是歪；只看重心，带把手、带尾巴的会被挤到一边。
  * 日夜两层是两幅画，各量各的。改了贴纸的画以后重跑。
- * Playwright 默认用 frontend/plugin-manager 里装的；工作区里没装时用环境变量 NEKO_PLAYWRIGHT 指到别处的 node_modules/playwright。
+ * Playwright 默认从插件管理器工作区解析，可通过 NEKO_PLAYWRIGHT 覆盖。
  */
 'use strict';
 
@@ -18,8 +18,7 @@ const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const OUT = path.join(__dirname, 'sticker-centers.json');
-const PLAYWRIGHT = process.env.NEKO_PLAYWRIGHT || path.join(ROOT, 'frontend', 'plugin-manager', 'node_modules', 'playwright');
-const { chromium } = require(PLAYWRIGHT);
+const { chromium } = require(process.env.NEKO_PLAYWRIGHT || process.env.NEKO_TEST_PLAYWRIGHT_MODULE || './playwright.cjs');
 const W = 560, H = 480, LIMIT = 1;
 
 // 页面里数像素：贴纸主体画到画布上，按不透明度算重心和外框

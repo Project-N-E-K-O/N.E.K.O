@@ -222,6 +222,8 @@ class TaskAgentManager(
         # those of them that were stopped meanwhile (``abort``).
         self._settling_for_queue: set[str] = set()
         self._stopped_while_settling: set[str] = set()
+        # Submissions settling their filing order against a free session's queue.
+        self._ordering_for_queue: dict[str, int] = {}
         self.role_models = RoleModels(
             store=RoleModelStore(paths.role_models_json),
             slots=model_slots,
@@ -268,6 +270,9 @@ class TaskAgentManager(
         # Direct /runs may ask without starting a model runtime or taking a session slot.
         self._direct_questions: dict[str, _Session] = {}
         self._queue: deque[str] = deque()
+        # Where those that were queued as they were handed over stand in the
+        # order the ledger took commissions in (``_queue_as_filed``).
+        self._filed: dict[str, int] = {}
         # The session each commission this manager has in hand is worked on
         # in (``ledger.Session.id``), from the moment it is handed over.
         self._session_of: dict[str, str] = {}

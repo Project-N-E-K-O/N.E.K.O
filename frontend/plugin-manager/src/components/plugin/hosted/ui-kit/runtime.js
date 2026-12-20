@@ -9,11 +9,41 @@ let effectQueue = [];
 let renderQueued = false;
 const __localState = new Map();
 
-function formatErrorMessage(error) {
+// A form in a panel runs its onSubmit and does nothing beyond that. The browser's own submission of a form without an
+// action would reload the panel and lose what was typed. Capture on window, so that a handler that stops the event
+// cannot skip this; method="dialog" only closes its dialog. Read through the prototype, because a field hides the
+// form's own property of the same name: "method", but also "getAttribute".
+window.addEventListener('submit', (event) => {
+  const method = (event.submitter && event.submitter.formMethod) || Element.prototype.getAttribute.call(event.target, 'method');
+  if (String(method).toLowerCase() !== 'dialog') event.preventDefault();
+}, true);
+// form.submit() dispatches no event for that listener to see.
+window.HTMLFormElement.prototype.submit = function() {
+  console.warn('[plugin-ui] form.submit() does nothing in a panel: handle onSubmit and call props.api.');
+};
+
+// The default texts of the components below, in the language of the interface. This runtime sits in a sandboxed page
+// and cannot load a language pack: the host puts the words in front of it (uiKitBundle.ts), with the English word
+// wherever a language lacks one.
+function uiText(name, params) {
+  return interpolateI18n(__NEKO_UI_KIT_WORDS[name], params);
+}
+// `message` of the runtime's own errors stays English, because panels compare it and logs collect it. What a user gets
+// to see goes through formatErrorMessage, which takes the translated text.
+const __errorTexts = new WeakMap();
+function withErrorText(error, name, params) {
+  __errorTexts.set(error, uiText(name, params));
+  return error;
+}
+function rawErrorMessage(error) {
   if (!error) return 'Unknown error';
   if (typeof error === 'string') return error;
   if (error.message) return String(error.message);
   return String(error);
+}
+function formatErrorMessage(error) {
+  if (!error) return uiText('unknownError');
+  return __errorTexts.get(error) || rawErrorMessage(error);
 }
 function createHostedBridgeError(data) {
   const payload = data && typeof data === 'object' ? data : {};
@@ -29,8 +59,7 @@ function createHostedBridgeError(data) {
   } else if (typeof raw === 'string') {
     message = raw;
   }
-  if (!message) message = 'Hosted surface request failed';
-  const error = new Error(message);
+  const error = message ? new Error(message) : withErrorText(new Error('Hosted surface request failed'), 'requestFailed');
   if (code) error.code = code;
   if (details !== undefined) error.details = details;
   if (payload.status !== undefined) error.status = payload.status;
@@ -48,9 +77,12 @@ function hostedSurfaceMeta(extra) {
   };
 }
 function hostedErrorPayload(scope, error, details, fatal) {
-  const message = formatErrorMessage(error);
+  const message = rawErrorMessage(error);
+  const displayMessage = formatErrorMessage(error);
   const payload = {
     message,
+    // For the host to show; its log keeps `message`, which is the same in every language.
+    ...(displayMessage !== message ? { displayMessage } : {}),
     scope: scope || 'runtime',
     fatal: !!fatal,
     details: details || {},
@@ -71,7 +103,7 @@ function reportHostedRuntimeError(scope, error, details) {
 }
 function createInlineError(title, error, details) {
   return h('div', { className: 'neko-inline-error', role: 'alert' },
-    h('strong', { className: 'neko-inline-error-title' }, title || 'Render error'),
+    h('strong', { className: 'neko-inline-error-title' }, title),
     h('pre', { className: 'neko-inline-error-message' }, formatErrorMessage(error)),
     details ? h('span', { className: 'neko-inline-error-meta' }, String(details)) : null
   );
@@ -227,7 +259,7 @@ function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+    reader.onerror = () => reject(withErrorText(reader.error || new Error('Failed to read file'), 'fileReadFailed'));
     reader.readAsDataURL(file);
   });
 }
@@ -536,7 +568,7 @@ function renderComponent(instance) {
       return h(Fragment, null);
     }
     reportHostedRuntimeError('component.render', error, { component: instance.vnode.type.name || 'Anonymous' });
-    return createInlineError(`Component ${instance.vnode.type.name || 'Anonymous'} render failed`, error);
+    return createInlineError(uiText('componentFailed', { name: instance.vnode.type.name || 'Anonymous' }), error);
   } finally {
     currentInstance = previous;
   }
@@ -790,7 +822,7 @@ function fallbackCopyText(text) {
   let ok = false;
   try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
   document.body.removeChild(textarea);
-  if (!ok) throw new Error('Clipboard write is unavailable');
+  if (!ok) throw withErrorText(new Error('Clipboard write is unavailable'), 'clipboardFailed');
 }
 function useClipboard() {
   const [copied, setCopied] = useState(false);
@@ -899,7 +931,7 @@ function normalizeFormErrors(result) {
     result.forEach((item, index) => {
       if (!item) return;
       if (typeof item === 'string') errors[index] = item;
-      else if (item && typeof item === 'object' && item.name) errors[item.name] = item.message || item.error || 'Invalid';
+      else if (typeof item === 'object' && item.name) errors[item.name] = item.message || item.error || uiText('invalid');
     });
     return errors;
   }
@@ -1029,12 +1061,12 @@ function showToast(message, options) {
 function toastPromise(promise, messages, options) {
   const labels = messages || {};
   const opts = options || {};
-  const removeLoading = showToast(labels.loading || opts.loading || 'Loading...', { tone: opts.loadingTone || 'info', timeout: 0 });
+  const removeLoading = showToast(labels.loading || opts.loading || uiText('loading'), { tone: opts.loadingTone || 'info', timeout: 0 });
   return Promise.resolve(promise)
     .then((value) => {
       removeLoading();
       const successMessage = typeof labels.success === 'function' ? labels.success(value) : (labels.success || opts.success);
-      if (successMessage !== false) showToast(successMessage || 'Done', { tone: opts.successTone || 'success', timeout: opts.timeout });
+      if (successMessage !== false) showToast(successMessage || uiText('done'), { tone: opts.successTone || 'success', timeout: opts.timeout });
       return value;
     })
     .catch((error) => {
@@ -1075,11 +1107,11 @@ function useConfirm() {
       };
       renderPortal(h(ConfirmDialog, {
         open: true,
-        title: opts.title || 'Confirm',
+        title: opts.title || uiText('confirmTitle'),
         message: opts.message || '',
         tone: opts.tone || 'primary',
-        confirmLabel: opts.confirmLabel || 'Confirm',
-        cancelLabel: opts.cancelLabel || 'Cancel',
+        confirmLabel: opts.confirmLabel,
+        cancelLabel: opts.cancelLabel,
         onConfirm: () => close(true),
         onCancel: () => close(false),
       }));
@@ -1090,7 +1122,7 @@ function ErrorBoundary(props) {
   const [error, setError] = useState(null);
   if (error) {
     if (typeof props.fallback === 'function') return props.fallback(error, () => setError(null));
-    return props.fallback || InlineError({ title: props.title || 'Render error', error });
+    return props.fallback || InlineError({ title: props.title || uiText('renderFailed'), error });
   }
   return h(BoundarySlot, { onError: setError }, props.children);
 }
@@ -1194,7 +1226,7 @@ function DataTable(props) {
   const columns = props.columns || Object.keys(rows[0] || {});
   const selectedKey = props.selectedKey;
   if (rows.length === 0) {
-    return EmptyState({ className: props.className || '', title: props.emptyText || '暂无数据' });
+    return EmptyState({ className: props.className || '', title: props.emptyText || uiText('noData') });
   }
   return h('table', { className: 'neko-table ' + (props.className || '') },
     h('thead', null, h('tr', null, columns.map((column) => h('th', null, typeof column === 'string' ? column : column.label || column.key)))),
@@ -1208,12 +1240,12 @@ function DataTable(props) {
           }
           const value = row && row[key] !== undefined ? row[key] : '';
           if (typeof value === 'boolean') {
-            return h('td', null, StatusBadge({ tone: value ? 'success' : 'warning', children: [value ? '是' : '否'] }));
+            return h('td', null, StatusBadge({ tone: value ? 'success' : 'warning', children: [uiText(value ? 'yes' : 'no')] }));
           }
           return h('td', null, value);
         } catch (error) {
           reportHostedRuntimeError('DataTable.cell', error, { row: index, column: key });
-          return h('td', null, createInlineError('单元格渲染失败', error, key));
+          return h('td', null, createInlineError(uiText('cellFailed'), error, key));
         }
       }));
     }))
@@ -1228,7 +1260,7 @@ function BoundarySlot(props) {
   if (currentInstance) currentInstance.boundary = { onError: props.onError };
   return props.children;
 }
-function InlineError(props) { return createInlineError(props.title || '错误', props.error || props.message || props.children, props.details); }
+function InlineError(props) { return createInlineError(props.title || uiText('error'), props.error || props.message || props.children, props.details); }
 function EmptyState(props) { return h('div', { className: 'neko-empty ' + (props.className || '') }, props.title ? h('div', { className: 'neko-empty-title' }, props.title) : null, props.description ? h('div', null, props.description) : props.children); }
 function focusFirstModalControl(node) {
   if (!node || typeof node.querySelector !== 'function') return;
@@ -1287,7 +1319,7 @@ function Modal(props) {
       if (closeOnBackdrop && event.target === event.currentTarget && typeof props.onClose === 'function') props.onClose();
     },
   },
-    h('div', { ref: modalRef, className: 'neko-modal', role: 'dialog', tabindex: '-1', 'aria-modal': 'true', 'aria-label': props.title || 'Dialog', 'data-size': props.size || 'md' },
+    h('div', { ref: modalRef, className: 'neko-modal', role: 'dialog', tabindex: '-1', 'aria-modal': 'true', 'aria-label': props.title || uiText('dialog'), 'data-size': props.size || 'md' },
       props.title ? h('div', { className: 'neko-modal-header' }, h('h2', { className: 'neko-modal-title' }, props.title)) : null,
       h('div', { className: 'neko-modal-body' }, props.children),
       props.footer ? h('div', { className: 'neko-modal-footer' }, props.footer) : null
@@ -1304,8 +1336,8 @@ function ConfirmDialog(props) {
       props.message ? h('p', { className: 'neko-text' }, props.message) : props.children,
     ],
     footer: h('div', { className: 'neko-button-group' },
-      Button({ tone: 'default', onClick: props.onCancel, children: [props.cancelLabel || 'Cancel'] }),
-      Button({ tone: props.tone || 'primary', onClick: props.onConfirm, children: [props.confirmLabel || 'Confirm'] })
+      Button({ tone: 'default', onClick: props.onCancel, children: [props.cancelLabel || uiText('cancel')] }),
+      Button({ tone: props.tone || 'primary', onClick: props.onConfirm, children: [props.confirmLabel || uiText('confirm')] })
     ),
   });
 }
@@ -1316,7 +1348,7 @@ function List(props) {
       return h('div', { className: 'neko-list-item' }, props.render ? props.render(item, index) : (item.label || item.name || String(item)));
     } catch (error) {
       reportHostedRuntimeError('List.item', error, { index });
-      return h('div', { className: 'neko-list-item' }, createInlineError('列表项渲染失败', error, index));
+      return h('div', { className: 'neko-list-item' }, createInlineError(uiText('itemFailed'), error, index));
     }
   }));
 }
@@ -1518,7 +1550,10 @@ function ResourceUpload(props, defaults) {
     try {
       setError('');
       const maxBytes = Number(props.maxBytes || defaults.maxBytes);
-      if (file.size > maxBytes) throw new Error(`File is too large (${Math.ceil(file.size / 1024 / 1024)} MB)`);
+      if (file.size > maxBytes) {
+        const size = Math.ceil(file.size / 1024 / 1024);
+        throw withErrorText(new Error(`File is too large (${size} MB)`), 'fileTooLarge', { size });
+      }
       const dataUrl = await readFileAsDataUrl(file);
       const artifact = resourceArtifact(defaults.type, dataUrl, file, { label: props.label || file.name });
       if (typeof props.onChange === 'function') props.onChange(artifact);
@@ -1547,7 +1582,7 @@ function ResourceUpload(props, defaults) {
       onChange: (event) => handleFiles(event.target.files),
     }),
     defaults.type === 'image' && preview
-      ? h('img', { className: 'neko-image-upload-preview', src: preview, alt: props.alt || props.label || 'Uploaded image' })
+      ? h('img', { className: 'neko-image-upload-preview', src: preview, alt: props.alt || props.label || uiText('uploadedImage') })
       : h('span', { className: 'neko-image-upload-placeholder' }, props.placeholder || props.label || defaults.placeholder),
     error ? h('span', { className: 'neko-field-error', role: 'alert' }, error) : null
   );
@@ -1558,7 +1593,7 @@ function ImageUpload(props) {
     accept: 'image/png,image/jpeg,image/webp',
     maxBytes: 20 * 1024 * 1024,
     className: 'neko-image-upload',
-    placeholder: 'Upload image',
+    placeholder: uiText('uploadImage'),
   });
 }
 function AudioUpload(props) {
@@ -1567,7 +1602,7 @@ function AudioUpload(props) {
     accept: 'audio/*',
     maxBytes: 50 * 1024 * 1024,
     className: 'neko-media-upload',
-    placeholder: 'Upload audio',
+    placeholder: uiText('uploadAudio'),
   });
 }
 function VideoUpload(props) {
@@ -1576,7 +1611,7 @@ function VideoUpload(props) {
     accept: 'video/*',
     maxBytes: 50 * 1024 * 1024,
     className: 'neko-media-upload',
-    placeholder: 'Upload video',
+    placeholder: uiText('uploadVideo'),
   });
 }
 function ImagePreview(props) {
@@ -1584,9 +1619,9 @@ function ImagePreview(props) {
   const directSrc = typeof props.src === 'string' ? props.src : '';
   const directValue = typeof props.value === 'string' ? props.value : '';
   const src = directSrc || directValue || artifact.dataUrl || artifact.url || artifact.href || '';
-  if (!src) return EmptyState({ className: props.className || '', title: props.emptyText || props.placeholder || 'No image' });
+  if (!src) return EmptyState({ className: props.className || '', title: props.emptyText || props.placeholder || uiText('noImage') });
   return h('figure', { className: classNames('neko-image-preview', props.className) },
-    h('img', { src, alt: props.alt || artifact.label || props.label || 'Preview' }),
+    h('img', { src, alt: props.alt || artifact.label || props.label || uiText('imagePreview') }),
     props.label || props.caption || artifact.label ? h('figcaption', null, props.caption || props.label || artifact.label) : null
   );
 }
@@ -1595,7 +1630,7 @@ function AudioPlayer(props) {
   const directSrc = typeof props.src === 'string' ? props.src : '';
   const directValue = typeof props.value === 'string' ? props.value : '';
   const src = directSrc || directValue || artifact.dataUrl || artifact.url || artifact.href || '';
-  if (!src) return EmptyState({ className: props.className || '', title: props.emptyText || 'No audio' });
+  if (!src) return EmptyState({ className: props.className || '', title: props.emptyText || uiText('noAudio') });
   return h('figure', { className: classNames('neko-media-player', props.className) },
     h('audio', { src, controls: props.controls !== false, preload: props.preload || 'metadata' }),
     props.label || props.caption || artifact.label ? h('figcaption', null, props.caption || props.label || artifact.label) : null
@@ -1606,7 +1641,7 @@ function VideoPlayer(props) {
   const directSrc = typeof props.src === 'string' ? props.src : '';
   const directValue = typeof props.value === 'string' ? props.value : '';
   const src = directSrc || directValue || artifact.dataUrl || artifact.url || artifact.href || '';
-  if (!src) return EmptyState({ className: props.className || '', title: props.emptyText || 'No video' });
+  if (!src) return EmptyState({ className: props.className || '', title: props.emptyText || uiText('noVideo') });
   return h('figure', { className: classNames('neko-media-player neko-video-player', props.className) },
     h('video', { src, controls: props.controls !== false, preload: props.preload || 'metadata', poster: props.poster || artifact.poster || '' }),
     props.label || props.caption || artifact.label ? h('figcaption', null, props.caption || props.label || artifact.label) : null
@@ -1614,7 +1649,7 @@ function VideoPlayer(props) {
 }
 function Gallery(props) {
   const items = Array.isArray(props.items) ? props.items : [];
-  if (items.length === 0) return EmptyState({ className: props.className || '', title: props.emptyText || 'No items' });
+  if (items.length === 0) return EmptyState({ className: props.className || '', title: props.emptyText || uiText('noItems') });
   return h('div', { className: classNames('neko-gallery', props.className), style: { '--gallery-cols': props.columns || props.cols || 4 } },
     items.map((item, index) => {
       const src = item && typeof item === 'object' ? (item.src || item.url || item.imageUrl || item.preview_data_url || item.data_url) : '';
@@ -1624,7 +1659,7 @@ function Gallery(props) {
         type: 'button',
         onClick: () => props.onSelect && props.onSelect(item, index),
       },
-        src ? h('img', { src, alt: label || `Image ${index + 1}` }) : h('span', { className: 'neko-gallery-missing' }, label || String(index + 1)),
+        src ? h('img', { src, alt: label || uiText('imageNumber', { number: index + 1 }) }) : h('span', { className: 'neko-gallery-missing' }, label || String(index + 1)),
         label ? h('span', { className: 'neko-gallery-label' }, label) : null
       );
     })
@@ -1632,7 +1667,7 @@ function Gallery(props) {
 }
 function FileDownload(props) {
   const href = props.href || props.url || props.dataUrl || '';
-  const label = props.label || props.children || props.filename || 'Download';
+  const label = props.label || props.children || props.filename || uiText('download');
   const path = props.path || '';
   const openHref = () => {
     if (!isSafeUrl(href)) return;
@@ -1706,7 +1741,7 @@ function ArtifactRenderer(props) {
   if (artifact.type === 'image') return ImagePreview({ ...artifact, className: props.className });
   if (artifact.type === 'audio') return AudioPlayer({ ...artifact, className: props.className });
   if (artifact.type === 'video') return VideoPlayer({ ...artifact, className: props.className });
-  if (artifact.type === 'file') return FileDownload({ ...artifact, label: artifact.label || artifact.filename || artifact.name || artifact.path || 'Open' });
+  if (artifact.type === 'file') return FileDownload({ ...artifact, label: artifact.label || artifact.filename || artifact.name || artifact.path || uiText('open') });
   if (artifact.type === 'text') {
     if (artifact.view === 'markdown') return Markdown({ source: artifact.markdown || artifact.text || artifact.value || '', className: props.className });
     if (artifact.view === 'log') return LogViewer({ text: artifact.text || artifact.value || '', className: props.className });
@@ -1736,7 +1771,7 @@ function ArtifactCard(props) {
 }
 function ArtifactList(props) {
   const items = Array.isArray(props.items) ? props.items : [];
-  if (items.length === 0) return props.empty || EmptyState({ className: props.className || '', title: props.emptyText || 'No artifacts' });
+  if (items.length === 0) return props.empty || EmptyState({ className: props.className || '', title: props.emptyText || uiText('noArtifacts') });
   return h('div', { className: classNames('neko-artifact-list', props.layout === 'grid' && 'is-grid', props.className) },
     items.map((item, index) => ArtifactCard({
       key: item && typeof item === 'object' && item.id !== undefined ? item.id : index,
@@ -1795,21 +1830,21 @@ function isEmptyValue(value) {
   return false;
 }
 function validateValueForSchema(key, value, schema, required) {
-  if (required && isEmptyValue(value)) return `${key} 为必填项`;
+  if (required && isEmptyValue(value)) return uiText('fieldRequired', { field: key });
   if (isEmptyValue(value)) return '';
   if (!schema || typeof schema !== 'object') return '';
-  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return `${key} 必须是允许的枚举值`;
-  if (schema.type === 'integer' && !Number.isInteger(value)) return `${key} 必须是整数`;
-  if (schema.type === 'number' && typeof value !== 'number') return `${key} 必须是数字`;
-  if (schema.type === 'boolean' && typeof value !== 'boolean') return `${key} 必须是布尔值`;
-  if (schema.type === 'array' && !Array.isArray(value)) return `${key} 必须是数组`;
-  if (schema.type === 'object' && (!value || typeof value !== 'object' || Array.isArray(value))) return `${key} 必须是对象 JSON`;
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return uiText('fieldEnum', { field: key });
+  if (schema.type === 'integer' && !Number.isInteger(value)) return uiText('fieldInteger', { field: key });
+  if (schema.type === 'number' && typeof value !== 'number') return uiText('fieldNumber', { field: key });
+  if (schema.type === 'boolean' && typeof value !== 'boolean') return uiText('fieldBoolean', { field: key });
+  if (schema.type === 'array' && !Array.isArray(value)) return uiText('fieldArray', { field: key });
+  if (schema.type === 'object' && (!value || typeof value !== 'object' || Array.isArray(value))) return uiText('fieldObject', { field: key });
   return '';
 }
 function ActionForm(props) {
   const action = props.action || {};
   if (!action.id && !action.entry_id) {
-    return createInlineError('动作不可用', '当前上下文没有提供可调用 action');
+    return createInlineError(uiText('actionUnavailable'), uiText('actionMissing'));
   }
   const schema = action.input_schema || {};
   const properties = schema.properties || {};
@@ -1863,7 +1898,7 @@ function ActionForm(props) {
       setFormError('');
       setFormSuccess('');
       if (!validateForm(values)) {
-        setFormError('Please fix the form errors first');
+        setFormError(uiText('fixFormErrors'));
         return;
       }
       // Read before any await: the submit event scope ends at the first one.
@@ -1888,7 +1923,7 @@ function ActionForm(props) {
         setLoading(true);
         const result = await api.call(action.entry_id || action.id, values, { userInitiated });
         if (action.refresh_context !== false) await api.refresh();
-        setFormSuccess(props.successMessage || 'Action completed');
+        setFormSuccess(props.successMessage || uiText('actionCompleted'));
         if (typeof props.onResult === 'function') props.onResult(result);
       } catch (error) {
         reportHostedRuntimeError('ActionForm.submit', error, { action: action.id || action.entry_id });
@@ -1902,7 +1937,7 @@ function ActionForm(props) {
       formError ? h('div', { className: 'neko-action-error', role: 'alert' }, formError) : null,
       formSuccess ? h('div', { className: 'neko-action-success', role: 'status' }, formSuccess) : null,
       ...fields,
-      Button({ tone: action.tone || 'primary', type: 'submit', disabled: loading, children: [props.submitLabel || action.label || action.id || 'Submit'] }),
+      Button({ tone: action.tone || 'primary', type: 'submit', disabled: loading, children: [props.submitLabel || action.label || action.id || uiText('submit')] }),
     ],
   });
 }
@@ -2008,14 +2043,20 @@ window.addEventListener('message', (event) => {
   else pending.reject(createHostedBridgeError(data));
 });
 function createHostedAbortError() {
-  const error = new Error('Hosted surface request was aborted');
+  const error = withErrorText(new Error('Hosted surface request was aborted'), 'requestCancelled');
   error.name = 'AbortError';
   return error;
 }
+// An entry without a timeout of its own may run for 300 s (PLUGIN_EXECUTION_TIMEOUT).
+// The panel waits a little longer, so the answer at that limit still arrives.
+const HOSTED_CALL_TIMEOUT_MS = 315000;
+const HOSTED_REQUEST_TIMEOUT_MS = 30000;
 function requestHost(method, payload, options) {
   const requestId = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const requestedTimeoutMs = Number(options && options.timeoutMs);
-  const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0 ? requestedTimeoutMs : 30000;
+  const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
+    ? requestedTimeoutMs
+    : method === 'call' ? HOSTED_CALL_TIMEOUT_MS : HOSTED_REQUEST_TIMEOUT_MS;
   const signal = options && options.signal;
   if (signal && signal.aborted) return Promise.reject(createHostedAbortError());
   return new Promise((resolve, reject) => {
@@ -2039,11 +2080,11 @@ function requestHost(method, payload, options) {
       __pendingRequests.delete(requestId);
       cleanup();
       parent.postMessage({ type: 'neko-hosted-surface-cancel', requestId }, hostedTargetOrigin());
-      const error = new Error(method === 'parseDocument'
-        ? 'Document parsing timed out'
+      const error = method === 'parseDocument'
+        ? withErrorText(new Error('Document parsing timed out'), 'documentTimedOut')
         : method === 'confirm'
-          ? 'The confirmation did not respond, so the action was not run.'
-          : 'Hosted surface request timed out');
+          ? withErrorText(new Error('The confirmation did not respond, so the action was not run.'), 'confirmTimedOut')
+          : withErrorText(new Error('Hosted surface request timed out'), 'requestTimedOut');
       if (method === 'parseDocument') error.code = 'document_parse_timeout';
       if (method === 'confirm') error.code = 'action_confirm_timeout';
       reject(error);
@@ -2165,16 +2206,16 @@ function RefreshButton(props) {
         setLoading(false);
       }
     },
-    children: [props.children || props.label || '刷新'],
+    children: [props.children || props.label || uiText('refresh')],
   });
   return h('div', { className: 'neko-action-control' }, button, error ? h('div', { className: 'neko-action-error', role: 'alert' }, error) : null);
 }
 function AsyncBlock(props) {
   const state = useAsync(props.load, props.deps || []);
-  if (state.loading) return props.fallback || h('p', { className: 'neko-text' }, props.loadingText || 'Loading...');
+  if (state.loading) return props.fallback || h('p', { className: 'neko-text' }, props.loadingText || uiText('loading'));
   if (state.error) {
     if (typeof props.error === 'function') return props.error(state.error, state.reload);
-    return props.error || InlineError({ title: props.errorTitle || 'Failed to load', error: state.error });
+    return props.error || InlineError({ title: props.errorTitle || uiText('loadFailed'), error: state.error });
   }
   const child = Array.isArray(props.children) && props.children.length === 1 ? props.children[0] : props.children;
   return typeof child === 'function' ? child(state.data, state.reload) : child;

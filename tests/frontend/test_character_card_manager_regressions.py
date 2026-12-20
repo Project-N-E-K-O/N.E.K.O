@@ -2719,58 +2719,69 @@ def test_character_card_manager_ignores_older_switch_response_after_newer_commit
             const cResponse = new Promise(resolve => { resolveC = resolve; });
             const originalFetch = window.fetch.bind(window);
             const broadcasts = [];
-            const NativeBroadcastChannel = window.BroadcastChannel;
-            window.BroadcastChannel = class {
-                constructor(name) { this.name = name; }
-                postMessage(message) { broadcasts.push(message); }
-                close() {}
-            };
-            window.handleCatgirlSwitch = async () => {};
-            window._workshopCurrentCatgirl = 'A';
-            window._workshopCurrentCatgirlRevision = 0;
-
-            window.fetch = async (input, init = {}) => {
-                const raw = typeof input === 'string' ? input : input.url;
-                const url = new URL(raw, window.location.origin);
-                if (url.pathname === '/api/characters/current_catgirl'
-                    && String(init.method || 'GET').toUpperCase() === 'POST') {
-                    const body = JSON.parse(init.body || '{}');
-                    if (body.catgirl_name === 'B') return bResponse;
-                    if (body.catgirl_name === 'C') return cResponse;
+            // The page opens its shared channel at startup. Observe successful
+            // native sends on that channel, including an already-open instance.
+            const postMessage = BroadcastChannel.prototype.postMessage;
+            const originalSwitch = window.handleCatgirlSwitch;
+            BroadcastChannel.prototype.postMessage = function (message) {
+                const result = postMessage.call(this, message);
+                if (this.name === 'neko_page_channel' && message.action === 'catgirl_switched') {
+                    broadcasts.push(message);
                 }
-                return originalFetch(input, init);
+                return result;
             };
+            try {
+                window.handleCatgirlSwitch = async () => {};
+                window._workshopCurrentCatgirl = 'A';
+                window._workshopCurrentCatgirlRevision = 0;
 
-            const first = window.applyCurrentCatgirlSelection('B', { oldCatgirl: 'A' });
-            const second = window.applyCurrentCatgirlSelection('C', { oldCatgirl: 'B' });
-            resolveC(new Response(JSON.stringify({ success: true, switch_revision: 802 }), {
-                status: 200, headers: { 'Content-Type': 'application/json' }
-            }));
-            await second;
-            const afterC = {
-                name: window._workshopCurrentCatgirl,
-                revision: window._workshopCurrentCatgirlRevision
-            };
+                window.fetch = async (input, init = {}) => {
+                    const raw = typeof input === 'string' ? input : input.url;
+                    const url = new URL(raw, window.location.origin);
+                    if (url.pathname === '/api/characters/current_catgirl'
+                        && String(init.method || 'GET').toUpperCase() === 'POST') {
+                        const body = JSON.parse(init.body || '{}');
+                        if (body.catgirl_name === 'B') return bResponse;
+                        if (body.catgirl_name === 'C') return cResponse;
+                    }
+                    return originalFetch(input, init);
+                };
 
-            resolveB(new Response(JSON.stringify({ success: true, switch_revision: 801 }), {
-                status: 200, headers: { 'Content-Type': 'application/json' }
-            }));
-            await first;
-            const finalState = {
-                name: window._workshopCurrentCatgirl,
-                revision: window._workshopCurrentCatgirlRevision,
-                broadcasts: broadcasts.map(item => ({
-                    new_catgirl: item.new_catgirl,
-                    switch_revision: item.switch_revision
-                }))
-            };
-            window.fetch = originalFetch;
-            window.BroadcastChannel = NativeBroadcastChannel;
-            return { afterC, finalState };
+                const first = window.applyCurrentCatgirlSelection('B', { oldCatgirl: 'A' });
+                const second = window.applyCurrentCatgirlSelection('C', { oldCatgirl: 'B' });
+                resolveC(new Response(JSON.stringify({ success: true, switch_revision: 802 }), {
+                    status: 200, headers: { 'Content-Type': 'application/json' }
+                }));
+                const committed = await second;
+                const afterC = {
+                    name: window._workshopCurrentCatgirl,
+                    revision: window._workshopCurrentCatgirlRevision
+                };
+
+                resolveB(new Response(JSON.stringify({ success: true, switch_revision: 801 }), {
+                    status: 200, headers: { 'Content-Type': 'application/json' }
+                }));
+                const stale = await first;
+                const finalState = {
+                    name: window._workshopCurrentCatgirl,
+                    revision: window._workshopCurrentCatgirlRevision,
+                    broadcasts: broadcasts.map(item => ({
+                        new_catgirl: item.new_catgirl,
+                        switch_revision: item.switch_revision
+                    }))
+                };
+                return { afterC, finalState, committed, stale };
+            } finally {
+                window.fetch = originalFetch;
+                window.handleCatgirlSwitch = originalSwitch;
+                BroadcastChannel.prototype.postMessage = postMessage;
+            }
         }
         """
     )
 
+    assert state['committed'] is True
+    assert state['stale'] is False
     assert state['afterC'] == {'name': 'C', 'revision': 802}
     assert state['finalState']['name'] == 'C'
     assert state['finalState']['revision'] == 802

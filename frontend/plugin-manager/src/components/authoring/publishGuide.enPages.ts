@@ -5,7 +5,7 @@ import type { PublishPageId } from '@/components/authoring/publishFlow'
 export const enPages: Record<PublishPageId, PageGuide> = {
   toolchain: {
     summary:
-      'Before publishing, make sure this computer has the tools it needs and that you have a GitHub account. This page only checks; it changes nothing. Once everything is Ready, click Next at the bottom right.',
+      'Before publishing, make sure this computer has the tools it needs and that you have a GitHub account. This page does not change your plugin. In the desktop app, click Prepare plugin tools lower on this page the first time and wait for the download. Once everything is Ready, click Next at the bottom right.',
     sections: [
       {
         title: 'What does publishing involve?',
@@ -19,8 +19,7 @@ export const enPages: Record<PublishPageId, PageGuide> = {
         steps: [
           'Git: records and uploads your code.',
           'Git name and email: every commit is signed with them.',
-          'uv: runs the same code checks as the Market.',
-          'N.E.K.O from source: runs the checks and the publish in the background.',
+          'Plugin tools: run the same checks as the Market, and the publish. In the desktop app, Prepare plugin tools downloads them, so you need neither uv nor the N.E.K.O source. Install uv yourself only when you run N.E.K.O from source.',
         ],
       },
       {
@@ -81,11 +80,11 @@ export const enPages: Record<PublishPageId, PageGuide> = {
           '"Uncommitted changes": some files changed but are not committed; do the three steps above. Files that must not be uploaded (temporary files, secrets) belong in .gitignore.',
           '"HEAD is not pushed": committed but not uploaded; run the push command this step shows.',
           '"Branch has no upstream": the first upload needs git push -u origin HEAD.',
-          '"release.yml is not current": in the N.E.K.O source folder run the command below, then commit and push.',
+          '"release.yml needs an update" or "Standard GitHub Actions files need an update": click Preview workflow updates on this page, then Apply workflow updates. Then commit and push.',
           '"Repository is not public": on the repository page open Settings → Danger Zone at the bottom → Change visibility → Public.',
         ],
         commands: [
-          { label: 'Update release.yml', command: 'uv run neko-plugin setup-repo {dirArg} --upgrade-github-actions', note: 'dirArg' },
+          { label: 'When you run N.E.K.O from source, this command in the source folder does the same', command: 'uv run neko-plugin setup-repo {dirArg} --upgrade-github-actions', note: 'dirArg' },
         ],
       },
     ],
@@ -105,7 +104,7 @@ export const enPages: Record<PublishPageId, PageGuide> = {
         title: 'The check failed',
         steps: [
           'Expand the item marked Failed and read its output; the last lines usually name the file and line.',
-          'Lint failed: often import order or an unused variable. uvx ruff==0.12.4 check --fix . in the plugin folder fixes part of it.',
+          'Lint failed: often import order or an unused variable. uvx ruff==0.12.4 check --fix . in the plugin folder fixes part of it (the command needs uv on this computer).',
           'Dependency sync failed: check the dependency names and versions in pyproject.toml.',
           'Release check failed: usually a failing test or missing plugin information; follow the output.',
           'Commit and push the fix; GitHub checks again on its own. Click Refresh status here to see the result.',

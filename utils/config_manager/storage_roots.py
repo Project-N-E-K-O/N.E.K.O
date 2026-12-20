@@ -29,7 +29,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from config import APP_NAME, CONFIG_FILES
-from utils.file_utils import atomic_write_json
+from utils.file_utils import atomic_write_json, read_json
 from utils.root_state_lock import root_state_transaction
 
 from ._shared import LocalStateDirectoryError, logger
@@ -96,6 +96,7 @@ class StorageRootsMixin:
         self._verbose = '_NEKO_MAIN_SERVER_INITIALIZED' not in os.environ
         self.docs_dir = self._get_documents_directory()
         default_app_docs_dir = self.docs_dir / self.app_name
+        self._default_app_docs_dir = default_app_docs_dir
 
         # Detect CFA (Windows Controlled Folder Access / ransomware protection):
         # if the original Documents path is readable but unwritable, retain it for reading user data such as models.
@@ -553,6 +554,35 @@ class StorageRootsMixin:
             roots.append(app_root)
         return self._dedupe_paths(roots)
     
+    def _runs_on_the_users_root(self) -> bool:
+        """Whether ``app_docs_dir`` is the root this user's N.E.K.O keeps its data in.
+
+        That root comes from the storage policy at the platform's standard
+        location, or is the default one when none was chosen. The storage
+        environment variables are left out of it on purpose: they also give a
+        single process a root of its own (the packaged plugin tools, a plugin's
+        tests, a second development backend).
+
+        Raises when the policy exists but does not say which root was chosen.
+        ``load_storage_policy`` would report that as no policy at all.
+        """
+        from utils.storage_policy import (
+            compute_anchor_root,
+            get_storage_policy_path,
+            normalize_selected_root,
+            paths_equal,
+        )
+
+        root = self._default_app_docs_dir
+        anchor_root = compute_anchor_root(self, current_root=root)
+        try:
+            policy = read_json(get_storage_policy_path(self, anchor_root=anchor_root))
+            root = normalize_selected_root(policy["selected_root"])
+        except FileNotFoundError:
+            # Nothing was chosen: the data is in the default root.
+            pass
+        return paths_equal(self.app_docs_dir, root)
+
     def _get_documents_directory(self):
         """Get the parent directory of the runtime data root.
 

@@ -13,7 +13,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { getChatHostContext } from './context';
+import { getChatHostContext, requireBinding } from './context';
 
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
@@ -29,7 +29,7 @@ function getDefaultDocument(targetWindow: any): any {
 export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any): void {
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
-    var I: any = getChatHostContext(window);
+    const I = getChatHostContext(window);
     var Y = window.NekoYarnBall;
     if (!Y) return;
 
@@ -403,13 +403,13 @@ export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any):
         if (wasMinimized) armEnterGuard();
         new MutationObserver(function () {
             var unread = shell.hasAttribute('data-minimized-message-unread');
-            if (unread && !wasUnread && webBallActive()) I.pingMinimizedYarnBall();
+            if (unread && !wasUnread && webBallActive()) requireBinding(I, 'pingMinimizedYarnBall')();
             wasUnread = unread;
             var minimized = shell.classList.contains('is-minimized');
             if (minimized && !wasMinimized) {
                 armEnterGuard();
                 // Same-window desktop page: the bar folded into a tail-less ball right here, so the tail flicks out.
-                if (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) I.playMinimizedYarnAppear();
+                if (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) requireBinding(I, 'playMinimizedYarnAppear')();
             }
             if (!minimized) st.appear = null;
             wasMinimized = minimized;
@@ -454,7 +454,7 @@ export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any):
 
     /* ---------- press: squeezed a little while held ---------- */
     function bindPress() {
-        var header = I.getHeader && I.getHeader();
+        const header: (HTMLElement & { __nekoYarnPress?: boolean }) | null | undefined = I.getHeader && I.getHeader();
         if (!header || header.__nekoYarnPress) return;
         header.__nekoYarnPress = true;
         var release = function () {
@@ -479,7 +479,7 @@ export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any):
     var ghost: any = null;
     var ghostTimer = 0;
     I.pinMinimizedYarnGhost = function pinMinimizedYarnGhost() {
-        I.releaseMinimizedYarnGhost();
+        requireBinding(I, 'releaseMinimizedYarnGhost')();
         if (!webBallDrawn() || !st.parts || skinOf(st.parts.shell) !== 'yarn') return null;
         var host = st.parts.icon.parentNode;
         var rect = host && host.getBoundingClientRect();

@@ -1,443 +1,615 @@
-# プラグイン機能と SDK リファレンス
+# SDK リファレンス
 
-すべてのプラグイン開発 API は `plugin.sdk.plugin` からインポートします。
-
-```python
-from plugin.sdk.plugin import (
-    # ベース
-    NekoPluginBase, PluginMeta,
-    # デコレーター
-    EntryKind, neko_plugin, plugin_entry, lifecycle, timer_interval, message,
-    on_event, custom_event, hook, before_entry, after_entry, around_entry,
-    replace_entry, quick_action, plugin, ui,
-    # LLM tool と OS activity
-    llm_tool, LlmToolMeta, OsActivitySnapshot, get_os_activity_snapshot,
-    # plugin-local i18n と settings
-    PluginI18n, tr, PluginSettings, SettingsField,
-    # Result 型
-    Ok, Err, Result, PushMessageResult, unwrap, unwrap_or,
-    # ランタイムヘルパー
-    Plugins, PluginRouter, PluginConfig, PluginStore,
-    SystemInfo,
-    # エラー
-    SdkError, TransportError,
-    # ロギング
-    get_plugin_logger,
-)
-```
-
-`plugin.sdk.plugin` が supported developer import surface です。root `plugin.sdk` package は意図的に conservative shared subset だけを公開するため、plugin-only helper がすべて再 export されるとは仮定しないでください。
-
-## NekoPluginBase
-
-すべてのプラグインは `NekoPluginBase` を継承する必要があります。
+プラグインからインポートできるもの、呼び出せるものをすべて並べ、それぞれの説明ページへのリンクを付けています。後半では、専用のページがない項目を説明します。エラー、実行の進捗、プラグイン間の呼び出し、記憶、会話、メッセージバスです。
 
 ```python
-@neko_plugin
-class MyPlugin(NekoPluginBase):
-    def __init__(self, ctx):
-        super().__init__(ctx)
+from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry
 ```
 
-### プロパティ
+インポート元は `plugin.sdk.plugin` だけにしてください。[アダプター](./advanced)では `plugin.sdk.adapter` も使います。N.E.K.O のそれ以外の部分は、予告なく変わることがあります。
 
-| プロパティ | 型 | 説明 |
-|----------|------|------|
-| `self.ctx` | `PluginContext` | ランタイムコンテキスト（ホストにより注入） |
-| `self.plugin_id` | `str` | このプラグインの一意の識別子 |
-| `self.plugin_dir` | `Path` | コード、Manifest、静的リソースを含むインストール先ディレクトリ |
-| `self.config_dir` | `Path` | `self.plugin_dir` の互換エイリアス |
-| `self.storage_dir` | `Path` | このプラグインに割り当てられたユーザーストレージルート |
-| `self.runtime_config_path` | `Path` | 外部ランタイム設定ファイルのパス |
-| `self.metadata` | `dict` | 現在、プラグインプロセスでは常に `{}`（`plugin.toml` の内容は渡されません）。設定は `await self.config.dump()` で読みます |
-| `self.bus` | `SdkBusContext` | host state の read/watch facade。publish/emit API はありません |
-| `self.plugins` | `Plugins` | プラグイン間呼び出しヘルパー |
-| `self.system_info` | `SystemInfo` | ホストシステムのメタデータ |
+## インポートできるもの {#imports}
 
-### よく使う機能
+| 名前 | 用途 | 詳しい説明 |
+| --- | --- | --- |
+| `NekoPluginBase`、`neko_plugin` | プラグインのクラス | [クイックスタート](./quick-start) |
+| `plugin_entry` | エントリー | [エントリー](./entries) |
+| `lifecycle`、`timer_interval`、`custom_event`、`on_event`、`quick_action`、`plugin` | ライフサイクルフック、タイマー、イベント、クイックアクション、短い書き方 | [デコレーター](./decorators) |
+| `message`、`hook`、`before_entry`、`after_entry`、`around_entry`、`replace_entry` | 書いてもエラーにはなりませんが、メソッドは呼ばれません | [デコレーター](./decorators#accepted-but-never-run) |
+| `PluginRouter` | エントリーを複数のファイルに分ける | [ルーター](./router) |
+| `llm_tool`、`LlmToolMeta`、`LlmToolRegisterResult`、`LlmToolUnregisterResult` | キャラクターがチャット中に呼ぶツール | [キャラクターが呼べるツール](./tool-calling) |
+| `Ok`、`Err`、`Result`、`unwrap`、`unwrap_or` | 結果 | [結果とエラー](#results-and-errors) |
+| `SdkError`、`TransportError` | エラー | [結果とエラー](#results-and-errors) |
+| `PermissionDeniedError`、`SystemPermissionDeniedError`、`PermissionState`、`FakePermissions` | 権限 | [権限](./permissions) |
+| `PushMessageResult` | `push_message()` の戻り値の型 | [メッセージを送る](./push-message) |
+| `ChatCard`、`PluginView`、`CardSubmissionError` | チャットのカード、タスク画面のビュー | [チャットカードとビュー](./chat-cards) |
+| `ui` | パネル用の `@ui.context` と `@ui.action` | [Hosted UI](./hosted-ui) |
+| `service`、`PluginServiceFacade` | 自前の Web サービス | [ローカル HTTP サービス](./static-ui#local-http-service) |
+| `MemoryClient`、`MemoryTarget`、`MemorySubject`、`MemoryHit`、`MemorySearchResult`、`MemoryPersona`、`MemoryPersonaSection`、`MemoryPersonaEntry`、`MemoryError` | 記憶 | [記憶](#memory) |
+| `ConversationMessage`、`ReplyOrigin`、`ConversationChange`、`InputSubmission`、`InputSubmittedEvent`、`ReplyDetail`、`ReplyEvent`、`PlaybackDetail`、`InteractionInput`、`InteractionDetail` | 会話の記録の型 | [会話](#conversations) |
+| `OsActivitySnapshot`、`get_os_activity_snapshot` | ユーザーが今使っているアプリの種類 | [ユーザーの活動](#user-activity) |
+| `tr`、`PluginI18n` | テキストの多言語対応 | [テキストの多言語対応](#text-in-several-languages) |
+| `PluginConfig`、`PluginStore`、`Plugins`、`SystemInfo`、`PluginMeta`、`EntryKind` | 型注釈だけに使う型。自分でオブジェクトを作らないでください | |
+| `PluginSettings`、`SettingsField` | 自由に使える Pydantic の基底クラス | [設定](./storage#settings) |
+| `get_plugin_logger` | プラグインのクラスの外で使うロガー：`get_plugin_logger("my_plugin")` | |
 
-`NekoPluginBase` は、追加設定なしでログと実行時設定を提供します：
+## `self` にあるもの {#on-self}
+
+| メンバー | 内容 | 詳しい説明 |
+| --- | --- | --- |
+| `self.plugin_id` | プラグインの ID | |
+| `self.logger` | プラグインのログに書きます：`self.logger.info("%s 個のファイルを保存しました", count)`。会話の内容はログに書かないでください | |
+| `self.config` | 設定 | [設定](./storage#settings) |
+| `self.store`、`self.db` | キーバリューストアと SQLite データベース | [設定・データ・ファイル](./storage#key-value-store) |
+| `self.state` | N.E.K.O が属性を保存するときに使います。プラグイン側では `__freezable__` に属性名を並べるだけです | [スリープをまたいで残す状態](./storage#state-kept-across-a-freeze) |
+| `self.data_path()`、`self.cache_path()`、`self.shared_path()`、`self.shared_path_of()` | ファイルを置くパス | [ファイル](./storage#files) |
+| `self.plugin_dir`、`self.storage_dir`、`self.runtime_config_path` | フォルダー。`self.config_dir` は `self.plugin_dir` の別名です | [ファイル](./storage#files) |
+| `self.push_message()` | 何かを話したり、表示したりします | [メッセージを送る](./push-message) |
+| `self.finish()` | エントリーの戻り値を作ります：`return await self.finish(...)`。`return` を忘れると何も起きません | [`finish()` の届け方](./push-message#finish-delivery-modes) |
+| `self.report_status()`、`self.run_update()`、`self.export_push()` | 状態、進捗、ファイル | [状態、進捗、ファイル](#status-progress-and-files) |
+| `self.plugins` | ほかのプラグインを呼びます | [ほかのプラグインを呼ぶ](#call-another-plugin) |
+| `self.bus` | 会話、プッシュ、呼び出し、フレーム | [会話](#conversations)、[メッセージバス](#message-bus) |
+| `self.register_dynamic_entry()`、`unregister_dynamic_entry()`、`enable_entry()`、`disable_entry()`、`is_entry_enabled()`、`list_entries()` | 実行中に追加するエントリー | [動的エントリー](./entries#dynamic-entries-register-at-runtime) |
+| `self.include_router()`、`exclude_router()`、`get_router()`、`list_routers()` | ルーター | [ルーター](./router) |
+| `self.register_llm_tool()`、`unregister_llm_tool()`、それぞれの `_async` 版、`list_llm_tools()` | 実行中に追加するツール | [実行時に登録する](./tool-calling#register-at-run-time) |
+| `self.register_static_ui()`、`self.get_static_ui_config()` | 自前の HTML ページ | [静的ページを登録する](./static-ui#register-a-static-page) |
+| `self.service` | 自前の Web サービス | [ローカル HTTP サービス](./static-ui#local-http-service) |
+| `self.set_list_actions()`、`register_list_action()`、`clear_list_actions()`、`get_list_actions()` | プラグインのメニューの項目 | [プラグインのメニューに項目を足す](#actions-in-the-plugin-menu) |
+| `self.i18n` | プラグインの翻訳 | [テキストの多言語対応](#text-in-several-languages) |
+| `self.system_info` | N.E.K.O と Python の情報 | [システム情報](#system-information) |
+| `self.metadata` | 常に `{}`。代わりに `await self.config.dump()` を使ってください | |
+
+`__init__` を自分で書くときは、最初に `super().__init__(ctx)` を呼んでください。上のメンバーが使えるのは、そのあとです。
+
+## `self.ctx` にあるもの {#on-self-ctx}
+
+| メンバー | 内容 | 詳しい説明 |
+| --- | --- | --- |
+| `self.ctx.models.get_client()` | AI モデルを呼びます | [AI モデルを呼ぶ](./models) |
+| `self.ctx.images.upload()` | プッシュに使う画像をアップロードします | [画像のアップロード](./push-message#image-upload-ctx-images-upload) |
+| `self.ctx.create_card()`、`get_card()`、`create_view()`、`get_view()` | チャットのカード、タスク画面のビュー | [チャットカードとビュー](./chat-cards) |
+| `self.ctx.reply_tail` | キャラクターの返信のあとに出す画像 | [返信のあとに画像を出す](./reply-tail) |
+| `self.ctx.permissions` | ユーザーが何を許可したか | [権限](./permissions#read-the-state-at-run-time) |
+| `self.ctx.call_chain` | どのプラグインを通ってこの呼び出しに来たか | [誰が呼んだか](#who-called-you-ctx-call-chain) |
+| `self.ctx.query_memory()` | 記憶を文章で受け取ります | [記憶](#memory) |
+| `self.ctx.config_path` | `plugin.toml` のパス | |
+| `push_message`、`finish`、`run_update`、`export_push`、`bus`、`logger`、`plugin_id`、`metadata` | `self` にあるものと同じです。[ルーター](./router)ではこちらを使います | |
+
+`self.ctx` には、設定、プラグインの照会、システム設定のメソッドもあります。これらは `self.config`、`self.plugins`、`self.system_info` が内部で使っているものです。`self` のほうを使ってください。
+
+使うのは `self.ctx` で、`__init__` の引数 `ctx` ではありません。引数のほうは別のオブジェクトで、メンバーも違います。`self.ctx` には、キャラクターの名前も実行 ID もありません。どちらも呼び出しと一緒に [`_ctx`](./entries#what-your-entry-receives) で届きます。
+
+## 結果とエラー {#results-and-errors}
+
+結果オブジェクトを返す呼び出しと、例外を送出する呼び出しがあります。初めて使う呼び出しは、先に下の表で確かめてください。
 
 ```python
-self.logger.info("Processing request: %s", request_id)
-timeout = await self.config.get_int("my_settings.timeout", default=30)
+result = await self.store.get("city")
+if isinstance(result, Err):
+    self.logger.warning("読み込みに失敗しました: %s", result.error)
+    return result
+city = result.value
+
+city = unwrap(result)              # 値を返す。失敗ならエラーを送出する
+city = unwrap_or(result, "京都")    # 値を返す。失敗なら既定値を返す
 ```
 
-ログは Plugin Manager に表示され、ホストが管理するログディレクトリにも保存されます。ファイルの保存先とローテーション方針はホストが管理します。実行時設定の更新には `await self.ctx.update_own_config(...)` または `await self.config.update(...)` を使い、呼び出し後に設定へ依存する派生状態を更新してください。
+- `Ok` は `.value` を持ちます。`Err` は `.error` を持ち、中身はたいてい `SdkError` です。
+- `if result:` は、`Err` のときも真になります。`isinstance(result, Err)` か `result.is_ok()` で判定してください。
+- `SdkError` には `.code` と `.details` があります。どちらも `None` のことがあります。`TransportError` と `PermissionDeniedError` は `SdkError` の一種なので、`except SdkError` で一緒に捕まえられます。`CardSubmissionError` は `SdkError` ではありません。
+- 自分のエラーは `return Err(SdkError("どの街ですか？"))` のように返します。エントリーが例外を送出しても同じように失敗し、例外の文章が伝わります。[成功と失敗の返し方](./entries#returning-success-and-failure)を参照してください。
 
-データの種類に応じて保存方法を選びます：
+### 例外を送出する呼び出し {#which-calls-raise}
 
-| 用途 | API |
+| 呼び出し | `await` | 失敗したとき |
+| --- | --- | --- |
+| `self.plugins.*` | 必要 | `Err` を返します |
+| `self.store.*`、`self.db.session()`、`self.db.kv.*` | 必要 | `Err` を返します |
+| データベースセッションの `execute()`、`commit()`、`rollback()` | 必要 | `sqlite3.Error` を送出します |
+| `self.system_info.*` | 必要 | `Err` を返します |
+| `MemoryClient(self.ctx).search()`、`.get_persona()` | 必要 | `Err` を返します |
+| `MemoryTarget.*`、`MemorySubject.*` | 不要 | `ValueError` を送出します |
+| `self.config.*` | 必要 | `SdkError` を送出します |
+| `self.ctx.models.get_client()` | 必要 | `SdkError` を送出します。モデルの呼び出しは `openai.APIError` を送出します |
+| `self.bus.conversations_v2.*` と、そのウォッチャーの `start()` | 必要 | `RuntimeError` か `TimeoutError` を送出します |
+| `self.bus.messages`、`events`、`lifecycle`、`frames`、`conversations`、`memory` の `get()` | 必要 | `RuntimeError` か `TimeoutError` を送出します |
+| バスのウォッチャーの `start()` | **不要** | `RuntimeError` か `TimeoutError` を送出します。[変化を監視する](#watch-for-changes)を参照 |
+| `self.ctx.query_memory()` | 必要 | `RuntimeError` か `TimeoutError` を送出します |
+| `self.run_update()`、`self.export_push()` | 必要 | `RuntimeError` か `TimeoutError` を送出します。データが大きすぎるときや、形式に合わないときは `ValueError` です |
+| `self.ctx.images.upload()` | 必要 | `RuntimeError` か `TimeoutError` を送出します。画像が大きすぎるときは `ValueError`、画像ではないデータなら `OSError` です |
+| `self.ctx.create_card()`、`create_view()` と、その結果の `update()`、`close()` | 必要 | `CardSubmissionError` を送出します |
+| `self.push_message()` | **不要** | `{"submitted": False, "reason": ...}` を返します。`await` は付けないでください。付けると、メッセージを送ったあとで例外になります |
+| `self.finish()` | 必要 | データが[宣言したフィールド](./entries#controlling-what-the-ai-sees)に合わないと `ValueError` を送出します |
+| `self.register_llm_tool_async()`、`unregister_llm_tool_async()` | 必要 | `ok` と `error` を持つ dict を返します。例外になるのは、引数の誤りと名前の重複だけです |
+| `self.shared_path()`、`self.shared_path_of()` | 不要 | `SdkError` を送出します |
+| `self.register_static_ui()` | 不要 | `False` を返します |
+| `self.report_status()` | 不要 | ログに書くだけです |
+| `get_os_activity_snapshot()` | 必要 | データのないスナップショットを返します |
+
+引数が間違っていると、`ValueError` や `TypeError` も送出されます。`SdkError` と `CardSubmissionError` は `RuntimeError` でもあります。ここに挙げたエラーの多くには `code` があります。`getattr(error, "code", None)` で読んでください。
+
+## 状態、進捗、ファイル {#status-progress-and-files}
+
+### `report_status(status)` {#report-status-status}
+
+プラグイン全体の状態を設定します。ほかのプラグインからは `self.plugins.list()` で見えます。
+
+```python
+self.report_status({"status": "syncing", "files": 12})
+```
+
+呼ぶたびに dict 全体が置き換わります。`status` の文字列を必ず入れてください。ないと、ほかのプラグインからは `unknown` に見えます。
+
+### `run_update(...)` {#run-update}
+
+現在の実行の進捗を知らせます。「実行」とは、N.E.K.O が記録を残す、一回のエントリー呼び出しのことです。ユーザーは**開発者センター > 実行履歴**で確認できます。
+
+```python
+for index, page in enumerate(pages, start=1):
+    await self.run_update(progress=index / len(pages), step=index, step_total=len(pages))
+    await self._import_page(page)
+```
+
+| 引数（すべて省略可） | 制限 |
 | --- | --- |
-| 小さなキー・バリュー状態 | `[plugin.store]` を有効にして `self.store` を使用 |
-| 構造化された SQLite データ | `[plugin.database]` を有効にして `self.db` を使用 |
-| 任意の永続ファイル | `self.data_path(...)` |
-| 再生成可能なファイル | `self.cache_path(...)` |
-| 他のプラグインに読ませるファイル | `self.shared_path(...)` |
-| 他のプラグインが公開したファイル | `[plugin.shared]` で宣言したうえで `self.shared_path_of("<plugin_id>", ...)` |
+| `progress` | `0.0` から `1.0` までの割合。`50` は拒否されます |
+| `step`、`step_total` | 整数。`step` が `step_total` を超えてはいけません |
+| `stage` | 128 文字まで |
+| `message` | 512 文字まで |
+| `eta_seconds` | 負の数は不可 |
+| `metrics` | dict |
+| `run_id` | 既定は現在の実行 |
+| `timeout` | 既定は `5.0` 秒 |
+
+`ok`、`applied`、`run_id`、`status`、`updated_at` を持つ dict を返します。
+
+すべての呼び出しが「実行」になるわけではありません。`run_update()` と `export_push()` が使えるかどうかは、エントリーの起動元で決まります。
+
+| エントリーの起動元 | 二つのメソッドの動作 |
+| --- | --- |
+| Agent、プラグイン管理画面、[チャットのツールバー](./decorators#quick-action)、[自前の HTML ページ](./static-ui#call-your-plugin-from-the-page) | 使えます |
+| [パネル](./hosted-ui)、[カード](./chat-cards)のボタン | `RuntimeError` を送出します（"run not found"） |
+| タイマー、ライフサイクルフック、チャットツール、ほかのプラグイン | `RuntimeError` を送出します（"run_id is required"） |
+
+エントリーの起動元がいくつもある場合は、エラーを捕まえて、進捗なしで処理を続けてください。
+
+### `export_push(...)` {#export-push}
+
+文章、JSON データ、ファイルを現在の実行に添付します。ユーザーは、その実行の出力から開けます。Agent は読みません。キャラクターに伝えたいことは、エントリーの戻り値に入れてください。
 
 ```python
-from plugin.sdk.plugin import unwrap
-
-unwrap(await self.store.set("last_query", "weather"))
-
-async with unwrap(await self.db.session()) as session:
-    await session.execute(
-        "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT)"
-    )
-    await session.commit()
-```
-
-プラグインの表示文を翻訳する場合は、`plugin.toml` で `[plugin.i18n]` を設定し、各言語の JSON ファイルを追加してから `self.i18n.t(...)` を使います：
-
-```python
-message = self.i18n.t("greeting", name="Alice")
-```
-
-`self.i18n.t(...)` はユーザーの言語に従いません。`locale=` を渡さない場合、プラグインの `default_locale`、その基本言語（例：`fr-CA` なら `fr`）、`en` の順に探し、最後に `default` 引数またはキー名を返します。ホストが登録するユーザー向け文字列（プラグインやエントリーの名前、説明、スキーマのラベル、UI アクションのラベル）には `tr("key", default="...")` を使ってください。こちらはホストがユーザーごとの言語で解決します。
-
-### メソッド
-
-#### `report_status(status: dict) -> None`
-
-プラグインのステータスをホストプロセスに報告します。
-
-```python
-self.report_status({
-    "status": "processing",
-    "progress": 50,
-    "message": "Halfway done..."
-})
-```
-
-#### `push_message(**kwargs) -> PushMessageResult`
-
-v2 schema でホストシステムにメッセージをプッシュします。`visibility` はユーザーのチャットまたは HUD への表示を決め、`ai_behavior` はモデルがメッセージを読むか応答するかを独立して決め、`parts` がテキスト・画像・`ui_action` を運びます。
-
-```python
-result = self.push_message(
-    source="my_feature",
-    visibility=["chat"],       # []、["chat"]、["hud"]、または両方
-    ai_behavior="blind",       # "respond"、"read"、"blind"
-    parts=[{"type": "text", "text": "タスクが完了しました"}],
-    priority=5,
+await self.export_push(
+    export_type="text", text=report, label="レポート", delivery="silent"
 )
-if not result["submitted"]:
-    self.logger.warning("push failed: %s", result.get("reason"))
-```
-
-戻り値はローカル送信の結果（`submitted` / `reason`）だけを示します。2 つの軸の完全なセマンティクス、`parts` の種類、payload と画像のサイズ制限、`ctx.images.upload()`、v1 フィールドの移行は[メッセージ配信](./push-message)を参照してください。
-
-#### `data_path(*parts) -> Path`
-
-プラグインの `data/` ディレクトリ配下のパスを取得します。
-
-```python
-db_path = self.data_path("records.db")
-# → <storage-root>/plugins/<plugin_id>/data/records.db
-```
-
-#### `cache_path(*parts) -> Path`
-
-プラグインの削除可能なキャッシュディレクトリ配下のパスを取得します。
-
-```python
-preview_path = self.cache_path("preview.png")
-# → <storage-root>/plugins/<plugin_id>/cache/preview.png
-```
-
-#### `shared_path(*parts) -> Path`
-
-このプラグインの共有ディレクトリ配下のパスを取得します。ここに置いたファイルは他のプラグインに読ませるためのものです。ディレクトリは自動では作成されず、プラグインが削除されても残ります。ディレクトリ名はプラグイン id に基づきます。id に含まれる小文字の英字、数字、`_`、`-` 以外の文字はディレクトリ名の中でエスケープされるため、パスは必ずこのメソッドから取得してください。
-
-```python
-cities = self.shared_path("cities.json")
-# → <storage-root>/plugin_shared/<plugin_id>/cities.json
-cities.parent.mkdir(parents=True, exist_ok=True)
-```
-
-#### `shared_path_of(plugin_id, *parts) -> Path`
-
-他のプラグインの共有ディレクトリ配下のパスを、読み取り用に取得します。そのプラグインの id が `plugin.toml` の `[plugin.shared] reads` に書かれている必要があり、書かれていなければ `ValidationError`（`code="shared_not_declared"`）が発生します。共有ディレクトリの外に出るパスも拒否されます（`code="shared_bad_path"`）。
-
-```python
-cities = self.shared_path_of("weather", "cities.json")
-# → <storage-root>/plugin_shared/weather/cities.json
-```
-
-これはプラグイン間の取り決めであり、セキュリティ境界ではありません。プラグイン同士はサンドボックスで隔離されていません。取得したファイルは読み取り専用として扱ってください。
-
-#### `register_dynamic_entry(entry_id, handler, ...) -> bool`
-
-実行時にエントリーポイントを登録します（デコレーター経由ではなく）。
-
-```python
-async def greet(name: str = "World", **_):
-    return Ok({"msg": f"Hi {name}"})
-
-self.register_dynamic_entry(
-    entry_id="dynamic_greet",
-    handler=greet,
-    name="Dynamic Greet",
-    description="動的に登録された挨拶",
+await self.export_push(
+    export_type="binary", binary_data=png, mime="image/png", label="グラフ", delivery="silent"
 )
 ```
 
-handler は `async def` 関数である必要があります。登録時は呼び出し可能かどうかしか確認しませんが、handler がコルーチン関数でないエントリーを呼び出すと `Entry must be 'async def'` で失敗します。
+`delivery="silent"` は必ず付けてください。付けないと、`llm_result_fields` を宣言したエントリーでは `ValueError` になります。付けなくてもよいのは、宣言したフィールドがすべてそろった JSON を渡すときだけです。
 
-#### `unregister_dynamic_entry(entry_id) -> bool`
+| `export_type` | 必須の引数 |
+| --- | --- |
+| `"text"` | `text` |
+| `"json"` | `json_data` |
+| `"url"` | `url` |
+| `"binary"` | `binary_data`。最大 256 KiB。`mime` も付けてください |
+| `"binary_url"` | `binary_url`。`mime` も付けてください |
 
-動的に登録されたエントリーを削除します。
+省略できる引数は `label`、`description`、`metadata`、`run_id`、`timeout=5.0` です。`{"export_item_id": ...}` を返します。使える起動元は [`run_update()`](#run-update) と同じです。
 
-#### `list_entries(include_disabled=False) -> list[dict]`
-
-すべてのエントリーポイント（静的 + 動的）を一覧表示します。
-
-#### `enable_entry(entry_id) / disable_entry(entry_id) -> bool`
-
-実行時に動的エントリーを有効化または無効化します。
-
-#### `register_static_ui(directory, *, index_file, cache_control) -> bool`
-
-このプラグインの静的 Web UI ディレクトリを登録します。
+## ほかのプラグインを呼ぶ {#call-another-plugin}
 
 ```python
-self.register_static_ui("static")  # <plugin_dir>/static/index.html を配信
+result = await self.plugins.call_entry("weather:forecast", {"city": "京都"}, timeout=20)
+if isinstance(result, Err):
+    self.logger.warning("天気の呼び出しに失敗しました: %s", result.error.code)
+    return Err(SdkError("天気プラグインから返事がありませんでした"))
+forecast = result.value
 ```
 
-エントリー URL（`/plugin/{plugin_id}/ui` と `/plugin/{plugin_id}/ui/`）は常に `no-store` で返されます。その他のファイル（`/plugin/{plugin_id}/ui/index.html` を直接リクエストした場合を含む）の既定値は `cache_control="no-cache"` です。ブラウザは使用のたびに再検証し、ファイルが変わっていなければホストは `304 Not Modified` を返します（ETag / Last-Modified は更新時刻とサイズから生成）。そのためプラグインを更新すると次回の読み込みから反映されます。（置き換えたファイルのサイズと更新時刻が旧ファイルと同じ場合、たとえば展開ツールが元のタイムスタンプを保持した場合は ETag が変わらず、クライアントは引き続き `304` を受け取ることがあります。その場合はファイルの更新時刻を変えるか、ファイル名を変更してください。）明示的に指定した `cache_control` はそのまま送られます。
+メソッドはすべて `async` で、[`Result`](#results-and-errors) を返します。
 
-#### `include_router(router, *, prefix) -> None`
+| メソッド | `Ok` の値 |
+| --- | --- |
+| `call_entry("plugin:entry", params=None, timeout=10.0)` | エントリーが返したもの |
+| `call_entry_json("plugin:entry", args=None, timeout=10.0)` | 上と同じ。ただし、dict でも `None` でもなければ `Err` |
+| `call_event("plugin:event_type:event_id", params=None, timeout=10.0)`、`call_event_json(...)` | [カスタムイベント](./decorators#custom-event)に対して、上の二つと同じことをします |
+| `call(plugin_id=, event_type=, event_id=, params=None, timeout=10.0)` | 上と同じ。三つの部分を別々に渡します |
+| `list(enabled=None, timeout=5.0)` | dict のリスト：`plugin_id`、`name`、`description`、`version`、`sdk_version`、`status`、`enabled`。`enabled=True` か `False` を渡すと、当てはまるプラグインだけ |
+| `list_ids(enabled=None, timeout=5.0)` | 上と同じ。ID だけのリスト |
+| `get(plugin_id, timeout=5.0)` | そのプラグインの dict、または `None` |
+| `exists(plugin_id, timeout=5.0)` | インストール済みなら `True`。無効になっていることもあります |
+| `require(plugin_id, timeout=5.0)` | dict。インストールされていなければ `Err` |
+| `require_enabled(plugin_id, timeout=5.0)` | 上と同じ。プラグインが無効なときも `Err` |
 
-大規模または機能分割された通常 Plugin を整理するために `PluginRouter` を mount します。
+`timeout` はキーワード引数で渡してください。
 
-各 router クラスはプラグインのクラス属性 `__routers__` にも列挙してください。ホストの静的エントリースキャンはこのリストだけを読みます（[PluginRouter](./router) を参照）。ここに列挙した router クラスに `prefix` を組み合わせないでください。一覧の ID が呼び出せなくなります（[prefix 付き Router](./router#prefixed-routers) を参照）。関連 method は `exclude_router(router_or_name) -> bool`、`get_router(name)`、`list_routers()` です。Router は manifest `[plugin].entry` にはできません。`on_mount` / `on_unmount` はホストから呼ばれないため、オーバーライドしないでください。
+- **値**：相手のエントリーが `Ok(data)` を返すと、`data` が届きます。`self.finish(data=...)` を返すと、`finish()` が作ったオブジェクトが丸ごと届き、データは `result.value["data"]` に入っています。
+- **時間**：何を渡しても、一回の呼び出しは最長 60 秒です。エントリーの中では、自分のエントリーの時間が切れたときにも終わります。もっと長くかかる処理では、相手のエントリーがすぐに結果を返し、残りはあとで知らせるようにします。
+- **待機**：[オンデマンドで起動する](./runtime-model#start-on-demand)プラグインは、呼び出されると起動します。
+- **有効でも、動いているとは限りません**：今動いているかどうかは `status` でわかります。呼び出しが届くまでに変わることもあるので、呼び出しのエラーは必ず処理してください。
 
-#### Hosted/static UI と list action
+| `result.error.code` | 意味 |
+| --- | --- |
+| `PLUGIN_NOT_FOUND` | インストールされていないか、オフになっています |
+| `PLUGIN_NOT_READY`、`PLUGIN_UNAVAILABLE` | クラッシュした、ちょうどスリープに入るところだった、呼び出し中に停止した、のどれかです。時間をおいて試してください |
+| `PLUGIN_EXECUTION_FAILED` | エントリーが `Err` を返した、例外を送出した、存在しない、のどれかです。理由はメッセージに入っています。相手のプラグインが付けた `code` は渡されません |
+| `PLUGIN_OUTPUT_SCHEMA_VIOLATION` | 結果が[出力契約](./entries#output-contract)に反しています |
+| `DEADLINE_EXCEEDED` | 時間切れ |
+| `BUSY` | 同時の呼び出しが多すぎます |
+| `CALL_DEPTH_EXCEEDED` | プラグインからプラグインへの呼び出しが、16 段を超えて重なりました。たいていは、プラグイン同士が循環して呼び合っています |
+| `PLUGIN_PERMISSION_DENIED` | ユーザーが[権限](./permissions#handle-a-refusal)を拒否しました |
+| `None` | 呼び方が間違っています。参照が `plugin:entry` の形ではない、`timeout` が 0 以下、`_json` 付きの呼び出しが dict 以外を受け取った、のどれかです |
+| その他のコード | 呼び出しが相手に届きませんでした |
 
-Hosted TSX は exported `ui` namespace と manifest surface を使います。日本語 mirror は未整備のため [English Hosted UI](/plugins/hosted-ui) を参照してください。legacy static UI は `register_static_ui(...)`、list-row action は `set_list_actions(...)`、`register_list_action(...)`、`clear_list_actions()`、`get_list_actions()` で管理します。
-
-#### LLM tool method
-
-`register_llm_tool(...)`、`unregister_llm_tool(name)`、`list_llm_tools()` は `@llm_tool` の imperative API です。conversation-time tool を登録し、user-plugin Agent entry とは別です。同期版は送りっぱなしです。`await register_llm_tool_async(...)` と `await unregister_llm_tool_async(name)` は `main_server` の実際の応答（`ok`、role ごとの結果、`error`）を返し、プラグイン側の登録をそれに合わせます。[LLM Tool Calling](./tool-calling) を参照してください。
-
-#### `run_update(**kwargs) -> object` (async)
-
-長時間実行中の操作中にホストに更新を送信します。
-
-#### `export_push(**kwargs) -> object` (async)
-
-エクスポートデータをホストにプッシュします。
-
-#### `finish(**kwargs) -> Any` (async)
-
-タスク完了をホストに通知します。
-
-### 返信制御
-
-`finish()` は `delivery` パラメータ（`"proactive"`（既定）/ `"passive"` / `"silent"`）で、結果をメイン AI のコンテキストに入れるか、キャラクターにすぐ話させるかを制御します。`reply=True/False` は非推奨のブール別名です。`delivery` が効くのは、Agent がエントリを直接呼んだ場合です。task agent がエントリを呼んだ場合、結果は task agent に返り、ユーザーへの伝え方はその用件自体の設定に従います。
-
-```python
-# 通常：キャラクターが結果を報告する
-return await self.finish(data={"summary": "完了"})
-
-# サイレント：結果は記録されるがキャラクターは話さない
-return await self.finish(data={"summary": "完了"}, delivery="silent")
-```
-
-3 つのモードの違い、`result_kind` による結果セマンティクス、`{MASTER_NAME}` / `{LANLAN_NAME}` ロールプレースホルダーは[メッセージ配信](./push-message)を参照してください。
-
-### LLM 結果フィールドフィルタリング
-
-`@plugin_entry`（静的エントリ）または `register_dynamic_entry()`（動的エントリ）の `llm_result_fields` パラメータを使用して、モデルが参照できる結果フィールドを制御します。直接呼び出しではメイン LLM、task agent からの呼び出しではその task agent が対象です。リストにないフィールドはプロンプトから除外されますが、Run の結果には残ります。エントリがフィールドを宣言しない場合にモデルへ何が渡るかは、[エントリーとパラメーター](./entries)の「Agent が entry を呼ぶとき」を参照してください。
-
-```python
-# 静的エントリ
-@plugin_entry(llm_result_fields=["summary"])
-async def search(self, query: str):
-    return await self.finish(data={"summary": "3件の結果", "raw_results": [...]})
-
-# 動的エントリ
-self.register_dynamic_entry(
-    entry_id="my-tool",
-    handler=handler,
-    llm_result_fields=["summary"],
-)
-```
-
-### 出力契約
-
-`@plugin_entry` または `register_dynamic_entry()` の `output_schema` で戻り値の JSON Schema を宣言します。入力と対称です。静的エントリーで戻り値の型注釈が Pydantic モデルなら自動で推論され、返したデータは実行時にモデルで検証されます（`params` と同じ）。明示した `output_schema` の dict（動的エントリーはすべてこれ）は公開されるだけで、検証されません（`input_schema` と同じ）。デフォルトでは合わない場合にプラグインログへ警告するだけで（頻度制限あり）、`strict_output=True` なら呼び出しは `PLUGIN_OUTPUT_SCHEMA_VIOLATION` で失敗します。ログとエラーに含まれるのはフィールドのパスとエラーの種類だけです。詳しくは[エントリーとパラメーター](./entries)の「出力契約」を参照してください。
-
-```python
-self.register_dynamic_entry(
-    entry_id="my-tool-described",
-    handler=handler,
-    output_schema={"type": "object", "required": ["summary"]},  # 公開のみ、検証しない
-)
-```
-
----
-
-## Result 型: Ok / Err
-
-SDK は例外の代わりに、Rust にインスパイアされた Result 型をエラーハンドリングに使用します。
-
-```python
-from plugin.sdk.plugin import Ok, Err, unwrap, unwrap_or
-
-# 成功を返す
-return Ok({"data": result})
-
-# エラーを返す
-return Err(SdkError("something went wrong"))
-
-# 結果を消費する
-result = await self.plugins.call_entry("other:do_stuff")
-if isinstance(result, Ok):
-    data = result.value
-else:
-    error = result.error
-    self.logger.error(f"Call failed: {error}")
-
-# ヘルパー関数
-value = unwrap(result)           # Err の場合は例外を発生
-value = unwrap_or(result, None)  # Err の場合はデフォルト値を返す
-```
-
----
-
-## Plugins（プラグイン間呼び出し）
-
-`self.plugins` 経由でアクセスします。
-
-```python
-# すべてのプラグインを一覧表示
-result = await self.plugins.list()
-
-# 有効なプラグインのみを一覧表示
-result = await self.plugins.list(enabled=True)
-
-# プラグイン ID を取得
-result = await self.plugins.list_ids()
-
-# プラグインが存在するか確認
-result = await self.plugins.exists("other_plugin")
-
-# 他のプラグインのエントリーポイントを呼び出す
-result = await self.plugins.call_entry("other_plugin:do_work", {"key": "value"})
-
-# JSON オブジェクトレスポンスを保証して呼び出す
-result = await self.plugins.call_entry_json("other_plugin:get_data")
-
-# プラグインが存在し有効であることを要求する
-result = await self.plugins.require_enabled("dependency_plugin")
-```
-
-すべてのメソッドは `Result` 型を返します — `.value` を使用する前に `isinstance(result, Ok)` で確認してください。
-
-### 呼び出し元：`ctx.call_chain`
-
-`self.ctx.call_chain` は、現在の呼び出しがどこから来たかを示す読み取り専用のビューです。ホストが自身の記録から作るもので、プラグインは読むだけです。書き換えてもホストには影響しません。
+### 誰が呼んだか：`ctx.call_chain` {#who-called-you-ctx-call-chain}
 
 ```python
 chain = self.ctx.call_chain
-chain.callers        # ここまで呼び出してきたプラグイン ID（根が先頭）。ホストが直接呼んだ場合は ()
-chain.origin.kind    # "run"、"chat_tool"、"chat_hook"、"ui_action"、"plugin_self"、"system" のいずれか
-chain.origin.ref     # run ID などの識別子。メッセージ本文は含みません
-chain.hops           # 各ステップの (plugin_id, event_type, event_id)
-chain.rights         # チェーン上のすべてのプラグインがユーザーに承認されている権限
-chain.rights_known   # ホストが示さなかった場合は False（後述）
-chain.allows("plugin_sdk.main_agent.memory:read")
+chain.callers        # ここまでに通ったプラグインの ID。最初のものが先頭。なければ ()
+chain.origin.kind    # "run"、"chat_tool"、"chat_hook"、"ui_action"、"plugin_self"、"system" のどれか
+chain.origin.ref     # 実行 ID などの ID、または None
+chain.depth          # 自分より前の段数
+for hop in chain.hops:  # すべての段。最後が自分のプラグイン
+    self.logger.info("%s %s", hop.plugin_id, hop.event_id)
 ```
 
-- `None` になることはありません。呼び出しの外（タイマー、エントリが戻った後も動いているバックグラウンドタスク）では、自分のプラグインだけを含むチェーンになり、`rights_known=False` です。
-- `rights` には `plugin_sdk.main_agent.memory:read` のような権限 ID が入ります。1 バージョンの間は旧名（`memory.read`、`conversations.read`、`messages.push`）も併せて入り、`allows()` はどちらの形式も受け付けます。
-- `allows()` は参考情報です。権限が不明なときは常に `False` を返すため、「持っていない」と「わからない」はどちらも `False` になります。区別するには `rights_known` を見てください。各利用の可否はホストが判定します。ここで `False` でもホストが拒否するとは限らず、`True` も呼び出しが配送された時点のスナップショットです。
-- 素の `threading.Thread`、独自のスレッドプール、独自の executor を渡した `loop.run_in_executor` に渡した処理は呼び出しコンテキストを失い、ホストからはプラグインが自発的に行ったリクエストとして扱われます。`asyncio.to_thread` は保持します。独自のスレッドでは `contextvars.copy_context().run(...)` で処理を包んでください。
-- `loop.run_in_executor(None, ...)` も保持しますが、プラグインランタイムがコードを実行するイベントループ上に限ります。ランタイムがそのループのデフォルト executor をコンテキストをコピーするものに置き換えているためです。自分で作成したイベントループ上や、デフォルト executor を置き換えた後ではコンテキストを失います。`neko-plugin check` は `run_in_executor(None, ...)` がどのイベントループ上で動くかを区別できないため、この呼び出しはスキャンで見通せない箇所として表示せず、代わりに `asyncio.new_event_loop`、`asyncio.Runner`、`set_default_executor` を表示します。それ以外の方法で独自のループを用意する場合（コード内で `asyncio.run` を呼ぶなど）は表示されません。
-- 旧来の `plugin.sdk.shared.runtime.call_chain`（1 つのプラグインプロセス内の呼び出しだけを追跡）とは別物です。
+- `None` になることはありません。タイマーなど、呼び出しの外では、自分のプラグインだけが入っています。
+- `chain.allows("plugin_sdk.main_agent.memory:read")` は、呼び出しチェーン上のすべてのプラグインがこの[権限](./permissions)を持っているかを返します。これは目安で、最終的な判定ではありません。情報がないときも `False` になります。そのときは `chain.rights_known` も `False` です。
+- `asyncio.to_thread` ではチェーンが引き継がれます。自分で作ったスレッドやエグゼキューターでは失われ、そこからの要求は自分のプラグインだけが出したものとして扱われます。引き継ぐには、エントリーの中で `context = contextvars.copy_context()` を呼び、`threading.Thread(target=context.run, args=(work,))` でスレッドを始めます。
+- チェーンは呼び出しと一緒に終わります。エントリーが値を返したあとも続くバックグラウンドタスクからは、自分のプラグインしか見えません。
 
-ホストはプラグイン間呼び出しと能力の利用を監査用に記録します（識別子と能力名のみで、引数・戻り値・メッセージ本文は記録しません）。設計：[`docs/design/plugin-call-chain.md`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/plugin-call-chain.md)。
+## 記憶 {#memory}
 
----
+記憶は、ユーザーの個人的なデータです。[`[permissions]`](./permissions) で `plugin_sdk.main_agent.memory:read` を宣言し、読んだ内容は絶対にログに書かないでください。
 
-## PluginStore（永続ストレージ）
+| 知りたいこと | 使うもの |
+| --- | --- |
+| ある話題についてキャラクターが覚えていること（リスト） | `MemoryClient(self.ctx).search()` |
+| 同じ内容を、そのままプロンプトに入れられる文章で | `self.ctx.query_memory()` |
+| 過去一時間にユーザーが言ったこと | `self.bus.memory.get()` |
 
-`self.store` 経由でアクセスします（ホストがプラグイン構築時に事前生成して注入するため、自分でインスタンス化する必要はありません）。`plugin.toml` の `[plugin.store]` で `enabled = true` にしない限り無効で、無効の間は `set()` は何も保存せず、`get()` はデフォルト値を返します。
-
-`PluginStore` のすべてのメソッドは `Result` を返すため、`unwrap_or(...)` で展開してください。
+```toml
+# plugin.toml
+[permissions.ask]
+"plugin_sdk.main_agent.memory:read" = { reason = "以前キャラクターに話したことを調べます" }
+```
 
 ```python
-unwrap_or(await self.store.set("key", {"count": 42}), None)
-value = unwrap_or(await self.store.get("key"), None)  # → {"count": 42}
+from plugin.sdk.plugin import (
+    Err,
+    MemoryClient,
+    MemoryTarget,
+    NekoPluginBase,
+    Ok,
+    SdkError,
+    neko_plugin,
+    plugin_entry,
+)
+
+
+@neko_plugin
+class RecallPlugin(NekoPluginBase):
+    @plugin_entry(
+        id="recall",
+        description="ある話題について、キャラクターが覚えていることを調べます。",
+        llm_result_fields=["memories"],
+    )
+    async def recall(self, topic: str, _ctx: dict | None = None, **_):
+        character = (_ctx or {}).get("lanlan_name")
+        if not character:
+            return Err(SdkError("キャラクターから頼まれたときだけ使えます"))
+        found = await MemoryClient(self.ctx).search(
+            target=MemoryTarget.private(character),
+            query=topic,
+        )
+        if isinstance(found, Err):
+            return found
+        memories = "\n".join(hit.text for hit in found.value.items)
+        return Ok({"memories": memories or "何も見つかりませんでした。"})
 ```
 
----
+### `MemoryClient` {#memoryclient}
 
-## SystemInfo
+`await search(*, target, query=None, time=None, language=None, budget_ms=None, timeout=5.0)`
 
-`self.system_info` 経由でアクセスします。これらのメソッドはいずれも `Result` を返すため、`unwrap_or(...)` で展開してください。
+- `query` と `time` のどちらか、または両方を渡します。`time` は年、月、日、時、または範囲で、`"2026"`、`"2026-05"`、`"2026-05-01"`、`"2026-05-01T14"`、`"2026-05-01/2026-05-07"` のように書きます。読み取れない値だと `query` だけが使われます。そのとき `query` もなければ、空のリストが返ります。
+- `budget_ms` は検索にかける時間の上限です。使い切ると、キーワード検索の結果だけが返ります。
+- `language` は `"en"` のようなコードです。省略すると、キャラクターの言語が使われます。
+- `Ok` には `MemorySearchResult` が入っていて、`items`、`candidates_total`、`elapsed_ms` を持ちます。各項目は `MemoryHit` で、`id`、`text`、`kind`、`entity`、`subject`、`retrieval_score`、`created_at`、`event_start_at`、`event_end_at` を持ちます。
+
+`await get_persona(*, target, timeout=5.0)`
+
+- `Ok` には `MemoryPersona` が入っています。`sections` の各要素は `entity` と `entries` を持ち、`entries` の各項目は `id`、`text`、`source`、`protected`、`suppressed` を持ちます。
+- `MemoryTarget.private()` のターゲットだけで使えます。
+
+| ターゲット | 誰についての記憶か |
+| --- | --- |
+| `MemoryTarget.private(character)` | キャラクターとユーザー |
+| `MemoryTarget.scoped(character, [subject, ...])` | グループチャットに関する対象。一つから八つまで：`MemorySubject.group_chat(platform, conversation_id)`、`MemorySubject.participant(platform, actor_id)`、`MemorySubject.group_participant(platform, conversation_id, actor_id)` |
+
+| `error.code` | 意味 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 引数が間違っているか、`query` も `time` もありません |
+| `CAPABILITY_UNAVAILABLE` | できない操作です。たとえば、グループに対する `get_persona()` |
+| `MEMORY_NOT_READY`、`MEMORY_UNAVAILABLE` | 記憶の機能がまだ起動中か、動いていません |
+| `MEMORY_TIMEOUT` | 時間切れ |
+| `BUSY` | 記憶への同時の要求が多すぎます |
+| `PLUGIN_PERMISSION_DENIED` | ユーザーが拒否しました。[拒否に対処する](./permissions#handle-a-refusal)を参照 |
+| `MEMORY_REQUEST_TOO_LARGE`、`MEMORY_RESPONSE_TOO_LARGE` | 1 MiB を超えました |
+| `MEMORY_` で始まるほかのコード | 読み取りに失敗しました |
+
+### `query_memory` {#query-memory}
 
 ```python
-config = unwrap_or(await self.system_info.get_system_config(), {})
-settings = unwrap_or(await self.system_info.get_server_settings(), {})
-python_env = unwrap_or(await self.system_info.get_python_env(), {})
+answer = await self.ctx.query_memory(character, "好きな食べ物", timeout=5.0)
+text = answer["result"]
 ```
 
----
+最初の引数はキャラクターの名前です（SDK での引数名は `bucket_id` です）。`text` は番号付きのリストで、キャラクターのプロンプトの言語で書かれています。当てはまるものがなければ `""` です。エラーには `MEMORY_QUERY_NOT_READY` や `MEMORY_QUERY_UNAVAILABLE` のような `code` があります。
 
-## PluginContext (ctx)
-
-`ctx` オブジェクトは構築時にホストにより注入されます。
-
-| プロパティ | 型 | 説明 |
-|----------|------|------|
-| `ctx.plugin_id` | `str` | プラグイン識別子 |
-| `ctx.config_path` | `Path` | `plugin.toml` へのパス |
-| `ctx.logger` | `Logger` | ロガーインスタンス |
-| `ctx.bus` | `SdkBusContext` | host state の read/watch facade |
-| `ctx.metadata` | `dict` | `__init__` に渡される元の `ctx` には `metadata` 属性がありません（読むと `AttributeError`）。ラップ後の `self.ctx.metadata` は `{}` を返します。設定は `await self.config.dump()` で読みます |
-
-### Bus と Memory
-
-async entry 内では、local list 操作より先に `get()` を await します。
+### ユーザーの最近の言葉 {#recent-words-of-the-user}
 
 ```python
-events = await self.bus.events.get(plugin_id=self.plugin_id, max_count=50)
-recent = events.filter(priority_min=1).sort(by="timestamp", reverse=True).limit(20)
-
-records = await self.bus.memory.get(bucket_id="default", limit=20)
+records = await self.bus.memory.get(bucket_id=character, limit=20)
+words = [record.payload["content"] for record in records]
 ```
 
-list surface は `filter` / `where`、`sort`、`limit`、`watch` です。callable の `filter(predicate)`、`where(predicate)`、`sort(key=...)` は local-only です。replayable な watcher chain では structured `filter(field=value, ...)` と `sort(by=...)` を使います。`watch()` を使えるのは `messages`、`events`、`lifecycle` だけで、`conversations`、`memory`、`frames` は read-only snapshot です。watcher subscription は `add`、`del`、`change` のみ受け付けます。
+- `bucket_id` はキャラクターの名前です。`"default"` にすると、すべてのキャラクターが対象になります。
+- `bucket_id` ごとに、過去一時間の入力を最新の 200 件まで保持します。文字で打ったものも、声で話したものも含みます。受け取れるのは新しいほうから `limit` 件で、いちばん新しいものが最後に並びます。N.E.K.O を閉じると何も残りません。
+- レコードにあるのは `payload` だけです。中身は `content`、`lanlan`（キャラクター）、`is_voice`、`_ts`（Unix 時刻）、`event_id`、`type`、`source` を持つ dict です。
 
-【アクセス範囲】これらの store は共有で、読み取りは plugin 単位で制限されません：有効化されたどの plugin も `conversations` と `frames` を読めます。user 由来のものも、他の plugin 由来の turn や画像も含みます。host が既に model へ送った内容が広がるわけではありません（session が送らなかった frame はここにも現れません）が、**誰が見られるか**は広がります——model provider から、user が有効にしたすべての plugin へ。plugin を install することはその可視性を与えることだと考えてください。これらを読む plugin は、その旨を自分の説明に書いてください。
+これはキャラクターの長期記憶ではありません。新しいメッセージに反応したいときは[会話](#conversations)を使ってください。
 
-`bus.memory` に入るのは、件数制限付きでメモリ上に保持される最近のユーザー発話イベント（TTL は 1 時間）です。キャラクターの永続的な facts、reflections、persona とは別物です。`ctx.query_memory(...)` は組み込みの `recall_memory` ツールと同じハイブリッド recall をキャラクターの private メモリに対して実行し、`{"result": text}` を返します。`text` はキャラクターのプロンプト言語でレンダリングされた、番号付き・token 予算付きのヒット一覧で、関連するものがなければ空文字列です。
+## 会話 {#conversations}
 
-### Frames
+`self.bus.conversations_v2` で、話された内容を読んだり、新しい発言があったときに通知を受け取ったりできます。`plugin_sdk.main_agent.conversations:read` を宣言してください。ウォッチャーは、ユーザーがプラグインを使っていない間も動くので、`background = true` が必要です。
 
-`bus.frames` には、host が model provider にすでに送った直近数枚の frame が入ります。provider が実際に受け取ったバイト列そのものです。
+```toml
+[permissions.ask."plugin_sdk.main_agent.conversations:read"]
+reason = "あなたが送ったメッセージの数を数えます"
+background = true
+background_reason = "メッセージが届くのは、プラグインを使っているときではなく、チャットをしているときだからです"
+```
+
+```python
+from plugin.sdk.plugin import NekoPluginBase, Ok, lifecycle, neko_plugin, plugin_entry
+
+
+@neko_plugin
+class MessageCounterPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.count = 0
+        self._watcher = None
+
+    @lifecycle(id="startup")
+    async def startup(self, **_):
+        watcher = self.bus.conversations_v2.watch(role="user")
+
+        @watcher.subscribe(on="record")
+        async def on_message(message):
+            self.count += 1
+
+        await watcher.start()
+        self._watcher = watcher
+
+    @lifecycle(id="shutdown")
+    async def shutdown(self, **_):
+        if self._watcher is not None:
+            await self._watcher.stop()
+
+    @plugin_entry(
+        id="message_count",
+        description="プラグインが起動してからユーザーが送ったメッセージの数を答えます。",
+        llm_result_fields=["count"],
+    )
+    async def message_count(self, **_):
+        return Ok({"count": self.count})
+```
+
+### メッセージを読む {#read-messages}
+
+読めるのは、N.E.K.O を起動してからのメッセージだけです。
+
+| メソッド | 戻り値 |
+| --- | --- |
+| `await get(*, character=None, role=None, kind=None, input_source=None, origin_kind=None, max_count=50, order="asc", since_ts=None, timeout=5.0)` | `ConversationMessage` のリスト。最大 1000 件。`order="desc"` で新しい順になります |
+| `await get_message(message_id, *, timeout=5.0)` | そのメッセージ、または `None` |
+| `await get_reply(reply_id, *, timeout=5.0)` | `ReplyDetail`、または `None`。約 10 分間残ります |
+| `await get_interaction(input_id, *, timeout=5.0)` | `input` と `replies` を持つ `InteractionDetail`、または `None`。ユーザーの入力一つと、それへの返信をまとめたものです。約 10 分間残ります |
+
+`ConversationMessage` には次のフィールドがあります。
+
+| フィールド | 値 |
+| --- | --- |
+| `id` | メッセージの ID |
+| `character` | キャラクターの名前 |
+| `role` | `"user"`、`"assistant"`、`"instruction"`（キャラクターに話をさせるための、画面に出ない文章）、`"unknown"` のどれか |
+| `kind` | たとえば `"user_message"`、`"assistant_message"`、`"proactive_reply"`、`"proactive_instruction"` |
+| `text` | 文章、または `None` |
+| `input_source` | ユーザーのメッセージなら `"text"` か `"voice"`、それ以外は `"unknown"` |
+| `input_id`、`reply_id` | 入力とその返信の対応を示します。`None` のこともあります |
+| `origin` | 返信がどこから来たか（`kind`、`is_proactive`、`plugin_id`、`task_id`）、または `None` |
+| `observed_at`、`occurred_at` | 秒単位の Unix 時刻。`occurred_at` は `None` のこともあります |
+
+### 新しいメッセージを追う {#follow-new-messages}
+
+`watch(*, character=None, role=None, kind=None, input_source=None, origin_kind=None, view_limit=None)` はウォッチャーを返します。先にコールバックを登録し、それから `await watcher.start()` を呼びます。終えるときは `await watcher.stop()` です。
+
+| `subscribe(on=...)` | いつ | コールバックが受け取るもの |
+| --- | --- | --- |
+| `"record"` | 新しいメッセージが来たとき | `ConversationMessage` |
+| `"message.updated"` | メッセージが訂正されたとき | `ConversationMessage` |
+| `"change"` | 開始時に一度、その後は最新のメッセージ（`view_limit` 件。既定は 50）が変わるたび | `current`、`added`、`updated`、`removed` と、`"initial"` か `"update"` が入る `reason` を持つ `ConversationChange` |
+| `"input.submitted"` | ユーザーが何か送ったとき。キャラクターはまだ答えていません | `InputSubmittedEvent`。その `submission` は `id`、`character`、`text`、`input_source`、`observed_at` を持ちます |
+| `"reply.started"`、`"reply.updated"`、`"reply.closed"` | キャラクターの返信が始まったとき、変わったとき、終わったとき | `ReplyEvent`。その `reply` は `ReplyDetail` で、`id`、`input_id`、`text`、`text_state`、`close_reason`、`playbacks` などを持ちます |
+| `"playback.started"`、`"playback.stopped"` | キャラクターの声が始まったとき、止まったとき | `reply_id`、`state`、`stop_reason` などを持つ `PlaybackDetail` |
+
+- コールバックは `def` でも `async def` でもかまいません。中で例外が出てもログに残るだけで、ウォッチャーは止まりません。
+- 一つのコールバックは、イベントを順番に処理します。遅すぎると、待っているイベントが古いものから捨てられます。その数は `watcher.dropped` でわかります。
+- `start()` のあとで `subscribe()` を呼ぶと `RuntimeError` になります。イベントに合わない絞り込み条件は `ValueError` になります。たとえば `role="user"` と `"reply.started"` の組み合わせです。
+- 停止中やスリープ中のプラグインには何も届きません。
+
+## メッセージバス {#message-bus}
+
+`self.bus` では、N.E.K.O のほかの部分が何をしているかもわかります。できるのは読むことと監視することです。何かを送りたいときは、[`push_message`](./push-message) を使うか、[ほかのプラグインを呼んで](#call-another-plugin)ください。
+
+| `self.bus.` | 内容 | `type`、`timestamp`、`plugin_id` 以外のフィールド |
+| --- | --- | --- |
+| `messages` | プラグインが `push_message` で送ったもの | `content`（テキストの部分、または `None`）、`source`、`priority`、`metadata`、`message_id` |
+| `events` | Agent、プラグイン管理画面、チャットのツールバー、HTML ページからのエントリー呼び出し。パネルやほかのプラグインからの呼び出しは入りません。`type` は `"plugin_triggered"` です | `entry_id`、`args`、`event_id` |
+| `lifecycle` | プラグインの起動と停止。`type` は、たとえば `"plugin_started"`、`"plugin_stopped"`、`"plugin_idle_frozen"`、`"plugin_deleted"` | `lifecycle_id`、`detail`（一部のイベントに付く追加情報の dict。なければ `None`） |
+| `frames` | 最近 AI モデルに送られた画像 | [フレーム](#frames)を参照 |
+| `conversations` | [会話](#conversations)の古い形 | `conversations_v2` を使ってください |
+
+```python
+records = await self.bus.lifecycle.get(max_count=50)
+started = records.filter(type="plugin_started").sort(by="timestamp", reverse=True).limit(10)
+names = [record.plugin_id for record in started]
+```
+
+`await get(plugin_id=None, max_count=50, since_ts=None, timeout=5.0)` は、新しいほうから `max_count` 件のレコードをリストで返します。上限は 1000 件です。並び順は引数によって変わるので、順番が大事なら `sort()` を使ってください。N.E.K.O を閉じると何も残りません。リストでは次の操作ができます。
+
+- `filter(type=..., plugin_id=..., source=..., kind=..., priority_min=..., since_ts=..., until_ts=...)`。時刻は秒単位の Unix 時刻です。`type`、`plugin_id`、`source`、`kind` は、`type_re="^plugin_st"` のように `_re` を付けると正規表現になります。`content_re` は内容を検索します。
+- `filter(function)` か `where(function)`。それ以外の条件に使います。
+- `sort(by="timestamp", reverse=True)`、`limit(10)`、`count()`、`dump()`、`for record in records`、`records[0]`。
+
+`messages`、`events`、`lifecycle`、`frames` に権限は要りません。どのプラグインでも読めます。個人的な内容が入っていることもあります。プラグインで読む場合は、説明文にそう書いてください。
+
+### 変化を監視する {#watch-for-changes}
+
+監視できるのは `messages`、`events`、`lifecycle` だけです。
+
+```python
+import asyncio
+
+from plugin.sdk.plugin import NekoPluginBase, Ok, lifecycle, neko_plugin, plugin_entry
+
+
+@neko_plugin
+class StartLogPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.started = []
+        self._watcher = None
+
+    @lifecycle(id="startup")
+    async def startup(self, **_):
+        records = await self.bus.lifecycle.get(max_count=50)
+        watcher = records.filter(type="plugin_started").watch()
+
+        @watcher.subscribe(on="add")
+        def on_started(delta):
+            self.started.extend(record.plugin_id for record in delta.added)
+
+        await asyncio.to_thread(watcher.start)
+        self._watcher = watcher
+
+    @lifecycle(id="shutdown")
+    async def shutdown(self, **_):
+        if self._watcher is not None:
+            await asyncio.to_thread(self._watcher.stop)
+
+    @plugin_entry(
+        id="started_plugins",
+        description="このプラグインよりあとに起動したプラグインを一覧にします。",
+        llm_result_fields=["plugins"],
+    )
+    async def started_plugins(self, **_):
+        return Ok({"plugins": ", ".join(self.started) or "なし"})
+```
+
+- **`start()` と `stop()` はブロッキング呼び出しです**。必ず `asyncio.to_thread` で実行してください。`async def` の中で直接呼ぶと、`start()` は `RuntimeError` になります。
+- リストは、`get()`、上に挙げた引数の `filter()`、`sort(by=...)`、`limit()` だけで作ってください。`filter(function)`、`where(...)`、`sort(key=...)` のあとで `watch()` を呼ぶと `TypeError` になります。
+- `on` は `"add"`、`"del"`、`"change"` のどれかです。`"change"` は、追加と削除のどちらでも呼ばれます。
+- コールバックは普通の関数にしてください。`async def` で書いても `await` されません。コールバックはイベントループ上で動くので、短く済ませてください。中で出た例外は、ログにも残らず消えます。
+- `delta.added` には新しいレコード、`delta.current` にはリスト全体が入ります。
+
+### フレーム {#frames}
+
+`self.bus.frames` には、AI モデルが最近受け取った画像が数枚入っています。既定は 4 枚です。新しい画像を要求することはできません。
 
 ```python
 frames = await self.bus.frames.get(max_count=4)
 latest = frames.sort(by="timestamp", reverse=True).limit(1)
 ```
 
-プラグインから撮影を要求することはできません。session 側の throttle や delivery-mode fence で落ちた frame は provider に送られていないので、ここにも現れません。
+| フィールド | 値 |
+| --- | --- |
+| `frame_id` | ID。すでに見たフレームを飛ばすのに使います |
+| `image_base64`、`mime` | 画像。たいていは JPEG |
+| `source` | `screen`、`camera`、`user`、`plugin`、`callback`、`proactive`、`unknown` のどれか |
+| `captured_at` | 秒単位の Unix 時刻 |
+| `lanlan_name`、`turn_id`、`generation` | キャラクターと、会話のどこで送られたか |
+| `metadata` | ツールが返した画像なら `{"tool_name": ...}` |
 
-**これは log でも queue でもありません。** frame は 4 箇所で意図的に捨てられます。message plane の PUB socket は slow joiner と high-water mark で落としますし、host 側の publish は non-blocking、送信 queue は上限付きで遅れ始めた時点で frame を拒否し、store 自体も数枚しか保持しません（`NEKO_MESSAGE_PLANE_FRAMES_STORE_MAXLEN`、2-8 に丸められ、既定は 4）。「すべての frame」を polling したり、一度読めた frame がまだ残っていると考えたりすると間違います。
+- どのフレームも、抜けていることがあります。全部見られることも、同じものをもう一度取り出せることも、当てにしないでください。
+- テキストチャットでは、ユーザーが共有したものはすべて `source` が `user` になります。画面、カメラ、送った画像のどれでも同じです。音声チャットでは `screen` と `camera` が区別されます。
+- `plugin` は、プラグインがモデルに渡した画像という意味です。ユーザーが見ているものを示すわけではありません。
 
-各 record は `image_base64`（1 部のみ。読める raw bytes の複製はありません）、`mime`、`source`、`captured_at`、`turn_id`、`generation`、`frame_id`、`metadata` を持ちます。`source` は host がその frame に割り当てた channel です：`screen`、`camera`、`plugin`、`callback`、`proactive`、`user`、そして turn が組み換えられ host が判断できなくなった場合の `unknown` です。`screen` と `camera` がこの 2 つの live channel を区別するのは音声経路だけです。text mode では user が共有するすべての frame——共有画面、camera の静止画、drag & drop した写真——が区別を保たない 1 本の queue を通るため、`user` として報告されます。両方の mode で「user が character に見せたもの」が欲しい場合は `user` で絞り込んでください。重複排除は `frame_id` で行ってください。`generation` は常時取得される frame の順序を表すだけで、単発の cue 画像では進まないため、2 つの record が同じ値を持ち得ます。
+## テキストの多言語対応 {#text-in-several-languages}
 
-tool が返した画像も、それを載せた後続 request に応答があった時点でこの bus に載ります。その frame は `source="plugin"`、`metadata` は `{"tool_name": "..."}` です。tool は base64 で最大 2 MiB まで返せます。配信予算（500 KiB）を超えたものは、model 向け画像と同じ profile（JPEG、最大 1280x720）で host が再エンコードするので、message plane の record 上限に収まり、model にも この bus にも届きます。その場合 record の `mime` は tool が PNG を返していても `image/jpeg` になり、tool result には再エンコードされた旨の model から見える注記が付きます。再エンコードしても収まらない画像は、専用の警告とともに落とされます。pixel より先に `source` を読んでください。`plugin` の frame は何らかの plugin がモデルに渡した media であり（自分のものとは限りません）、ユーザーがキャラクターに共有した画面ではありません。
+[`[plugin.i18n]`](./plugin-toml#plugin-i18n) を設定し、言語ごとの JSON ファイルをフォルダーに置きます。テキストの使い方は二通りあります。
 
-### 優先度レベル
+| | `tr("greeting", default="こんにちは")` | `self.i18n.t("greeting", name="Alice")` |
+| --- | --- | --- |
+| 使う場所 | デコレーターと `ui` のラベル：名前、説明、ボタン | 自分のコードの中 |
+| 言語 | ユーザーの言語 | `locale=` で渡した言語。省略するとプラグインの `default_locale` |
+| 戻り値 | N.E.K.O があとでテキストに置き換える参照 | 完成したテキスト |
 
-| 範囲 | レベル | 用途 |
-|------|--------|------|
-| 0-2 | 低 | 情報メッセージ |
-| 3-5 | 中 | 一般的な通知 |
-| 6-8 | 高 | 重要な通知 |
-| 9-10 | 緊急 | 即座の対応が必要 |
+`self.i18n.t()` は、ユーザーの言語を知りません。`locale`、`default_locale`、`en` の順に探します。最初の二つは、基本言語でも探します（`fr-CA` なら `fr`）。中国語の場合は、どの種類でも `zh-CN` も試します。どれにも見つからなければ、`default=` の値か、キーそのものが返ります。テキストの中の `{name}` は、引数 `name` の値に置き換わります。
+
+## プラグインのメニューに項目を足す {#actions-in-the-plugin-menu}
+
+プラグインのカードのメニューと、プラグインのページの**その他**に項目を追加します。`startup` で呼んでください。
+
+```python
+self.register_list_action({
+    "id": "manual",
+    "kind": "url",
+    "label": {"en": "Open the manual", "ja": "説明書を開く"},
+    "target": "https://example.com/manual",
+})
+```
+
+| キー | 値 |
+| --- | --- |
+| `id` | 必須。同じ ID で登録すると、前の項目と置き換わります |
+| `kind` | `"url"`：Web のアドレス。`"ui"`：自前の[静的ページ](./static-ui)、`/plugin/{plugin_id}/ui/`。`"route"`：プラグイン管理画面のページ。必ず指定してください。`kind` がない項目や、知らない `kind` の項目は、何の知らせもなく捨てられます |
+| `target` | アドレス。`{plugin_id}` は実際の ID に置き換わります。`"route"` では `/` で始めてください |
+| `label` | 文字列、`tr(...)`、または言語ごとのテキストを入れた dict |
+| `open_in` | `"new_tab"`（既定）か `"same_tab"`。`"same_tab"` は、静的ページなど N.E.K.O 自身のページでだけ使えます |
+| `confirm_message` | 実行前にユーザーに確認する文章。文字列、または言語ごとのテキスト |
+| `danger`、`disabled`、`requires_running` | `True` か `False` |
+
+`set_list_actions([...])` はすべての項目を置き換えます。`clear_list_actions()` はすべて削除します。
+
+## システム情報 {#system-information}
+
+診断用です。三つとも `async` で、[`Result`](#results-and-errors) を返します。
+
+| `self.system_info` のメソッド | `Ok` の値 |
+| --- | --- |
+| `get_python_env()` | `python`（バージョン、パス）と `os`（システム、リリース、アーキテクチャ）を持つ dict |
+| `get_server_settings(timeout=5.0)` | プラグインシステムの設定。キューの大きさや時間の制限など |
+| `get_system_config(timeout=5.0)` | 同じ内容。`{"config": ...}` の中に入っています |
+
+## ユーザーの活動 {#user-activity}
+
+```python
+from plugin.sdk.plugin import get_os_activity_snapshot
+
+snapshot = await get_os_activity_snapshot(self.plugin_id)
+busy = snapshot.privacy_state == "visible" and snapshot.foreground_category == "gaming"
+```
+
+| フィールド | 値 |
+| --- | --- |
+| `privacy_state` | `"visible"`、`"private"`（プライバシーモードがオン、またはプライベートなアプリが前面にある）、`"unavailable"`（このシステムでは調べられない）のどれか |
+| `foreground_category` | `gaming`、`work`、`entertainment`、`communication`、`own_app`、`private`、`unknown`、または `None` |
+| `system_idle_seconds` | キーボードもマウスも使われていない秒数、または `None` |
+| `os_signals_available` | ほかの値が空なら `False` |
+
+ウィンドウのタイトルやプログラムの名前は手に入りません。**`"private"` が返る前提で作ってください**。ユーザーが**プライバシーモード**をオフにするまで、この値のままです。この情報がなくても動くプラグインにしてください。

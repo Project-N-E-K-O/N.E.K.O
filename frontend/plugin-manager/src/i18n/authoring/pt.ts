@@ -74,7 +74,7 @@ const messages: AuthoringMessages = {
   unloadedIdTaken: 'Outro plugin já usa o ID {id}, por isso este projeto não está carregado. Altere o ID do plugin ou remova o outro plugin e atualize.',
   unloadedSourceRejected: 'O projeto não cumpre as regras de carregamento, por isso não está carregado. Corrija o problema dos detalhes técnicos e atualize.',
   unloadedConfigRejected: 'O plugin.toml não passou na validação, por isso o projeto não está carregado. Corrija o que os detalhes técnicos indicam e atualize.',
-  unloadedRuntimeInactive: 'O sistema de plugins ainda não foi iniciado, então nenhum plugin está carregado aqui; o projeto em si está certo. Ative o NekoPower na página inicial (se já estiver ativado, desative e ative de novo) e volte para clicar em Atualizar.',
+  unloadedRuntimeInactive: 'O sistema de plugins ainda não foi iniciado, então nenhum plugin está carregado aqui; o projeto em si está certo. Clique na estrela da barra de título para ativar o NekoPower (se já estiver ativado, desative e ative de novo) e depois clique em Atualizar.',
   unloadedNotRegistered: 'O sistema de plugins está em execução, mas ainda não encontrou este projeto. Clique em Atualizar para procurar de novo; se não resolver, veja o log do servidor de plugins.',
   statusRuntimeInactive: 'Sistema de plugins desligado',
   buildPackage: 'Empacotar',

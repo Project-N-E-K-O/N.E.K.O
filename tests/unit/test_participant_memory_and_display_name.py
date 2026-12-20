@@ -1545,6 +1545,35 @@ async def test_scoped_forget_aborts_on_unreadable_legacy_archive(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_legacy_only_forget_checks_receipt_before_deleting_surfaced_text(tmp_path):
+    from memory.archive_shards import MIGRATION_SENTINEL_FILENAME
+    from memory.reflection.persistence import PersistenceMixin
+    from utils.file_utils import atomic_write_json
+
+    target = MemorySubject.participant("qq", "1001")
+    legacy = tmp_path / "reflections_archive.json"
+    surfaced = tmp_path / "surfaced.json"
+    marker = tmp_path / "reflection_archive" / MIGRATION_SENTINEL_FILENAME
+    atomic_write_json(legacy, [{"id": "old", **target.as_entry_fields()}])
+    atomic_write_json(surfaced, [{"reflection_id": "old", "text": "current"}])
+    original = surfaced.read_bytes()
+    store = SimpleNamespace(
+        _get_alock=lambda _: asyncio.Lock(),
+        _reflections_path=lambda _: tmp_path / "reflections.json",
+        _surfaced_path=lambda _: surfaced,
+        _reflections_legacy_archive_path=lambda _: legacy,
+        asave_surfaced=AsyncMock(),
+    )
+    atomic_write_json(marker, {"entries": 1})
+    with pytest.raises(RuntimeError, match="reflection archive unreadable"):
+        await PersistenceMixin.aforget_subject(store, "Neko", target)
+    atomic_write_json(marker, {"source": legacy.name, "entries": 1, "shards": 1})
+    assert await PersistenceMixin.aforget_subject(store, "Neko", target) == {"reflections": 0, "surfaced": 0}
+    store.asave_surfaced.assert_not_awaited()
+    assert surfaced.read_bytes() == original
+
+
+@pytest.mark.asyncio
 async def test_scoped_forget_aborts_on_unreadable_surfaced_state(tmp_path):
     from memory.reflection.persistence import PersistenceMixin
 

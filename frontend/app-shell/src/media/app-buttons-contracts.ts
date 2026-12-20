@@ -270,7 +270,7 @@ type CaptureRegion = (options: {
 }) => Promise<RegionResponse>;
 interface DesktopProvider extends CaptureProvider, Partial<Record<RegionMethod, CaptureRegion>> {
     captureSourceWithoutNeko?(id: string | null): Promise<BridgeCapture | null>;
-    hideNekoWindows?(): Promise<{ hiddenIds?: number[] } | null>;
+    hideNekoWindows?(): Promise<{ success?: boolean; hiddenIds?: number[] } | null>;
     restoreNekoWindows?(ids: number[]): Promise<void>;
 }
 export interface RememberedWindow {
