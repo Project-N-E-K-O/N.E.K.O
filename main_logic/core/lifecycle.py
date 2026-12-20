@@ -2122,13 +2122,11 @@ class LifecycleMixin:
                 for entry in list(next_session_context_messages) + list(initial_cache_snapshot)
             ]
             self._primed_context_snapshot = primed_context
-            initial_prompt = self._compose_session_prompt(
-                prompt_parts,
-                resp.text,
-                # One call for both slices: a screen chain split across them
-                # is judged as one run (see _convert_cache_to_str).
-                self._convert_cache_to_str(primed_context),
-            )
+            # Keep the two history slices together for screen-chain rewriting.
+            tail = self._convert_cache_to_str(primed_context)
+            if getattr(candidate, "seed_swap_ready_in_setup", False) is True:
+                tail += self._swap_ready_text()
+            initial_prompt = self._compose_session_prompt(prompt_parts, resp.text, tail)
             if getattr(live_session, "waiting_for_voice_activation", False) is True:
                 await self._cleanup_pending_session_resources()
                 return
@@ -2311,6 +2309,11 @@ class LifecycleMixin:
             # Restoration is best-effort; queue accounting must never interrupt abort cleanup.
             logger.warning(f"Final Swap Sequence: failed to restore undelivered extras: {e}")
 
+    def _swap_ready_text(self) -> str:
+        return get_context_summary_ready(
+            normalize_sys_prompt_locale(self.user_language), input_mode=self.input_mode,
+        ).format(name=self.lanlan_name, master=self.master_name)
+
     def _swap_prime_spoken_delivery(self) -> bool:
         """Return whether the hot-swap target session speaks replies aloud."""
         pending_session = getattr(self, "pending_session", None)
@@ -2358,6 +2361,7 @@ class LifecycleMixin:
         require_media_ready: bool = True,
         render: bool = True,
         preview: bool = False,
+        wake_token: str | None = None,
     ) -> tuple:
         """[Hot-swap related] Pick queued passive callbacks to ride the swap prime.
 
@@ -2405,6 +2409,7 @@ class LifecycleMixin:
                 )
                 if isinstance(cb, dict)
                 and cb.get("delivery_mode") == "passive"
+                and (wake_token is None or cb.get("_passive_wake_token") == wake_token)
                 and not cb.get(DELIVERY_RETRACTED_KEY)
                 and not cb.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
                 and cb.get("channel") != "topic_hook"
@@ -2472,9 +2477,11 @@ class LifecycleMixin:
     def _render_claimed_passive_callbacks_for_swap_prime(
         self,
         selected: list,
+        *,
+        waking_session=None,
     ) -> tuple:
         """Render the media-ready subset of one pre-staging swap snapshot."""
-        pending = getattr(self, "pending_session", None)
+        pending = waking_session if waking_session is not None else getattr(self, "pending_session", None)
         annotate = getattr(pending, "requires_passive_image_description", False) is True
         views = selected
         if annotate and any(cb.get("media_images") for cb in selected):
@@ -2527,7 +2534,7 @@ class LifecycleMixin:
             lanlan_name=getattr(self, "lanlan_name", "") or "",
             master_name=getattr(self, "master_name", "") or "",
             passive=True,
-            spoken=self._swap_prime_spoken_delivery(),
+            spoken=waking_session is not None or self._swap_prime_spoken_delivery(),
         )
 
     @staticmethod
@@ -2682,7 +2689,11 @@ class LifecycleMixin:
         # The idle close can win after the swap was reserved. It could not
         # drop our warm socket, and a parked source cannot pass preflight.
         if getattr(self.session, "waiting_for_voice_activation", False) is True:
+            from .live_swap import defer_passive_for_wake
+
             try:
+                if getattr(self.pending_session, "passive_budget_ready", True) is not False:
+                    defer_passive_for_wake(self, self.session)
                 await self._cleanup_pending_session_resources()
                 await self._reset_preparation_state(from_final_swap=True)
             finally:
@@ -2809,8 +2820,8 @@ class LifecycleMixin:
             # prime order: next-session context snapshot, then cache snapshot,
             # as frozen when it was rendered.
             primed_snapshot = getattr(self, "_primed_context_snapshot", None)
-            if primed_snapshot is None:
-                primed_snapshot = (
+            if primed_snapshot is None or getattr(self.pending_session, "seed_swap_ready_in_setup", False) is True:
+                current_prefix = (
                     list(next_session_context_messages[
                         :self.initial_next_session_context_snapshot_len
                     ])
@@ -2818,6 +2829,14 @@ class LifecycleMixin:
                         :self.initial_cache_snapshot_len
                     ])
                 )
+                # A streaming transcript may have extended the last entry in
+                # place. Its changed prefix is not an appendable new turn.
+                if primed_snapshot is not None and primed_snapshot != current_prefix:
+                    await self._cleanup_pending_session_resources()
+                    await self._reset_preparation_state(clear_main_cache=True)
+                    set_manager_hot_swap_imminent(self, False)
+                    return
+                primed_snapshot = current_prefix
             primed_snapshot = list(primed_snapshot)
             # ...and everything the final prime below adds. Late context
             # (arriving while that prime awaits) is judged after all of it.
@@ -2941,12 +2960,15 @@ class LifecycleMixin:
                 # without restoration code. Over-budget _deferred waits for next pass.
                 _prime_selected_extras = _selected
             else:
-                _lang = normalize_sys_prompt_locale(self.user_language)
-                # Match main-session construction: hot swap also runs in text mode,
-                # as the self.input_mode == 'text' pending branch below shows.
-                final_prime_text += get_context_summary_ready(
-                    _lang, input_mode=self.input_mode,
-                ).format(name=self.lanlan_name, master=self.master_name)
+                # A prepared ready suffix needs no extra provider operation.
+                # Actual changes (including a new language) must still reach
+                # the candidate. Unsupported updates retain the old connection.
+                ready = self._swap_ready_text()
+                if not (
+                    getattr(self.pending_session, "seed_swap_ready_in_setup", False) is True
+                    and self.pending_session.instructions.endswith(ready)
+                ):
+                    final_prime_text += ready
                 # Passive read piggyback: this branch has no proactive extras,
                 # so passive content gets the whole budget. Sessions that support
                 # separate instructions-channel priming use the unified skipped=True
@@ -2997,7 +3019,8 @@ class LifecycleMixin:
                     if _passive_swap_text:
                         final_prime_text += "\n" + _passive_swap_text
                 try:
-                    await self.pending_session.prime_context(final_prime_text, skipped=True)
+                    if final_prime_text:
+                        await self.pending_session.prime_context(final_prime_text, skipped=True)
                 except (
                     web_exceptions.ConnectionClosed,
                     AttributeError,
@@ -3039,6 +3062,7 @@ class LifecycleMixin:
             if (
                 isinstance(self.pending_session, OmniRealtimeClient)
                 and can_separate_passive
+                and getattr(self.pending_session, "passive_budget_ready", True) is not False
             ):
                 _passive_sel, _ = (
                     self._select_passive_callbacks_for_swap_prime(
@@ -3070,7 +3094,11 @@ class LifecycleMixin:
                     "after media staging",
                 ):
                     return
-                if _passive_swap_text:
+                from .live_swap import defer_passive_for_wake
+
+                if _passive_swap_text and defer_passive_for_wake(self, self.pending_session, _passive_sel):
+                    _passive_sel = []
+                elif _passive_swap_text:
                     try:
                         await self.pending_session.prime_context(_passive_swap_text, skipped=True)
                         _prime_selected_passive_cbs = _passive_sel

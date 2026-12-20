@@ -167,12 +167,19 @@ async def resume_live(host, session, token):
                     return False
                 if (
                     getattr(session, "supports_deferred_context", False) is True
-                    and getattr(host, "pending_context_appends", None)
+                    and (
+                        getattr(host, "pending_context_appends", None)
+                        or isinstance(getattr(session, "pending_passive_wake", None), str)
+                    )
                     and not await host._flush_context_at_voice_activation(
                         current, deadline=wake.when()
                     )
                 ):
                     return False
+            # A failed handshake keeps the marker for the existing retry.
+            # A successful wake never submits this batch on later wakes.
+            if isinstance(getattr(session, "pending_passive_wake", None), str):
+                session.pending_passive_wake = None
             session.waiting_for_voice_activation = False
             if host._asr_route_mode == "native":
                 host._voice_activation_native_output_identity = (

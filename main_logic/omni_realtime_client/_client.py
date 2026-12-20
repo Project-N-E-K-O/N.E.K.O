@@ -511,20 +511,25 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._turn_admission_lock = (
             asyncio.Lock() if self._is_openai_live else turn_admission_lock or asyncio.Lock()
         )
-        self.supports_activation_standby = self._is_openai_live or (
+        gemini_live_one = (
             self._is_gemini and self._model_lower.removeprefix("models/") == "gemini-live-1"
             and not livestream_mode
         )
+        self.supports_activation_standby = self._is_openai_live or gemini_live_one
+        # SDKs without context updates can still hand off a complete snapshot.
+        self.seed_swap_ready_in_setup = gemini_live_one
         # Live can submit silent context only once the socket exists. Gemini
         # SDKs without passive updates cannot promise this on the next wake.
         self.supports_deferred_context = self._is_openai_live
         self._standby_prompt_task = None
         self.pending_wake_summary = None
+        self.pending_passive_wake = None
         self.last_wake_summary_id = None
         self.supports_callback_media = not self._is_openai_live
         # Only this opt-in permits translating a passive image into a caption.
         # Native media and active notifications retain their existing contracts.
         self.requires_passive_image_description = self._is_openai_live
+        self.passive_budget_ready = True
         self.waiting_for_voice_activation = False
         self.on_live_delegation = None
         self.live_usage_seconds = 0.0

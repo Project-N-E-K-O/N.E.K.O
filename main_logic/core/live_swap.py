@@ -44,7 +44,7 @@ class _Captions:
 async def prepare_passive_images(host, candidate, current):
     """Preview without claiming. A newer cue may replace this one while we wait."""
     from config import VISION_ANALYSIS_MAX_TOKENS
-    from utils.tokenize import truncate_to_tokens
+    from utils.tokenize import tokenizer_identity, truncate_to_tokens
 
     def queued(cb):
         return (
@@ -63,15 +63,23 @@ async def prepare_passive_images(host, candidate, current):
         if not any(
             isinstance(cb, dict)
             and cb.get("delivery_mode") == "passive"
-            and cb.get("media_images")
+            and cb.get("channel") != "topic_hook"
             for cb in getattr(host, "pending_agent_callbacks", ()) or ()
         ):
             return
-        batch, _ = host._select_passive_callbacks_for_swap_prime(
-            require_media_ready=False, render=False, preview=True
-        )
-        prefix, _ = split_callbacks_by_image_budget(batch)
         async with asyncio.timeout(_PREVIEW_SECONDS):
+            # A missing vocabulary can trigger a blocking cold load on the
+            # first budget check. Do not acquire its lock on the audio loop,
+            # even if the preview times out and the worker is still loading.
+            candidate.passive_budget_ready = False
+            await asyncio.to_thread(tokenizer_identity)
+            candidate.passive_budget_ready = True
+            if not current() or host.pending_session is not candidate:
+                return
+            batch, _ = host._select_passive_callbacks_for_swap_prime(
+                require_media_ready=False, render=False, preview=True
+            )
+            prefix, _ = split_callbacks_by_image_budget(batch)
             for cb in prefix:
                 images = tuple(cb.get("media_images") or ())
                 if not images or not queued(cb):
@@ -136,3 +144,57 @@ def passive_text_views(host, selected):
         master_name=host.master_name,
     )
     return within_budget
+
+
+def defer_passive_for_wake(host, session, selected=None):
+    """Keep unsent callbacks in the one authoritative queue when parking wins."""
+    if getattr(session, "supports_deferred_context", False) is not True:
+        return False
+    runtime = getattr(host, "_voice_session_activation_runtime", None)
+    if selected is None:
+        # The source parked before the replacement could be promoted.
+        selected, _ = host._select_passive_callbacks_for_swap_prime(
+            require_media_ready=False, render=False, preview=True
+        )
+    elif not _standby_required(host, runtime):
+        return False
+    if not selected:
+        return False
+
+    # Neither copy the payload nor hold a claim across standby. Coalescing,
+    # expiry, a text turn and ordinary queue limits must all keep working.
+    from uuid import uuid4
+
+    session.pending_passive_wake = uuid4().hex
+    for cb in selected:
+        cb["_passive_wake_token"] = session.pending_passive_wake
+    host._release_swap_prime_passive_claims(selected)
+    return True
+
+
+async def stage_passive_on_wake(host, session, cutoff, claims):
+    """Only return confirmed originals. Commit with the other wake messages."""
+    loop = asyncio.get_running_loop()
+    if loop.time() >= cutoff:
+        return []
+    selected, _ = host._select_passive_callbacks_for_swap_prime(
+        require_media_ready=False, render=False, wake_token=session.pending_passive_wake
+    )
+    # Stay claimed until all wake writes have settled. A disconnect during a
+    # later game update closes this socket and must preserve the whole batch.
+    claims.callback(host._release_swap_prime_passive_claims, selected)
+    ready, text = host._render_claimed_passive_callbacks_for_swap_prime(
+        selected, waking_session=session
+    )
+    if not text or loop.time() >= cutoff:
+        return []
+    try:
+        async with asyncio.timeout_at(cutoff):
+            await session.prime_context(text, skipped=True)
+    except (TimeoutError, RuntimeError):
+        # No receipt: keep the original for a natural handoff. A lost socket
+        # raises ConnectionError instead so activation can use its one retry.
+        if session.ws is None:
+            raise ConnectionError("Live connection closed during activation") from None
+        return []
+    return ready

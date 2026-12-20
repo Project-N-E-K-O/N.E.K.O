@@ -17,6 +17,15 @@ from tests.unit.test_hot_swap_cancellation import (
 from tests.unit.test_voice_live_sessions import Socket, make_client
 
 
+@pytest.fixture(autouse=True)
+def _offline_counter(monkeypatch):
+    # No vocabulary download in an otherwise offline transport test. The
+    # cold-load case below installs its own controlled loader.
+    from utils import tokenize
+
+    monkeypatch.setitem(tokenize._ENCODERS, tokenize.PERSONA_RENDER_ENCODING, None)
+
+
 def _preparation(monkeypatch, target):
     host, _ = _manager(monkeypatch)
     host.input_mode = "audio"
@@ -178,7 +187,9 @@ async def test_gpt_live_preparation_times_out_without_audio_or_early_receipts(
     monkeypatch.setattr(
         _openai_live.websockets, "connect", AsyncMock(return_value=socket)
     )
-    monkeypatch.setattr("main_logic.core.live_swap._PREVIEW_SECONDS", 0.01)
+    # Include the worker dispatch in the batch deadline, but still require
+    # a stalled image request to end well before the 3 s fixture watchdog.
+    monkeypatch.setattr("main_logic.core.live_swap._PREVIEW_SECONDS", 0.25)
     host = _preparation(monkeypatch, target)
     image, first = _enqueue(host, "still pending", "pic")
     tail, second = _enqueue(host, "later fact")
@@ -213,12 +224,12 @@ async def test_gpt_live_caption_uses_existing_token_and_image_budgets(monkeypatc
     image, first = _enqueue(host, "photo", "one")
     _enqueue(host, "news")
     _enqueue(host, "next photo", "two")
-    monkeypatch.setattr("config.AGENT_CALLBACK_TOTAL_MAX_TOKENS", 180)
+    monkeypatch.setattr("config.AGENT_CALLBACK_TOTAL_MAX_TOKENS", 220)
     monkeypatch.setattr("main_logic.proactive_delivery.CALLBACK_IMAGE_MAX_COUNT", 1)
     image[PASSIVE_MEDIA_BUDGET_DEFERRED_KEY] = (
         True  # left from a previous raw-media attempt
     )
-    target._analyze_image_with_vision_model = AsyncMock(return_value=" flag" * 100)
+    target._analyze_image_with_vision_model = AsyncMock(return_value=" flag" * 180)
     await prepare_passive_images(host, target, lambda: True)
     target._analyze_image_with_vision_model.assert_awaited_once_with(
         "one", update_turn_state=False
@@ -261,3 +272,294 @@ async def test_gpt_live_image_replacement_and_standby_do_not_spend_on_stale_imag
     assert [
         c.args[0] for c in target._analyze_image_with_vision_model.await_args_list
     ] == ["earlier", "later"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "speech", "callback", "continuation"])
+async def test_gemini_live_swap_only_sends_real_changes(monkeypatch, change):
+    import json
+    from google.genai.live import AsyncSession
+    from config.prompts.prompts_sys import (
+        get_context_summary_ready,
+        normalize_sys_prompt_locale,
+    )
+    from main_logic.omni_realtime_client import _gemini_support
+
+    assert _gemini_support._ensure_gemini_sdk()
+    monkeypatch.setattr(_gemini_support.genai, "Client", MagicMock())
+    target = make_client("gemini-live-1", "gemini")
+    host = _preparation(monkeypatch, target)
+    original = host.session
+    socket = AsyncMock()
+    sdk = AsyncSession(SimpleNamespace(vertexai=False), socket)
+    target._open_gemini_live_session = AsyncMock(return_value=sdk)
+    target.handle_messages = AsyncMock(side_effect=asyncio.Event().wait)
+    target.prime_context = AsyncMock(wraps=target.prime_context)
+    ready = get_context_summary_ready(
+        normalize_sys_prompt_locale(host.user_language), input_mode=host.input_mode
+    ).format(name=host.lanlan_name, master=host.master_name)
+    host.message_cache_for_new_session.append(
+        {"role": "Master", "text": "earlier line"}
+    )
+    try:
+        await _prepare(host, target)
+        config = target._open_gemini_live_session.await_args.args[0]
+        _gemini_support.types.LiveConnectConfig(**config)
+        setup = config["system_instruction"]
+        assert setup.count(ready) == 1 and setup.count("earlier line") == 1
+        if change == "speech":
+            host.message_cache_for_new_session.append(
+                {"role": "Master", "text": "late remark"}
+            )
+        elif change == "callback":
+            cb, ack = _enqueue(host, "silent score")
+        elif change == "continuation":
+            # Consecutive transcript chunks may grow the last entry in place.
+            host.message_cache_for_new_session[-1]["text"] += " with another phrase"
+        host.is_hot_swap_imminent = True
+        await _run_swap_as_final_swap_task(host)
+        if change == "none":
+            assert host.session is target and original.closed
+            target.prime_context.assert_not_awaited()
+            socket.send.assert_not_awaited()
+        elif change == "continuation" or not hasattr(sdk, "send_context_update"):
+            assert host.session is original and not original.closed
+            assert host.pending_session is None
+            socket.send.assert_not_awaited()
+            if change == "callback":
+                assert not ack.done() and cb in host.pending_agent_callbacks
+        else:
+            assert host.session is target and original.closed
+            socket.send.assert_awaited_once()
+            wire = json.loads(socket.send.await_args.args[0])
+            assert set(wire) <= {"contextUpdate", "context_update"}
+            text = json.dumps(wire, ensure_ascii=False)
+            assert (
+                text.count("late remark" if change == "speech" else "silent score") == 1
+            )
+            assert target.instructions.count(ready) == 1
+            assert target.instructions.count("earlier line") == 1
+            if change == "callback":
+                assert ack.result() is True and not host.pending_agent_callbacks
+    finally:
+        await _drain_task(host.message_handler_task)
+        await target.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result",
+    [
+        "sent",
+        "expired",
+        "superseded",
+        "refused",
+        "timeout",
+        "late_game",
+        "park_first",
+        "disconnect_after_receipt",
+        "disconnect",
+        "no_budget",
+    ],
+)
+async def test_live_waiting_handoff_retains_original_until_valid_wake(
+    monkeypatch, result
+):
+    from main_logic.core.live_activation import resume_live
+    from main_logic.proactive_delivery import (
+        CALLBACK_EXPIRES_AT_KEY,
+        SWAP_PRIME_DELIVERY_CLAIM_KEY,
+    )
+    from main_logic.voice_input.activation import ActivationState
+    from tests.unit.test_voice_activation_lifecycle_swap import (
+        _install_activation_handoff,
+    )
+    from tests.unit.test_voice_live_sessions import open_client
+
+    target, first = await open_client(monkeypatch)
+    host = _preparation(monkeypatch, target)
+    host.pending_session = target
+    host.is_active = host.is_hot_swap_imminent = True
+    host._core_voice_session_swap_lock = asyncio.Lock()
+    host._capture_voice_session_activation_generation = lambda: 1
+    host._voice_session_activation_runtime = gate = SimpleNamespace(
+        state=ActivationState.WAITING, output_inflight=False, pending_output_bytes=0
+    )
+    host._voice_session_activation_degraded = False
+    if result == "park_first":
+        from main_logic.core.live_activation import defer_live_start
+
+        host.session = make_client()
+        host._voice_session_activation_required = True
+        assert defer_live_start(host, host.session, "already parked", native_audio=True)
+    _install_activation_handoff(host, host.session, target, [])
+    host._capture_core_asr_operation_identity = lambda: 5
+    host._core_asr_operation_identity_matches = lambda op: op == 5
+    host._voice_input_accepts_pcm = lambda: True
+    host._voice_lease_owner = "core"
+    host._native_activation_reconnect_timeout_s = 2
+    host._restart_message_handler_after_session_reconnect = AsyncMock(return_value=True)
+    host.pending_context_appends = []
+    original, ack = _enqueue(host, "unused result", coalesce_key="board")
+    try:
+        await _run_swap_as_final_swap_task(host)
+        await asyncio.gather(*tuple(getattr(host, "_core_asr_cleanup_tasks", ())))
+        if result == "park_first":
+            assert host.session is not target
+            target = host.session
+        assert (
+            host.session is target
+            and first.closed
+            and target.waiting_for_voice_activation
+        )
+        assert not ack.done() and original in host.pending_agent_callbacks
+        assert not original.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
+        assert "unused result" not in str(first.sent)
+        gate.state = ActivationState.ACTIVE
+        if result == "expired":
+            original[CALLBACK_EXPIRES_AT_KEY] = 0.1
+        if result == "superseded":
+            _enqueue(host, "new result", coalesce_key="board")
+        second = Socket()
+        monkeypatch.setattr(
+            _openai_live.websockets, "connect", AsyncMock(return_value=second)
+        )
+        if result in ("timeout", "no_budget"):
+            monkeypatch.setattr(
+                "main_logic.core.context_append._WAKE_CONTEXT_SECONDS",
+                0.02 if result == "timeout" else 0,
+            )
+        send = second.send
+
+        async def reply(raw):
+            await send(raw)
+            event = second.sent[-1]
+            if (
+                "new scoreboard" in event.get("content", "")
+                and result == "disconnect_after_receipt"
+            ):
+                assert not ack.done()
+                second.incoming.get_nowait()
+                second.incoming.put_nowait(
+                    {"type": "session.closed", "usage": {"seconds": 1}}
+                )
+            if "unused result" in event.get("content", ""):
+                assert not ack.done()
+                if result in ("late_game", "disconnect_after_receipt"):
+                    await host.append_context(
+                        source="game.postgame",
+                        role="system",
+                        text="new scoreboard",
+                        request_id="score2",
+                    )
+                if result == "disconnect":
+                    second.incoming.get_nowait()
+                    second.incoming.put_nowait(
+                        {"type": "session.closed", "usage": {"seconds": 1}}
+                    )
+                if result in ("refused", "timeout"):
+                    second.incoming.get_nowait()
+                    if result == "refused":
+                        second.incoming.put_nowait(
+                            {
+                                "type": "error",
+                                "error": {
+                                    "type": "invalid_request_error",
+                                    "client_event_id": event["event_id"],
+                                },
+                            }
+                        )
+
+        second.send = reply
+        if result in ("disconnect", "disconnect_after_receipt"):
+            assert not await asyncio.wait_for(resume_live(host, target, None), 1)
+            assert not ack.done() and original in host.pending_agent_callbacks
+            assert not original.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
+            second = Socket()
+            monkeypatch.setattr(
+                _openai_live.websockets, "connect", AsyncMock(return_value=second)
+            )
+        assert await asyncio.wait_for(resume_live(host, target, None), 1)
+        assert not target.waiting_for_voice_activation
+        assert not original.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
+        if result in ("expired", "superseded"):
+            assert ack.result() is False and "unused result" not in str(second.sent)
+        elif result in (
+            "sent",
+            "late_game",
+            "disconnect",
+            "disconnect_after_receipt",
+            "park_first",
+        ):
+            assert ack.result() is True and original not in host.pending_agent_callbacks
+            if result in ("late_game", "disconnect_after_receipt"):
+                assert (
+                    str(second.sent).count("new scoreboard") == 1
+                    and not host.pending_context_appends
+                )
+            assert str(second.sent).count("unused result") == 1
+            await target.close()
+            target.waiting_for_voice_activation = True
+            third = Socket()
+            monkeypatch.setattr(
+                _openai_live.websockets, "connect", AsyncMock(return_value=third)
+            )
+            assert await resume_live(host, target, None)
+            assert "unused result" not in str(third.sent)
+        else:
+            assert ("unused result" in str(second.sent)) == (result != "no_budget")
+            assert original in host.pending_agent_callbacks and not ack.done()
+    finally:
+        await _drain_task(host.message_handler_task)
+        await target.close()
+
+
+@pytest.mark.asyncio
+async def test_gpt_live_slow_tokenizer_does_not_block_audio_or_retry_during_swap(
+    monkeypatch,
+):
+    import threading
+    import tiktoken
+    from utils import tokenize
+
+    target, socket = make_client(), Socket()
+    host = _preparation(monkeypatch, target)
+    image, ack = _enqueue(host, "cold start", "one frame")
+    target._analyze_image_with_vision_model = AsyncMock(return_value="wrong")
+    monkeypatch.setattr(
+        _openai_live.websockets, "connect", AsyncMock(return_value=socket)
+    )
+    monkeypatch.setattr("main_logic.core.live_swap._PREVIEW_SECONDS", 0.25)
+    event_loop_thread = threading.get_ident()
+    release = threading.Event()
+    finished = threading.Event()
+    origins = []
+
+    def cold_load(*args, **kwargs):
+        origins.append(threading.get_ident())
+        try:
+            release.wait(1.0)
+            return None
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(tokenize, "_ENCODERS", {})
+    monkeypatch.setattr(tiktoken, "get_encoding", cold_load)
+    try:
+        await _prepare(host, target)
+        host.is_hot_swap_imminent = True
+        await _run_swap_as_final_swap_task(host)
+        assert origins and event_loop_thread not in origins
+        assert not finished.is_set()
+        assert (
+            host.session is target
+            and image in host.pending_agent_callbacks
+            and not ack.done()
+        )
+        target._analyze_image_with_vision_model.assert_not_awaited()
+    finally:
+        release.set()
+        if origins:
+            await asyncio.to_thread(finished.wait, 1)
+        await _drain_task(host.message_handler_task)
+        await target.close()

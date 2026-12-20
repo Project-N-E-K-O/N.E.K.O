@@ -22,7 +22,7 @@ Method-only mixin: every instance attribute is assigned in
 import asyncio
 import time
 from collections import OrderedDict
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from typing import Any, Mapping
 from utils.llm_client import AIMessage, HumanMessage
 from ._shared import (
@@ -722,21 +722,34 @@ class ContextAppendMixin:
         # One budget for the whole wake, including facts arriving during a
         # receipt. A refused append must not force an otherwise live socket
         # to reconnect. A lost connection still raises before queue commit.
+        session = getattr(self, "session", None)
         delivered = {}
-        for _ in range(_CONTEXT_APPEND_READY_FLUSH_MAX_PASSES):
-            for payload in sorted(pending, key=self._context_append_order):
-                if not current() or self.pending_context_appends is not pending:
-                    return False
-                if loop.time() >= cutoff:
-                    break
-                seq = payload["_sequence"]
-                if seq not in delivered:
-                    delivered[seq] = await self._try_wake_context(payload, current, cutoff)
-            if loop.time() >= cutoff or all(p["_sequence"] in delivered for p in pending):
-                break
+        passive = []
+        with ExitStack() as claims:
+            for batch in range(_CONTEXT_APPEND_READY_FLUSH_MAX_PASSES):
+                for payload in sorted(pending, key=self._context_append_order):
+                    if not current() or self.pending_context_appends is not pending:
+                        return False
+                    if loop.time() >= cutoff:
+                        break
+                    seq = payload["_sequence"]
+                    if seq not in delivered:
+                        delivered[seq] = await self._try_wake_context(payload, current, cutoff)
+                # Existing game facts go first. A new fact may arrive while
+                # waiting for passive receipts, so check the queue again below.
+                if batch == 0 and isinstance(getattr(session, "pending_passive_wake", None), str):
+                    from .live_swap import stage_passive_on_wake
 
-        if not current() or self.pending_context_appends is not pending:
-            return False
+                    if not current() or self.pending_context_appends is not pending:
+                        return False
+                    passive = await stage_passive_on_wake(self, session, cutoff, claims)
+                if loop.time() >= cutoff or all(p["_sequence"] in delivered for p in pending):
+                    break
+
+            if not current() or self.pending_context_appends is not pending:
+                return False
+            if passive:
+                self._remove_swap_delivered_callbacks(passive)
         skipped: dict[str, int] = {}
         for payload in pending:
             if delivered.get(payload["_sequence"]):
