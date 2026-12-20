@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from config.prompts.prompts_task_tools import DISPATCH_TOOL_NAME, QUERY_TOOL_NAME
+from config.prompts.prompts_task_tools import DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, TASK_TOOL_UNCERTAIN
 from main_logic.core.tool_calling import ToolCallingMixin
 from main_logic.role_runtime import actions
 from main_logic.role_runtime.execution import tool_action
@@ -62,6 +62,27 @@ async def test_dispatch_tracks_the_first_receipt_only(manager, outcomes, kind, o
     assert tool_action.get() is None
     await dispatch(manager)
     assert manager._post_to_task_system.await_count == (2 if outcome == "failed" else 1)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_uncertain_delivery_is_not_success_or_an_invitation_to_replay(manager, outcomes, monkeypatch, enabled):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
+    manager._post_to_task_system.side_effect = [
+        (None, True),
+        ({"kind": "accepted", "text": "filed"}, True),
+    ]
+    assert (await dispatch(manager)).output == TASK_TOOL_UNCERTAIN["en"]
+    replay = await dispatch(manager)
+    if enabled:
+        assert manager._post_to_task_system.await_count == 1
+        assert replay.output == TASK_TOOL_UNCERTAIN["en"]
+        assert outcomes == [(DISPATCH_TOOL_NAME, "unknown")]
+        interrupt(manager)
+        assert (await dispatch(manager)).output == "filed"
+    else:
+        assert replay.output == "filed"
+        assert outcomes == []
+    assert manager._post_to_task_system.await_count == 2
 
 
 async def test_task_in_flight_does_not_block_an_independent_action_or_query(manager, outcomes):
