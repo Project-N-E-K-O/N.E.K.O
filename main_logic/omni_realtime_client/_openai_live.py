@@ -164,7 +164,9 @@ class LiveConnection:
             if not text or len(text) > 500:
                 return
             request = LiveDelegation(request_id, offset, text)
-            if self.judgment is not None and self.judgment.attach(request):
+            judgment = self.judgment
+            if judgment is not None and judgment.text == text and judgment.current():
+                await judgment.read(request)
                 return
             result = await callback(request)
         if isinstance(result, LiveResult) and current():
@@ -233,8 +235,9 @@ class LiveConnection:
                     self.dialogue.user.parts, start, event.get("end_ms")
                 )
             ):
+                epoch = self.dialogue.input_epoch
                 await self.dialogue.commit_input()
-                if not self.current():
+                if not self.current() or self.dialogue.input_epoch != epoch:
                     return
             self.dialogue.transcript(event, user=user)
             if kind == "session.output_transcript.delta":
@@ -394,6 +397,7 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
         audio_chunk,
         *,
         handoff_input_sequence,
+        ingress_route_identity=None,
         raise_on_error=False,
         require_output_commit=False,
     ):
@@ -423,7 +427,7 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
         if loud:
             end = client._voice_handoff_audio_samples
             connection.dialogue.timeline.sent(
-                (end - samples) // 24, end // 24, handoff_input_sequence
+                (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity
             )
         return True if require_output_commit else None
 

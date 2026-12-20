@@ -16,8 +16,8 @@ class LiveJudgment:
         self.revision = live.dialogue.revision
         self.epoch = live.dialogue.input_epoch
         self.request = None
-        self.done = False
-        self.answered = False
+        self.read_lock = asyncio.Lock()
+        self.facts_submitted = False
 
     def current(self):
         dialogue = self.live.dialogue
@@ -28,17 +28,43 @@ class LiveJudgment:
             and dialogue.committed_input_current()
         )
 
-    def attach(self, request):
-        if not self.current() or request.transcript != self.text:
-            return False
-        if self.request is not None or self.answered:
+    async def read(self, request=None):
+        """A provider lookup never waits for classification or needs its permission."""
+        if not self.current() or self.facts_submitted:
+            return
+        if request is not None and self.request is None:
+            # An explicit ID can still join a speculative read already in flight.
+            self.request = request
+        async with self.read_lock:
+            if self.facts_submitted or not self.current():
+                return
+            if request is None and self.request is not None:
+                return
+            callback = self.live.client.on_live_delegation
+            if callback is None:
+                return
+            self.request = request
+            lookup = request or LiveDelegation("", self.live.dialogue.committed_end_ms, self.text)
+            async with asyncio.timeout(5):
+                result = await callback(lookup)
+            if not isinstance(result, LiveResult) or not self.current():
+                return
+            # A local submission deduplicates this fact, not proof of playback.
+            # Empty/failed reads leave a later provider request free to retry.
+            self.facts_submitted = await self._submit(
+                result.content,
+                delegation_id=self.request.request_id if self.request else None,
+                announce=request is not None and result.announce,
+            )
+
+    async def _submit(self, content, **kwargs):
+        submitted = await self.live.updates.submit(content, guard=self.current, **kwargs)
+        if submitted and self.current():
+            self.live.client._note_live_result_sent()
             return True
-        self.request = request
-        # Preserve the pre-existing read-only lookup if no decision was available.
-        return not self.done
+        return False
 
     async def run(self, judge):
-        # Let waiting delegation callbacks and role observers attach first.
         await asyncio.sleep(0)
         if not self.current():
             return
@@ -46,38 +72,14 @@ class LiveJudgment:
             async with asyncio.timeout(5):
                 route = await judge(self.text)
         except Exception:
-            # This optional path cannot break microphone input or the receive loop.
-            route = None
-        self.done = True
+            # The original provider lookup runs independently.
+            return
         if not self.current():
             return
-        if route == "chat":
-            self.answered = True
-            return
-        if route == "task":
-            # A request is not permission or a receipt. Execution stays with the
-            # host's existing post-turn pipeline and keeps its own lifetime.
-            result = LiveResult('{"task_requested":true,"action_confirmed":false}')
+        if route == "state":
+            await self.read()
+        elif route == "task":
+            # A prediction is never permission or an execution receipt.
+            await self._submit('{"task_requested":true,"action_confirmed":false}')
         elif route == "clarify":
-            result = LiveResult('{"needs_clarification":true,"action_confirmed":false}')
-        elif route == "state" or self.request is not None:
-            callback = self.live.client.on_live_delegation
-            if callback is None:
-                return
-            self.answered = True
-            request = self.request or LiveDelegation("", self.live.dialogue.committed_end_ms, self.text)
-            async with asyncio.timeout(5):
-                result = await callback(request)
-        else:
-            return
-        if not isinstance(result, LiveResult) or not self.current():
-            return
-        self.answered = True
-        submitted = await self.live.updates.submit(
-            result.content,
-            delegation_id=self.request.request_id if self.request else None,
-            guard=self.current,
-        )
-        # A silent result can precede the spoken answer even without a delegation ID.
-        if submitted and self.current():
-            self.live.client._note_live_result_sent()
+            await self._submit('{"needs_clarification":true,"action_confirmed":false}')

@@ -351,7 +351,9 @@ async def test_live_signal_can_expedite_only_a_complete_quiet_input(monkeypatch,
         await asyncio.gather(*live.pending)
         client.on_input_transcript.assert_awaited_once_with("start end")
         client.on_live_intent.assert_awaited_once_with("start end")
-        client.on_live_delegation.assert_not_called()
+        # Chat suppresses speculation only; a real lookup remains independent.
+        client.on_live_delegation.assert_awaited_once()
+        assert client.on_live_delegation.await_args.args[0].request_id == "real"
     finally:
         await client.close()
 
@@ -488,4 +490,191 @@ async def test_early_delegation_during_media_wait_without_native_decisions(monke
         assert sock.sent[-1]["delegation_id"] == "early"
         assert sock.sent[-1]["content"] == "current fact"
     finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_bunched_live_captions_keep_their_audio_routes(monkeypatch, changed):
+    client, _ = await open_client(monkeypatch)
+    first = ("game", "1", "a")
+    second = ("game", "2", "b") if changed else first
+    route = first
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = second
+        await _pcm(client, 8, loud=True)
+        route = ("game", "3", "not-the-audio-source")
+        await client.ws.handle(caption("first", 300))
+        await client.ws.handle(caption("second", 2500))
+        await client.ws.dialogue.commit_input()
+        calls = client.on_input_transcript_with_route.await_args_list
+        assert [(c.args[0], c.kwargs["source_game_route_identity"]) for c in calls] == [
+            ("first", first), ("second", second)
+        ]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_split_caption_does_not_restore_input_after_stop_or_replacement(monkeypatch, replacement):
+    from tests.unit.test_voice_live_sessions import _live_receipt
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+
+    async def supersede(_):
+        if replacement:
+            await live.typed_input("replacement")
+        else:
+            await client.cancel_response()
+        return True
+
+    client.on_input_transcript = AsyncMock(side_effect=supersede)
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("first", 300))
+        await live.handle(caption("stale", 2500))
+        assert not live.dialogue.user.parts
+        if replacement:
+            await live.handle(_live_receipt(sock.sent[-1], 3000))
+            assert live.dialogue.input_ready.is_set()
+            assert live.dialogue.delegation_text(3000) == "replacement"
+        else:
+            assert live.dialogue.muted
+        client.on_input_transcript.assert_awaited_once_with("first")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frames", [1, 8])
+async def test_only_sustained_new_speech_supersedes_a_current_read(monkeypatch, frames):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def judge(_):
+        entered.set()
+        await release.wait()
+        return "state"
+
+    client.on_live_intent = judge
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("time left"))
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 12, loud=False)
+        await live.handle(caption("first", 300))
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(entered.wait(), 1)
+        await _pcm(client, frames, loud=True)
+        release.set()
+        await asyncio.gather(*live.pending)
+        assert client.on_live_delegation.await_count == int(frames == 1)
+        assert sum(e["type"] == "session.thinking.append" for e in sock.sent) == int(frames == 1)
+    finally:
+        release.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["chat", "task", "clarify", "state"])
+async def test_explicit_lookup_does_not_wait_for_or_get_vetoed_by_prediction(monkeypatch, route):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    release = asyncio.Event()
+
+    async def judge(_):
+        await release.wait()
+        return route
+
+    client.on_live_intent = AsyncMock(side_effect=judge)
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("ready"))
+    try:
+        await live.handle(delegation("asked"))
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*(task for task in live.pending if task is not live._judging))
+        assert sock.sent[-1].get("delegation_id") == "asked"
+        assert sock.sent[-1]["content"] == "ready"
+        release.set()
+        await asyncio.gather(*live.pending)
+        client.on_live_delegation.assert_awaited_once()
+        client.on_live_intent.assert_awaited_once()
+        assert sum(e.get("content") == "ready" for e in sock.sent) == 1
+    finally:
+        release.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["chat", "state", "task", "clarify"])
+async def test_later_delegation_can_read_after_an_empty_prediction_or_status(monkeypatch, route):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value=route)
+    client.on_live_delegation = AsyncMock(return_value=None)
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_live_delegation.return_value = LiveResult("now ready")
+        await live.handle(delegation("late"))
+        await asyncio.gather(*live.pending)
+        assert sock.sent[-1].get("delegation_id") == "late"
+        assert sock.sent[-1]["content"] == "now ready"
+        client.on_live_intent.assert_awaited_once()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", ["ready", "empty", "unsent"])
+async def test_explicit_id_can_join_an_inflight_read_or_retry_an_unsent_fact(monkeypatch, result):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def lookup(request):
+        if not request.request_id:
+            entered.set()
+            await release.wait()
+            if result == "empty":
+                return None
+            if result == "unsent":
+                return LiveResult("")
+        return LiveResult("fact")
+
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(side_effect=lookup)
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(entered.wait(), 1)
+        await live.handle(delegation("joined"))
+        async with asyncio.timeout(1):
+            while live.judgment.request is None:
+                await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(*live.pending)
+        frames = [e for e in sock.sent if e["type"] == "session.thinking.append"]
+        assert [(e["content"], e["delegation_id"]) for e in frames] == [("fact", "joined")]
+        assert client.on_live_delegation.await_count == (1 if result == "ready" else 2)
+        client.on_live_intent.assert_awaited_once()
+    finally:
+        release.set()
         await client.close()

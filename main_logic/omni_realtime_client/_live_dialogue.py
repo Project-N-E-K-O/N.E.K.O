@@ -205,7 +205,8 @@ class LiveDialogue:
         client._scoped_transcript_task = asyncio.current_task()
         try:
             accepted = await client._deliver_input_transcript(
-                text, on_role_advice=readers.append
+                text, on_role_advice=readers.append,
+                source_game_route_identity=span.route if span is not None else Ellipsis,
             )
         finally:
             client._scoped_transcript_task = None
@@ -307,8 +308,15 @@ class LiveDialogue:
 
     def committed_input_current(self):
         """New microphone speech supersedes a delayed caption even before the next transcript."""
-        return self.external_input is not None or self.committed_sequence == getattr(
-            self.client, "_voice_handoff_input_sequence", 0
+        observed = getattr(self.client, "_voice_handoff_input_sequence", 0)
+        if self.external_input is not None or observed == self.committed_sequence:
+            return True
+        # Respect the existing pre-send barrier while the next PCM write is
+        # blocked. Once sent, judge the burst, not a raw per-frame counter.
+        if observed > getattr(self.client, "_voice_handoff_sent_input_sequence", 0):
+            return False
+        return not self.timeline.newer_speech(
+            self.committed_sequence, self.client._speech_sustain_threshold
         )
 
     async def wait_for_delegation_input(self, offset):
@@ -337,8 +345,7 @@ class LiveDialogue:
             # transcript instead becomes ready on its matching receipt.
             if not self.input_ready.is_set() or (
                 offset > self.committed_end_ms
-                and getattr(self.client, "_voice_handoff_input_sequence", 0)
-                > self.committed_sequence
+                and not self.committed_input_current()
             ):
                 return self.next_commit
         return self.input_ready

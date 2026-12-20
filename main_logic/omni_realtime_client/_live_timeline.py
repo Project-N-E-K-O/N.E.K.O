@@ -9,10 +9,13 @@ class VoicedSpan:
     start: int
     end: int
     sequence: int
+    first_sequence: int
+    voiced_ms: int
+    route: tuple[str, str, str] | None
 
 
 class SpeechTimeline:
-    """Track admitted voiced spans in milliseconds. Never retain audio or text."""
+    """Track admitted voiced spans in milliseconds. Never retain audio or transcript text."""
 
     def __init__(self, quiet_s):
         self.quiet_ms = round(quiet_s * 1000)
@@ -20,12 +23,21 @@ class SpeechTimeline:
         self.output_samples = 0
         self.caption_sample = 0
 
-    def sent(self, start, end, sequence):
+    def sent(self, start, end, sequence, route):
         if not self.spans or start - self.spans[-1].end >= self.quiet_ms:
-            self.spans.append(VoicedSpan(start, end, sequence))
+            self.spans.append(VoicedSpan(start, end, sequence, sequence, end - start, route))
         else:
             self.spans[-1].end = end
             self.spans[-1].sequence = sequence
+            self.spans[-1].voiced_ms += end - start
+
+    def newer_speech(self, sequence, sustain_s):
+        # Count voiced samples only. A single transient followed by quiet is
+        # not a new utterance. Actual input transcripts supersede immediately.
+        return any(
+            span.first_sequence > sequence and span.voiced_ms >= sustain_s * 1000
+            for span in reversed(self.spans)
+        )
 
     def at(self, start, end):
         # Prefer the most recent local burst overlapping this caption range.
@@ -37,6 +49,8 @@ class SpeechTimeline:
         return None
 
     def separates(self, parts, start, end):
+        # Overlap is an estimate, not clock synchronization. Require distinct
+        # matching uplink spans for both captions; arrival gaps alone never split.
         if not parts or type(start) is not int or type(end) is not int or start > end:
             return False
         previous_end = max(t for _, t, _ in parts)
