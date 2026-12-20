@@ -1017,10 +1017,15 @@ class StreamingMixin:
                 return
         
         defer_pending_flush = False
+        # The pending-input flush restores a cancelled item until dispatch.
+        replay_on_cancel = callable(on_dispatch_attempted)
+        unfinished_text = None
         stream_owner = SessionIdentity.capture(self) if input_type in _TEXT_SESSION_INPUT_TYPES else None
         try:
             validated_one_shot_image_b64 = None
             is_sticker_msg = self._is_sticker_stream_message(message)
+            if input_type == "text" and not is_sticker_msg:
+                unfinished_text = message.get("request_id")
             if input_type == "text" and is_sticker_msg and data is None:
                 data = ""
             if input_type == "text" and not isinstance(data, str):
@@ -1724,6 +1729,7 @@ class StreamingMixin:
                                     return
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
+                                replay_on_cancel = False
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,
                             # without further awaits, and omit context if session changed or this turn was superseded.
                             if "turn_context" in stream_text_kwargs and not (
@@ -1769,19 +1775,17 @@ class StreamingMixin:
                                 if not is_sticker_msg:
                                     coordinator.note_text_submission(text_order, reply_turn)
                                 await self.session.stream_text(data, **stream_text_kwargs)
+                                unfinished_text = None
+                            except (asyncio.CancelledError, Exception):
+                                # A failed vision switch restores dequeued images. Drop
+                                # this request's originals before yielding, even if a
+                                # concurrent prune removed them from the live ledger.
+                                if staged and stream_owner.is_current(self):
+                                    self._discard_request_staged_images(text_request_id, staged=staged)
+                                raise
                             finally:
                                 reset_listening_packet(listening_token)
                                 _reply_observation_owner.reset(observation_token)
-                                if staged and self.session is reply_turn.session:
-                                    # A failed vision switch restores its claimed frames.
-                                    # A concurrent prune may have retired their ledger entries.
-                                    for rid, image in staged:
-                                        if (
-                                            rid == text_request_id
-                                            and any(item is image for item in self.session._pending_images)
-                                            and not any(item is image for _, item in self._request_staged_images)
-                                        ):
-                                            self._record_request_staged_image(rid, image)
                         finally:
                             # stream_text claims the staged attachments (or puts them
                             # back on failure); release ledger entries for claimed ones.
@@ -1926,11 +1930,10 @@ class StreamingMixin:
                             if not self.is_active or self.session is not target_session:
                                 return
                             image_accepted = True
-                            # Record the attachment's request owner: later slash shortcuts remove
-                            # only their own buffered attachments, leaving earlier messages' images alone.
-                            self._record_request_staged_image(
-                                message.get("request_id"), image_b64
-                            )
+                            # An image-only submission has no matching text frame.
+                            # Keep its existing next-message behavior.
+                            if message.get("input_kind") != "image_only":
+                                self._record_request_staged_image(message.get("request_id"), image_b64)
                             image_data = (
                                 ""
                                 if input_type in {"avatar_drop_image", "user_image"}
@@ -2007,6 +2010,10 @@ class StreamingMixin:
                     logger.error(f"💥 Stream: Error processing image data: {e}")
                     return
 
+        except asyncio.CancelledError:
+            if replay_on_cancel:
+                unfinished_text = None
+            raise
         except web_exceptions.ConnectionClosedError as e:
             # A retired client may surface its close after the replacement has
             # already taken over, including while sending the diagnostic.
@@ -2025,6 +2032,9 @@ class StreamingMixin:
             logger.error(f"💥 {error_message}")
             await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {"msg": error_message}}))
         finally:
+            if unfinished_text and stream_owner is not None and stream_owner.is_current(self):
+                self._discard_request_staged_images(unfinished_text)
+                self._mark_magic_command_image_drop_request(unfinished_text)
             if defer_pending_flush:
                 defer_pending_flush = False
                 self._deferred_pending_input_flush_count = max(

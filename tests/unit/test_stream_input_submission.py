@@ -296,27 +296,139 @@ async def test_superseded_text_returns_stickers_and_never_sends_its_picture(monk
     assert not manager._should_drop_magic_command_image("later")
 
 
-async def test_failed_image_claim_restores_owner_during_a_concurrent_prune(monkeypatch):
-    from tests.unit.test_offline_reply_ownership import _wire_text_path
-    from tests.unit.test_offline_provider_frame_publish import _png_b64
+async def test_image_only_is_consumed_once_without_stealing_another_requests_photo(monkeypatch):
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _has_image_parts, _png_b64
 
     session, manager, _ = _wire_text_path(monkeypatch)
-    session.vision_model = "fake"
-    manager.send_status = AsyncMock()
-    image = _png_b64(16, 16)
-    session._pending_images.append(image)
-    manager._record_request_staged_image("old", image)
+    session.script = [[_text("ok"), _text("", "stop")]]
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    reserved = _png_b64(16, 16)
+    await manager.stream_data({"input_type": "user_image", "request_id": "bound", "data": reserved})
+    await manager.stream_data({
+        "input_type": "user_image", "input_kind": "image_only",
+        "request_id": "photo", "data": _png_b64(24, 24),
+    })
+    assert len(session._pending_images) == 2 and not session.requests
+    await manager.stream_data({"input_type": "text", "data": "look", "request_id": "first"})
+    assert len(_attached_b64(session.requests)) == 1
+    assert session._pending_images == [reserved]
+    await manager.stream_data({"input_type": "text", "data": "again", "request_id": "second"})
+    assert len(session.requests) == 2 and not _has_image_parts(session.requests[-1:])
+    assert list(manager._request_staged_images) == [("bound", reserved)]
 
-    async def fail(*args, **kwargs):
+
+@pytest.mark.parametrize("failure", ["vision", "prepare", "cancel"])
+async def test_terminal_text_releases_only_its_attachments_and_rejects_late_frames(monkeypatch, failure):
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_offline_provider_frame_publish import _has_image_parts, _png_b64
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.send_status = AsyncMock()
+    session.script = [[_text("ok"), _text("", "stop")]]
+    image = _png_b64(16, 16)
+    later = (" " + image).strip()
+    assert image == later and image is not later
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    frame = {"input_type": "user_image", "request_id": "old", "data": image}
+    await manager.stream_data(frame)
+    await manager.stream_data({**frame, "request_id": "later", "data": later})
+    assert len(session._pending_images) == 2
+
+    async def fail_switch(*args, **kwargs):
+        # Another turn prunes the ledger while the failed request's picture
+        # is temporarily outside the queue. The client will roll it back.
         manager._prune_request_staged_images()
         raise OSError("switch failed")
 
-    session.switch_model = AsyncMock(side_effect=fail)
-    await manager.stream_data(_message(manager, "text"))
-    session.switch_model.assert_awaited_once()
+    if failure == "vision":
+        session.vision_model = "fake"
+        session.switch_model = AsyncMock(side_effect=fail_switch)
+    else:
+        error = asyncio.CancelledError() if failure == "cancel" else RuntimeError("setup failed")
+        manager._inject_pending_user_directives = AsyncMock(side_effect=error)
+
+    text = _message(manager, "text")
+    if failure == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await manager.stream_data(text)
+    else:
+        await manager.stream_data(text)
+        manager.send_status.assert_awaited_once()
+    if failure == "vision":
+        session.switch_model.assert_awaited_once()
+    assert not session.requests
+    assert len(session._pending_images) == 1 and session._pending_images[0] is later
+    assert list(manager._request_staged_images) == [("later", later)]
+
+    await manager.stream_data(frame)  # A late frame must not resurrect a terminal request.
+    assert len(session._pending_images) == 1 and session._pending_images[0] is later
+    manager._inject_pending_user_directives = AsyncMock()
+    session.vision_model = None
+    await manager.stream_data({**text, "request_id": "unrelated"})
+    await manager.stream_data(text)  # A bare same-id retry must not reuse the expired frame.
+    assert len(session.requests) == 2
+    assert all(not _has_image_parts([request]) for request in session.requests)
+    assert len(session._pending_images) == 1 and session._pending_images[0] is later
+
+
+async def test_failed_text_does_not_remove_unattributed_images(chat):
+    image, unbound = object(), object()
+    chat.session._pending_images.extend([image, unbound])
+    chat._record_request_staged_image("old", image)
+    chat._inject_pending_user_directives = AsyncMock(side_effect=RuntimeError("setup failed"))
+    await chat.stream_data(_message(chat, "text"))
+    chat.send_status.assert_awaited_once()
+    assert chat.session._pending_images == [unbound]
+    assert not chat._request_staged_images
+
+
+async def test_failed_text_cannot_discard_a_successors_attachment_with_the_same_id(chat):
+    from tests.unit.test_core_game_route_memory_contract import _make_offline_session_for_callback_media
+
+    successor = _make_offline_session_for_callback_media()
+    photo = object()
+
+    async def restart(*args, **kwargs):
+        chat.session = successor
+        successor._pending_images.append(photo)
+        chat._record_request_staged_image("old", photo)
+        raise RuntimeError("old setup failed")
+
+    chat._inject_pending_user_directives = restart
+    await chat.stream_data(_message(chat, "text"))
+    assert chat.session is successor
+    assert successor._pending_images == [photo]
+    assert list(chat._request_staged_images) == [("old", photo)]
+    assert not chat._should_drop_magic_command_image("old")
+
+
+async def test_cancelled_pending_text_replays_with_its_original_attachment(monkeypatch):
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _png_b64
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    session.script = [[_text("ok"), _text("", "stop")]]
+    image = _png_b64(16, 16)
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(return_value=image))
+    text = _message(manager, "text")
+    manager.pending_input_data.extend([
+        {"input_type": "user_image", "request_id": "old", "data": image}, text,
+    ])
+    manager._inject_pending_user_directives = AsyncMock(side_effect=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await manager._flush_pending_input_data()
+    assert manager.pending_input_data == [text]
     assert session._pending_images == [image]
     assert list(manager._request_staged_images) == [("old", image)]
     assert not session.requests
+
+    manager._inject_pending_user_directives = AsyncMock()
+    await manager._flush_pending_input_data()
+    assert len(session.requests) == 1 and len(_attached_b64(session.requests)) == 1
+    assert not manager.pending_input_data
+    assert not session._pending_images
+    assert not manager._request_staged_images
 
 
 @pytest.mark.parametrize("new_replay", [False, True])

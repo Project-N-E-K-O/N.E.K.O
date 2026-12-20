@@ -4209,6 +4209,7 @@ export function init(): void {
             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                 try {
                     var sentImageUrls: string[] = [];
+                    var sendsTextFrame = !!text || isStickerPayload;
 
                     // Send screenshots first
                     if (hasScreenshots) {
@@ -4226,6 +4227,8 @@ export function init(): void {
                                         input_type: getPendingAttachmentInputType(screenshotItems[i]),
                                         request_id: requestId
                                     };
+                                    // Keep the submission ID even when no text follows in this send.
+                                    if (!sendsTextFrame) msg.input_kind = 'image_only';
                                     // Attach paired avatar position metadata (captured at screenshot time)
                                     var storedPos = screenshotItems[i].dataset.avatarPosition;
                                     if (storedPos) {
@@ -4269,6 +4272,7 @@ export function init(): void {
                                 input_type: 'avatar_drop_image',
                                 request_id: requestId
                             };
+                            if (!sendsTextFrame) extraMessage.input_kind = 'image_only';
                             if (messageSource) {
                                 extraMessage.source = messageSource;
                             }
@@ -4285,7 +4289,7 @@ export function init(): void {
                     }
 
                     // Then send text (if any) or sticker batch through the single stream_data sender
-                    if (text || isStickerPayload) {
+                    if (sendsTextFrame) {
                         if (isStickerPayload
                                 && typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
                                 && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {

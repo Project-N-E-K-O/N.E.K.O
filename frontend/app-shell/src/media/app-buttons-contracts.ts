@@ -105,6 +105,7 @@ interface StreamMessage {
 }
 export interface ScreenshotMessage extends StreamMessage {
     input_type: 'user_image' | 'camera' | 'screen' | 'avatar_drop_image';
+    input_kind?: 'image_only';
     avatar_position?: AvatarPosition;
 }
 export interface TextMessage extends StreamMessage {

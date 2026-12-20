@@ -1431,10 +1431,10 @@ class TurnMixin:
         ledger.clear()
         ledger.extend(live)
 
-    def _discard_request_staged_images(self, request_id: object) -> None:
-        """Remove attachments this request already staged; other requests' images stay."""
+    def _discard_request_staged_images(self, request_id: object, *, staged=None) -> None:
+        """Remove this request's attachments by identity, including client rollbacks."""
         request_id_str = str(request_id or "")
-        ledger = getattr(self, "_request_staged_images", None)
+        ledger = staged if staged is not None else getattr(self, "_request_staged_images", None)
         if not request_id_str or not ledger:
             return
         pending = getattr(self.session, "_pending_images", None)

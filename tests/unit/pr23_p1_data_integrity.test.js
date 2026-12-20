@@ -804,7 +804,7 @@ test('F0443: saveCatgirlFromPanel skips /l2d PUT when #preview-motion-select is 
     assert.deepEqual(l2dCalls[0].body, { live2d_idle_animation: 'motions/idle.motion3.json' });
 });
 
-test('F0353: removeScreenshotFromList immediately excludes item from count, sync, and send within 300ms window', async () => {
+function createScreenshotComposer(pathname = '/', mobile = false) {
     const { doc } = createMiniDom();
     const sentFrames = [];
     const syncedSnapshots = [];
@@ -845,10 +845,10 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
 
     const win = {
         document: doc,
-        location: { pathname: '/' },
+        location: { pathname },
         appState,
         appConst: {},
-        appUtils: { isMobile: () => false },
+        appUtils: { isMobile: () => mobile },
         t: null,
         setInterval: () => 1,
         clearInterval: () => {},
@@ -864,7 +864,8 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
             setOnComposerRemoveAttachment() {},
             setOnComposerImportImage() {},
             setOnComposerScreenshot() {},
-            setOnComposerSubmit() {},
+            setOnComposerSubmit(submit) { this.submit = submit; },
+            setOnAvatarInteraction() {},
         },
         navigator: {},
     };
@@ -894,6 +895,65 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
     const code = flatDomainScript('static/app/app-buttons.js');
     vm.runInContext(code, ctx);
     win.appButtons.init();
+    return { win, doc, sentFrames, syncedSnapshots, scheduledTimers };
+}
+
+for (const [pathname, mobile] of [['/', false], ['/chat', false], ['/', true]]) {
+    test(`composer flags only standalone image frames (${pathname}, mobile=${mobile})`, async () => {
+        const { win, sentFrames } = createScreenshotComposer(pathname, mobile);
+        const { appButtons, reactChatWindowHost } = win;
+        for (const text of ['   ', 'describe']) {
+            sentFrames.length = 0;
+            appButtons.addScreenshotToList('data:image/jpeg;base64,AAAA', null, { source: 'screenshot' });
+            appButtons.addScreenshotToList('data:image/jpeg;base64,BBBB', null, { source: 'user-image' });
+            const requestId = text.trim() ? 'paired' : 'standalone';
+            assert.equal(await reactChatWindowHost.submit({ text, requestId, submitMethod: 'enter' }), true);
+            const expected = [mobile ? 'camera' : 'screen', 'user_image'];
+            if (text.trim()) expected.push('text');
+            assert.deepEqual(sentFrames.map(frame => frame.input_type), expected);
+            for (const frame of sentFrames) {
+                assert.equal(frame.action, 'stream_data');
+                assert.equal(frame.request_id, requestId);
+                if (text.trim()) assert.equal('input_kind' in frame, false);
+                else assert.equal(frame.input_kind, 'image_only');
+            }
+            assert.equal(appButtons.getPendingComposerAttachments().length, 0);
+        }
+    });
+}
+
+test('extra images keep their request and only a standalone send is image-only', async () => {
+    const { win, sentFrames } = createScreenshotComposer();
+    const dataUrl = 'data:image/jpeg;base64,AAAA';
+    assert.equal(await win.appButtons.sendTextPayload('', {
+        requestId: 'standalone', extraImageDataUrls: [dataUrl],
+    }), true);
+    assert.deepEqual(sentFrames.map(f => [f.input_type, f.request_id, f.input_kind]), [
+        ['avatar_drop_image', 'standalone', 'image_only'],
+    ]);
+
+    sentFrames.length = 0;
+    assert.equal(await win.appButtons.sendTextPayload('', {
+        requestId: 'paired', extraImageDataUrls: [dataUrl], stickerItems: [{ id: 'wave' }],
+    }), true);
+    assert.deepEqual(sentFrames.map(f => [f.input_type, f.input_kind]), [
+        ['avatar_drop_image', undefined], ['text', 'sticker'],
+    ]);
+
+    // Avatar drops supply a prompt even when the user dropped only an image.
+    sentFrames.length = 0;
+    assert.equal(await win.appButtons.sendAvatarDropPayload({
+        items: [{ type: 'image', name: 'photo.jpg', dataUrl, size: 3 }],
+    }), true);
+    assert.deepEqual(sentFrames.map(f => f.input_type), ['avatar_drop_image', 'text']);
+    assert.ok(sentFrames[1].data.trim());
+    assert.ok(sentFrames[0].request_id);
+    assert.equal(sentFrames[0].request_id, sentFrames[1].request_id);
+    assert.equal('input_kind' in sentFrames[0], false);
+});
+
+test('F0353: removeScreenshotFromList immediately excludes item from count, sync, and send within 300ms window', async () => {
+    const { win, doc, sentFrames, syncedSnapshots, scheduledTimers } = createScreenshotComposer();
 
     const itemA = win.appButtons.addScreenshotToList('data:image/jpeg;base64,AAAA', null, { source: 'screenshot' });
     const itemB = win.appButtons.addScreenshotToList('data:image/jpeg;base64,BBBB', null, { source: 'screenshot' });
