@@ -17,7 +17,7 @@ def _open(page: Page, server: str) -> None:
 
 
 def _open_unset(page: Page, server: str) -> None:
-    """The backend is shared by the whole session, so each test starts by undoing what another one chose."""
+    """The backend is shared by the whole session, so each test starts from the same choice and the same gender."""
     _open(page, server)
     page.evaluate(
         """async () => {
@@ -27,6 +27,9 @@ def _open_unset(page: Page, server: str) -> None:
                 body: JSON.stringify({ choice: 'default' }) });
         }"""
     )
+    # The default look follows the gender, which tests change too.
+    _save_profile(page, 性别="男")
+    _wait_photo(page, "/cartoon-boy.webp")
 
 
 def _wait_photo(page: Page, part: str) -> None:
