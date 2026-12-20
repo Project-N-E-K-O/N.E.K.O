@@ -22,7 +22,7 @@ Method-only mixin: every instance attribute is assigned in
 import asyncio
 import json
 import time
-from .reply_turn import ReplyTurnCoordinator
+from .reply_turn import ReplyTurnCoordinator, TextSubmissionSuperseded
 from .session_records import INPUT_DISPATCH_DEFERRED, SessionIdentity
 from websockets import exceptions as web_exceptions
 from config.ws_events import WsEventType
@@ -1334,8 +1334,8 @@ class StreamingMixin:
                     if hasattr(self.session, 'update_max_response_length'):
                         self.session.update_max_response_length(self._get_text_guard_max_length())
 
+                    coordinator = ReplyTurnCoordinator.for_manager(self)
                     if not is_sticker_msg:
-                        coordinator = ReplyTurnCoordinator.for_manager(self)
                         text_order = coordinator.next_text_input()
 
                         async def abandon_text(reply=None):
@@ -1358,55 +1358,40 @@ class StreamingMixin:
                                 request_id, context_job=_turn_context_job, reply_turn=reply,
                             )
 
-                        if not await coordinator.interrupt_for_text_input(
-                            still_owned=_same_read_turn if local_read else None,
-                        ):
-                            await abandon_text()
+                        if local_read:
+                            if await coordinator.interrupt_for_text_input(still_owned=_same_read_turn):
+                                await self._emit_agent_callback_turn_end(message.get("request_id"))
+                            else:
+                                await abandon_text()
                             return
 
-                    if local_read:
-                        # Seal the command without an assistant turn or fresh speech id.
-                        await self._emit_agent_callback_turn_end(message.get("request_id"))
-                        return
-
-                    # Then generate a new speech_id for this response (TTS and lipsync).
-                    sticker_requeued = False
-                    sticker_discarded = False
-                    speech_before_claim = self.current_speech_id
-                    async with self.lock:
-                        superseded = not is_sticker_msg and not coordinator.input_can_replace_speech(speech_before_claim)
-                        if is_sticker_msg and _sticker_turn_invalidated():
-                            sticker_discarded = True
-                        elif is_sticker_msg and self._is_speaking_for_sticker(in_own_setup=True):
-                            if combined_items:
-                                requeue_stickers(combined_items, message)
-                            sticker_requeued = True
-                        elif not superseded:
-                            new_user_sid = rotate_manager_speech_id(self, str(uuid4()))
-                            if not is_sticker_msg:
-                                coordinator.note_text_speech(new_user_sid)
-                            # Like handle_new_message: synchronously flip _preempted in the same critical section
-                            # as writing sid, preventing prepare_proactive_delivery from intervening between lock
-                            # release and fire() to overwrite the new user sid.
-                            self.state.mark_user_input_preempt()
-                    if superseded:
-                        await abandon_text()
-                        return
-                    if sticker_discarded:
-                        logger.debug(
-                            "[%s] Session ended or sticker queue reset before claiming speech_id; discarding",
-                            self.lanlan_name,
-                        )
-                        return
-                    if sticker_requeued:
-                        queued_count = len(getattr(self, "_pending_sticker_items", None) or ())
-                        logger.debug(
-                            "[%s] Assistant became busy before claiming speech_id; re-queued (queued=%d)",
-                            self.lanlan_name,
-                            queued_count,
-                        )
-                        await acknowledge_queued(queued_count)
-                        return
+                        new_user_sid = await coordinator.interrupt_and_claim_text(text_order, stream_owner)
+                        if new_user_sid is None:
+                            await abandon_text()
+                            return
+                    else:
+                        async with self.lock:
+                            if _sticker_turn_invalidated():
+                                logger.debug(
+                                    "[%s] Session ended or sticker queue reset before claiming speech_id; discarding",
+                                    self.lanlan_name,
+                                )
+                                return
+                            busy = self._is_speaking_for_sticker(in_own_setup=True)
+                            if busy:
+                                if combined_items:
+                                    requeue_stickers(combined_items, message)
+                            else:
+                                new_user_sid = coordinator.claim_user_speech()
+                        if busy:
+                            queued_count = len(getattr(self, "_pending_sticker_items", None) or ())
+                            logger.debug(
+                                "[%s] Assistant became busy before claiming speech_id; re-queued (queued=%d)",
+                                self.lanlan_name,
+                                queued_count,
+                            )
+                            await acknowledge_queued(queued_count)
+                            return
                     # State machine: text-mode stream_text must emit USER_INPUT too.
                     # handle_new_message runs only in voice mode; this is its text-mode counterpart.
                     await self.state.fire(SessionEvent.USER_INPUT, sid=new_user_sid)
@@ -1709,6 +1694,7 @@ class StreamingMixin:
                         if not is_sticker_msg and not coordinator.can_submit_text(text_order, new_user_sid):
                             await abandon_text(reply_turn)
                             return
+                        superseded = False
                         try:
                             if _focus_thinking:
                                 # Focused-cognition turns enable thinking: pulse the frontend in advance so
@@ -1761,7 +1747,7 @@ class StreamingMixin:
                                             reply_turn.speech_id = self.current_speech_id
                                         else:
                                             rotate_manager_speech_id(self, reply_turn.speech_id)
-                                            coordinator.note_text_speech(reply_turn.speech_id)
+                                            coordinator.note_text_speech(text_order, reply_turn.speech_id)
                                 if superseded:
                                     await abandon_text(reply_turn)
                                     return
@@ -1812,16 +1798,22 @@ class StreamingMixin:
                             listening_token = bind_listening_packet(message)
                             try:
                                 if not is_sticker_msg:
-                                    coordinator.note_text_submission(text_order, reply_turn)
+                                    stream_text_kwargs["check_submission"] = coordinator.note_text_submission(
+                                        text_order, reply_turn,
+                                    )
                                 await self.session.stream_text(data, **stream_text_kwargs)
                                 attachment_ids.clear()
-                            except (asyncio.CancelledError, Exception):
+                            except (asyncio.CancelledError, Exception) as exc:
                                 # A failed vision switch restores dequeued images. Drop
                                 # this request's originals before yielding, even if a
                                 # concurrent prune removed them from the live ledger.
                                 if staged and stream_owner.is_current(self):
                                     for owner_id in attachment_ids:
                                         self._discard_request_staged_images(owner_id, staged=staged)
+                                if isinstance(exc, TextSubmissionSuperseded):
+                                    superseded = True
+                                    await abandon_text(reply_turn)
+                                    return
                                 raise
                             finally:
                                 reset_listening_packet(listening_token)

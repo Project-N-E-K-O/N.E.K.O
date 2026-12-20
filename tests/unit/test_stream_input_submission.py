@@ -62,6 +62,133 @@ async def test_game_waiting_for_tts_distinguishes_response_done_from_takeover(ch
             assert chat.tts_pending_chunks == [(chat.current_speech_id, "new")]
 
 
+@pytest.mark.parametrize("first_progress", ["waiting_for_tts", "preparing", "submitted"])
+async def test_two_texts_interrupting_the_same_speech_keep_the_newer_request(monkeypatch, first_progress):
+    from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    del manager.send_lanlan_response
+    session.on_text_delta = manager.handle_text_data
+    manager.use_tts = True
+    manager.tts_pending_chunks.append(("old-speech", "old"))
+    expected = ["A", "B"] if first_progress == "submitted" else ["B"]
+    session.script = [[_text("answer " + t), _text("", "stop")] for t in expected]
+    waiting = asyncio.Queue()
+    preparing, resume = asyncio.Event(), asyncio.Event()
+    land = manager._let_tts_interrupt_land
+
+    async def wait_for_old_speech(*args, **kwargs):
+        await land(*args, **kwargs)
+        if manager.current_speech_id == "old-speech":
+            release = asyncio.Event()
+            waiting.put_nowait(release)
+            await release.wait()
+
+    async def decide(text):
+        if text == "A" and first_progress == "preparing":
+            preparing.set()
+            await resume.wait()
+        return False
+
+    manager._start_turn_context = Mock(return_value=None)
+    manager._let_tts_interrupt_land = wait_for_old_speech
+    manager._focus_inline_decision = decide
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(manager.stream_data({"input_type": "text", "data": "A", "request_id": "req-A"}))
+        release_first = await waiting.get()
+        second = tasks.create_task(manager.stream_data({"input_type": "text", "data": "B", "request_id": "req-B"}))
+        release_second = await waiting.get()
+        if first_progress != "waiting_for_tts":
+            release_first.set()
+            if first_progress == "submitted":
+                await first
+            else:
+                await preparing.wait()
+        before_second = manager.current_speech_id
+        release_second.set()
+        await second
+        second_sid = manager.current_speech_id
+        release_first.set()
+        resume.set()
+
+    transcripts = [m["data"] for m in manager.sync_message_queue.messages if m["type"] == "user"]
+    assert [(m["data"], m["request_id"]) for m in transcripts] == [(t, "req-" + t) for t in expected]
+    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    assert [m["request_id"] for m in frames if m["isNewMessage"]] == ["req-" + t for t in expected]
+    assert manager.current_speech_id == second_sid != before_second
+    assert "".join(m["text"] for m in frames if m["turn_id"] == second_sid) == "answer B"
+    assert {sid for sid, _ in manager.tts_pending_chunks} == {second_sid}
+    assert "".join(text for _, text in manager.tts_pending_chunks) == "answer B"
+    assert manager.user_activity[-1] == before_second
+    notices = [("turn end", "req-" + t) for t in expected]
+    if first_progress != "submitted":
+        notices.append(("turn abandoned", "req-A"))
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == notices
+    assert manager._active_text_request_id is None
+    assert manager._open_reply_turn is None
+
+
+async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch):
+    from main_logic.omni_offline_client import _streaming
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    del manager.send_lanlan_response
+    session.on_text_delta = manager.handle_text_data
+    manager.use_tts = True
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    fitting, resume_fit = asyncio.Event(), asyncio.Event()
+    streaming, finish = asyncio.Event(), asyncio.Event()
+    fit = _streaming.fit_images_to_turn_budget
+
+    async def delay_first_photo(*args, **kwargs):
+        if not fitting.is_set():
+            fitting.set()
+            await resume_fit.wait()
+        return await fit(*args, **kwargs)
+
+    async def pause_reply():
+        streaming.set()
+        await finish.wait()
+
+    async def submit(request, size):
+        await manager.stream_data({"input_type": "user_image", "request_id": request, "data": _png_b64(size, size)})
+        await manager.stream_data({"input_type": "text", "request_id": request, "data": request})
+
+    monkeypatch.setattr(_streaming, "fit_images_to_turn_budget", delay_first_photo)
+    session.script = [
+        [_text("answer B first "), pause_reply, _text("and last"), _text("", "stop")],
+        [_text("stale A"), _text("", "stop")],
+    ]
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(submit("A", 16))
+        await fitting.wait()
+        tasks.create_task(submit("B", 24))
+        await streaming.wait()
+        second_sid = manager.current_speech_id
+        assert any(
+            m["type"] == "gemini_response" and m["request_id"] == "B" and m["text"]
+            for m in manager.websocket.sent
+        )
+        resume_fit.set()
+        await first
+        finish.set()
+
+    assert len(session.requests) == 1
+    assert [_decode(image).size for image in _attached_b64(session.requests)] == [(24, 24)]
+    assert [part["text"] for part in session.requests[0][-1].content if part["type"] == "text"] == ["B"]
+    assert not session._pending_images
+    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    assert {(m["request_id"], m["turn_id"]) for m in frames} == {("B", second_sid)}
+    assert "".join(m["text"] for m in frames) == "answer B first and last"
+    assert {sid for sid, _ in manager.tts_pending_chunks} == {second_sid}
+    assert "".join(text for _, text in manager.tts_pending_chunks) == "answer B first and last"
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A"), ("turn end", "B")]
+
+
 @pytest.mark.parametrize("boundary", ["_inject_pending_user_directives", "_focus_inline_decision",
                                       "_collect_turn_context", "_push_focus_thinking"])
 @pytest.mark.parametrize("successor", ["new_text", "same_turn", "other_speech"])

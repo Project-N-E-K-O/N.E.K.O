@@ -98,6 +98,40 @@ async def test_input_waiting_for_tts_cache_only_clears_its_own_speech(chat, entr
                 manager._push_mini_game_magic_command_launch.assert_awaited_once()
 
 
+async def test_text_retry_cannot_claim_a_replaced_session_with_unchanged_speech(chat):
+    first = chat.reply_turn_coordinator.next_text_input()
+    first_sid = None
+    previous = chat.session
+    successor = _make_offline_session_for_callback_media()
+    successor.stream_text = AsyncMock()
+    land = chat._let_tts_interrupt_land
+
+    async def acknowledge(*args, **kwargs):
+        nonlocal first_sid
+        await land(*args, **kwargs)
+        async with chat.lock:
+            if chat.current_speech_id == "old-speech":
+                # The earlier text claimed the old interrupt while ours waited.
+                first_sid = chat.reply_turn_coordinator.claim_user_speech(first)
+                return
+            # Retirement can detach the old client before the sid rotates.
+            chat.session = successor
+            chat.tts_pending_chunks.append((chat.current_speech_id, "new"))
+            chat._tts_done_pending_until_ready = True
+
+    chat._let_tts_interrupt_land = acknowledge
+    await chat.stream_data(_message(chat, "text"))
+
+    assert chat.session is successor
+    previous.stream_text.assert_not_awaited()
+    successor.stream_text.assert_not_awaited()
+    assert chat.current_speech_id == first_sid
+    assert chat.user_activity == []
+    assert chat.tts_pending_chunks == [(first_sid, "new")]
+    assert chat._tts_done_pending_until_ready
+    chat._send_turn_abandoned.assert_awaited_once_with("old")
+
+
 @pytest.mark.parametrize("entry", ["text", "game"])
 @pytest.mark.parametrize("boundary", ["_interrupt_offline_reply", "_let_tts_interrupt_land", "send_user_activity"])
 async def test_late_input_cleanup_cannot_take_back_a_newer_stream(chat, entry, boundary):

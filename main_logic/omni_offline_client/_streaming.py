@@ -891,6 +891,7 @@ class _StreamingMixin:
         auto_capture_epoch: Optional[int] = None,
         turn_id: Optional[str] = None,
         on_turn_committed: Optional[Callable[[], None]] = None,
+        check_submission: Optional[Callable[[], None]] = None,
         thinking_on: bool = False,
         input_transcript_callback: Optional[Callable[[str], Awaitable[None]]] = None,
         history_replacement_text: str | None = None,
@@ -956,6 +957,10 @@ class _StreamingMixin:
         reply. When the reply's close is taken over (an interruption, or a
         displacing begin), ``InterruptedReply.owner`` hands it back, so the
         caller closes this reply and not whatever its shared state holds then.
+
+        ``check_submission`` raises if a later text reached this client while
+        images or the transcript were pending. Once generation starts, the
+        normal generation owner handles interruption and completion.
 
         ``system_prefix_images`` binds passive callback media to the same
         invocation as ``system_prefix``.  Unlike ``_pending_images``, this list
@@ -1133,6 +1138,8 @@ class _StreamingMixin:
                 logger.info(f"🖼️ Temporarily switching to vision model: {self.vision_model} (from {self.model})")
                 try:
                     await self.switch_model(self.vision_model, use_vision_config=True)
+                    if check_submission:
+                        check_submission()
                     _note_legacy_vision(self, "offline chat")
                 except BaseException:
                     # Attachments were atomically dequeued above. This is the sole await between dequeue
@@ -1247,6 +1254,8 @@ class _StreamingMixin:
                     _ordered_images,
                     TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES,
                 )
+                if check_submission:
+                    check_submission()
             except BaseException:
                 _restore_consumed_queues()
                 raise
@@ -1309,6 +1318,12 @@ class _StreamingMixin:
                             "could not report the image trim to the user: %s",
                             _notice_error,
                         )
+                    if check_submission:
+                        try:
+                            check_submission()
+                        except BaseException:
+                            _restore_consumed_queues()
+                            raise
             for img_b64 in _attached_images:
                 content.append({
                     "type": "image_url",
@@ -1557,6 +1572,8 @@ class _StreamingMixin:
             transcript_callback = input_transcript_callback or self.on_input_transcript
             if transcript_callback:
                 await transcript_callback(text.strip())
+                if check_submission:
+                    check_submission()
 
             # Retry policy: two retries, after 1 second and 2 seconds
             max_retries = 3

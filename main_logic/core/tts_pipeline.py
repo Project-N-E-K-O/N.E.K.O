@@ -237,17 +237,16 @@ class TtsPipelineCoordinator(SessionCollaborator):
                     or not host._tts_output_is_current()):
                 return
             if still_owned is not None and not still_owned():
-                # Successor speech already took over: prune only chunks belonging
-                # to the interrupted speech_id and preserve successor state.
-                if speech_id is not None:
+                # A replacement session can reuse the same speech id. Only
+                # prune audio that can be distinguished from the current turn.
+                if speech_id is not None and speech_id != getattr(host, "current_speech_id", None):
                     host.tts_pending_chunks[:] = [
                         chunk for chunk in host.tts_pending_chunks
                         if chunk[0] != speech_id
                     ]
-                    if speech_id != getattr(host, "current_speech_id", None):
-                        if speech_id == getattr(host, "_tts_replay_speech_id", None):
-                            host._reset_tts_replay_state()
-                        host._discard_pending_ai_voice_echo(speech_id=speech_id)
+                    if speech_id == getattr(host, "_tts_replay_speech_id", None):
+                        host._reset_tts_replay_state()
+                    host._discard_pending_ai_voice_echo(speech_id=speech_id)
                 return
             host.tts_pending_chunks.clear()
             # Clear queued again: during the 20ms above, concurrent paths (finish_proactive_delivery,

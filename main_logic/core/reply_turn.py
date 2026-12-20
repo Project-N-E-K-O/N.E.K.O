@@ -25,6 +25,11 @@ from config.ws_events import WsEventType
 
 from ._collaborator import SessionCollaborator
 from ._shared import _ReplyTurn, logger
+from .session_records import SessionIdentity
+
+
+class TextSubmissionSuperseded(Exception):
+    """A newer text reached the client while this one was preparing its request."""
 
 
 class ReplyTurnCoordinator(SessionCollaborator):
@@ -32,7 +37,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
 
     __slots__ = (
         "open_reply", "wrap_up_owed", "setup_depth", "continuations",
-        "_text_arrivals", "_submitted_text", "_text_speech_id", "response_done_rotation",
+        "_text_arrivals", "_submitted_text", "_text_speech", "response_done_rotation",
     )
     _slot = "_reply_turn"
 
@@ -46,7 +51,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         self.continuations: dict[str, str] = {}
         self._text_arrivals = 0
         self._submitted_text = 0
-        self._text_speech_id: str | None = None
+        self._text_speech: tuple[int, str] | None = None
         self.response_done_rotation: tuple[str | None, str] | None = None
 
     def next_text_input(self) -> int:
@@ -54,8 +59,51 @@ class ReplyTurnCoordinator(SessionCollaborator):
         self._text_arrivals += 1
         return self._text_arrivals
 
-    def note_text_speech(self, speech_id: str) -> None:
-        self._text_speech_id = speech_id
+    def note_text_speech(self, order: int, speech_id: str) -> None:
+        self._text_speech = order, speech_id
+
+    def claim_user_speech(self, order: int | None = None) -> str:
+        """Rotate and preempt proactive delivery together under the manager lock."""
+        from . import streaming
+
+        host = self._host
+        speech_id = streaming.rotate_manager_speech_id(host, str(streaming.uuid4()))
+        if order is not None:
+            self.note_text_speech(order, speech_id)
+        host.state.mark_user_input_preempt()
+        return speech_id
+
+    async def interrupt_and_claim_text(self, order: int, owner: SessionIdentity) -> str | None:
+        """If an earlier text won the same interrupt, stop its output before claiming ours."""
+        host = self._host
+        async with host.lock:
+            target = host.current_speech_id
+
+        def same_session() -> bool:
+            return owner.is_current(host)
+
+        # A first interrupt can follow the same reply across a hot swap.
+        # A second interrupt targets a different reply in the original session.
+        retry = False
+        while order > self._submitted_text:
+            ready = await self._interrupt_speech(target, still_owned=same_session if retry else None)
+            before_claim = host.current_speech_id
+            async with host.lock:
+                if order <= self._submitted_text or (retry and not same_session()):
+                    return None
+                if ready and self.input_can_replace_speech(before_claim):
+                    return self.claim_user_speech(order)
+                # A and B can both be clearing the same old TTS queue. If A
+                # claimed first, B's clear deliberately spared A's new audio.
+                # Retry only for a different, earlier text in this session.
+                if not self._text_speech or not same_session():
+                    return None
+                current_order, current_id = self._text_speech
+                if current_order >= order or not self.same_reply_speech(current_id) or self.same_reply_speech(target):
+                    return None
+                target = host.current_speech_id
+                retry = True
+        return None
 
     def can_submit_text(self, order: int, speech_id: str) -> bool:
         # A second text can claim its id first and still be preparing. The
@@ -63,7 +111,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         # client. Speech taken by a non-text turn is never ours to replace.
         return order > self._submitted_text and (
             self.same_reply_speech(speech_id)
-            or (self._text_speech_id is not None and self.same_reply_speech(self._text_speech_id))
+            or (self._text_speech is not None and self.same_reply_speech(self._text_speech[1]))
         )
 
     def prepare_text_reply(self, order: int, speech_id: str, request_id: str | None) -> _ReplyTurn:
@@ -74,7 +122,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         host._active_text_request_id = request_id
         return host._begin_reply_turn(speech_id=speech_id, request_id=request_id)
 
-    def note_text_submission(self, order: int, reply_turn: _ReplyTurn) -> None:
+    def note_text_submission(self, order: int, reply_turn: _ReplyTurn) -> Callable[[], None]:
         self._submitted_text = order
         host = self._host
         # Keep the later request reserved while its preparation is suspended.
@@ -83,6 +131,12 @@ class ReplyTurnCoordinator(SessionCollaborator):
         if order == self._text_arrivals or getattr(host, "_open_reply_turn", None) is None:
             host._open_reply_turn = reply_turn
             host._active_text_request_id = reply_turn.request_id
+
+        def check_submission() -> None:
+            if order != self._submitted_text:
+                raise TextSubmissionSuperseded
+
+        return check_submission
 
     def input_can_replace_speech(self, speech_id: str | None) -> bool:
         """An assistant-initiated greeting or proactive turn yields to user input."""
@@ -147,12 +201,19 @@ class ReplyTurnCoordinator(SessionCollaborator):
         playing speech should be dropped. The caller holds any owed wrap-up
         until its own reply or command completes.
         """
+        async with self._host.lock:
+            interrupted_speech_id = self._host.current_speech_id
+        return await self._interrupt_speech(
+            interrupted_speech_id, mini_game_command=mini_game_command, still_owned=still_owned,
+        )
+
+    async def _interrupt_speech(
+        self, interrupted_speech_id: str | None, *, mini_game_command: bool = False,
+        still_owned: Callable[[], bool] | None = None,
+    ) -> bool:
         from . import turn
 
         host = self._host
-        async with host.lock:
-            interrupted_speech_id = host.current_speech_id
-
         speech_current = self.mini_game_speech_guard() if mini_game_command else self.input_can_replace_speech
         if still_owned is not None and not still_owned():
             return False
