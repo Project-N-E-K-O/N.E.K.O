@@ -41,7 +41,9 @@ const RESTORABLE_SURFACE_MODES = ['full', 'compact'] as const;
 const COMPACT_CHAT_STATES = VALID_COMPACT_CHAT_STATES;
 const SNAPSHOT_EVENT_NAME = CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT;
 // Renew halfway through the desktop audio-message TTL (120s), only after a successful reply.
-const AUDIO_LEASE_RENEW_MS = 60_000;
+const AUDIO_LEASE_TTL_MS = 120_000;
+const AUDIO_LEASE_RENEW_MS = AUDIO_LEASE_TTL_MS / 2;
+const AUDIO_RETRY_DELAYS_MS = [5_000, 10_000, 20_000] as const;
 
 export const LEASE_PRIORITIES = Object.freeze({
     'tutorial': 90,
@@ -153,6 +155,7 @@ interface AudioLease {
     timer?: number;
     collapse?: 'pending' | 'dismissed';
     deferredPhase?: string;
+    validUntil?: number;
 }
 type ShellWindow = Partial<Pick<Window, 'addEventListener' | 'document' | 'setTimeout' | 'clearTimeout'>> & {
     reactChatWindowHost?: unknown;
@@ -1189,16 +1192,29 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         }
     }
 
-    function scheduleAudioRenewal(lease: AudioLease, reply: ChatSurfaceCommandResult) {
+    function scheduleAudioRenewal(lease: AudioLease, reply: ChatSurfaceCommandResult, sentAt: number, retries = 0) {
         // A revoked lease (including explicit user minimize) must never be re-acquired here.
         if (audioLease !== lease) return;
         if (lease.collapse === 'pending' && reply?.reason === 'lease-not-found') return settleAudioCollapse(lease, reply);
         if (!lease.isCurrentHost() || reply?.reason === 'lease-not-found') return retireAudioLease();
-        if (reply?.accepted !== true) return;
+        let delay = AUDIO_LEASE_RENEW_MS;
+        if (reply?.accepted === true) {
+            lease.validUntil = sentAt + AUDIO_LEASE_TTL_MS;
+            retries = 0;
+        } else {
+            // Retry transport errors only after a confirmed grant. A failed
+            // request cannot move the host's original expiry forward.
+            if (reply?.error == null || reply.reason || retries >= AUDIO_RETRY_DELAYS_MS.length) return;
+            delay = AUDIO_RETRY_DELAYS_MS[retries++];
+        }
+        const validUntil = lease.validUntil;
+        if (validUntil === undefined || (retries > 0 && nowFn() + delay >= validUntil)) return;
         lease.timer = targetWindow.setTimeout?.(() => {
             lease.timer = undefined;
             if (audioLease !== lease) return;
-            if (!lease.isCurrentHost()) return retireAudioLease();
+            const now = nowFn();
+            const replaced = state.ownerLease?.owner === 'audio-message' && state.ownerLease.leaseId !== lease.leaseId;
+            if (!lease.isCurrentHost() || (retries > 0 && (now >= validUntil || replaced))) return retireAudioLease();
             void dispatchAuthoritativeCommand({
                 protocolVersion: 1,
                 clientSeq: nextClientSeq(),
@@ -1206,8 +1222,8 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
                 kind: 'renew-lease',
                 owner: 'audio-message',
                 leaseId: lease.leaseId,
-            }).then(result => scheduleAudioRenewal(lease, result));
-        }, AUDIO_LEASE_RENEW_MS);
+            }).then(result => scheduleAudioRenewal(lease, result, now, retries));
+        }, delay);
     }
 
     function syncAudioMessageLease(active: boolean, phase?: string): LeaseResult {
@@ -1236,12 +1252,13 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             isCurrentHost: audioHostGuard(),
         };
         audioLease = lease;
+        const sentAt = nowFn();
         const result = acquireLease({
             owner: 'audio-message',
             leaseId: lease.leaseId,
             desiredPresentation: 'expanded',
         });
-        if ('promise' in result) void result.promise.then(reply => scheduleAudioRenewal(lease, reply));
+        if ('promise' in result) void result.promise.then(reply => scheduleAudioRenewal(lease, reply, sentAt));
         return result;
     }
 

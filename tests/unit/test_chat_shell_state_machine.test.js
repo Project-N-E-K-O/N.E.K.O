@@ -359,6 +359,80 @@ test('pending audio replies cannot start a second timer, cross a phase, or reviv
   assert.equal(commands.length, 4);
 });
 
+test('a transient audio renewal error retries the same lease and restores the normal heartbeat', async (t) => {
+  let attempts = 0;
+  const { desktopHost, commands } = audioHostFixture(command => {
+    if (command.kind !== 'renew-lease') return;
+    attempts++;
+    if (attempts === 1) throw new Error('IPC unavailable');
+    if (attempts === 3) return Promise.reject(new Error('IPC unavailable'));
+  });
+  const page = await createHostPage(t, { desktopHost });
+  page.parts.handleAudioMessageActiveChange(true, 'preview');
+  await page.clock.advance(64999);
+  assert.equal(attempts, 1);
+  await page.clock.advance(1);
+  assert.equal(attempts, 2);
+  await page.clock.advance(59999);
+  assert.equal(attempts, 2);
+  await page.clock.advance(5001);
+  assert.equal(attempts, 4, 'each successful renewal resets the retry budget');
+  await page.clock.advance(60000);
+  assert.equal(attempts, 5);
+  assert.deepEqual(commands.map(c => c.kind), ['acquire-lease', ...Array(5).fill('renew-lease')]);
+  assert.ok(commands.every(c => c.leaseId === commands[0].leaseId && c.rendererSession === commands[0].rendererSession));
+  assert.equal(new Set(commands.map(c => c.clientSeq)).size, commands.length);
+});
+
+test('audio retry stops before expiry, after repeated failures, or on a definitive rejection', async (t) => {
+  for (const reason of [undefined, 'lease-not-found', 'stale-session']) {
+    const { desktopHost, commands } = audioHostFixture(command => {
+      if (command.kind === 'renew-lease') return { accepted: false, reason, error: new Error('IPC unavailable') };
+    });
+    const page = await createHostPage(t, { desktopHost });
+    page.parts.handleAudioMessageActiveChange(true, 'preview');
+    await page.clock.advance(300000);
+    assert.equal(commands.length, reason ? 2 : 5);
+    assert.ok(commands.slice(1).every(c => c.kind === 'renew-lease' && c.leaseId === commands[0].leaseId));
+  }
+  const late = deferred();
+  const { desktopHost, commands } = audioHostFixture(c => c.kind === 'renew-lease' ? late.promise : undefined);
+  const page = await createHostPage(t, { desktopHost });
+  let now = 0;
+  page.w.Date.now = () => now;
+  page.parts.handleAudioMessageActiveChange(true, 'preview');
+  await page.clock.advance(119000);
+  now = 119000;
+  late.reject(new Error('IPC timed out'));
+  await page.clock.advance(120000);
+  assert.equal(commands.length, 2, 'a delayed failure must not extend the original 120s retry window');
+});
+
+test('cancellation, explicit collapse, navigation and sibling takeover invalidate a pending audio retry', async (t) => {
+  for (const change of ['idle', 'button', 'navigation', 'sibling']) {
+    const { desktopHost, commands } = audioHostFixture(c => {
+      if (c.kind === 'renew-lease') throw new Error('IPC unavailable');
+    });
+    const page = await createHostPage(t, { desktopHost, dataInitialMode: 'compact' });
+    page.parts.handleAudioMessageActiveChange(true, 'preview');
+    const snapshot = {
+      protocolVersion: 1, seq: 1, surfaceMode: 'compact',
+      ownerLease: { owner: 'audio-message', leaseId: commands[0].leaseId, desiredPresentation: 'expanded' },
+    };
+    page.parts.shellStateMachine.applyAuthoritativeSnapshot(snapshot);
+    await page.clock.advance(61000);
+    if (change === 'idle') page.parts.handleAudioMessageActiveChange(false, 'idle');
+    if (change === 'button') assert.equal(page.parts.handleCompactMinimizeRequest(), true);
+    if (change === 'navigation') page.w.dispatchEvent(new page.w.Event('pagehide'));
+    if (change === 'sibling') page.parts.shellStateMachine.applyAuthoritativeSnapshot({
+      ...snapshot, seq: 2, ownerLease: { ...snapshot.ownerLease, leaseId: 'sibling' },
+    });
+    await page.clock.advance(180000);
+    assert.equal(commands.filter(c => c.kind === 'renew-lease').length, 1, change);
+    assert.equal(commands.filter(c => c.kind === 'acquire-lease').length, 1, change);
+  }
+});
+
 test('audio heartbeat respects a desktop revocation and does not re-open a minimized surface', async (t) => {
   const { desktopHost, commands } = audioHostFixture(command => {
     if (command.kind === 'renew-lease') return { accepted: false, reason: 'lease-not-found' };
