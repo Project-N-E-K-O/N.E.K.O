@@ -204,6 +204,9 @@ class _Records:
     # A record that does not say which package it is.
     (_Records(_entry(detail=_market(""))), True),
     (_Records(_entry("imported", SourceDetailImported("chat.zip", ""))), True),
+    # Its id was changed in the manifest: the records follow at the next start.
+    (_Records(_entry("manual", plugin_id="chat_before")), True),
+    (_Records(_entry("manual", plugin_id="chat_before", directory=".g/0123abcd/chat")), ".g/0123abcd/chat"),
     # Unregistered since the page was opened: two may claim the id, or the one record not say whose it is.
     (_Records(_entry(detail=_market("m-1")), _entry(detail=_market("m-2"))), False),
     (_Records(_entry(detail=_market("m-1"), plugin_id="")), False),
@@ -247,7 +250,7 @@ def _real_look_up(monkeypatch, tmp_path, records, registered=True):
             raise TimeoutError
         if not registered:
             return ()
-        manifest = root / plugin_id / "plugin.toml"
+        manifest = root / (plugin_id if registered is True else registered) / "plugin.toml"
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.touch()
         return (str(manifest),)

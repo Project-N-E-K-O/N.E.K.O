@@ -167,6 +167,18 @@ def _source_of(entry, *, strict: bool = False) -> PluginSource | None:
     return PluginSource(entry.channel, fingerprint) if fingerprint else None
 
 
+def _source_at_directory(entry, plugin_id: str, *, strict: bool = False) -> PluginSource | None:
+    """``_source_of`` the record found for the directory ``plugin_id`` runs from."""
+    # An empty plugin_id only means the metadata was unreadable when the lock
+    # entry was written. Another one: the manifest's id was changed, and the
+    # records follow at the next start.
+    if entry.plugin_id in ("", plugin_id):
+        return _source_of(entry, strict=strict)
+    if strict:
+        raise _SourceUnknown
+    return None
+
+
 def current_source(plugin_id: str) -> PluginSource | None:
     """Return the plugin's install source, or ``None`` when it is unknown."""
     from plugin.server.application.install_source import get_install_source_manager
@@ -293,14 +305,10 @@ def _resolve_user_gen_source(
     ]
     for entry in user_entries:
         if entry.directory_name.replace("\\", "/").strip("/") == rel_posix:
-            if entry.plugin_id in ("", plugin_id):
-                return _source_of(entry, strict=strict)
-            return None
+            return _source_at_directory(entry, plugin_id, strict=strict)
     for entry in user_entries:
         if normalize_rel_key(entry.directory_name) == target_rel_key:
-            if entry.plugin_id in ("", plugin_id):
-                return _source_of(entry, strict=strict)
-            return None
+            return _source_at_directory(entry, plugin_id, strict=strict)
     return None
 
 
@@ -315,9 +323,9 @@ def _resolve_source(
     """The source from ``snapshot`` (the one the cache entry is keyed by),
     never a later state of the manager; the current one when it is None.
 
-    ``strict`` raises ``_SourceUnknown`` for an incomplete record and for a
-    plugin whose directory is not known, instead of answering as for a plugin
-    without a record."""
+    ``strict`` raises ``_SourceUnknown`` for a record that is incomplete or
+    under another id and for a plugin whose directory is not known, instead of
+    answering as for a plugin without a record."""
     from plugin.server.application.install_source import InstallSourceError
 
     pinned = {"snapshot": snapshot} if snapshot is not None else {}
@@ -341,13 +349,9 @@ def _resolve_source(
             )
         except InstallSourceError as exc:
             raise _SourceUnknown from exc
-        # The directory key is exact; an empty plugin_id only means the
-        # metadata was unreadable when the lock entry was written. A known
-        # directory without an entry must not fall back to another root's
-        # entry with the same plugin_id.
-        if entry is not None and entry.plugin_id in ("", plugin_id):
-            return _source_of(entry, strict=strict)
-        return None
+        # The directory key is exact: a known directory without an entry must
+        # not fall back to another root's entry with the same plugin_id.
+        return _source_at_directory(entry, plugin_id, strict=strict) if entry is not None else None
     if strict:
         # Unregistered just now, or its files are gone. The scan below passes
         # over a record whose plugin_id could not be read.
