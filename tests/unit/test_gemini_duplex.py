@@ -251,3 +251,38 @@ async def test_duplex_cancel_drops_stale_result_without_repeating_tool(monkeypat
     finally:
         await client.close()
         await asyncio.wait_for(loop, 1)
+
+
+@pytest.mark.asyncio
+async def test_interactions_sdk_sends_tool_schema_and_no_history_storage(monkeypatch):
+    import httpx2
+    import json
+    from google import genai
+
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx2.Response(200, json={"id": "wire", "status": "in_progress"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
+        sdk = genai.Client(
+            api_key="synthetic",
+            http_options={"api_version": "v1beta", "httpx_async_client": http},
+        )
+        sock = Socket()
+        monkeypatch.setattr(duplex, "_client", lambda _: sdk)
+        monkeypatch.setattr(type(sdk.aio.interactions), "connect", Mock(return_value=sock))
+        client = make_client(MODEL, "gemini")
+        client.set_tools([ToolDefinition("timer", "read timer")])
+        client.on_tool_call = AsyncMock()
+        try:
+            await client.connect("persona")
+            assert len(sent) == 1 and sent[0]["store"] is False
+            assert sent[0]["model"] == MODEL
+            assert sent[0]["tools"] == [{
+                "type": "function", "name": "timer", "description": "read timer",
+                "parameters": {"type": "object", "properties": {}},
+            }]
+        finally:
+            await client.close()
