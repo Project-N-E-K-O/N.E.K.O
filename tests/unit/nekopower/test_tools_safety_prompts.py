@@ -1273,7 +1273,7 @@ async def test_round4_regressions_union_intersection_stream_gbk_permissions_and_
 async def test_round5_regressions_gateway_refcount_partial_write_parent_spill_and_schema_refs(
     tmp_path: Path,
 ) -> None:
-    import httpx
+    import httpx2 as httpx
 
     from nekopower.host.capabilities import _schema
     from nekopower.runtime.permissions import classify

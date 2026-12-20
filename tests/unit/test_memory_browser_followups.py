@@ -677,7 +677,7 @@ async def test_half_deleted_snapshot_takes_no_quota_slot(tmp_path):
 
 @pytest.mark.asyncio
 async def test_snapshot_delete_through_browser_proxy(tmp_path, monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
 
     import config

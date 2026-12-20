@@ -44,7 +44,7 @@ from uuid import uuid4
 import psutil
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2 as httpx
 
 from config import MAIN_SERVER_PORT, USER_PLUGIN_SERVER_PORT
 from plugin.logging_config import get_logger

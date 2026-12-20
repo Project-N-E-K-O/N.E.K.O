@@ -292,7 +292,7 @@ async def _owned_io(call, *args, **kwargs):
 
 @asynccontextmanager
 async def _response(client, url: str):
-    import httpx
+    import httpx2 as httpx
 
     target = httpx.URL(url)
     for _ in range(6):
@@ -453,7 +453,7 @@ class TseAssets:
             await _owned_io(handle.close)
 
     async def _download(self, path: Path, generation: int, stop: threading.Event) -> None:
-        import httpx
+        import httpx2 as httpx
 
         factory = self._client_factory or (
             lambda: httpx.AsyncClient(timeout=httpx.Timeout(30, connect=15), trust_env=False)

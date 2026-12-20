@@ -172,7 +172,7 @@ async def test_refill_timeout_releases_lock_and_allows_retry(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_unplayable_cached_candidate_is_removed_without_refetching(monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from utils import music_audio as audio
     real_client = httpx.AsyncClient
     requests = []
@@ -196,7 +196,7 @@ async def test_unplayable_cached_candidate_is_removed_without_refetching(monkeyp
 
 @pytest.mark.asyncio
 async def test_account_change_during_audio_probe_does_not_publish(monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from utils import music_audio as audio
     real_client=httpx.AsyncClient
     current=['one']
@@ -212,7 +212,7 @@ async def test_account_change_during_audio_probe_does_not_publish(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_strict_proactive_request_filters_failed_audio(monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from utils import music_audio as audio
     from main_logic.proactive_chat import music_recommendation as recommendation
     real_client=httpx.AsyncClient
@@ -225,7 +225,7 @@ async def test_strict_proactive_request_filters_failed_audio(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_bad_first_batch_uses_other_cached_tracks_without_another_search(monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from utils import music_audio as audio
     real_client=httpx.AsyncClient
     monkeypatch.setattr(audio,'_availability',audio.OrderedDict())

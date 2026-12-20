@@ -431,7 +431,7 @@ def test_a_failed_write_of_the_switch_changes_nothing(config):
 
 
 async def test_the_route_reads_and_changes_it_and_refuses_a_change_without_a_token(config, installed, monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
 
     from plugin.server.application.plugins import permission_panel

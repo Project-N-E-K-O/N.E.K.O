@@ -27,7 +27,7 @@ import threading
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
+import httpx2 as httpx
 
 from config.ws_events import WsEventType
 from services.chat_sync import host as _host

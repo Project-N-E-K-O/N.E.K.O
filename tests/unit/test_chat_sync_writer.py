@@ -378,7 +378,7 @@ async def test_quarantined_source_fails_closed_when_saved_consent_is_unreadable(
 @pytest.mark.asyncio
 async def test_cloud_recovery_checks_copied_ack_and_keeps_unsent_deletions_local(tmp_path):
     from contextlib import nullcontext
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import DesktopChatSyncRuntime
     from services.chat_sync.source import ChatOriginalSource
     from services.chat_sync.ledger import ChatDomain, ChatOriginal
@@ -435,7 +435,7 @@ async def recovery_budget_runtime(tmp_path, on_check, *, count=7, copied_deletio
     ``prepare(runtime, domain)`` adds local state while the writer is still healthy.
     """
     from contextlib import nullcontext
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import DesktopChatSyncRuntime
     from services.chat_sync.source import ChatOriginalSource
     from services.chat_sync.ledger import ChatDomain, ChatOriginal
@@ -501,7 +501,7 @@ async def role_recovery_required(runtime):
 @pytest.mark.asyncio
 async def test_recovery_body_budget_splits_exact_prefix_and_retains_the_smaller_limit(tmp_path):
     """Every accepted sub-batch is exact; a 413 never advances recovery or resets the learned size."""
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.recovery import pending_candidates, role_pending
 
     async def on_check(records, _runtime, _session, _index):
@@ -756,7 +756,7 @@ async def test_interrupted_recovery_finish_converges_when_recovery_runs_again(tm
 @pytest.mark.asyncio
 async def test_recovery_body_budget_stops_at_a_rejected_singleton_without_finishing(tmp_path):
     """A single-record rejection is terminal; unchecked records cannot become delivery evidence."""
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import ChatSyncServiceError
     from services.chat_sync.recovery import pending_candidates, role_pending
 
@@ -778,7 +778,7 @@ async def test_recovery_body_budget_stops_at_a_rejected_singleton_without_finish
 @pytest.mark.parametrize('fault', [401, 403, 409, 422, 429, 'network', 'incomplete', 'reordered', 'owner', 'session', 'binding'])
 async def test_recovery_body_budget_retains_exact_partial_progress_when_a_later_sub_batch_fails(tmp_path, fault):
     """Splitting must not turn auth, integrity, lifecycle or connection faults into acknowledgements."""
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import ChatSyncServiceError
     from services.chat_sync.recovery import pending_candidates, role_pending
 
@@ -825,7 +825,7 @@ async def test_recovery_body_budget_retains_exact_partial_progress_when_a_later_
 @pytest.mark.parametrize('status', [400, 401, 403, 409, 422, 429, 500])
 async def test_recovery_body_budget_does_not_split_other_http_errors(tmp_path, status):
     """Only a multi-record 413 authorizes another smaller request."""
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import ChatSyncServiceError
     from services.chat_sync.recovery import pending_candidates, role_pending
 

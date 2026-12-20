@@ -3656,7 +3656,7 @@ async def test_cancelled_browser_save_finishes_commit_and_correction_cancel(
 ):
     """A cancelled request must not detach its file worker or post-save cleanup."""
     from main_routers import memory_router
-    import httpx
+    import httpx2 as httpx
     import utils.config_manager as config_manager_module
 
     recent_path = tmp_path / "Role" / "recent.json"

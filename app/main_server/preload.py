@@ -73,7 +73,7 @@ def _sync_preload_modules():
 
     # 2. Warm the httpx SSL context (the first AsyncClient creation initializes SSL)
     try:
-        import httpx
+        import httpx2 as httpx
         import asyncio
 
         async def _warmup_httpx():

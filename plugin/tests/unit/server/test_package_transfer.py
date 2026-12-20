@@ -7,7 +7,7 @@ import json
 import re
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.server.infrastructure import package_download as download_io
@@ -354,7 +354,7 @@ async def test_a_reset_during_a_transfer_is_not_undone(tmp_path, network):
 
 @pytest.mark.parametrize("cancel_count", [1, 2])
 async def test_cancel_during_loser_close_drains_the_underlying_stream(monkeypatch, cancel_count):
-    import httpx
+    import httpx2 as httpx
     from plugin.server.infrastructure import package_transfer as transfer_module
 
     closing = asyncio.Event()
@@ -416,7 +416,7 @@ async def test_cancel_during_loser_close_drains_the_underlying_stream(monkeypatc
 
 
 async def test_cancelled_download_closes_winning_response(tmp_path):
-    import httpx
+    import httpx2 as httpx
     from plugin.server.infrastructure.package_transfer import _Opened, _Transfer
     cancelled = asyncio.Event()
     release = asyncio.Event()

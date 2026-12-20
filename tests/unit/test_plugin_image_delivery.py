@@ -2567,7 +2567,7 @@ async def test_httpx_timeouts_are_reported_as_timeouts(monkeypatch):
     connect/read/pool timeout would land in the generic branch and report 502,
     reporting a slow upstream with the same code as a broken one.
     """
-    import httpx
+    import httpx2 as httpx
 
     from main_routers import plugin_media_router as pmr
 

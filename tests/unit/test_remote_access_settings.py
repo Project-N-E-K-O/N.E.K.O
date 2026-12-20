@@ -6,7 +6,7 @@ import secrets
 import time
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 

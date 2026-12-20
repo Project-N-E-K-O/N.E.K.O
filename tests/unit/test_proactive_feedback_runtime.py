@@ -5,7 +5,7 @@ import json
 from contextlib import contextmanager
 from uuid import uuid4
 
-import httpx
+import httpx2 as httpx
 import pytest
 from portalocker.exceptions import AlreadyLocked, LockException
 

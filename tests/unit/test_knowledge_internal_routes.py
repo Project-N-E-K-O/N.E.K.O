@@ -12,7 +12,7 @@ import json
 import hashlib
 from urllib.parse import unquote
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 

@@ -2,7 +2,7 @@
 from typing import Literal
 from urllib.parse import quote
 
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field

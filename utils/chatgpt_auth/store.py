@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 from filelock import FileLock
 
 ISSUER = "https://auth.openai.com"

@@ -514,7 +514,7 @@ def test_importing_the_mount_loads_nothing_else():
     code = (
         "import sys\n"
         "import nekopower.host.mount\n"
-        "heavy = [name for name in ('sqlite3', 'httpx', 'uvicorn', 'pydantic', 'tiktoken', "
+        "heavy = [name for name in ('sqlite3', 'httpx', 'httpx2', 'uvicorn', 'pydantic', 'tiktoken', "
         "'nekopower.host.service', 'nekopower.host.ledger', 'nekopower.runtime.core', 'utils.config_manager') "
         "if name in sys.modules]\n"
         "print('HEAVY', heavy)\n"

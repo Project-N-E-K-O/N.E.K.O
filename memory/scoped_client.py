@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+import httpx2 as httpx
 
 from utils.http.internal_client import get_internal_http_client
 from utils.language_utils import is_supported_language_code

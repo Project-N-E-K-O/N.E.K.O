@@ -45,7 +45,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TypedDict
 
-import httpx
+import httpx2 as httpx
 
 from config.prompts.prompts_proactive import (
     HOLIDAY_HINT_TODAY,

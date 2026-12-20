@@ -7,7 +7,7 @@ import threading
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 

@@ -1,6 +1,6 @@
 """The local discovery boundary uses the installed market identity only."""
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.server.routes import knowledge_updates as updates

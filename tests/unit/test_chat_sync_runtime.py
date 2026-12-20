@@ -14,7 +14,7 @@ import sys
 import threading
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401

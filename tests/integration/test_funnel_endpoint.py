@@ -23,7 +23,7 @@ import uuid
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 

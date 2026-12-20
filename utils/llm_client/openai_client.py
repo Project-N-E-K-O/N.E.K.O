@@ -316,7 +316,7 @@ class ChatOpenAI:
         ssl_context = _get_default_ssl_context()
         http_kw: dict[str, Any] = {"verify": ssl_context}
         if keepalive_expiry is not None:
-            import httpx
+            import httpx2 as httpx
             from openai import DEFAULT_CONNECTION_LIMITS
 
             http_kw["limits"] = httpx.Limits(
@@ -339,7 +339,7 @@ class ChatOpenAI:
             pool_loop, pool_epoch = pool_ctx
 
             def _make_shared_async_http(proxy_mount_map: dict[str, str | None]):
-                import httpx
+                import httpx2 as httpx
                 from openai import DEFAULT_CONNECTION_LIMITS
 
                 limits = httpx.Limits(
