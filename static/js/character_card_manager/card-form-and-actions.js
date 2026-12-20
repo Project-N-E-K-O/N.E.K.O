@@ -1709,18 +1709,19 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             if (saveButton) saveButton.style.display = '';
             if (cancelButton) cancelButton.style.display = '';
         }
-        form.querySelectorAll('input, textarea, select:not(.conversation-language-select)').forEach(input => {
-            if (input.classList && input.classList.contains('persona-prompt-version-toggle')) {
+        // 挂在表单上，打开面板以后才新增的设定也算
+        function handleCatgirlEdit(event) {
+            const input = event.target;
+            if (!input.matches('input, textarea, select:not(.conversation-language-select)')
+                || input.classList.contains('persona-prompt-version-toggle')) {
                 return;
             }
-            input.addEventListener('change', showCatgirlActionButtons);
-            if (input.type === 'text' || input.tagName === 'TEXTAREA') {
-                input.addEventListener('input', showCatgirlActionButtons);
-            } else {
-                // 音色和同步开关只有点保存才会存，文字自动保存成功后不能把按钮收起来
-                input.addEventListener('change', () => { form._hasManualOnlyEdits = true; });
-            }
-        });
+            // 音色和同步开关只有点保存才会存，文字自动保存成功后不能把按钮收起来
+            if (input.type !== 'text' && input.tagName !== 'TEXTAREA') form._hasManualOnlyEdits = true;
+            showCatgirlActionButtons();
+        }
+        form.addEventListener('input', handleCatgirlEdit);
+        form.addEventListener('change', handleCatgirlEdit);
         form.querySelectorAll('.btn.delete').forEach(btn => {
             btn.addEventListener('click', showCatgirlActionButtons);
         });

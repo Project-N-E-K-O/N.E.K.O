@@ -2801,6 +2801,8 @@ def _open_card_and_hold_its_saves(page: Page, running_server: str) -> list:
                if route.request.method == "GET" else route.continue_())
     page.route("**/api/characters/catgirl/*", lambda route: held.append(route)
                if _is_card_save(route.request) else route.continue_())
+    # The first-visit guide would cover parts of the panel.
+    page.add_init_script("localStorage.setItem('neko_tutorial_chara_manager', 'true')")
     _open_character_card_manager(page, running_server)
     page.locator(".chara-card-item").filter(has_text="缓存猫娘").locator(".card-name").click()
     page.wait_for_selector("#catgirl-panel-wrapper textarea[name='爱好'][data-auto-save-attached='true']")
@@ -2860,6 +2862,18 @@ def test_card_edits_made_while_a_save_is_on_its_way_still_count_as_unsaved(mock_
     assert "爱好" not in held[-1].request.post_data_json
     answer()
     assert save_button.is_hidden()
+
+    # A setting added to the open panel brings the buttons back too, every time it is edited.
+    panel.locator("#panel-add-catgirl-field-btn").click()
+    mock_page.locator(".modal-input").fill("口头禅")
+    mock_page.locator(".modal-overlay .modal-btn-primary").click()
+    phrase = panel.locator("textarea[name='口头禅']")
+    phrase.fill("喵")
+    _leave_field(mock_page, held, phrase)
+    answer()
+    assert save_button.is_hidden()
+    phrase.fill("喵呜")
+    assert save_button.is_visible()
 
 
 @pytest.mark.frontend
