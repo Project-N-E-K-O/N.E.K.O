@@ -73,18 +73,18 @@ def test_default_follows_the_gender_field_and_a_choice_survives_reload_and_profi
     assert mock_page.evaluate(CHECKED) == ""
     assert mock_page.locator("#master-profile-photo svg[data-nk-icon='user']").count() == 1
 
-    mock_page.locator("input[value=mature-boy]").check()
-    _wait_photo(mock_page, "/mature-boy.webp")
+    mock_page.locator("input[value=cartoon-boy]").check()
+    _wait_photo(mock_page, "/cartoon-boy.webp")
     # Keyboard: the presets are one radio group.
-    mock_page.locator("input[value=mature-boy]").focus()
+    mock_page.locator("input[value=cartoon-boy]").focus()
     mock_page.keyboard.press("ArrowLeft")
-    _wait_photo(mock_page, "/mature-girl.webp")
-    assert mock_page.evaluate("() => document.activeElement.value") == "mature-girl"
+    _wait_photo(mock_page, "/cartoon-girl.webp")
+    assert mock_page.evaluate("() => document.activeElement.value") == "cartoon-girl"
 
     _save_profile(mock_page, 性别="男", 喜欢的事="爬山")
     _open(mock_page, running_server)
-    _wait_photo(mock_page, "/mature-girl.webp")
-    assert mock_page.evaluate(CHECKED) == "mature-girl"
+    _wait_photo(mock_page, "/cartoon-girl.webp")
+    assert mock_page.evaluate(CHECKED) == "cartoon-girl"
     card = mock_page.evaluate("async () => (await (await fetch('/api/characters')).json())['主人']")
     assert card["喜欢的事"] == "爬山"
     assert not any("avatar" in key.lower() for key in card)
@@ -121,8 +121,23 @@ def test_upload_is_cropped_kept_and_removable(mock_page: Page, running_server: s
     _wait_photo(mock_page, "/cartoon-boy.webp")
     mock_page.locator("input[value=custom]").check()
     _wait_photo(mock_page, "/avatar/image")
-    mock_page.locator(".master-avatar-remove").click()
-    mock_page.locator(".modal-overlay .modal-btn-danger").click()
+    ask = mock_page.locator(".modal-overlay")
+    mock_page.locator(".master-avatar-edit").click()
+    mock_page.keyboard.press("Escape")
+    ask.wait_for(state="detached")
+    mock_page.locator(".master-avatar-edit").click()
+    with mock_page.expect_file_chooser() as chooser:
+        ask.locator(".modal-btn-primary").click()
+    before = mock_page.evaluate(PHOTO)
+    chooser.value.set_files({"name": "me2.png", "mimeType": "image/png", "buffer": _picture(400, 400)})
+    mock_page.locator(".avatar-cropper .nk-btn--primary").click()
+    mock_page.wait_for_function("old => document.querySelector('#master-profile-photo img').getAttribute('src') !== old",
+                                arg=before)
+    assert mock_page.evaluate(PHOTO).startswith("/api/characters/master/avatar/image")
+    assert mock_page.locator(".master-avatar-upload").count() == 0
+
+    mock_page.locator(".master-avatar-edit").click()
+    ask.locator(".modal-btn-danger").click()
     mock_page.wait_for_function("() => !document.querySelector('input[value=custom]')")
     assert not mock_page.evaluate(PHOTO).startswith("/api/")
 
@@ -131,10 +146,10 @@ def test_upload_is_cropped_kept_and_removable(mock_page: Page, running_server: s
 def test_a_read_that_overlaps_a_choice_never_puts_the_old_avatar_back(mock_page: Page, running_server: str):
     """Filling in a field and pressing an avatar right away saves the field too, which reads the avatar again."""
     _open_unset(mock_page, running_server)
-    mock_page.locator("input[value=mature-boy]").check()
-    _wait_photo(mock_page, "/mature-boy.webp")
+    mock_page.locator("input[value=cartoon-boy]").check()
+    _wait_photo(mock_page, "/cartoon-boy.webp")
     # The read starts while the choice is being written, sees the old avatar, and answers on either side of it.
-    for value, read_answers_last in (("cartoon-girl", True), ("mature-girl", False)):
+    for value, read_answers_last in (("cartoon-girl", True), ("cartoon-boy", False)):
         shown = mock_page.evaluate(
             """async ([value, readLast]) => {
                 const real = window.fetch;
@@ -177,8 +192,8 @@ def test_a_read_that_overlaps_a_choice_never_puts_the_old_avatar_back(mock_page:
 @pytest.mark.frontend
 def test_cancel_unreadable_and_failed_saves_keep_the_current_avatar(mock_page: Page, running_server: str):
     _open_unset(mock_page, running_server)
-    mock_page.locator("input[value=mature-boy]").check()
-    _wait_photo(mock_page, "/mature-boy.webp")
+    mock_page.locator("input[value=cartoon-boy]").check()
+    _wait_photo(mock_page, "/cartoon-boy.webp")
 
     def choose(payload: bytes) -> None:
         with mock_page.expect_file_chooser() as chooser:
@@ -203,5 +218,5 @@ def test_cancel_unreadable_and_failed_saves_keep_the_current_avatar(mock_page: P
                     if route.request.method == "PUT" else route.continue_())
     mock_page.locator("input[value=cartoon-girl]").click()
     mock_page.locator(".modal-overlay").wait_for(state="visible")
-    assert mock_page.evaluate(CHECKED) == "mature-boy"
-    assert mock_page.evaluate(PHOTO).endswith("/mature-boy.webp")
+    assert mock_page.evaluate(CHECKED) == "cartoon-boy"
+    assert mock_page.evaluate(PHOTO).endswith("/cartoon-boy.webp")

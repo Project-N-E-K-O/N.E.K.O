@@ -29,12 +29,10 @@ RECORD_NAME = "user.json"
 INITIAL_REVISION = "0"
 CHOICE_DEFAULT = "default"
 CHOICE_CUSTOM = "custom"
-# Order is the order the picker shows them in. The cartoon pair comes first and is also the default look.
+# In the order the picker shows them.
 PRESETS = {
     "cartoon-girl": "/static/assets/user-avatars/cartoon-girl.webp",
     "cartoon-boy": "/static/assets/user-avatars/cartoon-boy.webp",
-    "mature-girl": "/static/assets/user-avatars/mature-girl.webp",
-    "mature-boy": "/static/assets/user-avatars/mature-boy.webp",
 }
 DEFAULT_PRESET_BY_GENDER = {"female": "cartoon-girl", "male": "cartoon-boy"}
 CHOICES = frozenset({CHOICE_DEFAULT, CHOICE_CUSTOM, *PRESETS})

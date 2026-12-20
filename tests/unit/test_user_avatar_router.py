@@ -90,9 +90,9 @@ def test_every_shipped_gender_value_is_recognized():
 
 
 def test_choose_a_preset_then_an_upload_then_back(backend):
-    chosen = choose(backend, "mature-girl")
+    chosen = choose(backend, "cartoon-girl")
     assert chosen.status_code == 200, chosen.text
-    assert chosen.json()["url"] == store.PRESETS["mature-girl"]
+    assert chosen.json()["url"] == store.PRESETS["cartoon-girl"]
 
     uploaded = upload(backend)
     assert uploaded.status_code == 200, uploaded.text
@@ -125,7 +125,7 @@ def test_bundled_presets_exist_and_are_square():
     (b"not a picture", 422), (png(size=64), 422), (b"x" * (chat_avatar_store.NORMALIZED_MAX_BYTES + 1), 413),
 ], ids=["not-an-image", "wrong-size", "too-large"])
 def test_rejected_upload_leaves_the_current_avatar_alone(backend, image, status):
-    choose(backend, "mature-boy")
+    choose(backend, "cartoon-girl")
     before = record_file(backend).read_bytes()
     assert upload(backend, image).status_code == status
     assert record_file(backend).read_bytes() == before
@@ -141,7 +141,7 @@ def test_bad_choice_is_refused(backend, body):
 def test_writes_need_the_local_page(backend):
     for headers in ({}, {"Origin": "http://testserver"}, {**backend.headers, "Origin": "https://evil.example"}):
         assert upload(backend, headers=headers).status_code == 403
-        assert backend.client.put(URL, headers=headers, json={"choice": "mature-boy"}).status_code == 403
+        assert backend.client.put(URL, headers=headers, json={"choice": "cartoon-girl"}).status_code == 403
         assert backend.client.request("DELETE", IMAGE_URL, headers=headers).status_code == 403
     assert not record_file(backend).exists()
 
@@ -153,8 +153,8 @@ def test_damaged_record_reads_as_unset_and_can_be_replaced(backend, raw):
     record_file(backend).write_bytes(raw)
     body = backend.client.get(URL).json()
     assert body["choice"] == "default" and body["custom_url"] == ""
-    assert choose(backend, "mature-boy").json()["choice"] == "mature-boy"
-    assert backend.client.get(URL).json()["choice"] == "mature-boy"
+    assert choose(backend, "cartoon-girl").json()["choice"] == "cartoon-girl"
+    assert backend.client.get(URL).json()["choice"] == "cartoon-girl"
 
 
 def test_retired_preset_falls_back_but_keeps_the_uploaded_picture(tmp_path):
@@ -206,7 +206,7 @@ def test_changing_the_gender_field_tells_chat_pages_to_read_the_default_again(ba
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("choice,committed", [("mature-boy", True), ("custom", False)], ids=["committed", "rejected"])
+@pytest.mark.parametrize("choice,committed", [("cartoon-girl", True), ("custom", False)], ids=["committed", "rejected"])
 async def test_cancelled_request_still_announces_a_choice_that_reached_the_disk(backend, monkeypatch, choice, committed):
     entered, release = threading.Event(), threading.Event()
     real_commit = route._commit
@@ -233,7 +233,7 @@ async def test_cancelled_request_still_announces_a_choice_that_reached_the_disk(
     with pytest.raises(asyncio.CancelledError):
         await task
     record = store.read_record(record_file(backend).parent)
-    assert record["choice"] == ("mature-boy" if committed else "default")
+    assert record["choice"] == ("cartoon-girl" if committed else "default")
     assert [call.args for call in notify.await_args_list] == ([(record["revision"],)] if committed else [])
 
 
@@ -277,7 +277,7 @@ def test_saved_choice_is_broadcast_to_chat_pages(backend):
     peer = Peer()
     register_chat_avatar_connection(peer)
     try:
-        body = choose(backend, "mature-boy").json()
+        body = choose(backend, "cartoon-girl").json()
     finally:
         unregister_chat_avatar_connection(peer)
     assert peer.messages == [{"type": "user_avatar_changed", "revision": body["revision"]}]

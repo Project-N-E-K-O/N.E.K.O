@@ -310,7 +310,7 @@ body.nk-standalone-page.character-card-manager-page {
 
 .master-profile-rename:focus-visible,
 .master-avatar-upload:focus-visible,
-.master-avatar-remove:focus-visible {
+.master-avatar-edit:focus-visible {
   outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
 }
@@ -369,32 +369,16 @@ body.nk-standalone-page.character-card-manager-page {
   height: var(--nk-s-3);
 }
 
-/* 头像：左边四张预制（上一排卡通、下一排成熟），右边是自己的图 */
+/* 头像：一排三个，两张预制加自己的图 */
 .master-avatar-picker {
   display: flex;
-  align-items: stretch;
   justify-content: center;
-  gap: 11px;
+  gap: var(--nk-s-3);
   padding: 4px 4px var(--nk-s-2);
 }
 
 .master-avatar-picker[hidden] {
   display: none;
-}
-
-.master-avatar-presets {
-  display: grid;
-  grid-template-columns: repeat(2, 44px);
-  gap: 11px;
-}
-
-.master-avatar-mine {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 11px;
-  padding-inline-start: 11px;
-  border-inline-start: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent);
 }
 
 .master-avatar-option {
@@ -465,7 +449,7 @@ body.nk-standalone-page.character-card-manager-page {
   display: block;
 }
 
-.master-avatar-remove {
+.master-avatar-edit {
   appearance: none;
   position: absolute;
   right: -7px;
@@ -483,10 +467,9 @@ body.nk-standalone-page.character-card-manager-page {
   cursor: pointer;
 }
 
-.master-avatar-remove:hover {
-  background: var(--nk-danger-soft);
-  border-color: var(--nk-danger);
-  color: var(--nk-danger);
+.master-avatar-edit:hover {
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink);
 }
 
 .master-avatar-upload {
@@ -511,7 +494,7 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .master-avatar-upload:active,
-.master-avatar-remove:active {
+.master-avatar-edit:active {
   transform: scale(var(--nk-press-sm));
 }
 
@@ -4972,14 +4955,6 @@ body.nk-standalone-page.character-card-manager-page {
   .master-avatar-picker {
     justify-content: flex-start;
     padding-inline: 4px;
-  }
-
-  .master-avatar-presets {
-    grid-template-columns: repeat(4, 44px);
-  }
-
-  .master-avatar-mine {
-    flex-direction: row;
   }
 
   #master-form {

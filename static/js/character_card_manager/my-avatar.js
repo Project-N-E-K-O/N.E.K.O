@@ -4,10 +4,8 @@ const MY_AVATAR_ENDPOINT = '/api/characters/master/avatar';
 // 聊天页没有自己的后端连接时，靠这个频道知道头像换了（user-avatar.ts 在听）
 const MY_AVATAR_CHANNEL = 'neko-user-avatar';
 const MY_AVATAR_LABELS = {
-    'cartoon-girl': ['character.avatarCartoonGirl', '卡通风格，女生'],
-    'cartoon-boy': ['character.avatarCartoonBoy', '卡通风格，男生'],
-    'mature-girl': ['character.avatarMatureGirl', '成熟风格，女生'],
-    'mature-boy': ['character.avatarMatureBoy', '成熟风格，男生'],
+    'cartoon-girl': ['character.avatarGirl', '女生'],
+    'cartoon-boy': ['character.avatarBoy', '男生'],
     custom: ['character.avatarCustom', '我自己的图'],
 };
 
@@ -71,14 +69,11 @@ function renderMyAvatar() {
     picker.setAttribute('data-i18n-aria', 'character.myAvatar');
     picker.hidden = false;
 
-    const presets = document.createElement('div');
-    presets.className = 'master-avatar-presets';
-    const mine = document.createElement('div');
-    mine.className = 'master-avatar-mine';
-    _myAvatar.presets.forEach(preset => presets.append(createMyAvatarOption(preset.id, preset.url)));
-    if (_myAvatar.custom_url) mine.append(createMyAvatarCustomOption());
-    mine.append(createMyAvatarUploadButton());
-    picker.replaceChildren(presets, mine);
+    // 一排三个：两张预制，第三格是自己的图；还没传过就是加号
+    picker.replaceChildren(
+        ..._myAvatar.presets.map(preset => createMyAvatarOption(preset.id, preset.url)),
+        _myAvatar.custom_url ? createMyAvatarCustomOption() : createMyAvatarUploadButton(),
+    );
     if (focused) picker.querySelector(`[data-avatar-control="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -113,21 +108,29 @@ function createMyAvatarOption(id, url) {
 function createMyAvatarCustomOption() {
     const wrapper = document.createElement('span');
     wrapper.className = 'master-avatar-custom';
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'master-avatar-remove';
-    remove.dataset.avatarControl = 'remove';
-    remove.append(NekoIcons.create('x', { className: 'nk-icon--xs' }));
-    labelMyAvatarControl(remove, 'character.avatarRemove', '删掉这张图');
-    remove.addEventListener('click', async () => {
-        const sure = await showConfirm(
-            myAvatarText('character.avatarRemoveConfirm', '要删掉这张图吗？删掉后找不回来。'),
-            myAvatarText('character.avatarRemove', '删掉这张图'),
-            { danger: true, okText: myAvatarText('common.delete', '删除') }
-        );
-        if (sure) await saveMyAvatar('/image', { method: 'DELETE' });
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'master-avatar-edit';
+    edit.dataset.avatarControl = 'mine';
+    edit.append(NekoIcons.create('edit', { className: 'nk-icon--xs' }));
+    labelMyAvatarControl(edit, 'character.avatarEdit', '换掉或删掉这张图');
+    edit.addEventListener('click', async () => {
+        const choice = await showDecisionPrompt({
+            title: myAvatarText('character.avatarCustom', '我自己的图'),
+            message: myAvatarText('character.avatarEditPrompt', '要换一张，还是删掉？删掉后找不回来。'),
+            dismissValue: null,
+            closeOnClickOutside: true,
+            closeOnEscape: true,
+            buttons: [
+                { value: null, text: myAvatarText('character.cancel', '取消'), variant: 'secondary' },
+                { value: 'remove', text: myAvatarText('common.delete', '删除'), variant: 'danger' },
+                { value: 'replace', text: myAvatarText('character.avatarReplace', '换一张'), variant: 'primary' },
+            ],
+        });
+        if (choice === 'replace') pickMyAvatarFile();
+        if (choice === 'remove') await saveMyAvatar('/image', { method: 'DELETE' });
     });
-    wrapper.append(createMyAvatarOption('custom', _myAvatar.custom_url), remove);
+    wrapper.append(createMyAvatarOption('custom', _myAvatar.custom_url), edit);
     return wrapper;
 }
 
@@ -135,19 +138,21 @@ function createMyAvatarUploadButton() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'master-avatar-upload';
-    button.dataset.avatarControl = 'upload';
+    button.dataset.avatarControl = 'mine';
     button.append(NekoIcons.create('plus'));
     labelMyAvatarControl(button, 'character.avatarUpload', '用自己的图');
-    button.addEventListener('click', () => {
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.accept = 'image/png,image/jpeg,image/webp,image/gif,image/bmp';
-        input.addEventListener('change', () => {
-            if (input.files && input.files[0]) uploadMyAvatar(input.files[0]);
-        });
-        input.click();
-    });
+    button.addEventListener('click', pickMyAvatarFile);
     return button;
+}
+
+function pickMyAvatarFile() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/png,image/jpeg,image/webp,image/gif,image/bmp';
+    input.addEventListener('change', () => {
+        if (input.files && input.files[0]) uploadMyAvatar(input.files[0]);
+    });
+    input.click();
 }
 
 async function uploadMyAvatar(file) {
