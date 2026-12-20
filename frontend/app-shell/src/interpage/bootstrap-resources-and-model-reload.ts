@@ -196,6 +196,7 @@ export interface InterpageRuntime {
     prepareClickGuideChat: InterpagePublicApi['prepareClickGuideChat'];
     cancelDesktopGuideChat: () => void;
     releaseYuiGuideCompactChatLease: () => Promise<boolean>;
+    noteYuiGuideHeartbeat: (message: Record<string, any>) => void;
 
     // Guide spotlight / PC overlay state
     yuiGuideChatSpotlightKind: string;

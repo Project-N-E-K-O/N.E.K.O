@@ -1278,6 +1278,7 @@ class UniversalTutorialManager {
         this._yuiGuideLifecycleRunId = tutorialRunId;
         const message = {
             action: 'yui_guide_prepare_compact_chat',
+            ownerHeartbeat: true,
             requestId: requestId,
             tutorialRunId: tutorialRunId,
             reason: 'avatar-floating-guide-start',
@@ -1323,7 +1324,27 @@ class UniversalTutorialManager {
                             console.warn('[Tutorial] Failed to end guide after loss of compact chat:', error);
                         });
                     };
-                    snapshot.stopWatching = () => window.removeEventListener('neko:yui-guide:compact-chat-ready', onLost);
+                    // Only a paired desktop renderer needs proof that this home
+                    // page still owns the tutorial. Allow three sends per renewal.
+                    let sequence = 0;
+                    const heartbeat = response.ownerHeartbeat === true ? window.setInterval(() => {
+                        if (this._avatarFloatingChatSurfaceSnapshot !== snapshot
+                            || this._avatarFloatingGuideStartupToken !== startupToken
+                            || !this.isTutorialRunning || this._tutorialEndHandled) {
+                            snapshot.stopWatching();
+                            return;
+                        }
+                        const pulse = {
+                            action: 'yui_guide_compact_chat_heartbeat',
+                            requestId, tutorialRunId, sequence: ++sequence, timestamp: Date.now()
+                        };
+                        try { channel?.postMessage(pulse); } catch (_) {}
+                        try { window.nekoTutorialOverlay?.relayToChat?.(pulse); } catch (_) {}
+                    }, 5000) : null;
+                    snapshot.stopWatching = () => {
+                        if (heartbeat !== null) window.clearInterval(heartbeat);
+                        window.removeEventListener('neko:yui-guide:compact-chat-ready', onLost);
+                    };
                     window.addEventListener('neko:yui-guide:compact-chat-ready', onLost);
                 }
                 resolve(ready === true);

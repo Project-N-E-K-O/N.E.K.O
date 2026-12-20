@@ -373,6 +373,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                     return;
                 }
 
+                if (message.action === 'yui_guide_compact_chat_heartbeat') {
+                    rt.noteYuiGuideHeartbeat(message);
+                    return;
+                }
                 if (rt.isYuiGuideLifecycleStartAction(message.action) && !rt.openYuiGuidePcOverlayLifecycle(message)) {
                     return;
                 }
@@ -1784,7 +1788,11 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
 
     // Both guide types use the same desktop slot. The lease object also guards
     // callbacks from a previous run, including native replies delivered after a skip.
-    let activeGuide: (DesktopGuideLease & { invalidate(): void }) | null = null;
+    let activeGuide: (DesktopGuideLease & {
+        invalidate(): void;
+        heartbeat(message: Record<string, any>): void;
+    }) | null = null;
+    rt.noteYuiGuideHeartbeat = message => activeGuide?.heartbeat(message);
     let yuiRelease: Promise<boolean> | undefined;
     rt.releaseYuiGuideCompactChatLease = () => activeGuide?.kind === 'yui'
         ? activeGuide.release() : yuiRelease ?? Promise.resolve(true);
@@ -1805,6 +1813,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         kind: DesktopGuideLease['kind'],
         onReady: (lease: DesktopGuideLease | null, nativeCollapsed?: boolean) => void,
         signal?: AbortSignal,
+        ownerRunId = '',
     ): Promise<void> {
         if (activeGuide) return onReady(null);
         const resources = rt.yuiGuideInterpageResources;
@@ -1817,7 +1826,15 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         let cancelChange: (() => void) | undefined;
         let timer = 0;
         const loss = new AbortController();
-        const lease = { kind, lost: loss.signal, release, setPresentation, invalidate };
+        let lastHeartbeat = 0;
+        let renewedThrough = 0;
+        function heartbeat(message: Record<string, any>) {
+            if (ownerRunId && message.tutorialRunId === ownerRunId && message.requestId === requestId
+                && Number.isSafeInteger(message.sequence) && message.sequence > lastHeartbeat) {
+                lastHeartbeat = message.sequence;
+            }
+        }
+        const lease = { kind, lost: loss.signal, release, setPresentation, invalidate, heartbeat };
         activeGuide = lease;
 
         // Both transports share this release. The seven-day guide can send
@@ -1942,6 +1959,19 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             const sentAt = Date.now();
             const deadline = lastGrant + TUTORIAL_LEASE_TTL_MS;
             if (!ownsPresentation() || sentAt >= deadline) return invalidate();
+            // The host can still grant renewals after home has exited. Require
+            // fresh proof per interval, not per retry of one renewal.
+            if (ownerRunId && attempt === 0) {
+                if (lastHeartbeat === renewedThrough) {
+                    invalidate();
+                    if (rt.getYuiGuidePcOverlayLifecycleRunId() === ownerRunId
+                        && rt.yuiGuideCompactChatPrepareRequestId === requestId) {
+                        rt.clearYuiGuidePcOverlayBridgeState('home-heartbeat-lost', ownerRunId);
+                    }
+                    return;
+                }
+                renewedThrough = lastHeartbeat;
+            }
             // A dropped reply cannot leave a local owner behind after the host TTL.
             const expiry = timer = resources.setTimeout(invalidate, deadline - sentAt);
             let result;
@@ -2088,13 +2118,15 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             // A second native minimize could overwrite a newer user choice.
             rt.yuiGuideCompactChatRestoreRequestId = requestId;
             const tutorialRunId = rt.getYuiGuidePcOverlayLifecycleRunId();
+            const ownerRunId = message?.ownerHeartbeat === true ? tutorialRunId : '';
             void prepareDesktopGuideChat(host, requestId, 'yui', (lease, nativeCollapsed) => {
                 const posted = rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
-                    requestId, tutorialRunId, ready: !!lease, wasCollapsed: wasCollapsed || nativeCollapsed === true,
+                    requestId, tutorialRunId, ready: !!lease, ownerHeartbeat: !!ownerRunId,
+                    wasCollapsed: wasCollapsed || nativeCollapsed === true,
                     timestamp: Date.now()
                 }, { bypassDedup: !lease, onAsyncFailure: () => { void lease?.release(); } });
                 if (!posted) lease?.release();
-            });
+            }, undefined, ownerRunId);
             return true;
         }
 

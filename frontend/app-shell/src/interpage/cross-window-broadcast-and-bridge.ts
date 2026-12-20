@@ -1231,6 +1231,9 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (options && options.bypassDedup === true) {
             message.bypassDedup = true;
         }
+        // A withdrawal can precede a successor's start. Its explicit run
+        // belongs to the original request and cannot republish that run.
+        if (message.action === 'yui_guide_compact_chat_ready' && message.tutorialRunId) return message;
         try {
             const canonicalRunId = rt.resolveCanonicalYuiGuideBridgeRunId(message);
             if (canonicalRunId) {
@@ -1321,6 +1324,10 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
     function handleYuiGuideRelayedMessage(message: Record<string, any> | null | undefined): boolean {
         if (!message || !message.action) {
             return false;
+        }
+        if (message.action === 'yui_guide_compact_chat_heartbeat') {
+            rt.noteYuiGuideHeartbeat(message);
+            return true;
         }
         if (rt.isYuiGuideLifecycleStartAction(message.action) && !rt.openYuiGuidePcOverlayLifecycle(message)) {
             return true;

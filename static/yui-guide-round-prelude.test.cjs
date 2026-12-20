@@ -342,8 +342,11 @@ async function checkCompactChatWithdrawal(restartAt) {
     const storage = new Map();
     const classes = new Set(['yui-guide-compact-chat-fixed']);
     const progress = { currentRound: 2 };
+    const beats = new Set();
     const window = {
         setTimeout, clearTimeout,
+        setInterval(fn, delay) { assert.ok(delay > 0 && delay < 15000); beats.add(fn); return fn; },
+        clearInterval(fn) { beats.delete(fn); },
         addEventListener(type, fn) { if (type === 'neko:yui-guide:compact-chat-ready') listeners.add(fn); },
         removeEventListener(type, fn) { if (type === 'neko:yui-guide:compact-chat-ready') listeners.delete(fn); },
         dispatchEvent(event) {
@@ -383,12 +386,23 @@ async function checkCompactChatWithdrawal(restartAt) {
         manager.relayYuiGuideTutorialLifecycleStarted('home', 'auto');
         const pending = manager.prepareYuiGuideCompactChatForTutorial();
         const detail = { requestId: messages.at(-1).requestId, tutorialRunId: runId };
-        signal({ ...detail, ready: true, wasCollapsed: true });
+        assert.equal(messages.at(-1).ownerHeartbeat, true);
+        signal({ ...detail, ready: true, wasCollapsed: true, ownerHeartbeat: true });
         assert.equal(await pending, true);
+        assert.equal(beats.size, 1);
+        for (const beat of beats) beat();
+        for (const list of [broadcast, messages]) {
+            const pulse = list.at(-1);
+            assert.equal(pulse.action, 'yui_guide_compact_chat_heartbeat');
+            assert.equal(pulse.requestId, detail.requestId);
+            assert.equal(pulse.tutorialRunId, runId);
+            assert.equal(pulse.sequence, 1);
+        }
         return { ...detail, ready: false };
     }
     const previous = await prepare('previous');
     manager.restoreYuiGuideCompactChatSurface('complete');
+    assert.equal(beats.size, 0);
     assert.equal(listeners.size, 0);
     const current = await prepare('current');
     signal(previous);
@@ -400,6 +414,7 @@ async function checkCompactChatWithdrawal(restartAt) {
     if (restartAt === 'before') storage.set('yuiGuidePcOverlayRunId', 'successor');
     signal(current);
     signal(current);
+    assert.equal(beats.size, 0);
     assert.equal(manager.isTutorialRunning, false);
     assert.equal(listeners.size, 0);
     assert.equal(classes.size, 0);

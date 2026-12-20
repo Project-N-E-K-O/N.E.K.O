@@ -965,6 +965,61 @@ describe('interpage app-shell domain contract', () => {
     expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:prep-current' }]);
   });
 
+  it.each([false, true])('accepts a published restart after clock rollback and ignores delayed starts (native=%s)', async relay => {
+    const { env, host, send, prepare, ready, commands } = desktopTutorial();
+    const { localStorage } = env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    // Bind the first run from cold preparation and retire it via a replacement.
+    prepare('superseded', relay);
+    await settle();
+    send('tutorial_lifecycle_started', 'ended', !relay);
+    send('tutorial_lifecycle_ended', 'ended', relay);
+    localStorage.setItem(key, 'current');
+    send('tutorial_lifecycle_started', 'current', relay, { timestamp: 90000 });
+    send('prepare_compact_chat', 'current', !relay, { timestamp: 90001, requestId: 'prep-current' });
+    await settle();
+    expect(ready().at(-1)).toMatchObject({ requestId: 'prep-current', ready: true });
+    env.advanceTimersByTime(6000);
+    for (const run of ['superseded', 'ended']) {
+      // Even a second start sent later by the old publisher predates the clock change.
+      send('tutorial_lifecycle_started', run, !relay, { timestamp: 100010 });
+      send('tutorial_lifecycle_ended', run, relay);
+    }
+    env.advanceTimersByTime(9000);
+    await settle();
+    expect(localStorage.getItem(key)).toBe('current');
+    expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-current');
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:prep-superseded' }]);
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-current' });
+  });
+
+  it('remembers a retired run even if the cold renderer only saw its end', async () => {
+    const { env, send, prepare, commands } = desktopTutorial();
+    send('tutorial_lifecycle_ended', 'ended', true);
+    (env.win as unknown as Window).localStorage.setItem('yuiGuidePcOverlayRunId', 'current');
+    send('tutorial_lifecycle_started', 'current', false, { timestamp: 90000 });
+    prepare('current');
+    await settle();
+    send('tutorial_lifecycle_started', 'ended', true, { timestamp: 100000 });
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-current' });
+  });
+
+  it('falls back to sender time when shared storage is unavailable', async () => {
+    const { env, host, send, prepare, commands } = desktopTutorial();
+    Object.defineProperty(env.win, 'localStorage', { get() { throw new Error('storage unavailable'); } });
+    prepare('one');
+    await settle();
+    send('tutorial_lifecycle_started', 'older', true, { timestamp: 99999 });
+    send('tutorial_lifecycle_started', 'tie', false, { timestamp: 100001 });
+    expect(commands.some(cmd => cmd.kind === 'release-lease')).toBe(false);
+    send('tutorial_lifecycle_started', 'next', true);
+    prepare('next');
+    await settle();
+    expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-next');
+  });
+
   it('requires the published run ID to disambiguate a same-millisecond replacement', async () => {
     const { env, send, prepare, commands } = desktopTutorial();
     const { localStorage } = env.win as unknown as Window;
@@ -1028,6 +1083,51 @@ describe('interpage app-shell domain contract', () => {
     expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
     expect(cleared).toEqual(relay ? ['two', 'two'] : ['two']);
     expect(localStorage.getItem('yuiGuidePcOverlayRunId')).toBe('three');
+  });
+
+  it.each([false, true])('stops renewing when the home page disappears without restore or end (native=%s)', async relay => {
+    const { env, host, commands, send, ready } = desktopTutorial();
+    const { localStorage } = env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    const requestId = 'watch-home';
+    send('tutorial_lifecycle_started', 'current', !relay);
+    send('prepare_compact_chat', 'current', relay, { requestId, ownerHeartbeat: true });
+    await settle();
+    expect(ready()).toMatchObject([{ requestId, ready: true, ownerHeartbeat: true }]);
+    send('compact_chat_heartbeat', 'current', relay, { requestId, sequence: 1 });
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:watch-home' });
+
+    // Neither a replay on the other transport nor a different owner can prolong the grant.
+    localStorage.setItem(key, 'successor');
+    send('compact_chat_heartbeat', 'current', !relay, { requestId, sequence: 1 });
+    send('compact_chat_heartbeat', 'old', relay, { requestId, sequence: 2 });
+    send('compact_chat_heartbeat', 'current', relay, { requestId: 'old', sequence: 2 });
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+    expect(ready().at(-1)).toMatchObject({ requestId, tutorialRunId: 'current', ready: false });
+    expect(localStorage.getItem(key)).toBe('successor');
+    send('compact_chat_heartbeat', 'current', relay, { requestId, sequence: 3 });
+    env.advanceTimersByTime(45000);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toHaveLength(1);
+    expect(commands.filter(cmd => cmd.kind === 'renew-lease')).toHaveLength(1);
+    expect(localStorage.getItem(key)).toBe('successor');
+  });
+
+  it('does not renew an orphaned preparation if the home page never received ready', async () => {
+    const { env, host, commands, send, ready } = desktopTutorial();
+    send('prepare_compact_chat', 'cold', true, { requestId: 'lost-ready', ownerHeartbeat: true });
+    await settle();
+    expect(ready()).toMatchObject([{ ready: true, ownerHeartbeat: true }]);
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'renew-lease')).toHaveLength(0);
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:lost-ready' });
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+    expect(ready().at(-1)).toMatchObject({ requestId: 'lost-ready', ready: false });
   });
 
   it.each([false, true])('accepts an unscoped end for a legacy guide without a run ID (native=%s)', async relay => {
