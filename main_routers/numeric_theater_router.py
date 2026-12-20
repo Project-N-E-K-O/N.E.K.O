@@ -2551,7 +2551,10 @@ async def archive_numeric_session(request: Request):
                                     receipt,
                                 ):
                                     commit_result = await store.acommit_staged_public_archive(receipt)
-                                    public_pending = getattr(commit_result, "status", "complete") == "pending"
+                                    public_pending = getattr(commit_result, "status", "complete") in {
+                                        "pending",
+                                        "not_pointed",
+                                    }
                                 await store.areconcile_written_receipt(receipt)
                     else:
                         # A prior process may stop between atomic written-receipt and Session-watermark writes;
@@ -2863,7 +2866,10 @@ async def archive_numeric_session(request: Request):
                         "status": "written",
                         "count": data.get("count"),
                         "archive_status": "written",
-                        "archive_public_pending": getattr(commit_result, "status", "complete") == "pending",
+                        "archive_public_pending": getattr(commit_result, "status", "complete") in {
+                            "pending",
+                            "not_pointed",
+                        },
                     }
         except NumericV2ArchiveError as exc:
             if store is not None and receipt is not None:

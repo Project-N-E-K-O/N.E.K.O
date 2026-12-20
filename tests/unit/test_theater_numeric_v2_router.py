@@ -6331,6 +6331,53 @@ def test_numeric_pointer_takeover_keeps_the_staged_version_while_a_forget_is_pen
     assert store.load(first_id) is not None
 
 
+def test_numeric_non_pointed_publish_reports_not_pointed_until_the_archive_covers_it(tmp_path):
+    """A pointer owned elsewhere does not prove the visible archive holds the older version."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_not_pointed",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_not_pointed",
+            session_id="not_pointed_session",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=(),
+        )
+
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="第一版", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    first_id = str(first["receipt_id"])
+    # A resumed Session already produced a newer receipt and took the pointer, while this written
+    # receipt kept its staged copy for compatibility.
+    store._write(store._session_path("not_pointed_session"), {
+        "receipt_id": "theater_end_newer_receipt",
+        "archived_through_revision": -1,
+    })
+    assert store.has_staged_public_archive(first_id) is True
+
+    # The pointer belongs to the newer receipt and the visible archive is older: this is not the
+    # `superseded` case, and the staged copy has to stay publishable.
+    assert store.commit_staged_public_archive(first).status == "not_pointed"
+    assert store.has_staged_public_archive(first_id) is True
+    assert not store._public_archive_path("not_pointed_session").exists()
+
+    # Once the receipt is explicitly allowed to publish, its version reaches the visible archive.
+    assert store.commit_staged_public_archive(first, allow_non_pointed=True).status == "complete"
+    assert store._read(store._public_archive_path("not_pointed_session"))["revision"] == 1
+
+    # With the version covered, a later non-pointed retry is only redundant.
+    store.stage_public_archive(receipt=first, title="第一版", session=session(1), ending=None)
+    assert store.commit_staged_public_archive(first).status == "superseded"
+
+
 def test_numeric_late_retry_of_an_older_version_does_not_rewrite_the_public_archive(
     tmp_path, monkeypatch,
 ):

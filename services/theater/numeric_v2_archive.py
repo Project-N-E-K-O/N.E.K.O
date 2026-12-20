@@ -1037,6 +1037,19 @@ class NumericV2ArchiveStore:
             # A resumed Session produced a newer receipt while this older written receipt kept its
             # staged copy for pre-upgrade compatibility. Its retry must not overwrite the newer
             # cold archive (or publish an obsolete version before that archive exists).
+            try:
+                covered = self.has_valid_public_archive(
+                    session_id=session_id,
+                    story_id=str(archive.get("story_id") or ""),
+                    revision=archive.get("revision"),
+                )
+            except NumericV2ArchiveError:
+                covered = False
+            if not covered:
+                # `superseded` promises the visible archive already holds this version. A pointer
+                # that merely belongs elsewhere proves nothing: report the receipt as still
+                # unpublished so the caller restores it instead of dropping the only cold copy.
+                return _CommitResult(0, status="not_pointed")
             return _CommitResult(0, status="superseded")
         public_path = self._public_archive_path(session_id)
         try:
