@@ -68,7 +68,7 @@ const messages: AuthoringMessages = {
   unloadedIdTaken: '外掛 ID {id} 已被另一個外掛占用，所以這個專案沒有載入。請更換外掛 ID，或移除占用它的外掛後重新整理。',
   unloadedSourceRejected: '專案不符合載入要求，所以沒有載入。請依技術細節修正後重新整理。',
   unloadedConfigRejected: 'plugin.toml 未通過校驗，所以專案沒有載入。請依下方技術細節修正後重新整理。',
-  unloadedRuntimeInactive: '外掛系統還沒有啟動，所以這裡的所有外掛都沒有載入，專案本身沒有問題。請到首頁開啟「喵能力」（已經開著的話，關掉再開一次），然後回來點「重新整理」。',
+  unloadedRuntimeInactive: '外掛系統還沒有啟動，所以這裡的所有外掛都沒有載入，專案本身沒有問題。點標題列上的星星，開啟「喵能力」（已經開著的話，關掉再開一次），然後點「重新整理」。',
   unloadedNotRegistered: '外掛系統正在執行，但還沒有發現這個專案。點「重新整理」重新掃描；仍然不行的話，請查看外掛伺服器日誌。',
   statusRuntimeInactive: '外掛系統未啟動',
   buildPackage: '打包下載',
