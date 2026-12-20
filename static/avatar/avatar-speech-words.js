@@ -321,7 +321,7 @@
         if (doc.fonts && typeof doc.fonts.addEventListener === 'function') doc.fonts.addEventListener('loadingdone', forgetRuler);
 
         /* ---------- 排版 ---------- */
-        const fullText = () => st.segments.map((segment) => segment.text).join('\n');
+        const textLength = () => st.segments.reduce((n, segment) => n + segment.text.length, 0);
 
         // 没写完的那句先不拿去排：它后面再来几个字，前面几行的断法就会变。露到它跟前了才排
         function readyParagraphs() {
@@ -559,7 +559,7 @@
         }
 
         function speed(now) {
-            const length = fullText().length;
+            const length = textLength();
             const playback = playbackNow();
             if (playback) {
                 if (playback.time < playback.start) return 0;
@@ -605,7 +605,7 @@
                     render();
                 }
             }
-            const allShown = st.settled && st.shown >= fullText().replace(/\n/g, '').length;
+            const allShown = st.settled && st.shown >= textLength();
             const stalled = now - Math.max(st.textAt, st.movedAt) > (st.settled ? TIMING.stalledMs : TIMING.pausedMs);
             if ((allShown && !playbackNow()) || stalled) {
                 finish();
@@ -693,7 +693,7 @@
             /** 中途才轮到头边来写（聊天条刚收成球）：从聊天条露到的第 walked 个字接着。 */
             catchUp(walked) {
                 // 按这一轮已经到了的全文算，不按排好的那几页：没写完的那句还没排，走到它跟前才排（readyParagraphs）
-                const length = st.segments.reduce((n, segment) => n + segment.text.length, 0);
+                const length = textLength();
                 st.shown = Math.floor(Math.max(0, Math.min(length, Number(walked) || 0) - TIMING.overlapChars));
                 if (!playbackNow() && walked > 0) st.silent = true;
                 layout();

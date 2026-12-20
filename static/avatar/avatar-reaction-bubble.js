@@ -711,7 +711,7 @@
 
     function handleCaption(detail) {
         var turnId = normalizeTurnId(detail && detail.turnId);
-        var text = detail && typeof detail.text === 'string' ? detail.text : '';
+        var text = detail && typeof detail.text === 'string' ? detail.text.trim() : '';
         if (!turnId || !text) {
             return;
         }

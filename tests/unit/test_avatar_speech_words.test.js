@@ -697,6 +697,33 @@ test('more words for a turn that is just being put away bring it back', async (t
     assert.equal(page.announced.filter(([phase]) => phase === 'end').length, 1);
 });
 
+test('white space alone is nothing new for a bubble that is being put away', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    for (let i = 0; i < 100 && !page.bubble().classList.contains('is-fading'); i += 1) await page.clock.run(50);
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。\n' });
+    await page.clock.run(2000);
+    assert.equal(page.visible(), false);
+});
+
+test('a text with line breaks in it is written to its end', async (t) => {
+    const page = await ready(t);
+    const text = '第一行\n第二行\n第三行\n第四行';
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    let said = '';
+    for (let i = 0; i < 60 && !page.bubble().classList.contains('is-fading'); i += 1) {
+        await page.clock.run(50);
+        said = page.said() || said;
+    }
+    assert.ok(said.endsWith('第四行'), JSON.stringify(said));
+});
+
 test('switching the mood off in another window takes the face off at once and keeps the words', async (t) => {
     const page = await ready(t);
     page.fire('neko-assistant-turn-start', { turnId: 't1' });
