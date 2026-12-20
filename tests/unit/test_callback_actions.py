@@ -200,7 +200,8 @@ async def test_rejection_then_retry_settles_only_after_voice_ack(manager, monkey
     monkeypatch.setattr(actions.Ticket, "finish", observe)
     monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0)
 
-    async def inject(text, *, on_rejected):
+    async def inject(text, *, on_rejected, admission_check):
+        assert admission_check()
         callbacks.append(on_rejected)
 
     mgr.session = _make_voice_sess(inject=inject)
@@ -239,6 +240,75 @@ async def test_quiet_between_voice_queue_and_issue_suppresses_optional_push_only
     assert len(mgr.session.injected) == 1
     assert "plugin:feed" not in mgr.session.injected[0]
     assert "plugin:memo_reminder" in mgr.session.injected[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["websocket", "gemini"])
+@pytest.mark.parametrize("change", ["none", "quiet", "quiet_reminder"])
+async def test_voice_admission_after_provider_wait(manager, monkeypatch, provider, change):
+    from unittest.mock import AsyncMock
+
+    from tests.unit.test_realtime_proactive_text import _make_client, _sent_events
+
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0)
+    manager._schedule_proactive_retry = lambda delay: None
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    if provider == "gemini":
+        client = _make_client(api_type="gemini", model="gemini-live")
+        client._gemini_session = AsyncMock()
+
+        async def wait_for_tools():
+            waiting.set()
+            await release.wait()
+
+        client._settle_tools_before_gemini_proactive = wait_for_tools
+    else:
+        client = _make_client()
+        arbiter = client._response_arbiter
+
+        async def on_send(_data):
+            event = _sent_events(client)[-1]
+            if event["type"] == "conversation.item.create":
+                waiting.set()
+            elif event["type"] == "conversation.item.delete":
+                arbiter.notify_item_deleted({"type": "conversation.item.deleted", "item_id": event["item_id"]})
+            elif event["type"] == "response.create":
+                arbiter.notify_response_created({"type": "response.created", "response": {"id": "r1"}})
+                arbiter.notify_response_terminal({"type": "response.done", "response": {"id": "r1"}})
+
+        client.ws.send.side_effect = on_send
+
+    manager.session = client
+    cue = _alarm() if change == "quiet_reminder" else _cue("plugin:news")
+    manager.enqueue_agent_callback(cue)
+    delivery = asyncio.create_task(manager.trigger_agent_callbacks())
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=2)
+        if change != "none":
+            _quiet(manager)
+        if provider == "gemini":
+            release.set()
+        else:
+            item, = _sent_events(client)
+            arbiter.notify_item_created({"type": "conversation.item.created", "item": item["item"]})
+
+        expected = change != "quiet"
+        assert await asyncio.wait_for(delivery, timeout=2) is expected
+        if provider == "gemini":
+            assert client._gemini_session.send_client_content.await_count == int(expected)
+        else:
+            assert [event["type"] for event in _sent_events(client)] == [
+                "conversation.item.create", "response.create" if expected else "conversation.item.delete",
+            ]
+        if not expected:
+            assert not await manager.trigger_agent_callbacks()
+        assert await asyncio.wait_for(cue[DELIVERY_ACK_FUTURE_KEY], timeout=1) is expected
+        assert not manager.pending_agent_callbacks and not manager.pending_extra_replies
+    finally:
+        delivery.cancel()
+        await asyncio.gather(delivery, return_exceptions=True)
+        await client.close()
 
 
 @pytest.mark.asyncio

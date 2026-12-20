@@ -1645,8 +1645,9 @@ class ProactiveMixin:
                     }
                     if events_before_text:
                         inject_kwargs["events_before_text"] = events_before_text
-                    if getattr(voice_sess, "_is_openai_live", False) is True:
-                        # Session teardown unbinds the manager before closing its socket.
+                    if voice_action is not None or getattr(voice_sess, "_is_openai_live", False) is True:
+                        # All transports can wait after the claim (item ACK, tools, or Live).
+                        # Keep Live's session ownership check even without a role action.
                         inject_kwargs["admission_check"] = lambda: (
                             self.session is voice_sess and (voice_action is None or voice_action.can_speak())
                         )
