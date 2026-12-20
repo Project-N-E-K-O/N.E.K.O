@@ -103,6 +103,61 @@ async def test_one_native_decision_per_admitted_utterance(monkeypatch, signal):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["state", "interrupt", "empty", "chat"])
+async def test_silent_judgment_holds_standby_only_for_a_sent_current_result(monkeypatch, outcome):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from main_logic.core import live_activation
+    from main_logic.omni_realtime_client import _responses
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+    from main_logic.voice_input.activation import ActivationState
+
+    now = 10.0
+    clock = Mock(wraps=_responses.time)
+    clock.monotonic = lambda: now
+    monkeypatch.setattr(_responses, "time", clock)
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="chat" if outcome == "chat" else "state")
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("" if outcome == "empty" else "time left"))
+    try:
+        await live.handle(caption("how much time?"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        assert not live.pending
+        sent = [e for e in sock.sent if e["type"] == "session.thinking.append"]
+        assert len(sent) == int(outcome in ("state", "interrupt"))
+        if outcome == "interrupt":
+            live.dialogue.interrupt()
+
+        runtime = SimpleNamespace(
+            state=ActivationState.WAITING, output_inflight=False, pending_output_bytes=0
+        )
+        host = SimpleNamespace(
+            session=client,
+            _voice_session_activation_runtime=runtime,
+            _capture_voice_session_activation_generation=lambda: 1,
+            _core_voice_session_swap_lock=asyncio.Lock(),
+        )
+        deadline = now + client._ai_recent_activity_window
+
+        async def advance(_delay):
+            nonlocal now
+            assert now < deadline
+            now = deadline
+
+        scheduler = Mock(wraps=asyncio)
+        scheduler.sleep = advance
+        monkeypatch.setattr(live_activation, "asyncio", scheduler)
+        await live_activation.park_live(host, client, 1, runtime, client._connection_generation)
+        assert client.waiting_for_voice_activation
+        assert now == (deadline if outcome == "state" else 10.0)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("exit_kind", ["rejected", "correction", "interrupt", "close"])
 async def test_stale_or_rejected_input_never_contributes_a_decision(monkeypatch, exit_kind):
     client, sock = await open_client(monkeypatch)
@@ -236,6 +291,7 @@ async def test_host_uses_only_native_decision_slot_and_never_executes(monkeypatc
         if route in ("task", "clarify"):
             assert [e["type"] for e in sock.sent] == ["session.start", "session.thinking.append"]
             assert '"action_confirmed":false' in sock.sent[-1]["content"]
+            assert client.live_reply_pending(stalled=True)
         else:
             assert len(sock.sent) == 1
         host._make_tool_call_handler.assert_not_called()

@@ -79,5 +79,6 @@ class LiveJudgment:
             delegation_id=self.request.request_id if self.request else None,
             guard=self.current,
         )
-        if submitted and self.current() and self.request is not None:
+        # A silent result can precede the spoken answer even without a delegation ID.
+        if submitted and self.current():
             self.live.client._note_live_result_sent()
