@@ -100,6 +100,17 @@ def _enable_file_casting(manager: _CastConfigManager) -> None:
     )
 
 
+def _set_file_casting(manager: _CastConfigManager, enabled: bool) -> None:
+    """Flip the switch the way the options route writes it, without going through a request."""
+
+    path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"cast_enabled": enabled, "cast_character_id": _CAST_ID if enabled else ""}),
+        encoding="utf-8",
+    )
+
+
 def _cast_client(tmp_path, monkeypatch):
     manager = _CastConfigManager(tmp_path)
     return manager, _client(tmp_path, monkeypatch, config_manager=manager)
@@ -425,6 +436,32 @@ def test_turning_casting_off_requires_a_new_cast_session(tmp_path, monkeypatch):
         # The current character still starts as before.
         plain = _start_cast_session(client, "plain_session", _CURRENT_ID)
         assert plain.status_code == 200, plain.text
+
+
+def test_an_opening_that_loses_the_switch_while_generating_never_lands(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    generate_opening = numeric_theater_router.generate_validated_opening
+
+    async def opening_after_the_switch_goes_off(**kwargs):
+        # Another window switches to the cast character and turns casting off while the opening
+        # generates. Resolving the selected id now accepts it as the *current* character, and that
+        # path never consults the switch, so the commit would otherwise store a cast Session.
+        manager.current_name = "新猫娘"
+        _set_file_casting(manager, False)
+        return await generate_opening(**kwargs)
+
+    monkeypatch.setattr(
+        numeric_theater_router,
+        "generate_validated_opening",
+        opening_after_the_switch_goes_off,
+    )
+    with client:
+        _enable_casting(client, True)
+        blocked = _start_cast_session(client, "cast_session_lost_switch")
+        assert blocked.status_code == 409
+        assert blocked.json()["reason"] == "catgirl_changed_requires_new_session"
+    stored = tmp_path / "theater" / "numeric_v2" / "sessions" / "cast_session_lost_switch.json"
+    assert not stored.exists()
 
 
 def test_uninstalled_character_is_refused_even_with_casting_on(tmp_path, monkeypatch):

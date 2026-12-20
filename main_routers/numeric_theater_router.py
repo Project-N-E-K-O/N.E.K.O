@@ -1467,6 +1467,11 @@ async def _start_numeric_session(request: Request):
             # A's ordinary opening as a cast opening), while an explicit cast opening keeps
             # checking its selected character id and the casting switch.
             if started_through_casting:
+                # The switch is re-read here as well: resolving a selected id accepts it once
+                # another window has made it the current character, and that path never consults
+                # the switch, so a cast opening could otherwise land after casting was turned off.
+                if not numeric_v2_cast_enabled(config_manager):
+                    return _error("catgirl_changed_requires_new_session", 409)
                 current_binding = _current_catgirl_binding(config_manager, binding["character_id"])
             else:
                 current_binding = _current_catgirl_binding(config_manager)
