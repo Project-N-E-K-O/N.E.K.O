@@ -1,0 +1,342 @@
+# -- coding: utf-8 --
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Continuous speech: captions, audio output and a conversation exchange have different boundaries."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+import time
+from uuid import uuid4
+
+
+@dataclass(frozen=True, slots=True)
+class LiveDelegation:
+    """A provider notification is not a function name, tool arguments or consent."""
+
+    request_id: str
+    offset_ms: int
+    transcript: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class LiveResult:
+    content: str = field(repr=False)
+    announce: bool = False
+
+
+@dataclass(slots=True)
+class _Transcript:
+    parts: list[tuple[int, int, str]] = field(default_factory=list, repr=False)
+
+    def add(self, start: int, end: int, text: str) -> None:
+        self.parts.append((start, end, text))
+
+    def text(self) -> str:
+        return "".join(
+            part[2] for part in sorted(self.parts, key=lambda part: part[0])
+        ).strip()
+
+
+class LiveDialogue:
+    """One per connection. No synthetic response IDs or per-packet model calls.
+
+    The provider never announces the end of a response. Infer a soft boundary
+    from a quiet gap on both streams. This does not prove the user heard audio.
+    """
+
+    QUIET_S = 0.8
+    MAX_AUDIO_EXTENSION_S = 2.0
+
+    def __init__(self, client, current, *, output_caption, clock=time.monotonic):
+        self.client = client
+        self.output_caption = output_caption
+        self.output_floor = 0
+        self.current = current
+        self.clock = clock
+        self.user = _Transcript()
+        self.assistant = _Transcript()
+        self.recent = _Transcript()
+        self.input_ready = asyncio.Event()
+        self.input_epoch = 0
+        self.input_sequence = None
+        self.committed_sequence = 0
+        self.committed_end_ms = 0
+        self.next_commit = asyncio.Event()
+        self.observation = None
+        self.external_input = None
+        self.external_offset = None
+        self.advice = None
+        self.input_deadline = None
+        self.input_limit = 0.0
+        self.deadline = None
+        self.play_until = 0.0
+        self.has_audio = False
+        self.has_text = False
+        self.speaking = False
+        self.muted = False
+        self.revision = 0
+
+    def _touch(self):
+        self.deadline = max(self.clock(), self.play_until) + self.QUIET_S
+
+    def transcript(self, event, *, user):
+        text = event.get("delta")
+        start, end = event.get("start_ms"), event.get("end_ms")
+        if (
+            not isinstance(text, str)
+            or not text
+            or type(start) is not int
+            or type(end) is not int
+            or not 0 <= start <= end
+        ):
+            return
+        if user:
+            if self.external_input is not None:
+                self.input_epoch += 1
+                self.external_input = None
+                self.external_offset = None
+            # Every correction invalidates the earlier task's projection, even
+            # if both fragments still belong to the same conversation bubble.
+            self.revision += 1
+            self.client._live_result_grace = None
+            # Keep the sequence from the last fragment, not the most recent
+            # PCM by the time the quiet timer or the callback finally runs.
+            self.input_sequence = getattr(
+                self.client, "_voice_handoff_input_sequence", 0
+            )
+            self.input_ready.clear()
+            self.advice = None
+            self.input_deadline = self.clock() + self.QUIET_S
+            self.input_limit = self.input_deadline + self.MAX_AUDIO_EXTENSION_S
+            if not self.user.parts:
+                self.muted = False
+                self.client.note_user_turn_started()
+            self.client._user_recent_activity_time = time.time()
+        if self.muted:
+            return
+        (self.user if user else self.assistant).add(start, end, text)
+        self._touch()
+
+    async def commit_input(self):
+        """Use the same user-admission callback as other native providers."""
+        client = self.client
+        revision = self.revision
+        user, self.user = self.user, _Transcript()
+        self.input_deadline = None
+        sequence = self.input_sequence
+        text = user.text()
+        if not text:
+            return
+        # A transcript may arrive before the final loud packet. Bind only
+        # already-sent audio within this utterance's quiet window, and take
+        # the snapshot before the host callback can admit newer speech.
+        end_ms = max(end for _, end, _ in user.parts)
+        sample = getattr(client, "_voice_handoff_loud_end_sample", None)
+        if (
+            sample is not None
+            and getattr(client, "_voice_handoff_audio_generation", None)
+            == client._connection_generation
+        ):
+            audio_end_ms = sample * 1000 // client._uplink_sample_rate
+            sent = client._voice_handoff_sent_input_sequence
+            if (
+                sent > sequence
+                and min(start for start, _, _ in user.parts) <= audio_end_ms
+                and audio_end_ms <= end_ms + self.QUIET_S * 1000
+            ):
+                sequence = sent
+                end_ms = max(end_ms, audio_end_ms)
+        readers = []
+        client._scoped_transcript_task = asyncio.current_task()
+        try:
+            accepted = await client._deliver_input_transcript(
+                text, on_role_advice=readers.append
+            )
+        finally:
+            client._scoped_transcript_task = None
+        if not self.current() or revision != self.revision:
+            return
+        client._note_voice_handoff_input_boundary(expected_sequence=sequence)
+        self.input_sequence = self.committed_sequence = sequence
+        self.committed_end_ms = end_ms
+        self.next_commit.set()
+        self.next_commit = asyncio.Event()
+        self.recent = user if accepted else _Transcript()
+        self.advice = readers[-1] if accepted and readers else None
+        self.input_ready.set()
+
+    async def flush_captions(self):
+        # Keep the user's words before the reply in history. After input
+        # admission, stream deltas without waiting for the whole audio tail.
+        if self.user.parts or not self.assistant.parts or not self.current():
+            return
+        callback = self.client.on_output_transcript or self.client.on_text_delta
+        ordered = sorted(self.assistant.parts, key=lambda row: row[0])
+        text = "".join(part for _, _, part in ordered)
+        self.assistant = _Transcript()
+        if text and await self._open_reply() and callback:
+            first = not self.has_text
+            self.has_text = True
+            self.client._ai_recent_activity_time = time.time()
+            if text.strip():
+                self.output_caption(ordered[0][0], self.client._current_turn_host_id)
+            await self.client._observed_text_callback(callback, text, first)
+
+    async def _open_reply(self):
+        if not self.speaking:
+            client = self.client
+            self.speaking = True
+            client._is_responding = True
+            client._interrupted = False
+            client._turn_epoch += 1
+            client._current_turn_epoch = client._turn_epoch
+            epoch = self.input_epoch
+            admitted = (
+                not client.on_new_message or await client.on_new_message() is not False
+            )
+            if not self.current() or self.input_epoch != epoch:
+                return False
+            if not admitted:
+                self.muted = True
+                self.speaking = False
+                client._clear_turn_response_state()
+                return False
+            client._current_turn_host_id = client._read_host_turn_id()
+            client._close_realtime_conversation_observation("unknown")
+            # The host publishes reply.started only for a visible text chunk.
+            # A Live fragment has no trustworthy response origin.
+            self.observation = client._realtime_conversation_observation = {
+                "reply_id": uuid4().hex,
+                "origin": None,
+                "started": False,
+                "closed": False,
+                "lifecycle": "realtime",
+            }
+        return self.current() and not self.muted
+
+    def close_observation(self, status):
+        observation, self.observation = self.observation, None
+        if (
+            observation is not None
+            and self.client._realtime_conversation_observation is observation
+        ):
+            self.client._close_realtime_conversation_observation(status)
+
+    async def audio(self, pcm: bytes) -> bool:
+        if self.muted or not pcm or len(pcm) % 2 or not self.current():
+            return False
+        if not any(pcm):
+            return False
+        if not await self._open_reply():
+            return False
+        self.has_audio = True
+        self.play_until = max(self.clock(), self.play_until) + len(pcm) / 48000
+        self._touch()
+        self.client._ai_recent_activity_time = time.time()
+        if self.client.on_audio_delta:
+            sent = await self.client.on_audio_delta(pcm)
+            return self.client._native_audio and sent is True
+        return False
+
+    def delegation_ready(self, offset):
+        """A later request may precede its own transcript. Never clear
+        another request's readiness merely because a loud packet arrived.
+        """
+        if (
+            self.external_input is None
+            and self.input_ready.is_set()
+            and offset > self.committed_end_ms
+            and getattr(self.client, "_voice_handoff_input_sequence", 0)
+            > self.committed_sequence
+        ):
+            return self.next_commit
+        return self.input_ready
+
+    def delegation_text(self, offset):
+        """Match the request to the accepted audio or typed-input interval."""
+        if self.external_input is not None:
+            admitted, text = self.external_input
+            if (
+                self.external_offset is None
+                or not 0 <= offset - self.external_offset <= 15000
+            ):
+                return ""
+            return text if self.clock() - admitted <= 15 else ""
+        parts = self.recent.parts
+        if not parts or self.committed_end_ms < offset - 1000:
+            return ""
+        if any(start > offset for start, _, _ in parts):
+            return ""
+        return self.recent.text()
+
+    def interrupt(self):
+        self.close_observation("cancelled")
+        self.input_sequence = None
+        self.input_epoch += 1
+        self.next_commit.set()
+        self.next_commit = asyncio.Event()
+        self.external_input = None
+        self.external_offset = None
+        self.client._live_result_grace = None
+        self.muted = True
+        self.revision += 1
+        self.assistant = _Transcript()
+        self.user = _Transcript()
+        self.recent = _Transcript()
+        self.input_ready.clear()
+        self.input_deadline = self.advice = None
+        self.play_until = 0.0
+        self.has_audio = self.has_text = self.speaking = False
+        self.deadline = None
+        self.client._clear_turn_response_state()
+
+    async def settle(self):
+        if (
+            self.input_deadline is not None
+            and self.clock() >= self.input_deadline
+            and self.current()
+        ):
+            # Transcripts may arrive in bursts during continuous speech.
+            # Reuse the existing PCM activity signal. Bound the extension so
+            # background noise cannot hold the transcript open indefinitely.
+            now = self.clock()
+            age = time.time() - self.client._last_local_loud_time
+            if 0 <= age < self.QUIET_S and now < self.input_limit:
+                self.input_deadline = min(self.input_limit, now + self.QUIET_S - age)
+                self.deadline = max(self.deadline or 0.0, self.input_deadline)
+                return
+            await self.commit_input()
+        await self.flush_captions()
+        if self.deadline is None or self.clock() < self.deadline or not self.current():
+            return
+        client = self.client
+        revision = self.revision
+        self.deadline = None
+        if not self.current() or revision != self.revision or not self.speaking:
+            return
+        self.speaking = False
+        if self.has_audio and not self.muted and client.on_audio_done:
+            await client.on_audio_done()
+        self.has_audio = self.has_text = False
+        if not self.current() or revision != self.revision:
+            return
+        self.close_observation("completed")
+        if self.input_sequence is not None and not self.muted:
+            client._voice_handoff_response_input_sequence = self.input_sequence
+        self.input_sequence = None
+        client._clear_turn_response_state()
+        if not self.muted and client.on_response_done:
+            await client.on_response_done()

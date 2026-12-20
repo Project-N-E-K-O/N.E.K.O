@@ -63,6 +63,8 @@ class _ResponseExternalTurnsMixin:
         stable_turn_id = str(turn_id or "").strip()
         if not stable_turn_id:
             raise ValueError("external ASR turn_id must not be empty")
+        if getattr(self, "_is_openai_live", False) is True:
+            return await self.submit_external_voice_turn(clean, turn_id=stable_turn_id)
 
         self.note_user_turn_started()
 
@@ -774,6 +776,9 @@ class _ResponseExternalTurnsMixin:
         stable_turn_id = str(turn_id or "").strip()
         if not stable_turn_id:
             raise ValueError("external voice turn_id must not be empty")
+        if getattr(self, "_is_openai_live", False) is True:
+            await self.cancel_response()
+            return False
         connection_generation = self._connection_generation
         async with self._ensure_turn_admission_lock():
             if self._is_gemini:
@@ -1043,6 +1048,18 @@ class _ResponseExternalTurnsMixin:
     async def submit_external_voice_turn(self, text: str, *, turn_id: str) -> None:
         """Submit external ASR text through the Provider-appropriate path."""
 
+        if getattr(self, "_is_openai_live", False) is True:
+            connection = self.ws
+            epoch = self._turn_epoch
+            if not turn_id or connection is None or not await connection.typed_input(text):
+                raise RuntimeError("Live input unavailable or too long")
+            # A typed Live input gets an append receipt before it has any
+            # output. Bridge the gap to _open_reply without another request.
+            if self.ws is connection:
+                self._live_asr_reply = (
+                    self._connection_generation, epoch, connection.dialogue.input_epoch
+                )
+            return
         if self._is_gemini:
             clean = str(text or "").strip()
             if not clean:

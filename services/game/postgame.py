@@ -763,6 +763,20 @@ def _is_gemini_realtime_session(session: Any) -> bool:
     return bool(getattr(session, "_is_gemini", False))
 
 
+def _wake_summary_text(archive: dict) -> str:
+    """Keep chat excerpts and instructions to speak out of the next handshake."""
+    labels = get_game_postgame_context_labels(_default_archive_prompt_language(archive))
+    game = _normalize_short_text(archive.get("game_type") or "game", max_chars=80)
+    score = _normalize_short_text(_default_archive_score_text(archive), max_chars=120)
+    summary = _normalize_short_text(archive.get("summary"), max_chars=320)
+    lines = [labels["header"], labels["game"].format(game_type=game)]
+    if score:
+        lines.append(labels["official_result"].format(score_text=score))
+    if summary:
+        lines.append(labels["summary"].format(summary=summary))
+    return "\n".join(lines)
+
+
 def _postgame_context_request_id(archive: dict) -> Optional[str]:
     """Build the idempotency request ID for postgame realtime context injection."""
     game_type = str(archive.get("game_type") or "game").strip() or "game"
@@ -947,7 +961,32 @@ async def _deliver_postgame_to_realtime(
             "reason": "realtime_session_changed",
         }
 
+    def deferred_guard():
+        return delivery_guard(source_state)
+
     if is_gemini_session(session):
+        # A parked Gemini connection cannot receive a silent update. Recheck
+        # the source both when saving and when consuming this one-shot fact.
+        if (getattr(session, "supports_activation_standby", False) is True
+                and getattr(session, "waiting_for_voice_activation", False) is True):
+            try:
+                async with deferred_guard() as allowed:
+                    if not allowed or get_realtime_session(mgr) is not session:
+                        return {"ok": False, "mode": "realtime", "action": "skip",
+                                "reason": "route_superseded" if not allowed else "realtime_session_changed"}
+                    if session.waiting_for_voice_activation:
+                        key = _postgame_context_request_id(archive)
+                        if key and key == getattr(session, "last_wake_summary_id", None):
+                            return {"ok": True, "mode": "realtime", "action": "skip",
+                                    "reason": "context_deduped", "nudge_scheduled": False}
+                        brief = _wake_summary_text(archive)
+                        session.pending_wake_summary = (key, brief, deferred_guard)
+                        return {"ok": True, "mode": "realtime", "action": "context",
+                                "context_injected": False, "context_queued": True,
+                                "nudge_scheduled": False, "reason": "pending_ready", "bytes": len(brief)}
+            except TimeoutError:
+                return {"ok": False, "mode": "realtime", "action": "skip",
+                        "reason": "postgame_delivery_timeout"}
         instruction = build_nudge_instruction(archive, options)
         _log_game_debug_material(
             "postgame_realtime_nudge_instruction",
@@ -1069,7 +1108,9 @@ async def _deliver_postgame_to_realtime(
                 lifetime="current_session",
                 request_id=postgame_request_id,
                 ordering_key=postgame_request_id,
+                deferred_guard=deferred_guard,
                 metadata={
+                    "game_route_activation_id": (source_state or {}).get("_route_activation_id"),
                     "game_type": archive.get("game_type"),
                     "lanlan_name": archive.get("lanlan_name"),
                     "kind": "postgame",
@@ -1110,6 +1151,29 @@ async def _deliver_postgame_to_realtime(
             "mode": "realtime",
             "action": "skip",
             "reason": getattr(append_result, "reason", None) or "context_inject_failed",
+        }
+
+    if getattr(append_result, "reason", None) == "context_superseded":
+        return {
+            "ok": True,
+            "action": "skip",
+            "mode": "realtime",
+            "nudge_scheduled": False,
+            "context_injected": False,
+            "context_queued": False,
+            "reason": "context_superseded",
+        }
+
+    if "pending_ready" in getattr(append_result, "targets", ()):
+        return {
+            "ok": True,
+            "mode": "realtime",
+            "action": "context",
+            "context_injected": False,
+            "context_queued": True,
+            "nudge_scheduled": False,
+            "reason": "pending_ready",
+            "bytes": len(text),
         }
 
     active_log.info(

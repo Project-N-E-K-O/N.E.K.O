@@ -29,7 +29,7 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    const LOCALE_VERSION = '2026-12-20-theater-cast-my-profile-avatar-merge';
+    const LOCALE_VERSION = '2026-12-20-theater-cast-my-profile-avatar-live-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -1542,7 +1542,7 @@
         ],
         warn: [
             'API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL', 'API_IDLE_TIMEOUT', 'IMAGE_BLOCKED',
-            'TURN_IMAGES_TRIMMED', 'SERVER_BUSY_THROTTLE', 'UPSTREAM_SERVER_BUSY', 'ASR_INGRESS_BACKPRESSURE',
+            'LIVE_PLAINTEXT_CONNECTION', 'TURN_IMAGES_TRIMMED', 'SERVER_BUSY_THROTTLE', 'UPSTREAM_SERVER_BUSY', 'ASR_INGRESS_BACKPRESSURE',
             'ASR_MULTIMODAL_TURN_FAILED', 'LEGACY_VISION_DEPRECATED', 'CHAT_MODEL_IMAGE_UNSUPPORTED',
             'CHAT_MODEL_IMAGE_SKIPPED', 'NO_USER_MESSAGE', 'LLM_RETRY', 'LLM_UPSTREAM_ERROR',
             'TTS_RECONNECTING', 'TTS_WATERMARK_DETECTED', 'MEMORY_SERVER_COOLDOWN', 'MEMORY_WRITE_PENDING',

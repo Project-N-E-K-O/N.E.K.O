@@ -510,6 +510,7 @@ test('the notice mark agrees with the translated text, legacy plain strings incl
     const kind = ctx.__kind;
     assert.equal(kind({ code: 'API_KEY_REJECTED' }), 'error');
     assert.equal(kind(JSON.stringify({ code: 'LLM_RETRY', details: {} })), 'warn');
+    assert.equal(kind({ code: 'LIVE_PLAINTEXT_CONNECTION' }), 'warn');
     // translateStatusMessage turns these into "key rejected" too.
     assert.equal(kind('invalid api key'), 'error');
     assert.equal(kind({ code: 'TEXT_GEN_ERROR', details: { error: 'Incorrect API key provided' } }), 'error');

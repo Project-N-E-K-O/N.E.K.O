@@ -1793,6 +1793,8 @@ class TtsRuntimeMixin:
             websocket = self.websocket
             if websocket and hasattr(websocket, 'client_state') and websocket.client_state == websocket.client_state.CONNECTED:
                 effective_speech_id = speech_id if speech_id is not None else self.current_speech_id
+                owner = getattr(self, "session", None)
+                receipt = getattr(owner, "pending_tts_receipt", None) if speech_id else None
                 header = self._audio_chunk_header(effective_speech_id)
                 async with self._ensure_audio_frame_send_lock():
                     if not self._tts_output_is_current():
@@ -1814,6 +1816,10 @@ class TtsRuntimeMixin:
                 self._speech_output_total += 1
                 self._last_speech_output_time = time.time()
                 self._last_speech_output_bytes = len(tts_audio)
+                # Only a scoped TTS frame can acknowledge a pending announcement.
+                if (isinstance(receipt, tuple) and receipt[0] == speech_id
+                        and tts_audio and owner is getattr(self, "session", None)):
+                    owner.confirm_tts_audio(receipt)
                 return True
             else:
                 ws_state = getattr(websocket, 'client_state', None) if websocket else None

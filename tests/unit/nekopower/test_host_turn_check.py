@@ -253,6 +253,52 @@ async def test_she_agreed_without_dispatching_so_it_is_dispatched_in_her_name(se
     assert await _notices(host) == [("filed", "passive", "你刚才答应的事已经替你派发了。已受理：查上海明天的天气")]
 
 
+async def test_what_was_handed_over_for_her_goes_back_with_the_name_of_the_turn(server, hosts, tmp_path):
+    from utils.turn_check import user_turn_key
+
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "task": "查上海明天的天气"}],
+        fine=[pick_plugin("weather", "today", {"city": "Shanghai"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+    # Longer than the judge is shown: the name is of the words as they were sent.
+    said = "帮我查一下上海明天的天气，" + "顺便说说你的想法，" * 400
+
+    await _check(
+        host, said, "好的，我这就去查", external_intent=0.8, conversation_id="conv:7", user_turn_serial=3
+    )
+
+    (notice,) = await outbox(host, "correction")
+    assert notice.payload["filed_task"] == {
+        "turn_key": user_turn_key("conv:7", 3, said),
+        "task": "查上海明天的天气",
+        "receipt": "已受理：查上海明天的天气",
+    }
+
+
+@pytest.mark.parametrize("case", ["no_serial", "refused", "nothing_to_stop"])
+async def test_nothing_goes_back_for_a_turn_that_is_not_known_or_a_task_that_was_not_taken(
+    server, hosts, tmp_path, case,
+):
+    _weather(server)
+    task = "别办了" if case == "nothing_to_stop" else "把客厅的灯关掉" if case == "refused" else "查上海明天的天气"
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "task": task}], coarse=[], fine=[pick_plugin("weather", "today", {"city": "X"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(
+        host, "帮我" + task, "好的，这就办", external_intent=0.8, conversation_id="conv:7",
+        user_turn_serial=None if case == "no_serial" else 3,
+    )
+
+    assert result.receipt.kind == {"no_serial": "accepted", "refused": "no_capability"}.get(case, result.receipt.kind)
+    if case == "nothing_to_stop":
+        assert result.receipt.kind in ("nothing_active", "no_capability")
+    assert [item for item in await outbox(host, "correction") if "filed_task" in item.payload] == []
+
+
 async def test_a_promise_judged_while_everything_was_stopped_is_not_dispatched(server, hosts, tmp_path, monkeypatch):
     _weather(server)
     llm = FakeDecisionLLM(

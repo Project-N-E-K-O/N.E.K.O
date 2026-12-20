@@ -927,16 +927,28 @@ class SessionRenewalCoordinator:
             )
         return drained is True
 
-    async def fetch_new_dialog(self, lanlan_name: Any, port: Any) -> str:
-        """Drain queued memory writes and fetch ``/new_dialog/{lanlan_name}``."""
+    async def fetch_new_dialog(
+        self, lanlan_name: Any, port: Any, *, standby: bool = False
+    ) -> str:
+        """Drain queued memory writes and fetch the latest saved dialogue."""
         from utils.internal_http_client import get_internal_http_client
 
         _mem_client = get_internal_http_client()
-        await self._call_wait_queued_memory_writes(lanlan_name)
+        drained = await self._call_wait_queued_memory_writes(lanlan_name)
+        if standby and not drained:
+            # Cold start can proceed without the last turn. A parked session
+            # already has a usable prompt and should not replace it on failure.
+            raise ConnectionError("Live standby memory writes are not settled")
         try:
+            kwargs = self._call_new_dialog_request_kwargs()
+            if standby and "language" in kwargs.get("params", {}):
+                # Refresh is a read, not another language selection.
+                params = dict(kwargs["params"])
+                params["render_language"] = params.pop("language")
+                kwargs = {**kwargs, "params": params}
             resp = await _mem_client.get(
                 f"http://127.0.0.1:{port}/new_dialog/{lanlan_name}",
-                **self._call_new_dialog_request_kwargs(),
+                **kwargs,
             )
         except httpx.ConnectError:
             raise ConnectionError(f"❌ 记忆服务未启动！请先启动记忆服务 (端口 {port})")

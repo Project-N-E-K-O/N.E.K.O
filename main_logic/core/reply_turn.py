@@ -687,7 +687,8 @@ class ReplyTurnCoordinator(SessionCollaborator):
 
                 # 2. Agent results trigger immediate warm-up for pending extra prompts, without 40s waits.
                 has_extra = bool(getattr(host, 'pending_extra_replies', None))
-                if has_extra and not host.is_preparing_new_session:
+                if (has_extra and not host.is_preparing_new_session
+                        and getattr(host.session, "_is_openai_live", False) is not True):
                     await host._trigger_immediate_preparation_for_extra()
 
                 # 3. Background warm-up after 10s for scheduled triggers;

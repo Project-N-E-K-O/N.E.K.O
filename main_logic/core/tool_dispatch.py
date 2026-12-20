@@ -791,6 +791,10 @@ class ToolDispatchCoordinator(SessionCollaborator):
                         sess.set_tool_call_handler(
                             host._make_tool_call_handler(sess)
                         )
+                    if getattr(sess, "_is_openai_live", False) is True:
+                        # No remote tool surface. A local removal or built-in
+                        # refresh has nothing to publish to this transport.
+                        continue
                     if isinstance(sess, bridge.OmniRealtimeClient) and sess.ws is not None:
                         await sess.apply_tools_to_session()
                 except Exception as e:

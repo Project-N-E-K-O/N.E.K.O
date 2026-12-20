@@ -1,5 +1,7 @@
 """Extracted heavy endpoint body implementations for game_router.runtime."""
 
+from contextlib import asynccontextmanager
+
 from fastapi import HTTPException, Request
 
 from services.game.runtime import startup as _startup
@@ -1125,19 +1127,21 @@ async def _game_realtime_context_impl(game_type: str, request: Request):
     append_context = getattr(mgr, "append_context", None)
     if not callable(append_context):
         return {"ok": False, "reason": "context_method_unavailable", "lanlan_name": lanlan_name}
-    route_lock = _rt._get_route_lock(lanlan_name, game_type)
+    @asynccontextmanager
+    async def route_guard():
+        # Reacquire at wake. The SDK may reuse a session id in the next game.
+        async with _rt._get_route_lock(lanlan_name, game_type):
+            state = _rt._get_active_game_route_state(lanlan_name, game_type)
+            yield (
+                state is route_state
+                and state.get("game_route_active") is True
+                and str(state.get("session_id") or "") == route_session_id
+                and str(state.get("_sdk_route_instance_id") or "").strip() == expected_route_instance_id
+            )
+
     try:
-        async with route_lock:
-            current_route_state = _rt._get_active_game_route_state(lanlan_name, game_type)
-            current_route_instance_id = str(
-                (current_route_state or {}).get("_sdk_route_instance_id") or ""
-            ).strip()
-            if (
-                current_route_state is not route_state
-                or current_route_state.get("game_route_active") is not True
-                or str(current_route_state.get("session_id") or "") != route_session_id
-                or current_route_instance_id != expected_route_instance_id
-            ):
+        async with route_guard() as valid:
+            if not valid:
                 return {
                     "ok": False,
                     "reason": "route_superseded",
@@ -1159,7 +1163,9 @@ async def _game_realtime_context_impl(game_type: str, request: Request):
                     lifetime="current_session",
                     request_id=str(data.get("request_id") or "") or None,
                     ordering_key=route_session_id or None,
+                    deferred_guard=route_guard,
                     metadata={
+                        "game_route_activation_id": route_state.get("_route_activation_id"),
                         "game_type": game_type,
                         "lanlan_name": lanlan_name,
                         "items": len(data.get("pendingItems") or []),
@@ -1198,6 +1204,27 @@ async def _game_realtime_context_impl(game_type: str, request: Request):
             "ok": False,
             "reason": reason,
             "lanlan_name": lanlan_name,
+        }
+
+    if getattr(append_result, "reason", None) == "context_superseded":
+        return {
+            "ok": True,
+            "action": "skip",
+            "lanlan_name": lanlan_name,
+            "context_injected": False,
+            "context_queued": False,
+            "reason": "context_superseded",
+        }
+
+    if "pending_ready" in getattr(append_result, "targets", ()):
+        return {
+            "ok": True,
+            "lanlan_name": lanlan_name,
+            "context_injected": False,
+            "context_queued": True,
+            "reason": "pending_ready",
+            "bytes": len(text),
+            "items": len(data.get("pendingItems") or []),
         }
 
     _rt.logger.info("🎮 Realtime 上下文已注入: game=%s lanlan=%s bytes=%d", game_type, lanlan_name, len(text))

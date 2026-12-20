@@ -406,13 +406,14 @@ class _TransportIngressMixin:
         return identity
 
 
-    async def _deliver_input_transcript(self, transcript: str, *, item_id: object = None) -> bool:
+    async def _deliver_input_transcript(self, transcript: str, *, item_id: object = None, on_role_advice=None) -> bool:
         identity = self._take_input_route_identity(item_id)
         routed_callback = getattr(self, "on_input_transcript_with_route", None)
         if callable(routed_callback):
             result = await routed_callback(
                 transcript,
                 source_game_route_identity=identity,
+                **({"on_role_advice": on_role_advice} if on_role_advice is not None else {}),
             )
             return result is not False
         if self.on_input_transcript:

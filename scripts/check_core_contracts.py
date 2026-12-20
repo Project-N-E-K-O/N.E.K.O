@@ -171,6 +171,7 @@ FACADE_MODULE_ALIAS = "_core_facade"
 ASR_BRIDGE_OWNER_SUBMODULES = (
     "asr_pipeline",
     "asr_activation",
+    "live_activation",
     "asr_audio_ingress",
     "asr_multimodal",
     "asr_turn_dispatch",
@@ -185,6 +186,7 @@ SESSION_COLLABORATOR_OWNER_SUBMODULES = (
     "proactive_context",
     "proactive_stream",
     "session_renewal",
+    "live_swap",
     "session_start_guard",
     "task_outcome",
 )

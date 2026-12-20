@@ -13,6 +13,7 @@ import asyncio
 import json
 from dataclasses import replace
 from main_logic.asr_client.lifecycle import VoiceLifecycleState
+from main_logic.turn_context import with_task_note
 from main_logic.voice_input import VoiceInputDispatchResult
 from main_logic.voice_input.activation import ActivationState
 from main_logic.voice_input.wake_word.transcript import correct_wake_name_prefix
@@ -397,6 +398,7 @@ async def _submit_core_voice_turn(
         await self.ensure_tts_pipeline_alive()
     submit = getattr(session_ref, "submit_external_voice_turn", None)
     if callable(submit):
+        turn_context = with_task_note(self, turn_context, session_ref, text)
         if turn_context is not None and hasattr(session_ref, "resident_turn_context_ids"):
             await submit(text, turn_id=turn_id, turn_context=turn_context)
         else:
