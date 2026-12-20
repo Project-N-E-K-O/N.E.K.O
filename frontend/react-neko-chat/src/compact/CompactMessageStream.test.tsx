@@ -860,12 +860,52 @@ describe('compact speech and captions', () => {
     }
   });
 
+  // 窗口被挡住或最小化时浏览器不给新的一帧：先攒着，调一次返回的函数才走一帧
+  const holdFrames = () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let frameId = 0;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      frameId += 1;
+      frames.set(frameId, callback);
+      return frameId;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
+    return () => act(() => {
+      const due = [...frames.values()];
+      frames.clear();
+      due.forEach(callback => callback(performance.now()));
+    });
+  };
+
+  it('shows the line when the voice came and went while the folded chat was getting no frames', async () => {
+    vi.useFakeTimers();
+    const turnId = 'compact-voice-without-frames';
+    try {
+      const { container, rerender } = render(<App chatSurfaceMode="minimized" composerHidden messages={[]} />);
+      const runFrame = holdFrames();
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        sendCaption(turnId, DENSE_CAPTION);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      act(() => { sendPlayback(turnId, true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      act(() => { sendPlayback(turnId, false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      rerender(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      runFrame();
+      runFrame();
+      expect(container.querySelector('.compact-chat-capsule-text')?.textContent).toBe(DENSE_CAPTION);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not spend the time it sat fully shown on text that arrives later', async () => {
     vi.useFakeTimers();
     const turnId = 'compact-caught-up';
     const firstPart = '先来一小句。';
-    const frames = new Map<number, FrameRequestCallback>();
-    let frameId = 0;
     try {
       const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
       const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
@@ -878,17 +918,7 @@ describe('compact speech and captions', () => {
       expect(visible()).toBe(firstPart);
 
       // 声音还在放，窗口被挡住两秒没有新的一帧，这期间又来了字
-      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
-        frameId += 1;
-        frames.set(frameId, callback);
-        return frameId;
-      });
-      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
-      const runFrame = () => act(() => {
-        const due = [...frames.values()];
-        frames.clear();
-        due.forEach(callback => callback(performance.now()));
-      });
+      const runFrame = holdFrames();
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       act(() => { sendCaption(turnId, `${firstPart}${DENSE_CAPTION}`); });
       runFrame();

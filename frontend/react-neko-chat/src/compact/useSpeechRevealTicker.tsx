@@ -317,12 +317,17 @@ export function useSpeechRevealTicker({
       const playbackHasStarted = !!playbackState?.active
         && playbackMatchesPreview
         && getEstimatedSpeechAudioTime(playbackState) >= playbackState.playbackStartAudioTime;
+      if (playbackHasStarted) {
+        // This timer will not fire again. A hidden window gets no frames, so the
+        // voice could end before anything else notes that it had started, and
+        // the caption would wait for it forever.
+        compactSpeechPlaybackStartedRef.current = true;
+      }
       // Runs while the chat is folded into the yarn ball too: the timer fires
       // once per bubble, and unfolding mid-sentence must find the caption where
       // she is, not waiting at the start.
       if (
         compactSpeechPlaybackStartedRef.current
-        || playbackHasStarted
         // Bail when the reveal is already being driven or has finished — NOT
         // merely when visibleLength > 0. A same-turn continuation seeds a
         // nonzero prefix that may still be stalled (e.g. the previous bubble was
