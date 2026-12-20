@@ -1,7 +1,8 @@
 'use strict';
 
 // Run a single app-shell leaf in vm or jsdom at its former script slot.
-// Use the built bundles for browser tests and for modules with runtime imports.
+// Pure slot metadata comes from the shell registry. Other runtime dependencies
+// need the built bundles or runMigratedPartInContext.
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { stripTypeScriptTypes } = require('node:module');
@@ -65,9 +66,23 @@ function compileFlatDomainSource(source, sourcePath, options = {}) {
         if (!javascript) new Script(script, { filename: sourcePath });
         return script;
     }
-    const compiled = transpileTsSource(source, sourcePath, { ...options, format: 'cjs' });
+    const compiler = { ...options, format: 'cjs' };
+    const compiled = transpileTsSource(source, sourcePath, compiler);
+    // A leaf can read its host's asset tag. Compile the real helper into the
+    // same VM and leave Node's require and the test process out of the page.
+    let imports = '';
+    if (/require\(["']\.\.\/runtime-registry["']\)/.test(compiled)) {
+        const file = 'frontend/app-shell/src/runtime-registry.ts';
+        const registry = options.readRevision
+            ? options.readRevision(file) : readMigratedPartSource(file, { ...options, transpile: false });
+        const body = transpileTsSource(registry, file, compiler);
+        imports = "function require(name) {\n"
+            + "if (name !== '../runtime-registry') throw new Error('Unexpected leaf import: ' + name);\n"
+            + "const module = { exports: {} }; const exports = module.exports;\n"
+            + body + "\nreturn module.exports;\n}\n";
+    }
     return "(function () {\n'use strict';\nconst module = { exports: {} };\nconst exports = module.exports;\n"
-        + compiled + '\nmodule.exports.init();\n})();';
+        + imports + compiled + '\nmodule.exports.init();\n})();';
 }
 
 // Revision comparisons must read the manifest from the same commit as the leaf.
@@ -83,7 +98,7 @@ function flatDomainScriptAtRevision(legacyPath, revision, options = {}) {
     const manifest = JSON.parse(show('frontend/app-shell/domain-sources.json'));
     const file = manifest.files[key];
     if (!file) throw new Error('Missing domain for ' + key + ' at ' + revision);
-    return compileFlatDomainSource(show(file), file, options);
+    return compileFlatDomainSource(show(file), file, { ...options, readRevision: show });
 }
 
 module.exports = { compileFlatDomainSource, flatDomainScript, flatDomainScriptAtRevision };

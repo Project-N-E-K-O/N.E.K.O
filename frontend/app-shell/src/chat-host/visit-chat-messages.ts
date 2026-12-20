@@ -80,7 +80,7 @@ interface ChoiceResult {
 type ChoiceSelection = 'all' | string[];
 
 interface VisitMessagePorts extends VisitPorts {
-    I: VisitChatContext;
+    I: Partial<VisitChatContext> & Pick<VisitChatContext, 'isVisitChatActive'>;
     ownCatName(): string;
     peerCatName(): string;
     userName(): string;

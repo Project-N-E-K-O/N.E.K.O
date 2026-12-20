@@ -1014,8 +1014,8 @@ class EventLog:
             # the replace itself succeeded and the new body is valid in place.
             dir_after = dir_before
         if dir_after != dir_before:
-            # An unsubscribe removed the directory and a late writer (a
-            # reflection task, /cache) recreated it between the checks and the
+            # A removal outside the lifecycle lease and a late writer
+            # recreated the directory between the checks and the
             # replace. The journal in the new directory can only be ours --
             # every journal writer needs the character lock held here -- so
             # take it back rather than hand the old history to the new one.

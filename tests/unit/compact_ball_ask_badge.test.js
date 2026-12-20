@@ -60,6 +60,10 @@ function createHarness({ minimized = true, surfaceMode = 'minimized', withHeader
     const windowListeners = new Map();
     let waitingLabel = 'A question waits';
     const parts = {
+        CHAT_MINIMIZED_BALL_ICON_SRC: '/normal.png',
+        CHAT_MINIMIZED_BALL_ICON_SRCSET: '',
+        CHAT_MINIMIZED_BALL_PLAYGROUND_ICON_SRC: '/playground.png',
+        CHAT_MINIMIZED_BALL_LEGACY_FULL_ICON_SRC: '/legacy.png',
         minimized,
         EVENT_PREFIX: 'react-chat-window:',
         lastRestorableChatSurfaceMode: 'compact',

@@ -25,7 +25,11 @@ const source = readMigratedPartSource(
     'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
     { repoRoot, transpile: true },
 );
-const actualReload = `${extractFunctionBlock(source, 'async function handleModelReload(')}\nI.handleModelReload = handleModelReload;`;
+const helperStart = source.search(/(?:const|var|let) avatarKinds\s*=/);
+const helperEnd = source.indexOf('function getModelManagerActiveModelClientRect(');
+assert.ok(helperStart >= 0 && helperEnd > helperStart);
+const actualReload = source.slice(helperStart, helperEnd)
+    + `${extractFunctionBlock(source, 'async function handleModelReload(')}\nI.handleModelReload = handleModelReload;`;
 assert.ok(actualReload.includes('async function handleModelReload('));
 
 for (const phase of ['preload', 'idle', 'preferences', 'preferences-error', 'queued']) {
@@ -123,6 +127,11 @@ for (const oldType of ['vrm', 'pngtuber']) for (const phase of ['idle', 'idle-re
         let loads = 0;
         const context = {
             console: { log() {}, warn() {}, error() {} },
+            // This slice isolates role validation. The full handler above
+            // exercises manager ownership and stale candidate cleanup.
+            assertReloadOwner() {},
+            trackModelLoad: promise => promise,
+            confirmModelLoad() {},
             reloadOptions: { preservePreviousUntilLoaded: true },
             normalizedReloadOptions: { preservePreviousUntilLoaded: true },
             currentLanlanName: 'Synthetic',

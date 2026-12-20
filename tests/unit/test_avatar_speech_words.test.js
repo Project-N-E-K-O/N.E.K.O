@@ -16,7 +16,7 @@ const LONG = '好呀，那我把这个周末从头到尾排一遍，你听听看
     + '趁着出太阳晾到阳台上。中午别点外卖了，冰箱里还有上次剩下的番茄和鸡蛋，我教你做一个很简单的盖饭，十五分钟就能吃上。'
     + '下午三点出发去公园，那个时候人最少，风也不大。周日我想留白，什么都不排。';
 
-function load(t, { folded = true, face, text, desktop = false } = {}) {
+function load(t, { folded = true, face, text, desktop = false, late = false } = {}) {
     const dom = new JSDOM(`<!doctype html><body>
         <div id="react-chat-window-overlay"><div id="react-chat-window-shell" class="${folded ? 'is-minimized' : ''}"></div></div>
         <div id="live2d-container"></div></body>`, { runScripts: 'outside-only', pretendToBeVisual: true });
@@ -64,7 +64,12 @@ function load(t, { folded = true, face, text, desktop = false } = {}) {
         announced.push([event.detail.phase, event.detail.turnId]);
         if (event.detail.phase === 'speaking') heartbeats.push(now);
     });
-    w.eval(read('static/avatar/avatar-speech-words.js'));
+    if (late) {
+        // 首页的真实情形：页面上只有气泡那份脚本，写字的那份由它自己去取
+        Object.defineProperty(w.document, 'currentScript', { configurable: true, value: { src: 'http://neko.test/static/avatar/avatar-reaction-bubble.js?v=7' } });
+    } else {
+        w.eval(read('static/avatar/avatar-speech-words.js'));
+    }
     w.eval(read('static/avatar/avatar-reaction-bubble.js'));
     const page = {
         w, clock, announced, heartbeats,
@@ -456,6 +461,19 @@ test('her words are painted over in screenshots for the model, like the chat his
     page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: TWO });
     await page.clock.run(1500);
     assert.ok(page.current().closest('[data-neko-capture-mask]'));
+});
+
+test('the writing script is fetched once the page is up, and the reply under way is picked up when it arrives', async (t) => {
+    const page = await ready(t, { late: true });
+    const wanted = [...page.w.document.querySelectorAll('script[src]')];
+    assert.deepEqual(wanted.map((el) => el.src), ['http://neko.test/static/avatar/avatar-speech-words.js?v=7']);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    await page.clock.run(300);
+    assert.deepEqual([page.visible(), page.writing()], [true, false], 'until then: the ordinary mood bubble');
+    page.w.eval(read('static/avatar/avatar-speech-words.js'));
+    wanted[0].onload();
+    assert.equal(page.writing(), true);
 });
 
 test('an old reply put back by switching characters does not reappear beside her head', async (t) => {

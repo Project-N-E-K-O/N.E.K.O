@@ -29,7 +29,7 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    const LOCALE_VERSION = '2026-12-20-bubble-text-setting';
+    const LOCALE_VERSION = '2026-12-20-bubble-text-workshop-memory-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -392,11 +392,14 @@
 
     // 服务端 uiLanguage 强制覆盖；生效时本窗口不跟随其他窗口写入的 i18nextLng。
     let serverUiLanguageOverride = null;
+    let pendingInterfaceLanguage = '';
 
     // 获取初始语言：uiLanguage 强制覆盖 > URL 参数 > Steam 设置 > localStorage / 浏览器设置 > 默认中文
     async function getInitialLanguage() {
         const serverLanguages = await getServerLanguagePreferences();
         serverUiLanguageOverride = serverLanguages.uiLanguage || null;
+        // A desktop selection made during this request is newer than the startup snapshot.
+        if (pendingInterfaceLanguage) return pendingInterfaceLanguage;
         if (serverLanguages.uiLanguage) {
             return serverLanguages.uiLanguage;
         }
@@ -436,6 +439,147 @@
     // 是否已到终态：正常函数已导出（exportNormalFunctions），或已导出最终回退。
     // 10 秒安全网的临时回退不算终态；30 秒最终期限只在还没到终态时生效。
     let i18nInitSettled = false;
+    let initialLocaleNoticePending = false;
+
+    function releaseInitialLocaleNotice() {
+        if (!initialLocaleNoticePending) return;
+        initialLocaleNoticePending = false;
+        window.dispatchEvent(new CustomEvent('localechange'));
+    }
+
+    function applyInterfaceLanguage(language, duringInit = false) {
+        const failed = () => {
+            console.warn('[i18n] Failed to apply the desktop interface language');
+            // First-read consumers (e.g. toast windows) still need a ready signal.
+            if (duringInit) releaseInitialLocaleNotice();
+        };
+        try {
+            Promise.resolve(window.changeLanguage(language)).catch(failed);
+        } catch (_) {
+            failed();
+        }
+    }
+
+    // A game pre-opened as about:blank keeps its native opener and has no
+    // preload, even after navigation. Listen only to this same-origin opener.
+    // The relay contains no character names and never feeds back into IPC.
+    const OPENER_LANGUAGE_EVENT = 'neko:opener-interface-language';
+
+    function canUseDesktopLanguage(target) {
+        return target && !target.closed && target.top === target
+            && (target.location.protocol === 'https:' || target.location.protocol === 'http:')
+            && target.location.origin === window.location.origin
+            && !/^\/feed(?:\/|$)/.test(target.location.pathname);
+    }
+
+    function hasLanguageBridge(target) {
+        return target.dispatchEvent(new target.CustomEvent('neko:has-interface-language-bridge', {
+            cancelable: true
+        })) === false;
+    }
+
+    function followDesktopOpener() {
+        const opener = window.opener;
+        if (!opener) return;
+        let listening = false;
+
+        function canFollow() {
+            try {
+                return window.opener === opener && canUseDesktopLanguage(window)
+                    && canUseDesktopLanguage(opener) && !hasLanguageBridge(window) && hasLanguageBridge(opener);
+            } catch (_) { return false; } // The opener may have navigated away.
+        }
+
+        function onLanguage(event) {
+            const language = event.detail;
+            if (!SUPPORTED_LANGUAGES.includes(language) || !canFollow()) return;
+            if (language === (pendingInterfaceLanguage || _latestRequestedLanguage || window.i18n?.language)) return;
+            receiveInterfaceLanguage(language);
+        }
+
+        function attach() {
+            if (listening || !canFollow()) return;
+            opener.addEventListener(OPENER_LANGUAGE_EVENT, onLanguage);
+            listening = true;
+        }
+
+        attach();
+        if (!listening) return;
+        window.addEventListener('pagehide', () => {
+            try { opener.removeEventListener(OPENER_LANGUAGE_EVENT, onLanguage); } catch (_) { /* navigated */ }
+            listening = false;
+        });
+        window.addEventListener('pageshow', attach);
+    }
+
+    function onInterfaceLanguage(event) {
+        if (/^\/feed(?:\/|$)/.test(window.location.pathname)) return;
+        // Isolated preload worlds can pass plain strings across the DOM boundary.
+        if (!event.cancelable || event.defaultPrevented || typeof event.detail !== 'string') return;
+        let payload;
+        try {
+            payload = JSON.parse(event.detail);
+        } catch (_) {
+            return;
+        }
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+            || !SUPPORTED_LANGUAGES.includes(payload.language)
+            || (payload.characterName != null && typeof payload.characterName !== 'string')
+            || Object.keys(payload).some(key => key !== 'language' && key !== 'characterName')) return;
+
+        // Ack ownership synchronously so preload never invokes a second fallback.
+        event.preventDefault();
+        const { language } = payload;
+        const name = payload.characterName?.trim();
+        try { localStorage.setItem('i18nextLng', language); } catch (_) { /* storage may be disabled */ }
+        if (name) {
+            try {
+                window.setConversationLanguagePreference(language, name, { source: 'interface-language' });
+            } catch (_) {
+                console.warn('[i18n] Failed to update the character language preference');
+            }
+        }
+        if (canUseDesktopLanguage(window) && hasLanguageBridge(window)) {
+            window.dispatchEvent(new CustomEvent(OPENER_LANGUAGE_EVENT, { detail: language }));
+        }
+        receiveInterfaceLanguage(language);
+    }
+
+    function receiveInterfaceLanguage(language) {
+        if (typeof window.changeLanguage === 'function') {
+            applyInterfaceLanguage(language);
+            return;
+        }
+
+        // Do not call the raw library until it has a resource store. Keep only the
+        // latest UI request, while each character preference above is independent.
+        pendingInterfaceLanguage = language;
+        INITIAL_LANGUAGE = language;
+        if (i18nInitSettled && window.i18n?.isInitialized === false) {
+            window.i18n.language = language;
+            document.documentElement.lang = language;
+            window.dispatchEvent(new CustomEvent('localechange', {
+                detail: { language, source: 'interface-language' }
+            }));
+        }
+    }
+
+    function notifyInitialLanguageReady() {
+        const language = pendingInterfaceLanguage;
+        pendingInterfaceLanguage = '';
+        if (language && language !== i18next.language) {
+            // languageChanged publishes localechange once the new strings are ready.
+            initialLocaleNoticePending = true;
+            applyInterfaceLanguage(language, true);
+        } else {
+            window.dispatchEvent(new CustomEvent('localechange'));
+        }
+    }
+
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko:interface-language', onInterfaceLanguage);
+        followDesktopOpener();
+    }
 
     // ==================== CDN 动态加载 ====================
 
@@ -594,7 +738,12 @@
         // 走最终回退并派发 localechange，让只等这一次信号的地方（toast.html 排队的提示等）
         // 不再无限等待。之后如果资源到了，finalizeInit 仍会换成正常函数。
         setTimeout(function () {
-            if (i18nInitSettled) return;
+            if (i18nInitSettled) {
+                // A desktop selection can still be waiting for a second resource
+                // bundle. Unblock startup consumers without discarding working i18next.
+                releaseInitialLocaleNotice();
+                return;
+            }
             console.error('[i18n] Initialization did not finish within 30s, using fallback functions');
             exportFallbackFunctions();
         }, 30000);
@@ -719,7 +868,7 @@
             ]);
 
             // 使用获取到的语言设置
-            INITIAL_LANGUAGE = steamLang;
+            INITIAL_LANGUAGE = pendingInterfaceLanguage || steamLang;
             console.log(`[i18n] 使用语言: ${INITIAL_LANGUAGE}`);
 
             // 构建资源对象
@@ -765,7 +914,7 @@
                 document.documentElement.lang = i18next.language;
                 exportNormalFunctions();
                 updatePageTexts();
-                window.dispatchEvent(new CustomEvent('localechange'));
+                notifyInitialLanguageReady();
             });
         } catch (error) {
             console.error('[i18n] 手动加载翻译文件失败:', error);
@@ -822,6 +971,7 @@
 
         if (temporary) return;
         i18nInitSettled = true;
+        if (pendingInterfaceLanguage) document.documentElement.lang = pendingInterfaceLanguage;
 
         window.i18n = {
             isInitialized: false,
@@ -863,7 +1013,7 @@
             // 获取语言设置（优先 Steam API）。放在 try 里：它会写 localStorage，存储被禁用时
             // 会抛错，不能让已经占位的初始化悄悄中断。
             const language = await getInitialLanguage();
-            INITIAL_LANGUAGE = language;
+            INITIAL_LANGUAGE = pendingInterfaceLanguage || language;
 
             // 初始化 i18next
             console.log('[i18n] 开始初始化 i18next...');
@@ -916,7 +1066,7 @@
                         document.documentElement.lang = i18next.language;
                         exportNormalFunctions();
                         updatePageTexts();
-                        window.dispatchEvent(new CustomEvent('localechange'));
+                        notifyInitialLanguageReady();
                     };
 
                     // 确保资源已经加载
@@ -1068,9 +1218,10 @@
         // 监听语言变化（用于更新文本）
         i18next.on('languageChanged', (lng) => {
             // 保存语言选择到 localStorage
-            localStorage.setItem('i18nextLng', lng);
+            try { localStorage.setItem('i18nextLng', lng); } catch (_) { /* render even without storage */ }
             // 更新 HTML lang 属性，用于 CSS 语言特定样式
             document.documentElement.lang = lng;
+            initialLocaleNoticePending = false;
             updatePageTexts();
             updateLive2DDynamicTexts();
             window.dispatchEvent(new CustomEvent('localechange'));

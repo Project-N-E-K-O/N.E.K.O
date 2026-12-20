@@ -1619,10 +1619,10 @@ def _log_event_log_compaction(name: str, result) -> None:
 async def _acompact_event_log_one(raw_name: str) -> None:
     """Compact one character's journal under its lifecycle lease.
 
-    The lease only excludes rename / delete callers that take a publication
-    hold; cloud downloads and workshop unsubscribe do not, which is why
-    compact_applied_history itself never creates a directory and runs its
-    final write inside the cloud save write transaction.
+    Rename, delete and Workshop removal drain this lease before changing
+    the character directory. Cloud downloads use a separate write fence.
+    Compaction never creates a directory and its final write runs inside
+    the cloud save write transaction.
     """
     try:
         name = validate_lanlan_name(raw_name)

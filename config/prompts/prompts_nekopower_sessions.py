@@ -204,6 +204,14 @@ RECORD_IN_DSH = (
     "stretch at a time. Its results are what can be read: what=\"results\"."
 )
 
+RECORD_UNAVAILABLE = {
+    "dsh": RECORD_IN_DSH,
+    "other_runtime": (
+        "Another runtime keeps this session's conversation. It cannot be searched or read here. "
+        'Use what="results" to read the results.'
+    ),
+}
+
 # Reading a record file directly is refused in favour of the tool.
 SESSION_RECORD_READ_REFUSED = (
     "This file is the record of another session. It is long and is not read whole: use read_session "
@@ -318,6 +326,10 @@ ASK_QUEUED = (
 ASK_REFUSALS = {
     "not_at_work": 'Not asked: "{name}" has no commission under way, so no copy of it is made. read_session reads what it left.',
     "dsh": 'Not asked: "{name}" is worked on in dsh, whose conversation cannot be copied. read_session reads its results; message_session writes to it.',
+    "other_runtime": (
+        'Another runtime keeps the conversation of "{name}", so it cannot be copied to answer. '
+        'Use read_session for results or message_session to leave a message.'
+    ),
     "no_copy": 'Not asked: no copy of "{name}" could be made ({reason}). read_session reads what it left.',
     "too_many_asks": "Not asked: this session has asked {limit} questions within the hour. The next can go in {wait} seconds; read_session may answer it meanwhile.",
     "too_long": "Not asked: the question is {tokens} tokens long and {limit} is the most. Write the long part to a file in your working directory and ask about its path.",

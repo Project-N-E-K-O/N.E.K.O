@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { VALID_CHAT_SURFACE_MODES, VALID_COMPACT_CHAT_STATES } from '@neko/shared-contracts/chat-surface-protocol';
 import {
   avatarInteractionPayloadSchema,
   avatarToolStatePayloadSchema,
@@ -125,8 +126,8 @@ const composerAttachmentSchema = z.object({
 // active `compact` floating bar and `minimized` ball. The host dispatcher routes
 // `full` to the isolated FullChatSurface; `compact`/`minimized` stay on the
 // active App. Keep all three valid at the parse boundary.
-const chatSurfaceModeSchema = z.enum(['full', 'compact', 'minimized']);
-const compactChatStateSchema = z.enum(['default', 'options', 'input']);
+const chatSurfaceModeSchema = z.enum(VALID_CHAT_SURFACE_MODES);
+const compactChatStateSchema = z.enum(VALID_COMPACT_CHAT_STATES);
 
 const galgameOptionSchema = z.object({
   label: z.string().min(1),
@@ -208,7 +209,7 @@ const avatarToolMenuOpenRequestSchema = z.object({
   reason: z.string().optional(),
 }).nullable();
 
-const compactToolFanOpenRequestSchema = z.object({
+const compactToolDrawerOpenRequestSchema = z.object({
   id: z.string().min(1),
   open: z.boolean(),
   reason: z.string().optional(),
@@ -217,23 +218,6 @@ const compactToolFanOpenRequestSchema = z.object({
 const compactHistoryOpenRequestSchema = z.object({
   id: z.string().min(1),
   open: z.boolean(),
-  reason: z.string().optional(),
-}).nullable();
-
-export const COMPACT_TOOL_WHEEL_POSITIONS = 7;
-
-const compactToolWheelRotateRequestSchema = z.object({
-  id: z.string().min(1),
-  // 1 rotates clockwise, -1 rotates counter-clockwise.
-  direction: z.union([z.literal(1), z.literal(-1)]),
-  stepCount: z.number().int().positive().max(COMPACT_TOOL_WHEEL_POSITIONS),
-  reason: z.string().optional(),
-  forceFast: z.boolean().optional(),
-}).nullable();
-
-const compactToolWheelIndexRequestSchema = z.object({
-  id: z.string().min(1),
-  index: z.number().int().min(0).max(COMPACT_TOOL_WHEEL_POSITIONS - 1),
   reason: z.string().optional(),
 }).nullable();
 
@@ -518,10 +502,10 @@ export const chatWindowPropsSchema = z.object({
   galgameLoadingLabel: z.string().optional(),
   theaterPresentation: theaterPresentationSchema.optional(),
   avatarToolMenuOpenRequest: avatarToolMenuOpenRequestSchema.optional(),
-  compactToolFanOpenRequest: compactToolFanOpenRequestSchema.optional(),
+  compactToolDrawerOpenRequest: compactToolDrawerOpenRequestSchema.optional(),
+  // Previous hosts and desktop preloads use this legacy spelling.
+  compactToolFanOpenRequest: compactToolDrawerOpenRequestSchema.optional(),
   compactHistoryOpenRequest: compactHistoryOpenRequestSchema.optional(),
-  compactToolWheelRotateRequest: compactToolWheelRotateRequestSchema.optional(),
-  compactToolWheelIndexRequest: compactToolWheelIndexRequestSchema.optional(),
   onMessageAction: hostCallback([chatMessageSchema, messageActionSchema]).optional(),
   onComposerImportImage: hostCallback([]).optional(),
   // 宿主的 handleComposerScreenshot 结尾是 return handled（布尔）——PC 主进程按 F4 时

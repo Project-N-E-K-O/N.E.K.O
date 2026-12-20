@@ -2,6 +2,7 @@
     'use strict';
 
     const S = window.appState || {};
+    const OWN_SCRIPT_URL = (document.currentScript && document.currentScript.src) || '';
 
     const TIMING = Object.freeze({
         minVisibleMs: 360,
@@ -496,6 +497,19 @@
     // 这一轮到目前为止的字，聊天条展开着时也记着：说到一半收成球，头边能从一半接着写
     // walked、walkedAt：没有声音时，按走字的速度走到了第几个字、算到什么时候为止（字是一段一段到的，没到的字走不过去）
     const spoken = { turnId: null, segments: [], ended: false, silent: false, voiced: false, cancelled: false, walked: 0, walkedAt: 0 };
+
+    // 写字的那份脚本等页面起来以后再取，不占启动时的脚本名额（首页有上限，见 frontend/app-shell/scripts/check-entrypoints.mjs）。
+    // 没取到之前、或者取不到时，头边就是平常的表情气泡
+    function loadSpeechWords() {
+        var url = OWN_SCRIPT_URL.replace('/avatar-reaction-bubble.js', '/avatar-speech-words.js');
+        if (window.NekoSpeechWords || url === OWN_SCRIPT_URL) {
+            return;
+        }
+        var script = document.createElement('script');
+        script.src = url;
+        script.onload = handleChatFolded;
+        document.head.appendChild(script);
+    }
 
     function isFaceEnabled() {
         return window.avatarReactionBubbleEnabled === true || S.avatarReactionBubbleEnabled === true;
@@ -3229,6 +3243,7 @@
             handleChatWindowState(event.detail || {});
         });
         watchChatShell();
+        loadSpeechWords();
         window.addEventListener('resize', handleResize);
         window.addEventListener('vrm-model-loaded', handleModelLoaded);
         window.addEventListener('mmd-model-loaded', handleModelLoaded);

@@ -88,7 +88,7 @@ FRONTEND_BUNDLE_SPECS: tuple[FrontendBundleSpec, ...] = (
         source_dir="frontend/react-neko-chat",
         output_dir="static/react/neko-chat",
         required_files=REACT_CHAT_REQUIRED_FILES,
-        extra_source_dirs=("frontend/shared/plugin-motifs",),
+        extra_source_dirs=("frontend/shared/plugin-motifs", "frontend/shared-contracts"),
         template_url_prefix="/static/react/neko-chat/",
     ),
     FrontendBundleSpec(
@@ -99,6 +99,7 @@ FRONTEND_BUNDLE_SPECS: tuple[FrontendBundleSpec, ...] = (
         extra_source_dirs=(
             "frontend/shared/plugin-motifs",
             "frontend/shared-yui-guide",
+            "plugin/sdk/hosted-ui",
             "static/assets/ui",
         ),
         extra_source_files=(

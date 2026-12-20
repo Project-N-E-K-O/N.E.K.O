@@ -92,6 +92,52 @@ def test_native_full_chat_shares_the_expanded_inset_and_releases_the_collapsed_m
             assert collapsed["border"] == "0px"
             assert collapsed["radius"] == "0px"
             assert collapsed["shadow"] == "none"
-    # Another preloader or a browser without the marker gets its original rules.
-    for mode in ("", "compact"):
+    # A compact native window can temporarily host full during a legacy handoff.
+    assert read("neko-e-collapsed", choices, mode="compact")["min"] == ["0px", "0px"]
+    for mode in ("", "unknown"):
         assert read("neko-e-collapsed", choices, mode=mode)["min"] == ["385px", "320px"]
+
+
+def test_native_compact_ball_owns_geometry_during_game_and_attachment_handoff(page: Page):
+    page.set_viewport_size({"width": 320, "height": 240})
+    _load_shell(page)
+    assert page.evaluate("!!document.querySelector('style#neko-native-chat-shell-v2')?.sheet")
+
+    def read(state: str, *, same_window: bool = False):
+        return page.evaluate(
+            """({state, sameWindow}) => {
+                const root = document.documentElement;
+                root.dataset.nekoSurfaceMode = 'compact';
+                document.body.className = 'electron-chat-window subtitle-web-host neko-electron-runtime '
+                    + 'galgame-mode-enabled composer-has-attachments';
+                document.body.classList.toggle('neko-same-window-chat', sameWindow);
+                const shell = document.getElementById('react-chat-window-shell');
+                shell.dataset.chatSurfaceMode = 'compact';
+                shell.style.cssText = '--compact-surface-left: 62px; --compact-surface-top: 31px; --compact-surface-width: 120px';
+                shell.className = state;
+                shell.innerHTML = '<div id="react-chat-window-drag-handle"><span class="react-chat-minimized-icon"></span></div>';
+                for (const a of shell.getAnimations()) if (a.transitionProperty) a.finish();
+                const css = getComputedStyle(shell);
+                const box = shell.getBoundingClientRect();
+                return { rect: [box.left, box.top, box.width, box.height],
+                    min: [getComputedStyle(document.body).minHeight, css.minHeight],
+                    handle: getComputedStyle(shell.firstElementChild).display,
+                    webIcon: getComputedStyle(shell.querySelector('.react-chat-minimized-icon')).display };
+            }""",
+            {"state": state, "sameWindow": same_window},
+        )
+
+    for state in ("neko-e-collapsed", "neko-e-collapsed is-minimized", "neko-e-collapsed neko-e-wayland-self-ball-carrier"):
+        ball = read(state)
+        assert ball["rect"] == [0, 0, 320, 240], (state, ball)
+        assert ball["min"] == ["0px", "0px"]
+        assert ball["handle"] != "none"
+        assert ball["webIcon"] == "none", "The old web icon must not cover the native ball"
+
+    # The hosted yarn ball keeps the web layout, and a restored chat uses its saved position again.
+    hosted = read("is-minimized", same_window=True)
+    assert hosted["rect"][2:] == [58, 58]
+    assert hosted["webIcon"] != "none"
+    restored = read("")
+    assert restored["rect"][:3] == [62, 31, 120]
+    assert restored["handle"] == "none"

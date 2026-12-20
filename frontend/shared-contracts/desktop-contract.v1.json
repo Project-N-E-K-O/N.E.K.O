@@ -123,22 +123,51 @@
       "__NEKO_DESKTOP_RUNTIME__",
       "__NEKO_MULTI_WINDOW__",
       "__NEKO_SAME_WINDOW_CHAT__",
+      "__nekoDesktopAvatarBounds",
+      "__nekoDesktopCompactBallHandoff",
+      "__nekoDesktopCompactExternalBall",
+      "__nekoDesktopCompactLayout",
+      "__nekoJukeboxToggle",
+      "__nekoMinimizedChatBallScreenRect",
+      "__nekoOpenFullCommunityOnce",
+      "__nekoRequestAvatarPreview",
+      "__nekoRequestCharacterReference",
+      "__nekoSameWindowChat",
+      "electronDesktopCapturer",
+      "electronScreen",
       "nekoAgentHud",
+      "nekoCaptureMask",
+      "nekoChatHistory",
+      "nekoChatWindow",
       "nekoDesktopHost",
+      "nekoDesktopWindowSensing",
+      "nekoMinimizedMessagePreview",
       "nekoPet",
       "nekoPetDrag",
       "nekoPetPowerSave",
+      "nekoScreenshotProxy",
       "nekoSpatialAudio",
       "nekoSubtitleWindow",
+      "nekoVoiceEnrollment",
       "nekoWindowControl"
     ],
     "page": [
       "NekoCatArtInput",
+      "__NEKO_SCREENSHOT_CAPTURE_READY__",
+      "__nekoCompactInteractionGeometry",
       "__nekoGetCompactInteractionGeometry",
+      "__nekoIcebreakerBridgeReady",
+      "checkAndToggleTaskHUD",
+      "createGeminiBubble",
+      "getSpeakerVolume",
+      "handleHideMainUI",
+      "handleShowMainUI",
       "captureProactiveChatScreenshot",
       "captureScreenshotDataUrl",
       "isNekoGoodbyeResourceSuspendingOrSuspended",
       "isNekoShortcutBlockedByTutorial",
+      "nekoBeforeWindowClose",
+      "nekoVisitChat",
       "nekoWidgetMode",
       "reactChatWindowHost",
       "appState",
@@ -146,7 +175,25 @@
       "appButtons",
       "appProactive",
       "appSettings"
-    ]
+    ],
+    "preloadCalls": {
+      "__nekoRequestAvatarPreview": [0],
+      "__nekoRequestCharacterReference": [0],
+      "nekoChatHistory.connect": [1],
+      "nekoChatHistory.publish": [0],
+      "nekoMinimizedMessagePreview.onMessage": [1],
+      "nekoMinimizedMessagePreview.gesture": [1, 2],
+      "nekoMinimizedMessagePreview.action": [1],
+      "nekoScreenshotProxy.request": [0],
+      "nekoVoiceEnrollment.registerCapture": [1],
+      "nekoVoiceEnrollment.onStopCapture": [1],
+      "nekoVoiceEnrollment.onOpen": [1],
+      "nekoVoiceEnrollment.onBeforeClose": [1],
+      "nekoVoiceEnrollment.close": [0],
+      "nekoVoiceEnrollment.open": [1],
+      "nekoVoiceEnrollment.prepare": [1],
+      "nekoVoiceEnrollment.release": [1]
+    }
   },
   "surface": {
     "version": 1,
@@ -185,6 +232,9 @@
       "trigger-screenshot",
       "toggle-mic-mute"
     ],
+    "desktopOnlyCommands": ["report-input-rects", "report-pointer-held"],
+    "launchSources": ["auto", "interpage", "nekopower-ask", "audio", "theater", "tutorial", "user"],
+    "leaseOwners": ["tutorial", "theater", "audio-message", "nekopower-ask", "game", "idle-dock"],
     "compactStates": ["default", "options", "input"],
     "legacyMinimizedImplementations": [
       "external-ball-opacity-carrier",
@@ -207,6 +257,122 @@
       "storage-gate"
     ],
     "busMaxBytes": 524288,
+    "busChannels": {
+      "PUBLISH": "neko:cross-window-bus-publish",
+      "DELIVER": "neko:cross-window-bus-deliver"
+    },
+    "capabilities": {
+      "protocolVersion": 1,
+      "supportsSurfaceSnapshot": true,
+      "supportsWorkAreaClamp": true,
+      "supportsCrossWindowBus": true,
+      "supportsRelativeCrop": true,
+      "supportsHostDrag": false
+    },
+    "hostedOverrides": { "supportsHostDrag": true },
+    "clientCapabilities": {
+      "kind": "client-capabilities",
+      "protocolVersionSupported": 1,
+      "managesOwnAutoOpen": true,
+      "usesChatSurfaceGeometry": true
+    },
+    "snapshotExample": {
+      "protocolVersion": 1,
+      "seq": 1,
+      "epoch": 1,
+      "hostSession": "web-contract",
+      "reason": "init",
+      "visible": true,
+      "renderActive": true,
+      "visibility": "visible",
+      "needsHostRoom": true,
+      "surfaceMode": "compact",
+      "basePresentation": "expanded",
+      "compactPresentation": "expanded",
+      "effectiveSurfaceMode": "compact",
+      "minimizedImplementation": "same-window-page-ball",
+      "suppressions": [],
+      "ownerLease": null,
+      "activeGameRoute": null,
+      "bounds": { "x": 0, "y": 0, "width": 440, "height": 600 },
+      "workArea": null,
+      "hostBounds": null,
+      "hostKind": "pet",
+      "displayId": "primary",
+      "zoomFactor": 1,
+      "viewportRevision": 1,
+      "committedViewportRevision": 0,
+      "initialMinimized": false,
+      "hostDragActive": false,
+      "timestamp": 1000
+    },
+    "snapshotSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": [
+        "protocolVersion", "seq", "epoch", "hostSession", "reason",
+        "visible", "renderActive", "surfaceMode", "basePresentation",
+        "compactPresentation", "effectiveSurfaceMode", "minimizedImplementation",
+        "suppressions", "bounds", "hostKind", "displayId", "zoomFactor",
+        "viewportRevision", "hostDragActive"
+      ],
+      "$defs": {
+        "rect": {
+          "type": "object",
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      },
+      "properties": {
+        "protocolVersion": { "const": 1 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "epoch": { "type": "integer", "minimum": 0 },
+        "hostSession": { "type": "string", "minLength": 1 },
+        "reason": { "enum": [
+          "init", "show", "hide", "suppress-change", "mode-change", "presentation-change",
+          "bounds-change", "host-change", "display-change", "viewport-commit", "reload-recovery",
+          "lease-change", "game-route-change", "drag-end"
+        ] },
+        "visible": { "type": "boolean" },
+        "renderActive": { "type": "boolean" },
+        "visibility": { "enum": ["visible", "hidden", "parked-render"] },
+        "needsHostRoom": { "type": "boolean" },
+        "surfaceMode": { "enum": ["compact", "full"] },
+        "basePresentation": { "enum": ["expanded", "minimized"] },
+        "compactPresentation": { "enum": [
+          "expanded", "minimizing", "minimized-external-ball", "minimized-self-ball", "restoring", "hidden"
+        ] },
+        "effectiveSurfaceMode": { "enum": ["full", "compact", "minimized"] },
+        "minimizedImplementation": { "enum": [
+          "external-ball-x11-dom-carrier", "external-ball-niri-shape-carrier",
+          "native-wayland-self-ball", "same-window-page-ball",
+          "external-ball-opacity-carrier", "external-ball-shape-carrier"
+        ] },
+        "suppressions": { "type": "array", "items": { "enum": [
+          "auto-show-suppressed", "full-selected", "hide-all", "user-closed",
+          "drawing-guess", "cat-playground-ball", "storage-gate"
+        ] } },
+        "ownerLease": { "type": ["object", "null"] },
+        "activeGameRoute": { "type": ["object", "null"] },
+        "bounds": { "$ref": "#/$defs/rect" },
+        "workArea": { "anyOf": [{ "$ref": "#/$defs/rect" }, { "type": "null" }] },
+        "hostBounds": { "anyOf": [{ "$ref": "#/$defs/rect" }, { "type": "null" }] },
+        "hostKind": { "enum": ["pet", "screen", "game", "standalone"] },
+        "displayId": { "type": ["string", "null"] },
+        "zoomFactor": { "type": "number", "exclusiveMinimum": 0 },
+        "geometrySeq": { "type": "number" },
+        "viewportRevision": { "type": "integer", "minimum": 0 },
+        "committedViewportRevision": { "type": "integer", "minimum": 0 },
+        "initialMinimized": { "type": "boolean" },
+        "hostDragActive": { "type": "boolean" },
+        "timestamp": { "type": "number" }
+      }
+    },
     "methods": {
       "getLatestSnapshot": 0,
       "dispatchCommand": 1,

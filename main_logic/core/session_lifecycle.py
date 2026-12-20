@@ -9,21 +9,18 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
-import json
 from functools import wraps
 
 from main_logic.session_state import (
     SessionStateMachine,
     _GenerationSignal,
     begin_manager_session_start,
-    bump_manager_user_session_abandon_epoch,
     end_manager_session_start,
-    set_manager_session_active,
-    set_manager_session_ready,
 )
 from ._shared import FRONTEND_START_SESSION_TIMEOUT_SECONDS, logger
+from .session_shutdown import SessionShutdownCoordinator
 from .session_records import (
-    MAX_LIVE_LLM_CONNECTIONS, ConnectionRecord, Retirement, StartOperation, _start_context,
+    MAX_LIVE_LLM_CONNECTIONS, ConnectionRecord, StartOperation, _start_context,
 )
 
 
@@ -722,299 +719,27 @@ class SessionOwnershipMixin:
         preserve_pending_input=False,
     ):
         """Accept and bind an end request without a scheduling or lock gap."""
-        self._init_session_lifecycle_state()
-        session = getattr(self, "session", None)
-        operation = getattr(self, "_start_operation", None)
-        if expected_session is not None and expected_session is not session:
-            return self._own_cleanup_task(asyncio.sleep(0))
-        caller = asyncio.current_task()
-        if (by_server and session is not None and operation is not None
-                and operation.valid and not operation.finished.is_set()
-                and session is operation.previous_session and operation.task is not caller):
-            # The predecessor's delayed server end must reuse its retirement,
-            # not revoke the replacement that already reserved this slot.
-            reset_starting_count = False
-            preserve_pending_input = True
-        if (by_server and reset_starting_count and session is None
-                and operation is not None and operation.valid
-                and not operation.finished.is_set() and operation.task is not caller):
-            # A server callback without a live target cannot retire the new
-            # start's TTS handler, pending input or producer children either.
-            return self._own_cleanup_task(asyncio.sleep(0))
-        # Accept user intent even when teardown of these resources is already
-        # owned by another end request. Starts waiting for that handoff must stop.
-        if not preserve_pending_input:
-            clear_stickers = getattr(self, "_clear_pending_stickers", None)
-            if callable(clear_stickers):
-                clear_stickers()
-        if not by_server and reset_starting_count:
-            bump_manager_user_session_abandon_epoch(self)
-        tts = self._snapshot_tts_runtime()
-        for previous in reversed(self._session_retirements):
-            if previous.generation == self._session_generation and (
-                previous.session is session or session is None
-            ) and previous.tts is tts and (
-                not reset_starting_count or previous.resets_operation
-            ) and (
-                not callable(after_memory_settlement)
-                or previous.memory_callback is after_memory_settlement
-            ):
-                self._retry_session_retirement(previous)
-                return previous.task
-        # A server-side cleanup callback may be stale while a new start is
-        # still preparing. A user end, a server end with a live target, or
-        # startup's own failure cleanup can revoke that start operation.
-        if reset_starting_count and operation is not None and (
-            not by_server or session is not None or operation.task is caller
-        ):
-            operation.valid = False
-            self._notify_lifecycle_changed()
-            self._notify_connection_slot_changed()
-            notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
-            if callable(notify_tts_cap):
-                notify_tts_cap()
-            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
-            if callable(notify_tts_state):
-                notify_tts_state()
-        retired_operation = (
-            operation if reset_starting_count and operation is not None and not operation.valid else None
-        )
-        record = Retirement(
-            self._session_generation, retired_operation,
-            session, getattr(self, "websocket", None),
-            getattr(self, "message_handler_task", None),
-            tts, caller, bool(getattr(self, "is_active", False)),
-        )
-        record.resets_operation = reset_starting_count
-        record.pending_inputs = tuple(self.pending_input_data) + tuple(
-            getattr(self, "_pending_input_flush_batch", ())
-        )
-        record.memory_callback = after_memory_settlement
-        record.preparation = getattr(self, 'background_preparation_task', None)
-        record.swap = getattr(self, 'final_swap_task', None)
-        self._session_retirements.append(record)
-        if session is not None:
-            connection = self._register_connection(session)
-            connection.retired = True
-        if record.tts is not None:
-            self._retire_tts_runtime(record.tts)
-        record.retry_kwargs = dict(
-            by_server=by_server, reset_starting_count=reset_starting_count,
+        return SessionShutdownCoordinator.for_manager(self).request_end_session(
+            by_server=by_server, expected_session=expected_session,
+            reset_starting_count=reset_starting_count,
             after_memory_settlement=after_memory_settlement,
             memory_settlement_timeout=memory_settlement_timeout,
             preserve_pending_input=preserve_pending_input,
         )
-        record.task = self._own_cleanup_task(self._retire_session_resources(record, **record.retry_kwargs))
-        return record.task
 
     def _retry_session_retirement(self, record):
-        # A failed isolation remains owned, but is retryable. Never pretend
-        # that an exception proves physical release or a safe handoff.
-        if (record.task is not None and record.task.done()
-                and not record.handoff_safe.is_set()):
-            record.handoff_error = None
-            record.handoff_finished.clear()
-            record.task = self._own_cleanup_task(self._retire_session_resources(record, **record.retry_kwargs))
+        return SessionShutdownCoordinator.for_manager(self).retry_session_retirement(record)
 
-    async def _retire_session_resources(
-        self, record, **kwargs,
-    ):
-        try:
-            return await self._retire_session_resources_owned(record, **kwargs)
-        except BaseException as exc:
-            if not record.handoff_safe.is_set() and record.handoff_error is None:
-                record.handoff_error = exc
-            raise
-        finally:
-            record.handoff_finished.set()
+    async def _retire_session_resources(self, record, **kwargs):
+        return await SessionShutdownCoordinator.for_manager(self).retire_session_resources(record, **kwargs)
 
     async def _retire_session_resources_owned(
         self, record, *, by_server, reset_starting_count, after_memory_settlement,
         memory_settlement_timeout, preserve_pending_input,
     ):
-        # Internal replacement and a user cancel can target different parts of
-        # the same startup. Their state handoffs remain strictly ordered.
-        for predecessor in tuple(self._session_retirements):
-            if predecessor is record:
-                break
-            self._retry_session_retirement(predecessor)
-            await predecessor.handoff_finished.wait()
-        close_tasks = []
-        operation = record.operation
-        # Cancellation is requested before waiting. The manager retains this
-        # worker even when an end/cleanup caller itself gets cancelled.
-        producers = set()
-        if operation is not None and not operation.finished.is_set():
-            producers.update(operation.children)
-            # The caller may be a receive loop whose finally waits for this
-            # retirement. Fence the operation and join its phases, not that
-            # long-lived caller's unrelated cleanup.
-            if operation.task is not record.initiating_task:
-                operation.task.cancel("session start retired")
-        for task in (record.listener, record.preparation, record.swap):
-            if task is not None and task is not record.initiating_task:
-                producers.add(task)
-        connection = self._connection_record(record.session) if record.session is not None else None
-        if connection is not None:
-            producers.update(connection.callbacks - {record.initiating_task})
-        for task in producers:
-            if not task.done():
-                task.cancel()
-        async with self.lock:
-            owns_state = self._session_generation == record.generation and (
-                self.session is record.session or (record.state_detached and self.session is None)
-            )
-            if owns_state:
-                self.session = None
-                record.state_detached = True
-                set_manager_session_active(self, False)
-                self._notify_lifecycle_changed()
-                self._notify_turn_idle()
-                if self.message_handler_task is record.listener:
-                    self.message_handler_task = None
-        if record.session is not None:
-            from main_logic.role_runtime.runtime import session_ended
-
-            session_ended(self, record.session)
-        if connection is not None:
-            close_tasks.append(self._close_connection_record(
-                connection, initiating_task=record.initiating_task,
-            ))
-        if producers:
-            # A cancellation-resistant writer is NOT handoff-safe. New starts
-            # time out on their own shared deadline while this owner keeps it.
-            await asyncio.gather(*producers, return_exceptions=True)
-        if operation is not None and operation.task is not record.initiating_task:
-            await operation.finished.wait()
-        if operation is not None:
-            for candidate in self._connection_records:
-                if candidate.operation is operation and not candidate.closed:
-                    close_tasks.append(self._close_connection_record(candidate))
-        if owns_state and not record.asr_detached:
-            self._reset_proactive_gate()
-            self.clear_speech_playback_gains()
-            try:
-                await self._close_independent_asr(next_route_mode="blocked")
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                record.handoff_error = exc
-                logger.exception("Session ASR teardown failed before handoff: %s", exc)
-                # _close_independent_asr detaches manager-owned callbacks
-                # before awaiting provider cleanup. A post-detach cleanup
-                # error is reported to the current end request, but it must
-                # not pin the next session behind a historical failure.
-            record.asr_detached = True
-            owns_state = self.session is None and self._session_generation == record.generation
-        if owns_state:
-            if record.was_active and not record.renewal_complete:
-                try:
-                    await self._init_renew_status()
-                    record.renewal_complete = True
-                except Exception as exc:
-                    record.handoff_error = exc
-                    logger.exception("Session renewal failed during retirement")
-                owns_state = self.session is None and self._session_generation == record.generation
-        if owns_state and not record.stream_state_cleared:
-            if record.was_active:
-                self._activity_tracker.on_voice_mode(False)
-            self._audio_stream_epoch += 1
-            self._clear_audio_stream_queue("end_session")
-            self._cancel_audio_stream_worker("end_session")
-            self._reset_voice_echo_suppression_cache()
-            async with self.input_cache_lock:
-                if self._session_generation == record.generation and self.session is None:
-                    if reset_starting_count or record.was_active:
-                        set_manager_session_ready(self, False)
-                        if not preserve_pending_input:
-                            # Inputs queued for a waiting successor arrived
-                            # after this end was accepted and belong to it.
-                            retired_input_ids = {id(item) for item in record.pending_inputs}
-                            self.pending_input_data[:] = [
-                                item for item in self.pending_input_data
-                                if id(item) not in retired_input_ids
-                            ]
-                        self._clear_pending_context_appends()
-            async with self.lock:
-                if reset_starting_count and self._start_operation is operation:
-                    end_manager_session_start(self, reset_count=True)
-            self._reset_tts_retry_state()
-            self.last_time = None
-            record.stream_state_cleared = True
-        # Release ledger entries that pointed into the retired session's queue.
-        # Prune rather than clear: a replacement session may already have
-        # staged (and recorded) attachments while this teardown was awaiting.
-        # That replacement case is why the prune exists, so it stays outside the
-        # ``owns_state`` guard, which by this point requires ``session is None``.
-        self._prune_request_staged_images()
-        # TTS owns and drains its handler; physical worker exit is independent.
-        if record.tts is not None:
-            handler = record.tts.handler
-            if handler is not None and handler is not record.initiating_task and not handler.done():
-                handler.cancel()
-                await asyncio.gather(handler, return_exceptions=True)
-        if owns_state:
-            if callable(after_memory_settlement) and not record.memory_boundary_sent:
-                try:
-                    if record.memory_settled:
-                        # The connector already wrote this session. Retry only
-                        # the failed local isolation, not terminal settlement.
-                        result = after_memory_settlement()
-                        if inspect.isawaitable(result):
-                            await result
-                        record.memory_completion = None
-                    else:
-                        if record.memory_completion is None or record.memory_completion.done():
-                            def settled_callback():
-                                record.memory_settled = True
-                                return after_memory_settlement()
-
-                            record.memory_completion = self._queue_session_end_memory_barrier(settled_callback)
-                        await self._wait_for_session_end_memory_barrier(
-                            record.memory_completion, after_memory_settlement,
-                            timeout_seconds=memory_settlement_timeout,
-                        )
-                    record.memory_boundary_sent = True
-                except Exception as exc:
-                    record.handoff_error = exc
-                    logger.exception("Session memory settlement failed during retirement")
-            elif record.was_active and not callable(after_memory_settlement) and not record.memory_boundary_sent:
-                self.sync_message_queue.put(self._session_end_message())
-                record.memory_boundary_sent = True
-            if not by_server and record.was_active and record.session is not None and not record.departure_notified:
-                try:
-                    await self.send_status(json.dumps({
-                        "code": "CHARACTER_LEFT", "details": {"name": self.lanlan_name},
-                    }))
-                    record.departure_notified = True
-                except Exception as exc:
-                    record.handoff_error = exc
-                    logger.exception("Session departure notification failed")
-        if not owns_state or (
-            (not record.was_active or record.renewal_complete)
-            and (not callable(after_memory_settlement) or record.memory_boundary_sent)
-        ):
-            record.handoff_safe.set()
-        record.handoff_finished.set()
-        if record.tts is not None and record.tts.cleanup_task is not None:
-            close_tasks.append(record.tts.cleanup_task)
-        cleanup_errors = []
-        if close_tasks:
-            results = await asyncio.gather(*close_tasks, return_exceptions=True)
-            cleanup_errors = [
-                result for result in results if isinstance(result, BaseException)
-            ]
-        record.cleanup_complete.set()
-        # Retain unresolved isolation and live resources, not a lifetime-long
-        # history of closed sockets and completed operations.
-        self._connection_records[:] = [item for item in self._connection_records if not item.closed]
-        self._session_retirements[:] = [
-            item for item in self._session_retirements
-            if not item.cleanup_complete.is_set()
-            or not item.handoff_safe.is_set()
-            or (item.memory_completion is not None and not item.memory_completion.done())
-        ]
-        if record.handoff_error is not None:
-            raise RuntimeError("Session end handoff failed") from record.handoff_error
-        if cleanup_errors:
-            raise cleanup_errors[0]
+        return await SessionShutdownCoordinator.for_manager(self).retire_session_resources_owned(
+            record, by_server=by_server, reset_starting_count=reset_starting_count,
+            after_memory_settlement=after_memory_settlement,
+            memory_settlement_timeout=memory_settlement_timeout,
+            preserve_pending_input=preserve_pending_input,
+        )

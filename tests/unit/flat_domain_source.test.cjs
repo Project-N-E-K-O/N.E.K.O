@@ -46,6 +46,28 @@ test('the TypeScript fixture erases type-only dependencies and calls init once',
     assert.equal(context.exports, undefined);
 });
 
+test('host-aware leaves use the registry in their own VM with no Node loader', () => {
+    const source = [
+        "import { getShellAssetVersion } from '../runtime-registry';",
+        'export function init() { window.version = getShellAssetVersion(); }',
+    ].join('\n');
+    const script = compileFlatDomainSource(source, 'leaf.ts');
+    for (const version of ['v1', 'v2']) {
+        const context = {
+            URL, window: {},
+            document: {
+                baseURI: 'https://example.invalid/chat',
+                currentScript: null,
+                querySelector: () => ({ src: '/static/dist/app-shell/init.js?v=' + version }),
+            },
+        };
+        vm.runInNewContext(script, context);
+        assert.equal(context.window.version, version);
+        assert.equal(context.require, undefined);
+        assert.equal(context.module, undefined);
+    }
+});
+
 test('a stale classic script cannot silently substitute for a migrated leaf', () => {
     assert.throws(() => compileFlatDomainSource('window.ready = true;', 'old.js'), /init\(\) export/);
 });

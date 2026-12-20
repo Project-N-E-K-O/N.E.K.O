@@ -340,6 +340,17 @@ async function addWorkshopCharacterCardFromSubscription(button) {
             data = {};
         }
 
+        // A workshop item may also contain cards that were added successfully.
+        if (Array.isArray(data.memory_conflict_names) && data.memory_conflict_names.length) {
+            const names = formatWorkshopCharacterNameList(data.memory_conflict_names);
+            const fallback = `未添加「${names}」。无法确认同名角色的旧记忆已清理。请先检查并备份旧记忆，处理后再试。`;
+            const message = window.t
+                ? window.t('steam.workshopMemoryConflict', { names, defaultValue: fallback })
+                : fallback;
+            await showWorkshopCharacterAddAlert(message, 'warning');
+            if (!response.ok || !data.success) return;
+        }
+
         if (data.code === 'WORKSHOP_CHARACTER_ALREADY_EXISTS') {
             const namesText = formatWorkshopCharacterNameList(data.existing_character_names);
             const message = window.t

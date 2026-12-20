@@ -1216,7 +1216,7 @@ async def test_nonholding_release_rechecks_volatile_repair_without_another_repla
             assert not worker.done()
         elif outcome == "replaced":
             monkeypatch.setattr(review, "_capture_character_admission_generation", lambda _: 12345)
-        # An aborted unsubscribe only releases the claim, without replaying the ledger.
+        # A non-holding caller can release its claim without replaying the ledger.
         await review.release_character_derived_task_admission_claim(name, token)
         finish_read.set()
         await asyncio.wait_for(worker, 3)

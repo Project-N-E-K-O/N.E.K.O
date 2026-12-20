@@ -1,6 +1,6 @@
 import vm from 'node:vm';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { readBuiltShell } from '../../test/built-shell';
+import { readBuiltShell, templateScriptSlots } from '../../test/built-shell';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
 import {
@@ -648,7 +648,14 @@ describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B
 
   it('readSessionScreenSharing (#4903 C5) supports isScreenSharing(), getState() fallback, and missing sessionControl', () => {
     const runQuickScreenShareProbe = (sessionControl: any) => {
-      const env = createBaseSandbox({ sessionControl });
+      const env = createBaseSandbox({ sessionControl: {} });
+      // The reader belongs to the early terminal boot, and resolves the
+      // current store again after reconnecting or losing the session.
+      vm.runInContext(readBuiltShell('neko-terminal-boot.iife.js'), env.context);
+      const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+      expect(registry.initDomain('session-control-store')).toBe(true);
+      expect(typeof env.win.nekoReadSessionScreenSharing).toBe('function');
+      env.win.nekoSessionControl = sessionControl;
       vm.runInContext(baseBundleCode, env.context, { filename: 'neko-avatar-buttons-base.iife.js' });
       env.doc.currentScript = {
         src: 'http://127.0.0.1:48911/static/dist/app-shell/init.js?v=c5-probe',
@@ -692,6 +699,16 @@ describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B
         subscribe: () => () => {},
       }),
     ).toBe('true');
+
+    // The current store wins over an obsolete snapshot. Replaced stores may
+    // also throw during teardown, in which case the button stays inactive.
+    expect(runQuickScreenShareProbe({
+      isScreenSharing: () => false,
+      getState: () => ({ screenSharing: true }),
+    })).toBe('false');
+    expect(runQuickScreenShareProbe({
+      getState: () => { throw new Error('window closed'); },
+    })).toBe('false');
 
     // Safe degradation when sessionControl is absent
     expect(runQuickScreenShareProbe(undefined)).toBe('false');
@@ -828,16 +845,17 @@ describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B
     vm.runInContext(petBundleCode, env.context, { filename: 'neko-pet-shell.iife.js' });
     const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
 
-    // Exact index.html order: cat-resource-registry -> home-extras -> base -> desktop-window
-    expect(() => registry.initDomain('cat-resource-registry')).not.toThrow();
-    expect(() => registry.initDomain('avatar-ui-buttons-home-extras')).not.toThrow();
-    expect(() => registry.initDomain('avatar-ui-buttons-base')).not.toThrow();
-    expect(() => registry.initDomain('avatar-ui-buttons-desktop-window')).not.toThrow();
-
-    expect(registry.isDomainInitialized('cat-resource-registry')).toBe(true);
-    expect(registry.isDomainInitialized('avatar-ui-buttons-home-extras')).toBe(true);
-    expect(registry.isDomainInitialized('avatar-ui-buttons-base')).toBe(true);
-    expect(registry.isDomainInitialized('avatar-ui-buttons-desktop-window')).toBe(true);
+    const expected = [
+      'cat-resource-registry', 'avatar-ui-buttons-home-extras',
+      'avatar-ui-buttons-base', 'avatar-ui-buttons-desktop-window',
+    ];
+    const slots = templateScriptSlots('index.html').filter(name => expected.includes(name));
+    expect(slots).toEqual(expected);
+    for (const name of slots) {
+      expect(registry.initDomain(name)).toBe(true);
+      expect(registry.isDomainInitialized(name)).toBe(true);
+      expect(registry.initDomain(name)).toBe(false);
+    }
 
     // Production default: test bridge must NOT be attached and internal symbols must NOT leak.
     expect(env.win.__NEKO_AVATAR_BASE_TEST_INTERNALS__).toBeUndefined();

@@ -274,10 +274,7 @@ export interface SettingsRuntimeHost extends Pick<Window, 'addEventListener' | '
     };
     appContextPrompt?: { syncSetting?(): void };
     appWebSocket?: { syncProactiveVisionConsent?(consent: boolean): void };
-    nekoSessionControl?: {
-        isScreenSharing?(): boolean;
-        getState?(): { screenSharing?: boolean; screen?: { active?: boolean } } | null;
-    };
+    nekoReadSessionScreenSharing?: () => boolean;
     NekoHomeTutorialFeatureController?: { isActive?(): boolean };
     live2dManager?: MouseTracking & { setFullscreenTrackingEnabled?(enabled: boolean): void };
     vrmManager?: MouseTracking & { _cursorFollow?: CursorFollow };

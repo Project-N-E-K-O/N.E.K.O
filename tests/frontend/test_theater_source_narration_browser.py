@@ -1,6 +1,7 @@
 """Verify source narration order, TTS indices and refresh recovery in the real capsule."""
 
 import json
+from time import monotonic
 
 import pytest
 from playwright.sync_api import Page, Route, expect
@@ -53,6 +54,11 @@ def test_source_npc_reply_is_visible_before_catgirl_and_never_spoken_as_catgirl(
         route.fulfill(status=200, content_type='application/json', body=json.dumps(response, ensure_ascii=False))
 
     mock_page.route('**/api/theater-numeric/**', handler)
+    # Keep a fresh profile's home tutorial from taking over the curtain clicks.
+    mock_page.route('**/api/seven-day-tutorial/state', lambda route: route.fulfill(json={
+        'success': True, 'initialized': True, 'revision': 1, 'state': {'completedRounds': list(range(1, 8))}}))
+    mock_page.route('**/api/characters/persona-onboarding-state', lambda route: route.fulfill(json={
+        'success': True, 'state': {'status': 'completed'}}))
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
     mock_page.goto(f'{running_server}/', wait_until='domcontentloaded')
     mock_page.wait_for_function('() => window.reactChatWindowHost && window.nekoTheaterRuntime')
@@ -66,10 +72,22 @@ def test_source_npc_reply_is_visible_before_catgirl_and_never_spoken_as_catgirl(
     }''')
     mock_page.wait_for_function("() => window.nekoTheaterRuntime.getState().phase === 'awaiting_player'")
     mock_page.evaluate("() => window.nekoTheaterRuntime.handleComposerSubmit('编号是多少？')")
-    mock_page.wait_for_function("""() => {
-        const s = window.nekoTheaterRuntime.getState();
-        return s.revision === 1 && s.phase === 'awaiting_player';
-    }""", timeout=20000)
+    # Each completed line can await a curtain click. Advance only at that
+    # boundary so every dialogue still reaches the real speech request path.
+    deadline = monotonic() + 20
+    while True:
+        remaining = (deadline - monotonic()) * 1000
+        assert remaining > 0, "Theater failed to yield to the player"
+        state = mock_page.wait_for_function("""() => {
+            const s = window.nekoTheaterRuntime.getState();
+            if (s.revision !== 1) return false;
+            if (s.phase === 'awaiting_player') return 'ready';
+            return s.phase === 'performing' && document.body.classList.contains('neko-gal-waiting');
+        }""", timeout=remaining)
+        if state.json_value() == 'ready':
+            break
+        # The avatar at center handles touch gestures, so click the scene edge.
+        mock_page.locator('#neko-gal-advance').click(position={'x': 64, 'y': 180}, timeout=remaining)
 
     history = mock_page.locator('.compact-export-history-anchor')
     expect(history).to_contain_text(reply)

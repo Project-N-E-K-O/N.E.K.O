@@ -1568,7 +1568,8 @@ body:has([id$="-floating-buttons"][data-nk-open], > .touch-config-overlay) > :is
     pointer-events: auto;
 }
 
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+/* 游戏接管时，React 仍为 compact，而原生聊天窗已收成球。此时让出尺寸和把手。 */
+body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) {
     width: min(430px, calc(100vw - 32px)) !important;
     height: auto !important;
     min-height: 0 !important;
@@ -1590,7 +1591,7 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
 }
 
 /* ---- 最小化：51px 毛线球悬浮窗 ---- */
-body.subtitle-web-host #react-chat-window-shell.is-minimized {
+body.subtitle-web-host #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) {
     width: 51px !important;
     height: 51px !important;
     border-radius: 50%;
@@ -1612,7 +1613,7 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized #react-chat-window-
 }
 
 /* 拖拽手柄撑满圆形，充当点击恢复区域 */
-body.subtitle-web-host #react-chat-window-shell.is-minimized #react-chat-window-drag-handle {
+body.subtitle-web-host #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) #react-chat-window-drag-handle {
     width: 100%;
     height: 100%;
     cursor: pointer;
@@ -1621,12 +1622,12 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized #react-chat-window-
 
 /* 毛线球和聊天条同窗（桌面版 Windows、macOS）：收起后的球和条里那颗一样大（58 像素框），
    不再按屏幕缩放。球、线头、小星、记号都画在把手里，按 51 像素的网页尺寸画好后整体放大 58/51。 */
-body.neko-same-window-chat #react-chat-window-shell.is-minimized {
+body.neko-same-window-chat #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) {
     width: 58px !important;
     height: 58px !important;
 }
 
-body.neko-same-window-chat #react-chat-window-shell.is-minimized #react-chat-window-drag-handle {
+body.neko-same-window-chat #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) #react-chat-window-drag-handle {
     width: 51px;
     height: 51px;
     transform: scale(calc(58 / 51));
@@ -1646,7 +1647,7 @@ body.subtitle-web-host #react-chat-window-shell .react-chat-minimized-icon {
     display: none;
 }
 
-body.subtitle-web-host #react-chat-window-shell.is-minimized .react-chat-minimized-icon {
+body.subtitle-web-host #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) .react-chat-minimized-icon {
     display: block;
     width: 100%;
     height: 100%;
@@ -1874,7 +1875,7 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
     display: none;
 }
 
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) {
     min-height: 0 !important;
     left: var(--compact-surface-left, 50%) !important;
     top: var(--compact-surface-top, auto) !important;
@@ -1907,7 +1908,7 @@ body.subtitle-web-host.galgame-mode-enabled #react-chat-window-shell[data-chat-s
     min-height: 0 !important;
 }
 
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-drag-handle {
+body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) #react-chat-window-drag-handle {
     display: none;
 }
 
@@ -2135,7 +2136,7 @@ body.react-chat-window-resizing {
     box-shadow: 0 30px 100px rgba(0, 0, 0, 0.5);
 }
 
-[data-theme="dark"] #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+[data-theme="dark"] #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) {
     box-shadow: 0 24px 72px rgba(0, 0, 0, 0.42);
 }
 
@@ -2169,7 +2170,7 @@ body.react-chat-window-resizing {
     box-shadow: 0 0 10px rgba(68, 183, 254, 0.66);
 }
 
-[data-theme="dark"] body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+[data-theme="dark"] body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) {
     background: transparent !important;
     box-shadow: none !important;
     filter: none !important;

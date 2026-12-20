@@ -913,7 +913,7 @@ _POOL_CACHE: OrderedDict[str, tuple[object, list[dict]]] = OrderedDict()
 # Bounded 1:1 with entries resident in _POOL_CACHE so a character with hundreds of
 # daily fact_archive/ shards occupies only ONE slot in the 9-file LRU and appending
 # to today's shard never re-parses unchanged historical shards.
-_ARCHIVE_SHARD_CACHE: dict[str, dict[str, tuple[tuple[int, int], list[dict]]]] = {}
+_ARCHIVE_SHARD_CACHE: dict[str, dict[str, tuple[tuple[int, ...], list[dict]]]] = {}
 
 
 def _file_identity(path) -> tuple[int, int] | None:
@@ -1050,7 +1050,7 @@ def _project_archive_row(row: dict) -> dict:
 
 
 async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
-    """Load searchable archived facts (legacy ``facts_archive.json`` + ``fact_archive/`` shards).
+    """Load searchable facts using the archive store's native sources.
 
     Returns ``[]`` on missing / parse error — archive miss is non-fatal for recall.
     Stores one character-level composite entry in ``_POOL_CACHE`` (occupying a single
@@ -1061,8 +1061,17 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
     from memory.archive_shards import fact_archive_file_paths
     from memory.facts._shared import _fact_scoped_identity
 
+    def archive_sources():
+        # Store resolution can touch the filesystem. The logical cache key is
+        # stable across migrations; only the storage layer selects read paths.
+        key = os.fspath(fact_store._facts_archive_path(lanlan_name))
+        paths = fact_archive_file_paths(os.path.dirname(key), legacy_path=key)
+        # Stores can supply a Path while shard helpers return strings. Use one
+        # spelling for both the legacy identity check and the cache keys.
+        return key, [os.fspath(path) for path in paths]
+
     try:
-        legacy_path = fact_store._facts_archive_path(lanlan_name)
+        cache_key, paths = await asyncio.to_thread(archive_sources)
     except Exception as exc:
         logger.warning(
             "[hybrid_recall] %s: 无法解析 facts_archive 路径: %s",
@@ -1070,32 +1079,34 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
         )
         return []
 
-    char_dir = os.path.dirname(legacy_path)
-    try:
-        paths = await asyncio.to_thread(
-            fact_archive_file_paths, char_dir, legacy_path=legacy_path,
-        )
-    except OSError as exc:
-        logger.warning(
-            "[hybrid_recall] %s: 列举 facts_archive 分片失败: %s", lanlan_name, exc,
-        )
-        return []
-
-    cache_key = legacy_path if isinstance(legacy_path, str) and legacy_path else None
     if not paths:
         if cache_key is not None:
             _POOL_CACHE.pop(cache_key, None)
             _ARCHIVE_SHARD_CACHE.pop(cache_key, None)
         return []
 
-    def _stat_all() -> list[tuple[str, tuple[int, int] | None]]:
-        return [(file_path, _file_identity(file_path)) for file_path in paths]
+    def _archive_identity(path: str) -> tuple[int, ...] | None:
+        if path != cache_key or not isinstance(path, str):
+            return _file_identity(path)
+        # A restored flat file can keep both the size and mtime of the
+        # pre-migration file. Do not reuse its cached, possibly erased rows.
+        from utils.archive_layout import archive_source_stamp
+
+        try:
+            stamp = archive_source_stamp(path)
+        except OSError:
+            return None
+        return tuple(stamp) if stamp else None
+
+    def _stat_all() -> list[tuple[str, tuple[int, ...] | None]]:
+        return [(file_path, _archive_identity(file_path)) for file_path in paths]
 
     file_identities = await asyncio.to_thread(_stat_all)
     composite_identity = tuple(
         (file_path, ident) for file_path, ident in file_identities if ident is not None
     )
-    if cache_key is not None and composite_identity:
+    cacheable = cache_key is not None and len(composite_identity) == len(file_identities)
+    if cacheable:
         cached_pool = _POOL_CACHE.get(cache_key)
         if cached_pool is not None and cached_pool[0] == composite_identity:
             _POOL_CACHE.move_to_end(cache_key)
@@ -1151,6 +1162,7 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
         try:
             chunk = await _make_reader(file_path)()
         except FileNotFoundError:
+            cacheable = False
             shard_map.pop(file_path, None)
             continue
         except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as exc:
@@ -1158,6 +1170,7 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
                 "[hybrid_recall] %s: 加载 facts_archive 分片失败 (%s): %s",
                 lanlan_name, os.path.basename(file_path), exc,
             )
+            cacheable = False
             shard_map.pop(file_path, None)
             continue
         if cache_key is not None and ident is not None:
@@ -1176,7 +1189,12 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
             merged.append(projected)
     combined = [row for row in merged if row is not None]
 
-    if cache_key is not None and composite_identity:
+    if not cacheable:
+        # A transient open/stat failure must not turn a partial result into
+        # the permanent cache hit for an otherwise unchanged archive.
+        _POOL_CACHE.pop(cache_key, None)
+        _ARCHIVE_SHARD_CACHE.pop(cache_key, None)
+    else:
         _POOL_CACHE[cache_key] = (composite_identity, combined)
         _POOL_CACHE.move_to_end(cache_key)
         while len(_POOL_CACHE) > HYBRID_RECALL_POOL_CACHE_MAX_FILES:

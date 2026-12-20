@@ -412,6 +412,9 @@ async def _ascan_shards_for_subject(
         try:
             entries = await _aread_shard(path)
         except (ShardCorruptError, UnicodeDecodeError, RecursionError) as exc:
+            if reflections and isinstance(exc.__cause__, OSError):
+                # A temporarily locked file may contain the latest copy.
+                raise exc.__cause__
             logger.warning(
                 "[SubjectArchive] Skipping unreadable archive %s (%s)", os.path.basename(path), type(exc).__name__,
             )
@@ -445,8 +448,7 @@ async def _ascan_shards_for_subject(
 
 
 async def _arestore_subject_reflections(
-    name: str, subject: MemorySubject, reflection_engine, now_iso: str,
-    archived_after_iso: str | None = None,
+    name: str, reflection_engine, now_iso: str, candidates: dict[str, dict],
 ) -> int:
     from memory.event_log import EVT_REFLECTION_STATE_CHANGED
     from utils.cloudsave_runtime import assert_cloudsave_writable
@@ -457,11 +459,6 @@ async def _arestore_subject_reflections(
             "[SubjectArchive] event_log 未注入；restore 需要 ReflectionEngine "
             "构造时传入 event_log"
         )
-    archive_dir = reflection_engine._reflections_archive_dir(name)
-    candidates = await _ascan_shards_for_subject(
-        archive_dir, subject, reflections=True,
-        archived_after_iso=archived_after_iso,
-    )
     if not candidates:
         return 0
     restored = 0
@@ -614,6 +611,21 @@ async def arestore_scoped_subject(
             name, memory_subject,
         )
 
+        # Resolve the reflection migration receipt under the same subject
+        # lock before activating facts. An unreadable receipt cannot tell us
+        # whether a legacy copy was retired. Leave every store ready to retry.
+        try:
+            reflection_candidates = await _ascan_shards_for_subject(
+                reflection_engine._reflections_archive_dir(name), memory_subject,
+                reflections=True, archived_after_iso=forgotten_at,
+            )
+        except OSError as exc:
+            logger.warning(
+                "[SubjectArchive] Restore deferred: reflection archive unavailable (%s)",
+                type(exc).__name__,
+            )
+            return {'facts': 0, 'reflections': 0, 'persona_entries': 0, 'aborted': True}
+
         facts_restored = await fact_store.arestore_subject_facts(
             name, memory_subject, now_iso, forgotten_at,
         )
@@ -633,7 +645,7 @@ async def arestore_scoped_subject(
                 'aborted': True,
             }
         reflections_restored = await _arestore_subject_reflections(
-            name, memory_subject, reflection_engine, now_iso, forgotten_at,
+            name, reflection_engine, now_iso, reflection_candidates,
         )
         persona_restored = await _arestore_subject_persona_entries(
             name, memory_subject, persona_manager, now_iso, forgotten_at,
