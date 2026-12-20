@@ -808,6 +808,10 @@ class SessionRenewalCoordinator:
                 and not self._host.is_hot_swap_imminent()
                 and self._host.can_release_proactive()
             ):
+                # A reconnect can retire this preparation without replacing
+                # the source session. Never retry against an empty or newer slot.
+                if self._host.get_pending_session_warmed_up_event() is not warmed:
+                    return False
                 self._host.set_hot_swap_imminent(True)
                 self._host.set_pending_session_final_prime_complete_event(asyncio.Event())
                 swap_task = asyncio.create_task(self._host.perform_final_swap_sequence())

@@ -780,6 +780,37 @@ async def test_end_accepted_during_rejected_media_close_owns_the_terminal_notifi
 
 
 @pytest.mark.asyncio
+async def test_manual_renewal_does_not_retry_a_retired_warmup_after_reconnect():
+    from tests.unit.test_hot_swap_cancellation import _FakeSession, _make_swap_manager
+
+    host = _make_swap_manager()
+    source = host.session = _FakeSession("source")
+    source._connection_generation = 1
+    candidate = _FakeSession("candidate")
+    host.pending_agent_callbacks = []
+    host.is_active = True
+    host._can_release_proactive = Mock(return_value=True)
+    host._wait_queued_memory_writes = AsyncMock(return_value=True)
+    host._perform_final_swap_sequence = AsyncMock(wraps=host._perform_final_swap_sequence)
+
+    async def prepare(*args, **kwargs):
+        host.pending_session = candidate
+        host.pending_session_warmed_up_event.set()
+
+    async def reconnect_during_prime(*args, **kwargs):
+        source._connection_generation += 1
+        host.message_cache_for_new_session = [{"role": "Master", "text": "late"}]
+        raise RuntimeError("prime failed after source reconnect")
+
+    host._background_prepare_pending_session = prepare
+    candidate.prime_context = reconnect_during_prime
+    assert not await host.renew_session_now(wait_seconds=1.5)
+    assert candidate.closed and host.pending_session is None
+    host._perform_final_swap_sequence.assert_awaited_once()
+    assert host.message_cache_for_new_session == [{"role": "Master", "text": "late"}]
+
+
+@pytest.mark.asyncio
 async def test_reconnected_promotion_does_not_retry_an_empty_warmed_slot_on_next_turn():
     from tests.unit.test_hot_swap_cancellation import _drain_task
 
