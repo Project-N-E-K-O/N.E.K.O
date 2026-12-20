@@ -2800,6 +2800,7 @@ class _HeldSaves(list):
     def __init__(self):
         self.card = {"性格": "安静", "爱好": "看书"}
         self.other_cards = {}
+        self.translated = {}
         self.rereads = 0
         self.readable = True
 
@@ -2814,13 +2815,16 @@ class _HeldSaves(list):
         route.fulfill(json={"success": True})
 
     def read(self, route) -> None:
+        card = self.card
         # Without this parameter other interface languages get a translated card.
-        if "language=zh-CN" in route.request.url:
+        if "language=zh-CN" not in route.request.url:
+            card = {**card, **self.translated}
+        else:
             self.rereads += 1
             if not self.readable:
                 route.fulfill(status=500, json={})
                 return
-        route.fulfill(json={"主人": {}, "当前猫娘": "缓存猫娘", "猫娘": {"缓存猫娘": self.card, **self.other_cards}})
+        route.fulfill(json={"主人": {}, "当前猫娘": "缓存猫娘", "猫娘": {"缓存猫娘": card, **self.other_cards}})
 
 
 def _open_card(page: Page, name: str = "缓存猫娘") -> None:
@@ -3140,6 +3144,26 @@ def test_a_card_reopened_before_its_save_is_answered_follows_what_was_stored(
     _leave_field(mock_page, held, hobby)
     assert held[-1].request.post_data_json["性格"] == stored
     held.store(held[-1])
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("readable", [True, False])
+def test_panel_rebuilt_for_a_new_card_shows_the_original_text(mock_page: Page, running_server: str, readable: bool):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    panel.locator(".panel-close-btn").click()
+    panel.wait_for(state="detached")
+    held.card["昵称"] = "花花"
+    held.translated = {"昵称": "Flower"}
+    held.readable = readable
+    # Creating a card leaves it in the list, and the panel turns into that card when the card maker is blocked.
+    mock_page.evaluate("""async card => {
+        syncCharacterCardCache('缓存猫娘', card);
+        openNewCatgirlPanel();
+        await rebuildSavedCatgirlPanel(document.querySelector('#catgirl-panel-wrapper form'), '缓存猫娘');
+    }""", held.card)
+    fields = [panel.locator(f"textarea[name='{name}']").input_value() for name in ("性格", "爱好", "昵称")]
+    assert fields == ["安静", "看书", "花花"]
 
 
 @pytest.mark.frontend

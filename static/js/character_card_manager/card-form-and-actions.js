@@ -2743,6 +2743,10 @@ async function loadStoredCatgirl(name) {
     }
 }
 
+function listedCatgirl(name) {
+    return window.characterCards?.find?.(card => card?.originalName === name)?.rawData;
+}
+
 /**
  * 锁住表单，等这张卡的保存都有了结果，再按后端存着的内容换一张新表单。
  * 没有存过东西就不用重读；读不到，或同名的已经是另一张卡，就用手上的
@@ -2764,8 +2768,7 @@ function reloadCatgirlForm(form, name, opened) {
                 await waited;
             }
             const stored = await loadStoredCatgirl(name);
-            const listed = window.characterCards?.find?.(item => item?.originalName === name)?.rawData;
-            card = [stored, listed].find(isOpenedCard) || opened;
+            card = [stored, listedCatgirl(name)].find(isOpenedCard) || opened;
         }
         if (form._cardPanelClosed) return;
         try {
@@ -2788,8 +2791,8 @@ async function rebuildSavedCatgirlPanel(form, catgirlName) {
     const container = form?.parentNode;
     if (!container || !catgirlName) return;
     try {
-        const freshData = await loadCharacterData();
-        const rawData = freshData?.['猫娘']?.[catgirlName] || {};
+        // 读不到就用刚存下、已经放进列表的那份，不能给一张空表单，不然下次保存会把内容清掉
+        const rawData = await loadStoredCatgirl(catgirlName) || listedCatgirl(catgirlName) || {};
         const wrapper = container.closest('.catgirl-panel-wrapper');
         // 新建→已创建 原地切换：跟 openCatgirlPanel 那条路径对偶，给 wrapper 也补上
         // dataset.catgirlName，否则 _refreshOpenCatgirlPanelActions 找不到面板对应的角色名、
