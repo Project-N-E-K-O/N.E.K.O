@@ -315,8 +315,9 @@ def _resolve_source(
     """The source from ``snapshot`` (the one the cache entry is keyed by),
     never a later state of the manager; the current one when it is None.
 
-    ``strict`` raises ``_SourceUnknown`` for an incomplete record or several
-    that match, instead of answering as for a plugin without one."""
+    ``strict`` raises ``_SourceUnknown`` for an incomplete record and for a
+    plugin whose directory is not known, instead of answering as for a plugin
+    without a record."""
     from plugin.server.application.install_source import InstallSourceError
 
     pinned = {"snapshot": snapshot} if snapshot is not None else {}
@@ -347,6 +348,10 @@ def _resolve_source(
         if entry is not None and entry.plugin_id in ("", plugin_id):
             return _source_of(entry, strict=strict)
         return None
+    if strict:
+        # Unregistered just now, or its files are gone. The scan below passes
+        # over a record whose plugin_id could not be read.
+        raise _SourceUnknown
     # LockEntry is keyed by directory, so a plugin_id lookup scans every
     # active entry and only trusts a unique match.
     matches = [
@@ -354,11 +359,7 @@ def _resolve_source(
         for entry in manager.list_entries(include_removed=False, **pinned)
         if entry.plugin_id == plugin_id
     ]
-    if len(matches) != 1:
-        if strict and matches:
-            raise _SourceUnknown
-        return None
-    return _source_of(matches[0], strict=strict)
+    return _source_of(matches[0]) if len(matches) == 1 else None
 
 
 permission_store = PluginPermissionStore(source_resolver=current_source)
