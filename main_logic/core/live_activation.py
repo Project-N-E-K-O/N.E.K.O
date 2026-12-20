@@ -278,11 +278,20 @@ async def park_live(host, session, generation, runtime, connection):
         if last_output != session._ai_recent_activity_time:
             last_output = session._ai_recent_activity_time
             last_progress = loop.time()
+        stalled = loop.time() - last_progress >= _REPLY_STALL_SECONDS
+        if (
+            not stalled
+            and getattr(host, "_asr_route_mode", None) == "independent"
+            and host._voice_lease_owner == "core"
+        ):
+            # Only a sealed utterance or an accepted final still owed to this
+            # route. A warm recognizer and an empty microphone owe nothing.
+            pending = host._asr_runtime.pending_transcript_turn_tokens()
+            if any(host._ingress_token_matches(turn.ingress) for turn in pending):
+                return True
         # Do not give every pending task another stall interval just because
         # one tool finished. The client owns the result's shorter deadline.
-        return session.live_reply_pending(
-            stalled=loop.time() - last_progress >= _REPLY_STALL_SECONDS
-        )
+        return session.live_reply_pending(stalled=stalled)
 
     # Microphone idle and reply completion are different boundaries. Never hold
     # the swap lock while waiting for a reply or for authorized PCM to drain.

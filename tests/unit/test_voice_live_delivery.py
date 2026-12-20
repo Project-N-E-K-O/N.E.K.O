@@ -1991,3 +1991,204 @@ async def test_live_result_during_output_keeps_only_the_original_reply_deadline(
         assert not client.live_reply_pending()
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,recognizer", [("openai", "glm"), ("gemini", "gemini")])
+async def test_live_park_during_sealed_independent_turn(monkeypatch, model, recognizer):
+    from main_logic.core import live_activation
+    from main_logic.voice_input.activation import ActivationState
+    from main_logic.voice_turn.contracts import SpeechActivityEvent
+    from tests.support.asr_fakes import _Runtime
+    from tests.support.core_asr_harness import _install_ready_lifecycle
+
+    host = _Runtime()
+    _install_ready_lifecycle(host, recognizer)
+    host._asr_session.close = AsyncMock()
+    if model == "openai":
+        client, socket = await open_client(monkeypatch)
+    else:
+        assert _gemini_support._ensure_gemini_sdk()
+        client = make_client("gemini-live-1", "gemini")
+        socket = AsyncMock()
+        client._gemini_session = client.ws = socket
+        client._gemini_context_manager = AsyncMock()
+        client._on_connection_attached()
+    host.session = client
+    connection = client.ws
+    host.is_active = True
+    epoch = host._asr_session_epoch
+    await host._handle_independent_asr_activity(
+        SpeechActivityEvent.SPEECH_STARTED, epoch
+    )
+    await host._handle_independent_asr_endpoint(epoch)
+    assert host._asr_runtime.pending_transcript_turn_tokens()
+    runtime = SimpleNamespace(
+        state=ActivationState.WAITING, output_inflight=False, pending_output_bytes=0
+    )
+    host._voice_session_activation_runtime = runtime
+    host._capture_voice_session_activation_generation = lambda: 1
+    closing = asyncio.Event()
+    tick = asyncio.Event()
+    advance = asyncio.Event()
+
+    async def step(_duration):
+        tick.set()
+        await advance.wait()
+        advance.clear()
+
+    scheduler = Mock(wraps=asyncio)
+    scheduler.sleep = step
+    monkeypatch.setattr(live_activation, "asyncio", scheduler)
+    close = client.close
+
+    async def closing_now():
+        closing.set()
+        tick.set()
+        await close()
+
+    client.close = closing_now
+    task = asyncio.create_task(
+        live_activation.park_live(
+            host, client, 1, runtime, client._connection_generation
+        )
+    )
+    try:
+        await asyncio.wait_for(tick.wait(), 1)
+        assert not host._core_voice_session_swap_lock.locked()
+        await host._handle_independent_asr_final("synthetic final", epoch, recognizer)
+        await host._wait_asr_transcript_dispatch_idle()
+        assert not closing.is_set()
+        assert not host._asr_runtime.pending_transcript_turn_tokens()
+        host.handle_input_transcript.assert_awaited_once()
+        if model == "openai":
+            assert str(socket.sent).count("synthetic final") == 1
+        else:
+            socket.send_client_content.assert_awaited_once()
+        # Let parking recheck after the dispatch worker has released this turn
+        # but before the provider has sent its first audio frame.
+        tick.clear()
+        advance.set()
+        await asyncio.wait_for(tick.wait(), 1)
+        assert not closing.is_set() and client.ws is connection
+        if model == "openai":
+            await connection.handle(socket.incoming.get_nowait())
+            assert client.live_reply_pending()
+            await connection.handle(caption("answer", 200, user=False))
+        else:
+            from tests.unit.test_plugin_reply_observation import _event, _dispatch
+
+            await _dispatch(client, socket, _event(text="answer"))
+        assert client.is_active_response()
+        assert client.live_reply_pending()
+        if model == "openai":
+            after_output = connection.dialogue.deadline + 1
+            connection.dialogue.clock = lambda: after_output
+            await connection.dialogue.settle()
+        else:
+            await _dispatch(client, socket, _event(complete=True))
+            client._ai_recent_activity_time = 0.0
+        assert not client.live_reply_pending()
+        advance.set()
+        await asyncio.wait_for(task, 1)
+        assert closing.is_set() and client.waiting_for_voice_activation
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["stalled", "submitted", "wrong_route", "game", "idle", "abandoned"]
+)
+async def test_live_asr_parking_wait_is_owned_and_bounded(monkeypatch, case):
+    from dataclasses import replace
+
+    from main_logic.core import live_activation
+    from main_logic.voice_input.activation import ActivationState
+    from main_logic.voice_turn.contracts import VoiceTurnToken
+    from tests.support.asr_fakes import _Runtime
+    from tests.support.core_asr_harness import _install_ready_lifecycle
+
+    host = _Runtime()
+    _install_ready_lifecycle(host, "glm")
+    client, socket = await open_client(monkeypatch)
+    host.session = client
+    gate = SimpleNamespace(
+        state=ActivationState.WAITING, output_inflight=False, pending_output_bytes=0
+    )
+    host._voice_session_activation_runtime = gate
+    host._capture_voice_session_activation_generation = lambda: 1
+    token = host._capture_ingress_token()
+    if case == "wrong_route":
+        token = replace(token, route_generation=token.route_generation + 1)
+    if case == "game":
+        host._voice_lease_owner = "game"
+    owed = {VoiceTurnToken(ingress=token, turn_id=1)} if case != "idle" else set()
+    host._asr_runtime.pending_transcript_turn_tokens = lambda: frozenset(owed)
+    time = [0.0]
+    waits = []
+    bound = live_activation._REPLY_STALL_SECONDS
+
+    async def step(_duration):
+        waits.append(time[0])
+        assert not host._core_voice_session_swap_lock.locked()
+        assert len(waits) <= 2
+        if case == "abandoned":
+            owed.clear()
+            time[0] = 1.0
+        elif case == "submitted" and len(waits) == 1:
+            time[0] = bound - 1
+            await client.submit_external_voice_turn(
+                "synthetic final", turn_id="asr-0-1"
+            )
+            owed.clear()
+        else:
+            time[0] = bound
+
+    scheduler = Mock(wraps=asyncio)
+    scheduler.get_running_loop = lambda: SimpleNamespace(time=lambda: time[0])
+    scheduler.sleep = step
+    monkeypatch.setattr(live_activation, "asyncio", scheduler)
+    try:
+        await live_activation.park_live(
+            host, client, 1, gate, client._connection_generation
+        )
+        assert socket.closed and client.waiting_for_voice_activation
+        if case == "submitted":
+            assert waits == [0.0, bound - 1]
+        elif case in ("stalled", "abandoned"):
+            assert waits == [0.0]
+        else:
+            assert not waits
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["reject", "interrupt", "new_input", "disconnect"])
+async def test_live_external_asr_reservation_expires_without_a_reply(monkeypatch, case):
+    client, socket = await open_client(monkeypatch)
+    try:
+        await client.submit_external_voice_turn("synthetic", turn_id="asr-1")
+        assert client.live_reply_pending()
+        if case == "reject":
+            await client.ws.handle(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "invalid_request_error",
+                        "client_event_id": socket.sent[-1]["event_id"],
+                    },
+                }
+            )
+        elif case == "interrupt":
+            await client.handle_interruption()
+        elif case == "new_input":
+            await client.ws.handle(caption("replacement"))
+        else:
+            await client.close()
+        assert not client.live_reply_pending()
+    finally:
+        await client.close()

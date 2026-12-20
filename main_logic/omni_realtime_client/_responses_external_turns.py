@@ -1049,8 +1049,16 @@ class _ResponseExternalTurnsMixin:
         """Submit external ASR text through the Provider-appropriate path."""
 
         if getattr(self, "_is_openai_live", False) is True:
-            if not turn_id or self.ws is None or not await self.ws.typed_input(text):
+            connection = self.ws
+            epoch = self._turn_epoch
+            if not turn_id or connection is None or not await connection.typed_input(text):
                 raise RuntimeError("Live input unavailable or too long")
+            # A typed Live input gets an append receipt before it has any
+            # output. Bridge the gap to _open_reply without another request.
+            if self.ws is connection:
+                self._live_asr_reply = (
+                    self._connection_generation, epoch, connection.dialogue.input_epoch
+                )
             return
         if self._is_gemini:
             clean = str(text or "").strip()

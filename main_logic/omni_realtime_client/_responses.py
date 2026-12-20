@@ -474,6 +474,14 @@ class _ResponseMixin(
             connection = self.ws
             if connection is None or not connection.current():
                 return False
+            # The first output increments the reply epoch. Cancellation,
+            # rejection or replacement of an input retires its input epoch.
+            if (
+                connection.dialogue.external_input is not None
+                and getattr(self, "_live_asr_reply", None)
+                == (self._connection_generation, self._turn_epoch, connection.dialogue.input_epoch)
+            ):
+                return True
             notice = connection.updates.notice
             return bool(connection.pending) or (notice is not None and not notice.done())
         # Gemini can emit audio after turn_complete. Use the same bounded
