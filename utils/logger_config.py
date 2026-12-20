@@ -1201,17 +1201,17 @@ _HTTPX_FILTER_MARKER = "_neko_httpx_filter_installed"
 
 
 def install_httpx_filter() -> None:
-    """Attach the HTTPX client filter to the ``httpx`` logger once per process.
+    """Filter both host HTTP traffic and libraries that still depend on httpx.
 
     Several services can share one process (launcher merged mode, the plugin
     server embedded in the Agent Server), and each may reach this call; the
     marker keeps a single filter instance so rate-limit state is not split.
     """
-    httpx_logger = logging.getLogger("httpx")
-    if getattr(httpx_logger, _HTTPX_FILTER_MARKER, False):
-        return
-    httpx_logger.addFilter(create_httpx_filter())
-    setattr(httpx_logger, _HTTPX_FILTER_MARKER, True)
+    for name in ("httpx2", "httpx"):
+        httpx_logger = logging.getLogger(name)
+        if not getattr(httpx_logger, _HTTPX_FILTER_MARKER, False):
+            httpx_logger.addFilter(create_httpx_filter())
+            setattr(httpx_logger, _HTTPX_FILTER_MARKER, True)
 
 
 def _ensure_shared_parent_logger(config, service_logger):

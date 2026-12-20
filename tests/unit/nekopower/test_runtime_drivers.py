@@ -225,7 +225,7 @@ async def test_side_ask_refuses_private_transcripts_before_selecting_a_model(tmp
 async def test_transcript_receipt_controls_console_and_task_feedback(monkeypatch, tmp_path):
     import threading
 
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
 
     from app.agent_server.api_console import TOKEN_HEADER, build_console_router

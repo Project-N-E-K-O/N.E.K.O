@@ -227,7 +227,7 @@ async def _minimax_sse_synthesize(
 
 def minimax_tts_worker(request_queue, response_queue, audio_api_key, voice_id, base_url=None):
     """MiniMax TTS worker — per-sentence synthesis, HTTP SSE streaming audio output."""
-    import httpx
+    import httpx2 as httpx
 
     async def setup(response_queue):
         api_url = _get_minimax_tts_http_url(base_url)

@@ -15,7 +15,7 @@ import logging
 from queue import Queue
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from config import TOOL_SERVER_PORT

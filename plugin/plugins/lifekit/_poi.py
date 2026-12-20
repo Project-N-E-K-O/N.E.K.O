@@ -8,7 +8,7 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
-import httpx
+import httpx2 as httpx
 
 from ._coordinates import gcj02_to_wgs84, wgs84_to_gcj02
 from ._geodesy import haversine_km

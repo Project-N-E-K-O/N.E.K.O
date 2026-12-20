@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 from urllib.parse import parse_qs
 
-import httpx
+import httpx2 as httpx
 
 BASE = "https://servers.test"
 

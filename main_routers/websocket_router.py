@@ -39,6 +39,7 @@ import asyncio
 import time
 from contextlib import nullcontext
 
+from config.ws_events import WsEventType
 from utils.conversation_settings_constants import (
     normalize_independent_asr_provider_preference_handshake,
 )
@@ -136,8 +137,9 @@ async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previo
                 previous.pop("pending", None)
                 if timestamp <= previous.get("timestamp", 0):
                     continue
-                await websocket.send_json({"type": "reviewed_input_activity",
-                                           "lanlan_name": lanlan_name, "timestamp": timestamp})
+                await websocket.send_json(WsEventType.REVIEWED_INPUT_ACTIVITY.frame(
+                    lanlan_name=lanlan_name, timestamp=timestamp,
+                ))
                 previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
     except asyncio.CancelledError:
         raise
@@ -169,8 +171,9 @@ async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_nam
                 previous["task"] = asyncio.create_task(_flush_reviewed_input_activity(websocket, manager, lanlan_name, previous))
             return
         previous.pop("pending", None)
-        await websocket.send_json({"type": "reviewed_input_activity",
-                                   "lanlan_name": lanlan_name, "timestamp": timestamp})
+        await websocket.send_json(WsEventType.REVIEWED_INPUT_ACTIVITY.frame(
+            lanlan_name=lanlan_name, timestamp=timestamp,
+        ))
         previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
 
 
@@ -332,8 +335,8 @@ async def _dispatch_voice_identity_control(manager, websocket, message: dict, *,
         details = {"event": message.get("event"), "request_id": message.get("request_id"),
                    "ok": False, "reason": "preview_owner_changed"}
     try:
-        await websocket.send_text(json.dumps({"type": "status", "message": json.dumps({
-            "code": "VOICE_IDENTITY_CONTROL_RESULT", "details": details})}))
+        await websocket.send_text(json.dumps(WsEventType.STATUS.frame(message=json.dumps({
+            "code": "VOICE_IDENTITY_CONTROL_RESULT", "details": details}))))
     except Exception:
         if details.get("token"):
             from main_logic.voice_input.preview import preview_isolation_registry
@@ -426,13 +429,12 @@ async def _decline_ordinary_input_for_theater(websocket, lanlan_name: str, input
     """
     logger.info("[%s] theater session active: declining ordinary %s input", lanlan_name, input_type)
     try:
-        await websocket.send_text(json.dumps({
-            "type": "status",
-            "message": json.dumps({
+        await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
+            message=json.dumps({
                 "code": "THEATER_SESSION_ACTIVE",
                 "details": {"reason": "theater_session_active", "input_type": input_type},
             }),
-        }))
+        )))
     except Exception as exc:
         logger.debug("[%s] theater input decline notice failed: %s", lanlan_name, exc)
 
@@ -785,10 +787,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 current_catgirl, switch_revision = await current_catgirl_switch_snapshot(_config_manager)
                 if current_catgirl in session_manager:
                     # Redirect only to the committed role, never an arbitrary live session.
-                    await websocket.send_text(json.dumps({
-                        "type": "catgirl_switched", "new_catgirl": current_catgirl,
-                        "old_catgirl": lanlan_name, "switch_revision": switch_revision,
-                    }))
+                    await websocket.send_text(json.dumps(WsEventType.CATGIRL_SWITCHED.frame(
+                        new_catgirl=current_catgirl,
+                        old_catgirl=lanlan_name, switch_revision=switch_revision,
+                    )))
                     logger.info(f"已通知前端切换到正确的角色: {current_catgirl}")
                     # Briefly allow client message handling so onclose cannot precede onmessage.
                     await asyncio.sleep(0.5)
@@ -1149,9 +1151,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 try:
                     await websocket.send_text(
                         json.dumps(
-                            {
-                                "type": "status",
-                                "message": json.dumps(
+                            WsEventType.STATUS.frame(
+                                message=json.dumps(
                                     {
                                         "code": "VOICE_INPUT_CONTROL_REJECTED",
                                         "details": {
@@ -1159,7 +1160,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                                         },
                                     }
                                 ),
-                            }
+                            )
                         )
                     )
                 except Exception:
@@ -1241,7 +1242,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     continue
                 readonly_action = message.get("action")
                 if readonly_action == "ping":
-                    await websocket.send_text(json.dumps({"type": "pong"}))
+                    await websocket.send_text(json.dumps(WsEventType.PONG.frame()))
                 elif readonly_action == "telemetry":
                     _handle_ws_telemetry(message, lanlan_name=lanlan_name)
                 elif readonly_action == "reply_tail_capabilities":
@@ -1327,10 +1328,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # wrongly tells the window that just acquired the character it is leaving. Use send_status's
                 # format so frontend localization follows the same status path.
                 try:
-                    await websocket.send_text(json.dumps({
-                        "type": "status",
-                        "message": json.dumps({"code": "CHARACTER_SWITCHING_TERMINAL", "details": {"name": lanlan_name}}),
-                    }))
+                    await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
+                        message=json.dumps({"code": "CHARACTER_SWITCHING_TERMINAL", "details": {"name": lanlan_name}}),
+                    )))
                 except Exception as send_err:
                     logger.debug(f"CHARACTER_SWITCHING_TERMINAL 未能送达旧连接: {send_err}")
                 await websocket.close()
@@ -1596,17 +1596,15 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # for its start timeout.
                         logger.info("[%s] theater session active: declining ordinary voice start", lanlan_name)
                         try:
-                            await websocket.send_text(json.dumps({
-                                "type": "session_failed",
-                                "input_mode": "audio",
-                            }))
-                            await websocket.send_text(json.dumps({
-                                "type": "status",
-                                "message": json.dumps({
+                            await websocket.send_text(json.dumps(WsEventType.SESSION_FAILED.frame(
+                                input_mode="audio",
+                            )))
+                            await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
+                                message=json.dumps({
                                     "code": "THEATER_SESSION_ACTIVE",
                                     "details": {"reason": "theater_session_active"},
                                 }),
-                            }))
+                            )))
                         except Exception as exc:
                             logger.debug("[%s] theater voice decline notice failed: %s", lanlan_name, exc)
                         continue
@@ -2084,7 +2082,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
             elif action == "ping":
                 # Heartbeat keepalive: reply pong.
-                await websocket.send_text(json.dumps({"type": "pong"}))
+                await websocket.send_text(json.dumps(WsEventType.PONG.frame()))
                 # logger.debug(f"Received heartbeat ping; replied pong")
 
             elif action == "language_update":

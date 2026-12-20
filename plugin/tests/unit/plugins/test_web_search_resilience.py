@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.plugins import web_search

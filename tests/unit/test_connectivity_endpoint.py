@@ -18,7 +18,7 @@ import ssl
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 import main_routers.config_router as config_router

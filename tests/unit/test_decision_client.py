@@ -2153,7 +2153,7 @@ def _core_config_router_for_workspace(monkeypatch):
     monkeypatch.setattr(core_config, "ensure_default_yui_voice_for_free_api", _noop)
     monkeypatch.setattr(core_config, "_auto_resolve_provider_urls_for_save", _noop)
 
-    import httpx
+    import httpx2 as httpx
 
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
     return core_config

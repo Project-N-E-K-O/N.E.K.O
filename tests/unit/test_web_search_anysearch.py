@@ -3,7 +3,7 @@
 import asyncio
 import json
 
-import httpx
+import httpx2 as httpx
 
 from plugin.plugins.web_search import (
     _ANYSEARCH_SEARCH_URL,

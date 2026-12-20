@@ -2,7 +2,7 @@ import asyncio
 import base64
 import logging
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from utils.logger_config import (
@@ -149,8 +149,9 @@ def test_visit_actions_stay_visible(url):
 
 
 @pytest.mark.unit
-def test_install_httpx_filter_is_idempotent(monkeypatch):
-    httpx_logger = logging.getLogger("httpx")
+@pytest.mark.parametrize("logger_name", ["httpx2", "httpx"])
+def test_install_httpx_filter_is_idempotent(monkeypatch, logger_name):
+    httpx_logger = logging.getLogger(logger_name)
     monkeypatch.setattr(httpx_logger, "filters", [])
     # setattr (not delattr) so the marker is removed again on undo when absent.
     monkeypatch.setattr(httpx_logger, "_neko_httpx_filter_installed", False, raising=False)
@@ -176,7 +177,7 @@ def test_install_httpx_filter_redacts_real_httpx_credentials_and_preserves_query
     monkeypatch,
     request,
 ):
-    httpx_logger = logging.getLogger("httpx")
+    httpx_logger = logging.getLogger(httpx.__name__)
     monkeypatch.setattr(httpx_logger, "filters", [])
     monkeypatch.setattr(httpx_logger, "handlers", [])
     monkeypatch.setattr(httpx_logger, "propagate", False)

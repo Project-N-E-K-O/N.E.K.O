@@ -434,7 +434,7 @@ async def _test_vllm_omni_ws_handshake(url: str, api_key: str) -> dict:
 
 
 async def _test_doubao_tts_connectivity(url: str, api_key: str, model: str = "", voice_id: str = "") -> dict:
-    import httpx
+    import httpx2 as httpx
     from utils.doubao_tts import (
         DoubaoTtsError,
         build_doubao_tts_payload,
@@ -483,7 +483,7 @@ async def _test_doubao_tts_connectivity(url: str, api_key: str, model: str = "",
 
 
 async def _test_qwen_token_plan_tts_connectivity(url: str, api_key: str, model: str = "", voice_id: str = "") -> dict:
-    import httpx
+    import httpx2 as httpx
     from utils.qwen_token_plan_tts import (
         QwenTokenPlanTtsError,
         build_qwen_token_plan_tts_payload,
@@ -549,7 +549,7 @@ async def _test_openai_tts_connectivity(
 ) -> dict:
     """Probe the speech endpoint instead of an unrelated chat completion."""
 
-    import httpx
+    import httpx2 as httpx
     from utils.openai_tts import (
         OpenAITtsConfigError,
         build_openai_tts_payload,
@@ -646,7 +646,7 @@ async def _test_decision_endpoint(
     dialect: str = "",
 ) -> dict:
     """Test a native Decisions API endpoint with a minimal single-question probe."""
-    import httpx
+    import httpx2 as httpx
     from utils.decision_client import (
         BoolQuestion,
         DecisionClient,

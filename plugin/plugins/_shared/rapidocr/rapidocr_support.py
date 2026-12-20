@@ -5,7 +5,7 @@ import sys
 import types as _types
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from utils.config_manager import get_config_manager
 

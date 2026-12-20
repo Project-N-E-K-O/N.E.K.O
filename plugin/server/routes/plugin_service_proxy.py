@@ -22,7 +22,7 @@ from starlette.requests import ClientDisconnect
 from utils.host_origin_guard import _canonicalize_hostname
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2 as httpx
 
 from plugin.core.service_proxy_registry import (
     DEFAULT_CONNECT_TIMEOUT,
@@ -587,7 +587,7 @@ class _ManagedProxyStreamingResponse(StreamingResponse):
 
 
 async def _proxy_http_request(request: Request, plugin_id: str, path: str) -> Response:
-    import httpx
+    import httpx2 as httpx
 
     method = request.method.upper()
     if method in {"GET", "HEAD", "OPTIONS"}:

@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import httpx
+import httpx2 as httpx
 
 from tests.unit.test_voice_management_service import Adapter
 from tests.unit.test_voice_management_storage import MemoryVoiceManager

@@ -16,7 +16,7 @@ import asyncio
 import ssl
 import threading
 import time
-import httpx
+import httpx2 as httpx
 import random
 import re
 from typing import List, Dict, Any, Optional, Union

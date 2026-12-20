@@ -435,7 +435,7 @@ def no_sibling_services(monkeypatch):
     Opt in with ``pytestmark = pytest.mark.usefixtures("no_sibling_services")``;
     not for tests that start one of the two servers themselves.
     """
-    import httpx
+    import httpx2 as httpx
 
     import config
 

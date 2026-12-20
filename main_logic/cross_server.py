@@ -41,7 +41,7 @@ from config import (
 from datetime import datetime
 import json
 import re
-import httpx
+import httpx2 as httpx
 from utils.frontend_utils import replace_blank, is_only_punctuation
 from utils.internal_http_client import get_internal_http_client
 from utils.language_utils import is_supported_language_code

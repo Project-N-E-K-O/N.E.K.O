@@ -121,7 +121,7 @@ def test_source_repair_reserves_and_cancels_without_side_effects(setup):
 @pytest.mark.asyncio
 async def test_lost_actual_start_receipt_can_cancel_and_retire_the_matching_worker(monkeypatch, tmp_path):
     import asyncio
-    import httpx
+    import httpx2 as httpx
     from main_logic.voice_identity_service import resource_manager as rm
     entered, retired = asyncio.Event(), asyncio.Event()
     calls = []

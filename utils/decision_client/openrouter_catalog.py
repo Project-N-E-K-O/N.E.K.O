@@ -34,7 +34,7 @@ import asyncio
 import time
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from utils.logger_config import get_module_logger
 

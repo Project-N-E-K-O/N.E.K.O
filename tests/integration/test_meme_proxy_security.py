@@ -1,5 +1,5 @@
 import pytest
-import httpx
+import httpx2 as httpx
 import asyncio
 import os
 import sys
@@ -41,13 +41,13 @@ async def test_meme_proxy_host_validation():
 
     # Case 1: allowed exact domain.
     url_ok = "https://i.imgflip.com/test.jpg"
-    with patch("httpx.AsyncClient.stream", side_effect=create_mock_stream(200, {"Content-Type": "image/jpeg"}, b"fake-image")):
+    with patch("httpx2.AsyncClient.stream", side_effect=create_mock_stream(200, {"Content-Type": "image/jpeg"}, b"fake-image")):
         response = await proxy_meme_image(url_ok)
         assert response.status_code == 200
         
     # Case 2: allowed subdomain via suffix matching.
     url_sub_ok = "https://sub.fabiaoqing.com/test.jpg"
-    with patch("httpx.AsyncClient.stream", side_effect=create_mock_stream(200, {"Content-Type": "image/png"}, b"fake-image")):
+    with patch("httpx2.AsyncClient.stream", side_effect=create_mock_stream(200, {"Content-Type": "image/png"}, b"fake-image")):
         response = await proxy_meme_image(url_sub_ok)
         assert response.status_code == 200
 
@@ -89,7 +89,7 @@ async def test_meme_proxy_redirect_safety():
     async def mock_stream_evil(*args, **kwargs):
         yield mock_resp_evil
         
-    with patch("httpx.AsyncClient.stream", side_effect=[mock_stream_302(), mock_stream_evil()]) as mock_stream:
+    with patch("httpx2.AsyncClient.stream", side_effect=[mock_stream_302(), mock_stream_evil()]) as mock_stream:
         response = await proxy_meme_image(url_trigger)
         # Block before second request, returning 403.
         assert response.status_code == 403
@@ -111,7 +111,7 @@ async def test_meme_proxy_content_type_filtering():
     async def mock_stream_html(*args, **kwargs):
         yield mock_resp_html
         
-    with patch("httpx.AsyncClient.stream", side_effect=mock_stream_html):
+    with patch("httpx2.AsyncClient.stream", side_effect=mock_stream_html):
         response = await proxy_meme_image(url)
         # Return 403 for disallowed content type.
         assert response.status_code == 403

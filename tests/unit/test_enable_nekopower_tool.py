@@ -20,7 +20,7 @@ import os
 import re
 import time
 
-import httpx
+import httpx2 as httpx
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 

@@ -15,7 +15,7 @@ import tempfile
 import time
 from urllib.parse import quote, urljoin
 
-import httpx
+import httpx2 as httpx
 
 from plugin.utils.github_auth import github_headers as _github_headers
 from plugin.utils.github_release import (
@@ -997,7 +997,7 @@ def _quiet_release_lookup(api_url: str) -> Iterator[None]:
             and args[3] == 404
         )
 
-    logger = logging.getLogger("httpx")
+    logger = logging.getLogger("httpx2")
     logger.addFilter(keep_record)
     try:
         yield

@@ -5,7 +5,7 @@ import asyncio
 import datetime as dt
 import json
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.nekobox import keys as keys_module

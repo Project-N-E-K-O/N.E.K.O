@@ -6,7 +6,7 @@ import threading
 from queue import Queue
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 from starlette.requests import Request
 

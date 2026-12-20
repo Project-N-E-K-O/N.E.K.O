@@ -9,7 +9,7 @@ from urllib.parse import quote
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
-import httpx
+import httpx2 as httpx
 import pytest
 import pytest_asyncio
 

@@ -23,7 +23,7 @@ import threading
 import time
 from urllib.parse import urlencode
 
-import httpx
+import httpx2 as httpx
 import uvicorn
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization

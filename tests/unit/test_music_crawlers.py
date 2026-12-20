@@ -5,7 +5,7 @@ import asyncio
 import json
 from unittest.mock import patch, MagicMock, AsyncMock
 from typing import List, Dict, Any
-import httpx
+import httpx2 as httpx
 
 # Add the project root to sys.path so utils can be imported.
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))

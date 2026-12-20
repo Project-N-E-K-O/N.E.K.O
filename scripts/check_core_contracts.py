@@ -185,6 +185,8 @@ SESSION_COLLABORATOR_OWNER_SUBMODULES = (
     "_collaborator",
     "proactive_context",
     "proactive_stream",
+    "callback_delivery",
+    "callback_voice",
     "session_renewal",
     "live_swap",
     "session_start_guard",

@@ -390,7 +390,7 @@ class FetchedPage:
 
 async def _request_once(client: Any, parts: SplitResult, proxied: bool) -> Any:
     """Open one GET without following redirects; returns the streaming response."""
-    import httpx
+    import httpx2 as httpx
 
     host = parts.hostname or ""
     port = parts.port or (443 if parts.scheme == "https" else 80)
@@ -414,7 +414,7 @@ class ProxyRequired(ToolError):
 
 async def fetch_page(raw_url: str, *, skip_proxied: bool = False) -> FetchedPage:
     """Fetch a page, optionally declining a proxy route without changing it."""
-    import httpx
+    import httpx2 as httpx
 
     from utils.http_client import ensure_user_agent
 

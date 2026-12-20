@@ -127,7 +127,7 @@ def _require_isolated_environment(root: Path) -> None:
 
 
 async def _wait_for_health(ports: dict[str, int], tasks: dict[str, asyncio.Task], instance_id: str) -> None:
-    import httpx
+    import httpx2 as httpx
 
     deadline = time.perf_counter() + READY_TIMEOUT_SECONDS
     expected = {"memory": ports["memory"], "main": ports["main"]}

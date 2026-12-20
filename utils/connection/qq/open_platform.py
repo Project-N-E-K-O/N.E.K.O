@@ -12,7 +12,7 @@ from collections import deque
 from typing import Any, Callable, Literal, Optional
 
 import re as _re
-import httpx
+import httpx2 as httpx
 import websockets
 
 from ..base import ConnectionBase, OutboundNotSentError

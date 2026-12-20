@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_routers import characters_router, shared_state

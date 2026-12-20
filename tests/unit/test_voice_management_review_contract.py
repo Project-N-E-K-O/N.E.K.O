@@ -3,7 +3,7 @@
 import json
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.unit.test_voice_management_providers import ConfigSnapshot, transport  # noqa: F401

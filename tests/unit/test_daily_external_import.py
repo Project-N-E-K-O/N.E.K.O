@@ -1094,7 +1094,7 @@ def _retry_harness(monkeypatch, outcomes):
 @pytest.mark.asyncio
 async def test_parse_retry_cap_keeps_transport_retries(monkeypatch):
     """parse_max_retries=1 stops after one malformed reply but still retries a connection error."""
-    import httpx
+    import httpx2 as httpx
     from openai import APIConnectionError
 
     error = APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1"))
@@ -1131,7 +1131,7 @@ async def test_daily_transport_failure_is_not_split(monkeypatch):
 @pytest.mark.asyncio
 async def test_retry_wrapper_reports_failure_reason(monkeypatch):
     """failure_info tells parse failures apart from transport failures."""
-    import httpx
+    import httpx2 as httpx
     from openai import APIConnectionError
 
     store, _calls = _retry_harness(monkeypatch, ["{not json"])
@@ -1153,7 +1153,7 @@ async def test_retry_wrapper_reports_failure_reason(monkeypatch):
 @pytest.mark.asyncio
 async def test_retry_wrapper_runs_before_attempt_hook_for_every_attempt(monkeypatch):
     """The pacing hook runs before each provider attempt, including transport retries."""
-    import httpx
+    import httpx2 as httpx
     from openai import APIConnectionError
 
     error = APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1"))

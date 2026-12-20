@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 
-import httpx
+import httpx2 as httpx
 from portalocker.exceptions import LockException
 
 from services.proactive_feedback import host

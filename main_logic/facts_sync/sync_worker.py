@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from main_logic import client_registration
 from services.chat_sync import host as _chat_sync_host

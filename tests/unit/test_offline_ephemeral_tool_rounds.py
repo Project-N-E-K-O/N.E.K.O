@@ -15,7 +15,7 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
-import httpx
+import httpx2 as httpx
 import pytest
 from openai import APIConnectionError
 

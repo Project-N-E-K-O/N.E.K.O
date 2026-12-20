@@ -6312,6 +6312,8 @@ async def test_synced_delete_cancel_during_successful_finalize_publishes_fallbac
     assert name not in stored["猫娘"]
     socket.send_text.assert_awaited_once()
     frame = json.loads(socket.send_text.await_args.args[0])
+    assert list(frame) == ["type", "old_catgirl", "new_catgirl", "switch_revision"]
+    assert frame["type"] == "catgirl_switched"
     assert (frame["old_catgirl"], frame["new_catgirl"]) == (name, fallback)
     assert frame["switch_revision"] == crud._catgirl_switch_revision > 71
     assert crud._catgirl_switch_revision_target == fallback
@@ -6493,6 +6495,8 @@ async def test_current_rename_cancel_after_finalize_notifies_all_pages_before_pr
         for socket in (old_socket, watcher_socket, reconnected_watcher_socket):
             socket.send_text.assert_awaited_once()
             frame = json.loads(socket.send_text.await_args.args[0])
+            assert list(frame) == ["type", "new_catgirl", "old_catgirl", "switch_revision"]
+            assert frame["type"] == "catgirl_switched"
             assert (frame["old_catgirl"], frame["new_catgirl"]) == ("Old", "New")
             assert frame["switch_revision"] == crud._catgirl_switch_revision
 

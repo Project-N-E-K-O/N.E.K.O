@@ -640,7 +640,7 @@ async def test_a_direct_request_is_checked_and_pinned_whatever_the_environment_s
             return "127.0.0.1"
 
         monkeypatch.setattr(web, "resolve_public", checked_address)
-        import httpx
+        import httpx2 as httpx
 
         build_context = httpx.create_ssl_context
         context_options: list[dict] = []

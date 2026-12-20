@@ -14,7 +14,7 @@ import sys
 import threading
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
@@ -263,6 +263,10 @@ async def test_production_history_notifier_routes_only_exact_local_character_uid
         await runtime.history_changed(UID)
         await runtime.history_changed(OTHER_UID)
         assert sent == [{"type": "chat_sync_history_changed", "characterSyncId": UID, "memoryEditedName": "Synthetic"}]
+        with monkeypatch.context() as local:
+            local.setattr(runtime, "recent_memory", None)
+            await runtime.history_changed(UID)
+        assert sent[1:] == [{"type": "chat_sync_history_changed", "characterSyncId": UID}]
         assert await runtime.current_character_uid_provider() == UID
         character_data["当前猫娘"] = "Other"
         assert await runtime.current_character_uid_provider() == OTHER_UID

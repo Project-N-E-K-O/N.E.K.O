@@ -417,7 +417,7 @@ def test_store_io_error_is_a_retryable_read_failure(manager):
 
 async def _get(path: str):
     from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
+    from httpx2 import ASGITransport, AsyncClient
 
     from plugin.server.routes import plugin_permissions as routes
 
@@ -2414,7 +2414,7 @@ def test_current_source_refreshes_external_writer_and_avoids_stale_snapshot_cach
 
 @pytest.mark.asyncio
 async def test_p1_16_put_master_switch_serializes_with_plugin_operation_lock():
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
     from plugin.server.application.plugins.operation_lock import plugin_operation_lock
     from plugin.server.infrastructure import mutation_auth

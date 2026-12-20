@@ -1429,7 +1429,7 @@ async def test_release_storage_startup_barrier_compensates_ambiguous_continue_ca
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_memory_server_continue_startup_preserves_409_blocking_payload():
-    import httpx
+    import httpx2 as httpx
     from app import main_server
 
     payload = {

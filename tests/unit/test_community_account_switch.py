@@ -9,7 +9,7 @@ import re
 import time
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 import main_routers.card_drop_router as C

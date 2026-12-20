@@ -13,7 +13,7 @@ import zipfile
 
 import pytest
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 from plugin.neko_plugin_cli.public import pack_plugin
 from plugin.server.application.plugin_cli import service as plugin_cli_service

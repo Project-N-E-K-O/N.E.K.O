@@ -994,7 +994,7 @@ async def test_replay_waits_for_live_enqueue_to_register_its_task(tmp_path, monk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("initial_failure", [None, "held", "connect"], ids=["ready", "held", "connect"])
 async def test_explicit_replay_reads_the_published_rename(tmp_path, monkeypatch, initial_failure):
-    import httpx
+    import httpx2 as httpx
 
     from app.memory_server import outbox_infra, runtime
     from main_routers.characters_router.notify import notify_memory_server_outbox_replay
@@ -1041,7 +1041,7 @@ async def test_explicit_replay_reads_the_published_rename(tmp_path, monkeypatch,
     ids=["abort", "rollback", "incomplete-rollback"],
 )
 async def test_lifecycle_recovery_replays_outbox_when_reload_fails(tmp_path, monkeypatch, rollback, failed_restore):
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
 
     from app.memory_server import outbox_infra, review, runtime

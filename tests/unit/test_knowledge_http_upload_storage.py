@@ -4,7 +4,7 @@ import asyncio
 import errno
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 

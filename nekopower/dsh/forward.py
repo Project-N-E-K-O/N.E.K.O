@@ -340,7 +340,7 @@ class ModelForwarder:
     async def _http(self) -> Any:
         async with self._client_lock:
             if self._client is None:
-                import httpx
+                import httpx2 as httpx
 
                 from utils.http.pool_utils import (
                     DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
@@ -413,7 +413,7 @@ class ModelForwarder:
     async def _forward(
         self, route: Route, url: str, headers: dict[str, str], body: dict[str, Any], streamed: bool, send: Send
     ) -> None:
-        import httpx
+        import httpx2 as httpx
 
         from config.nekopower_settings import DSH_FORWARD_CONNECT_SECONDS
 

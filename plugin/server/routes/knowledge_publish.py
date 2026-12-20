@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing, suppress
+from contextlib import asynccontextmanager, suppress
 import hashlib
 import json
 from pathlib import Path
@@ -14,7 +14,7 @@ import tempfile
 from uuid import UUID
 from urllib.parse import urlparse
 
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
@@ -62,6 +62,17 @@ async def _thread(call, *args, _cleanup=None, **kwargs):
         except Exception:
             pass
         raise
+
+
+@asynccontextmanager
+async def _upload_source(path: Path):
+    # HTTPX2 can finalize a partially consumed iterator after an early reply.
+    # Only the publication task owns the file and closes it before rmtree.
+    stream = await _thread(path.open, "rb", _cleanup=lambda stream: stream.close())
+    try:
+        yield stream
+    finally:
+        await _thread(stream.close)
 
 
 def _safe_market_base(base: str) -> bool:
@@ -284,14 +295,10 @@ async def _publish_owned(data: dict):
             prefix += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{data["artifact_id"]}.neko-knowledge.zip"\r\nContent-Type: application/zip\r\n\r\n').encode()
             suffix = f"\r\n--{boundary}--\r\n".encode()
 
-            async def body():
+            async def body(stream):
                 yield prefix
-                stream = await _thread(path.open, "rb", _cleanup=lambda stream: stream.close())
-                try:
-                    while block := await _thread(stream.read, 64 * 1024):
-                        yield block
-                finally:
-                    await _thread(stream.close)
+                while block := await _thread(stream.read, 64 * 1024):
+                    yield block
                 yield suffix
 
             # Credentials only go to the configured market and are never
@@ -299,16 +306,14 @@ async def _publish_owned(data: dict):
             headers = {"Authorization": "Bearer " + credentials["access_token"],
                        "Content-Type": f"multipart/form-data; boundary={boundary}",
                        "Content-Length": str(len(prefix) + checked.size + len(suffix))}
-            # An early upstream response may leave the body iterator suspended
-            # with an open file. Close it explicitly before reclaiming scratch.
             # Public HTTPS follows normal environment proxy/NO_PROXY rules.
             # Loopback and LAN markets stay direct, matching subscription
             # downloads, but keep the user's configured CA trust.
             async with (
-                aclosing(body()) as upload,
+                _upload_source(path) as source,
                 _market_client(base, timeout=180.0) as market_client,
             ):
-                async with market_client.stream("PUT" if update else "POST", url, content=upload, headers=headers) as response:
+                async with market_client.stream("PUT" if update else "POST", url, content=body(source), headers=headers) as response:
                     if response.status_code == 401:
                         await _thread(_expire_rejected_market_user, credentials)
                         return _failure("market_auth_required", 401)

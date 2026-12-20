@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 import zipfile
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 

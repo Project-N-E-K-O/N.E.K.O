@@ -20,7 +20,7 @@ import binascii
 import os
 from pathlib import Path
 from urllib.parse import quote
-import httpx
+import httpx2 as httpx
 from fastapi import Request
 from utils.character_name import validate_character_name
 from utils.cloudsave_runtime import MaintenanceModeError

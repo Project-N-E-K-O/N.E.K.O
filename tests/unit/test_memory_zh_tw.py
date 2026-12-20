@@ -1335,7 +1335,7 @@ async def test_new_dialog_reenters_restored_locale_for_nested_renderers(monkeypa
 async def test_new_dialog_locale_order_precedes_summary_wait(monkeypatch, tmp_path, republished):
     from unittest.mock import AsyncMock
 
-    import httpx
+    import httpx2 as httpx
 
     from app.memory_server import locale_state, review, routes, runtime
 
