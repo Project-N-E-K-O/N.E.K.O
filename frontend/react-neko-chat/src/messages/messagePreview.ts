@@ -74,8 +74,9 @@ export function spokenWords(text: string, streaming = false): string {
  * words, and then once. Join both with this, the message first.
  */
 export function joinPreview(texts: string[], separator: string): string {
-  const words = texts.filter((text) => text !== writtenInChat());
-  return (words.length ? words : texts.slice(0, 1)).join(separator);
+  const said = texts.filter((text) => text.trim());
+  const words = said.filter((text) => text !== writtenInChat());
+  return (words.length ? words : said.slice(0, 1)).join(separator);
 }
 
 export function extractBlockPreviewParts(
