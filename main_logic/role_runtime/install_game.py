@@ -258,6 +258,8 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
             if label and same_turn():
                 await manager.send_status(label)
 
+    controller = action_confirm.Controller(manager)
+
     async def confirm(key, apply):
         identity = profile(owner)
 
@@ -269,7 +271,7 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
             return prompt
 
         def valid():
-            return current() and profile(owner) == identity
+            return current() and controller.current(manager) and profile(owner) == identity
 
         async def execute():
             if not valid() or not ticket.claim():
@@ -283,7 +285,7 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
 
         prompt = await asyncio.to_thread(question)
         return valid() and action_confirm.offer(
-            owner, prompt, execute, current=valid, on_unavailable=interrupted,
+            owner, prompt, execute, current=valid, on_unavailable=interrupted, controller=controller,
         )
 
     local = hint in ("pause", "resume")
@@ -310,13 +312,13 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
 
                 def same_choice():
                     # A changed render language can still report this write.
-                    return same_match() and games.choice is selection
+                    return same_match() and controller.current(manager) and games.choice is selection
 
                 if selection is not None:
                     await _notice(manager, "hintChoice", same_choice)
                     if selection.pending is not None:
                         await asyncio.shield(selection.pending)
-                    if selection.disabled is not None:
+                    if selection.saved:
                         return True
                 await _notice(manager, "hintNotSaved", same_choice)
                 return False

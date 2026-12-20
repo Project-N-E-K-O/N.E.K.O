@@ -59,6 +59,7 @@ _AUTOMATIC_HINTS = {
 class _Choice:
     match: tuple
     disabled: bool | None = None
+    saved: bool = False
     pending: asyncio.Task | None = None
 
 
@@ -95,10 +96,14 @@ def choice(owner, state, *, change: bool | None = None, current=None) -> _Choice
         try:
             if previous is not None:
                 await asyncio.shield(previous)
-            if change is None:
-                result.disabled = await asyncio.to_thread(game_hint_preferences.read, identity, game)
-            elif current() and await asyncio.to_thread(game_hint_preferences.set, identity, game, change):
+            if change is None or not current():
+                # A superseded request never attempted a write. Recover the actual
+                # preference after prior writes, without acknowledging this request.
+                if games.choice is result:
+                    result.disabled = await asyncio.to_thread(game_hint_preferences.read, identity, game)
+            elif await asyncio.to_thread(game_hint_preferences.set, identity, game, change):
                 result.disabled = change
+                result.saved = True
         except Exception:
             pass  # Unavailable storage cannot opt the player into a tutorial.
         finally:

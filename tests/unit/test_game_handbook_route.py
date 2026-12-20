@@ -188,6 +188,88 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
         assert result["line"] == "注意蓄力"
 
 
+@pytest.mark.parametrize("change", ["input", "opted_out", "unreadable", "paused", "renewed", "later", "round", "failed"])
+async def test_queued_hint_change_keeps_the_effective_preference(playing, chat, match, monkeypatch, change):
+    from main_logic import game_hint_preferences
+    from main_logic.role_runtime import game_hint, install_game, install_life
+
+    send, model = playing
+    state = match()
+    manager = chat.manager
+    games = chat.component("games")
+    identity = install_life.profile(chat)
+    disabled = change == "opted_out"
+    disable, restore = "这款游戏以后只陪我玩，不主动讲攻略", "恢复这款游戏的默认提示"
+    started, release = threading.Event(), threading.Event()
+    saved = game_hint_preferences.set
+    writes = []
+
+    def write(profile, game, value):
+        writes.append(value)
+        if len(writes) == 1:
+            # The previous command already reached disk. Its receipt is still in flight.
+            assert saved(profile, game, value)
+            started.set()
+            return release.wait(5)
+        return change != "failed" and saved(profile, game, value)
+
+    monkeypatch.setattr(game_hint_preferences, "set", write)
+    notices = asyncio.Queue()
+    manager.send_status.side_effect = lambda text, **kwargs: notices.put_nowait(text)
+
+    async def approve(text):
+        await send(text)
+        task = asyncio.create_task(answer(chat))
+        assert await asyncio.wait_for(notices.get(), 3) == label("zh-CN", "hintChoice")
+        return task
+
+    later = None
+    try:
+        first = await approve(disable if disabled else restore)
+        assert await asyncio.to_thread(started.wait, 3)
+        assert game_hint_preferences.read(identity, "badminton") is disabled
+        second = await approve(restore if disabled else disable)
+        assert not second.done() and writes == [disabled]
+        if change == "later":
+            later = await approve(disable)
+        elif change == "round":
+            state = match(activation="next")
+            game_hint.choice(chat, state)
+        elif change == "paused":
+            await send("这局别剧透")
+            assert notices.get_nowait() == label("zh-CN", "hintChoice")
+        elif change == "renewed":
+            manager.websocket._neko_action_scope = "renewed"
+        elif change != "failed":
+            if change == "unreadable":
+                monkeypatch.setattr(game_hint_preferences, "read", Mock(return_value=None))
+            await send("你刚才是不是在放水？")
+        latest = games.choice
+    finally:
+        release.set()
+
+    assert await first == "applied"
+    assert await second == "not_taken"
+    if later is not None:
+        assert await later == "applied"
+    if latest.pending is not None:
+        await latest.pending
+    assert games.choice is latest
+    assert writes == ([False, True] if change in ("later", "failed") else [disabled])
+    if change == "failed":
+        assert notices.get_nowait() == label("zh-CN", "hintNotSaved")
+    assert notices.empty()
+    expected = None if change in ("failed", "unreadable") else (disabled or change == "later")
+    assert latest.disabled is expected
+    event = {"kind": "long_aim", "mode": "duel", "aim_duration": 6.1,
+             "currentState": {"game": "badminton", "mode": "duel"}}
+    options, current = await install_game.aim_options(manager, state, event)
+    assert current()
+    facts = options["turn_context"].request_ephemeral().content
+    assert ("badminton.startTutorial.charge" in facts) == (expected is False and change != "paused")
+    assert model.await_count == int(change in ("input", "opted_out", "unreadable"))
+
+
 @pytest.mark.parametrize("entry,outcome", [
     (entry, outcome)
     for entry in ("game", "chat")
