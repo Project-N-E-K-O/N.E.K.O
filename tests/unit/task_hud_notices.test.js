@@ -142,6 +142,17 @@ test('too many sources at once: plugins make room, the disk notice does not', ()
     assert.deepEqual(Array.from(hud._notices, (n) => n.text), ['p0', '磁盘快满了', 'p4', 'p5']);
 });
 
+test('a plugin for which there is no room left is told so, and what waits stays as it was', () => {
+    const { hud } = load();
+    const system = (id) => ({ kind: 'system', id, name: '' });
+    for (const id of ['s0', 's1', 's2', 's3']) assert.equal(hud.showNotice(system(id), id), true);
+    assert.equal(hud.showNotice(WEATHER, '今晚有大风'), false);
+    assert.deepEqual(Array.from(hud._notices, (n) => n.text), ['s0', 's1', 's2', 's3']);
+    // One of their own is still taken: the oldest of those waiting makes room.
+    assert.equal(hud.showNotice(system('s4'), 's4'), true);
+    assert.deepEqual(Array.from(hud._notices, (n) => n.text), ['s0', 's2', 's3', 's4']);
+});
+
 test('the pointer on it, or a bubble busy with something else, stops its time', () => {
     const { hud, view, pass, said } = load();
     hud.showNotice(WEATHER, '今晚有大风');
@@ -177,6 +188,21 @@ test('in the open panel every one has a row, as long as a finished task while th
     pass(20000);
     assert.equal(said().length, 2);
     pass(5500);
+    assert.equal(said().length, 0);
+});
+
+test('in the open panel too, a pointer that never says it left does not keep the rows for ever', () => {
+    const { hud, view, pass, said } = load();
+    hud._activeTasks = [{ id: 'c1', type: 'task_agent', status: 'running', params: {} }];
+    view.open = true;
+    view.held = true;
+    view.setTasks(hud._hudTasksNow());
+    hud.showNotice(WEATHER, '今晚有大风');
+    pass(60000);
+    assert.equal(hud._notices[0].rowLeft, hud.TERMINAL_LINGER_MS);
+    pass(24000);
+    assert.equal(said().length, 1);
+    pass(1500);
     assert.equal(said().length, 0);
 });
 

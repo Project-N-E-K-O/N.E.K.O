@@ -966,8 +966,9 @@
             let s = null, why = 'ask';
             if (st.pinnedKey && (s = seatByKey(st.pinnedKey))) why = 'pin';
             else if (st.hoverKey && (s = seatByKey(st.hoverKey))) why = 'hover';
-            else if ((s = noteSeat())) why = 'note';
+            // 差事办完的那句排在一句话前面：它到点就没了；一句话让出气泡时不计时，等它说完再接着说完
             else if (st.say && (s = seatByKey(st.say.key))) why = 'say';
+            else if ((s = noteSeat())) why = 'note';
             else s = seats.find((x) => askOf(x)) || null;
             if (!s) return null;
             const t = s.unit && s.unit.tasks[0];

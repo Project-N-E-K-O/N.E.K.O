@@ -1818,7 +1818,7 @@ const HUD_NOTICE_KEPT = 4;
 const HUD_NOTICE_POPS = 3;
 const HUD_NOTICE_POPS_MS = 60000;
 const HUD_NOTICE_WAIT_MS = 600000;
-const HUD_NOTICE_HOLD_MAX_MS = 60000;   // 鼠标一直停着也最多留这么久（桌面壳里鼠标去了别的窗口，页面收不到它离开）；看不到的时间不算
+const HUD_NOTICE_HOLD_MAX_MS = 60000;   // 鼠标一直停着也最多停住这么久（桌面壳里鼠标去了别的窗口，页面收不到它离开）；看不到的时间不算
 const HUD_NOTICE_TICK_MS = 250;
 
 // 一句话要多久看得完：汉字、假名、谚文一个算一个，字母算小半个
@@ -1829,7 +1829,7 @@ function hudNoticeSayMs(text) {
 }
 const hudNoticeId = (n) => 'notice:' + n.key;
 
-// source：{ kind: 'plugin' | 'system', id, name }。返回 true 表示收下了（不等于已经露出来）
+// source：{ kind: 'plugin' | 'system', id, name }。返回 true 表示收下了（不等于已经露出来）；排满了、轮不上它就是 false
 window.AgentHUD.showNotice = function (source, text) {
     const said = typeof text === 'string' ? text.trim() : '';
     if (!said || !source || typeof source !== 'object') return false;
@@ -1848,10 +1848,10 @@ window.AgentHUD.showNotice = function (source, text) {
     else if (list[at].speaking) list[at].next = notice;
     else list[at] = notice;
     if (list.length > HUD_NOTICE_KEPT) {
-        // 先挤掉最早的插件那句；程序自己的提醒（磁盘满了）留着
+        // 先挤掉最早的插件那句；程序自己的提醒（磁盘满了）留着。别的都动不得时，挤掉的就是刚来的这一句
         let drop = list.findIndex((n) => !n.speaking && n.kind === 'plugin');
         if (drop < 0) drop = list.findIndex((n) => !n.speaking);
-        if (drop >= 0) list.splice(drop, 1);
+        if (drop >= 0 && list.splice(drop, 1)[0] === notice) return false;
     }
     this._noticeTick();
     if (!this._noticeTimer && this._notices.length) this._noticeTimer = setInterval(() => this._noticeTick(), HUD_NOTICE_TICK_MS);
@@ -1893,7 +1893,9 @@ window.AgentHUD._noticeTick = function () {
             list.forEach((n) => {
                 if (n.next) { Object.assign(n, n.next); }
                 n.speaking = false;
-                if (!counts || view.isContentMode()) return;
+                if (view.isContentMode()) return;
+                n.out += passed;
+                if (!counts && n.out <= HUD_NOTICE_HOLD_MAX_MS) return;
                 n.left -= passed;
                 n.rowLeft -= passed;
                 if (n.left <= 0) n.said = true;

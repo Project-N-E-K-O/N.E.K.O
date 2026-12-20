@@ -910,3 +910,25 @@ def test_a_notice_does_not_take_the_bubble_from_an_answer_being_typed(page: Page
     page.evaluate("() => document.activeElement.blur()")
     page.wait_for_function("() => document.querySelector('.nkm-bub__page:not(.is-leaving)').innerText.includes('今晚有大风')", timeout=5000)
     assert page.evaluate("() => window.AgentHUD._notices[0].left") > 2500
+
+
+@pytest.mark.frontend
+def test_a_task_done_while_a_notice_is_said_tells_its_result_first_then_the_notice_goes_on(page: Page):
+    _open_harness(page)
+    _feed(page, [RUN_A])
+    page.mouse.move(5, 5)
+    _notify(page, LONG_NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    assert LONG_NOTICE[1] in _look(page)["bubble"]
+    _feed(page, [{**RUN_A, "status": "completed", "outcome_brief": "分好了，一共 6 类"}])
+    page.wait_for_timeout(400)
+    look = _look(page)
+    assert "分好了，一共 6 类" in look["bubble"] and LONG_NOTICE[1] not in look["bubble"]
+    # Its own time does not run while the result has the bubble.
+    left = page.evaluate("() => window.AgentHUD._notices[0].left")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("() => window.AgentHUD._notices[0].left") == left > 2500
+    # The result has had its four seconds: the same notice again, until its time is up.
+    page.wait_for_function("(text) => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.innerText.includes(text); }",
+                           arg=LONG_NOTICE[1], timeout=5000)
+    page.wait_for_function("() => window.AgentHUD._view.debugSeats().length === 1", timeout=15000)
