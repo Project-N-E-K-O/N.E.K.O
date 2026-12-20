@@ -2808,7 +2808,9 @@ class LifecycleMixin:
                 list(self.pending_extra_replies)
             )
             # If extra hints need injection, instruct the model to ignore the previous message and include all hints in the next response to the user.
-            if self.pending_extra_replies and len(self.pending_extra_replies) > 0:
+            # Live delivers notifications through the active callback queue.
+            # Priming a replacement is not proof that a notification was spoken.
+            if self.pending_extra_replies and getattr(self.pending_session, "_is_openai_live", False) is not True:
                 _lang = normalize_sys_prompt_locale(self.user_language)
                 from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
                 # Budget-aware selection (mirror of the text-mode drain): render

@@ -1,0 +1,205 @@
+# -- coding: utf-8 --
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Ordered context updates and observable output on a single Live connection."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import OrderedDict
+from uuid import uuid4
+
+# Live caps each update at 500 tokens. Each byte provides a conservative
+# upper bound without loading an encoder or splitting a Unicode character.
+_MAX_BYTES = 500
+_SPEECH_TIMEOUT = 12.0
+
+
+def _parts(text, limit):
+    part = []
+    size = 0
+    for char in text:
+        width = len(char.encode("utf-8"))
+        if size + width > limit:
+            yield "".join(part)
+            part.clear()
+            size = 0
+        part.append(char)
+        size += width
+    if part:
+        yield "".join(part)
+
+
+def _updates(text, *, typed, announce):
+    if typed:
+        # Split the JSON literal at character boundaries before quoting it.
+        # Only the last request asks for a spoken answer.
+        groups, part, used = [], [], 0
+        for char in text:
+            width = len(json.dumps(char, ensure_ascii=False).encode("utf-8")) - 2
+            if used + width > _MAX_BYTES - 96:
+                groups.append("".join(part))
+                part, used = [], 0
+            part.append(char)
+            used += width
+        groups.append("".join(part))
+        for i, piece in enumerate(groups, 1):
+            label = f" (part {i}/{len(groups)})" if len(groups) > 1 else ""
+            final = " Reply aloud now." if i == len(groups) else ""
+            yield (
+                False,
+                f"The caller typed{label} {json.dumps(piece, ensure_ascii=False)}.{final}",
+            )
+    elif not announce or len(text.encode("utf-8")) <= _MAX_BYTES:
+        for piece in _parts(text, _MAX_BYTES):
+            yield announce, piece
+    else:
+        groups = list(_parts(text, _MAX_BYTES - 96))
+        for i, piece in enumerate(groups, 1):
+            final = i == len(groups)
+            label = (
+                "Convey the whole update now" if final else "Background for one update"
+            )
+            yield final, f"{label} ({i}/{len(groups)}): {piece}"
+
+
+class LiveUpdates:
+    """Provider receipt, output delivery and playback are distinct events."""
+
+    def __init__(self, live):
+        self.live = live
+        self.lock = asyncio.Lock()
+        self.commands = OrderedDict()
+        self.typed_id = None
+        self.notice = None
+        self.notice_id = None
+        self.notice_start = None
+
+    def finish(self, delivered=False):
+        if self.notice is not None and not self.notice.done():
+            self.notice.set_result(delivered)
+
+    async def submit(
+        self,
+        text,
+        *,
+        announce=False,
+        typed=False,
+        delegation_id=None,
+        guard=None,
+        notice=False,
+    ):
+        live = self.live
+        if not isinstance(text, str) or not text.strip() or not live.current():
+            return False
+        dialogue = live.dialogue
+        revision = dialogue.revision
+        async with self.lock:
+            if not live.current() or revision != dialogue.revision:
+                return False
+            if typed:
+                self.finish()
+                dialogue.interrupt()
+                live.client.note_user_turn_started()
+                revision = dialogue.revision
+            parts = list(_updates(text, typed=typed, announce=announce))
+            for index, (spoken, content) in enumerate(parts):
+                if (
+                    not live.current()
+                    or dialogue.revision != revision
+                    or (guard is not None and not guard())
+                ):
+                    return False
+                event_id = uuid4().hex
+                self.commands[event_id] = (
+                    dialogue.input_epoch if typed else None,
+                    self.notice if notice else None,
+                )
+                if len(self.commands) > 128:
+                    self.commands.popitem(last=False)
+                if index == len(parts) - 1:
+                    if typed:
+                        self.typed_id = event_id
+                        dialogue.external_input = (dialogue.clock(), text)
+                    if notice:
+                        self.notice_id = event_id
+                await live.send(
+                    "session.commentary.append"
+                    if spoken
+                    else "session.thinking.append",
+                    event_id=event_id,
+                    content=content,
+                    delegation_id=delegation_id,
+                )
+            return live.current() and dialogue.revision == revision
+
+    async def announce(self, text, guard):
+        live = self.live
+        if (
+            self.notice is not None
+            or live.receiver is asyncio.current_task()
+            or not guard()
+        ):
+            return False
+        self.notice = asyncio.get_running_loop().create_future()
+        self.notice_id = self.notice_start = None
+        try:
+            async with asyncio.timeout(_SPEECH_TIMEOUT):
+                if not await self.submit(text, announce=True, guard=guard, notice=True):
+                    return False
+                return await self.notice and live.current() and guard()
+        except TimeoutError:
+            return False
+        finally:
+            self.notice = self.notice_id = self.notice_start = None
+
+    def receipt(self, event):
+        client_id = event.get("client_event_id")
+        end = event.get("end_ms")
+        if not client_id or type(end) is not int or end < 0:
+            return
+        if not isinstance(client_id, str) or client_id not in self.commands:
+            return
+        del self.commands[client_id]
+        dialogue = self.live.dialogue
+        if (
+            event["type"] == "session.thinking.appended"
+            and client_id == self.typed_id
+            and dialogue.external_input is not None
+        ):
+            self.typed_id = None
+            dialogue.external_offset = end
+            dialogue.muted = False
+            dialogue.input_ready.set()
+        if (
+            event["type"] == "session.commentary.appended"
+            and client_id == self.notice_id
+        ):
+            self.notice_start = end
+
+    def reject(self, event):
+        error = event.get("error")
+        if not isinstance(error, dict) or error.get("type") != "invalid_request_error":
+            return False
+        client_id = error.get("client_event_id") or event.get("client_event_id")
+        if not isinstance(client_id, str) or client_id not in self.commands:
+            return False
+        epoch, notice = self.commands.pop(client_id)
+        if notice is not None and notice is self.notice:
+            self.finish()
+        if epoch == self.live.dialogue.input_epoch:
+            self.typed_id = None
+            self.live.dialogue.interrupt()
+        return True

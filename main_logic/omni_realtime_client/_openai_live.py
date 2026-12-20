@@ -27,6 +27,8 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from ._live_dialogue import LiveDelegation, LiveDialogue, LiveResult
+from ._live_updates import LiveUpdates
+from ._shared import logger
 from ._transport_contract import (
     RealtimeTransportCapabilities,
     RealtimeTransportKind,
@@ -61,6 +63,7 @@ class LiveConnection:
         self.client = client
         self.socket = socket
         self.dialogue = LiveDialogue(client, self.current)
+        self.updates = LiveUpdates(self)
         self.closing = False
         self.closed = asyncio.Event()
         self.receiver = None
@@ -78,9 +81,9 @@ class LiveConnection:
             and self.generation == self.client._connection_generation
         )
 
-    async def send(self, kind, **data):
+    async def send(self, kind, *, event_id=None, **data):
         await self.socket.send(
-            json.dumps({"type": kind, "event_id": uuid4().hex, **data})
+            json.dumps({"type": kind, "event_id": event_id or uuid4().hex, **data})
         )
 
     async def start(self, instructions):
@@ -99,49 +102,33 @@ class LiveConnection:
         )
         async with asyncio.timeout(15):
             ready = json.loads(await self.socket.recv())
-            if ready.get("type") != "session.started":
+            if not isinstance(ready, dict) or ready.get("type") != "session.started":
                 raise ConnectionError("Live session start was not acknowledged")
 
     async def append(self, content, *, announce=False, delegation_id=None):
-        if not self.current() or not isinstance(content, str) or not content.strip():
-            return False
-        # Each append accepts <=500 tokens. Bound by UTF-8 bytes, never split facts.
-        if len(content.encode("utf-8")) > 500:
-            return False
-        await self.send(
-            "session.commentary.append" if announce else "session.thinking.append",
-            content=content,
-            delegation_id=delegation_id,
+        return await self.updates.submit(
+            content, announce=announce, delegation_id=delegation_id
         )
-        return self.current()
 
     async def typed_input(self, text):
-        # The host already recorded this text. Use Live's typed-input protocol
-        # so it cannot appear as a second microphone transcription.
-        if not isinstance(text, str) or not text.strip() or not self.current():
-            return False
-        content = (
-            f"The caller typed {json.dumps(text, ensure_ascii=False)}. Reply aloud now."
-        )
-        if len(content.encode("utf-8")) > 500:
-            return False
-        self.dialogue.interrupt()
-        self.dialogue.muted = False
-        self.client.note_user_turn_started()
-        revision = self.dialogue.revision
-        if not await self.append(content):
-            return False
-        if revision == self.dialogue.revision:
-            self.dialogue.external_input = (self.dialogue.clock(), text)
-            self.dialogue.input_ready.set()
-        return True
+        # https://developers.openai.com/api/docs/guides/live-delegation#reply-to-a-typed-message-aloud
+        return await self.updates.submit(text, typed=True)
 
     async def _delegate(self, request_id, offset, input_epoch):
         # A delegation has a timestamp, not a transcript. It can arrive before
         # the input does. Never call the backend on provisional/rejected speech.
         callback = self.client.on_live_delegation
-        if callback is None:
+        if callback is None or input_epoch != self.dialogue.input_epoch:
             return
+        # The local microphone can already be carrying the next question
+        # before the provider's first transcript fragment reaches us.
+        if (
+            self.dialogue.external_input is None
+            and self.dialogue.input_ready.is_set()
+            and getattr(self.client, "_voice_handoff_input_sequence", 0)
+            > self.dialogue.committed_sequence
+        ):
+            self.dialogue.input_ready.clear()
         async with asyncio.timeout(5):
             await self.dialogue.input_ready.wait()
             await asyncio.sleep(0)  # Deferred role providers can publish now.
@@ -163,9 +150,11 @@ class LiveConnection:
             and self.dialogue.revision == revision
             and not self.dialogue.muted
         ):
-            await self.append(
+            submitted = await self.append(
                 result.content, announce=result.announce, delegation_id=request_id
             )
+            if submitted and self.dialogue.revision == revision:
+                self.client._note_live_result_sent()
 
     def _submitted(self, task):
         self.pending.discard(task)
@@ -173,7 +162,10 @@ class LiveConnection:
             task.exception()  # A delegate failure cannot terminate the media loop.
 
     def _usage(self, event):
-        seconds = (event.get("usage") or {}).get("seconds")
+        usage = event.get("usage", {})
+        if not isinstance(usage, dict):
+            raise ValueError("Invalid Live usage")
+        seconds = usage.get("seconds")
         if (
             type(seconds) in (int, float)
             and math.isfinite(seconds)
@@ -186,16 +178,43 @@ class LiveConnection:
                 self.client.live_usage_final = self.final_usage
 
     async def handle(self, event):
+        if not isinstance(event, dict):
+            raise ValueError("Invalid Live frame")
         kind = event.get("type")
         if kind in ("session.usage.updated", "session.closed"):
             self._usage(event)
             if kind == "session.closed":
+                self.updates.finish()
                 self.closed.set()
             return
         if not self.current():
             return
+        if kind in ("session.thinking.appended", "session.commentary.appended"):
+            self.updates.receipt(event)
+            return
+        if kind == "session.input_transcript.delta":
+            self.updates.finish()
+        start = event.get("start_ms")
+        if kind in ("session.output_audio.delta", "session.output_transcript.delta"):
+            if (
+                self.dialogue.external_offset is not None
+                and type(start) is int
+                and start < self.dialogue.external_offset
+            ):
+                return
         if kind == "session.output_audio.delta":
-            await self.dialogue.audio(base64.b64decode(event["delta"], validate=True))
+            delivered = await self.dialogue.audio(
+                base64.b64decode(event["delta"], validate=True)
+            )
+            if (
+                delivered
+                and self.updates.notice_start is not None
+                and (
+                    start is None
+                    or (type(start) is int and start >= self.updates.notice_start)
+                )
+            ):
+                self.updates.finish(True)
         elif kind in (
             "session.input_transcript.delta",
             "session.output_transcript.delta",
@@ -206,7 +225,9 @@ class LiveConnection:
             if kind == "session.output_transcript.delta":
                 await self.dialogue.flush_captions()
         elif kind == "session.delegation.created":
-            entry = event.get("delegation") or {}
+            entry = event.get("delegation")
+            if not isinstance(entry, dict):
+                raise ValueError("Invalid Live delegation")
             request_id, offset = entry.get("id"), event.get("offset_ms")
             if (
                 entry.get("target") == "client"
@@ -222,7 +243,7 @@ class LiveConnection:
                 )
                 self.pending.add(task)
                 task.add_done_callback(self._submitted)
-        elif kind == "error":
+        elif kind == "error" and not self.updates.reject(event):
             raise ConnectionError("Live session returned an error")
 
     async def run(self):
@@ -250,9 +271,11 @@ class LiveConnection:
                         raise
                     continue
                 await self.handle(json.loads(raw))
-        except (OSError, ValueError, KeyError, TypeError, ConnectionClosed):
-            pass
+        except Exception as exc:
+            # Do not log raw provider frames or callback exception contents.
+            logger.warning("Live receive loop failed (%s)", type(exc).__name__)
         finally:
+            self.updates.finish()
             self.receiver = None
         if self.client.ws is self and not self.closing:
             self.dialogue.close_observation("unknown")
@@ -265,6 +288,7 @@ class LiveConnection:
 
     async def close(self):
         self.closing = True
+        self.updates.finish()
         self.dialogue.close_observation("unknown")
         for task in tuple(self.pending):
             task.cancel()
@@ -359,6 +383,7 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
         self, client, *, wait=False, timeout=3.0, send_guard=None
     ):
         if client.ws is not None and (send_guard is None or send_guard()):
+            client.ws.updates.finish()
             client.ws.dialogue.interrupt()
 
 

@@ -29,8 +29,14 @@ from ._shared import logger
 from .session_shutdown import SessionShutdownCoordinator
 
 
-def _voice_model(provider, model):
+def _voice_model(provider, model, base_url=None):
     """Only opt in a known built-in preset. Respect a custom model or proxy."""
+    from config.api_profiles import DEFAULT_CORE_API_PROFILES
+
+    if base_url is not None:
+        preset = DEFAULT_CORE_API_PROFILES.get(provider, {}).get("CORE_URL", "")
+        if base_url.rstrip("/") != preset.rstrip("/"):
+            return model
     if (provider == "openai" and model == "gpt-realtime-2.1"
             and os.getenv("NEKO_OPENAI_LIVE") == "1"):
         return "gpt-live-1.2"
@@ -262,7 +268,7 @@ class ClientBootstrapCoordinator(SessionCollaborator):
         livestream = host._is_livestream_active()
         model = realtime_config["model"]
         if not livestream:
-            model = _voice_model(host.core_api_type, model)
+            model = _voice_model(host.core_api_type, model, realtime_config.get("base_url", ""))
         session = client_type(
             base_url=realtime_config.get('base_url', ''),
             api_key=realtime_config['api_key'],

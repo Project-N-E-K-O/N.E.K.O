@@ -78,6 +78,15 @@ async def open_client(monkeypatch):
     return client, sock
 
 
+def _live_receipt(sent, end):
+    return {
+        "type": sent["type"] + "ed",
+        "client_event_id": sent["event_id"],
+        "start_ms": end,
+        "end_ms": end,
+    }
+
+
 def caption(text, start=0, *, user=True):
     speaker = "input" if user else "output"
     return {
@@ -107,6 +116,14 @@ def test_model_opt_in_and_other_providers(monkeypatch):
     assert _voice_model("gemini", "gemini-3.8-live") == "gemini-live-1"
     assert _voice_model("free", "free-model") == "free-model"
     assert _voice_model("openai", "my-proxy") == "my-proxy"
+    assert (
+        _voice_model("openai", "gpt-realtime-2.1", "wss://example.invalid/v1/realtime")
+        == "gpt-realtime-2.1"
+    )
+    assert (
+        _voice_model("gemini", "gemini-3.8-live", "https://example.invalid")
+        == "gemini-3.8-live"
+    )
     assert (
         make_client(provider="local")._realtime_transport().kind
         == RealtimeTransportKind.WEBSOCKET
@@ -417,7 +434,7 @@ async def test_actual_bootstrap_selects_provider_without_changing_saved_config(
     cfg = {
         "model": default,
         "api_key": "synthetic",
-        "base_url": "wss://example.invalid/v1/realtime",
+        "base_url": "wss://api.openai.com/v1/realtime" if provider == "openai" else "",
     }
     client = ClientBootstrapCoordinator(host).create_realtime_client(
         OmniRealtimeClient,
@@ -807,7 +824,9 @@ async def test_live_start_does_not_dial_before_voice_activation(
     monkeypatch.setenv(flag, "1")
     host.core_api_type = provider
     host._config_manager._model_configs["realtime"].update(
-        model=model, api_type=provider, base_url="wss://example.invalid/v1/realtime"
+        model=model,
+        api_type=provider,
+        base_url="wss://api.openai.com/v1/realtime" if provider == "openai" else "",
     )
     host._voice_session_activation_factory = SimpleNamespace(enforce=True)
     connect = AsyncMock()
@@ -869,6 +888,7 @@ async def test_external_voice_supplies_only_current_delegation_without_replaying
         live = client.ws
         live.dialogue.clock = lambda: now[0]
         await client.submit_external_voice_turn("还要几分钟？", turn_id="a")
+        await live.handle(_live_receipt(sock.sent[-1], 299900))
         await live.handle(delegation("lookup", offset=300000))
         await asyncio.wait_for(asyncio.gather(*live.pending), 0.5)
         assert client.on_live_delegation.await_args.args[0].transcript == "还要几分钟？"
@@ -882,6 +902,8 @@ async def test_external_voice_supplies_only_current_delegation_without_replaying
         await client.submit_external_voice_turn("第一问", turn_id="b")
         await live.handle(delegation("old", offset=317000))
         await client.submit_external_voice_turn("第二问", turn_id="c")
+        await live.handle(_live_receipt(sock.sent[-1], 318000))
+        await live.handle(delegation("late-first", offset=317000))
         await asyncio.wait_for(asyncio.gather(*live.pending), 0.5)
         client.on_live_delegation.assert_awaited_once()
         client.on_input_transcript.assert_not_awaited()
@@ -905,13 +927,32 @@ async def test_live_default_proactive_uses_localized_prompt_and_obeys_guards(
             language=language, user_turn_active=lambda: True
         )
         assert len(sock.sent) == 1
-        assert await client.prompt_ephemeral(language=language)
+        request = asyncio.create_task(client.prompt_ephemeral(language=language))
+        await asyncio.sleep(0)
+        assert not request.done()
         assert sock.sent[-1]["type"] == "session.commentary.append"
         assert sock.sent[-1]["content"] == _proactive_text_instruction(
             language, has_vision=False
         )
-        assert await client.prompt_ephemeral(" 指定文字 ", language=language)
+        await client.ws.handle(_live_receipt(sock.sent[-1], 100))
+        assert not request.done()
+        await client.ws.handle(
+            {"type": "session.output_audio.delta", "delta": "AQI=", "start_ms": 120}
+        )
+        assert await asyncio.wait_for(request, 1)
+        await client.handle_interruption()
+        client.ws.dialogue.muted = False
+        client._ai_recent_activity_time = 0
+        explicit = asyncio.create_task(
+            client.prompt_ephemeral(" 指定文字 ", language=language)
+        )
+        await asyncio.sleep(0)
         assert sock.sent[-1]["content"] == "指定文字"
+        await client.ws.handle(_live_receipt(sock.sent[-1], 200))
+        await client.ws.handle(
+            {"type": "session.output_audio.delta", "delta": "AQI=", "start_ms": 210}
+        )
+        assert await asyncio.wait_for(explicit, 1)
         client.on_response_done.assert_not_awaited()
     finally:
         await client.close()

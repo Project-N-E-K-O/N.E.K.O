@@ -97,9 +97,21 @@ class _ResponseProactiveInjectMixin:
             return None
 
         if getattr(self, "_is_openai_live", False) is True:
-            # A commentary receipt cannot prove completion of a particular
-            # callback. Keep it in the host's pending-context fallback.
-            raise NotImplementedError("Live does not provide per-response completion")
+            if on_completed is not None:
+                raise NotImplementedError("Live does not provide per-response completion")
+            connection = self.ws
+
+            def still_owned():
+                return self.ws is connection and (
+                    admission_check is None or admission_check()
+                )
+
+            # RuntimeError keeps both queue entries for the host's retry.
+            # Live has no response.done. Require actual output after acceptance.
+            if (events_before_text or connection is None or self.is_active_response()
+                    or not await connection.updates.announce(text, still_owned)):
+                raise RuntimeError("Live notification has no confirmed output")
+            return None
 
         if self._is_gemini:
             # Symmetric with create_response → _create_response_gemini.

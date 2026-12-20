@@ -18,6 +18,10 @@ from __future__ import annotations
 import asyncio
 
 from main_logic.voice_input.activation import ActivationState
+from ._shared import logger
+
+# A stream can last longer than this. Bound silence if a terminal never arrives.
+_REPLY_STALL_SECONDS = 30.0
 
 
 def defer_live_start(host, session, instructions, *, native_audio):
@@ -87,7 +91,11 @@ async def resume_live(host, session, token):
                 )
             success = True
             return True
-        except (OSError, RuntimeError, ValueError):
+        except Exception as exc:
+            logger.warning("Live activation failed (%s)", type(exc).__name__)
+            # SDKs and websockets raise different handshake exceptions.
+            # No audio was submitted. The activation writer owns the single
+            # retry and its output_not_sent notification. Never retry here.
             return False
         finally:
             if not success:
@@ -103,25 +111,52 @@ async def park_live(host, session, generation, runtime, connection):
             host.session is session
             and host._voice_session_activation_runtime is runtime
             and host._capture_voice_session_activation_generation() == generation
-            and runtime.state in (ActivationState.WAITING, ActivationState.UNAVAILABLE)
+            and (
+                runtime.state in (ActivationState.WAITING, ActivationState.UNAVAILABLE)
+                if runtime is not None
+                else host._voice_session_activation_degraded
+            )
             and session._connection_generation == connection
             and not getattr(host, "session_closed_by_server", False)
         )
 
-    # Existing replay leases may still be draining when the gate closes.
-    while current() and (runtime.output_inflight or runtime.pending_output_bytes):
-        if runtime.state is ActivationState.UNAVAILABLE:
-            break
-        await asyncio.sleep(0.05)
-    if not current():
-        return
-    async with host._core_voice_session_swap_lock:
-        if not current() or session.waiting_for_voice_activation:
-            return
-        session.waiting_for_voice_activation = True
-        await session.close()
+    loop = asyncio.get_running_loop()
+    last_progress = loop.time()
+    last_output = session._ai_recent_activity_time
+
+    def draining():
+        nonlocal last_progress, last_output
         if (
-            host.session is session
-            and getattr(host, "pending_session", None) is not None
+            runtime is None
+            or runtime.state is ActivationState.UNAVAILABLE
+            or session._fatal_error_occurred
         ):
-            await host._drop_renewal_preparation()
+            return False
+        if runtime.output_inflight or runtime.pending_output_bytes:
+            return True
+        if not session.live_reply_pending():
+            return False
+        if last_output != session._ai_recent_activity_time:
+            last_output = session._ai_recent_activity_time
+            last_progress = loop.time()
+        return loop.time() - last_progress < _REPLY_STALL_SECONDS
+
+    # Microphone idle and reply completion are different boundaries. Never hold
+    # the swap lock while waiting for a reply or for authorized PCM to drain.
+    while current() and not session.waiting_for_voice_activation:
+        if draining():
+            await asyncio.sleep(0.05)
+            continue
+        async with host._core_voice_session_swap_lock:
+            if not current() or session.waiting_for_voice_activation:
+                return
+            if draining():
+                continue
+            session.waiting_for_voice_activation = True
+            await session.close()
+            if (
+                host.session is session
+                and getattr(host, "pending_session", None) is not None
+            ):
+                await host._drop_renewal_preparation()
+            return

@@ -122,6 +122,8 @@ _EXPECTED_RESPONSE_MIXIN_METHODS = frozenset(
         "_gemini_delivered_frames",
         "submit_external_voice_turn",
         "is_active_response",
+        "live_reply_pending",
+        "_note_live_result_sent",
         "inject_text_and_request_response",
         "_settle_tools_before_gemini_proactive",
         "_abandon_tool_calls_for_gemini_proactive",

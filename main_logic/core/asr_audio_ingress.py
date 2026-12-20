@@ -1112,6 +1112,17 @@ async def _route_microphone_audio(
             generation, decision.state, decision.reason,
         )
         self._voice_session_activation_status_revision += 1
+        # DSP loss invalidated the runtime above. Bind retirement to the new
+        # generation and the exact still-attached connection.
+        session = getattr(self, "session", None)
+        if (getattr(session, "supports_activation_standby", False) is True
+                and not session.waiting_for_voice_activation):
+            from .live_activation import park_live
+
+            _asr_facade.AsrRuntimeMixin._schedule_core_asr_cleanup(
+                self, park_live(self, session, generation, None, session._connection_generation),
+                name="voice-session-live-dsp-unavailable",
+            )
         _asr_facade.AsrRuntimeMixin._schedule_core_asr_cleanup(
             self,
             self._send_voice_session_activation_status(

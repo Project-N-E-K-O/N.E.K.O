@@ -577,6 +577,9 @@ class _GeminiMixin:
             function_responses.append(types.FunctionResponse(**kw))
         try:
             await session.send_tool_response(function_responses=function_responses)
+            if (getattr(self, "supports_activation_standby", False) is True
+                    and session is self._gemini_session):
+                self._note_live_result_sent()
         except Exception as e:
             logger.error("Gemini send_tool_response failed: %s", e)
 

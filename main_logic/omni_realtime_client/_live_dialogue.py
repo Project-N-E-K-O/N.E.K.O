@@ -70,8 +70,10 @@ class LiveDialogue:
         self.input_ready = asyncio.Event()
         self.input_epoch = 0
         self.input_sequence = None
+        self.committed_sequence = 0
         self.observation = None
         self.external_input = None
+        self.external_offset = None
         self.advice = None
         self.input_deadline = None
         self.input_limit = 0.0
@@ -101,6 +103,7 @@ class LiveDialogue:
             if self.external_input is not None:
                 self.input_epoch += 1
                 self.external_input = None
+                self.external_offset = None
             # Every correction invalidates the earlier task's projection, even
             # if both fragments still belong to the same conversation bubble.
             self.revision += 1
@@ -143,6 +146,7 @@ class LiveDialogue:
         if not self.current() or revision != self.revision:
             return
         client._note_voice_handoff_input_boundary(expected_sequence=sequence)
+        self.committed_sequence = sequence
         self.recent = user if accepted else _Transcript()
         self.advice = readers[-1] if accepted and readers else None
         self.input_ready.set()
@@ -160,6 +164,7 @@ class LiveDialogue:
         if text and await self._open_reply() and callback:
             first = not self.has_text
             self.has_text = True
+            self.client._ai_recent_activity_time = time.time()
             await self.client._observed_text_callback(callback, text, first)
 
     async def _open_reply(self):
@@ -178,6 +183,8 @@ class LiveDialogue:
                 return False
             if not admitted:
                 self.muted = True
+                self.speaking = False
+                client._clear_turn_response_state()
                 return False
             client._current_turn_host_id = client._read_host_turn_id()
             client._close_realtime_conversation_observation("unknown")
@@ -212,15 +219,20 @@ class LiveDialogue:
         self._touch()
         self.client._ai_recent_activity_time = time.time()
         if self.client.on_audio_delta:
-            await self.client.on_audio_delta(pcm)
+            return await self.client.on_audio_delta(pcm) is not False
 
     def delegation_text(self, offset):
         """External ASR has no provider audio timestamps. Use its local receipt time."""
         if self.external_input is not None:
             admitted, text = self.external_input
+            if (
+                self.external_offset is None
+                or not 0 <= offset - self.external_offset <= 15000
+            ):
+                return ""
             return text if self.clock() - admitted <= 15 else ""
         parts = self.recent.parts
-        if not parts or max(end for _, end, _ in parts) < offset - 15000:
+        if not parts or max(end for _, end, _ in parts) < offset - 1000:
             return ""
         if any(start > offset for start, _, _ in parts):
             return ""
@@ -231,6 +243,7 @@ class LiveDialogue:
         self.input_sequence = None
         self.input_epoch += 1
         self.external_input = None
+        self.external_offset = None
         self.muted = True
         self.revision += 1
         self.assistant = _Transcript()

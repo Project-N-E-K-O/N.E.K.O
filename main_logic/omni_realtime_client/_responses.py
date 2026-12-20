@@ -414,6 +414,34 @@ class _ResponseMixin(
             or self._ensure_response_arbiter().is_busy
         )
 
+    def _note_live_result_sent(self) -> None:
+        # The reply may start after the last tool task exits. Reuse the
+        # short output grace period only in this connection and turn.
+        if not self._is_responding:
+            self._live_result_grace = (
+                self._connection_generation,
+                self._turn_epoch,
+                time.monotonic() + self._ai_recent_activity_window,
+            )
+
+    def live_reply_pending(self) -> bool:
+        """Only for parking a gated connection, not for ordinary turn admission."""
+        if self.is_active_response() or self._proactive_inject_awaiting_outcome:
+            return True
+        grace = getattr(self, "_live_result_grace", None)
+        if (
+            grace and grace[:2] == (self._connection_generation, self._turn_epoch)
+            and time.monotonic() < grace[2]
+        ):
+            return True
+        if self._is_openai_live:
+            return bool(self.ws and self.ws.pending)
+        retired = self._retired_tool_tasks()
+        return any(
+            not task.done() and task not in retired
+            for task in getattr(self, "_tool_tasks", ())
+        )
+
     async def cancel_response(
         self,
         *,
