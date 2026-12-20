@@ -383,6 +383,49 @@ def test_the_last_of_several_quick_choices_wins(mock_page: Page, running_server:
 
 
 @pytest.mark.frontend
+def test_a_profile_that_could_not_be_saved_says_so_once(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    saves = []
+
+    def refuse(route):
+        if route.request.method != "POST":
+            return route.continue_()
+        saves.append(route.request.post_data)
+        # The second save fails without any answer, the way a stopped backend does.
+        if len(saves) == 2:
+            return route.abort()
+        return route.fulfill(status=503, json={"success": False, "error": "disk full"})
+
+    mock_page.route("**/api/characters/master", refuse)
+    field = mock_page.locator("#master-form textarea[name='性别']")
+    notices = mock_page.locator(".modal-overlay")
+
+    def leave_field_unsaved() -> None:
+        field.fill("没存上的内容")
+        field.evaluate("node => node.blur()")
+        notices.wait_for(state="visible")
+
+    def close() -> None:
+        notices.locator(".modal-btn-primary").click()
+        notices.wait_for(state="detached")
+
+    leave_field_unsaved()
+    assert "disk full" in notices.inner_text()
+    close()
+    leave_field_unsaved()
+    close()
+    assert field.input_value() == "没存上的内容"
+
+    # Clicking save also leaves the field, so two saves go out; both fail and one notice is enough.
+    field.focus()
+    with mock_page.expect_response(lambda response: len(saves) == 4 and response.url.endswith("/characters/master")):
+        mock_page.locator("#save-master-btn").click()
+    notices.first.wait_for(state="visible")
+    mock_page.wait_for_timeout(300)
+    assert notices.count() == 1
+
+
+@pytest.mark.frontend
 def test_cancel_unreadable_and_failed_saves_keep_the_current_avatar(mock_page: Page, running_server: str):
     _open_unset(mock_page, running_server)
     mock_page.locator("input[value=cartoon-boy]").check()

@@ -19,6 +19,21 @@ function tellMasterProfileProblem(message) {
     return showAlert(message, window.t ? window.t('character.masterProfileTitle') : '我的档案');
 }
 
+let _masterSaveFailureShown = false;
+
+/** 档案没存上。点保存时，输入框失焦的自动保存会先发一次；两次都没存上只说一遍 */
+async function tellMasterSaveFailed(resp) {
+    if (_masterSaveFailureShown) return;
+    _masterSaveFailureShown = true;
+    try {
+        const reason = (await resp?.json().catch(() => null))?.error;
+        const failed = window.t ? window.t('character.saveMasterError') : '保存我的档案失败';
+        await tellMasterProfileProblem(reason ? `${failed}: ${reason}` : failed);
+    } finally {
+        _masterSaveFailureShown = false;
+    }
+}
+
 /** 左栏窄，删除钮只放一个小图标 */
 function configureMasterFieldDeleteButton(button) {
     _panelConfigureFieldDeleteButton(button);
@@ -247,12 +262,10 @@ async function saveMasterForm() {
             announceMyAvatarChange();
             await loadMasterProfile();
         } else {
-            const reason = (await resp.json().catch(() => null))?.error;
-            const failed = window.t ? window.t('character.saveMasterError') : '保存我的档案失败';
-            tellMasterProfileProblem(reason ? `${failed}: ${reason}` : failed);
+            tellMasterSaveFailed(resp);
         }
     } catch (e) {
-        tellMasterProfileProblem(window.t ? window.t('character.saveMasterError') : '保存我的档案失败');
+        tellMasterSaveFailed();
     }
 }
 
@@ -321,9 +334,12 @@ async function autoSaveMasterField(input) {
                 if (saveBtn) saveBtn.style.display = 'none';
                 if (cancelBtn) cancelBtn.style.display = 'none';
             }
+        } else {
+            tellMasterSaveFailed(resp);
         }
     } catch (e) {
-        console.error('自动保存主人字段失败:', e);
+        console.error('自动保存我的档案失败:', e);
+        tellMasterSaveFailed();
     }
 }
 
