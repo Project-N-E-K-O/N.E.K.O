@@ -48,6 +48,10 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
         },
 
         // UI activity is independent of assistant turns, voice and tutorial state.
+        role_action_state(response) {
+            window.nekoActions?.receive(response.lanlan_name, response.quiet);
+        },
+
         reviewed_input_activity(response) {
             window.appProactive?.receiveReviewedInputActivity?.(response);
         },

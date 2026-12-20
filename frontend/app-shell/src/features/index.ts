@@ -1,4 +1,5 @@
 import type { AppShellRegistry } from '@neko/shared-contracts';
+import { initActionControl } from '../foundation/action-control';
 import { init as initAgent } from './app-agent';
 import { init as initAutoGoodbye } from './app-auto-goodbye';
 import { init as initAutostartPrompt } from './app-autostart-prompt';
@@ -32,7 +33,10 @@ export function registerChatFeatures(registry: AppShellRegistry): void {
     registry.registerDomain('app-cat-mind', { init: initCatMind });
     registry.registerDomain('app-cat-mind-debug', { init: initCatMindDebug });
     registry.registerDomain('app-music-dispatch', { init: initMusicDispatch });
-    registry.registerDomain('app-proactive', { init: initProactive });
+    registry.registerDomain('app-proactive', { init() {
+        initProactive();
+        initActionControl();
+    } });
     registry.registerDomain('app-agent', { init: initAgent });
     registry.registerDomain('app-theater-runtime', { init: initTheaterRuntime });
 }

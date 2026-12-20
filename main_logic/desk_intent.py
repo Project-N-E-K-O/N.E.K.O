@@ -165,6 +165,9 @@ _COMMANDS = {
     "/neko work": "work", "/neko leisure": "leisure", "/neko desk": "read",
     "/neko focus": "focus", "/neko rest": "rest",
     "/neko timer": "timer", "/neko timer stop": "stop_timer",
+    "/neko timer pause": "pause_timer", "/neko timer resume": "resume_timer",
+    "/neko proactive pause": "pause_proactive", "/neko proactive resume": "resume_proactive",
+    "/neko quiet off": "quiet_off",
 }
 
 GAME_INTENTS = frozenset({"game", "game_together", "watch"})
@@ -178,7 +181,7 @@ STUDIO_INTENTS = frozenset({
     "next_mint", "next_clear", "hobby_book", *PREFERENCE_CONTROLS,
 })
 TIMER_READ_INTENTS = frozenset({"timer", "timer_status"})
-TIMER_INTENTS = TIMER_READ_INTENTS | {"focus", "rest", "stop_timer"}
+TIMER_INTENTS = TIMER_READ_INTENTS | {"focus", "rest", "stop_timer", "pause_timer", "resume_timer"}
 
 # Input vocabulary only. Keep all variants explicit: a quote, negation or
 # additional clause must not become a command by stripping part of a sentence.

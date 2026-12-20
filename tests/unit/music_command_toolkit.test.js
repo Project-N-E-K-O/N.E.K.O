@@ -20,8 +20,9 @@ function slice(startMarker, endMarker) {
 }
 
 function commandHarness({ player = null } = {}) {
-    const calls = { plays: [], cancelQueued: 0, cancelPending: 0, destroyed: [] };
+    const calls = { plays: [], cancelQueued: 0, cancelPending: 0, destroyed: [], events: [] };
     const win = {
+        dispatchEvent: event => calls.events.push(event.type),
         getMusicPlayerInstance: () => player,
         destroyMusicPlayer: (...args) => calls.destroyed.push(args),
         cancelQueuedMusicDispatch: () => { calls.cancelQueued += 1; },
@@ -30,6 +31,7 @@ function commandHarness({ player = null } = {}) {
     const source = slice('    var _musicCommandStopGeneration = 0;', '    // 多窗口分发形态下同一条 WS 消息会被');
     const ctx = vm.createContext({
         window: win,
+        CustomEvent,
         console,
         handleMusicPlayUrlResponse: (response, options) => calls.plays.push({ response, options }),
     });
@@ -65,6 +67,7 @@ test('a stop in a window without the player still voids a pipeline in flight but
     const { handle, calls } = commandHarness({ player: null });
     handle({ type: 'music_command', op: 'stop' });
     assert.equal(calls.cancelPending, 1);
+    assert.deepEqual(calls.events, ['neko:music-stop'], 'a countdown may exist before there is a player');
     assert.deepEqual(calls.destroyed, []);
 });
 

@@ -816,7 +816,7 @@ def test_drawing_guess_static_route_contract():
     assert "stopThinkingEventMessage()" in script
     assert "setChatPlaceholder('drawingGuess.input.summaryPlaceholder'" in script
     assert "startCountdown(ROUND_FALLBACK_SECONDS, handleAiGuessTimeout)" in script
-    assert "postVisionGuess('', { first_guess: true, image_data_url: commandImage })" in script
+    assert "postVisionGuess('', { first_guess: true, isUserReply: manual, image_data_url: commandImage })" in script
     assert "if (!manual) {\n        setPhase('ai_guessing');\n        settleAiGuessTimeout();" in script
     assert "function addAiGuessOutcomeMessage" in script
     assert "drawingGuess.messages.aiGuessCorrect" in script
@@ -832,7 +832,7 @@ def test_drawing_guess_static_route_contract():
     assert "persistCurrentUserCanvasSnapshot();\n    setPhase('summary');" in script
     assert "state.pendingSupplementImage = commandImage" in script
     assert "boundedVisionCommandImage(imageDataUrl) || captureVisionCommandImage()" in script
-    assert "postVisionGuess('', { supplement: true, image_data_url: commandImage })" in script
+    assert "postVisionGuess('', { supplement: true, isUserReply: true, image_data_url: commandImage })" in script
     assert "state.pendingSupplementGuess = true" in script
     assert "scheduleNextRandomAiGuess()" in script
     assert "state.pendingAutoGuess = true" in script

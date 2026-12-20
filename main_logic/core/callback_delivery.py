@@ -122,6 +122,7 @@ class CallbackDelivery:
                     and bridge.ProactiveMixin._is_same_commission_card_replacement(old_cb, callback)
                 ):
                     old_cb["_task_outcome_superseded"] = True
+        bridge.ProactiveDeliveryCoordinator.for_manager(host).bind_callback_action(callback)
         evicted_keys = host.proactive_manager.submit(
             callback, priority=priority, coalesce_key=coalesce_key
         )
@@ -301,6 +302,16 @@ class CallbackDelivery:
         survivors = host.filter_deliverable_callbacks(callbacks)
         host.pending_agent_callbacks.extend(survivors)
 
+    def _defer_for_input(self, callbacks: list) -> bool:
+        """Onset can precede a transcript and may produce no response.done."""
+        from . import proactive as bridge
+
+        host = self._host
+        if not bridge.ProactiveDeliveryCoordinator.for_manager(host).callback_input_busy(callbacks):
+            return False
+        host._schedule_proactive_retry(max(0.5, host.proactive_manager.min_gap_s))
+        return True
+
     def _active_proactive_callbacks(self) -> list:
         from . import proactive as bridge
 
@@ -334,6 +345,8 @@ class CallbackDelivery:
                 "[%s] trigger_agent_callbacks: queue has only passive callbacks (n=%d); deferring to next user turn",
                 host.lanlan_name, len(host.pending_agent_callbacks),
             )
+            return False
+        if self._defer_for_input(proactive_cbs):
             return False
         if isinstance(host.session, bridge.OmniRealtimeClient):
             return await self._deliver_voice_callbacks()
@@ -424,7 +437,7 @@ class CallbackDelivery:
             # injected+pruned these cbs while we waited on the lock.
             host._purge_undeliverable_callbacks()
             proactive_cbs = self._active_proactive_callbacks()
-            if not proactive_cbs:
+            if not proactive_cbs or self._defer_for_input(proactive_cbs):
                 return False
             if getattr(voice_sess, "supports_callback_media", True) is False:
                 # Keep each unsupported image and its text together for a
@@ -572,6 +585,20 @@ class CallbackDelivery:
                 bridge.resolve_callback_delivery_ack(cb, True)
         return delivered
 
+    def _defer_text(self, snapshot: list, *, before_output: bool = False) -> None:
+        """Restore only live cues without resolving an owed delivery as failed."""
+        host = self._host
+        if self._output_blocked(text_snapshot=snapshot):
+            return  # Takeover owns the wake, silence waits for ordinary input.
+        survivors = self._current_callbacks(snapshot)
+        host.pending_agent_callbacks.extend(survivors)
+        snapshot.clear()
+        if before_output:
+            host.proactive_manager.release_inflight_noop()
+        # Image overflow already gets a wake after PROACTIVE_DONE.
+        if survivors and not getattr(host, "_proactive_image_overflow", None):
+            host._schedule_proactive_retry(max(0.5, host.proactive_manager.min_gap_s))
+
     async def _stop_if_preempted(
         self, callbacks_snapshot: list, proactive_sid: str, *, stage: str, cancel_hint: bool = False,
     ) -> bool:
@@ -657,6 +684,9 @@ class CallbackDelivery:
                 isinstance(cb, dict) and cb.get("channel") == "topic_hook"
                 for cb in active_callbacks
             ):
+                if bridge.ProactiveDeliveryCoordinator.for_manager(host).callback_input_busy(active_callbacks):
+                    self._defer_text(callbacks_snapshot, before_output=True)
+                    return False
                 topic_hint_sent = await host.send_topic_hint(turn_id=proactive_sid)
                 if await self._stop_if_preempted(
                     callbacks_snapshot, proactive_sid, stage="during topic hint send", cancel_hint=topic_hint_sent,
@@ -780,6 +810,13 @@ class CallbackDelivery:
             spoken=bridge.ProactiveMixin._is_spoken_callback_delivery(host),
             tool_scope=tool_scope.kind,
         )
+        coordinator = bridge.ProactiveDeliveryCoordinator.for_manager(host)
+        action = coordinator.callback_attempt(active_callbacks)
+        if action is not None and (coordinator.callback_input_busy(active_callbacks) or not action.claim()):
+            if topic_hint_sent:
+                await host.send_cancel_topic_hint(turn_id=proactive_sid)
+            self._defer_text(callbacks_snapshot, before_output=True)
+            return False
         ack_resolved = False
         # Whether visible text came out. A callback whose tool call ran
         # with nothing said is still delivered (its side effect happened),
@@ -806,34 +843,50 @@ class CallbackDelivery:
 
         from main_logic.toolkit.turn_check import bind_grant
 
-        def _report_can_send() -> bool:
-            # The combined instruction cannot lose a single stale report.
-            # Reject it before dispatch and let the usual receipt path run.
-            host._retract_unavailable_topic_hook_snapshots(active_callbacks)
-            return all(not cb.get(bridge.DELIVERY_RETRACTED_KEY) for cb in active_callbacks)
+        deferred = False
 
-        def _push_can_send() -> bool:
-            # Asked before each attempt, and not between the rounds of one:
-            # once a tool ran, the turn finishes what it began.
-            # A turn whose calls were dropped may ask again: not with a push that
-            # expired or was superseded while the first answer streamed.
-            return len(self._current_callbacks(active_callbacks)) == len(active_callbacks)
+        def _can_speak() -> bool:
+            nonlocal deferred
+            if action is not None and (
+                host._takeover_active or host.is_goodbye_silent() or not action.can_speak()
+            ):
+                deferred = True
+            return not deferred
 
+        def _before_request() -> bool:
+            nonlocal deferred
+            if not _can_speak():
+                return False
+            if speech_only:
+                host._retract_unavailable_topic_hook_snapshots(active_callbacks)
+                if action is None:
+                    return all(not cb.get(bridge.DELIVERY_RETRACTED_KEY) for cb in active_callbacks)
+            # A rendered prompt cannot drop a single stale member. Recheck
+            # before each attempt, never between rounds after a tool ran.
+            if len(self._current_callbacks(active_callbacks)) != len(active_callbacks):
+                deferred = action is not None
+                return False
+            return True
+
+        delivered = False
         with self._text_output(active_callbacks, proactive_sid):
-            if not speech_only:
-                bind_grant(host, active_callbacks, proactive_sid, instruction=instruction)
             try:
+                if action is not None:
+                    host._proactive_publish_guard = (proactive_sid, _can_speak)
+                if not speech_only:
+                    bind_grant(host, active_callbacks, proactive_sid, instruction=instruction)
                 delivered = await host.session.prompt_ephemeral(
                     instruction,
                     images=_proactive_images or None,
                     on_committed=lambda: _resolve_text_delivery_ack(True),
                     on_committed_text=_mark_text_committed,
-                    **({"allow_tools": False, "_before_request": _report_can_send} if speech_only else {}),
+                    **({"allow_tools": False} if speech_only else {}),
                     **({
                         "may_call": tool_scope.may_call,
                         "lookup_tools": tool_scope.lookups,
-                        "_before_request": _push_can_send,
                     } if tool_scope.may_call is not None else {}),
+                    **({"_before_request": _before_request}
+                       if action is not None or speech_only or tool_scope.may_call is not None else {}),
                 )
             except bridge.asyncio.CancelledError:
                 # If prompt_ephemeral already acknowledged delivery before
@@ -879,6 +932,10 @@ class CallbackDelivery:
                         expected_generation=text_outcome_gen,
                     )
                     raise
+            finally:
+                if action is not None:
+                    host._proactive_publish_guard = None
+                    action.finish("done" if delivered or ack_resolved else "failed")
         logger.debug("[%s] trigger_agent_callbacks: prompt_ephemeral delivered=%s", host.lanlan_name, delivered)
         if delivered or ack_resolved:
             _resolve_text_delivery_ack(True)
@@ -902,7 +959,8 @@ class CallbackDelivery:
                 self._drop_paired_extras(delivered_ids)
             return True
         else:
-            _resolve_text_delivery_ack(False)
+            if not deferred:
+                _resolve_text_delivery_ack(False)
             await host._acommit_callbacks_task_outcomes(
                 active_callbacks,
                 mode="standalone",
@@ -913,5 +971,8 @@ class CallbackDelivery:
             # send its own fresh teaser).
             if topic_hint_sent:
                 await host.send_cancel_topic_hint(turn_id=proactive_sid)
-            self._requeue_text_callbacks(active_callbacks)
+            if deferred:
+                self._defer_text(callbacks_snapshot)
+            else:
+                self._requeue_text_callbacks(active_callbacks)
             return False

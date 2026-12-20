@@ -28,6 +28,7 @@ class VoiceCallbackAttempt:
         "_delivery", "_host", "_session", "_language", "_callbacks", "_extras",
         "_committed", "_rejected", "_acknowledged", "_retired", "_media_done",
         "_media_unsafe", "_native_owners", "_generation", "_retry_scheduled",
+        "_coordinator", "_action",
     )
 
     def __init__(self, delivery: "CallbackDelivery", session: Any, callbacks: list) -> None:
@@ -49,6 +50,14 @@ class VoiceCallbackAttempt:
         self._native_owners: list[int] = []
         self._generation = host._get_task_outcome_generation()
         self._retry_scheduled = False
+        self._coordinator = bridge.ProactiveDeliveryCoordinator.for_manager(host)
+        self._action = None
+
+    def _finish_action(self, outcome: str) -> None:
+        # A provider can both reject asynchronously and fail the send.
+        action, self._action = self._action, None
+        if action is not None:
+            action.finish(outcome)
 
     def _still_admitted(self) -> bool:
         return (
@@ -92,6 +101,7 @@ class VoiceCallbackAttempt:
         independent_asr = getattr(self._host, "_independent_asr_user_turn_active", None)
         return bool(
             voice_sess.is_active_response()
+            or self._coordinator.callback_input_busy(self._callbacks)
             or getattr(voice_sess, "_client_vad_active", False)
             or (callable(independent_asr) and independent_asr())
             or getattr(voice_sess, "_user_recent_activity_time", 0.0) > started_at
@@ -167,6 +177,7 @@ class VoiceCallbackAttempt:
             return False
         self._release_commit()
         self._rejected = True
+        self._finish_action("rejected")
         # A failed text leaves every native image orphaned. For an image
         # rejection only other images count, once all sends have returned.
         orphaned = (self._media_done and len(self._native_owners) > 1) if media else bool(self._native_owners)
@@ -290,15 +301,25 @@ class VoiceCallbackAttempt:
 
     async def _inject(self, instruction: str, events_before_text: tuple) -> bool:
         host, voice_sess = self._host, self._session
+        self._action = action = self._coordinator.callback_attempt(self._callbacks)
+        if action is not None and (
+            self._coordinator.callback_input_busy(self._callbacks) or not action.claim()
+        ):
+            if self._native_owners:
+                await self._retire_unsafe_session()
+            self._retry()
+            return False
         try:
             inject_kwargs = {
                 "on_rejected": self._reject,
             }
             if events_before_text:
                 inject_kwargs["events_before_text"] = events_before_text
-            if getattr(voice_sess, "_is_openai_live", False) is True:
-                # Session teardown unbinds the manager before closing its socket.
-                inject_kwargs["admission_check"] = lambda: host.session is voice_sess
+            if action is not None or getattr(voice_sess, "_is_openai_live", False) is True:
+                # WebSocket rechecks after item ACK, Gemini after tools, Live before sending.
+                inject_kwargs["admission_check"] = lambda: (
+                    self._still_admitted() and (action is None or action.can_speak())
+                )
             await voice_sess.inject_text_and_request_response(
                 instruction,
                 **inject_kwargs,
@@ -406,6 +427,7 @@ class VoiceCallbackAttempt:
             # A sent description needs its rejection hook until the server
             # replies. Never retain an unsent batch behind the expiry timer.
             if not sent:
+                self._finish_action("failed")
                 for _, event in media_events:
                     self._session._inject_rejection_handlers.pop(event.get("event_id"), None)
 
@@ -420,6 +442,7 @@ class VoiceCallbackAttempt:
             return False
 
         if host._get_task_outcome_generation() != self._generation:
+            self._finish_action("cancelled")
             logger.info(
                 "[%s] trigger_agent_callbacks: conversation reset during voice inject "
                 "(gen %s -> %s); skipping stale attach for %d cb(s)",
@@ -463,6 +486,7 @@ class VoiceCallbackAttempt:
             if self._rejected:
                 return
             if host._get_task_outcome_generation() != self._generation:
+                self._finish_action("cancelled")
                 return
             self._acknowledged = True
             committed_batch = []
@@ -471,6 +495,7 @@ class VoiceCallbackAttempt:
                     continue
                 bridge.resolve_callback_delivery_ack(cb, True)
                 committed_batch.append(cb)
+            self._finish_action("accepted" if committed_batch else "cancelled")
             if not committed_batch:
                 return
             cur_user_seq = int(getattr(host, "_voice_user_input_seq", 0) or 0)

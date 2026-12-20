@@ -25,7 +25,7 @@ import hashlib
 import math
 import re
 import time
-from typing import Optional
+from typing import Callable, Optional
 from fastapi import WebSocketDisconnect
 from config.ws_events import WsEventType
 from utils.frontend_utils import (
@@ -1668,13 +1668,19 @@ class TtsRuntimeMixin:
             self._audio_frame_send_lock = lock
         return lock
 
-    async def _write_audio_frame(self, websocket, header: dict, tts_audio) -> None:
-        """Write one header/payload pair. The caller holds the frame lock."""
+    async def _write_audio_frame(
+        self, websocket, header: dict, tts_audio, *, publish_if: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Write a whole header/payload pair, or decline it before the header."""
         async def write_frame():
+            # Scheduling this task yields even after acquiring the frame lock.
+            if publish_if is not None and not publish_if():
+                return False
             try:
                 async with asyncio.timeout(TTS_FRAME_WRITE_TIMEOUT_SECONDS):
                     await websocket.send_json(header)
                     await websocket.send_bytes(tts_audio)
+                    return True
             except TimeoutError:
                 # A partial frame must never be followed by another frame on
                 # this socket. Close the captured transport, not a successor.
@@ -1700,7 +1706,7 @@ class TtsRuntimeMixin:
             if not writing.cancelled():
                 writing.exception()
             raise asyncio.CancelledError
-        writing.result()
+        return writing.result()
 
     def _audio_chunk_header(self, effective_speech_id: str) -> dict:
         header = WsEventType.AUDIO_CHUNK.frame(speech_id=effective_speech_id)
@@ -1715,7 +1721,9 @@ class TtsRuntimeMixin:
             header["playback_gain"] = playback_gain
         return header
 
-    async def send_cached_speech_batch(self, audio_chunks, speech_id: str):
+    async def send_cached_speech_batch(
+        self, audio_chunks, speech_id: str, *, publish_if: Callable[[], bool] | None = None,
+    ):
         """Replay a cached utterance as ONE unit, terminal signal included.
 
         A per-frame lock keeps each header with its own payload but releases
@@ -1744,14 +1752,20 @@ class TtsRuntimeMixin:
                 return False, False
             audio_sent = bool(chunks)
             async with self._ensure_audio_frame_send_lock():
-                for tts_audio in chunks:
+                for index, tts_audio in enumerate(chunks):
                     if websocket is not self.websocket:
                         logger.warning(
                             f"⚠️ send_cached_speech_batch aborted: websocket replaced mid-batch, speech_id={speech_id}"
                         )
                         return False, False
                     header = self._audio_chunk_header(speech_id)
-                    await self._write_audio_frame(websocket, header, tts_audio)
+                    if not await self._write_audio_frame(websocket, header, tts_audio, publish_if=publish_if):
+                        if not index:
+                            return False, False
+                        # Close the partial stream on its original socket and
+                        # speech ID without acknowledging a complete utterance.
+                        audio_sent = False
+                        break
                     self._speech_output_total += 1
                     self._last_speech_output_time = time.time()
                     self._last_speech_output_bytes = len(tts_audio)
