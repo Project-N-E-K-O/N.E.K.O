@@ -1407,8 +1407,11 @@ class TurnMixin:
             return
         self._discard_request_staged_images(request_id)
         self._mark_magic_command_image_drop_request(request_id)
-        # Background uploads may outlive the bounded late-frame history.
-        # Their shared receipt stays retired even if validation ignores cancellation.
+        # Direct and background uploads can outlive the bounded late-frame
+        # history. Retire the receipt still held by each validator.
+        direct = getattr(self, "_awaiting_caption", {}).pop(request_id, None)
+        if direct is not None:
+            direct.retired = True
         for _, key, request in getattr(self, "_pending_visual_uploads", {}).values():
             if key == request_id and request is not None:
                 request.retired = True

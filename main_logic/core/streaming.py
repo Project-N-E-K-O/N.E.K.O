@@ -729,7 +729,7 @@ class StreamingMixin:
                 request.bind(SessionIdentity.capture(self), scheduled=True)
             if len(waiting) > _MAX_UNCAPTIONED_REQUESTS:
                 oldest = next(iter(waiting))
-                del waiting[oldest]
+                waiting.pop(oldest).retired = True
                 self.discard_text_attachments(oldest)
         return message.get(AttachmentRequest)
 
@@ -1229,12 +1229,13 @@ class StreamingMixin:
                 defer_pending_flush = True
 
             if input_type in _TEXT_SESSION_INPUT_TYPES:
+                from_voice = not isinstance(self.session, OmniOfflineClient)
                 if not await self._ensure_offline_session_for_text_input(input_type):
                     return
-                # The input may just have initiated a realtime -> offline handoff.
                 stream_owner = SessionIdentity.capture(self)
-                if request is not None and input_type != "text":
-                    # A validated one-shot photo can itself initiate the move to offline.
+                if from_voice and request is not None and request.client is not None:
+                    # A valid photo initiates the handoff. If validation failed,
+                    # its caption can still initiate it from the same live connection.
                     request.bind(stream_owner)
 
             if input_type == 'text':
@@ -1260,7 +1261,7 @@ class StreamingMixin:
                             message["_stickers_restored"] = True
                         items, meta = borrowed_stickers
                         if failed:
-                            # A persistently bad photo must not break every future
+                            # A bad sticker or photo must not break every future
                             # text. Only count preparation failures, per queued item.
                             items = [dict(item, _prepare_retry=True) for item in items
                                      if not item.get("_prepare_retry")]
@@ -1268,6 +1269,16 @@ class StreamingMixin:
                                 borrowed_stickers = None
                                 return
                         requeue_stickers(items, meta)
+
+                    def finish_cached_input():
+                        # Once the input has failed or been abandoned, cancellation
+                        # of its notice cannot replay it without its discarded photos.
+                        nonlocal replay_on_cancel
+                        if replay_on_cancel and any(
+                            item is message for item in getattr(self, "_pending_input_flush_batch", ())
+                        ):
+                            on_dispatch_attempted()
+                            replay_on_cancel = False
 
                     async def acknowledge_queued(count):
                         nonlocal replay_on_cancel
@@ -1320,68 +1331,55 @@ class StreamingMixin:
                             borrowed_stickers = (combined_items, message)
                         self._limit_sticker_batch(combined_items)
                         attachment_ids.update(self._sticker_owners(combined_items))
-                        if combined_items:
-                            resolved_prompt, resolved_memory, resolved_count = (
-                                await self._resolve_sticker_items_text(combined_items)
+
+                    # Standalone batches and stickers borrowed by ordinary text
+                    # share the same per-item preparation retry budget.
+                    to_resolve = combined_items if is_sticker_msg else absorbed
+                    if to_resolve:
+                        try:
+                            sticker_prompt, sticker_memory, sticker_count = await self._resolve_sticker_items_text(
+                                to_resolve,
                             )
-                            if _sticker_turn_invalidated():
-                                logger.debug(
-                                    "[%s] Session ended or sticker queue reset during resolution; discarding %d item(s)",
-                                    self.lanlan_name,
-                                    len(combined_items),
-                                )
-                                return
+                        except Exception as exc:
+                            finish_cached_input()
+                            restore_borrowed_stickers(failed=not isinstance(exc, TextSubmissionSuperseded))
+                            raise
+                        if _sticker_turn_invalidated():
+                            logger.debug(
+                                "[%s] Session ended or sticker queue reset during resolution; discarding %d item(s)",
+                                self.lanlan_name,
+                                len(to_resolve),
+                            )
+                            return
+                        if is_sticker_msg:
                             if self._is_speaking_for_sticker(in_own_setup=True):
                                 await acknowledge_queued(requeue_stickers(combined_items, message))
                                 return
-                            if resolved_count > 0 and resolved_prompt:
-                                data = resolved_prompt
-                                if resolved_memory:
-                                    memory_text = self._clean_frontend_memory_text(resolved_memory)
-                        if not data.strip():
-                            # Resolution completed, but no valid stickers remain.
-                            borrowed_stickers = None
-                            return
-                    else:
-                        # Ordinary interrupting text absorbs any stickers queued while she spoke
-                        # so chronological order is preserved inside one turn.
-                        if absorbed:
-                            sticker_prompt, sticker_memory, sticker_count = (
-                                await self._resolve_sticker_items_text(absorbed)
-                            )
-                            if _sticker_turn_invalidated():
-                                logger.debug(
-                                    "[%s] Session ended or sticker queue reset while resolving absorbed stickers",
-                                    self.lanlan_name,
-                                )
-                                return
                             if sticker_count > 0 and sticker_prompt:
-                                raw_user_text = data
-                                data = (
-                                    f"{sticker_prompt}\n{raw_user_text}"
-                                    if raw_user_text.strip()
-                                    else sticker_prompt
+                                data = sticker_prompt
+                                if sticker_memory:
+                                    memory_text = self._clean_frontend_memory_text(sticker_memory)
+                        elif sticker_count > 0 and sticker_prompt:
+                            # Keep earlier stickers ahead of the text that absorbed them.
+                            raw_user_text = data
+                            data = f"{sticker_prompt}\n{raw_user_text}" if raw_user_text.strip() else sticker_prompt
+                            clean_sticker_mem = self._clean_frontend_memory_text(sticker_memory)
+                            if clean_sticker_mem:
+                                user_mem_part = memory_text or raw_user_text.strip()
+                                memory_text = (
+                                    f"{clean_sticker_mem}\n{user_mem_part}"
+                                    if user_mem_part
+                                    else clean_sticker_mem
                                 )
-                                clean_sticker_mem = self._clean_frontend_memory_text(sticker_memory)
-                                if clean_sticker_mem:
-                                    user_mem_part = memory_text or raw_user_text.strip()
-                                    memory_text = (
-                                        f"{clean_sticker_mem}\n{user_mem_part}"
-                                        if user_mem_part
-                                        else clean_sticker_mem
-                                    )
+                    if is_sticker_msg and not data.strip():
+                        # Resolution completed, but no valid stickers remain.
+                        borrowed_stickers = None
+                        return
 
                     _turn_context_job = None
                     if not is_sticker_msg:
                         async def abandon_text(reply=None):
-                            nonlocal replay_on_cancel
-                            # For a cached input this is a terminal decision, even
-                            # if cancellation interrupts the abandonment notice.
-                            if replay_on_cancel and any(
-                                item is message for item in getattr(self, "_pending_input_flush_batch", ())
-                            ):
-                                on_dispatch_attempted()
-                                replay_on_cancel = False
+                            finish_cached_input()
                             # Only the stickers are reusable. Discard this request's
                             # attachments, including any still being validated.
                             restore_borrowed_stickers()

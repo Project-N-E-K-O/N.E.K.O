@@ -380,7 +380,12 @@ async def test_failed_sticker_resolution_preserves_queued_photos_for_one_retry(m
     attempted = manager._resolve_sticker_items_text.await_args.args[0]
     assert [item["id"] for item in attempted] == expected
     assert not session.requests
-    assert manager._pending_sticker_items == queued
+    if stop == "error":
+        assert manager._pending_sticker_items == [dict(queued[0], _prepare_retry=True)]
+        assert manager._pending_sticker_items[0] is not queued[0]
+        assert "_prepare_retry" not in queued[0]
+    else:
+        assert manager._pending_sticker_items == queued
     assert manager._pending_sticker_meta["request_id"] == "old"
     assert manager.pending_input_data == pending
     assert list(manager._request_staged_images) == photos
@@ -468,8 +473,10 @@ async def test_absorbed_sticker_photos_survive_failed_image_preparation(monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("interruption", ["cancel", "superseded"])
-async def test_sticker_photo_failure_allows_one_retry_per_item(monkeypatch, interruption):
+@pytest.mark.parametrize(("stage", "interruption"), [
+    ("photo", "cancel"), ("photo", "superseded"), ("resolution", "cancel"), ("resolution", "superseded"),
+])
+async def test_sticker_preparation_failure_allows_one_retry_per_item(monkeypatch, stage, interruption):
     from main_logic.core.reply_turn import TextSubmissionSuperseded
     from main_logic.omni_offline_client import _streaming
     from tests.unit.test_offline_provider_frame_publish import _png_b64
@@ -479,10 +486,13 @@ async def test_sticker_photo_failure_allows_one_retry_per_item(monkeypatch, inte
     monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
     monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
     manager.send_status = AsyncMock()
-    manager._resolve_sticker_items_text = AsyncMock(return_value=("wave", "wave", 1))
-    fit = AsyncMock()
+    prepare = AsyncMock()
     photos = {}
-    monkeypatch.setattr(_streaming, "fit_images_to_turn_budget", fit)
+    if stage == "resolution":
+        manager._resolve_sticker_items_text = prepare
+    else:
+        manager._resolve_sticker_items_text = AsyncMock(return_value=("wave", "wave", 1))
+        monkeypatch.setattr(_streaming, "fit_images_to_turn_budget", prepare)
 
     def enqueue(name, size):
         owner = f"socket:{name}"
@@ -503,10 +513,10 @@ async def test_sticker_photo_failure_allows_one_retry_per_item(monkeypatch, inte
 
     async def first_failure(*args):
         enqueue("new", 24)
-        raise RuntimeError("image preparation failed")
+        raise RuntimeError("sticker preparation failed")
 
     enqueue("old", 16)
-    fit.side_effect = first_failure
+    prepare.side_effect = first_failure
     with monkeypatch.context() as patch:
         # A failed automatic flush must wait for a new input, never spin.
         fire = Mock(side_effect=lambda coro: coro.close())
@@ -518,16 +528,16 @@ async def test_sticker_photo_failure_allows_one_retry_per_item(monkeypatch, inte
 
     manager._schedule_deferred_sticker_flush = Mock()
     if interruption == "cancel":
-        fit.side_effect = asyncio.CancelledError()
+        prepare.side_effect = asyncio.CancelledError()
         with pytest.raises(asyncio.CancelledError):
             await submit("A")
     else:
-        fit.side_effect = TextSubmissionSuperseded()
+        prepare.side_effect = TextSubmissionSuperseded()
         await submit("A")
     assert_pending("old", "new")
 
     # Only the older item has failed twice. The newcomer gets its own retry.
-    fit.side_effect = RuntimeError("image preparation failed")
+    prepare.side_effect = RuntimeError("sticker preparation failed")
     await submit("B")
     assert_pending("new")
     await submit("C")
@@ -536,7 +546,7 @@ async def test_sticker_photo_failure_allows_one_retry_per_item(monkeypatch, inte
 
     session.script = [[_text("ok"), _text("", "stop")]]
     await submit("plain")
-    assert fit.await_count == 4
+    assert prepare.await_count == 4
     assert len(session.requests) == 1 and session.requests[0][-1].content == "plain"
 
 

@@ -244,6 +244,53 @@ async def test_swapped_photo_caption_abandons_only_the_old_input(
 
 
 @pytest.mark.parametrize("kind", ["user_image", "avatar_drop_image"])
+@pytest.mark.parametrize(("voice", "outcome"), [
+    (False, "empty"), (False, "error"), (False, "valid"),
+    (True, "empty"), (True, "error"), (True, "valid"), (True, "retry"),
+])
+async def test_photo_caption_survives_its_own_offline_handoff(monkeypatch, kind, voice, outcome):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
+
+    offline, manager, _ = _wire_text_path(monkeypatch)
+    offline.script = [[_text("answer"), _text("", "stop")]]
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    if voice:
+        manager.session = object.__new__(core.OmniRealtimeClient)
+
+    async def start(*args, **kwargs):
+        manager.session = offline
+        manager.session_ready = manager.is_active = True
+
+    manager.start_session = AsyncMock(side_effect=start)
+    manager.end_session = AsyncMock()
+    photo = _png_b64(16, 16)
+    validate = AsyncMock(return_value=None if outcome == "empty" else photo)
+    if outcome == "error":
+        validate.side_effect = ValueError("invalid photo")
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    owner = {"request_id": "A", "_attachment_request_id": "socket:A"}
+    if outcome == "retry":
+        manager.session_start_failure_count = manager.session_start_max_failures
+    await manager.stream_data({**owner, "input_type": kind, "data": photo})
+    if voice and outcome != "valid":
+        manager.end_session.assert_not_awaited()
+    manager.session_start_failure_count = 0
+    await manager.stream_data({**owner, "input_type": "text", "data": "caption"})
+
+    assert manager.start_session.await_count == int(voice)
+    assert len(offline.requests) == 1
+    content = offline.requests[0][-1].content
+    if outcome == "valid":
+        assert [_decode(image).size for image in _attached_b64(offline.requests)] == [(16, 16)]
+        assert content[-1] == {"type": "text", "text": "caption"}
+    else:
+        assert content == "caption"
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn end", "A")]
+
+
+@pytest.mark.parametrize("kind", ["user_image", "avatar_drop_image"])
 async def test_reconnect_during_photo_validation_keeps_the_new_voice_connection(monkeypatch, kind):
     from tests.unit.test_offline_reply_ownership import _system, _wire_text_path
 
@@ -592,8 +639,12 @@ async def test_realtime_terminal_during_mirror_still_launches_game(chat):
     chat._push_mini_game_magic_command_launch.assert_awaited_once_with("watch-together")
 
 
-@pytest.mark.parametrize("input_type", ["screen", "camera"])
-async def test_disconnected_upload_cannot_return_after_its_drop_marker_expires(monkeypatch, input_type):
+@pytest.mark.parametrize(("input_type", "retirement"), [
+    ("screen", "disconnect"), ("camera", "disconnect"),
+    ("screen", "evict"), ("camera", "discard"),
+    ("user_image", "evict"), ("avatar_drop_image", "discard"),
+])
+async def test_retired_upload_cannot_return_after_its_drop_marker_expires(monkeypatch, input_type, retirement):
     from main_routers import websocket_router as router
     from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
     from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
@@ -614,13 +665,21 @@ async def test_disconnected_upload_cannot_return_after_its_drop_marker_expires(m
     frame = {"input_type": input_type, "request_id": "A", "_attachment_request_id": "old:A", "data": stale}
     successor = {"request_id": "A", "_attachment_request_id": "new:A"}
     async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
-        monkeypatch.setattr(router, "_fire_task", tasks.create_task)
-        assert await router._queue_visual_input(manager, frame, waiting={})
+        if retirement == "disconnect":
+            monkeypatch.setattr(router, "_fire_task", tasks.create_task)
+            assert await router._queue_visual_input(manager, frame, waiting={})
+        else:
+            tasks.create_task(manager.stream_data(frame))
         await validating.wait()
-        manager.discard_text_attachments("old:A")
+        if retirement == "evict":
+            # The next upload evicts the slow one from Core's caption queue.
+            monkeypatch.setattr("main_logic.core.streaming._MAX_UNCAPTIONED_REQUESTS", 1)
+        else:
+            manager.discard_text_attachments("old:A")
+        await manager.stream_data({**successor, "input_type": "user_image", "data": fresh})
+        assert manager._should_drop_magic_command_image("old:A")
         manager.discard_text_attachments("other")
         assert not manager._should_drop_magic_command_image("old:A")
-        await manager.stream_data({**successor, "input_type": "user_image", "data": fresh})
         release.set()
 
     assert session._pending_images == [fresh]
@@ -981,6 +1040,36 @@ async def test_cancelled_abandon_notice_replays_only_untouched_pending_text(monk
     await asyncio.wait_for(manager._flush_pending_input_data(), timeout=3)
     assert [request[-1].content for request in session.requests] == ["sticker\ntail"]
     assert replay == [tail] and not manager.pending_input_data and not manager._pending_sticker_items
+
+
+async def test_cancelled_sticker_error_notice_does_not_replay_a_caption_without_its_photo(monkeypatch):
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(return_value=_png_b64(16, 16)))
+    manager._schedule_deferred_sticker_flush = Mock()
+    manager._enqueue_deferred_stickers({"request_id": "stickers", "sticker_items": ["a"]})
+    manager._resolve_sticker_items_text = AsyncMock(side_effect=RuntimeError("resolution failed"))
+    manager.send_status = AsyncMock(side_effect=asyncio.CancelledError())
+    tail = {"input_type": "text", "data": "tail", "request_id": "next"}
+    manager.pending_input_data.extend([
+        {"input_type": "user_image", "request_id": "old", "data": "fixture"},
+        _message(manager, "text"), tail,
+    ])
+
+    with pytest.raises(asyncio.CancelledError):
+        await manager._flush_pending_input_data()
+    manager._resolve_sticker_items_text.assert_awaited_once()
+    manager.send_status.assert_awaited_once()
+    assert not session.requests and not session._pending_images and not manager._request_staged_images
+    assert manager.pending_input_data == [tail]
+
+    manager._resolve_sticker_items_text = AsyncMock(return_value=("sticker", "sticker", 1))
+    session.script = [[_text("ok"), _text("", "stop")]]
+    await manager._flush_pending_input_data()
+    assert [request[-1].content for request in session.requests] == ["sticker\ntail"]
+    assert not manager.pending_input_data and not manager._pending_sticker_items
 
 
 async def test_cancelled_pending_text_replays_with_its_original_attachment(monkeypatch):
