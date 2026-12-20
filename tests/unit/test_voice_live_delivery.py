@@ -1770,3 +1770,74 @@ async def test_wake_diagnostics_count_only_fixed_categories(monkeypatch):
     await host.append_context(source="icebreaker", text="delivered", role="system")
     flushed = await host._flush_context_at_voice_activation(lambda: True)
     assert flushed and log.info.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_gemini_tool_result_during_late_audio_has_bounded_reply_time(
+    monkeypatch, accepted
+):
+    from main_logic.omni_realtime_client import _responses
+    from main_logic.tool_calling import ToolResult
+    from tests.unit.test_plugin_reply_observation import _dispatch, _event
+
+    assert _gemini_support._ensure_gemini_sdk()
+    now = [100.0]
+    clock = Mock(wraps=_responses.time)
+    clock.time = clock.monotonic = lambda: now[0]
+    monkeypatch.setattr(_responses, "time", clock)
+    monkeypatch.setattr(_gemini_support, "time", clock)
+    client = make_client("gemini-live-1", "gemini")
+    client.on_text_delta = client.on_output_transcript
+    client._gemini_session = client.ws = session = AsyncMock()
+    if not accepted:
+        session.send_tool_response.side_effect = RuntimeError("synthetic failure")
+    client._gemini_context_manager = AsyncMock()
+    client._on_connection_attached()
+    window = client._ai_recent_activity_window
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def lookup(call):
+        started.set()
+        await release.wait()
+        return ToolResult(name=call.name, call_id=call.call_id, output={"minutes": 17})
+
+    client.on_tool_call = lookup
+    try:
+        await _dispatch(client, session, _event(text="checking"))
+        await _dispatch(client, session, _event(complete=True))
+        now[0] += window / 2
+        late = _event()
+        late.server_content.model_turn = SimpleNamespace(
+            parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"ab"))]
+        )
+        await _dispatch(client, session, late)
+        assert client._gemini_continuation == (
+            client._connection_generation,
+            client._turn_epoch,
+        )
+        assert client._is_responding
+        request = _event()
+        request.tool_call = SimpleNamespace(
+            function_calls=[SimpleNamespace(id="lookup", name="timer", args={})]
+        )
+        await _dispatch(client, session, request)
+        await asyncio.wait_for(started.wait(), 1)
+        now[0] += window + 1
+        assert client.live_reply_pending()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tuple(client._tool_tasks)), 1)
+        session.send_tool_response.assert_awaited_once()
+        assert not any(not task.done() for task in client._tool_tasks)
+        if not accepted:
+            assert not client.live_reply_pending()
+            return
+        assert client.live_reply_pending()
+        now[0] += window - 0.01
+        assert client.live_reply_pending()
+        # A second terminal may never arrive. Do not keep the microphone open.
+        now[0] += 0.02
+        assert not client.live_reply_pending()
+    finally:
+        release.set()
+        await client.close()

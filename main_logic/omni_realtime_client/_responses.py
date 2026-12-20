@@ -430,10 +430,17 @@ class _ResponseMixin(
             or self._ensure_response_arbiter().is_busy
         )
 
+    def _live_reply_expects_terminal(self) -> bool:
+        # Late Gemini output reopens dispatch after turn_complete, but
+        # the provider need not send a second terminal for that audio.
+        return self._is_responding and getattr(self, "_gemini_continuation", None) != (
+            self._connection_generation, self._turn_epoch
+        )
+
     def _note_live_result_sent(self) -> None:
         # The reply may start after the last tool task exits. Reuse the
         # short output grace period only in this connection and turn.
-        if not self._is_responding:
+        if not self._live_reply_expects_terminal():
             self._live_result_grace = (
                 self._connection_generation,
                 self._turn_epoch,
@@ -442,12 +449,9 @@ class _ResponseMixin(
 
     def live_reply_pending(self) -> bool:
         """Only for parking a gated connection, not for ordinary turn admission."""
-        continuation = getattr(self, "_gemini_continuation", None) == (
-            self._connection_generation, self._turn_epoch
-        )
         if (
             self._proactive_inject_awaiting_outcome
-            or (self._is_responding and not continuation)
+            or self._live_reply_expects_terminal()
             or self._response_reserved()
         ):
             return True

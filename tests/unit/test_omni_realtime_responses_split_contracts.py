@@ -124,6 +124,7 @@ _EXPECTED_RESPONSE_MIXIN_METHODS = frozenset(
         "submit_external_voice_turn",
         "is_active_response",
         "_response_reserved",
+        "_live_reply_expects_terminal",
         "live_reply_pending",
         "_note_live_result_sent",
         "inject_text_and_request_response",
