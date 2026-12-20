@@ -341,9 +341,22 @@ class PluginRouter:
         return reader() if callable(reader) else None
 
     def on_mount(self) -> None:
+        """Synchronous lifecycle hook invoked by ``include_router()`` after binding.
+
+        When this runs, the router is bound to its parent plugin (``is_bound`` is
+        ``True`` and ``ctx`` / ``main_plugin`` / ``prefix`` / ``logger`` are ready).
+        Must remain synchronous; ``include_router()`` does not await coroutines.
+        """
         return None
 
     def on_unmount(self) -> None:
+        """Synchronous lifecycle hook invoked by ``exclude_router()`` before unbinding.
+
+        When this runs, the router has been removed from the plugin's router list
+        but is still bound so ``ctx`` / ``main_plugin`` / ``logger`` remain usable
+        for cleanup. Must remain synchronous; ``exclude_router()`` does not await
+        coroutines.
+        """
         return None
 
     async def add_entry(

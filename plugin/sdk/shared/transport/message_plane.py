@@ -66,9 +66,10 @@ class MessagePlaneTransport:
                 if callable(push):
                     push_result = push(
                         source="message_plane",
-                        message_type="notify",
-                        description=topic,
-                        metadata={"payload": payload, "topic": topic},
+                        visibility=[],
+                        ai_behavior="blind",
+                        parts=[],
+                        metadata={"payload": payload, "topic": topic, "description": topic},
                     )
                     if _inspect.isawaitable(push_result):
                         push_result = await push_result

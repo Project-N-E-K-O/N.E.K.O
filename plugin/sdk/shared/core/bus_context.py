@@ -11,7 +11,7 @@ import inspect
 import re
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any, Callable, Generic, Iterable, Mapping, Protocol, TypeVar, cast
+from typing import Any, Awaitable, Callable, Generic, Iterable, Mapping, Protocol, TypeVar, cast
 
 from plugin._types.bus_sort import bus_sort_key
 from plugin.sdk.shared.models import Err, Ok
@@ -808,11 +808,7 @@ class SdkBusList(Generic[TRecord]):
         reverse: bool = False,
     ) -> "SdkBusList[TRecord]":
         if key is not None and by is not None:
-            raise ValueError(
-                "只能指定 'key' 或 'by' 其中一个。 / "
-                "Specify only one of 'key' or 'by'. / "
-                "'key' または 'by' のどちらか一方だけを指定してください。"
-            )
+            raise ValueError("Specify only one of 'key' or 'by'.")
 
         raw_sort = getattr(self._raw_list, "sort", None)
         if callable(raw_sort) and key is None and not isinstance(self._raw_list, list):
@@ -908,24 +904,24 @@ class _SdkBusNamespace(Generic[TRecord]):
             host_ctx=self._host_ctx,
         )
 
-    def _call(self, name: str, **kwargs: Any) -> object:
+    def _call(self, name: str, **kwargs: Any) -> SdkBusList[TRecord] | Awaitable[SdkBusList[TRecord]]:
         method = getattr(self._raw_namespace, name, None)
         if not callable(method):
             return self._empty_list()
         result = method(**kwargs)
         if inspect.isawaitable(result):
-            async def _await_result() -> object:
-                return self._wrap_result(await result)
+            async def _await_result() -> SdkBusList[TRecord]:
+                return cast("SdkBusList[TRecord]", self._wrap_result(await result))
 
             return _await_result()
-        return self._wrap_result(result)
+        return cast("SdkBusList[TRecord]", self._wrap_result(result))
 
 
 class SdkMessagesBus(_SdkBusNamespace[SdkBusMessageRecord]):
     def __init__(self, raw_namespace: object, *, host_ctx: object) -> None:
         super().__init__(raw_namespace, namespace="messages", record_factory=SdkBusMessageRecord, host_ctx=host_ctx)
 
-    def get(self, **kwargs: Any) -> object:
+    def get(self, **kwargs: Any) -> SdkBusList[SdkBusMessageRecord] | Awaitable[SdkBusList[SdkBusMessageRecord]]:
         return self._call("get", **kwargs)
 
 
@@ -933,7 +929,7 @@ class SdkEventsBus(_SdkBusNamespace[SdkBusEventRecord]):
     def __init__(self, raw_namespace: object, *, host_ctx: object) -> None:
         super().__init__(raw_namespace, namespace="events", record_factory=SdkBusEventRecord, host_ctx=host_ctx)
 
-    def get(self, **kwargs: Any) -> object:
+    def get(self, **kwargs: Any) -> SdkBusList[SdkBusEventRecord] | Awaitable[SdkBusList[SdkBusEventRecord]]:
         return self._call("get", **kwargs)
 
 
@@ -941,7 +937,7 @@ class SdkLifecycleBus(_SdkBusNamespace[SdkBusLifecycleRecord]):
     def __init__(self, raw_namespace: object, *, host_ctx: object) -> None:
         super().__init__(raw_namespace, namespace="lifecycle", record_factory=SdkBusLifecycleRecord, host_ctx=host_ctx)
 
-    def get(self, **kwargs: Any) -> object:
+    def get(self, **kwargs: Any) -> SdkBusList[SdkBusLifecycleRecord] | Awaitable[SdkBusList[SdkBusLifecycleRecord]]:
         return self._call("get", **kwargs)
 
 
@@ -949,19 +945,24 @@ class SdkConversationsBus(_SdkBusNamespace[SdkBusConversationRecord]):
     def __init__(self, raw_namespace: object, *, host_ctx: object) -> None:
         super().__init__(raw_namespace, namespace="conversations", record_factory=SdkBusConversationRecord, host_ctx=host_ctx)
 
-    def get(self, **kwargs: Any) -> object:
+    def get(self, **kwargs: Any) -> SdkBusList[SdkBusConversationRecord] | Awaitable[SdkBusList[SdkBusConversationRecord]]:
         return self._call("get", **kwargs)
 
-    def get_by_id(self, conversation_id: str, max_count: int = 10, timeout: float = 5.0) -> object:
+    def get_by_id(
+        self,
+        conversation_id: str,
+        max_count: int = 10,
+        timeout: float = 5.0,
+    ) -> SdkBusList[SdkBusConversationRecord] | Awaitable[SdkBusList[SdkBusConversationRecord]]:
         method = getattr(self._raw_namespace, "get_by_id", None)
         if callable(method):
             result = method(conversation_id, max_count=max_count, timeout=timeout)
             if inspect.isawaitable(result):
-                async def _await_result() -> object:
-                    return self._wrap_result(await result)
+                async def _await_result() -> SdkBusList[SdkBusConversationRecord]:
+                    return cast("SdkBusList[SdkBusConversationRecord]", self._wrap_result(await result))
 
                 return _await_result()
-            return self._wrap_result(result)
+            return cast("SdkBusList[SdkBusConversationRecord]", self._wrap_result(result))
         return self.get(conversation_id=conversation_id, max_count=max_count, timeout=timeout)
 
 
@@ -969,7 +970,7 @@ class SdkFramesBus(_SdkBusNamespace[SdkBusFrameRecord]):
     def __init__(self, raw_namespace: object, *, host_ctx: object) -> None:
         super().__init__(raw_namespace, namespace="frames", record_factory=SdkBusFrameRecord, host_ctx=host_ctx)
 
-    def get(self, **kwargs: Any) -> object:
+    def get(self, **kwargs: Any) -> SdkBusList[SdkBusFrameRecord] | Awaitable[SdkBusList[SdkBusFrameRecord]]:
         return self._call("get", **kwargs)
 
 
@@ -993,17 +994,23 @@ class SdkMemoryBus(_SdkBusNamespace[SdkBusMemoryRecord]):
             raw_list=value,
         )
 
-    def get(self, *, bucket_id: str, limit: int = 20, timeout: float = 5.0) -> object:
+    def get(
+        self,
+        *,
+        bucket_id: str,
+        limit: int = 20,
+        timeout: float = 5.0,
+    ) -> SdkBusList[SdkBusMemoryRecord] | Awaitable[SdkBusList[SdkBusMemoryRecord]]:
         method = getattr(self._raw_namespace, "get", None)
         if not callable(method):
             return self._empty_list()
         result = method(bucket_id=bucket_id, limit=limit, timeout=timeout)
         if inspect.isawaitable(result):
-            async def _await_result() -> object:
-                return self._wrap_result(await result)
+            async def _await_result() -> SdkBusList[SdkBusMemoryRecord]:
+                return cast("SdkBusList[SdkBusMemoryRecord]", self._wrap_result(await result))
 
             return _await_result()
-        return self._wrap_result(result)
+        return cast("SdkBusList[SdkBusMemoryRecord]", self._wrap_result(result))
 
 
 class SdkBusContext:

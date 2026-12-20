@@ -7,6 +7,12 @@ from __future__ import annotations
 
 import sys as _sys
 from importlib import import_module as _import_module
+from typing import TYPE_CHECKING as _TYPE_CHECKING
+
+if _TYPE_CHECKING:
+    from plugin.sdk.shared.core.call_chain_view import CallChainView
+    from plugin.sdk.shared.memory.client import MemoryClient
+    from plugin.sdk.shared.storage.database import PluginDatabase
 
 from . import base as _base
 from . import decorators as _decorators
@@ -150,6 +156,11 @@ from plugin.sdk.shared.core.cards import ChatCard, CardSubmissionError, PluginVi
 
 __all__ += ["ChatCard", "CardSubmissionError", "PluginView"]
 
+_LAZY_EXPORTS: dict[str, str] = {
+    "CallChainView": "plugin.sdk.shared.core.call_chain_view",
+    "MemoryClient": "plugin.sdk.shared.memory.client",
+    "PluginDatabase": "plugin.sdk.shared.storage.database",
+}
 _MEMORY_TYPES = (
     "MemoryTarget", "MemorySubject", "MemoryHit", "MemorySearchResult",
     "MemoryPersona", "MemoryPersonaSection", "MemoryPersonaEntry", "MemoryError",
@@ -159,12 +170,12 @@ _CONVERSATION_TYPES = (
     "InputSubmittedEvent", "ReplyDetail", "ReplyEvent", "PlaybackDetail",
     "InteractionInput", "InteractionDetail",
 )
-__all__ += ["MemoryClient", *_MEMORY_TYPES, *_CONVERSATION_TYPES]
+__all__ += [*_LAZY_EXPORTS, *_MEMORY_TYPES, *_CONVERSATION_TYPES]
 
 
 def __getattr__(name: str):
-    if name == "MemoryClient":
-        module = _import_module("plugin.sdk.shared.memory.client")
+    if name in _LAZY_EXPORTS:
+        module = _import_module(_LAZY_EXPORTS[name])
     elif name in _MEMORY_TYPES:
         module = _import_module("plugin.sdk.shared.contracts.memory")
     elif name in _CONVERSATION_TYPES:
