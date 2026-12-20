@@ -455,6 +455,7 @@ TSX panels and guides run in a closed frame without access to the N.E.K.O page.
 | `localStorage`, `sessionStorage` (they raise an error) | `useLocalState` for the view, Python and [storage](./storage) for data |
 | `alert()`, `confirm()`, `prompt()`, popups | `useToast()`, `useConfirm()`, `confirm` on the action |
 | `fetch()` to N.E.K.O | `props.api` |
+| In TSX: a form that sends itself (`action`, `form.submit()`) | `onSubmit` on the form, then `props.api` |
 | In TSX: links (`<a>`) and `window.open()` to a website | `FileDownload` with `href`. It opens the address in the user's browser |
 
 Keep keys, secrets and network requests in Python.
