@@ -255,17 +255,19 @@ async def test_live_stalled_reply_cannot_keep_paid_socket_open(monkeypatch):
 @pytest.mark.asyncio
 async def test_live_long_updates_round_trip_and_only_ask_once(monkeypatch):
     client, sock = await open_client(monkeypatch)
+    from utils.tokenize import count_tokens
+
     text = '一段很长的中文问题🙂"\n' * 130
     try:
         await client.prime_context(text, skipped=True)
         parts = sock.sent[1:]
-        assert len(parts) > 1 and all(len(p["content"].encode()) <= 500 for p in parts)
+        assert len(parts) > 1 and all(count_tokens(p["content"]) <= 500 for p in parts)
         assert "".join(p["content"] for p in parts) == text
         assert all(p["type"] == "session.thinking.append" for p in parts)
         start = len(sock.sent)
         await client.submit_external_voice_turn(text, turn_id="long")
         prompts = [p["content"] for p in sock.sent[start:]]
-        assert len(prompts) > 1 and all(len(p.encode()) <= 500 for p in prompts)
+        assert len(prompts) > 1 and all(count_tokens(p) <= 500 for p in prompts)
         assert (
             "".join(
                 json.JSONDecoder().raw_decode(p[p.index('"') :])[0] for p in prompts
@@ -278,6 +280,7 @@ async def test_live_long_updates_round_trip_and_only_ask_once(monkeypatch):
         sock.confirm_announcements = True
         await client.prime_context(text, skipped=False)
         updates = sock.sent[start:]
+        assert all(count_tokens(u["content"]) <= 500 for u in updates)
         assert sum(u["type"] == "session.commentary.append" for u in updates) == 1
         assert updates[-1]["type"] == "session.commentary.append"
         assert "".join(u["content"].split(": ", 1)[1] for u in updates) == text
@@ -1120,6 +1123,10 @@ async def test_live_prime_must_accept_every_segment(
 
     sock.send = send
     reader = asyncio.create_task(client.ws.run()) if running else None
+    # Force two chunks with the offline fallback, independent of vocabulary.
+    from utils import tokenize
+
+    monkeypatch.setitem(tokenize._ENCODERS, tokenize.PERSONA_RENDER_ENCODING, None)
     task = asyncio.create_task(client.prime_context("a" * 501, skipped=skipped))
     try:
         await asyncio.wait_for(sent.wait(), 1)
@@ -1895,3 +1902,31 @@ async def test_live_stall_deadline_honors_only_remaining_result_grace(
     )
     client.close.assert_awaited_once()
     assert now[0] == (grace_end if outcome == "confirmed" else timeout)
+
+
+@pytest.mark.parametrize(
+    "typed, announce", [(False, False), (True, False), (False, True)]
+)
+def test_live_wire_budget_counts_tokens_not_utf8_bytes(monkeypatch, typed, announce):
+    from main_logic.omni_realtime_client._live_updates import _updates
+    from utils import tokenize
+
+    # A deterministic one-token-per-character vocabulary, including CJK.
+    encoder = SimpleNamespace(encode=lambda s, **kw: list(s))
+    monkeypatch.setitem(tokenize._ENCODERS, tokenize.PERSONA_RENDER_ENCODING, encoder)
+    text = "猫" * (420 if typed else 500)
+    chunks = list(_updates(text, typed=typed, announce=announce))
+    assert len(chunks) == 1 and text in chunks[0][1]
+    assert tokenize.count_tokens(chunks[0][1]) <= 500 < len(chunks[0][1].encode())
+    text += ('🧡\x01"\\\n' if typed else "。") * 35
+    outputs = list(_updates(text, typed=typed, announce=announce))
+    assert len(outputs) > 1
+    assert all(tokenize.count_tokens(content) <= 500 for _, content in outputs)
+    assert sum(spoken for spoken, _ in outputs) == int(announce)
+    if typed:
+        assert (
+            "".join(
+                json.JSONDecoder().raw_decode(p[p.index('"') :])[0] for _, p in outputs
+            )
+            == text
+        )

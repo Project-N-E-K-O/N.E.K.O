@@ -1894,6 +1894,9 @@ class LifecycleMixin:
 
         # Deliver agent-task callbacks accumulated during WebSocket disconnection after reconnection.
         if self.pending_agent_callbacks:
+            from .live_swap import schedule_passive_delivery
+
+            schedule_passive_delivery(self)
             self._fire_task(self.trigger_agent_callbacks())
 
 
@@ -2361,15 +2364,14 @@ class LifecycleMixin:
         require_media_ready: bool = True,
         render: bool = True,
         preview: bool = False,
-        wake_token: str | None = None,
+        target_session=None,
     ) -> tuple:
         """[Hot-swap related] Pick queued passive callbacks to ride the swap prime.
 
         Passive (``delivery_mode="passive"`` / ai_behavior="read") callbacks
         never mirror into ``pending_extra_replies`` (PR #2469), so a pure
-        voice session has no user-turn drain to carry them. Their delivery
-        point is HERE: the next NATURALLY-occurring hot swap hands them to
-        the new session as background context. Non-Gemini providers get a
+        voice session has no user-turn drain to carry them. A natural swap
+        can deliver them as background context. Non-Gemini providers get a
         DEDICATED ``prime_context(skipped=True)`` call (instructions channel,
         no turn) AFTER the announce prime — physically separate, so read
         content can never become part of the user turn that triggers a
@@ -2379,11 +2381,9 @@ class LifecycleMixin:
         single ``skipped=True`` prime; a swap that also announces extras
         skips the ride-along and leaves passive queued for the next swap.
 
-        Deliberate trade-off (owner decision): an ACTIVE voice session gets
-        no mid-session context push for passive cues — they wait for the
-        next natural swap, even if that is several user turns away. Pushing
-        into a live session would reopen the interruption/session-churn
-        surface this design exists to close.
+        A transport with native silent, acknowledged appends also uses
+        this selector during an active conversation and on wake. Other
+        transports still wait for renewal. Never manufacture a user turn.
 
         Returns ``(selected, rendered_text)``. Selection shares the
         ``AGENT_CALLBACK_TOTAL_MAX_TOKENS`` budget with the already-selected
@@ -2409,7 +2409,6 @@ class LifecycleMixin:
                 )
                 if isinstance(cb, dict)
                 and cb.get("delivery_mode") == "passive"
-                and (wake_token is None or cb.get("_passive_wake_token") == wake_token)
                 and not cb.get(DELIVERY_RETRACTED_KEY)
                 and not cb.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
                 and cb.get("channel") != "topic_hook"
@@ -2431,6 +2430,12 @@ class LifecycleMixin:
             candidates = [
                 cb for cb in candidates if not cb.get(DELIVERY_RETRACTED_KEY)
             ]
+            if target_session is None:
+                target_session = getattr(self, "pending_session", None)
+            if getattr(target_session, "requires_passive_image_description", False) is True:
+                from .live_swap import voice_candidates
+
+                candidates = voice_candidates(candidates)
             if not candidates:
                 return [], ""
             from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
@@ -2528,14 +2533,26 @@ class LifecycleMixin:
         if not ready:
             return [], ""
         _lang = normalize_language_code(self.user_language, format='full')
-        return ready, _build_callback_instruction(
-            rendered,
-            lang=_lang,
-            lanlan_name=getattr(self, "lanlan_name", "") or "",
-            master_name=getattr(self, "master_name", "") or "",
-            passive=True,
-            spoken=waking_session is not None or self._swap_prime_spoken_delivery(),
-        )
+
+        def render(views):
+            return _build_callback_instruction(
+                views,
+                lang=_lang,
+                lanlan_name=getattr(self, "lanlan_name", "") or "",
+                master_name=getattr(self, "master_name", "") or "",
+                passive=True,
+                spoken=waking_session is not None or self._swap_prime_spoken_delivery(),
+            )
+
+        if waking_session is not None:
+            from .live_swap import fit_passive_update
+
+            size, text = fit_passive_update(
+                rendered, render, waking_session.silent_context_token_limit
+            )
+            self._release_swap_prime_passive_claims(ready[size:])
+            return ready[:size], text
+        return ready, render(rendered)
 
     @staticmethod
     def _release_swap_prime_passive_claims(selected: list) -> None:
@@ -3889,6 +3906,11 @@ class LifecycleMixin:
                 selected_extras=_prime_selected_extras, extra_callbacks=_prime_extra_callbacks,
                 claimed_extras=_prime_extra_claimed, passive_selection=_passive_sel,
             )
+            if not _swap_cancelled and new_session is not None and self.session is new_session:
+                # Only now are the swap flag and its queue claims cleared.
+                from .live_swap import schedule_passive_delivery
+
+                schedule_passive_delivery(self)
 
     async def disconnected_by_server(self, *, expected_session=None, announce_disconnect=True):
         return await SessionShutdownCoordinator.for_manager(self).disconnected_by_server(

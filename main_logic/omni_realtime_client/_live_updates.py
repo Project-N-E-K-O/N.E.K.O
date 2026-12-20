@@ -23,59 +23,69 @@ from uuid import uuid4
 
 from websockets.exceptions import ConnectionClosed
 
-# Live caps each update at 500 tokens. Each byte provides a conservative
-# upper bound without loading an encoder or splitting a Unicode character.
-_MAX_BYTES = 500
+from utils.tokenize import count_tokens
+
+MAX_UPDATE_TOKENS = 500
 _SPEECH_TIMEOUT = 12.0
 _CONTEXT_TIMEOUT = 5.0
 
 
-def _parts(text, limit):
-    part = []
-    size = 0
-    for char in text:
-        width = len(char.encode("utf-8"))
-        if size + width > limit:
-            yield "".join(part)
-            part.clear()
-            size = 0
-        part.append(char)
-        size += width
-    if part:
-        yield "".join(part)
+def _content(piece, typed, announce, index=1, total=1):
+    final = index == total
+    if typed:
+        label = f" (part {index}/{total})" if total > 1 else ""
+        suffix = " Reply aloud now." if final else ""
+        return (
+            False,
+            f"The caller typed{label} {json.dumps(piece, ensure_ascii=False)}.{suffix}",
+        )
+    if announce and total > 1:
+        label = "Convey the whole update now" if final else "Background for one update"
+        return final, f"{label} ({index}/{total}): {piece}"
+    return announce, piece
 
 
 def _updates(text, *, typed, announce):
-    if typed:
-        # Split the JSON literal at character boundaries before quoting it.
-        # Only the last request asks for a spoken answer.
-        groups, part, used = [], [], 0
-        for char in text:
-            width = len(json.dumps(char, ensure_ascii=False).encode("utf-8")) - 2
-            if used + width > _MAX_BYTES - 96:
-                groups.append("".join(part))
-                part, used = [], 0
-            part.append(char)
-            used += width
-        groups.append("".join(part))
-        for i, piece in enumerate(groups, 1):
-            label = f" (part {i}/{len(groups)})" if len(groups) > 1 else ""
-            final = " Reply aloud now." if i == len(groups) else ""
-            yield (
-                False,
-                f"The caller typed{label} {json.dumps(piece, ensure_ascii=False)}.{final}",
-            )
-    elif not announce or len(text.encode("utf-8")) <= _MAX_BYTES:
-        for piece in _parts(text, _MAX_BYTES):
-            yield announce, piece
-    else:
-        groups = list(_parts(text, _MAX_BYTES - 96))
-        for i, piece in enumerate(groups, 1):
-            final = i == len(groups)
-            label = (
-                "Convey the whole update now" if final else "Background for one update"
-            )
-            yield final, f"{label} ({i}/{len(groups)}): {piece}"
+    """Count the actual wire content, including JSON escapes and part labels."""
+    single = _content(text, typed, announce)
+    if count_tokens(single[1]) <= MAX_UPDATE_TOKENS:
+        yield single
+        return
+
+    # Bound the search to the current chunk, not the entire remaining tail.
+    # Count escaped literals as a unit so we never split a JSON escape or
+    # Unicode character. Reserve label space only for multipart speech/input.
+    reserve = 56 + 2 * len(str(len(text))) if (typed or announce) else 0
+    limit = MAX_UPDATE_TOKENS - reserve
+
+    def fits(piece):
+        value = json.dumps(piece, ensure_ascii=False) if typed else piece
+        return count_tokens(value) <= limit
+
+    groups = []
+    start = 0
+    while start < len(text):
+        low, high = start, min(start + limit, len(text))
+        while fits(text[start:high]):
+            low = high
+            if high == len(text):
+                break
+            high = min(start + 2 * (high - start), len(text))
+        while high - low > 1:
+            mid = (low + high) // 2
+            if fits(text[start:mid]):
+                low = mid
+            else:
+                high = mid
+        if low == start:
+            raise ValueError("Cannot fit a Live update character")
+        groups.append(text[start:low])
+        start = low
+    for i, piece in enumerate(groups, 1):
+        update = _content(piece, typed, announce, i, len(groups))
+        if count_tokens(update[1]) > MAX_UPDATE_TOKENS:
+            raise ValueError("Live update exceeds the token limit")
+        yield update
 
 
 class LiveUpdates:
@@ -101,7 +111,7 @@ class LiveUpdates:
         self._expired_tts_sid = None
         self._audio_turn = self._caption_turn = None
 
-    async def prime(self, text, *, announce=False):
+    async def prime(self, text, *, announce=False, passive_guard=None):
         """Wait for matching receipts, including the last segment of an announcement.
 
         Production announcements use an active receiver. Before handoff the
@@ -115,7 +125,9 @@ class LiveUpdates:
         async with asyncio.timeout(_CONTEXT_TIMEOUT), self.prime_lock:
             self._context_done = asyncio.get_running_loop().create_future()
             try:
-                submitted = await self.submit(text, confirm=True, announce=announce)
+                submitted = await self.submit(
+                    text, confirm=True, announce=announce, guard=passive_guard
+                )
                 if submitted and live.receiver is None:
                     await live.read_prime_receipts(self._context_done)
                 accepted = submitted and await self._context_done
@@ -190,6 +202,20 @@ class LiveUpdates:
             return False
         dialogue = live.dialogue
         revision = dialogue.revision
+        # Tokenization (including a cold vocabulary load) must not hold up
+        # microphone writes. A short wire string is provably within budget
+        # even without an encoder. Recheck the turn after any worker wait.
+        single = _content(text, typed, announce)
+        if len(single[1].encode("utf-8")) <= MAX_UPDATE_TOKENS:
+            updates = [single]
+        else:
+            updates = await asyncio.to_thread(
+                lambda: list(_updates(text, typed=typed, announce=announce))
+            )
+        # A callback on an already usable socket cannot roll back half a
+        # fact. Only a private swap candidate may stage multipart context.
+        if confirm and guard is not None and (announce or len(updates) != 1):
+            return False
         async with self.lock:
             if not live.current() or revision != dialogue.revision:
                 return False
@@ -198,10 +224,7 @@ class LiveUpdates:
                 dialogue.interrupt()
                 live.client.note_user_turn_started()
                 revision = dialogue.revision
-            parts = [
-                (uuid4().hex, spoken, content)
-                for spoken, content in _updates(text, typed=typed, announce=announce)
-            ]
+            parts = [(uuid4().hex, spoken, content) for spoken, content in updates]
             if confirm:
                 # An early acknowledgement must not settle the unsent tail.
                 self._context_ids.update(

@@ -255,7 +255,7 @@ Then everything that waits for her is answered in **one** turn: higher `priority
 ### `read`
 
 - In text chat she gets it together with the user's next message.
-- In realtime voice she gets the text when the voice session is renewed in the background. That can take several turns. Use `respond` if it cannot wait.
+- An active GPT-Live connection accepts silent context immediately without asking her to speak. Standby queues it until wake. A single update over 500 tokens including its wrapper waits for renewal or text chat if there is no usable summary. Other voice routes may wait for background renewal. Use `respond` to request speech.
 - Up to 50 pushes wait. After that the oldest is dropped. There is no time limit.
 
 ### Keep waiting pushes fresh
@@ -275,7 +275,7 @@ self.push_message(
 - `coalesce_key`: a new push replaces a waiting push with the same key. Use one key for each kind of message. All plugins share the keys, so start yours with your plugin ID. Without a key nothing is replaced.
 - `metadata["expires_in_s"]`: if the push still waits after this many seconds, it is dropped. It must be a number above 0. Anything else is ignored.
 
-Both work for `respond` and for `read`. They cannot take back an image of a `read` push: it is handed over at once.
+Both apply to `respond` and `read`. An image already sent to a model cannot be withdrawn.
 
 ## Size limits
 
@@ -300,7 +300,7 @@ Longer text is cut at the end. `read` pushes that no longer fit into a turn are 
 - `respond`: she gets the first 8 images of a push. The limit also holds for the whole turn. A push whose images do not fit waits for her next turn.
 - `read`: N.E.K.O takes the first 8 images of a push, and in text chat keeps the **last** 3 of them. All plugins share these 3 places. Images are dropped when no conversation is running.
 - She sees at most 1280 × 720 pixels, whatever you send. The chat bubble keeps the size you sent.
-- If a voice model cannot see images, `respond` images are described to her in words, and `read` images are dropped.
+- GPT-Live uses the configured image analysis route to caption `read` images. This may incur charges. Only the latest pending picture event per plugin is kept. Each distinct image gets at most one analysis attempt per voice session. Failed images keep their text and same-source follow-ups in order for text chat. Other plugins can continue. Other voice routes without native vision may still drop `read` images and use descriptions for `respond` where supported.
 
 ### The whole push
 

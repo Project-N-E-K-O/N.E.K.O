@@ -749,12 +749,12 @@ class ContextAppendMixin:
                         delivered[seq] = await self._try_wake_context(payload, current, cutoff)
                 # Existing game facts go first. A new fact may arrive while
                 # waiting for passive receipts, so check the queue again below.
-                if batch == 0 and isinstance(getattr(session, "pending_passive_wake", None), str):
-                    from .live_swap import stage_passive_on_wake
+                if batch == 0 and getattr(session, "pending_passive_wake", False) is True:
+                    from .live_swap import stage_passive_context
 
                     if not current() or self.pending_context_appends is not pending:
                         return False
-                    passive = await stage_passive_on_wake(self, session, cutoff, claims)
+                    passive = await stage_passive_context(self, session, cutoff, claims, current)
                 if loop.time() >= cutoff or all(p["_sequence"] in delivered for p in pending):
                     break
 

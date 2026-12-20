@@ -155,7 +155,7 @@ async def resume_live(host, session, token):
         if not opening:
             if connection is None:
                 return False
-            if not isinstance(getattr(session, "pending_passive_wake", None), str):
+            if getattr(session, "pending_passive_wake", False) is not True:
                 return True
 
         # There is only one activation writer. A reactivation during handoff
@@ -180,7 +180,7 @@ async def resume_live(host, session, token):
                     getattr(session, "supports_deferred_context", False) is True
                     and (
                         getattr(host, "pending_context_appends", None)
-                        or isinstance(getattr(session, "pending_passive_wake", None), str)
+                        or getattr(session, "pending_passive_wake", False) is True
                     )
                     and not await host._flush_context_at_voice_activation(
                         lambda: current() and session.ws is connection, deadline=wake.when()
@@ -189,8 +189,8 @@ async def resume_live(host, session, token):
                     return False
             # A failed handshake keeps the marker for the existing retry.
             # A successful wake never submits this batch on later wakes.
-            if isinstance(getattr(session, "pending_passive_wake", None), str):
-                session.pending_passive_wake = None
+            if getattr(session, "pending_passive_wake", False) is True:
+                session.pending_passive_wake = False
             session.waiting_for_voice_activation = False
             if host._asr_route_mode == "native":
                 host._voice_activation_native_output_identity = (
@@ -199,6 +199,9 @@ async def resume_live(host, session, token):
                     session._connection_generation,
                 )
             success = True
+            from .live_swap import schedule_passive_delivery
+
+            schedule_passive_delivery(host)
             return True
         except Exception as exc:
             if not opening and isinstance(exc, ConnectionError):

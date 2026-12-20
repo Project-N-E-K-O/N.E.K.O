@@ -167,7 +167,9 @@ class _ResponseMixin(
             self._prime_context_lock = lock = asyncio.Lock()
         return lock
 
-    async def prime_context(self, text: str, skipped: bool = False) -> None:
+    async def prime_context(
+        self, text: str, skipped: bool = False, *, passive_guard=None
+    ) -> None:
         """Inject context during hot-swap.
 
         Behaviour depends on the skipped parameter and the provider:
@@ -187,8 +189,9 @@ class _ResponseMixin(
 
         Args:
             text: Context to inject (incremental cache + summary/ready).
-            skipped: If True, only update instructions without triggering
-                     a response. If False, also trigger model response.
+            skipped: If True, do not request a spoken reply.
+            passive_guard: On a live socket a callback must fit one silent
+                update. Recheck the owning session just before the write.
         """
         if not text or not text.strip():
             logger.info("prime_context: skipping empty content")
@@ -198,7 +201,9 @@ class _ResponseMixin(
             connection = self.ws
             if connection is None:
                 raise RuntimeError("Live context unavailable")
-            if not await connection.updates.prime(text, announce=not skipped):
+            if not await connection.updates.prime(
+                text, announce=not skipped, passive_guard=passive_guard
+            ):
                 raise RuntimeError("Live context was not accepted")
             return
         if self._is_gemini:

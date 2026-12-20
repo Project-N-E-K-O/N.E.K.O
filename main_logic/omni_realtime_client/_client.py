@@ -518,9 +518,16 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Live can submit silent context only once the socket exists. Gemini
         # SDKs without passive updates cannot promise this on the next wake.
         self.supports_deferred_context = self._is_openai_live
+        # Independent of swap priming: replacing all instructions or sending
+        # a user turn does not qualify as a silent, acknowledged append.
+        self.silent_context_token_limit = None
+        if self._is_openai_live:
+            from ._live_updates import MAX_UPDATE_TOKENS
+
+            self.silent_context_token_limit = MAX_UPDATE_TOKENS
         self._standby_prompt_task = None
         self.pending_wake_summary = None
-        self.pending_passive_wake = None
+        self.pending_passive_wake = False
         self.last_wake_summary_id = None
         self.supports_callback_media = not self._is_openai_live
         # Only this opt-in permits translating a passive image into a caption.

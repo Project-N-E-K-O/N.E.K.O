@@ -1276,7 +1276,7 @@ async def _route_microphone_audio_unfiltered(
     # actually parks. Its first authorized PCM must still flush deferred cues.
     if (
         getattr(session_ref, "waiting_for_voice_activation", False) is True
-        or isinstance(getattr(session_ref, "pending_passive_wake", None), str)
+        or getattr(session_ref, "pending_passive_wake", False) is True
     ):
         from .live_activation import resume_live
 
