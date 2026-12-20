@@ -345,11 +345,16 @@ class SchedulingMixin:
             return False
         if session_id in self._ordering_for_queue:
             return True
-        return (
-            bool(self._queue)
-            and self._session_free_for(commission_id)
-            and any(self._session_of.get(item) == session_id and self._ready_in_queue(item) for item in self._queue)
-        )
+        if not self._queue or not self._session_free_for(commission_id):
+            return False
+        try:
+            return any(self._session_of.get(item) == session_id and self._ready_in_queue(item) for item in self._queue)
+        except (asyncio.CancelledError, Exception):
+            # The queued work keeps its turn. Only this handoff failed.
+            self._candidates.pop(commission_id, None)
+            self._excerpts.pop(commission_id, None)
+            self._session_of.pop(commission_id, None)
+            raise
 
     def _ready_in_queue(self, commission_id: str) -> bool:
         """A temporarily paused commission keeps its turn but does not block another one."""
