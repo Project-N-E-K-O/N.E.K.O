@@ -620,7 +620,9 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
             } catch (error) {
                 console.warn('[GoodbyeResource] Agent HUD restore failed:', error);
             }
-        } else if (window._agentTaskMap && window._agentTaskMap.size > 0) {
+        } else {
+            // 变猫前悬浮窗没露着，可能只是没有差事：「允许露面」也得还回去，不然之后只给悬浮窗的一句话一直出不来。
+            // 要不要显示照平时的规则定（喵能力开没开、有没有差事）
             try {
                 if (typeof window.checkAndToggleTaskHUD === 'function') {
                     window.checkAndToggleTaskHUD();

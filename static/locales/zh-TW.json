@@ -5810,6 +5810,7 @@
             "lineCancelled": "已取消",
             "levelReached": "升到 Lv.{{level}}",
             "stepOf": "第 {{step}} 步，共 {{total}} 步",
+            "justNow": "剛剛",
             "openPower": "打開喵能力",
             "stopAll": "全部停下",
             "stopOne": "停下這件事",

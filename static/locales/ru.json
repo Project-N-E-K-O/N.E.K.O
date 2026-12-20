@@ -5810,6 +5810,7 @@
             "lineCancelled": "Отменено",
             "levelReached": "Новый уровень: Lv.{{level}}",
             "stepOf": "Шаг {{step}} из {{total}}",
+            "justNow": "только что",
             "openPower": "Открыть NekoPower",
             "stopAll": "Остановить всё",
             "stopOne": "Остановить",

@@ -734,6 +734,8 @@ async def test_clear_character_persona_selection_closes_original_session_when_re
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_update_catgirl_voice_id_ends_active_session_without_reload_page():
+    from main_routers.characters_router._card_identity import legacy_card_revision
+
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -745,6 +747,7 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
         characters = config_manager.load_characters()
         characters["猫娘"][current_name].setdefault("_reserved", {})["voice_id"] = "old-voice"
         config_manager.save_characters(characters)
+        before_role = config_manager.load_characters()["猫娘"][current_name]
 
         current_session = SimpleNamespace(
             is_active=True,
@@ -786,17 +789,25 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
                     _DummyRequest({"voice_id": "new-voice"}),
                 )
 
-        # This card has no permanent UID, so the answer also links the version an open page may still hold to the new one.
-        receipt = result.pop("delete_snapshot")
-        assert receipt["character_id"] and receipt["previous_revision"] != receipt["delete_revision"]
-        assert result == {"success": True, "session_restarted": True, "voice_id_changed": True}
+        saved_characters = config_manager.load_characters()
+        saved_role = saved_characters["猫娘"][current_name]
+        assert saved_role["_reserved"]["voice_id"] == "new-voice"
+        assert result == {
+            "success": True,
+            "session_restarted": True,
+            "voice_id_changed": True,
+            "delete_snapshot": {
+                "character_id": before_role["_reserved"]["character_id"],
+                "previous_revision": legacy_card_revision(before_role),
+                "delete_revision": legacy_card_revision(saved_role),
+            },
+        }
+        assert result["delete_snapshot"]["previous_revision"] != result["delete_snapshot"]["delete_revision"]
         reload_notice.assert_not_awaited()
         current_session.send_session_ended_by_server.assert_awaited_once_with()
         current_session.end_session.assert_awaited_once_with(by_server=True)
         current_session.reset_session_start_circuit.assert_called_once_with()
         init_one_catgirl.assert_awaited_once_with(current_name, is_new=False)
-        saved_characters = config_manager.load_characters()
-        assert saved_characters["猫娘"][current_name]["_reserved"]["voice_id"] == "new-voice"
 
 
 def _seed_recent_recovery_copy(recent_path: Path) -> Path:
