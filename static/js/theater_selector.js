@@ -517,7 +517,10 @@
             promptPendingMemoryIfReady();
             return;
         }
-        if (outcome.bindingChanged || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
+        // 角色切换会作废视图（state.characterId 清空）并自己发一次读取；若那次读取在本页重试之后才发出却被判过期，
+        // 视图就没人接手：绑定未变、列表未按确认绑定提交，开演/选角入口会一直停用。没有在途列表接手时由这次重试重载。
+        var reloadForInvalidatedView = !state.characterId && !hasStoriesRequestInFlightForCurrentEpoch();
+        if (outcome.bindingChanged || reloadForInvalidatedView || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
             await reloadStoriesForCharacter(retryManualSelectionEpoch);
             return;
         }
