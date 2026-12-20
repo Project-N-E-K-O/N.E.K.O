@@ -455,6 +455,7 @@ TSX のパネルとガイドは、N.E.K.O のページにアクセスできな�
 | `localStorage`、`sessionStorage`（エラーになります） | 表示の状態には `useLocalState`、データには Python と[保存機能](./storage) |
 | `alert()`、`confirm()`、`prompt()`、ポップアップ | `useToast()`、`useConfirm()`、アクションの `confirm` |
 | N.E.K.O への `fetch()` | `props.api` |
+| TSX の中：フォーム自身による送信（`action`、`form.submit()`） | フォームの `onSubmit` で受け取り、`props.api` を呼ぶ |
 | TSX の中：Web サイトへのリンク（`<a>`）と `window.open()` | `href` を渡した `FileDownload`。ユーザーのブラウザーでアドレスを開きます |
 
 キーや秘密の値、ネットワークへのリクエストは、Python 側で扱ってください。

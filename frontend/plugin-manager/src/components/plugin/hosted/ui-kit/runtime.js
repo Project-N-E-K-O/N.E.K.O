@@ -9,6 +9,19 @@ let effectQueue = [];
 let renderQueued = false;
 const __localState = new Map();
 
+// A form in a panel runs its onSubmit and does nothing beyond that. The browser's own submission of a form without an
+// action would reload the panel and lose what was typed. Capture on window, so that a handler that stops the event
+// cannot skip this; method="dialog" only closes its dialog. Read through the prototype, because a field hides the
+// form's own property of the same name: "method", but also "getAttribute".
+window.addEventListener('submit', (event) => {
+  const method = (event.submitter && event.submitter.formMethod) || Element.prototype.getAttribute.call(event.target, 'method');
+  if (String(method).toLowerCase() !== 'dialog') event.preventDefault();
+}, true);
+// form.submit() dispatches no event for that listener to see.
+window.HTMLFormElement.prototype.submit = function() {
+  console.warn('[plugin-ui] form.submit() does nothing in a panel: handle onSubmit and call props.api.');
+};
+
 // The default texts of the components below, in the language of the interface. This runtime sits in a sandboxed page
 // and cannot load a language pack: the host puts the words in front of it (uiKitBundle.ts), with the English word
 // wherever a language lacks one.
