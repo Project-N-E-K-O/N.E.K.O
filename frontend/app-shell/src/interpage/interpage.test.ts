@@ -715,6 +715,58 @@ describe('interpage app-shell domain contract', () => {
     expect(ready()).toHaveLength(1);
   });
 
+  it.each(['restore + end', 'end only', 'offline', 'next run', 'revoked', 'non-authoritative'])(
+    'makes one bounded Yui release retry after two undelivered requests: %s', async scenario => {
+      const { env, host, prepare, send, ready, update } = desktopTutorial();
+      send('tutorial_lifecycle_started');
+      prepare();
+      await settle();
+      expect(ready()).toMatchObject([{ requestId: 'prep-one', ready: true }]);
+      const dropped = (): ReturnType<typeof host.releaseLease> => ({
+        accepted: false, delegatedToHost: true, command: { kind: 'release-lease' },
+        promise: Promise.reject(new Error('offline')),
+      });
+      const release = vi.spyOn(host, 'releaseLease').mockImplementationOnce(dropped).mockImplementationOnce(dropped);
+      if (scenario === 'offline') release.mockImplementation(dropped);
+      if (scenario !== 'end only') send('restore_compact_chat', 'one', true, { requestId: 'prep-one', wasCollapsed: true });
+      send('tutorial_lifecycle_ended');
+      await settle();
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-one');
+      expect(host.getChatSurfaceMode()).toBe('compact');
+      env.advanceTimersByTime(999);
+      if (scenario === 'next run') {
+        send('tutorial_lifecycle_started', 'two');
+        prepare('two');
+      } else if (scenario === 'revoked') update({ ownerLease: null });
+      else if (scenario === 'non-authoritative') {
+        vi.spyOn(host, 'getShellState').mockReturnValue({ ...host.getShellState(), authoritativeSnapshotActive: false });
+      }
+      if (scenario !== 'end only') {
+        for (let i = 0; i < 20; i++) {
+          send('restore_compact_chat', 'one', true, { requestId: 'prep-one', wasCollapsed: true });
+          send('tutorial_lifecycle_ended', 'one');
+        }
+      }
+      await settle();
+      expect(release).toHaveBeenCalledTimes(2);
+      env.advanceTimersByTime(1);
+      await settle();
+      if (scenario === 'restore + end' || scenario === 'end only') {
+        expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+        expect(host.getChatSurfaceMode()).toBe('minimized');
+      }
+      const attempts = ['next run', 'revoked', 'non-authoritative'].includes(scenario) ? 2 : 3;
+      expect(release.mock.calls).toEqual(Array(attempts).fill(['tutorial', { leaseId: 'tutorial:prep-one' }]));
+      for (const ms of [15000, 16000]) {
+        env.advanceTimersByTime(ms);
+        await settle();
+      }
+      expect(release).toHaveBeenCalledTimes(attempts);
+      if (scenario === 'next run') expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-two');
+    },
+  );
+
   it('waits for the chat host despite an early native bridge, then stops on a failed renewal', async () => {
     const { env, prepare, commands, native, host, ready } = desktopTutorial();
     const chatReady = env.bus.published.find(item =>

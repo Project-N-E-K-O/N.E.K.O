@@ -1820,11 +1820,22 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         const lease = { kind, lost: loss.signal, release, setPresentation, invalidate };
         activeGuide = lease;
 
-        // The desktop acknowledges a missing lease as success. One idempotent
-        // retry covers a lost request or reply without touching the next owner.
+        // Both transports share this release. The seven-day guide can send
+        // its final lifecycle event before either immediate attempt settles.
         async function confirmRelease(): Promise<boolean> {
             if (!requested) return true;
-            for (let attempt = 0; attempt < 2; attempt++) {
+            const delays = kind === 'yui' && !pending ? [0, 0, 1000] : [0, 0];
+            for (const delay of delays) {
+                if (delay) {
+                    if (resources.isDestroyed() || Date.now() + delay >= lastGrant + TUTORIAL_LEASE_TTL_MS) return false;
+                    await new Promise<void>(resolve => resources.setTimeout(resolve, delay));
+                    if (activeGuide || host !== window.reactChatWindowHost
+                        || rt.yuiGuideCompactChatPrepareRequestId !== requestId
+                        || Date.now() >= lastGrant + TUTORIAL_LEASE_TTL_MS) return false;
+                    const state = host.getShellState?.();
+                    if (!state?.authoritativeSnapshotActive || state.ownerLease?.owner !== 'tutorial'
+                        || state.ownerLease.leaseId !== leaseId) return false;
+                }
                 let timeout = 0;
                 try {
                     const release = host.releaseLease?.('tutorial', { leaseId });
