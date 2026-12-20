@@ -10,6 +10,11 @@ A plugin teaches N.E.K.O something new: a tool the character uses in chat, a rem
 | Write Python yourself | [Quick start](./quick-start), from a source checkout |
 | Know the basics and need one topic | [The table below](#i-want-to) |
 | Have a plugin written for an older N.E.K.O | [Migrating older plugins](./migration-v0.9) |
+| Wrote a plugin before mid-November 2026 | [Plugin host changes since 2026-11-15](/changelog/plugin-host-changes): what changed and whether you have to change your plugin |
+
+::: tip Plugin written before mid-November 2026?
+The host changed a lot since then: pushes, lifecycle hooks, permissions, shared processes and more. [Plugin host changes since 2026-11-15](/changelog/plugin-host-changes) starts with a checklist of what must change.
+:::
 
 Read the [best practices](./best-practices) before you publish. They hold the hard rules and a checklist.
 
