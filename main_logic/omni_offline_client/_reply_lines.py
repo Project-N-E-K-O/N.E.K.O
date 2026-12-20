@@ -147,9 +147,10 @@ class ReplyLineScreen:
         ):
             self._code_fence = marker
             self._in_unpiped_table = False
-        elif not line:
+        elif "|" not in line:
+            # A blank line, a heading or prose: no longer a table row.
             self._in_unpiped_table = False
-        elif "|" in line and "-" in line and _TABLE_DELIMITER_CHARS.issuperset(line):
+        elif "-" in line and _TABLE_DELIMITER_CHARS.issuperset(line):
             # Rows of a table with outer pipes start with "|": they cannot look
             # like a label, so its body stays checked.
             self._in_unpiped_table = not line.startswith("|")

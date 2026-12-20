@@ -75,6 +75,8 @@ def test_ordinary_pipes_pass_however_the_stream_is_split(text):
     (TABLE + "\n小明 | 好", TABLE),
     ("| a | b |\n| - | - |\n| 1 | 2 |\n小明 | 好", "| a | b |\n| - | - |\n| 1 | 2 |"),
     ("a | b\n- | -\n1 | 2\n\n小明 | 好", "a | b\n- | -\n1 | 2"),
+    ("a | b\n- | -\n1 | 2\n# 结论\n小明 | 好", "a | b\n- | -\n1 | 2\n# 结论"),
+    ("a | b\n- | -\n1 | 2\n就这些。\n小明 | 好", "a | b\n- | -\n1 | 2\n就这些。"),
     ("```只有一行```\n小明 | 好", "```只有一行```"),
 ])
 def test_the_users_line_ends_the_reply_however_the_stream_is_split(text, shown):
