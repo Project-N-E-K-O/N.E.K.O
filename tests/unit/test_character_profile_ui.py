@@ -998,6 +998,7 @@ def test_card_assist_generation_cannot_read_or_change_sync_choice(card_assist_fo
 
 @pytest.mark.parametrize('enabled', [False, True])
 def test_card_field_autosave_excludes_sync_control(card_assist_form, enabled):
+    card_assist_form.add_script_tag(path=str(ROOT / 'static/js/character_card_manager/card-form-and-actions.js'))
     result = card_assist_form.evaluate("""async enabled => {
         const form = document.querySelector('form');
         const toggle = form.querySelector('[role="switch"]');
