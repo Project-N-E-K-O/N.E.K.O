@@ -43,6 +43,12 @@ function isSpeechPlaybackStateForCompactPreview(
   return stateTurnIds.includes(previewTurnId);
 }
 
+// The audio ran dry but more of this turn's voice may follow (the next sentence
+// is still being synthesized, the network stalled).
+function isSpeechPlaybackGap(state: SpeechPlaybackState | null, preview: { turnId?: string } | null): boolean {
+  return isSpeechPlaybackStateForCompactPreview(state, preview) && !state.active && !state.ended;
+}
+
 type SpeechRevealTickerOptions = {
   isCompactSurface: boolean;
   compactMessagePreview: CompactMessagePreview | null;
@@ -187,12 +193,13 @@ export function useSpeechRevealTicker({
     const playbackState = speechPlaybackStateRef.current;
     const playbackActive = !!playbackState?.active
       && isSpeechPlaybackStateForCompactPreview(playbackState, compactMessagePreview);
-    // The voice may have stopped without a frame in between: what had arrived
+    const playbackGap = isSpeechPlaybackGap(playbackState, compactMessagePreview);
+    // The voice may have ended without a frame in between: what had arrived
     // by then is still shown at once, only the text after it is paced.
     const voiceJustFinished = continuesPreviousTurn
       && !playbackActive
-      && compactSpeechPlaybackStartedRef.current
-      && !compactSpeechFallbackRevealRef.current;
+      && !playbackGap
+      && compactSpeechPlaybackStartedRef.current;
     const seedVisibleLength = continuesPreviousTurn
       ? Math.min(compactPreviewText.length, Math.max(
         compactSpeechVisibleLengthRef.current,
@@ -213,12 +220,13 @@ export function useSpeechRevealTicker({
         compactSpeechRevealCarryRef.current = 0;
         compactSpeechLastFrameTimeRef.current = 0;
       }
-      // Text that arrives after the voice has stopped walks on by itself; the
+      // Text that arrives after the voice has ended walks on by itself; the
       // finished playback must not snap it to full. Before anything has been
       // shown, the bubble is still waiting for its voice or the fallback timer.
+      // A voice in a gap still counts as started: its end finishes the caption.
       if (
         !playbackActive
-        && !compactSpeechFallbackRevealRef.current
+        && !(playbackGap && compactSpeechPlaybackStartedRef.current)
         && (compactSpeechPlaybackStartedRef.current || seedVisibleLength > 0)
         && seedVisibleLength < compactPreviewText.length
       ) {
@@ -232,7 +240,7 @@ export function useSpeechRevealTicker({
     // When the same turn continues, keep or immediately start the fallback
     // reveal driver so appended text continues without a 700ms idle gap. The
     // playback state is still reset to false so a finished bubble's audio can't
-    // snap the appended text to full.
+    // snap the appended text to full; a voice that is only in a gap goes on.
     const sameTurnHasAppendedText = continuesPreviousTurn
       && seedVisibleLength < compactPreviewText.length;
     const keepFallbackReveal = continuesPreviousTurn && (
@@ -242,7 +250,9 @@ export function useSpeechRevealTicker({
     compactSpeechRevealTurnIdRef.current = nextRevealTurnId;
 
     compactSpeechVisibleLengthRef.current = seedVisibleLength;
-    compactSpeechPlaybackStartedRef.current = false;
+    compactSpeechPlaybackStartedRef.current = continuesPreviousTurn
+      && playbackGap
+      && compactSpeechPlaybackStartedRef.current;
     compactSpeechFallbackRevealRef.current = keepFallbackReveal;
     compactSpeechRevealCarryRef.current = 0;
     compactSpeechLastFrameTimeRef.current = 0;
@@ -410,10 +420,13 @@ export function useSpeechRevealTicker({
         speechPlaybackStateRef.current,
         compactMessagePreview,
       ) ? speechPlaybackStateRef.current : null;
+      // In a gap the caption walks on by itself until the voice resumes or ends:
+      // showing the rest at once would put it a whole reply ahead of her.
+      const playbackGap = isSpeechPlaybackGap(playbackState, compactMessagePreview);
       const fallbackReveal = compactSpeechFallbackRevealRef.current;
       const shouldContinueAfterSpeech = (compactSpeechPlaybackStartedRef.current || fallbackReveal)
         && compactSpeechVisibleLengthRef.current < compactPreviewText.length;
-      if (!playbackState?.active && compactSpeechPlaybackStartedRef.current && !fallbackReveal) {
+      if (!playbackState?.active && !playbackGap && compactSpeechPlaybackStartedRef.current) {
         if (compactSpeechVisibleLengthRef.current < compactPreviewText.length) {
           compactSpeechVisibleLengthRef.current = compactPreviewText.length;
           setCompactSpeechVisibleLength(compactPreviewText.length);

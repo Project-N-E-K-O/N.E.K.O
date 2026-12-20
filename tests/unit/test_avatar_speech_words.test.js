@@ -92,8 +92,10 @@ function load(t, { folded = true, face, text, desktop = false, late = false } = 
                 const state = { active, turnId, playbackTurnId: turnId, audioContextTime: at, playbackStartAudioTime: 0, playbackEndAudioTime: seconds, updatedAt: now };
                 w.NekoSpeechPlaybackState = state;
                 page.fire('neko-speech-playback-state', state);
-                if (active) add(beat, 200);
-                else page.fire('neko-assistant-speech-end', { turnId });
+                if (active) { add(beat, 200); return; }
+                // 放空先报一次停，认定说完了再补报一次
+                page.fire('neko-assistant-speech-end', { turnId });
+                page.fire('neko-speech-playback-state', { ...state, ended: true });
             };
             beat();
         },
@@ -658,6 +660,51 @@ test('while the text grows faster than it can be shown, the place to go on from 
     const at = LONG.indexOf(page.lines().join(''));
     const shown = at + page.said().length;
     assert.ok(at >= 0 && shown >= 6 && shown <= 8, `${shown}: ${page.said()}`);
+});
+
+test('without a voice the words start 700 ms after the first of them, however long more keep coming', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    let length = 0;
+    const write = async (ms) => {
+        for (const until = page.clock.now + ms; page.clock.now < until;) {
+            length += 3;
+            page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG.slice(0, length) });
+            await page.clock.run(100);
+        }
+    };
+    await write(600);
+    assert.equal(page.said(), '');
+    await write(2200);      // 2.1 seconds of walking at 8 characters a second
+    const at = LONG.indexOf(page.lines().join(''));
+    const shown = at + page.said().length;
+    assert.ok(at >= 0 && shown >= 14 && shown <= 17, `${shown}: ${page.said()}`);
+});
+
+test('a gap in the voice does not push the place to go on from ahead; her being through does', async (t) => {
+    const reply = async (ended) => {
+        const page = await ready(t, { folded: false });
+        page.fire('neko-assistant-turn-start', { turnId: 't1' });
+        page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+        const beat = (active, at, extra) => page.fire('neko-speech-playback-state', {
+            active, turnId: 't1', playbackTurnId: 't1', audioContextTime: at, playbackStartAudioTime: 0, playbackEndAudioTime: at + 1, updatedAt: page.clock.now, ...extra,
+        });
+        for (let at = 0; at < 1; at += 0.2) { beat(true, at); await page.clock.run(200); }
+        beat(false, 1);
+        if (ended) beat(false, 1, { ended: true });
+        await page.clock.run(1000);
+        beat(true, 1);      // the next sentence
+        page.fold(true);
+        beat(true, 1);
+        await page.clock.run(60);
+        const start = LONG.indexOf(page.lines().join(''));
+        assert.ok(start >= 0, page.lines().join('/'));
+        return start + page.said().length;
+    };
+    // One second of her voice and one of the gap, 8 characters each, minus the few that are shown again.
+    const afterGap = await reply(false);
+    assert.ok(afterGap >= 8 && afterGap <= 12, String(afterGap));
+    assert.ok(await reply(true) > 100);
 });
 
 test('a mark that joins the full stop before it stays with it, also when it arrives later', async (t) => {
