@@ -1333,6 +1333,11 @@ async def test_unknown_task_is_not_found(wiring):
 
 async def test_cancel_stops_the_task_tells_the_plugin_and_reports_it(wiring, server):
     task_id, gate = await _running_task(wiring, server)
+    # The HUD can show "running" before the plugin receives this task.
+    await wait_until(
+        lambda: any(call["task_id"] == task_id for call in server.calls),
+        what="the plugin receiving the task",
+    )
 
     answer = await wiring.runtime.cancel_task(task_id)
 

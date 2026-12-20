@@ -5827,6 +5827,7 @@
             "lineCancelled": "Cancelado",
             "levelReached": "Subiu para Lv.{{level}}",
             "stepOf": "Etapa {{step}} de {{total}}",
+            "justNow": "agora mesmo",
             "openPower": "Abrir NekoPower",
             "stopAll": "Parar tudo",
             "stopOne": "Parar isto",

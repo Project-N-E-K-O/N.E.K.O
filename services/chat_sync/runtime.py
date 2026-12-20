@@ -549,10 +549,23 @@ class DesktopSyncState:
             if expected_binding is not None and current != expected_binding:
                 return None
             if current.get("delete_cleanup_pending"):
+                new_generation = current["generation"] + 1
                 conn.execute(
-                    "UPDATE sync_bindings SET delete_cleanup_pending=0, generation=generation+1 WHERE character_uid=?",
-                    (character_uid,),
+                    "UPDATE sync_bindings SET delete_cleanup_pending=0, generation=? WHERE character_uid=?",
+                    (new_generation, character_uid),
                 )
+                pending_row = conn.execute(
+                    "SELECT request FROM sync_new_roles WHERE character_uid=?",
+                    (character_uid,),
+                ).fetchone()
+                if pending_row is not None:
+                    request = json.loads(pending_row[0])
+                    if isinstance(request, dict) and request.get("resumeGeneration") == current["generation"]:
+                        request["resumeGeneration"] = new_generation
+                        conn.execute(
+                            "UPDATE sync_new_roles SET request=? WHERE character_uid=?",
+                            (json.dumps(request), character_uid),
+                        )
             updated = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
             conn.commit()
             return dict(updated) if updated else None
@@ -701,31 +714,59 @@ class DesktopChatSyncRuntime:
             raise WriterQuarantined()
         return settings
 
-    def prepare_writer_recovery(self):
-        """An explicit recovery action revokes all copied tasks before fresh binding."""
+    def _stage_writer_recovery(self) -> None:
         from services.chat_sync.recovery import stage_authority
 
-        def stage():
-            stage_authority(self)
-            if self._fixed_service_url:
-                with closing(store_connection(self.state.path)) as conn, conn:
-                    conn.execute("UPDATE sync_settings SET service_url=?", (self._fixed_service_url,))
+        stage_authority(self)
+        if self._fixed_service_url:
+            with closing(store_connection(self.state.path)) as conn, conn:
+                conn.execute("UPDATE sync_settings SET service_url=?", (self._fixed_service_url,))
+
+    def prepare_writer_recovery(self):
+        """An explicit recovery action revokes all copied tasks before fresh binding."""
         with self._commit_lock:
-            self.writer.recover(stage)
+            if self._closing:
+                raise ValueError("chat_sync_closing")
+            self.writer.recover(self._stage_writer_recovery)
         self.models.cleanup_cache(force=True)
+
+    def _ensure_writer_recovered(self) -> None:
+        """Check quarantine and recover at most once under _commit_lock and the writer lock."""
+        from services.chat_sync.recovery import import_outage
+        from services.chat_sync.writer import WriterQuarantined
+
+        recovered = False
+        with self._commit_lock, self.writer.locked():
+            if self._closing:
+                raise ValueError("chat_sync_closing")
+            try:
+                self.writer.check()
+                self._service_settings()
+            except WriterQuarantined:
+                self.writer.recover(self._stage_writer_recovery)
+                recovered = True
+            else:
+                import_outage(self)
+        if recovered:
+            self.models.cleanup_cache(force=True)
+
+    async def recover_writer_installation(self) -> dict:
+        """Renew installation writer authority without requiring or enabling any local role."""
+        if self._closing:
+            raise ValueError("chat_sync_closing")
+        async with self._lock:
+            if self._closing:
+                raise ValueError("chat_sync_closing")
+            await asyncio.to_thread(self._ensure_writer_recovered)
+        self.wake_scheduler()
+        return {"deletions": {"count": 0}}
 
     async def recover_writer_role(self, character_uid, local_name):
         """Verify current cloud fences before reusing any copied history candidate."""
-        from services.chat_sync.writer import WriterQuarantined
-        from services.chat_sync.recovery import (import_outage, pending_candidates, apply_cloud_deletions,
+        from services.chat_sync.recovery import (pending_candidates, apply_cloud_deletions,
                                                   apply_checked_candidates, finish_role)
         from services.chat_sync.profile_sync import read_character_directory
-        try:
-            await asyncio.to_thread(self.writer.check)
-            await asyncio.to_thread(self._service_settings)
-        except WriterQuarantined:
-            await asyncio.to_thread(self.prepare_writer_recovery)
-        await asyncio.to_thread(import_outage, self)
+        await asyncio.to_thread(self._ensure_writer_recovered)
         # A new device/request and explicit service-authenticated binding revoke
         # old flights. Re-enabling alone does not publish any staged body/delete.
         await self.enable(character_uid, local_name)
@@ -1213,14 +1254,21 @@ class DesktopChatSyncRuntime:
             except OSError as exc:
                 raise _ForgetFileError(exc) from None
 
-    def finish_pending_delete_cleanup_locked(self, uid: str) -> None:
-        """Finish any interrupted local-delete cleanup before a same-UID re-import can reactivate."""
+    def finish_pending_delete_cleanup_locked(
+        self, uid: str, *, expected_binding: dict | None = None,
+    ) -> dict | None:
+        """Finish any interrupted local-delete cleanup before a same-UID re-import or re-enable can reactivate."""
         current = self.state.binding(uid)
+        if expected_binding is not None and current != expected_binding:
+            raise ValueError("chat_sync_binding_changed")
         if current is None or not current.get("delete_cleanup_pending"):
-            return
+            return current
         domain = ChatDomain(current["owner_id"], uid).key()
         self._clear_local_delete_queues_locked(uid, domain, binding_id=current["binding_id"])
-        self.state.clear_delete_cleanup_pending(uid, expected_binding=current)
+        updated = self.state.clear_delete_cleanup_pending(uid, expected_binding=current)
+        if updated is None or updated.get("delete_cleanup_pending"):
+            raise ValueError("chat_sync_binding_changed")
+        return updated
 
     def _tombstone_local_deleted_binding(
         self, uid: str, *, expected_binding: dict | None = None, skip_if_unfinished_import: bool = False,
@@ -2103,7 +2151,7 @@ class DesktopChatSyncRuntime:
                         raise ValueError("chat_sync_binding_inactive")
                     latest = self.state.new_role(uid)
                     if (not latest or latest["requestId"] != request["requestId"]
-                            or not self.state.choice_matches_binding(request, current)):
+                            or not self.state.choice_matches_binding(latest, current)):
                         raise ValueError("chat_sync_binding_changed")
                     if candidate["dirty"]:
                         self.profiles.store.approve(candidate["domain"], expected_hash, candidate["head_revision"],
@@ -2151,14 +2199,14 @@ class DesktopChatSyncRuntime:
                         latest = self.state.new_role(uid)
                         if latest and latest["requestId"] == request["requestId"]:
                             current = self.state.binding(uid)
-                            if code == "chat_sync_binding_changed" and self.state.choice_matches_domain(request, current):
+                            if code == "chat_sync_binding_changed" and self.state.choice_matches_domain(latest, current):
                                 # A pause revokes a retained pre-upgrade On; an enabled
                                 # same-domain generation race simply retries. Neither is
                                 # an account/identity change requiring another card save.
-                                if not self.state.choice_matches_binding(request, current):
+                                if not self.state.choice_matches_binding(latest, current):
                                     self.state.finish_new_role(uid)
                                 return
-                            self.state.queue_new_role(uid, {**request, "error": code})
+                            self.state.queue_new_role(uid, {**latest, "error": code})
                 await asyncio.to_thread(block)
             elif code in {"chat_sync_account_mismatch", "chat_sync_login_required", "chat_sync_session_changed",
                           "chat_sync_session_unavailable", "chat_sync_unavailable", "chat_sync_network_unavailable", "chat_sync_retry_later",
@@ -2178,6 +2226,46 @@ class DesktopChatSyncRuntime:
         finally:
             self.wake_scheduler()
 
+    async def _finish_pending_delete_cleanup_for_enable(
+        self, character_uid: str, owner: str, fingerprint: str, writer_epoch, expected_binding: dict,
+    ) -> dict:
+        """Complete an earlier interrupted local-delete cleanup before re-enabling a restored role."""
+        from utils.character_memory import character_config_mutation_lock
+
+        def finish() -> dict:
+            try:
+                with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
+                    self.writer.require_epoch(writer_epoch)
+                    if self._closing:
+                        raise ValueError("chat_sync_closing")
+                    current = self.state.binding(character_uid)
+                    if current is not None and current["owner_id"] != owner:
+                        raise ValueError("chat_sync_account_mismatch")
+                    if current != expected_binding:
+                        raise ValueError("chat_sync_binding_changed")
+                    updated = self.finish_pending_delete_cleanup_locked(
+                        character_uid, expected_binding=expected_binding,
+                    )
+                    if updated is None or updated.get("delete_cleanup_pending"):
+                        raise ValueError("chat_sync_binding_changed")
+                    return updated
+            except _ForgetFileError as exc:
+                raise exc.cause from None
+
+        if self.profiles.adapter is not None and hasattr(self.profiles.adapter, "has_local_character"):
+            async with character_config_mutation_lock:
+                try:
+                    has_local = await self.profiles.adapter.has_local_character(
+                        character_uid, allow_corrupt_siblings=True,
+                    )
+                except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                    raise ValueError("chat_sync_unavailable") from exc
+                if not has_local:
+                    raise ValueError("chat_sync_binding_changed")
+                await self._same_session(fingerprint)
+                return await to_thread_through_cancellation(finish)
+        return await to_thread_through_cancellation(finish)
+
     async def enable(self, character_uid: str, display_name: str, *, expected_writer_epoch=None, before_send=None, install_import=None) -> dict:
         """Register the persisted desktop UID, then establish explicit consent."""
         if not isinstance(display_name, str) or not display_name:
@@ -2193,7 +2281,14 @@ class DesktopChatSyncRuntime:
                 raise ValueError('chat_sync_account_mismatch')
             await self._same_session(fingerprint)
             await asyncio.to_thread(self.writer.require_epoch, writer_epoch)
-            prepared = await asyncio.to_thread(self.state.prepare_binding, ChatDomain(owner, character_uid))
+            if install_import is None and binding and binding.get("delete_cleanup_pending"):
+                if before_send is not None:
+                    await before_send()
+                prepared = await self._finish_pending_delete_cleanup_for_enable(
+                    character_uid, owner, fingerprint, writer_epoch, binding,
+                )
+            else:
+                prepared = await asyncio.to_thread(self.state.prepare_binding, ChatDomain(owner, character_uid))
             if prepared.get("delete_cleanup_pending"):
                 raise ValueError("chat_sync_binding_changed")
             base = f"/prototype/chat-sync/characters/{character_uid}"

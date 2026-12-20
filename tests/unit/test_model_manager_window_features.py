@@ -911,11 +911,9 @@ def test_model_manager_uses_one_non_focusing_window_instance():
     assert "if (!hasNativeRestoreBridge)" in common_dialogs
     assert "onReuse: () => { reusedModelManagerWindow = true; }" in character_manager
     assert "await rollbackAutoCreatedCatgirl(form);" in reuse_body
-    assert (
-        "await rollbackAutoCreatedCatgirl(form, form._autoCreatedDetachedName);"
-        in cached_reuse_body
-    )
-    assert "form._autoCreatedDependentPopup = existingWindow" in cached_reuse_body
+    assert "await rollbackAutoCreatedCatgirl(form, { except: receipt });" in cached_reuse_body
+    assert "receipt.popup !== existingWindow" in cached_reuse_body
+    assert "form._temporaryCatgirls.delete(receipt)" in cached_reuse_body
     assert "neko:named-window:" in registration_body
     assert "neko:named-window-focus:" in registration_body
     assert "window.localStorage.setItem(registryKey" in registration_body

@@ -15,11 +15,44 @@ class ReplyTailClient:
     def __init__(self, host_ctx: Any) -> None:
         self._host_ctx = host_ctx
 
+    @staticmethod
+    def _normalize_base_url(value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        normalized = value.strip().rstrip("/")
+        return normalized or None
+
+    def _resolve_main_server_base(self) -> str:
+        base = self._normalize_base_url(
+            getattr(self._host_ctx, "_main_server_base_url", None)
+        )
+        if base is not None:
+            return base
+        from config import MAIN_SERVER_PORT
+
+        return f"http://127.0.0.1:{int(MAIN_SERVER_PORT)}"
+
+    def _resolve_plugin_server_base(self) -> str:
+        base = self._normalize_base_url(
+            getattr(self._host_ctx, "_plugin_server_base_url", None)
+        )
+        if base is not None:
+            return base
+        base = self._normalize_base_url(
+            getattr(self._host_ctx, "_service_host_base_url", None)
+        )
+        if base is not None:
+            return base
+        # Same resolver as the media proxy: tolerates a malformed launcher port.
+        from config.network import resolve_user_plugin_base
+
+        return str(resolve_user_plugin_base()).rstrip("/")
+
     async def _post(self, operation: str, payload: dict, timeout: float) -> dict:
         timeout = float(timeout)
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be finite and positive")
-        from config import MAIN_SERVER_PORT
+        main_server_base = self._resolve_main_server_base()
         from utils.internal_http_client import internal_service_event_hooks
 
         async with httpx.AsyncClient(
@@ -28,7 +61,7 @@ class ReplyTailClient:
             event_hooks=internal_service_event_hooks(),
         ) as client:
             response = await client.post(
-                f"http://127.0.0.1:{int(MAIN_SERVER_PORT)}/api/tools/reply-tail/{operation}",
+                f"{main_server_base}/api/tools/reply-tail/{operation}",
                 json={"plugin_id": str(self._host_ctx.plugin_id), **payload},
             )
             response.raise_for_status()
@@ -45,14 +78,12 @@ class ReplyTailClient:
         Register images before returning; the host submits them independently
         of the model's tool choices. Subscribe during startup and reload.
         """
-        # Same resolver as the media proxy: tolerates a malformed launcher port.
-        from config.network import resolve_user_plugin_base
-
+        plugin_server_base = self._resolve_plugin_server_base()
         plugin_id = quote(str(self._host_ctx.plugin_id), safe="")
         entry = quote(entry_id, safe="")
         return await self._post("subscribe", {
             "entry_id": entry_id, "role": role, "timeout_seconds": handler_timeout,
-            "callback_url": f"{resolve_user_plugin_base()}/api/llm-tools/reply-completed/{plugin_id}/{entry}",
+            "callback_url": f"{plugin_server_base}/api/llm-tools/reply-completed/{plugin_id}/{entry}",
         }, timeout)
 
     async def unsubscribe(self, entry_id: str, *, timeout: float = 5.0) -> dict:

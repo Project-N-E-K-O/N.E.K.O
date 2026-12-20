@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 贴纸生成脚本：把插件管理页卡片角上那 30 款贴纸的数据，搬成原生页面能直接 <script> 引的普通脚本。
+ * 贴纸生成脚本：把贴纸的数据（插件管理页卡片角上那 30 款，加上只给记忆星图用的几款），搬成原生页面能直接 <script> 引的普通脚本。
  *
  *   读：frontend/shared/plugin-motifs/pluginCardMotifs.ts          （星辉 · 细线版，含内置映射）
  *       frontend/shared/plugin-motifs/pluginCardPaperCutMotifs.ts  （晴窗 · 剪纸版）
@@ -36,7 +36,7 @@ function loadData() {
     'const a = await import(' + JSON.stringify(lineUrl) + ');',
     'const b = await import(' + JSON.stringify(cutUrl) + ');',
     'const U = "\\u0000undefined\\u0000";',
-    'const out = JSON.stringify({ line: a.PLUGIN_CARD_MOTIFS, cut: b.PLUGIN_CARD_PAPERCUT_MOTIFS, builtin: a.BUILTIN_PLUGIN_MOTIFS },',
+    'const out = JSON.stringify({ line: a.PLUGIN_CARD_MOTIFS, starMap: a.STAR_MAP_MOTIFS, cut: b.PLUGIN_CARD_PAPERCUT_MOTIFS, builtin: a.BUILTIN_PLUGIN_MOTIFS },',
     '  function (k, v) { return v === undefined && Array.isArray(this) ? U : v; });',
     'process.stdout.write(out);',
   ].join('\n');
@@ -79,7 +79,7 @@ function specBlock(spec, indent) {
 }
 
 function render(data) {
-  const ids = data.line.map(function (s) { return s.id; });
+  const ids = data.line.concat(data.starMap).map(function (s) { return s.id; });
   const cutIds = Object.keys(data.cut);
   if (ids.length !== cutIds.length || ids.some(function (id) { return !data.cut[id]; })) {
     throw new Error('细线版和剪纸版的款式对不上：' + ids.join(',') + ' / ' + cutIds.join(','));
@@ -91,12 +91,13 @@ function render(data) {
     const c = centers[id] || { day: [0, 0], night: [0, 0] };
     return '        ' + lit(id) + ': ' + lit([].concat(c.day, c.night));
   }).join(',\n');
-  const lineSrc = data.line.map(function (s) { return '        ' + specBlock(s, 8); }).join(',\n');
+  const lines = function (specs) { return specs.map(function (s) { return '        ' + specBlock(s, 8); }).join(',\n'); };
+  const lineSrc = lines(data.line), starMapSrc = lines(data.starMap);
   const cutSrc = cutIds.map(function (id) { return '        ' + lit(id) + ': ' + specBlock(data.cut[id], 8); }).join(',\n');
   const builtinSrc = Object.keys(data.builtin).map(function (k) { return '        ' + lit(k) + ': ' + lit(data.builtin[k]); }).join(',\n');
 
   const text = `/**
- * 贴纸（插件管理页卡片角上那 30 款）：原生页面用的版本。
+ * 贴纸（插件管理页卡片角上那 30 款，加上只给记忆星图用的几款）：原生页面用的版本。
  *
  * ⚠ 这个文件是生成的，别手改。
  *   生成脚本：docs/design/ui-overhaul/tools/sticker-build.cjs
@@ -115,9 +116,14 @@ function render(data) {
 (function () {
     'use strict';
 
-    // 星辉（夜间）细线版，122×104。顺序就是哈希取模的顺序，别排序
+    // 星辉（夜间）细线版，122×104。哈希只在这一组里取模：款数和顺序一变，几乎每个插件的贴纸都会换一款
     var LINE = [
 ${lineSrc}
+    ];
+
+    // 同上，只给记忆星图按名字取用的，不参加哈希取模
+    var STAR_MAP_LINE = [
+${starMapSrc}
     ];
 
     // 晴窗（日间）剪纸版，140×120
@@ -138,10 +144,10 @@ ${centerSrc}
 
     var IDS = [];
     var LINE_BY_ID = {};
-    for (var i = 0; i < LINE.length; i += 1) {
-        IDS.push(LINE[i].id);
-        LINE_BY_ID[LINE[i].id] = LINE[i];
-    }
+    LINE.concat(STAR_MAP_LINE).forEach(function (spec) {
+        IDS.push(spec.id);
+        LINE_BY_ID[spec.id] = spec;
+    });
 
     function own(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
     function has(id) { return typeof id === 'string' && own(LINE_BY_ID, id); }
@@ -158,12 +164,12 @@ ${centerSrc}
         return ~crc >>> 0;
     }
 
-    // 定到哪一款：本来就是贴纸名就用它；否则内置映射优先；再否则哈希取模（空串按 'default' 算）
+    // 定到哪一款：本来就是贴纸名就用它；否则内置映射优先；再否则在 LINE 里哈希取模（空串按 'default' 算）
     function resolve(key) {
         var k = key == null ? '' : String(key);
         if (has(k)) return k;
         if (own(BUILTIN, k) && has(BUILTIN[k])) return BUILTIN[k];
-        return IDS[hashKey(k || 'default') % IDS.length];
+        return LINE[hashKey(k || 'default') % LINE.length].id;
     }
 
     function esc(v) {
@@ -252,7 +258,7 @@ ${centerSrc}
         has: has,
         resolve: resolve,
         // 原始数据，给守卫测试比对用；页面别直接读
-        data: { line: LINE, cut: CUT, builtin: BUILTIN }
+        data: { line: LINE, starMap: STAR_MAP_LINE, cut: CUT, builtin: BUILTIN }
     };
 })();
 `;

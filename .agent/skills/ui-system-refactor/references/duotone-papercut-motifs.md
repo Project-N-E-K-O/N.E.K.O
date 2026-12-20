@@ -178,8 +178,14 @@ const hasMask = computed(() =>
    - **① 显式 `motifId` 属性**：组件支持可选 `motifId`；传入有效标识时直接命中，否则向下一级优雅回退。
    - **② 官方内置实体语义映射（`BUILTIN_PLUGIN_MOTIFS`，优先于哈希）**：对官方内置插件固定语义绑定，确保不随扩容漂移——例如 `web_search` 的哈希槽位虽为 `#28`，但因内置映射优先，实际解析为 `#24 star-loupe`；同理 `lifekit` → `#19 sunny-umbrella`、`memo_reminder` → `#06 cat-alarm`、`mcp_adapter` → `#07 orbit-bridge`。因此排查或预计算真实展示图案时，**必须调用 `resolvePluginCardMotif(pluginId, motifId)`**，不要只凭 `hashPluginId(id) % N` 推断。
    - **③ 第三方/动态实体稳定伪随机**：未命中前两层时，用 `hashPluginId(id) % MOTIFS.length` 映射——满屏错落丰富，但同一条目在刷新、筛选、启停后永远固定同一图案，形成视觉记忆。**编码注意**：`hashPluginId` 按 JS 的 UTF-16 码元（`charCodeAt`）逐位计算 CRC-32 多项式（`0xedb88320`），对纯 ASCII ID 与标准 IEEE CRC-32 等价，但对非 ASCII 字符（如中文 ID）与按 UTF-8 字节计算的标准 CRC-32 结果不同；脚本预计算第三方槽位时**必须直接调用参考实现 `hashPluginId`**，不要用外部 UTF-8 `zlib.crc32` 替代。
-2. **无破坏扩容技巧与前置条件**：从 `M` 款扩到 `N` 款时，官方内置实体由 `BUILTIN_PLUGIN_MOTIFS` 天然保图；对希望保图的第三方案例 ID，可先用 `hashPluginId(id) % N` 计算新槽位——**前提是所有待保图案例不仅新槽位互不冲突，且同一图案至多只被一个待保图案例占用**（如 `neko_live`、`catgirl_games`、`rvc_voice` 分别对应 `daimao`、`paw`、`hairpin`，在 30 槽位下落在 `#00 / #26 / #28`，可直接把原图案放入对应槽位，零特判且新老等概率 `1/N`）。若多个需保图的第三方 ID 原本共享同一图案、但扩容后落入不同槽位，单纯调换槽位无法在不重复放图的前提下兼顾全部旧映射，此时应直接改用显式映射表（类似 `BUILTIN_PLUGIN_MOTIFS`）将其固定指向共享图案，或显式放宽旧第三方 ID 随扩容重排。
-3. **体积预算控制**：纹样数据表应放在按路由懒加载的子模块中（如插件页的 `pluginCardMotifs.ts`，30 款纯矢量元组压缩后仅约 `~8 KB` gzip），不进入应用冷启动入口 chunk。
+2. **加新款不动哈希池**：第三方插件分到哪款只看 `PLUGIN_CARD_MOTIFS` 的款数和顺序。往里加一款、减一款、换个顺序，几乎每个插件的贴纸都会换掉（从 30 加到 34 时，2.4 万个名字里换掉 2.26 万个），所以这 30 款定住不动，`PluginCardMotif.test.ts` 守着。新款放进 `STAR_MAP_MOTIFS`，只按名字取用（`resolvePluginCardMotif(id, motifId)`、`NekoStickers.create('work-badge')`），不参加取模。
+3. **给记忆星图加款**：
+   - 两份登记表都画，再把名字按同样的顺序加进 `config/memory_settings.py` 的 `STAR_MAP_MOTIF_IDS`；然后在仓库根目录依次跑 `sticker-build.cjs`、`sticker-center.cjs`、再跑一次 `sticker-build.cjs`（都在 `docs/design/ui-overhaul/tools/`）。
+   - 给星团挑画的模型只看得到英文名，名字要直接说出话题。带 `cat` 的名字容易被拿去配「猫猫趣事」，家人那款因此叫 `family-together`。
+   - 星图把贴纸先画成一张 140×120 的图片，格子外面的会被裁掉。
+   - 星团名字写在画的上沿或下沿（离画的中心 0.42 个画高）。画面正上方的爱心、热气、挂绳收在这以内，不然名字会压在上面。
+   - 平时只有一成多的浓淡（晴窗 `.13`、星辉 `.2`），粉色最先看不见：认得出是什么，要靠主色的轮廓。
+4. **体积预算控制**：纹样数据表应放在按路由懒加载的子模块中（如插件页的 `pluginCardMotifs.ts`，30 款纯矢量元组压缩后仅约 `~8 KB` gzip），不进入应用冷启动入口 chunk。
 
 ---
 
@@ -240,3 +246,5 @@ const hasMask = computed(() =>
 | **晴窗天象与自然** | `#12 crescent-lantern`、`#13 sakura-blossom`、`#14 ribbon`（◆）、`#15 envelope-heart`、`#16 paper-plane`、`#17 four-leaf-clover` |
 | **生活工具与日常小确幸** | `#18 strawberry-cake`、`#19 sunny-umbrella`（★ `lifekit` 生活助手）、`#20 music-note`、`#21 retro-gamepad`、`#22 cat-headphones`、`#23 pocket-camera` |
 | **星辉探索与奇想** | `#24 star-loupe`（★ `web_search` 网络搜索）、`#25 magic-potion`、`#26 paw`（◆）、`#27 open-grimoire`、`#28 hairpin`（◆）、`#29 tail-star`（◆） |
+
+只给记忆星图按名字取用、不占哈希槽位的（`STAR_MAP_MOTIFS`）：`work-badge`（工作）、`family-together`（家人）、`workout-sneaker`（运动）、`cooking-pot`（做饭）。

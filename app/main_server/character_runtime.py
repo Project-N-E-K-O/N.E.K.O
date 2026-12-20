@@ -594,6 +594,33 @@ def _resolve_event_source(event: dict) -> tuple[str, str]:
     return kind, name
 
 
+def _hud_notice_source(
+    event_type: str, event: dict, visibility: Any, delivery_mode: str
+) -> dict[str, str] | None:
+    """Who a HUD text is from, when the task HUD is the only place the user can see it.
+
+    None for everything the user gets in another way: a task result (the HUD
+    has that task's row), a push she is about to speak about, and parts that
+    are in the chat as well. Those only reach the status line, as before. An
+    event without a visibility list never asked for the HUD, so it is not one.
+
+    ``id`` is what a newer notice replaces an older one by: the plugin, or
+    the topic for what NekoPower says of itself (a full disk and a changed
+    model window are not the same news).
+    """
+    if event_type != "proactive_message" or delivery_mode == "proactive":
+        return None
+    if not isinstance(visibility, list) or "hud" not in visibility or "chat" in visibility:
+        return None
+    kind, name = _resolve_event_source(event)
+    if kind == "plugin":
+        label = str(event.get("source_label") or "").strip()
+        return {"kind": "plugin", "id": name, "name": label or name}
+    metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+    topic = metadata.get("nekopower_reason") or metadata.get("nekopower_kind") or ""
+    return {"kind": "system", "id": str(topic), "name": ""}
+
+
 _TASK_OUTCOME_CARD_OUTPUT_HINT = (
     "A task outcome card with details has been placed in the chat; "
     "refer to it briefly without repeating raw logs or diffs."
@@ -2532,6 +2559,11 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                                 lanlan_name=getattr(mgr, "lanlan_name", "") or "",
                                 master_name=getattr(mgr, "master_name", "") or "",
                             )
+                        hud_notice = _hud_notice_source(
+                            event_type, event, visibility, delivery_mode
+                        )
+                        if hud_notice is not None:
+                            notif["hud_notice"] = hud_notice
                         err_msg = event.get("error_message") or ""
                         if err_msg:
                             notif["error_message"] = err_msg[

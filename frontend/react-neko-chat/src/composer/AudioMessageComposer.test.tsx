@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
-import App from '../App';
+import App, { StoreChatWindowRoot } from '../App';
+import { createChatStore } from '../chat-store';
 import AudioMessageComposerView, { useAudioMessageComposer } from './AudioMessageComposer';
 import { AUDIO_MAX_SAMPLES, recordAudio, type AudioMessagePayload } from './audioRecording';
 
@@ -72,6 +73,33 @@ describe('recording draft submission', () => {
     // The control is gone, but the recording is still held by the root.
     expect(screen.queryByRole('button', { name: 'Stop and send' })).toBeNull();
     expect(onAudioMessageActiveChange).toHaveBeenLastCalledWith(true, 'recording');
+    view.unmount();
+    expect(onAudioMessageActiveChange).toHaveBeenLastCalledWith(false, 'idle');
+  });
+
+  it('transfers a retained preview between store handlers and releases only the active handler on unmount', async () => {
+    const oldHost = vi.fn();
+    const nextHost = vi.fn();
+    const send = vi.fn();
+    const store = createChatStore({
+      chatSurfaceMode: 'full', audioMessageTarget: 'YUI',
+      onComposerAudioMessage: send, onAudioMessageActiveChange: oldHost,
+    });
+    const view = render(<StoreChatWindowRoot store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Record a voice message' }));
+    await screen.findByRole('button', { name: 'Stop and send' });
+    await act(async () => { vi.mocked(recordAudio).mock.lastCall?.[0](); });
+    expect(oldHost).toHaveBeenLastCalledWith(true, 'preview');
+    expect(oldHost.mock.calls.filter(([active]) => !active)).toEqual([[false, 'idle']]);
+
+    act(() => store.setHandlers({ onComposerAudioMessage: send, onAudioMessageActiveChange: nextHost }));
+    expect(oldHost).toHaveBeenLastCalledWith(false, 'idle');
+    expect(nextHost.mock.calls).toEqual([[true, 'preview']]);
+    view.unmount();
+    expect(nextHost.mock.calls).toEqual([[true, 'preview'], [false, 'idle']]);
+    expect(oldHost.mock.calls.filter(([active]) => !active)).toHaveLength(2);
+    expect(send).not.toHaveBeenCalled();
+    store.dispose();
   });
 
   it('keeps a recorded draft while the composer is disabled', async () => {
