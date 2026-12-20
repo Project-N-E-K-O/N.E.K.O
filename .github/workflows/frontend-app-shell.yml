@@ -12,9 +12,11 @@ on:
       - 'docs/design/ui-overhaul/tools/design-lint.cjs'
       - 'docs/design/ui-overhaul/tools/playwright.cjs'
       - 'docs/design/ui-overhaul/tools/palette-check.cjs'
+      - 'docs/design/ui-overhaul/tools/sticker-center.cjs'
       - 'frontend/shared-contracts/**'
       - 'frontend/shared-yui-guide/**'
       - 'frontend/react-neko-chat/**'
+      - 'plugin/sdk/hosted-ui/**'
       - 'static/app-part-test-utils.cjs'
       - 'static/app/**'
       - 'templates/**/*.html'
@@ -22,8 +24,8 @@ on:
       - 'main_routers/pages_router.py'
       - 'utils/static_assets.py'
       - 'utils/frontend_outputs.py'
-      - 'static/common_ui.js'
-      - 'static/tutorial/yui-guide/common.js'
+      - 'static/**/*.js'
+      - 'static/**/*.mjs'
       - '.github/workflows/frontend-app-shell.yml'
   workflow_dispatch:
   workflow_call:

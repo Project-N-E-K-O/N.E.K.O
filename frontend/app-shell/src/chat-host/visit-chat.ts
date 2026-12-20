@@ -26,7 +26,7 @@
  * 不碰 WebSocket 本身（帧由 app-websocket.js 转进来、发帧走 appState.socket），不用 rAF。
  * 写进页面的文字一律 textContent，不拼 HTML。
  */
-import { getChatHostContext } from './context';
+import { getChatHostContext, requireBinding, requireHostFields } from './context';
 import { createVisitInvitations } from './visit-chat-invitations';
 import { createVisitMessages } from './visit-chat-messages';
 
@@ -166,7 +166,7 @@ export function initVisitChat(): void {
     window.reactChatWindowHost = window.reactChatWindowHost || {};
     // The shared context is populated in stages. This domain installs its
     // composer callbacks before exposing the public API to other windows.
-    const I = getChatHostContext(window) as VisitChatContext;
+    const I = getChatHostContext(window);
 
     var RECONNECT_POLL_MS = 5000;
     var VISIT_ID_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -836,6 +836,7 @@ export function initVisitChat(): void {
         session, window, WAITING_PHASES, VISIT_ID_RE, endedVisitIds,
         now, getHost, render, currentCatgirl, isUiWindow, toast, t, api, bodyCode, openDialog,
     };
+    requireHostFields(I, 'isVisitChatActive');
     const {
         releaseVisitTextSession, lines, pendingLocal, pendingStickerRecipients,
         rememberSide, lateEchoBubbles, markNotDelivered, appendEndedMessage,
@@ -1863,7 +1864,7 @@ export function initVisitChat(): void {
         handleChatBlocks: handleChatBlocks,
         applyState: applyState,
         afterBind: afterBind,
-        isActive: function () { return I.isVisitChatActive(); },
+        isActive: function () { return requireBinding(I, 'isVisitChatActive')(); },
         getState: publicVisitState,
         // 喵宇宙面板的备用邀请码入口复用正式预览、确认与加入流程。
         joinWithCode: joinWithCode,
@@ -1881,7 +1882,7 @@ export function initVisitChat(): void {
         endCatVisitForModelReturn: endCatVisitForModelReturn,
         confirmCatVisitEnded: confirmCatVisitEnded,
         // 语音消息（app-buttons.js）：串门接管输入框时把转写文本当作亲人句发出
-        submitAudioTranscript: function (detail: AudioSubmission) { return I.submitVisitAudioTranscript(detail); },
+        submitAudioTranscript: function (detail: AudioSubmission) { return requireBinding(I, 'submitVisitAudioTranscript')(detail); },
         // 测试用：只读快照与内部入口
         _test: {
             assembleClauses: assembleClauses,

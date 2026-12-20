@@ -24,6 +24,7 @@ from main_logic.omni_realtime_client import OmniRealtimeClient
 
 from ._collaborator import SessionCollaborator
 from ._shared import logger
+from .session_shutdown import SessionShutdownCoordinator
 
 
 class ClientBootstrapCoordinator(SessionCollaborator):
@@ -79,8 +80,6 @@ class ClientBootstrapCoordinator(SessionCollaborator):
         CAS fence so a concurrent end-session or hot swap cannot resurrect a
         listener for a session it already replaced.
         """
-        from . import lifecycle as bridge
-
         host = self._host
 
         if session_ref is not host.session or not host.is_active:
@@ -115,57 +114,9 @@ class ClientBootstrapCoordinator(SessionCollaborator):
                     '[%s] session reconnect: previous listener cancellation timed out; retiring the unusable session',
                     host.lanlan_name,
                 )
-                orphan_session = session_ref
-                stuck_listener = previous_task
-                async with host.lock:
-                    # Dual-identity CAS: never clear a concurrent winner's new session or
-                    # listener through this failure path.
-                    if (
-                        host.session is session_ref
-                        and host.message_handler_task is previous_task
-                    ):
-                        host.session = None
-                        host.message_handler_task = None
-                        bridge.set_manager_session_active(host, False)
-                        bridge.set_manager_session_ready(host, False)
-                    else:
-                        orphan_session = None
-
-                if orphan_session is not None:
-                    async def _reap_reconnect_session_after_listener_exit():
-                        # Close first (close() synchronously detaches the socket), then bounded join;
-                        # reversing this waits for a task already proven unstoppable.
-                        try:
-                            await host._close_owned_session(orphan_session)
-                        except Exception as reap_err:
-                            logger.debug(
-                                '[%s] session reconnect: orphan close failed: %s',
-                                host.lanlan_name,
-                                reap_err,
-                            )
-                        try:
-                            await asyncio.wait(
-                                {stuck_listener},
-                                timeout=getattr(
-                                    host,
-                                    "_core_voice_listener_cancel_timeout_s",
-                                    2.0,
-                                ),
-                            )
-                        except (asyncio.CancelledError, Exception):
-                            pass
-
-                    reaper = asyncio.create_task(
-                        _reap_reconnect_session_after_listener_exit()
-                    )
-                    bridge._ORPHAN_SESSION_REAPER_TASKS.add(reaper)
-                    reaper.add_done_callback(bridge._ORPHAN_SESSION_REAPER_TASKS.discard)
-                    # With no session, the microphone must not keep collecting PCM; standalone ASR would send transcripts
-                    # into a nonexistent reply session. Follow handoff's
-                    # listener_timeout_fail_closed behavior, only after winning CAS and actually
-                    # clearing this session ourselves.
-                    await host._close_independent_asr(next_route_mode="blocked")
-                    await host.send_session_ended_by_server()
+                shutdown = SessionShutdownCoordinator.for_manager(host)
+                if await shutdown.retire_reconnect_listener(session_ref, previous_task):
+                    await shutdown.stop_detached_voice()
                 return False
             # Retrieve the result once so old listener exceptions do not become never-retrieved warnings.
             if not previous_task.cancelled():

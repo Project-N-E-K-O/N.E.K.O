@@ -370,6 +370,138 @@ function loadCardFormContext(fetchImpl) {
     return { ctx, win, doc, messages };
 }
 
+function languageCardHarness(languageRequest) {
+    const cache = [];
+    const response = (status, payload) => ({
+        status, ok: status === 200, json: async () => payload, clone() { return this; },
+    });
+    const { ctx, win, doc } = loadCardFormContext(async (url, init = {}) => {
+        if (url === '/api/characters/character/NekoA/language-preference') {
+            return languageRequest(init.body && JSON.parse(init.body), response);
+        }
+        return response(200, { success: true, voices: {}, selection: { mode: 'default' } });
+    });
+    win.nekoLocalMutationSecurity = {
+        getMutationHeaders: async () => ({}), refreshToken: async () => {},
+    };
+    win.setConversationLanguagePreference = (language, name) => {
+        cache.push(language);
+        win.dispatchEvent({
+            type: 'neko:conversation-language-changed',
+            detail: { character_name: name, language },
+        });
+    };
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    async function open(raw) {
+        ctx.buildCatgirlDetailForm('NekoA', raw, false, host);
+        await new Promise(resolve => setImmediate(resolve));
+        return host.querySelector('[data-testid="character-language-preference"]');
+    }
+    return { ctx, win, host, cache, open };
+}
+
+test('character language: a replaced card cannot be retargeted by a conflict refresh or token retry', async () => {
+    const original = 'a'.repeat(32), replacement = 'b'.repeat(32);
+    const puts = [];
+    let current = original;
+    const { ctx, win, cache, open } = languageCardHarness((body, reply) => {
+        if (!body) return reply(200, {
+            success: true, language: current === original ? 'en' : 'ko', character_uid: current,
+        });
+        puts.push(body);
+        if (puts.length === 1) return reply(403, { error_code: 'csrf_validation_failed' });
+        if (body.character_uid !== current) return reply(409, { error_code: 'language_preference_superseded' });
+        return reply(200, { success: true, language: body.language, character_uid: current });
+    });
+    const select = await open({ _reserved: { character_uid: original } });
+    current = replacement;
+    select.value = 'ja';
+    select.dispatchEvent(new ctx.Event('change'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(puts, Array(2).fill({ language: 'ja', character_uid: original }));
+    assert.deepEqual(cache, ['en', 'ko']);
+    assert.equal(select.value, 'ko');
+    assert.equal(select.dataset.previousValue, 'ko');
+    assert.equal(select.disabled, true);
+    win.dispatchEvent({
+        type: 'neko:conversation-language-changed', detail: { character_name: 'NekoA', language: 'pt' },
+    });
+    await ctx._saveCharacterLanguagePreference('NekoA', select, null);
+    assert.equal(select.disabled, true);
+    assert.equal(puts.length, 2);
+    const fresh = await open({ _reserved: { character_uid: replacement } });
+    assert.equal(fresh.disabled, false);
+    fresh.value = 'ru';
+    await ctx._saveCharacterLanguagePreference('NekoA', fresh, null);
+    assert.deepEqual(puts.at(-1), { language: 'ru', character_uid: replacement });
+});
+
+test('character language: the initial by-name lookup cannot replace the identity shown on the card', async () => {
+    const puts = [];
+    const { ctx, open } = languageCardHarness((body, reply) => {
+        if (body) puts.push(body);
+        return reply(200, { success: true, language: 'ko', character_uid: 'b'.repeat(32) });
+    });
+    const select = await open({ _reserved: { character_uid: 'a'.repeat(32) } });
+    assert.equal(select.disabled, true);
+    assert.equal(select.value, 'ko');
+    await ctx._saveCharacterLanguagePreference('NekoA', select, null);
+    assert.deepEqual(puts, []);
+});
+
+test('character language: use the first available UID for saves and cleanup, leaving legacy requests unchanged', async () => {
+    const uid = 'c'.repeat(32);
+    for (const [raw, readUid, saveUid, expectedFirst, expectedRetry] of [
+        [{ _reserved: { character_uid: uid } }, null, null, uid, uid],
+        [{ character_uid: uid }, null, null, uid, uid],
+        [{}, uid, null, uid, uid],
+        [{}, null, uid, null, uid],
+        [{ _reserved: { character_uid: 'bad' } }, null, null, null, null],
+    ]) {
+        const puts = [];
+        const { ctx, open } = languageCardHarness((body, reply) => {
+            if (!body) return reply(200, { success: true, language: 'en', character_uid: readUid });
+            puts.push(body);
+            return reply(200, {
+                partial_success: true, language: 'ja', character_uid: saveUid,
+                recovery_backup_cleanup_failed: true, recovery_backup_cleanup_pending: true,
+            });
+        });
+        const select = await open(raw);
+        select.value = 'ja';
+        await ctx._saveCharacterLanguagePreference('NekoA', select, null);
+        await ctx._saveCharacterLanguagePreference('NekoA', select, null);
+        assert.deepEqual(puts, [
+            { language: 'ja', ...(expectedFirst && { character_uid: expectedFirst }) },
+            { language: 'ja', retry_cleanup_only: true, ...(expectedRetry && { character_uid: expectedRetry }) },
+        ]);
+    }
+});
+
+test('character language: a late reply for a closed panel cannot publish into the replacement cache', async () => {
+    const original = 'd'.repeat(32), replacement = 'e'.repeat(32);
+    let finish;
+    let current = original;
+    const { ctx, cache, open } = languageCardHarness((body, reply) => {
+        if (!body) return reply(200, {
+            success: true, language: current === original ? 'en' : 'ko', character_uid: current,
+        });
+        return new Promise(resolve => {
+            finish = () => resolve(reply(200, { success: true, language: 'ja', character_uid: original }));
+        });
+    });
+    const old = await open({ _reserved: { character_uid: original } });
+    old.value = 'ja';
+    const save = ctx._saveCharacterLanguagePreference('NekoA', old, null);
+    current = replacement;
+    const fresh = await open({ _reserved: { character_uid: replacement } });
+    finish();
+    await save;
+    assert.deepEqual(cache, ['en', 'ko']);
+    assert.equal(fresh.value, 'ko');
+});
+
 test('F0050: _loadPanelVoices failure preserves saved voice_id and prevents /unregister_voice', async () => {
     for (const mode of ['http500', 'badJson', 'networkError']) {
         for (const savedVoiceId of ['custom123', 'gsv:speaker1']) {

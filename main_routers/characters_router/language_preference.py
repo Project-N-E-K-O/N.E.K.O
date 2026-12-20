@@ -30,6 +30,8 @@ from utils.internal_http_client import get_internal_http_client
 from utils.character_memory import character_config_mutation_lock
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.config_manager import get_reserved
+from utils.config_manager.reserved_schema import is_valid_character_uid
+from utils.file_utils import read_json_tolerating_replace
 from utils.language_utils import is_supported_language_code, normalize_language_code
 from utils.preferences import aload_ui_language_override
 from utils.recent_file import (
@@ -72,6 +74,29 @@ class _PendingBackupCleanup:
 # Serialize reads and writes with character_config_mutation_lock.
 _pending_backup_cleanups: dict[str, _PendingBackupCleanup] = {}
 _CleanupRetry = Literal["skipped", "failed", "succeeded"]
+
+
+@dataclass
+class _LocaleReads:
+    """Overlapping GETs for one identity share a high-water mark until the last one exits."""
+
+    active: int = 0
+    issued: int = 0
+    newest_order: int | None = None
+    last_unordered: tuple[int, str | None, str | None] | None = None
+    legacy_generation: int | None = None
+
+    def legacy_identity_changed(self) -> bool:
+        return (
+            self.legacy_generation is not None
+            and self.legacy_generation != character_config_mutation_lock.roster_generation
+        )
+
+
+# The recent path includes the data root. Its generation advances on identity
+# reuse, independently of ordinary messages being appended to recent.json.
+_ReadIdentity = tuple[tuple[str, int], str | None]
+_locale_reads: dict[_ReadIdentity, _LocaleReads] = {}
 
 
 def _report_cleanup_warning(result: dict, *, retryable: bool) -> None:
@@ -164,6 +189,47 @@ def _extract_character_uid(char_entry: object) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class _QueuedWriteIdentity:
+    identity: _ReadIdentity
+    roster_generation: int | None = None
+
+
+async def _queued_write_identity(name: str) -> _QueuedWriteIdentity | None:
+    """Bind an older client's name-only write before waiting for a roster change."""
+    manager = get_config_manager()
+    lock = character_config_mutation_lock
+    preference_generation = lock.blocking_preference_generation
+    # Capture the generation before the file read yields. The read itself
+    # could complete after a same-name replacement has already committed.
+    generation = capture_recent_generation(Path(manager.memory_dir) / name / "recent.json")
+    try:
+        # load_characters may migrate/write a roster. Outside the lock use
+        # only the published file, with no migration, defaults or cached roles.
+        registry = await asyncio.to_thread(
+            read_json_tolerating_replace, manager.get_runtime_config_path("characters.json"),
+        )
+    except (OSError, ValueError):
+        return None
+    roles = registry.get("猫娘") if isinstance(registry, dict) else None
+    entry = roles.get(name) if isinstance(roles, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    uid = _extract_character_uid(entry)
+    if preference_generation is not None and (
+        preference_generation != lock.roster_generation
+        or (lock.locked() and lock.blocking_preference_generation is None)
+    ):
+        # The file read itself may have observed a replacement, even one
+        # with a valid UID. Do not bind the earlier request to that new card.
+        return None
+    if is_valid_character_uid(uid):
+        return _QueuedWriteIdentity((generation, uid))
+    if preference_generation is None:
+        return None
+    return _QueuedWriteIdentity((generation, uid), preference_generation)
+
+
 async def apply_character_language_preference(
     name: str,
     language: str,
@@ -171,6 +237,7 @@ async def apply_character_language_preference(
     expected_language: object = _UNSET_EXPECTED_LANGUAGE,
     expected_character_uid: str | None = None,
     retry_cleanup_only: bool = False,
+    queued_identity: _QueuedWriteIdentity | None = None,
 ) -> dict:
     """Persist one template locale and isolate the next turn from old context.
 
@@ -209,10 +276,27 @@ async def apply_character_language_preference(
     durable_before: str | None = None
     current_uid: str | None = None
     cleanup_retry: _CleanupRetry | None = None
-    async with character_config_mutation_lock:
+    # The unqueued path normally acquires synchronously. During a lock
+    # handoff locked() can already be false while an older waiter has
+    # priority. Never bind a name-only write after such an unseen transaction.
+    immediate = expected_uid is None and queued_identity is None and not character_config_mutation_lock.locked()
+    transaction = character_config_mutation_lock.roster_generation if immediate else None
+    async with character_config_mutation_lock.language_preference():
+        if transaction is not None and transaction != character_config_mutation_lock.roster_generation:
+            raise LanguagePreferenceConflictError("character transaction overtook a name-only write")
         config_manager, _characters = await _load_existing_character(name)
         char_entry = (_characters.get("猫娘") or {}).get(name)
         current_uid = _extract_character_uid(char_entry)
+        recent_path = Path(config_manager.memory_dir) / name / "recent.json"
+        admission_generation = capture_recent_generation(recent_path)
+        if queued_identity is not None and (
+            queued_identity.identity != (admission_generation, current_uid)
+            or (
+                queued_identity.roster_generation is not None
+                and queued_identity.roster_generation != character_config_mutation_lock.roster_generation
+            )
+        ):
+            raise LanguagePreferenceConflictError("unconfirmed character identity after waiting for a write")
         if expected_uid is not None and current_uid != expected_uid:
             try:
                 durable_before, _order_before = await _read_durable_locale(name)
@@ -237,8 +321,6 @@ async def apply_character_language_preference(
                     "previous_language": durable_before,
                     "character_uid": current_uid,
                 }
-        recent_path = Path(config_manager.memory_dir) / name / "recent.json"
-        admission_generation = capture_recent_generation(recent_path)
         if retry_cleanup_only:
             # Reselecting a warning must not switch a language changed in another
             # window or start a new history clear. Only retry the captured files.
@@ -247,6 +329,9 @@ async def apply_character_language_preference(
                 raise LanguagePreferenceConflictError("cleanup language superseded")
             memory_result = {"changed": False, "previous_language": current, "order": order}
         else:
+            # Even a timed-out PUT can land remotely. Retire only this identity's
+            # in-flight snapshots, including on a same-value rewrite.
+            _locale_reads.pop((admission_generation, current_uid), None)
             memory_result = await _request_memory_prompt_locale(
                 "PUT",
                 name,
@@ -398,7 +483,7 @@ async def _reconcile_after_language_change(
         # One uniform path now that the caller no longer holds the config lock:
         # whoever runs this callback (this request's fallback, or the connector
         # task after a late settlement) takes the transaction itself.
-        async with recent_clear_lock, character_config_mutation_lock:
+        async with recent_clear_lock, character_config_mutation_lock.language_preference():
             try:
                 await _load_existing_character(name)
             except LookupError:
@@ -638,7 +723,7 @@ async def _finalize_freshness(name: str, normalized: str, result: dict) -> None:
     # not proof the character is still there, since a delete or rename can
     # commit after the memory server read prompt_locale.json.  Nothing may
     # await between these two and the return.
-    async with character_config_mutation_lock:
+    async with character_config_mutation_lock.language_preference():
         try:
             matches = await _durable_language_still_ours(name, normalized)
         except LanguagePreferenceConflictError:
@@ -663,40 +748,90 @@ async def _finalize_freshness(name: str, normalized: str, result: dict) -> None:
         await _load_existing_character(name)
 
 
+def _language_conflict_response() -> JSONResponse:
+    return JSONResponse(
+        {
+            "success": False,
+            "error_code": "language_preference_superseded",
+            "error": "已有更新的语言偏好生效",
+        },
+        status_code=409,
+    )
+
+
+async def _load_read_identity(name: str) -> _ReadIdentity:
+    # Both calls run under the transaction: loading a legacy character can
+    # migrate and write its reserved fields back to characters.json.
+    config_manager, characters = await _load_existing_character(name)
+    generation = capture_recent_generation(Path(config_manager.memory_dir) / name / "recent.json")
+    return generation, _extract_character_uid(characters["猫娘"][name])
+
+
+async def _read_language_preference(name: str) -> dict:
+    async with character_config_mutation_lock.language_preference():
+        identity = await _load_read_identity(name)
+        generation, uid = identity
+        reads = _locale_reads.get(identity)
+        if reads is None or reads.legacy_identity_changed():
+            # A legacy name and recent generation are insufficient to distinguish
+            # an identical replacement. Only roster-preserving preference work
+            # can overlap this snapshot without invalidating it.
+            reads = _locale_reads[identity] = _LocaleReads(
+                legacy_generation=(
+                    None if is_valid_character_uid(uid) else character_config_mutation_lock.roster_generation
+                ),
+            )
+        reads.active += 1
+        reads.issued += 1
+        ticket = reads.issued
+    try:
+        # Resolve the fallback first: a delayed UI read must not postpone an
+        # already-obsolete response to a new-dialog locale change in memory.
+        ui_language = await aload_ui_language_override()
+        payload = await _request_memory_prompt_locale("GET", name)
+        async with character_config_mutation_lock.language_preference():
+            current = await _load_read_identity(name)
+            if current != identity or _locale_reads.get(identity) is not reads or reads.legacy_identity_changed():
+                raise LanguagePreferenceConflictError("character or preference changed during read")
+            if is_valid_character_uid(uid):
+                payload["character_uid"] = uid
+            pending = _pending_backup_cleanups.get(generation[0])
+            if (
+                pending is not None and pending.generation == generation
+                and pending.language == payload.get("language")
+                and pending.character_uid == uid
+            ):
+                payload["recovery_backup_cleanup_pending"] = True
+            payload["effective_language"] = (
+                payload.get("language") or ui_language or payload.get("effective_language")
+            )
+            order = _write_order(payload)
+            if reads.newest_order is not None and (order is None or order < reads.newest_order):
+                raise LanguagePreferenceConflictError("newer durable preference already observed")
+            reads.newest_order = order
+            if order is None:
+                # Old memory servers omit the write order. Only competing
+                # replies with different values need a local request tie-break.
+                previous = reads.last_unordered
+                if previous is None or ticket > previous[0]:
+                    reads.last_unordered = (ticket, payload.get("language"), payload["effective_language"])
+                elif previous[1:] != (payload.get("language"), payload["effective_language"]):
+                    raise LanguagePreferenceConflictError("newer legacy preference already observed")
+        return payload
+    finally:
+        # No await here: cancellation must also drop the last reader, without
+        # removing a new batch admitted after an intervening write.
+        reads.active -= 1
+        if not reads.active and _locale_reads.get(identity) is reads:
+            del _locale_reads[identity]
+
+
 @router.get("/character/{name}/language-preference")
 async def get_character_language_preference(name: str):
     try:
-        # Deliberately inside the transaction.  ``ConfigManager.load_characters``
-        # is not a read: on a legacy reserved-field schema it runs
-        # ``migrate_catgirl_reserved`` and saves the migrated snapshot back
-        # (utils/config_manager/characters.py).  An unlocked existence check can
-        # therefore overwrite a concurrent save/delete/rename with its own stale
-        # snapshot.  Holding the lock also closes the delete-and-recreate window
-        # that a name-only check cannot see, without needing an identity token
-        # that ordinary saves would keep invalidating.
-        #
-        # The queueing this costs is far smaller than before this PR: the PUT no
-        # longer holds the lock across its session settlement, and unsubscribe
-        # releases it before the Steam RPC.
-        async with character_config_mutation_lock:
-            config_manager, characters = await _load_existing_character(name)
-            payload = await _request_memory_prompt_locale("GET", name)
-            if _pending_backup_cleanups:
-                generation = capture_recent_generation(Path(config_manager.memory_dir) / name / "recent.json")
-                pending = _pending_backup_cleanups.get(generation[0])
-                if (
-                    pending is not None and pending.generation == generation
-                    and pending.language == payload.get("language")
-                    and pending.character_uid == _extract_character_uid(characters["猫娘"][name])
-                ):
-                    payload["recovery_backup_cleanup_pending"] = True
-        ui_language = await aload_ui_language_override()
-        payload["effective_language"] = (
-            payload.get("language")
-            or ui_language
-            or payload.get("effective_language")
-        )
-        return payload
+        return await _read_language_preference(name)
+    except LanguagePreferenceConflictError:
+        return _language_conflict_response()
     except ValueError as exc:
         return JSONResponse(
             {"success": False, "error": str(exc)},
@@ -731,11 +866,26 @@ async def set_character_language_preference(name: str, request: Request):
         retry_only = payload.get("retry_cleanup_only", False)
         if not isinstance(retry_only, bool):
             raise ValueError("重试清理标记必须是布尔值")
+        # Omission is the legacy contract. An explicit empty or malformed
+        # identity must not fall back to a name-only write.
+        identity = {}
+        if "character_uid" in payload:
+            if not is_valid_character_uid(payload["character_uid"]):
+                return _language_conflict_response()
+            identity["expected_character_uid"] = payload["character_uid"]
+        elif character_config_mutation_lock.locked():
+            queued = await _queued_write_identity(name)
+            if queued is None:
+                return _language_conflict_response()
+            identity["queued_identity"] = queued
         result = await apply_character_language_preference(
             name,
             payload.get("language"),
             retry_cleanup_only=retry_only,
+            **identity,
         )
+        if result.get("conflict"):
+            return _language_conflict_response()
         if result.get("error_code") == "recovery_backup_cleanup_unavailable":
             return JSONResponse(result, status_code=409)
         return JSONResponse(
@@ -751,14 +901,7 @@ async def set_character_language_preference(name: str, request: Request):
         # Log at info and let the client re-read instead of rolling its control
         # back to a value that is already stale.
         logger.info("角色语言偏好被更新的请求取代: name=%s", name)
-        return JSONResponse(
-            {
-                "success": False,
-                "error_code": "language_preference_superseded",
-                "error": "已有更新的语言偏好生效",
-            },
-            status_code=409,
-        )
+        return _language_conflict_response()
     except ValueError as exc:
         return JSONResponse(
             {"success": False, "error": str(exc)},

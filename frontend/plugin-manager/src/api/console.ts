@@ -882,9 +882,9 @@ export interface TranscriptEntry {
 }
 
 export interface TranscriptPage {
-  /** False for a session dsh holds (`reason` "dsh") or one nothing was said in (`reason` "empty"). */
+  /** A missing local record is either empty or held by a separate runtime. */
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: 'dsh' | 'other_runtime' | 'empty' | (string & {})
   entries: TranscriptEntry[]
   /** What to pass as `before` for the page before this one; null at the beginning. */
   before: number | null
@@ -934,7 +934,7 @@ export interface TranscriptHit {
 
 export interface TranscriptSearch {
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: TranscriptPage['reason']
   /** The latest first. */
   hits: TranscriptHit[]
   /** How many places there are in all. */

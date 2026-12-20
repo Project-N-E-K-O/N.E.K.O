@@ -10,6 +10,7 @@
  * `window.__NEKO_APP_SHELL__.initDomain('chat-host-core')`.
  */
 
+import type { ChatHostContext } from './context';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import {
     createChatSurfaceProtocol,
@@ -33,7 +34,6 @@ import {
     CHAT_SURFACE_MODES,
     CHAT_SURFACE_MODE_SEQUENCE,
     initBootstrapStateAndGeometry,
-    type ChatHostCoreParts,
 } from './bootstrap-state-and-geometry';
 import {
     createGameLeaseBridge,
@@ -60,7 +60,7 @@ import {
 export const CHAT_HOST_CORE_DOMAIN = 'chat-host-core' as const;
 export const CHAT_HOST_CORE_REQUIRED_GLOBALS: readonly string[] = Object.freeze([]);
 
-export function initChatHostCoreDomain(): ChatHostCoreParts {
+export function initChatHostCoreDomain(): ChatHostContext {
     initYarnBall();
     initBootstrapSurfaceProtocol();
     initBootstrapShellStateMachine();

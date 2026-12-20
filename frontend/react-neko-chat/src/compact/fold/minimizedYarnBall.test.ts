@@ -1,20 +1,10 @@
 // 网页上收起后的小球（宿主脚本 frontend/app-shell/src/chat-host/minimized-yarn-ball.ts）。
 // 小球落在刚点过它、没动过的鼠标底下时，浏览器会补一次移入：气泡不能因此自己弹出来；鼠标真的动了才补上那一下。
-import { getChatHostContext } from '../../../../app-shell/src/chat-host/context';
+import { getChatHostContext, type ChatHostContext } from '../../../../app-shell/src/chat-host/context';
 import { initYarnBall } from '../../../../app-shell/src/chat-host/yarn-ball';
 import { initMinimizedYarnBall } from '../../../../app-shell/src/chat-host/minimized-yarn-ball';
 
 initYarnBall();
-
-type Parts = Record<string, unknown> & {
-  minimized: boolean;
-  ensureMinimizedYarnParts?: (icon: HTMLElement) => unknown;
-  syncMinimizedYarnBall?: () => void;
-  pinMinimizedYarnGhost?: () => { x: number; y: number } | null;
-  releaseMinimizedYarnGhost?: () => void;
-  pingMinimizedYarnBall?: () => void;
-  getMinimizedBallAnchorRect?: (handle: HTMLElement) => { left: number; right: number; top: number; bottom: number };
-};
 
 function moveEvent(dx: number, dy: number) {
   const e = new MouseEvent('pointermove', { bubbles: true, clientX: 10, clientY: 10 });
@@ -30,7 +20,7 @@ function enterEvent() {
 }
 
 describe('minimized yarn ball (host)', () => {
-  let parts: Parts;
+  let parts: ChatHostContext;
   let shell: HTMLElement;
   let handle: HTMLElement;
   let icon: HTMLImageElement;

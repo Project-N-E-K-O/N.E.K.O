@@ -1482,7 +1482,7 @@ async def test_wake_at_transient_failure_retries_with_backoff_and_scan_truncatio
         **_sample_meta("hosted_ui_plugin", activation="on_demand"),
         "plugin_ui": {
             "enabled": True,
-            "panel": [{"id": "main", "mode": "hosted", "available": True}],
+            "panel": [{"id": "main", "mode": "hosted-tsx", "available": True}],
         },
     }
     assert "hosted_ui" in lazy_mod.detect_standby_blocking_capabilities("hosted_ui_plugin", hosted_ui_meta)

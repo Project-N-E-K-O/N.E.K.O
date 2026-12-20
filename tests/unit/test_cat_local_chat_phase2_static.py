@@ -114,4 +114,4 @@ def test_cat_text_only_prop_is_shared_and_auto_dock_is_guarded():
     )[0]
     assert "if (normalized === 'compact')" in compact_restore
     assert "I.isCatLocalChatActive()" in compact_restore
-    assert "I.setCompactChatState('input');" in compact_restore
+    assert "requireBinding(I, 'setCompactChatState')('input');" in compact_restore

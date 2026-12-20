@@ -34,7 +34,7 @@ from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
 from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.host.runtimes import RUNTIME_BUILTIN
-from nekopower.runtime_drivers import recorded_capabilities
+from nekopower.runtime_drivers import legacy_transcript_reason, recorded_capabilities
 
 if TYPE_CHECKING:
     from nekopower.host.task_agents.manager import TaskAgentManager
@@ -1011,10 +1011,7 @@ def _in_dsh(session_dir: Any) -> bool:
     dsh keeps what was said itself; the driver leaves a note of which of
     its sessions is this one's (``nekopower.dsh.driver.SESSION_FILE``).
     """
-    try:
-        return (session_dir / DSH_SESSION_NAME).is_file()
-    except OSError:
-        return False
+    return legacy_transcript_reason(session_dir) is not None
 
 
 def _has_transcript(session_dir: Any) -> bool:
@@ -1031,8 +1028,9 @@ def _begun_in(session: Any, session_dir: Any) -> str | None:
     nothing of it, and neither does one whose record was removed since,
     being old: such a session is free to be opened in the other.
     """
-    if recorded_capabilities(session.runtime).owns_transcript:
-        return session.runtime if _in_dsh(session_dir) else None
+    profile = recorded_capabilities(session.runtime)
+    if profile.owns_transcript and profile.has_transcript is not None:
+        return session.runtime if profile.has_transcript(session_dir) else None
     if session.runtime == RUNTIME_BUILTIN:
         return RUNTIME_BUILTIN if _in_builtin(session_dir) else None
     return None

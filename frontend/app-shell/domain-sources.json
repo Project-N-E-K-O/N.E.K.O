@@ -1,5 +1,49 @@
 {
   "version": 1,
+  "hostPlans": {
+    "pet-all": [
+      { "after": null, "domains": ["app-readonly-lock", "app-terminal-control", "session-control-store"] },
+      { "after": "/static/libs/APlayer.min.js", "domains": ["app-storage-location"] },
+      { "after": "/static/avatar/avatar-popup-common.js", "domains": ["desktop-capture-provider"] },
+      { "after": "/static/avatar/avatar-ui-popup-config.js", "domains": ["app-settings-store", "app-settings-desktop-keys"] },
+      { "after": "/static/avatar/avatar-ui-menu-hotkeys.js", "domains": ["cat-resource-registry", "avatar-ui-buttons-home-extras", "avatar-ui-buttons-base"] },
+      { "after": "/static/neko-tooltip.js", "domains": ["app-nekopower-ask"] },
+      { "after": "/static/live2d/live2d-init.js", "domains": ["cross-window-bus", "cross-window-chat-mirror"] },
+      { "after": "/static/jukebox/music_ui.js", "domains": ["app-recommendations"] },
+      { "after": "/static/subtitle/subtitle-shared.js", "domains": ["app-state", "app-cat-mind", "app-cat-mind-debug", "app-desktop-window-sensing", "avatar-ui-buttons-desktop-window", "ui", "app-chat-text-utils", "app-music-dispatch", "app-chat-avatar-image", "app-chat-avatar-state", "app-chat-avatar-editor", "app-chat-avatar", "app-chat-adapter", "app-reply-tail", "app-audio-playback", "app-muted-lipsync", "app-widget-interaction", "app-spatial-audio"] },
+      { "after": "/static/js/microphone-input.js", "domains": ["app-voice-readiness", "app-audio-capture", "app-capture-mask", "app-screen", "app-activity-signal", "app-crop"] },
+      { "after": "/static/tutorial/yui-guide/common.js", "domains": ["interpage", "app-proactive", "app-settings"] },
+      { "after": "/static/avatar/avatar-reaction-bubble.js", "domains": ["app-plugin-views", "app-agent", "app-character", "websocket", "game-route-sync"] },
+      { "after": "/static/social-embed.js", "domains": ["app-telemetry", "app-buttons"] },
+      { "after": "/static/avatar/avatar-listening-context.js", "domains": ["app-game-voice-control"] },
+      { "after": "/static/avatar/avatar-drop-intake.js", "domains": ["app-prompt-shared", "app-autostart-provider"] },
+      { "after": "/static/tutorial/core/home-tutorial-runtime.js", "domains": ["app-context-prompt", "app-autostart-prompt"] },
+      { "after": "/static/js/character_personality_onboarding.js", "domains": ["app"] },
+      { "after": "/static/game/system/game-audio-system.js", "domains": ["chat-host-core"] },
+      { "after": "/static/react/neko-chat/neko-chat-window.iife.js", "domains": ["chat-host-surface", "chat-host-features"] },
+      { "after": "/static/visit/cat-world.js", "domains": ["visit-persona-panel", "chat-host-api"] },
+      { "after": "/static/theater/curtain/loader.js", "domains": ["app-theater-runtime"] },
+      { "after": "/static/js/theater_market.js", "domains": ["app-chat-export", "app-chat-sync", "app-character-profile-sync"] },
+      { "after": "/static/tutorial/icebreaker/new-user-icebreaker.js", "domains": ["app-auto-goodbye", "app-widget-mode"] }
+    ],
+    "chat-all": [
+      { "after": null, "domains": ["app-readonly-lock", "app-terminal-control", "session-control-store"] },
+      { "after": "/static/libs/ogg-opus-decoder.min.js", "domains": ["cross-window-bus", "cross-window-chat-mirror"] },
+      { "after": "/static/avatar/avatar-listening-context.js", "domains": ["app-recommendations"] },
+      { "after": "/static/ogg-opus-decoder-wrapper.js", "domains": ["desktop-capture-provider", "app-settings-store"] },
+      { "after": "/static/subtitle/subtitle-shared.js", "domains": ["app-prompt-shared", "app-state", "app-cat-mind", "app-cat-mind-debug", "ui", "app-chat-text-utils", "app-music-dispatch", "app-chat-avatar-image", "app-chat-avatar-state", "app-chat-avatar-editor", "app-chat-avatar", "app-audio-playback", "app-widget-interaction", "app-spatial-audio"] },
+      { "after": "/static/js/microphone-input.js", "domains": ["app-voice-readiness"] },
+      { "after": "/static/neko-ui.js", "domains": ["app-audio-capture", "app-capture-mask", "app-screen", "app-crop"] },
+      { "after": "/static/tutorial/yui-guide/common.js", "domains": ["interpage", "app-proactive", "app-settings", "app-nekopower-ask"] },
+      { "after": "/static/common-ui-hud.js", "domains": ["app-plugin-views", "app-agent", "app-character", "app-chat-adapter", "app-reply-tail", "websocket", "game-route-sync"] },
+      { "after": "/static/vrm/motion/bridge.js", "domains": ["app-telemetry", "app-buttons"] },
+      { "after": "/static/avatar/avatar-drop-parser.js", "domains": ["app"] },
+      { "after": "/static/game/system/game-audio-system.js", "domains": ["cat-resource-registry", "chat-host-core"] },
+      { "after": "/static/react/neko-chat/neko-chat-window.iife.js", "domains": ["chat-host-surface", "chat-host-features", "visit-persona-panel", "chat-host-api"] },
+      { "after": "/static/theater/curtain/loader.js", "domains": ["app-theater-runtime"] },
+      { "after": "/static/js/theater_market.js", "domains": ["app-chat-export", "app-chat-sync", "app-character-profile-sync"] }
+    ]
+  },
   "domains": {
     "interpage": {
       "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",

@@ -802,15 +802,15 @@ class ForgetArchiveMixin:
 
         archive_path = self._facts_archive_path(name)
         directory = self._character_dir(name)
-        if not fact_archive_file_paths(directory, legacy_path=archive_path):
-            return 0
         try:
+            if not fact_archive_file_paths(directory, legacy_path=archive_path, strict=True):
+                return 0
             archived = read_fact_archive_sync(
                 directory,
                 strict=True,
                 legacy_path=archive_path,
             )
-        except RuntimeError as exc:
+        except (OSError, RuntimeError) as exc:
             _facts_facade.logger.warning(f"[FactStore] {name}: 读取归档文件失败，跳过冷存迁移: {exc}")
             return None
         try:
@@ -1384,7 +1384,11 @@ class ForgetArchiveMixin:
         archive_path = self._facts_archive_path(name)
         # Taken before reading: a write during the read changes it, so the
         # caller never caches a signature older than what it saw.
-        signature = _archive_signature(fact_archive_file_paths(char_dir, legacy_path=archive_path))
+        try:
+            paths = fact_archive_file_paths(char_dir, legacy_path=archive_path, strict=True)
+        except OSError as exc:
+            raise RuntimeError("facts_archive retirement could not be verified") from exc
+        signature = _archive_signature(paths)
         if not signature or budget <= 0:
             return [], None
         if clean_signature is not None and signature == clean_signature:

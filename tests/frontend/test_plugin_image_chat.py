@@ -387,7 +387,14 @@ def _check_image_download(page: Page, running_server: str, tmp_path: Path, surfa
     saved_path = tmp_path / download.suggested_filename
     download.save_as(saved_path)
     assert saved_path.read_bytes() == image_bytes
-    expect(save_button.locator("path")).to_have_attribute("d", "M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4")
+    expect(save_button).to_have_attribute("aria-busy", "false")
+    expect(save_button).to_have_attribute("aria-disabled", "false")
+    expect(save_button.locator(".message-image-save-spinner")).to_have_count(0)
+    icon = save_button.locator('svg.message-image-save-icon[data-nk-icon="download"]')
+    expect(icon).to_be_visible()
+    # Compare the complete arrow and tray from the shared icon set after saving.
+    download_icon = page.evaluate("window.NekoIcons.create('download').innerHTML")
+    assert download_icon and icon.inner_html() == download_icon
     if not touch:
         page.mouse.move(0, 0)
         expect(save_button).to_have_css("opacity", "0")

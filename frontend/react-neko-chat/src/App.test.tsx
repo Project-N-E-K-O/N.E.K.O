@@ -4730,7 +4730,7 @@ describe('App', () => {
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
     rerender(daily({
-      compactToolFanOpenRequest: { id: 'fan-open-1', open: true, reason: 'avatar-floating-guide-open-tool-fan' },
+      compactToolDrawerOpenRequest: { id: 'fan-open-1', open: true, reason: 'avatar-floating-guide-open-tool-fan' },
     }));
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     expect(shownToolIds()).toEqual(['translate', 'export', 'rps', 'galgame', 'lollipop', 'fist', 'hammer']);
@@ -4857,7 +4857,7 @@ describe('App', () => {
       <App
         chatSurfaceMode="compact"
         compactChatState="input"
-        compactToolFanOpenRequest={{ id: `fan-${reason}-${open}`, open, reason }}
+        compactToolDrawerOpenRequest={{ id: `fan-${reason}-${open}`, open, reason }}
       />
     );
     const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
@@ -5241,45 +5241,25 @@ describe('App', () => {
     expect(compactChatStyles).not.toContain('.compact-input-tool-tooltip');
   });
 
-  it('opens the compact tool drawer from a legacy guide rotate request', () => {
+  it('opens and closes the guide drawer explicitly without a wheel position', () => {
     const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
     const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
-
-    // 「转几格」是轮盘时代让人看到某个工具的请求：现在圆钮都摆着，当成「打开」
-    rerender(
+    const guideRequest = (open: boolean) => (
       <App
         chatSurfaceMode="compact"
         compactChatState="input"
-        compactToolWheelRotateRequest={{
-          id: 'compact-tool-wheel-rotate-guide',
-          direction: 1,
-          stepCount: 1,
+        compactToolFanOpenRequest={{
+          id: open ? 'guide-show-tools' : 'guide-hide-tools',
+          open,
           reason: 'avatar-floating-guide-galgame-drag',
-          forceFast: true,
         }}
-      />,
+      />
     );
-
+    rerender(guideRequest(true));
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     expect(drawer.querySelector('.compact-input-tool-item-galgame')).not.toHaveAttribute('data-compact-tool-wheel-slot');
-  });
-
-  it('ignores a legacy wheel index request (restoring an old wheel position does not open the drawer)', () => {
-    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-    const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
-
-    rerender(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        compactToolWheelIndexRequest={{
-          id: 'compact-tool-wheel-index-guide-end',
-          index: 6,
-          reason: 'click-guide-end',
-        }}
-      />,
-    );
+    rerender(guideRequest(false));
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
   });
 
@@ -8181,7 +8161,7 @@ describe('compact composer behaviors kept from the design review', () => {
         <App
           chatSurfaceMode="compact"
           compactChatState="input"
-          compactToolFanOpenRequest={{ id: 'fan-narrow', open: true, reason: 'avatar-floating-guide-open-tool-fan' }}
+          compactToolDrawerOpenRequest={{ id: 'fan-narrow', open: true, reason: 'avatar-floating-guide-open-tool-fan' }}
         />,
       );
       expect(shownIds().sort()).toEqual(['fist', 'galgame', 'hammer', 'lollipop']);

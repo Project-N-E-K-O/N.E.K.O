@@ -137,10 +137,10 @@ export function createEntryViteConfig(
         name: spec.globalName,
         fileName: () => spec.fileName,
       },
-      rollupOptions: {
+      rolldownOptions: {
         output: {
           extend: false,
-          inlineDynamicImports: true,
+          codeSplitting: false,
         },
       },
     },

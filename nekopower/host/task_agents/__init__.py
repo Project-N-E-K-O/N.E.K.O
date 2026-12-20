@@ -147,7 +147,7 @@ from nekopower import TASK_CONTROL_TOOLS  # noqa: F401
 # in ``manager`` and the mixins. When adding a new facade patch target in
 # tests, route its read points through ``_task_agents_facade`` the same way.
 # That includes ``types`` itself: its helpers call one another by their bare
-# names (``_begun_in`` and ``_has_transcript`` call ``_in_dsh``), so a patch
+# names (``_has_transcript`` calls ``_in_dsh``), so a patch
 # on the facade of one of those would not reach the others. The contract test
 # (``test_task_agents_package_contracts.py``) checks ``types`` as well and
 # fails on such a read once its symbol becomes a patch target.

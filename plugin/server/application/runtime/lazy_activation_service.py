@@ -258,7 +258,7 @@ def _is_service_enabled(plugin_meta: Mapping[str, Any]) -> bool:
 
 
 def _has_hosted_ui_surfaces(plugin_meta: Mapping[str, Any]) -> bool:
-    """Return True when ``plugin_meta`` declares any enabled hosted UI surface.
+    """Return True when ``plugin_meta`` declares any enabled hosted TSX surface.
 
     Hosted UI context and action routes require a live plugin host; until
     ``ui_query_service`` supports lazy wake (deferred to follow-up PR), keep
@@ -280,7 +280,7 @@ def _has_hosted_ui_surfaces(plugin_meta: Mapping[str, Any]) -> bool:
                 continue
             if item.get("available") is False:
                 continue
-            if str(item.get("mode") or "").strip().lower() == "hosted":
+            if str(item.get("mode") or "").strip().lower() == "hosted-tsx":
                 return True
     return False
 

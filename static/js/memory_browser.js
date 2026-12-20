@@ -4626,12 +4626,16 @@
             const targetCharacter = currentCatName;
             setExternalImportStatus(translate('memory.externalImportReading', 'Reading external memory...'), 'working');
             const payload = await buildExternalImportPayload(targetCharacter);
+            payload.bind_target = true;
             const previewResponse = await fetchExternalMemoryWithTimeout('/api/memory/external_import/preview', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             }, 60000);
             const preview = await previewResponse.json();
+            if (preview.error_code === 'external_import_target_changed') {
+                throw new Error(translate('memory.externalImportSelectCharacter', 'Select a target character first.'));
+            }
             if (!previewResponse.ok || !preview.success) {
                 throw new Error(preview.error || translate('memory.externalImportFailed', 'Import failed.'));
             }
@@ -4723,6 +4727,8 @@
             } else {
                 delete payload.render_language;
             }
+            // Keep the preview's identity across the confirmation dialog.
+            payload.target_identity = preview.target_identity;
             const commitResponse = await fetchExternalMemoryWithTimeout('/api/memory/external_import/commit', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -4733,6 +4739,9 @@
             if (etaTimer) { window.clearInterval(etaTimer); etaTimer = null; }
             const result = await commitResponse.json();
             if (!commitResponse.ok || !result.success) {
+                if (result.error_code === 'external_import_target_changed') {
+                    throw new Error(translate('memory.externalImportSelectCharacter', 'Select a target character first.'));
+                }
                 if (result.error_code === 'external_import_partial') {
                     const partial = result.partial_import || {};
                     // persona / facts 任一已落盘 → 即使整体 partial 也要广播

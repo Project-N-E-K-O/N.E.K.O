@@ -14,6 +14,12 @@
  * - Explicit action methods (`startVoice`, `resetSession`, etc.) invoke
  *   registered JS handlers directly without synthetic `.click()` calls.
  */
+declare global {
+    interface Window {
+        nekoReadSessionScreenSharing?: () => boolean;
+    }
+}
+
 export function initSessionControlStore() {
     var ACTIONS = Object.freeze({
         START_VOICE: 'startVoice',
@@ -69,6 +75,7 @@ export function initSessionControlStore() {
         nekoReadonlyLock?: { isLocked(): boolean };
         nekoSessionControl?: ReturnType<typeof createSessionControlStore>;
         createSessionControlStore?: typeof createSessionControlStore;
+        nekoReadSessionScreenSharing?: () => boolean;
     }
     interface StoreOptions {
         mirrorDom?: boolean;
@@ -677,7 +684,23 @@ export function initSessionControlStore() {
         };
     }
 
+    // Resolve the current store on each read. A reconnected desktop window
+    // can replace the store or still expose the earlier snapshot-only API.
+    function readSessionScreenSharing(): boolean {
+        try {
+            const control = root.nekoSessionControl;
+            if (typeof control?.isScreenSharing === 'function') {
+                return Boolean(control.isScreenSharing());
+            }
+            const state = control?.getState?.();
+            return Boolean(state?.screenSharing || state?.screen?.active);
+        } catch {
+            return false;
+        }
+    }
+
     if (root) {
+        root.nekoReadSessionScreenSharing = readSessionScreenSharing;
         root.createSessionControlStore = createSessionControlStore;
         if (!root.nekoSessionControl) {
             root.nekoSessionControl = createSessionControlStore();

@@ -285,6 +285,7 @@ test('v1 authoritative snapshot mode closes B3 via getLatestSnapshot / get-snaps
   assert.ok(capCmd, 'must report client-capabilities');
   assert.equal(capCmd.protocolVersionSupported, 1);
   assert.equal(capCmd.managesOwnAutoOpen, true);
+  assert.equal(capCmd.usesChatSurfaceGeometry, true);
   assert.equal(pageA.w.reactChatWindowHost.getChatSurfaceMode(), 'minimized');
   assert.equal(pageA.w.reactChatWindowHost.getShellState().lastSnapshotSeq, 5);
   assert.equal(pageA.parts.legacyDesktopShim.isWorkAreaClampActive(), false, 'must NOT install 60ms bounds polling when supportsWorkAreaClamp === true');
