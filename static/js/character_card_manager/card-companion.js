@@ -1139,7 +1139,8 @@ async function _companionTryAutoSave(state) {
         const expectedSnapshot = Object.assign({}, state.formWatchSnapshot || {});
         const lastApply = state._lastApplyResult || {};
         const expectedRemovals = (lastApply.removed || []).slice();
-        const WAIT_TIMEOUT_MS = 8000;
+        const panel = formBeforeWait.closest('.catgirl-panel-wrapper');
+        const SLOW_SAVE_HINT_MS = 8000;
         const POLL_MS = 100;
         let waited = 0;
         // ⚠ 必须盯 **formBeforeWait 自己** 的 dataset.submitting 清掉，而不是 state.form：
@@ -1151,25 +1152,19 @@ async function _companionTryAutoSave(state) {
         // 它收尾前 replay + 自存，就会被那次后续重建覆盖 → 退回这条 wait/replay 本来要消灭的
         // 静默丢失（Codex #3328951294 P1）。saveCatgirlFromPanel 的 finally 清的是原始 form
         // 引用（== formBeforeWait）的 submitting，detach 之后该 dataset 仍可读，所以这里安全。
-        while (waited < WAIT_TIMEOUT_MS && formBeforeWait.dataset.submitting === 'true') {
+        // 不设上限：那次保存收尾时会用较旧的快照重建表单，等到一半放弃的话，companion 刚写进去的
+        // 改动会被盖掉。它一直没结果的时候，从别处也存不了。
+        while (formBeforeWait.dataset.submitting === 'true') {
             await new Promise(function (r) { setTimeout(r, POLL_MS); });
+            // 面板关掉以后，再打开的可能是另一张卡，不能把这张的改动写过去。
+            // 只关掉 companion 不算：改动还在表单里看得见，照样要存
+            if (!panel?.isConnected) return;
             waited += POLL_MS;
-        }
-        // 超时仍在 submitting 就放弃，避免 hang 死 —— 但**不能静默退出**：那次慢保存收尾时
-        // 会用较旧的请求快照重建表单，把 companion 刚写进去的改动/删除覆盖掉，而用户只看到
-        // 之前那条「已应用」气泡、误以为存好了（Codex #3328963563）。所以补一条失败气泡讲清楚，
-        // 并尽量把 Save/Cancel 亮出来给一个手动兜底入口（若那次保存最终失败、没重建表单，这俩
-        // 按钮就是真正的重试路径）。
-        if (formBeforeWait.dataset.submitting === 'true') {
-            console.warn('[card-companion] auto-save waited 8s for in-flight save, giving up');
-            const tsb = formBeforeWait.querySelector('#save-button');
-            const tcb = formBeforeWait.querySelector('#cancel-button');
-            if (tsb) tsb.style.display = '';
-            if (tcb) tcb.style.display = '';
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionAutoSaveFailed',
-                    '自动保存失败了喵——表单里的字段已经写好，请手动点 Save 重试。'), 'warning');
-            return;
+            if (waited === SLOW_SAVE_HINT_MS) {
+                _companionAppendSystem(state,
+                    _cardAssistT('character.aiCompanionWaitingForSave',
+                        '上一次保存还没完成，存好后我接着帮你存喵～'), 'clock');
+            }
         }
         // 手动保存确认收尾后，再接上它可能 rebuild 出来的新 form（接不上 = 面板没了 → 放弃）
         if (!_companionEnsureLiveForm(state)) return;
@@ -1181,6 +1176,11 @@ async function _companionTryAutoSave(state) {
         //      DOM 删除。snapshot 自己不携带"我删过它"的信息，所以必须靠
         //      expectedRemovals 显式记下。
         if (state.form !== formBeforeWait) {
+            // 新 form 换好以后用户就能改了，列表还在刷新时 companion 仍在等。和那次保存交出去的
+            // 不一样，就是用户后来自己改过（或删掉）的字段，以用户的为准，不 replay。
+            const submitted = formBeforeWait._submittedFields || {};
+            const currentValue = k => ((_findFieldTextareaByName(state.form, k) || {}).value || '').trim();
+            const editedSince = k => currentValue(k) !== String(submitted[k] || '').trim();
             const removalSet = expectedRemovals.length
                 ? new Set(expectedRemovals) : null;
             if (Object.keys(expectedSnapshot).length) {
@@ -1188,10 +1188,8 @@ async function _companionTryAutoSave(state) {
                 const replayKeys = [];
                 Object.keys(expectedSnapshot).forEach(function (k) {
                     if (removalSet && removalSet.has(k)) return;
-                    const ta = _findFieldTextareaByName(state.form, k);
-                    const cur = ((ta && ta.value) || '').trim();
                     const want = (expectedSnapshot[k] || '').trim();
-                    if (want && cur !== want) {
+                    if (want && currentValue(k) !== want && !editedSince(k)) {
                         replayValues[k] = expectedSnapshot[k];
                         replayKeys.push(k);
                     }
@@ -1203,7 +1201,7 @@ async function _companionTryAutoSave(state) {
             }
             expectedRemovals.forEach(function (k) {
                 const ta = _findFieldTextareaByName(state.form, k);
-                if (!ta) return;
+                if (!ta || editedSince(k)) return;
                 const wrapper = ta.closest('.field-row-wrapper');
                 if (wrapper) wrapper.remove();
             });
@@ -1244,11 +1242,11 @@ async function _companionTryAutoSave(state) {
         let ok = true;
         try {
             // 助手只更新已有目标，保存后原地重建表单；是否使用临时卡回执由表单决定。
-            const ret = await saveCatgirlFromPanel(state.form, state.originalName, false, {
+            const ret = await trackCatgirlSave(state.originalName, saveCatgirlFromPanel(state.form, state.originalName, false, {
                 // 聊天窗关掉或收起来了，写在里面看不到，交回去弹窗
                 tellProblem: message => !state.closed && !state.minimized
                     && _companionAppendSystem(state, message, 'warning'),
-            });
+            }));
             if (ret === false) ok = false;
         } catch (e) {
             console.warn('[card-companion] auto-save after action failed:', e);
@@ -1365,9 +1363,9 @@ function _companionEnsureLiveForm(state) {
     return true;
 }
 
-/** 点了取消的表单锁着等自动保存的结果，马上会换成新的；模型的结果要等换好再写，不然跟着旧表单丢掉 */
+/** 点了取消的表单锁着，马上会换成新的；模型的结果要等换好再写，不然跟着旧表单丢掉 */
 async function _companionWaitForCancel(state) {
-    if (!state.closed && _companionEnsureLiveForm(state) && state.form.inert) await state.form._autoSaving;
+    if (!state.closed && _companionEnsureLiveForm(state) && state.form.inert) await state.form._reloading;
 }
 
 function _companionTruncate(s, n) {
