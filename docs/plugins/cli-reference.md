@@ -140,6 +140,7 @@ def test_empty_name_falls_back() -> None:
 - An `async def test_...` function runs without a marker.
 - Tests run in shuffled order and stop after 300 seconds each. Do not let one test depend on another.
 - Use made-up data, and write files only to the `tmp_path` of pytest. Never use real conversations, real API keys or live services.
+- A test that writes to your real N.E.K.O data fails. To test code that saves plugin data, first call `monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path))`.
 - To test what your plugin does when a permission is refused, see [FakePermissions](./permissions#test-with-fakepermissions).
 
 With `check -r`, with `precheck` and on GitHub, the tests can import the packages in your plugin's `vendor/`, as the running plugin does. Plain `pytest` does not find them, so use `check -r` if a tested module needs one.
