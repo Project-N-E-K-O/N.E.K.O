@@ -764,6 +764,27 @@ class NumericV2ArchiveStore:
                             "archived_through_revision": max(archived_through_revision, completed_revision),
                         })
                         return detached
+                # Resuming a Session never repairs a lost pointer. Publish still-staged written
+                # receipts before the successor takes the pointer: afterwards they are no longer
+                # the pointed receipt, so neither their retry nor the page can publish them,
+                # and cold-start cleanup sees only an older visible archive and treats their
+                # staged copy as redundant. If publishing fails the staged copies stay, and
+                # has_pending_public_archive keeps them for the next retry.
+                for unpublished in self._unpublished_written_receipts(
+                    session_id,
+                    receipt["character_id"],
+                ):
+                    try:
+                        commit_result = self.commit_staged_public_archive(unpublished)
+                    except (NumericV2ArchiveError, OSError):
+                        logger.warning(
+                            "Numeric v2 keeps a written receipt staged before successor takeover after pointer loss: %s",
+                            unpublished.get("receipt_id"),
+                            exc_info=True,
+                        )
+                        break
+                    if getattr(commit_result, "status", "complete") != "complete":
+                        break
             if previous_receipt_id and previous_receipt_id != receipt["receipt_id"]:
                 # Written before the old receipt and its staged copy are deleted, so
                 # a crash in between never loses a pending retraction.
@@ -1020,6 +1041,24 @@ class NumericV2ArchiveStore:
             existing is not None
             and str(existing.get("session_id") or "") == session_id
             and str(existing.get("story_id") or "") == str(archive.get("story_id") or "")
+            and isinstance(archive.get("revision"), int)
+            and isinstance(existing.get("revision"), int)
+            and existing.get("revision") > archive.get("revision")
+        ):
+            # A late retry of an older confirmed version can outlive its pointer: its staged copy
+            # survived one pointer loss, a successor version was published, and then the pointer
+            # was lost again. The visible archive already holds every turn this older version had,
+            # so publishing it would roll the Session back for later reads. Drop the redundant
+            # staged copy instead, and keep the visible copy untouched.
+            try:
+                staged_path.unlink()
+            except FileNotFoundError:
+                pass
+            return _CommitResult(0, status="superseded")
+        if (
+            existing is not None
+            and str(existing.get("session_id") or "") == session_id
+            and str(existing.get("story_id") or "") == str(archive.get("story_id") or "")
             and "revision" in archive
             and existing.get("revision") == archive.get("revision")
         ):
@@ -1060,16 +1099,62 @@ class NumericV2ArchiveStore:
         return self._staged_archive_path(receipt_id).is_file()
 
     def has_pending_public_archive(self, receipt: Mapping[str, Any]) -> bool:
-        """True when a written receipt still owns a staged copy that needs publishing."""
+        """True when a written receipt's staged copy is the only copy of its confirmed version."""
 
         if str(receipt.get("status") or "") != "written":
             return False
         receipt_id = str(receipt.get("receipt_id") or "")
         if not receipt_id or not self.has_staged_public_archive(receipt_id):
             return False
+        through_revision = receipt.get(
+            "archive_through_revision",
+            receipt.get("revision"),
+        )
+        if not isinstance(through_revision, int) or isinstance(through_revision, bool):
+            # An unreadable version number cannot prove the visible archive covers it.
+            return True
+        try:
+            covered = self.has_valid_public_archive(
+                session_id=str(receipt.get("session_id") or ""),
+                story_id=str(receipt.get("story_id") or ""),
+                revision=through_revision,
+            )
+        except NumericV2ArchiveError:
+            # An unreadable public archive cannot prove publication either; keep the staged copy.
+            return True
+        if not covered:
+            # The visible archive is older than this confirmed version, so the staged copy is its
+            # only cold copy even after a newer receipt took the pointer.
+            return True
+        # Publishing finished but its tail (retention cleanup) still holds the staged copy: keep
+        # reporting it as pending while this receipt still owns the pointer so the retry can finish.
         pointer = self._read(self._session_path(str(receipt.get("session_id") or ""))) or {}
-        pointed_receipt_id = str(pointer.get("receipt_id") or "")
-        return not pointed_receipt_id or pointed_receipt_id == receipt_id
+        return str(pointer.get("receipt_id") or "") == receipt_id
+
+    def _unpublished_written_receipts(self, session_id: str, character_id: str) -> list[dict[str, Any]]:
+        """Return written receipts of this Session and character whose confirmed cold archive is still only staged."""
+
+        normalized_session_id = str(session_id or "").strip()
+        normalized_character_id = str(character_id or "").strip()
+        if not normalized_session_id or not self.root.is_dir():
+            return []
+        receipts: list[dict[str, Any]] = []
+        for path in self.root.glob("theater_end_*.json"):
+            try:
+                receipt = self._read(path)
+            except NumericV2ArchiveError:
+                continue
+            if (
+                receipt is not None
+                and str(receipt.get("session_id") or "") == normalized_session_id
+                and str(receipt.get("character_id") or "") == normalized_character_id
+                and self.has_pending_public_archive(receipt)
+            ):
+                receipts.append(receipt)
+        receipts.sort(key=lambda item: int(
+            item.get("archive_through_revision", item.get("revision", 0)) or 0,
+        ))
+        return receipts
 
     def has_valid_public_archive(
         self,

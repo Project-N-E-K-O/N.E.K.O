@@ -6086,6 +6086,209 @@ def test_numeric_receipt_rebuild_keeps_a_published_written_receipt_written(tmp_p
     assert store._read(store._session_path(session.session_id))["archived_through_revision"] == 1
 
 
+def test_numeric_successor_receipt_publishes_a_staged_written_version_after_pointer_loss(tmp_path):
+    """Continuing a Session must publish a confirmed-but-staged version before the successor takes the pointer."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_successor_chain",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_successor_chain",
+            session_id="successor_chain_session",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="第一版", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    store.commit_staged_public_archive(first)
+
+    second = store.create_or_get(session(2))
+    store.stage_public_archive(receipt=second, title="第二版", session=session(2), ending=None)
+    second = store.update(second, status="written")
+    second_id = str(second["receipt_id"])
+    # Publication failed and the pointer was lost on its own: the staged copy is the only cold copy.
+    next(store.root.glob("session-*.json")).unlink()
+
+    third = store.create_or_get(session(3))
+
+    public_path = store._public_archive_path("successor_chain_session")
+    published = store._read(public_path)
+    assert published["revision"] == 2
+    assert any("第2幕内容" in turn["performance"] for turn in published["turns"])
+    assert not store.has_staged_public_archive(second_id)
+    assert store.has_pending_public_archive(second) is False
+    # The successor still owns the pointer, and the now-redundant older receipt is collected.
+    assert store._read(store._session_path("successor_chain_session"))["receipt_id"] == third["receipt_id"]
+    assert store.cleanup_receipts({"successor_chain_session"})["receipts_removed"] == 1
+    assert store.load(second_id) is None
+    assert store._read(public_path)["revision"] == 2
+
+
+def test_numeric_receipt_gc_keeps_a_staged_written_version_newer_than_the_public_archive(
+    tmp_path, monkeypatch,
+):
+    """When publishing before successor takeover fails, cleanup must keep the only copy of that version."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_successor_chain_retry",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_successor_chain_retry",
+            session_id="successor_chain_retry_session",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="第一版", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    store.commit_staged_public_archive(first)
+
+    second = store.create_or_get(session(2))
+    store.stage_public_archive(receipt=second, title="第二版", session=session(2), ending=None)
+    second = store.update(second, status="written")
+    second_id = str(second["receipt_id"])
+    next(store.root.glob("session-*.json")).unlink()
+
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+
+    def failing_commit(self, receipt):
+        if str(receipt.get("receipt_id") or "") == second_id:
+            raise NumericV2ArchiveError("numeric_public_archive_stage_missing")
+        return original_commit(self, receipt)
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", failing_commit)
+
+    third = store.create_or_get(session(3))
+
+    assert store.has_staged_public_archive(second_id) is True
+    assert store.has_pending_public_archive(second) is True
+    assert store._read(store._session_path("successor_chain_retry_session"))["receipt_id"] == third["receipt_id"]
+    # Cold-start cleanup sees a visible archive, but it is older than this receipt's version.
+    assert store.cleanup_receipts({"successor_chain_retry_session"}) == {
+        "receipts_removed": 0,
+        "pointers_removed": 0,
+    }
+    assert store.load(second_id) is not None
+    assert store.has_staged_public_archive(second_id) is True
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", original_commit)
+    third_staged = store.update(third, status="writing")
+    store.stage_public_archive(receipt=third_staged, title="第三版", session=session(3), ending=None)
+    third_staged = store.update(third_staged, status="written")
+    assert store.commit_staged_public_archive(third_staged).status == "complete"
+    assert store._read(store._public_archive_path("successor_chain_retry_session"))["revision"] == 3
+    # Once the visible archive covers the newer version, the older staged copy is redundant.
+    assert store.cleanup_receipts({"successor_chain_retry_session"})["receipts_removed"] == 1
+    assert store.load(second_id) is None
+    assert not store.has_staged_public_archive(second_id)
+
+
+def test_numeric_late_retry_of_an_older_version_does_not_rewrite_the_public_archive(
+    tmp_path, monkeypatch,
+):
+    """A stale written receipt must never roll the visible cold archive back to its older version."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_stale_retry",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_stale_retry",
+            session_id="stale_retry_session",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="第一版", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    store.commit_staged_public_archive(first)
+
+    second = store.create_or_get(session(2))
+    store.stage_public_archive(receipt=second, title="第二版", session=session(2), ending=None)
+    second = store.update(second, status="written")
+    second_id = str(second["receipt_id"])
+    # The second version's publication fails and its pointer is lost on its own: the staged copy
+    # is the only cold copy of that version, and nothing publishes it yet.
+    next(store.root.glob("session-*.json")).unlink()
+
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+
+    def failing_commit(self, receipt):
+        if str(receipt.get("receipt_id") or "") == second_id:
+            raise NumericV2ArchiveError("numeric_public_archive_stage_missing")
+        return original_commit(self, receipt)
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", failing_commit)
+    third = store.create_or_get(session(3))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", original_commit)
+
+    third_staged = store.update(third, status="writing")
+    store.stage_public_archive(receipt=third_staged, title="第三版", session=session(3), ending=None)
+    third_staged = store.update(third_staged, status="written")
+    assert store.commit_staged_public_archive(third_staged).status == "complete"
+    public_path = store._public_archive_path("stale_retry_session")
+    assert store._read(public_path)["revision"] == 3
+    # The pointer is lost again while the stale staged copy of version 2 is still around.
+    next(store.root.glob("session-*.json")).unlink()
+
+    # The visible archive already contains every turn of version 2, so the late retry only
+    # discards the redundant staged copy instead of republishing the older version over it.
+    assert store.has_pending_public_archive(second) is False
+    assert store.commit_staged_public_archive(second).status == "superseded"
+    published = store._read(public_path)
+    assert published["revision"] == 3
+    assert any("第3幕内容" in turn["performance"] for turn in published["turns"])
+    assert not store.has_staged_public_archive(second_id)
+
+
 def test_numeric_session_survives_current_catgirl_rename(tmp_path, monkeypatch):
     """Character renaming changes display names only, preserving progress for the same character_id."""  # noqa: DOCSTRING_CJK
 

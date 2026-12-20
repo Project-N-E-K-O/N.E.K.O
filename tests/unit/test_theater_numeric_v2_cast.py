@@ -873,7 +873,7 @@ def test_an_unrelated_broken_card_does_not_block_archiving_the_current_character
 
 
 def test_rename_after_current_character_admission_carries_id_credential(tmp_path, monkeypatch):
-    """默认当前角色路径在准入后被改名重绑：后续退擦和归档都必须带 id 凭据。"""
+    """Current-character path renamed between admission and archive: both calls carry the id."""
 
     manager = _RenamableCurrentManager(tmp_path)
     client = _client(tmp_path, monkeypatch, config_manager=manager)
@@ -926,7 +926,7 @@ def test_rename_after_current_character_admission_carries_id_credential(tmp_path
 
 
 def test_rename_after_current_character_admission_carries_id_credential_for_skip(tmp_path, monkeypatch):
-    """跳过归档在准入后被改名重绑：退擦同样必须带 id 凭据。"""
+    """Skip archive after a rename behind admission: the retraction also carries the id."""
 
     manager = _RenamableCurrentManager(tmp_path)
     client = _client(tmp_path, monkeypatch, config_manager=manager)
@@ -970,7 +970,7 @@ def test_rename_after_current_character_admission_carries_id_credential_for_skip
 
 
 def test_rename_after_current_character_admission_carries_id_credential_for_forget(tmp_path, monkeypatch):
-    """遗忘记忆在准入后被改名重绑：最终遗忘请求必须带 id 凭据。"""
+    """Forget after a rename behind admission: the final forget request carries the id."""
 
     manager = _RenamableCurrentManager(tmp_path)
     client = _client(tmp_path, monkeypatch, config_manager=manager)
