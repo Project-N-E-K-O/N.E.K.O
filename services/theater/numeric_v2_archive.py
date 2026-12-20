@@ -859,6 +859,31 @@ class NumericV2ArchiveStore:
                 return True
         return False
 
+    def _receipt_scan_paths(self, *, raise_on_io_error: bool = False) -> list[Path]:
+        """Receipt files to scan, raising when the receipt directory itself cannot be listed.
+
+        ``Path.glob`` silently returns nothing when the listing fails (it swallows the
+        ``PermissionError``/``NotADirectoryError`` raised by its own ``scandir``), so a strict scan
+        built on it would read "no receipts" from a directory it never listed -- exactly the
+        misreading a caller about to delete those receipts must not get. ``os.scandir`` reports the
+        failure, the same way ``_scan_public_archives`` does for cold archives.
+        """
+
+        if not self.root.is_dir():
+            return []
+        try:
+            with os.scandir(self.root) as entries:
+                names = [
+                    entry.name
+                    for entry in entries
+                    if entry.is_file() and re.fullmatch(r"theater_end_.+\.json", entry.name)
+                ]
+        except OSError as exc:
+            if not raise_on_io_error:
+                return []
+            raise NumericV2ArchiveError("numeric_end_receipt_read_failed") from exc
+        return [self.root / name for name in sorted(names)]
+
     def newest_written_receipt_for_session(
         self,
         session_id: str,
@@ -878,7 +903,7 @@ class NumericV2ArchiveStore:
             return None
         newest: dict[str, Any] | None = None
         newest_revision = -1
-        for path in self.root.glob("theater_end_*.json"):
+        for path in self._receipt_scan_paths(raise_on_io_error=raise_on_io_error):
             try:
                 receipt = self._read(path)
             except NumericV2ArchiveError as exc:
@@ -1231,7 +1256,7 @@ class NumericV2ArchiveStore:
         if not normalized_session_id or not self.root.is_dir():
             return []
         receipts: list[dict[str, Any]] = []
-        for path in self.root.glob("theater_end_*.json"):
+        for path in self._receipt_scan_paths(raise_on_io_error=raise_on_io_error):
             try:
                 receipt = self._read(path)
             except NumericV2ArchiveError as exc:
@@ -2082,7 +2107,7 @@ class NumericV2ArchiveStore:
         if not self.root.is_dir():
             return []
         paths: set[Path] = set()
-        for path in self.root.glob("theater_end_*.json"):
+        for path in self._receipt_scan_paths(raise_on_io_error=raise_on_io_error):
             try:
                 receipt = self._read(path)
             except NumericV2ArchiveError:

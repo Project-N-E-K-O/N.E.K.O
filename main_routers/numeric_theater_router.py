@@ -1512,10 +1512,12 @@ async def _start_numeric_session(request: Request):
                     # already stored in memory. A failure keeps the old Session, receipt and staged
                     # copy intact and aborts the replacement.
                     await archive_store.acommit_staged_public_archive(previous_receipt)
-                elif not forget_pending:
-                    # Another still-staged confirmed version can outlive the pointer. Publish it
-                    # from its own receipt first: the Session snapshot may hold turns the player
-                    # chose not to record, which the receipt never covers.
+                if not forget_pending:
+                    # Another still-staged confirmed version can outlive the pointer, including one
+                    # with a higher revision than the pointer receipt just published above: the
+                    # replacement deletes every receipt of this Session with its staged copy, so
+                    # scanning only in the pointer-less case would drop that version's only cold
+                    # copy. A receipt published above is no longer staged and is filtered out here.
                     try:
                         staged_receipts = await asyncio.to_thread(
                             archive_store.list_unpublished_written_receipts,

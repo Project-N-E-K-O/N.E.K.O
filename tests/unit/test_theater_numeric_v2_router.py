@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 import gc
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7595,6 +7596,105 @@ def test_receipt_scans_abort_on_io_errors_but_skip_corrupt_receipts(tmp_path, mo
         store.list_unpublished_written_receipts(
             "scan_policy", written["character_id"], raise_on_io_error=True,
         )
+
+
+def test_receipt_scans_abort_when_the_receipt_directory_cannot_be_listed(tmp_path, monkeypatch):
+    """A strict scan must report a listing failure instead of reading it as "no receipts"."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    written = {
+        "schema": "neko.theater.numeric.v2.end-receipt",
+        "receipt_id": "theater_end_" + "3" * 40,
+        "story_id": "numeric_v2_contract",
+        "session_id": "dir_scan",
+        "revision": 2,
+        "character_id": "character_" + "1" * 32,
+        "status": "written",
+        "archive_through_revision": 2,
+    }
+    store.root.mkdir(parents=True, exist_ok=True)
+    store._write(store._receipt_path(written["receipt_id"]), written)
+    real_scandir = os.scandir
+
+    def guarded_scandir(path="."):
+        if Path(path) == store.root:
+            raise PermissionError("denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr("services.theater.numeric_v2_archive.os.scandir", guarded_scandir)
+
+    # Path.glob would answer "nothing here" for this directory; strict scans must not.
+    assert store.newest_written_receipt_for_session("dir_scan") is None
+    assert store.list_unpublished_written_receipts("dir_scan", written["character_id"]) == []
+    assert store.receipt_paths_for_scope(character_id=written["character_id"]) == []
+    for strict_scan in (
+        lambda: store.newest_written_receipt_for_session("dir_scan", raise_on_io_error=True),
+        lambda: store.list_unpublished_written_receipts(
+            "dir_scan", written["character_id"], raise_on_io_error=True,
+        ),
+        lambda: store.receipt_paths_for_scope(
+            character_id=written["character_id"], raise_on_io_error=True,
+        ),
+    ):
+        with pytest.raises(NumericV2ArchiveError) as excinfo:
+            strict_scan()
+        assert str(excinfo.value) == "numeric_end_receipt_read_failed"
+
+
+def test_restart_publishes_a_staged_receipt_beyond_the_pointer_receipt(tmp_path, monkeypatch):
+    """A still-staged confirmed version must be published even when the pointer receipt publishes too."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "beyond_pointer_source"}
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+
+    def failing_commit(self, receipt, **kwargs):
+        raise NumericV2ArchiveError("numeric_end_receipt_write_failed")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", failing_commit)
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 0,
+            "end_receipt_id": ended["end_receipt_id"],
+            "archive_request_id": ended["archive_request_id"],
+        })
+        assert archived.status_code == 502, archived.text
+        pointer_receipt = store.load(ended["end_receipt_id"])
+        assert pointer_receipt["status"] == "written"
+        assert store.has_staged_public_archive(pointer_receipt["receipt_id"])
+        staged_pointer = json.loads(
+            store._staged_archive_path(pointer_receipt["receipt_id"]).read_text(encoding="utf-8"),
+        )
+        # A newer confirmed version stayed staged while the older receipt kept the pointer.
+        newer_id = "theater_end_" + "7" * 40
+        newer = {**pointer_receipt, "receipt_id": newer_id, "revision": 1, "archive_through_revision": 1}
+        store._write(store._receipt_path(newer_id), newer)
+        store._write(store._staged_archive_path(newer_id), {**staged_pointer, "revision": 1})
+        monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", original_commit)
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "beyond_pointer_target", "replace_existing": True,
+        })
+        # The replacement deletes this Session's receipts with their staged copies, so skipping the
+        # scan after publishing the pointer receipt would drop the newer version's only cold copy.
+        assert restarted.status_code == 200, restarted.text
+        published = json.loads(store._public_archive_path(scope["session_id"]).read_text(encoding="utf-8"))
+        assert published["revision"] == 1
+        assert store.has_staged_public_archive(newer_id) is False
 
 
 def test_restart_aborts_when_a_receipt_scan_hits_an_unreadable_file(tmp_path, monkeypatch):
