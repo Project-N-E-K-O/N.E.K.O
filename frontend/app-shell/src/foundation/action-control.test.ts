@@ -2,6 +2,8 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { initCrossWindowBus } from './cross-window-bus';
 import { initActionControl } from './action-control';
+import { initAppTerminalControl } from './app-terminal-control';
+import type { TerminalGlobals } from './terminal-types';
 import { registerChatFeatures } from '../features';
 import { ensureAppShellRegistry } from '../runtime-registry';
 import { createVisitAndSettingsHandlers } from '../websocket/handlers/visit-and-settings';
@@ -230,4 +232,35 @@ it('still yields to recent voice input, a read-only terminal and active gameplay
     expect(ticket.allowed()).toBe(false);
     state.gameRouteActive = false;
     expect(ticket.allowed()).toBe(true);
+});
+
+it('stops playing pet effects on losing control and keeps them on controller scope updates', async () => {
+    state.socket = { readyState: WebSocket.OPEN, send: vi.fn() };
+    initAppTerminalControl();
+    const control = (window as unknown as TerminalGlobals).nekoTerminalControl!;
+    cat.active = true;
+    sleep.tier = 'cat3';
+    const onStarted = vi.fn();
+    for (const [sound, play] of [
+        [sleep, () => _playNekoIdleSleepSound('cat3', sleep.token, { onStarted })],
+        [cat, () => _playNekoIdleCat1AmbientSound(cat.token, { onStarted })],
+    ] as const) {
+        expect(play()).toBe(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onStarted).toHaveBeenCalledTimes(1);
+        const audio = sound.audio;
+        control.receive({ event: 'action_scope', action_scope: 'pet-A' });
+        window.dispatchEvent(new Event('neko:action-scope-changed'));
+        expect(audio.paused).toBe(false);
+
+        control.receive({ event: 'role', role: 'readonly' });
+        expect(audio.paused).toBe(true);
+        expect(sound.audio).toBeNull();
+        expect(play()).toBe(false);
+        control.receive({ event: 'role', role: 'readonly' });
+        control.receive({ event: 'role', role: 'controller' });
+        expect(stopped).toHaveBeenCalledTimes(1);
+        expect(started).toHaveBeenCalledTimes(1);
+        vi.clearAllMocks();
+    }
 });

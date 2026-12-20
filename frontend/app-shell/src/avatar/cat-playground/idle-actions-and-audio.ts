@@ -2093,9 +2093,11 @@ export function initIdleActionsAndAudio(): void {
         window.addEventListener('neko:volume-changed', event => {
             if ((event as CustomEvent).detail?.channel === 'sfx' && _readNekoIdleSfxGain() <= 0) quietAmbientAudio();
         });
-        window.addEventListener('neko-music-playback-change', () => {
+        const recheckAmbientAudio = () => {
             if (window.nekoActions && !window.nekoActions.capture('ambient').allowed()) quietAmbientAudio();
-        });
+        };
+        window.addEventListener('neko:action-scope-changed', recheckAmbientAudio);
+        window.addEventListener('neko-music-playback-change', recheckAmbientAudio);
         const presentationApi: any = {
             requestCat1HissStretch: _requestNekoIdleCat1HissStretchPresentation,
             requestCat1Happy: _requestNekoIdleCat1HappyPresentation,
