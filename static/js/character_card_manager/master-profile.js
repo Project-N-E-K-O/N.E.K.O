@@ -424,8 +424,8 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
     if (!saved) {
         autoSave.reject();
         showActionButtons(true);
-        // 面板已经关掉的话，没有地方可以手动保存了，只说没存上
-        const failed = form._cardPanelClosed
+        // 面板已经关掉，或者点取消换了一张新表单，就没有地方可以手动保存这些内容了，只说没存上
+        const failed = form._cardPanelClosed || !form.isConnected
             ? (window.t ? window.t('character.saveFailed') : '保存失败')
             : (window.t ? window.t('character.autoSaveFailed') : '自动保存失败，请手动保存后再关闭页面');
         tellCardSaveProblem(catgirlName, result?.error ? `${failed}\n${result.error}` : failed);

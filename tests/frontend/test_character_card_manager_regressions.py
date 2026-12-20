@@ -2927,7 +2927,7 @@ def test_a_card_that_could_not_be_saved_says_so_once_and_keeps_what_was_typed(
     _leave_field(mock_page, held, hobby)
     assert held[-1].request.post_data_json["性格"] == "没存上的性格"
 
-    # Closing the panel before the answer leaves nothing to save by hand, so the notice does not ask for it.
-    panel.locator(".panel-close-btn").click()
+    # Closing the panel or cancelling before the answer leaves nothing to save by hand, so the notice does not ask for it.
+    panel.locator("#cancel-button" if status is None else ".panel-close-btn").click()
     refuse()
     notice_is("character.saveFailed")
