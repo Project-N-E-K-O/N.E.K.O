@@ -25,17 +25,31 @@ class SpeechTimeline:
         self.spans = deque(maxlen=32)
         self._source = Ellipsis
         self._source_generation = 0
+        self._source_start_ms = None
+        self._soft_from_ms = None
         self.output_samples = 0
         self.caption_sample = 0
 
-    def sent(self, start, end, sequence, route, *, loud=True):
+    def _advance_source(self):
+        self._source_generation += 1
+        self._source_start_ms = None
+        self._soft_from_ms = None
+
+    def sent(self, start, end, sequence, route, *, loud=True, soft=False):
         # None (ordinary chat) may occur both before and after a game.
         # Observe even quiet frames so returning to it cannot revive old proof.
         if self._source is not Ellipsis and self._source != route:
-            self._source_generation += 1
+            self._advance_source()
         self._source = route
+        if self._source_start_ms is None:
+            self._source_start_ms = start
         if not loud:
+            # The server can recognize quieter audio than the local onset
+            # detector. Retain timing only, without changing the onset gate.
+            if soft and self._soft_from_ms is None:
+                self._soft_from_ms = max(start, self._source_start_ms + self.quiet_ms)
             return
+        self._soft_from_ms = None
         if not self.spans or start - self.spans[-1].end >= self.quiet_ms:
             self.spans.append(VoicedSpan(
                 start, end, sequence, sequence, end - start, route, self._source_generation
@@ -74,25 +88,33 @@ class SpeechTimeline:
         return None
 
     def _dispute_pending(self):
-        self._source_generation += 1
+        self._advance_source()
         for item in self.spans:
             if item.source_state == "pending":
                 item.source_state = "disputed"
         return False, None
 
-    def claim_route(self, span, captured):
+    def _claim_unmatched(self, start_ms, captured):
+        if self._source is Ellipsis:
+            return True, None if captured is Ellipsis else captured
+        if self._source_generation:
+            # After a switch, neither elapsed time nor a silent upload alone
+            # establishes ownership. Keep the guard local to this recording.
+            if self._soft_from_ms is None or start_ms < self._soft_from_ms:
+                return False, None
+            if any(
+                s.source_state == "pending" and s.source_generation != self._source_generation
+                for s in self.spans
+            ):
+                return self._dispute_pending()
+        if captured is not Ellipsis and captured != self._source:
+            return self._dispute_pending()
+        return True, self._source
+
+    def claim_route(self, span, captured, *, start_ms):
         """A time estimate cannot override the sources recorded at upload."""
         if span is None:
-            if self._source_generation:
-                return False, None
-            # Before the first upload, preserve the ingress-only path. After
-            # upload even quiet audio identifies the sole recorded source.
-            if self._source is Ellipsis:
-                return True, None if captured is Ellipsis else captured
-            if captured is not Ellipsis and captured != self._source:
-                # The next route may already be at ingress but not on the wire.
-                return self._dispute_pending()
-            return True, self._source
+            return self._claim_unmatched(start_ms, captured)
 
         if span.source_state == "disputed":
             return False, None

@@ -184,8 +184,9 @@ class LiveDialogue:
         # A transcript may arrive before the final loud packet. Bind only
         # already-sent audio within this utterance's quiet window, and take
         # the snapshot before the host callback can admit newer speech.
+        start_ms = min(start for start, _, _ in user.parts)
         end_ms = max(end for _, end, _ in user.parts)
-        span = self.timeline.at(min(start for start, _, _ in user.parts), end_ms)
+        span = self.timeline.at(start_ms, end_ms)
         if span is not None and span is not self.timeline.spans[-1]:
             # Delayed older captions cannot close a newer microphone burst.
             if sequence > span.sequence:
@@ -201,7 +202,7 @@ class LiveDialogue:
             if (
                 sent > sequence
                 and (span is None or span is self.timeline.spans[-1])
-                and min(start for start, _, _ in user.parts) <= audio_end_ms
+                and start_ms <= audio_end_ms
                 and audio_end_ms <= end_ms + self.QUIET_S * 1000
             ):
                 sequence, voiced_ms = sent, self.timeline.voiced_ms
@@ -211,7 +212,7 @@ class LiveDialogue:
         try:
             accepted = await client._deliver_input_transcript(
                 text, on_role_advice=readers.append,
-                claim_route=lambda captured: self.timeline.claim_route(span, captured),
+                claim_route=lambda captured: self.timeline.claim_route(span, captured, start_ms=start_ms),
             )
         finally:
             client._scoped_transcript_task = None

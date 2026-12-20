@@ -431,6 +431,8 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
         connection.dialogue.timeline.sent(
             (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity,
             loud=loud,
+            # Ignore resampler tails produced by digitally silent input.
+            soft=not loud and audio_chunk.count(0) < len(audio_chunk),
         )
         if loud and connection.dialogue.input_ready.is_set():
             connection.dialogue.notify_input_change()

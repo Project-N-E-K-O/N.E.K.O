@@ -1313,3 +1313,118 @@ async def test_pending_chat_cannot_bridge_a_game_even_with_quiet_audio(monkeypat
         client.on_live_intent.assert_not_called()
     finally:
         await client.close()
+
+
+async def _soft_pcm(client, frames=8):
+    # Non-silent PCM below the local speech threshold, with a server transcript.
+    for _ in range(frames):
+        await client.stream_audio(b"\x00\x01" * 1600)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_game", [False, True])
+async def test_soft_captions_resume_after_a_source_change(monkeypatch, exit_game):
+    client, _ = await open_client(monkeypatch)
+    game = ("game", "1", "a")
+    route = game if exit_game else None
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+
+    async def deliver(text, start):
+        await live.handle(caption(text, start))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+
+    try:
+        await _pcm(client, 8, loud=True)
+        await deliver("loud", 300)
+        original = route
+        route = None if exit_game else game
+        await _soft_pcm(client)
+        await deliver("soft question", 2900)
+        await _soft_pcm(client)
+        await deliver("soft follow-up", 3700)
+        assert len(live.dialogue.timeline.spans) == 1
+        calls = client.on_input_transcript_with_route.await_args_list
+        assert [(c.args[0], c.kwargs["source_game_route_identity"]) for c in calls] == [
+            ("loud", original), ("soft question", route), ("soft follow-up", route)
+        ]
+        assert client.on_live_intent.await_count == 3
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["silence", "boundary", "older_pending", "inflight", "gap"])
+async def test_soft_caption_needs_consistent_source_evidence(monkeypatch, case):
+    client, _ = await open_client(monkeypatch)
+    live = client.ws
+    route = None
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    try:
+        await _pcm(client, 8, loud=True)
+        if case != "older_pending":
+            await live.handle(caption("first", 100))
+            await live.dialogue.commit_input()
+            await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.reset_mock()
+        client.on_live_intent.reset_mock()
+        route = ("game", "1", "a")
+        if case in ("gap", "older_pending"):
+            await _pcm(client, 18, loud=False)
+        if case == "silence":
+            await _pcm(client, 24, loud=False)
+        else:
+            await _soft_pcm(client)
+        start = {"boundary": 1000, "gap": 2200}.get(case, 2900)
+        if case == "inflight":
+            route = ("game", "2", "b")
+            async with live.updates.lock:
+                sending = asyncio.create_task(_soft_pcm(client, 1))
+                await asyncio.sleep(0)
+                assert not sending.done()
+                await live.handle(caption("late", start))
+                await live.dialogue.commit_input()
+            await sending
+        else:
+            await live.handle(caption("late", start))
+            await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_soft_input_after_conflict_requires_new_upload(monkeypatch):
+    client, _ = await open_client(monkeypatch)
+    live = client.ws
+    route = None
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = ("game", "2", "b")
+        await _soft_pcm(client)
+        await live.handle(caption("ambiguous", 3600))
+        await live.dialogue.commit_input()
+        await _pcm(client, 16, loud=False)
+        await live.handle(caption("tail", 4300))
+        await live.dialogue.commit_input()
+        client.on_input_transcript_with_route.assert_not_called()
+
+        await _soft_pcm(client, 12)
+        await live.handle(caption("new question", 5500))
+        await live.dialogue.commit_input()
+        client.on_input_transcript_with_route.assert_awaited_once()
+        call = client.on_input_transcript_with_route.await_args
+        assert call.args == ("new question",)
+        assert call.kwargs["source_game_route_identity"] == route
+    finally:
+        await client.close()
