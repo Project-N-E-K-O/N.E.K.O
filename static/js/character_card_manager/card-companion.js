@@ -951,7 +951,6 @@ async function _companionRunChat(state) {
             advice_only: adviceOnly,
             full_rewrite: fullRewrite,
         });
-        await _companionWaitForCancel(state);
         // closed-companion guard：同 clarify/generate，关掉 companion 之后
         // 迟到的 reply + actions 都丢弃，不再静默改 form。
         if (state.closed) return;
@@ -971,6 +970,9 @@ async function _companionRunChat(state) {
                 )
             );
         }
+        // 回复先给用户看；要改表单时才等，等的时候聊天窗可能又被关掉
+        if (actions.length) await _companionWaitForCancel(state);
+        if (state.closed) return;
         const summary = _companionApplyActions(state, actions);
         if (summary) {
             _companionAppendSystem(state, summary, summary === _companionFormGoneText() ? 'warning' : '');

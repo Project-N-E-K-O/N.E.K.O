@@ -3186,6 +3186,9 @@ def test_companion_answer_during_a_cancel_goes_into_the_new_form(mock_page: Page
                            "actions": [{"type": "refine_field", "field_key": "爱好", "value": "画画"}]})
     mock_page.wait_for_timeout(300)
     assert len(held) == 1
+    if step == "chat":
+        # The reply itself does not need the form, so it is already there.
+        assert mock_page.locator(".card-companion-bubble-assistant").last.text_content().strip() == "好"
     held[0].fulfill(json={"success": True})
 
     _wait_for_save(mock_page, held, 2)
