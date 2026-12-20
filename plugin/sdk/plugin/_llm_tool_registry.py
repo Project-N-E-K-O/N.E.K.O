@@ -11,9 +11,10 @@ stays focused on the plugin-facing facade while this module encapsulates:
 
 Facade patch compatibility
 --------------------------
-Tests may monkeypatch ``time`` or the ``_LLM_TOOL_*`` constants on either
-``plugin.sdk.plugin.base`` or this module. All runtime reads go through
-:func:`_facade_value` so patches on either namespace take effect.
+Tests may monkeypatch ``time``, the ``_LLM_TOOL_*`` constants, or the
+``.llm_tool`` helper functions on either ``plugin.sdk.plugin.base`` or this
+module. All runtime reads go through :func:`_facade_value` so patches on
+either namespace take effect.
 """
 
 from __future__ import annotations
@@ -116,6 +117,11 @@ _FACADE_DEFAULTS: dict[str, Any] = {
     "_LLM_TOOL_CLEANUP_ERRORS": _LLM_TOOL_CLEANUP_ERRORS,
     "_LLM_TOOL_MAX_TIMEOUT_SECONDS": _LLM_TOOL_MAX_TIMEOUT_SECONDS,
     "_LLM_TOOL_TIMEOUT_CODES": _LLM_TOOL_TIMEOUT_CODES,
+    "build_register_result": build_register_result,
+    "build_unregister_result": build_unregister_result,
+    "collect_llm_tool_methods": collect_llm_tool_methods,
+    "entry_id_for_tool": entry_id_for_tool,
+    "validate_tool_name": validate_tool_name,
 }
 
 
@@ -183,6 +189,36 @@ class LlmToolRegistry:
             "role": role,
         })
 
+    async def _dispatch_request_change(
+        self,
+        *,
+        request_type: str,
+        payload: dict[str, Any],
+        request_timeout: float,
+        build_result: Any,
+    ) -> Any:
+        """Route host RPC requests through ``plugin._request_llm_tool_change``
+        so subclasses or tests patching that hook intercept every path.
+
+        :meth:`NekoPluginBase._request_llm_tool_change` delegates to
+        :meth:`request_change` (which talks directly to ``_host_ctx``),
+        so unpatched plugins never recurse.
+        """
+        requester = getattr(self._plugin, "_request_llm_tool_change", None)
+        if callable(requester):
+            return await requester(
+                request_type=request_type,
+                payload=payload,
+                request_timeout=request_timeout,
+                build_result=build_result,
+            )
+        return await self.request_change(
+            request_type=request_type,
+            payload=payload,
+            request_timeout=request_timeout,
+            build_result=build_result,
+        )
+
     def claim_locally(self, meta: LlmToolMeta, handler: Any) -> LlmToolMeta:
         """Store the handler as a dynamic plugin entry under the reserved
         id and record the resolved ``meta`` in ``_tools``. No host notification."""
@@ -194,7 +230,7 @@ class LlmToolRegistry:
         # Schema for arguments) and ``description``. We reuse the same
         # schema we'll send to main_server so a single source of truth
         # drives both surfaces.
-        entry_id = entry_id_for_tool(meta.name)
+        entry_id = _facade_value("entry_id_for_tool", entry_id_for_tool)(meta.name)
         self._plugin.register_dynamic_entry(
             entry_id=entry_id,
             handler=handler,
@@ -233,7 +269,7 @@ class LlmToolRegistry:
             if self._tools.get(meta.name) is not meta:
                 return False
             del self._tools[meta.name]
-        self._plugin.unregister_dynamic_entry(entry_id_for_tool(meta.name))
+        self._plugin.unregister_dynamic_entry(_facade_value("entry_id_for_tool", entry_id_for_tool)(meta.name))
         return True
 
     def register_internal(self, meta: LlmToolMeta, handler: Any) -> None:
@@ -258,7 +294,7 @@ class LlmToolRegistry:
         reply_tail: bool,
         permissions: list[str] | tuple[str, ...] | None = None,
     ) -> LlmToolMeta:
-        validate_tool_name(name)
+        _facade_value("validate_tool_name", validate_tool_name)(name)
         narrowed = normalize_narrowing(permissions, where=f"LLM tool {name!r}")
         return LlmToolMeta(
             name=name,
@@ -465,7 +501,7 @@ class LlmToolRegistry:
         return True
 
     def unregister(self, name: str) -> bool:
-        validate_tool_name(name)
+        _facade_value("validate_tool_name", validate_tool_name)(name)
         meta = self._tools.get(name)
         if meta is None or not self.release_locally(meta):
             return False
@@ -487,7 +523,7 @@ class LlmToolRegistry:
     ) -> LlmToolRegisterResult:
         request_timeout = self.validate_request_timeout(request_timeout)
         self.validate_timeout(timeout)
-        validate_tool_name(name)
+        _facade_value("validate_tool_name", validate_tool_name)(name)
         meta = self.build_meta(
             name=name,
             description=description,
@@ -501,15 +537,16 @@ class LlmToolRegistry:
         # registration even when the register's answer never arrived.
         meta.registration_id = uuid.uuid4().hex
         cleanup_errors = _facade_value("_LLM_TOOL_CLEANUP_ERRORS", _LLM_TOOL_CLEANUP_ERRORS)
+        register_result_builder = _facade_value("build_register_result", build_register_result)
         try:
             async with self.name_lock(meta.name, request_timeout) as remaining:
                 meta = self.claim_locally(meta, handler)
                 try:
-                    result = await self.request_change(
+                    result = await self._dispatch_request_change(
                         request_type="LLM_TOOL_REGISTER_REQUEST",
                         payload=meta.to_ipc_payload(plugin_id=self._plugin.plugin_id),
                         request_timeout=remaining,
-                        build_result=build_register_result,
+                        build_result=register_result_builder,
                     )
                 except BaseException:
                     # Cancelled while waiting: the outcome is unknown, so do not
@@ -522,7 +559,7 @@ class LlmToolRegistry:
                         result["cleanup"] = await self.clean_up_failed_register(meta)
                 return result
         except _LlmToolLockTimeout:
-            return self.lock_timeout_result(build_register_result, meta.name, request_timeout)
+            return self.lock_timeout_result(register_result_builder, meta.name, request_timeout)
 
     async def remove_reported_registrations(
         self,
@@ -550,6 +587,7 @@ class LlmToolRegistry:
 
         max_removal_attempts = _facade_value("_LLM_TOOL_MAX_REMOVAL_ATTEMPTS", _LLM_TOOL_MAX_REMOVAL_ATTEMPTS)
         min_send_budget = _facade_value("_LLM_TOOL_MIN_SEND_BUDGET", _LLM_TOOL_MIN_SEND_BUDGET)
+        unregister_result_builder = _facade_value("build_unregister_result", build_unregister_result)
 
         outcomes: list[LlmToolUnregisterResult] = []
         queue = list(dict.fromkeys(r.get("registration_id") or "" for r in held(first)))
@@ -592,7 +630,7 @@ class LlmToolRegistry:
                         f"{budget}s budget is left to remove it; nothing more was sent"
                     )
                 break
-            outcome = await self.request_change(
+            outcome = await self._dispatch_request_change(
                 request_type="LLM_TOOL_UNREGISTER_REQUEST",
                 payload={
                     "plugin_id": self._plugin.plugin_id,
@@ -601,7 +639,7 @@ class LlmToolRegistry:
                     "expected_registration_id": rid,
                 },
                 request_timeout=left,
-                build_result=build_unregister_result,
+                build_result=unregister_result_builder,
             )
             outcomes.append(outcome)
             reported_pairs = pairs(outcome)
@@ -651,7 +689,7 @@ class LlmToolRegistry:
                 if r.get("reason") != "different registration"
             }.values()) + list(unresolved.values()),
         }
-        return build_unregister_result(merged, ok=error is None, error=error, message=message)
+        return unregister_result_builder(merged, ok=error is None, error=error, message=message)
 
     async def clean_up_failed_register(self, meta: LlmToolMeta) -> LlmToolUnregisterResult:
         """Unregister a tool whose register reported failure, still under
@@ -667,8 +705,9 @@ class LlmToolRegistry:
         same-name async call of this plugin can slip in between.
         """
         cleanup_timeout = _facade_value("_LLM_TOOL_CLEANUP_TIMEOUT", _LLM_TOOL_CLEANUP_TIMEOUT)
+        unregister_result_builder = _facade_value("build_unregister_result", build_unregister_result)
         deadline = _monotonic() + cleanup_timeout
-        result = await self.request_change(
+        result = await self._dispatch_request_change(
             request_type="LLM_TOOL_UNREGISTER_REQUEST",
             payload={
                 "plugin_id": self._plugin.plugin_id,
@@ -679,7 +718,7 @@ class LlmToolRegistry:
                 "expected_registration_id": meta.registration_id,
             },
             request_timeout=cleanup_timeout,
-            build_result=build_unregister_result,
+            build_result=unregister_result_builder,
         )
         if (
             result["ok"]
@@ -706,12 +745,13 @@ class LlmToolRegistry:
         request_timeout: float = DEFAULT_LLM_TOOL_REQUEST_TIMEOUT,
     ) -> LlmToolUnregisterResult:
         request_timeout = self.validate_request_timeout(request_timeout)
-        validate_tool_name(name)
+        _facade_value("validate_tool_name", validate_tool_name)(name)
+        unregister_result_builder = _facade_value("build_unregister_result", build_unregister_result)
         try:
             async with self.name_lock(name, request_timeout) as remaining:
                 deadline = _monotonic() + remaining
                 meta = self._tools.get(name)
-                result = await self.request_change(
+                result = await self._dispatch_request_change(
                     request_type="LLM_TOOL_UNREGISTER_REQUEST",
                     # Without a local record the role is unknown: all roles.
                     payload={
@@ -728,7 +768,7 @@ class LlmToolRegistry:
                         ),
                     },
                     request_timeout=remaining,
-                    build_result=build_unregister_result,
+                    build_result=unregister_result_builder,
                 )
                 if meta is not None:
                     if (
@@ -753,7 +793,7 @@ class LlmToolRegistry:
                         self.release_locally(meta)
                     return result
                 if result["ok"] and not result["removed"]:
-                    return build_unregister_result(
+                    return unregister_result_builder(
                         result,
                         ok=False,
                         error="not_registered",
@@ -761,7 +801,7 @@ class LlmToolRegistry:
                     )
                 return result
         except _LlmToolLockTimeout:
-            return self.lock_timeout_result(build_unregister_result, name, request_timeout)
+            return self.lock_timeout_result(unregister_result_builder, name, request_timeout)
 
     def list_tools(self) -> list[dict[str, Any]]:
         """Return the LLM tools this plugin currently has registered."""
@@ -790,7 +830,8 @@ class LlmToolRegistry:
         if self._auto_registered:
             return 0
         registered = 0
-        for meta, bound in collect_llm_tool_methods(self._plugin):
+        collector = _facade_value("collect_llm_tool_methods", collect_llm_tool_methods)
+        for meta, bound in collector(self._plugin):
             if meta.name in self._tools:
                 continue
             try:

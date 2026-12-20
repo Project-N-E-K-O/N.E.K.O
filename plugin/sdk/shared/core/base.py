@@ -351,42 +351,48 @@ class NekoPluginBase:
         # the router with a changed prefix.
         previous_prefix = getattr(router, "prefix", None)
         prefix_changed = False
+        appended = False
         binder = getattr(router, "_bind", None)
         if callable(binder):
             binder(self)
-        if prefix != "":
-            router.set_prefix(prefix)
-            prefix_changed = True
-        self._routers.append(router)
-        self._components_changed()
-        self._check_router_narrowing(router)
-        on_mount = getattr(router, "on_mount", None)
-        if callable(on_mount):
-            try:
+        try:
+            if prefix != "":
+                router.set_prefix(prefix)
+                prefix_changed = True
+            self._routers.append(router)
+            appended = True
+            self._check_router_narrowing(router)
+            on_mount = getattr(router, "on_mount", None)
+            if callable(on_mount):
                 mount_result = on_mount()
-            except BaseException:
-                if router in self._routers:
+                if inspect.isawaitable(mount_result):
+                    if inspect.iscoroutine(mount_result):
+                        mount_result.close()
+                    name_fn = getattr(router, "name", None)
+                    router_name = name_fn() if callable(name_fn) else type(router).__name__
+                    warnings.warn(
+                        f"PluginRouter.on_mount() on {router_name!r} is synchronous and returned an awaitable; "
+                        "async on_mount() is not awaited by include_router().",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+        except BaseException:
+            try:
+                if appended and router in self._routers:
                     self._routers.remove(router)
                 if prefix_changed and isinstance(previous_prefix, str):
                     set_prefix = getattr(router, "set_prefix", None)
                     if callable(set_prefix):
                         set_prefix(previous_prefix)
+            finally:
+                if appended and router in self._routers:
+                    self._routers.remove(router)
                 unbind = getattr(router, "_unbind", None)
                 if callable(unbind):
                     unbind()
                 self._components_changed()
-                raise
-            if inspect.isawaitable(mount_result):
-                if inspect.iscoroutine(mount_result):
-                    mount_result.close()
-                name_fn = getattr(router, "name", None)
-                router_name = name_fn() if callable(name_fn) else type(router).__name__
-                warnings.warn(
-                    f"PluginRouter.on_mount() on {router_name!r} is synchronous and returned an awaitable; "
-                    "async on_mount() is not awaited by include_router().",
-                    UserWarning,
-                    stacklevel=2,
-                )
+            raise
+        self._components_changed()
 
     def _check_router_narrowing(self, router: RouterProtocol) -> None:
         """Run the narrowing check on the router's entries now, when it is included.
@@ -410,6 +416,7 @@ class NekoPluginBase:
 
     def _detach_router(self, router: RouterProtocol) -> None:
         self._routers.remove(router)
+        self._components_changed()
         try:
             on_unmount = getattr(router, "on_unmount", None)
             if callable(on_unmount):
@@ -426,10 +433,10 @@ class NekoPluginBase:
                         stacklevel=3,
                     )
         finally:
-            unbind = getattr(router, "_unbind", None)
-            if callable(unbind):
-                unbind()
-            self._components_changed()
+            if router not in self._routers and getattr(router, "_main_plugin", self) is self:
+                unbind = getattr(router, "_unbind", None)
+                if callable(unbind):
+                    unbind()
 
     def exclude_router(self, router: RouterProtocol | str) -> bool:
         if isinstance(router, str):

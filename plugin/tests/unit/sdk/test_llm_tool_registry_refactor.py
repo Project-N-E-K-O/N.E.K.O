@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import inspect
 import logging
 import queue
@@ -24,6 +25,8 @@ from plugin.sdk.plugin.llm_tool import (
     build_unregister_result,
     llm_tool,
 )
+
+llm_tool_mod = importlib.import_module("plugin.sdk.plugin.llm_tool")
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -96,6 +99,30 @@ def test_base_facade_reexports_collaborator_symbols_by_identity() -> None:
         assert getattr(base_mod, symbol) is getattr(reg_mod, symbol), symbol
 
     assert base_mod.time is time
+
+    llm_tool_reexported = (
+        "build_register_result",
+        "build_unregister_result",
+        "collect_llm_tool_methods",
+        "entry_id_for_tool",
+        "validate_tool_name",
+    )
+    for symbol in llm_tool_reexported:
+        assert getattr(base_mod, symbol) is getattr(llm_tool_mod, symbol), symbol
+
+
+def test_async_public_docstrings_preserve_caller_recovery_guidance() -> None:
+    reg_doc = NekoPluginBase.register_llm_tool_async.__doc__ or ""
+    assert "up to 15s more than" in reg_doc
+    assert "A\n        cancelled call rolls back locally but sends no cleanup." in reg_doc or (
+        "cancelled call rolls back locally but sends no cleanup" in reg_doc
+    )
+    assert "unregister_llm_tool_async" in reg_doc
+    assert 'reason="different registration"' in reg_doc
+
+    unreg_doc = NekoPluginBase.unregister_llm_tool_async.__doc__ or ""
+    assert 'error="not_registered"' in unreg_doc
+    assert "expected_source=plugin:{plugin_id}" in unreg_doc
 
 
 def test_public_llm_tool_method_signatures_preserved() -> None:
@@ -565,3 +592,163 @@ async def test_private_helper_delegates_work_end_to_end() -> None:
         build_result=build_unregister_result,
     )
     assert reply["ok"] is True and reply["removed"] is True
+
+
+@pytest.mark.asyncio
+async def test_request_llm_tool_change_hook_intercepts_register_unregister_cleanup_and_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugin, _ = _make_plugin()
+    intercepted: list[tuple[str, dict[str, Any], float]] = []
+    replies = iter([
+        # 1. Failed register -> triggers cleanup
+        {"ok": False, "error": "rejected", "affected_roles": [], "failed_roles": []},
+        # 2. Failed-register cleanup
+        {"ok": True, "removed": True, "affected_roles": ["Lanlan"], "failed_roles": [], "refused_roles": []},
+        # 3. Successful register
+        {"ok": True, "affected_roles": ["Lanlan"], "failed_roles": []},
+        # 4. Primary unregister reports stale registration
+        {
+            "ok": True,
+            "removed": False,
+            "affected_roles": [],
+            "failed_roles": [],
+            "refused_roles": [
+                {
+                    "role": "R1",
+                    "owned_by": "plugin:demo_refactor",
+                    "reason": "different registration",
+                    "registration_id": "stale-hook-1",
+                },
+            ],
+        },
+        # 5. Stale follow-up sweep
+        {"ok": True, "removed": True, "affected_roles": ["R1"], "failed_roles": [], "refused_roles": []},
+    ])
+
+    async def fake_request_change(
+        *,
+        request_type: str,
+        payload: dict[str, Any],
+        request_timeout: float,
+        build_result: Any,
+    ) -> Any:
+        intercepted.append((request_type, dict(payload), request_timeout))
+        raw = next(replies)
+        return build_result(
+            raw,
+            ok=raw.get("ok") is True,
+            error=raw.get("error"),
+            message=raw.get("message"),
+        )
+
+    monkeypatch.setattr(plugin, "_request_llm_tool_change", fake_request_change)
+
+    failed = await plugin.register_llm_tool_async(**_tool_kwargs("hook_async_tool", role=None))
+    assert failed["ok"] is False
+    assert failed["cleanup"] is not None and failed["cleanup"]["ok"] is True
+
+    succeeded = await plugin.register_llm_tool_async(**_tool_kwargs("hook_async_tool", role=None))
+    assert succeeded["ok"] is True
+
+    unreg = await plugin.unregister_llm_tool_async("hook_async_tool")
+    assert unreg["ok"] is True and unreg["removed"] is True
+
+    assert [req_type for req_type, _, _ in intercepted] == [
+        "LLM_TOOL_REGISTER_REQUEST",
+        "LLM_TOOL_UNREGISTER_REQUEST",
+        "LLM_TOOL_REGISTER_REQUEST",
+        "LLM_TOOL_UNREGISTER_REQUEST",
+        "LLM_TOOL_UNREGISTER_REQUEST",
+    ]
+    assert intercepted[4][1].get("expected_registration_id") == "stale-hook-1"
+
+    # Subclass overriding _request_llm_tool_change and delegating via super() must not recurse.
+    super_calls: list[str] = []
+
+    class _OverridePlugin(NekoPluginBase):
+        async def _request_llm_tool_change(
+            self,
+            *,
+            request_type: str,
+            payload: dict[str, Any],
+            request_timeout: float,
+            build_result: Any,
+        ) -> Any:
+            super_calls.append(request_type)
+            return await super()._request_llm_tool_change(
+                request_type=request_type,
+                payload=payload,
+                request_timeout=request_timeout,
+                build_result=build_result,
+            )
+
+    sub_plugin, _ = _make_plugin(_OverridePlugin)
+    sub_plugin._host_ctx._send_request_and_wait_async = _ScriptedHost(
+        {"ok": True, "affected_roles": ["Lanlan"], "failed_roles": []},
+    )
+    sub_res = await sub_plugin.register_llm_tool_async(**_tool_kwargs("super_hook_tool"))
+    assert sub_res["ok"] is True
+    assert super_calls == ["LLM_TOOL_REGISTER_REQUEST"]
+
+
+@pytest.mark.asyncio
+async def test_late_bound_llm_tool_helper_patches_on_base_take_effect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugin, _ = _make_plugin()
+
+    # 1. validate_tool_name + entry_id_for_tool
+    validated: list[str] = []
+    entry_ids: list[str] = []
+
+    def fake_validate(name: str) -> str:
+        validated.append(name)
+        return llm_tool_mod.validate_tool_name(name)
+
+    def fake_entry_id(name: str) -> str:
+        eid = f"__patched_tool__{name}"
+        entry_ids.append(eid)
+        return eid
+
+    monkeypatch.setattr(base_mod, "validate_tool_name", fake_validate)
+    monkeypatch.setattr(base_mod, "entry_id_for_tool", fake_entry_id)
+
+    assert plugin.register_llm_tool(**_tool_kwargs("patched_helpers")) is True
+    assert "patched_helpers" in validated
+    assert "__patched_tool__patched_helpers" in plugin._dynamic_entries
+    assert plugin.unregister_llm_tool("patched_helpers") is True
+    assert "__patched_tool__patched_helpers" not in plugin._dynamic_entries
+    assert entry_ids == ["__patched_tool__patched_helpers", "__patched_tool__patched_helpers"]
+
+    # 2. build_register_result + build_unregister_result
+    builder_calls: list[str] = []
+
+    def fake_build_reg(raw: Any, **kwargs: Any) -> Any:
+        builder_calls.append("register")
+        return build_register_result(raw, **kwargs)
+
+    def fake_build_unreg(raw: Any, **kwargs: Any) -> Any:
+        builder_calls.append("unregister")
+        return build_unregister_result(raw, **kwargs)
+
+    monkeypatch.setattr(base_mod, "build_register_result", fake_build_reg)
+    monkeypatch.setattr(base_mod, "build_unregister_result", fake_build_unreg)
+    plugin._host_ctx._send_request_and_wait_async = _ScriptedHost(
+        {"ok": True, "affected_roles": ["Lanlan"], "failed_roles": []},
+        {"ok": True, "removed": True, "affected_roles": ["Lanlan"], "failed_roles": [], "refused_roles": []},
+    )
+    assert (await plugin.register_llm_tool_async(**_tool_kwargs("patched_builders")))["ok"] is True
+    assert (await plugin.unregister_llm_tool_async("patched_builders"))["ok"] is True
+    assert builder_calls == ["register", "unregister"]
+
+    # 3. collect_llm_tool_methods
+    collect_calls: list[Any] = []
+
+    def fake_collect(target: Any) -> list[tuple[LlmToolMeta, Any]]:
+        collect_calls.append(target)
+        return []
+
+    monkeypatch.setattr(base_mod, "collect_llm_tool_methods", fake_collect)
+    plugin2, _ = _make_plugin()
+    assert collect_calls == [plugin2]

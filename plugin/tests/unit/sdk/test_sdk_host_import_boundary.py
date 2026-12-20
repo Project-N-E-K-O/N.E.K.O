@@ -100,17 +100,36 @@ class _HostImportVisitor(ast.NodeVisitor):
                 )
             )
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+    def _visit_function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        # Decorators, type parameters, defaults, and annotations are evaluated
+        # in the enclosing scope at definition time, not lazily inside the body.
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        for type_param in getattr(node, "type_params", ()):
+            self.visit(type_param)
+        self.visit(node.args)
+        if node.returns is not None:
+            self.visit(node.returns)
+
         self._function_depth += 1
         try:
-            self.generic_visit(node)
+            for stmt in node.body:
+                self.visit(stmt)
         finally:
             self._function_depth -= 1
 
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function_def(node)
+
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function_def(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        # Lambda defaults are evaluated in the enclosing scope; only the body is deferred.
+        self.visit(node.args)
         self._function_depth += 1
         try:
-            self.generic_visit(node)
+            self.visit(node.body)
         finally:
             self._function_depth -= 1
 
@@ -141,6 +160,14 @@ def _scan_host_imports(source: str, rel_path: str) -> list[_HostImportHit]:
     visitor = _HostImportVisitor(rel_path)
     visitor.visit(tree)
     return visitor.hits
+
+
+def _find_eager_lazy_only_violations(hits: list[_HostImportHit]) -> list[str]:
+    return [
+        f"{hit.rel_path}:{hit.lineno} ({hit.module})"
+        for hit in hits
+        if (hit.rel_path, hit.module) in LAZY_ONLY_HOST_IMPORTS and not hit.in_function
+    ]
 
 
 def _discover_sdk_python_files() -> list[Path]:
@@ -204,6 +231,115 @@ def test_ast_scanner_allows_non_host_imports(snippet: str) -> None:
     assert _scan_host_imports(snippet, "synthetic.py") == []
 
 
+@pytest.mark.parametrize(
+    ("snippet", "expected_hits"),
+    [
+        (
+            "def helper(port=__import__('config').MAIN_SERVER_PORT):\n    return port\n",
+            [("config", False)],
+        ),
+        (
+            "def helper(*, port=__import__('config').MAIN_SERVER_PORT):\n    return port\n",
+            [("config", False)],
+        ),
+        (
+            "async def helper(port=__import__('config').MAIN_SERVER_PORT):\n    return port\n",
+            [("config", False)],
+        ),
+        (
+            "@__import__('config').dec\ndef helper():\n    return 1\n",
+            [("config", False)],
+        ),
+        (
+            "@importlib.import_module('config').dec\nasync def helper():\n    return 1\n",
+            [("config", False)],
+        ),
+        (
+            "def helper(x: __import__('config').Port) -> __import__('config.network').Url:\n    return x\n",
+            [("config", False), ("config.network", False)],
+        ),
+        (
+            (
+                "def helper("
+                "a: __import__('config').A, /, "
+                "*args: __import__('config.network').B, "
+                "k: __import__('config').C, "
+                "**kw: __import__('config.network').D"
+                "):\n    return a\n"
+            ),
+            [
+                ("config", False),
+                ("config.network", False),
+                ("config", False),
+                ("config.network", False),
+            ],
+        ),
+        (
+            "async def helper(x: __import__('config').Port) -> __import__('config.network').Url:\n    return x\n",
+            [("config", False), ("config.network", False)],
+        ),
+        (
+            "fn = lambda port=__import__('config').MAIN_SERVER_PORT: port\n",
+            [("config", False)],
+        ),
+        (
+            (
+                "class Helper:\n"
+                "    @__import__('config').dec\n"
+                "    def run(self, port=__import__('config.network').DEFAULT_PORT):\n"
+                "        import config\n"
+                "        return port\n"
+            ),
+            [("config", False), ("config.network", False), ("config", True)],
+        ),
+    ],
+)
+def test_ast_scanner_flags_eager_imports_in_function_headers(
+    snippet: str,
+    expected_hits: list[tuple[str, bool]],
+) -> None:
+    hits = _scan_host_imports(snippet, "shared/core/reply_tail.py")
+    assert [(h.module, h.in_function) for h in hits] == expected_hits
+    assert len(_find_eager_lazy_only_violations(hits)) == sum(
+        1 for _, in_fn in expected_hits if not in_fn
+    )
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected_hits"),
+    [
+        (
+            "def helper():\n    from config import MAIN_SERVER_PORT\n    return MAIN_SERVER_PORT\n",
+            [("config", True)],
+        ),
+        (
+            "async def helper():\n    from config.network import resolve_user_plugin_base\n    return resolve_user_plugin_base()\n",
+            [("config.network", True)],
+        ),
+        (
+            "fn = lambda: __import__('config').MAIN_SERVER_PORT\n",
+            [("config", True)],
+        ),
+        (
+            (
+                "def outer():\n"
+                "    def inner(port=__import__('config').MAIN_SERVER_PORT):\n"
+                "        return port\n"
+                "    return inner\n"
+            ),
+            [("config", True)],
+        ),
+    ],
+)
+def test_ast_scanner_allows_lazy_imports_inside_function_bodies(
+    snippet: str,
+    expected_hits: list[tuple[str, bool]],
+) -> None:
+    hits = _scan_host_imports(snippet, "shared/core/reply_tail.py")
+    assert [(h.module, h.in_function) for h in hits] == expected_hits
+    assert _find_eager_lazy_only_violations(hits) == []
+
+
 def test_sdk_forbids_direct_host_imports_outside_allowlist() -> None:
     all_hits: list[_HostImportHit] = []
     for path in _discover_sdk_python_files():
@@ -228,11 +364,7 @@ def test_sdk_forbids_direct_host_imports_outside_allowlist() -> None:
         f"{stale}"
     )
 
-    eager_violations = [
-        f"{hit.rel_path}:{hit.lineno} ({hit.module})"
-        for hit in all_hits
-        if (hit.rel_path, hit.module) in LAZY_ONLY_HOST_IMPORTS and not hit.in_function
-    ]
+    eager_violations = _find_eager_lazy_only_violations(all_hits)
     assert not eager_violations, (
         "Lazy-only host fallback imports must remain inside functions, not module scope: "
         f"{eager_violations}"

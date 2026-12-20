@@ -57,6 +57,11 @@ from .llm_tool import (
     LlmToolMeta,
     LlmToolRegisterResult,
     LlmToolUnregisterResult,
+    build_register_result,  # noqa: F401 - facade patch/import compatibility
+    build_unregister_result,  # noqa: F401 - facade patch/import compatibility
+    collect_llm_tool_methods,  # noqa: F401 - facade patch/import compatibility
+    entry_id_for_tool,  # noqa: F401 - facade patch/import compatibility
+    validate_tool_name,  # noqa: F401 - facade patch/import compatibility
 )
 
 DEFAULT_PLUGIN_VERSION = _DEFAULT_PLUGIN_VERSION
@@ -810,14 +815,58 @@ class NekoPluginBase(_SharedNekoPluginBase):
         request_timeout: float = DEFAULT_LLM_TOOL_REQUEST_TIMEOUT,
         permissions: list[str] | None = None,
     ) -> LlmToolRegisterResult:
-        """Register an LLM tool and wait for ``main_server``'s real answer.
+        """Register an LLM tool and wait for main_server's real answer.
 
-        Serialises concurrent async calls per tool name across event loops,
-        assigns a fresh ``registration_id``, rolls back the local handler on
-        failure/cancellation, and runs best-effort cleanup when ``main_server``
-        may have stored the tool. See :class:`LlmToolRegisterResult` and
-        :mod:`plugin.sdk.plugin._llm_tool_registry` for full state-machine
-        details.
+        Same arguments as :meth:`register_llm_tool`, plus
+        ``request_timeout`` (seconds to wait for the host). The host
+        registers the tool with main_server and returns what it answered;
+        see :class:`LlmToolRegisterResult` for the fields and error codes.
+
+        The handler is installed locally before the request is sent (the
+        model may call the tool as soon as main_server has it). When the
+        result has ``ok=False`` the local registration is rolled back, so
+        ``list_llm_tools()`` and the host stay in step and the same name
+        can be registered again. When main_server may have stored the tool
+        anyway (``rejected``: every role's sync failed after it was stored;
+        ``timeout`` / ``host_unavailable``: outcome unknown;
+        ``plugin_stopped``: the host's own withdrawal may have failed), the SDK then
+        unregisters it once, still in order with this name's other async
+        calls, and reports that in ``cleanup`` (up to 15s more than
+        ``request_timeout``). If ``cleanup`` is not ``ok``, call
+        :meth:`unregister_llm_tool_async` later. After a ``timeout`` the
+        cleanup is best effort: main_server may still be processing the
+        register and store it after the cleanup ran, so ``removed=False``
+        does not prove nothing is left; call
+        :meth:`unregister_llm_tool_async` again a little later when that
+        matters. Each async registration carries its own registration id,
+        and the cleanup and :meth:`unregister_llm_tool_async` remove only
+        that registration: a cleanup that is still running on main_server
+        after it timed out cannot remove a newer registration of the name
+        (that role is reported in ``refused_roles`` with
+        ``reason="different registration"``). Stopping the plugin also
+        tries to clear the plugin's tools, but only best effort. A
+        cancelled call rolls back locally but sends no cleanup.
+
+        Async calls for the same name run one at a time, in call order
+        (each waits for the previous one's answer, also across event
+        loops such as timer threads; ``request_timeout`` covers that wait
+        plus this call's own request). For example, in
+        ``gather(register_llm_tool_async("t", ...),
+        unregister_llm_tool_async("t"))`` the unregister is sent only after
+        the register got its answer. The ordering is all this promises:
+        check each call's own result (an unregister with ``ok=False``
+        keeps the local handler; after a register ``timeout`` see
+        ``cleanup`` above). The sync calls do not take part in that
+        ordering: use one style per tool name.
+
+        Raises ``ValueError`` for invalid or dot-only names, a
+        ``request_timeout`` outside (0, 60] (the host's limit) or a
+        ``timeout`` outside (0, 300] (main_server's bound),
+        ``TypeError`` for a non-callable handler and
+        ``EntryConflictError`` when the name is already registered
+        locally and ``PermissionDeniedError`` for a narrowing outside
+        plugin.toml's declarations -- like :meth:`register_llm_tool`. Host and main_server
+        failures never raise; they come back in the result.
         """
         return await self._ensure_llm_tool_registry().register_async(
             name=name,
@@ -852,12 +901,30 @@ class NekoPluginBase(_SharedNekoPluginBase):
         *,
         request_timeout: float = DEFAULT_LLM_TOOL_REQUEST_TIMEOUT,
     ) -> LlmToolUnregisterResult:
-        """Unregister an LLM tool and wait for ``main_server``'s real answer.
+        """Unregister an LLM tool and wait for main_server's real answer.
 
-        Serialises concurrent async calls per tool name across event loops,
-        targets the held ``registration_id`` (sweeping any stale registrations
-        reported by ``main_server`` within the remaining budget), and removes
-        the local handler only when ``ok=True``.
+        The host removes the tool from main_server on behalf of this
+        plugin only (``expected_source=plugin:{plugin_id}``): a name
+        owned by another source is left alone and reported in
+        ``refused_roles``. See :class:`LlmToolUnregisterResult` for the
+        fields and error codes.
+
+        The local handler is removed only when the result has
+        ``ok=True``. On failure (some roles failed, timeout, host or
+        main_server unavailable) the tool stays registered locally, as it
+        does on the host, so the model's calls still reach a handler and
+        calling this again retries.
+
+        A name that is not registered locally is still sent to the host,
+        for every role: after a register ``timeout`` main_server may hold
+        the tool although the plugin rolled it back, and this is how the
+        plugin removes it. If main_server removed nothing of this
+        plugin's, the result is ``ok=False, error="not_registered"``.
+
+        Async calls for the same name run one at a time, in call order;
+        see :meth:`register_llm_tool_async`.
+
+        Raises ``ValueError`` for an invalid name or ``request_timeout``.
         """
         return await self._ensure_llm_tool_registry().unregister_async(
             name, request_timeout=request_timeout,

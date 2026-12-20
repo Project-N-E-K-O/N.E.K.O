@@ -6,7 +6,7 @@ import subprocess
 import sys
 import typing
 import warnings
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
@@ -348,6 +348,119 @@ def test_async_on_mount_and_on_unmount_emit_user_warning_without_coroutine_leak(
     assert not any(issubclass(w.category, RuntimeWarning) for w in unmount_caught)
 
 
+def test_async_on_mount_under_error_warning_rolls_back_include_router() -> None:
+    class _AsyncMountRouter(PluginRouter):
+        async def on_mount(self) -> None:  # type: ignore[override]
+            return None
+
+    plugin = NekoPluginBase(_DummyCtx())
+    router = _AsyncMountRouter(prefix="orig.", name="async_mount_err")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        with pytest.raises(UserWarning, match=r"on_mount\(\)"):
+            plugin.include_router(router, prefix="new.")
+
+    assert router not in plugin._routers
+    assert router.is_bound is False
+    assert router.prefix == "orig."
+
+
+def test_async_on_unmount_under_error_warning_still_unbinds_router() -> None:
+    class _AsyncUnmountRouter(PluginRouter):
+        async def on_unmount(self) -> None:  # type: ignore[override]
+            return None
+
+    plugin = NekoPluginBase(_DummyCtx())
+    router = _AsyncUnmountRouter(name="async_unmount_err")
+    plugin.include_router(router)
+    gen_before = plugin._components_generation
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        with pytest.raises(UserWarning, match=r"on_unmount\(\)"):
+            plugin.exclude_router(router)
+
+    assert router not in plugin._routers
+    assert router.is_bound is False
+    assert plugin._components_generation > gen_before
+
+
+def test_router_on_mount_rollback_still_unbinds_when_set_prefix_raises() -> None:
+    class _BrokenPrefixRestoreRouter(PluginRouter):
+        def __init__(self) -> None:
+            super().__init__(prefix="orig.", name="broken_prefix_restore")
+            self.set_prefix_calls = 0
+
+        def set_prefix(self, prefix: str) -> None:
+            self.set_prefix_calls += 1
+            if self.set_prefix_calls == 2:
+                raise ValueError("restore prefix failed")
+            super().set_prefix(prefix)
+
+        def on_mount(self) -> None:
+            raise RuntimeError("mount boom")
+
+    plugin = NekoPluginBase(_DummyCtx())
+    router = _BrokenPrefixRestoreRouter()
+
+    with pytest.raises(ValueError, match="restore prefix failed"):
+        plugin.include_router(router, prefix="new.")
+
+    assert router not in plugin._routers
+    assert router.is_bound is False
+
+
+def test_router_components_generation_updates_after_on_mount_and_before_on_unmount() -> None:
+    observed: list[tuple[str, int, bool]] = []
+
+    class _GenProbeRouter(PluginRouter):
+        def on_mount(self) -> None:
+            observed.append(("mount", self.main_plugin._components_generation, self in self.main_plugin._routers))  # type: ignore[attr-defined]
+
+        def on_unmount(self) -> None:
+            observed.append(("unmount", self.main_plugin._components_generation, self in self.main_plugin._routers))  # type: ignore[attr-defined]
+
+    plugin = NekoPluginBase(_DummyCtx())
+    router = _GenProbeRouter(name="gen_probe")
+    gen_initial = plugin._components_generation
+
+    plugin.include_router(router)
+    gen_after_mount = plugin._components_generation
+    assert observed[0] == ("mount", gen_initial, True)
+    assert gen_after_mount > gen_initial
+
+    assert plugin.exclude_router(router) is True
+    assert observed[1] == ("unmount", gen_after_mount + 1, False)
+    assert plugin._components_generation == gen_after_mount + 1
+
+
+def test_router_on_unmount_reentrant_include_router_is_not_unbound() -> None:
+    remount_count = 0
+
+    class _ReentrantRouter(PluginRouter):
+        def on_unmount(self) -> None:
+            nonlocal remount_count
+            if remount_count == 0:
+                remount_count += 1
+                self.main_plugin.include_router(self)  # type: ignore[attr-defined]
+
+    plugin = NekoPluginBase(_DummyCtx())
+    router = _ReentrantRouter(name="reentrant")
+    plugin.include_router(router)
+
+    assert plugin.exclude_router(router) is True
+    assert remount_count == 1
+    assert router in plugin._routers
+    assert router.is_bound is True
+    assert router.main_plugin is plugin
+
+    # Second exclude succeeds normally without re-mounting and unbinds cleanly.
+    assert plugin.exclude_router(router) is True
+    assert router not in plugin._routers
+    assert router.is_bound is False
+
+
 # ---------------------------------------------------------------------------
 # Task #1.4: MessagePlaneTransport._publish() v2 push_message migration
 # ---------------------------------------------------------------------------
@@ -452,12 +565,23 @@ def test_bus_namespace_get_return_annotations_are_tightened(
     assert return_type is not object
 
     expected_list_type = bus_context.SdkBusList[record_cls]
+    expected_value_members = {
+        expected_list_type,
+        Ok[Any],
+        Err[Any],
+    }
     args = typing.get_args(return_type)
-    assert expected_list_type in args
-    assert any(
-        typing.get_origin(arg) is Awaitable and typing.get_args(arg) == (expected_list_type,)
-        for arg in args
-    )
+    assert expected_value_members.issubset(set(args))
+    assert any(typing.get_origin(arg) is Mapping for arg in args)
+
+    awaitable_args = [arg for arg in args if typing.get_origin(arg) is Awaitable]
+    assert len(awaitable_args) == 1
+    inner_args = typing.get_args(typing.get_args(awaitable_args[0])[0])
+    assert expected_value_members.issubset(set(inner_args))
+    assert any(typing.get_origin(arg) is Mapping for arg in inner_args)
+
+    wrap_hints = typing.get_type_hints(bus_cls._wrap_result)
+    assert wrap_hints["return"] is not object
 
 
 # ---------------------------------------------------------------------------
