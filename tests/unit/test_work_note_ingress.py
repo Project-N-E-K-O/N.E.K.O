@@ -473,6 +473,60 @@ async def test_confirmed_clipping_is_bound_to_one_live_target(desk, monkeypatch,
         await owner.aclose()
 
 
+@pytest.mark.parametrize("text,after", [
+    ("清除思路书签", None), ("帮我夹一下，第二稿", "第二稿"), ("取消这次书签提醒", "Next step: Compare drafts"),
+])
+@pytest.mark.parametrize("handoff", [True, False], ids=["returned", "same_window"])
+async def test_bookmark_confirmation_rechecks_control_after_focus_settings(desk, monkeypatch, text, after, handoff):
+    import asyncio
+
+    owner, _ = desk
+    manager = owner.manager
+    work = owner.component("work")
+    try:
+        body = "Next step: Compare drafts"
+        await send(owner, "/neko bookmark save " + body)
+        await send(owner, "/neko focus")
+        if work._pending is not None:
+            await work._pending
+        await send(owner, "/neko bookmark remind")
+        await send(owner, "/neko bookmark on-stuck")
+        item = work.timer.bookmark
+        reservation = item.reminder
+        assert item.on_stuck and reservation is not None
+        turns = manager.session.stream_text.await_count
+        _, answer = await propose(owner, text)
+        rendered = manager.render_chat_blocks.await_count
+
+        async def load_settings(**kwargs):
+            if handoff:
+                original = manager.websocket
+                manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="other")
+                await asyncio.sleep(0)
+                original._neko_action_scope = "renewed"
+                manager.websocket = original
+            return {}
+
+        read = AsyncMock(side_effect=load_settings)
+        monkeypatch.setattr(preferences, "aload_global_conversation_settings", read)
+        result = await answer()
+        read.assert_awaited_once()
+        if handoff:
+            assert result == "not_taken"
+            assert manager.render_chat_blocks.await_count == rendered
+            assert work.timer.bookmark is item and item.body == body
+            assert item.on_stuck and item.reminder == reservation
+            assert body in await send(owner, "/neko bookmark read")
+        else:
+            assert result == "applied"
+            assert not item.on_stuck and item.reminder is None
+            current = work.timer.bookmark
+            assert (current.body if current else None) == after
+        assert manager.session.stream_text.await_count == turns
+    finally:
+        await owner.aclose()
+
+
 async def test_clear_only_after_confirmed_request_and_manual_fallback(desk, monkeypatch):
     from main_logic.role_runtime import action_confirm
 
