@@ -70,11 +70,11 @@ async def project(tmp_path, monkeypatch, work_clock):
         await owner.aclose()
 
 
-async def answer_stage_offer(owner, choice="yes"):
+async def answer_stage_offer(owner, choice="yes") -> str | None:
     """Simulate the user's choice on the actual role-local card, if one was offered."""
     inbox = owner.component("action_confirmation")
     if inbox is None or inbox.pending is None:
-        return
+        return None
     await asyncio.sleep(0)
     card = inbox.pending
     assert card and card.delivered
