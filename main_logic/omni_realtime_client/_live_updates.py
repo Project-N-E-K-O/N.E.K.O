@@ -102,7 +102,12 @@ class LiveUpdates:
         self._audio_turn = self._caption_turn = None
 
     async def prime(self, text, *, announce=False):
-        """Wait for every matching server receipt, including the final spoken part."""
+        """Wait for matching receipts, including the last segment of an announcement.
+
+        Production announcements use an active receiver. Before handoff the
+        temporary reader accepts control frames only: output arriving before
+        its receipt fails the prime. Hot swaps therefore only prime silently.
+        """
         live = self.live
         if live.receiver is asyncio.current_task():
             # A receive callback cannot wait on its own event loop.

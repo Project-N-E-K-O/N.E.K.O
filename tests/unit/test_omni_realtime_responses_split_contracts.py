@@ -92,6 +92,7 @@ _EXPECTED_RESPONSE_MIXIN_METHODS = frozenset(
     {
         "get_conversation_turn_type",
         "_ensure_response_arbiter",
+        "_ensure_prime_context_lock",
         "prime_context",
         "create_response",
         "submit_external_text_turn",
