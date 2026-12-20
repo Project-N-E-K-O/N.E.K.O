@@ -1726,6 +1726,7 @@ class LifecycleMixin:
                 tool_definitions=_initial_tool_defs,
                 noise_reduction_enabled=nr_enabled,
             )
+            self._queue_music_record_for_voice()
             if getattr(new_session, "_is_gemini_duplex", False) is True:
                 from .asr_pipeline import duplex_asr_conflict
 
@@ -1733,7 +1734,6 @@ class LifecycleMixin:
                     await new_session.close()
                     return _START_LLM_INCOMPATIBLE_ASR
                 self._check_start_operation()
-            self._queue_music_record_for_voice()
             # Apply user's noise reduction preference to the AudioProcessor
             if hasattr(new_session, '_audio_processor') and new_session._audio_processor:
                 await new_session.set_audio_noise_reduction_enabled(nr_enabled)

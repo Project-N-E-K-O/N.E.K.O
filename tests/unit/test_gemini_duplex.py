@@ -860,3 +860,110 @@ async def test_duplex_stale_start_does_not_forward_config_status_to_recorder():
     host._send_voice_control_status = _send_voice_control_status.__get__(host)
     await notify_duplex_asr_conflict(host, still_current=lambda: True)
     host._send_to_voice_owner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "takeover", "expired", "removed", "replaced", "unknown", "new_turn", "stop", "disconnect",
+])
+async def test_duplex_receipt_at_handoff(monkeypatch, case):
+    """Change playback or registration after execution but before the socket write."""
+    socket = Socket()
+    client, _ = setup(monkeypatch, socket)
+    finished = asyncio.Event()
+    saved = {"saved": True, "document": "draft"}
+
+    async def save(call):
+        finished.set()
+        if case == "unknown":
+            from main_logic.role_runtime.plugin_call import unavailable
+            return unavailable(call, attempted=True)
+        return ToolResult(call.call_id, call.name, saved, expires_with_reply=case == "expired")
+
+    client.set_tools([ToolDefinition("save", "save a document")])
+    client.on_tool_call = AsyncMock(side_effect=save)
+    await client.connect("test")
+    conn = client.ws
+    event = SimpleNamespace(call_id="original", name="save", arguments={})
+    try:
+        conn.dialogue.transcript({"delta": "save", "start_ms": 0, "end_ms": 10}, user=True)
+        await conn.dialogue.commit_input()
+        async with conn.send_lock:
+            conn._function_call(event)
+            await asyncio.wait_for(finished.wait(), 1)
+            tasks = tuple(client._tool_tasks)
+            if case == "replaced":
+                client.set_tools([ToolDefinition("save", "new implementation")])
+            elif case in ("removed", "unknown"):
+                client.set_tools([])
+            else:
+                await client.cancel_for_audio_takeover()
+                if case == "new_turn":
+                    conn.dialogue.transcript({"delta": "next", "start_ms": 30, "end_ms": 40}, user=True)
+                elif case == "stop":
+                    await client.cancel_response()
+                elif case == "disconnect":
+                    conn.closing = True
+        await asyncio.gather(*tasks, return_exceptions=True)
+        conn._function_call(event)
+        await asyncio.sleep(0)
+        client.on_tool_call.assert_awaited_once()
+        if case in ("new_turn", "stop", "disconnect"):
+            assert not socket.sent
+            return
+        assert len(socket.sent) == 1
+        receipt = socket.sent[0]
+        assert receipt["call_id"] == event.call_id
+        assert receipt["is_error"] is (case == "unknown")
+        if case == "takeover":
+            assert conn.dialogue.muted and client._live_result_grace is None
+            assert receipt["result"] == saved
+        elif case == "unknown":
+            assert receipt["result"] == {"error": "plugin_outcome_unknown", "retry": False}
+        else:
+            assert receipt["result"] == {"status": "tool_returned", "result_withheld": True, "retry": False}
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["admission", "dispatch"])
+async def test_duplex_handoff_before_execution_blocks_action(monkeypatch, stage):
+    from main_logic.tool_calling import ToolRegistry
+
+    socket = Socket()
+    client, _ = setup(monkeypatch, socket)
+    save = Mock(return_value={"saved": True})
+    definition = ToolDefinition("save", "save a document", handler=save)
+    registry = ToolRegistry()
+    registry.register(definition)
+    client.set_tools([definition])
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def dispatch(call):
+        entered.set()
+        await release.wait()
+        return await registry.execute(call)
+
+    client.on_tool_call = dispatch
+    await client.connect("test")
+    conn = client.ws
+    try:
+        conn.dialogue.transcript({"delta": "save", "start_ms": 0, "end_ms": 10}, user=True)
+        if stage == "dispatch":
+            await conn.dialogue.commit_input()
+        conn._function_call(SimpleNamespace(call_id="queued", name="save", arguments={}))
+        if stage == "dispatch":
+            await asyncio.wait_for(entered.wait(), 1)
+        else:
+            await asyncio.sleep(0)
+        await client.cancel_for_audio_takeover()
+        release.set()
+        await asyncio.wait_for(until(lambda: socket.sent), 1)
+        assert not conn.dialogue.input_ready.is_set()
+        assert socket.sent[0]["is_error"] and socket.sent[0]["result"]["retry"] is False
+        assert entered.is_set() is (stage == "dispatch")
+        save.assert_not_called()
+    finally:
+        release.set()
+        await client.close()

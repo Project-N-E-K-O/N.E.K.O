@@ -63,6 +63,22 @@ def _same_tool(advertised, current):
     return same_handler and _argument_contract(advertised.parameters) == _argument_contract(current.parameters)
 
 
+def _tool_receipt(reply, *, withhold):
+    # Execution and disclosure are separate. A registration change cannot
+    # undo an action. Keep its outcome, but don't send withdrawn content.
+    result = reply.output if isinstance(reply.output, dict) else {"value": reply.output}
+    if withhold:
+        if not reply.is_error:
+            return False, {"status": "tool_returned", "result_withheld": True, "retry": False}
+        if result.get("error") == "plugin_outcome_unknown":
+            return True, {"error": "plugin_outcome_unknown", "retry": False}
+        return True, {"error": "tool outcome withheld", "retry": False}
+    # Never publish the executor's raw exception diagnostic.
+    if reply.is_error and reply.error_message and set(result) == {"error"}:
+        return True, {"error": "tool failed", "retry": False}
+    return reply.is_error, result
+
+
 def _settings(client):
     # Minimal is not a valid Duplex level. No search, camera or second judge.
     config = {"thinking_level": "low", "audio_config": {"input_stream": "audio/pcm;rate=16000"}}
@@ -219,17 +235,24 @@ class DuplexConnection:
         def valid():
             return self.current() and self.client._tool_task_owner_is_current(owner)
 
-        def allowed(candidate):
-            return (
-                candidate == name and valid() and not self.dialogue.muted and not self.tools_paused
-                and name in self.tools
-                and any(t.name == name and _same_tool(self.tools[name], t)
-                        for t in self.client._tool_definitions)
+        def registered():
+            return name in self.tools and any(
+                t.name == name and _same_tool(self.tools[name], t)
+                for t in self.client._tool_definitions
             )
 
-        failed, result = True, {"error": "tool unavailable"}
+        def allowed(candidate):
+            return (
+                candidate == name and valid() and not self.dialogue.muted
+                and not self.tools_paused and registered()
+            )
+
+        failed, result = True, {"error": "tool unavailable", "retry": False}
+        reply = None
+        never_ran = []
         timed_out = False
-        if (self.dialogue.user.parts or self.dialogue.admitting_input) and not self.tools_paused:
+        if (not self.dialogue.muted and not self.tools_paused
+                and (self.dialogue.user.parts or self.dialogue.admitting_input)):
             try:
                 async with asyncio.timeout(5):
                     await self.dialogue.input_ready.wait()
@@ -242,29 +265,21 @@ class DuplexConnection:
             args = {}
         if (not timed_out and allowed(name) and self.dialogue.recent.text() and isinstance(args, dict)
                 and self.client.on_tool_call is not None):
-            call = ToolCall(name=name, arguments=args, call_id=call_id, may_run=allowed)
+            call = ToolCall(name=name, arguments=args, call_id=call_id, may_run=allowed, never_ran=never_ran)
             reply = await self.client._execute_tool_call(call)
-            # Attached images are a separate channel. Their omission must
-            # not turn an executed action into an unavailable tool.
-            if allowed(name):
-                failed = reply.is_error
-                result = reply.output if isinstance(reply.output, dict) else {"value": reply.output}
-                # The executor can wrap a raw Python exception as its only
-                # error. Do not publish that diagnostic to the model.
-                if failed and reply.error_message and set(result) == {"error"}:
-                    result = {"error": "tool failed", "retry": False}
         async with self.send_lock:
             if not valid():
                 return
             if self.tools_paused:
                 failed, result = True, {"error": "tools paused after stop", "stop": True, "retry": False}
-            elif not allowed(name):
-                failed, result = True, {"error": "tool unavailable", "retry": False}
+            elif reply is not None and not never_ran:
+                expired = self.dialogue.muted and (reply.expires_with_reply or reply.screen_evidence)
+                failed, result = _tool_receipt(reply, withhold=expired or not registered())
             await self.socket.send({
                 "event_type": "function_result", "call_id": call_id,
                 "name": name, "is_error": failed, "result": result,
             })
-            if valid():
+            if valid() and not self.dialogue.muted:
                 self.client._note_live_result_sent()
 
     def _buffer(self, data):
@@ -382,15 +397,16 @@ class DuplexConnection:
         self.gap_bytes = self.queued_bytes = 0
 
     def interrupt(self, *, pause_tools=True):
-        # Only an explicit stop pauses tools until a fresh interaction.
-        # A temporary handoff still retires in-flight work, and must never
-        # unlock tools that were already paused.
         if pause_tools:
             self.tools_paused = True
+            self.client.note_user_turn_started()
+        else:
+            # Wake pending admissions before interrupt() clears the event.
+            # Muting blocks execution but leaves same-turn receipts alive.
+            self.dialogue.input_ready.set()
         self._clear_playback()
         self.streams.clear()
         self.dialogue.interrupt()
-        self.client.note_user_turn_started()
 
     async def close(self):
         self.closing = True
