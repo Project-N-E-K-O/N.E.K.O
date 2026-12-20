@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextvars import ContextVar
 
@@ -63,6 +64,11 @@ async def dispatch_task(manager, body):
             # return the original uncertain response so the caller can query it.
             outcome = "unknown"
         return data, sent
+    except asyncio.CancelledError:
+        # Once the POST starts, cancellation gives us no delivery verdict.
+        # Keep the same short replay guard as a lost receipt.
+        outcome = "unknown"
+        raise
     finally:
         ticket.finish(outcome)
 

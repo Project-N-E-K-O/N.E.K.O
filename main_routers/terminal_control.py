@@ -504,6 +504,11 @@ def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
         message_type = payload.get("type")
         if not _is_mirrored_type(message_type):
             return
+        if message_type == "nekopower_question":
+            from main_logic.role_runtime import action_confirm
+
+            if action_confirm.is_task_id(payload.get("task_id")):
+                return  # A turn-local role decision belongs to the controller alone.
         if message_type == "catgirl_switched":
             _on_character_switch(roster, payload)
         elif message_type == "reload_page":

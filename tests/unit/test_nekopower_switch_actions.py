@@ -1,16 +1,17 @@
 """NekoPower confirmation races at the real card, panel and receipt entrypoints."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx2 as httpx
 import pytest
 
-from config.prompts.prompts_nekopower_enable import ENABLE_REPORT_FAILED, ENABLE_FAILURE_REASONS
+from config.prompts.prompts_nekopower_enable import ENABLE_REPORT_EXPIRED, ENABLE_REPORT_FAILED, ENABLE_FAILURE_REASONS
 from main_logic import nekopower_enable as cards
 from main_logic.core.tool_calling import ToolCallingMixin
-from main_routers import agent_router as router
+from main_routers import agent_router as router, terminal_control
 
 pytestmark = pytest.mark.unit
 
@@ -112,6 +113,87 @@ async def test_reload_during_confirmation_needs_a_fresh_question(switches, phase
     assert await a.ask() != question
 
 
+@pytest.mark.parametrize("first", ["refresh", "click", "timer"])
+async def test_elapsed_card_closes_and_reports_once_whichever_observes_it_first(switches, first, monkeypatch):
+    a, b, post = switches
+    question = await a.ask()
+    timer = a.tasks[0]
+    if first != "timer":
+        # The original deadline task is already asleep when the page notices.
+        await asyncio.sleep(0)
+    monkeypatch.setattr(cards, "CARD_SECONDS", 0)
+    if first == "refresh":
+        assert (await router.proxy_questions(local_only=True))["questions"] == []
+    elif first == "click":
+        assert (await a.agree(question)).status_code == 409
+    await asyncio.wait_for(timer, 1)
+    assert (await a.agree(question)).status_code == 409
+    assert cards.waiting_rows() == []
+    assert [call.args[0] for call in a.websocket.send_json.await_args_list[1:]] == [cards.closed_frame("A", question)]
+    assert [report["summary"] for report in a.reports] == [ENABLE_REPORT_EXPIRED["zh"]]
+    assert not b.reports
+    post.assert_not_awaited()
+
+
+@pytest.mark.parametrize("during_close", ["reload", "new_question"])
+async def test_expiry_rechecks_before_reporting_to_the_original_role(switches, during_close):
+    a, _, post = switches
+    old = await a.ask()
+    fresh = None
+
+    async def close(frame):
+        nonlocal fresh
+        if frame["question"] is None:
+            if during_close == "reload":
+                a._reload_generation = 1
+            else:
+                fresh = await a.ask()
+
+    a.websocket.send_json.side_effect = close
+    cards._states["A"].card.at -= cards.CARD_SECONDS
+    await asyncio.wait_for(a.tasks[0], 1)
+    assert a.websocket.send_json.await_args_list[1].args[0] == cards.closed_frame("A", old)
+    assert not a.reports
+    assert cards.waiting_card("A") == fresh
+    post.assert_not_awaited()
+
+
+async def test_reload_seen_by_refresh_closes_original_card_on_controller_and_reader(switches):
+    a, b, post = switches
+    controller = a.websocket.send_json
+    mirrored = []
+    received = asyncio.Event()
+
+    async def read(text):
+        frame = json.loads(text)
+        if frame["type"] == "nekopower_question":
+            mirrored.append(frame)
+            if frame["question"] is None:
+                received.set()
+
+    reader = SimpleNamespace(send_text=read)
+    roster = dict(session_id_map={}, session_manager={"A": a})
+    terminal_control.reset_for_tests()
+    try:
+        terminal_control.admit("A", a.websocket, 1, **roster)
+        terminal_control.admit("A", reader, 2, **roster)
+        old = await a.ask()
+        a._reload_generation = 1
+        assert (await router.proxy_questions(local_only=True))["questions"] == []
+        assert cards.card_frame("A") is None
+        assert (await a.agree(old)).status_code == 409
+        fresh = await a.ask()
+        await asyncio.wait_for(received.wait(), 1)
+        closed = cards.closed_frame("A", old)
+        assert [frame for frame in mirrored if frame["question"] is None] == [closed]
+        assert [call.args[0] for call in controller.await_args_list if call.args[0]["question"] is None] == [closed]
+        assert cards.waiting_card("A") == fresh != old
+        assert not a.reports and not b.reports
+        post.assert_not_awaited()
+    finally:
+        terminal_control.reset_for_tests()
+
+
 async def test_repeated_click_sends_once_and_reports_only_a_real_success(switches):
     a, _, post = switches
     question = await a.ask()
@@ -120,6 +202,8 @@ async def test_repeated_click_sends_once_and_reports_only_a_real_success(switche
     assert (await a.agree(question)).status_code == 409
     post.assert_awaited_once()
     await a.tasks[-1]
+    await asyncio.wait_for(a.tasks[0], 1)
+    assert a.websocket.send_json.await_count == 2
     assert a.agent_flags["agent_enabled"]
     a.renew_session_now.assert_awaited_once()
     assert len(a.reports) == 1
@@ -156,6 +240,9 @@ async def test_opted_in_role_rejects_swapped_session_without_reload(switches, mo
         a.session = object()
         assert (await a.agree(question)).status_code == 409
         post.assert_not_awaited()
+        await asyncio.wait_for(a.tasks[0], 1)
+        assert a.websocket.send_json.await_args.args[0] == cards.closed_frame("A", question)
+        assert not a.reports
         assert (await a.agree(await a.ask()))["outcome"] == cards.ACCEPTED
         assert a._role_runtime.component("actions") is not None
     finally:

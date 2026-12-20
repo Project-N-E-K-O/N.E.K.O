@@ -711,9 +711,12 @@ class ToolCallingMixin:
             return {"output": _loc(ENABLE_COOLDOWN, lang).format(minutes=minutes), "is_error": True}
         if outcome == nekopower_enable.WAITING:
             return {"output": _loc(ENABLE_WAITING, lang), "is_error": True}
+        card = nekopower_enable.confirmation(self.lanlan_name, question_id)
+        if card is None:
+            return {"output": _loc(ENABLE_UNAVAILABLE, lang), "is_error": True}
         sent = False
         try:
-            await websocket.send_json(nekopower_enable.card_frame(self.lanlan_name))
+            await websocket.send_json(card.frame())
             sent = True
         except Exception as e:
             logger.warning("[%s] enable_nekopower: card not sent: %s", self.lanlan_name, type(e).__name__)
@@ -722,27 +725,32 @@ class ToolCallingMixin:
             if not sent:
                 # Taken down whatever stopped the sending, a cancelled tool call too (the user
                 # speaking over her): a card left up with no expiry would block her for good.
-                nekopower_enable.withdraw(self.lanlan_name, question_id)
-        self._fire_task(self._expire_enable_nekopower_card(question_id))
+                nekopower_enable.withdraw(card.lanlan_name, question_id)
+        self._fire_task(self._expire_enable_nekopower_card(card, websocket))
         return _loc(ENABLE_ASKED, lang)
 
-    async def _close_enable_nekopower_card(self, question_id: str) -> None:
-        """Take the card down on the page (every window of it): answered, expired, or no longer needed."""
-        websocket = getattr(self, "websocket", None)
+    async def _close_enable_nekopower_card(self, question_id: str, *, name=None, original=None) -> None:
+        """One frame on the controller is mirrored to all read-only displays."""
+        name = name or self.lanlan_name
+        websocket = getattr(self, "websocket", None) if self.lanlan_name == name else None
+        if websocket is None:
+            websocket = original
         if websocket is None:
             return
         try:
-            await websocket.send_json(nekopower_enable.closed_frame(self.lanlan_name, question_id))
+            await websocket.send_json(nekopower_enable.closed_frame(name, question_id))
         except Exception as e:
             # The page is gone: it reads the cards that wait when it comes back (/api/agent/questions).
             logger.debug("[%s] enable_nekopower: card not taken down on the page: %s", self.lanlan_name, type(e).__name__)
 
-    async def _expire_enable_nekopower_card(self, question_id: str) -> None:
-        await asyncio.sleep(nekopower_enable.CARD_SECONDS)
-        if nekopower_enable.withdraw(self.lanlan_name, question_id) is None:
+    async def _expire_enable_nekopower_card(self, card, websocket) -> None:
+        if not await card.wait_for_expiry():
             return
-        await self._close_enable_nekopower_card(question_id)
-        self._report_enable_nekopower(_loc(ENABLE_REPORT_EXPIRED, self._enable_nekopower_lang()))
+        await self._close_enable_nekopower_card(card.question_id, name=card.lanlan_name, original=websocket)
+        # The report says two full minutes passed and the switch is still off.
+        # A reload or replacement question during the send must not inherit it.
+        if self.lanlan_name == card.lanlan_name and card.can_report_expiry() and not self._nekopower_master_on():
+            self._report_enable_nekopower(_loc(ENABLE_REPORT_EXPIRED, self._enable_nekopower_lang()))
 
     def _report_enable_nekopower(self, text: str, note: str = "") -> None:
         """Hand her a report; what the user typed beside a click (``note``) goes with it."""

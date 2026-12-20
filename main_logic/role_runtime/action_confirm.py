@@ -49,6 +49,10 @@ class _Question:
         self.name = manager.lanlan_name
         self.language = getattr(manager, "user_language", None)
         self.controller = manager.websocket
+        # Per-page routing identity already used by the terminal roster. A
+        # duplicated tab can share tid, but gets its own pid.
+        params = getattr(self.controller, "query_params", None)
+        self.terminal_pid = params.get("pid", "") if isinstance(params, Mapping) else ""
         self.session = manager.session
         self.task_id = _PREFIX + uuid4().hex
         self.id = uuid4().hex
@@ -78,6 +82,7 @@ class _Question:
             question_id=self.id,
             title=self.name,
             lanlan_name=self.name,
+            terminal_pid=self.terminal_pid,
             question=None if closed else {
                 "id": self.id, "kind": "confirmation", "title_key": "common.confirm",
                 "question": self.question,
@@ -164,16 +169,18 @@ def _waiting(card: _Question, managers) -> bool:
     return not card.closed.is_set()
 
 
-def waiting_rows(managers) -> list[dict]:
+def waiting_rows(managers, *, terminal_pid: str = "") -> list[dict]:
     # Include a frame still being written. Otherwise reconnect sync closes a
     # question already visible to the page before its write completes.
-    return [card.frame() for card in list(_open.values()) if _waiting(card, managers)]
+    return [card.frame() for card in list(_open.values())
+            if card.terminal_pid == terminal_pid and _waiting(card, managers)]
 
 
-async def answer(task_id: str, payload: dict, managers) -> str:
+async def answer(task_id: str, payload: dict, managers, *, terminal_pid: str = "") -> str:
     """Take the exact click once. No request text, arguments or retargeting."""
     card = _open.get(task_id)
-    if card is None or payload.get("question_id") != card.id or not _waiting(card, managers):
+    if (card is None or card.terminal_pid != terminal_pid
+            or payload.get("question_id") != card.id or not _waiting(card, managers)):
         return "not_taken"
     if not card.delivered:
         return "approval_conflict"
@@ -186,7 +193,9 @@ async def answer(task_id: str, payload: dict, managers) -> str:
     if choice == "no":
         return "declined"
     await card.job
-    if managers.get(card.name) is not card.manager or not card.same_target():
+    # The close frame may have taken the rest of the confirmation window.
+    if (card.job.get_loop().time() >= card.deadline
+            or managers.get(card.name) is not card.manager or not card.same_target()):
         return "not_taken"
     try:
         return "applied" if await card.callback() is True else "not_taken"

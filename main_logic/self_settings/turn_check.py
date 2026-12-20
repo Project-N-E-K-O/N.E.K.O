@@ -188,6 +188,47 @@ def _is_same_live_conversation(
     return True
 
 
+def _pending_promise_check(mgr: Any, conversation_id: str) -> Callable[[], bool]:
+    """Keep pre-dispatch work across a completed provider renewal, never a new start.
+
+    The caller still checks the live manager and conversation ID. Dispatch and
+    confirmation acquire their own session tickets, which cannot be transferred.
+    """
+    ticket = actions.capture(mgr, "self_settings", scope="session")
+    owner = ticket.owner
+    generation = getattr(mgr, "_session_generation", None)
+    if owner is None or generation is None or not conversation_id:
+        return ticket.current
+
+    previous_swap = getattr(mgr, "final_swap_task", None)
+    if previous_swap is not None and not previous_swap.done():
+        # A renewal already in flight can finish during the judge or extractor.
+        previous_swap = None
+
+    def current() -> bool:
+        nonlocal ticket, previous_swap
+        if generation != getattr(mgr, "_session_generation", None):
+            return False
+        if ticket.current():
+            return True
+        # As in SessionRenewalCoordinator, a changed client alone is insufficient.
+        swap = getattr(mgr, "final_swap_task", None)
+        if not (
+            owner.current() and owner.reload_generation == ticket.generation
+            and getattr(mgr, "session", None) is not None
+            and swap is not None and swap is not previous_swap
+            and swap.done() and not swap.cancelled() and swap.exception() is None
+        ):
+            return False
+        # Consume this promotion once. Subsequent checks must match the new
+        # client, even while the host retains the completed task.
+        previous_swap = swap
+        ticket = actions.capture(mgr, "self_settings", scope="session")
+        return ticket.current()
+
+    return current
+
+
 def _has_waiting_card_for_setting(lanlan_name: str, setting_key: str) -> bool:
     """Return whether a non-expired pending confirmation card already exists for ``(lanlan_name, setting_key)``."""
     target_name = lanlan_name or ""
@@ -542,12 +583,10 @@ async def handle_self_settings_turn_check(
         )
         return outcome
 
-    # Ordinary conversation can continue while a promise is checked. A replacement
-    # session, even on the same manager, cannot inherit its pending writes.
-    promise = actions.capture(mgr, "self_settings", scope="session") if verdict == "promised" else None
+    promise_current = _pending_promise_check(mgr, effective_conversation_id) if verdict == "promised" else None
 
     def _abort_if_stale() -> bool:
-        if promise is not None and not promise.current():
+        if promise_current is not None and not promise_current():
             return True
         if float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
             return True
@@ -1325,7 +1364,7 @@ async def run_local_self_settings_turn_check(
     resolve_mgr = session_manager_getter or _default_session_manager_getter
     start_mgr = resolve_mgr(lanlan_name)
     start_cid = str(conversation_id or "").strip() or (get_live_conversation_id(start_mgr) or "")
-    pending = actions.capture(start_mgr, "self_settings", scope="session") if settings_gate else None
+    promise_current = _pending_promise_check(start_mgr, start_cid) if settings_gate else None
     has_initial_gen = (
         isinstance(initial_write_generation, int)
         and not isinstance(initial_write_generation, bool)
@@ -1420,8 +1459,8 @@ async def run_local_self_settings_turn_check(
         )
         return outcome
 
-    if verdict.kind == "promised" and pending is not None and (
-        resolve_mgr(lanlan_name) is not start_mgr or not pending.current()
+    if verdict.kind == "promised" and promise_current is not None and (
+        resolve_mgr(lanlan_name) is not start_mgr or not promise_current()
     ):
         return SelfSettingsTurnCheckOutcome(
             verdict=verdict.kind, reason="stale", model_calls=verdict.model_calls, aborted_stale=True,

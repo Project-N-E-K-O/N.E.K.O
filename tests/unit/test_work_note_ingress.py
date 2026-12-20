@@ -112,11 +112,12 @@ async def test_cancelled_flush_keeps_only_the_suffix_after_bookmark_save(desk, m
         await owner.aclose()
 
 
-@pytest.mark.parametrize("text,keep_note", [
-    ("取消这次书签提醒", False), ("先别提示了", False),
-    ("我换任务了", True), ("取消卡点提醒", True),
+@pytest.mark.parametrize("text,choice,keep_note", [
+    ("取消这次书签提醒", "yes", False), ("先别提示了", "yes", False),
+    ("我换任务了", "yes", False), ("我换任务了", "no", True),
+    ("我换任务了", "late", True), ("取消卡点提醒", "yes", True),
 ])
-async def test_bookmark_cancel_during_translation_keeps_focus_alert(desk, monkeypatch, text, keep_note):
+async def test_bookmark_cancel_during_translation_keeps_focus_alert(desk, monkeypatch, text, choice, keep_note):
     import asyncio
 
     owner, now = desk
@@ -127,14 +128,14 @@ async def test_bookmark_cancel_during_translation_keeps_focus_alert(desk, monkey
         await work._pending
     assert "专注" in await send(owner, "/neko bookmark remind")
     to_thread = asyncio.to_thread
+    answer = None
 
     async def translate(fn, *args, **kwargs):
+        nonlocal answer
         if fn is install_work.work_note._reply and args[1] == "return":
-            if text == "我换任务了":
-                await send(owner, text)
-            else:
-                _, answer = await propose(owner, text)
-                assert await answer() == "applied"
+            _, answer = await propose(owner, text)
+            if choice != "late":
+                assert await answer(choice) == ("applied" if choice == "yes" else "declined")
         return await to_thread(fn, *args, **kwargs)
 
     monkeypatch.setattr(asyncio, "to_thread", translate)
@@ -146,7 +147,64 @@ async def test_bookmark_cancel_during_translation_keeps_focus_alert(desk, monkey
         if keep_note:
             expected += "\n回来时可以从思路书签接着做。"
         owner.manager.send_status.assert_awaited_once_with(expected)
+        if choice == "late":
+            assert await answer() == "not_taken"
         assert "Compare results" in await send(owner, "/neko bookmark read")
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("text,choice", [
+    ("我换任务了", "yes"), ("这个任务完成了", "no"), ("I switched tasks.", "interrupt"),
+])
+async def test_task_update_stays_in_chat_and_only_offers_to_cancel_reminders(desk, text, choice):
+    owner, _ = desk
+    manager = owner.manager
+    work = owner.component("work")
+    try:
+        await send(owner, "/neko bookmark save Next step: Compare private drafts")
+        await send(owner, "/neko bookmark on-stuck")
+        item = work.timer.bookmark
+        question, answer = await propose(owner, text)
+        assert "取消" in question and "private drafts" not in question
+        manager.session.stream_text.assert_awaited_once()
+        assert item.on_stuck and not item.dismissed
+        if choice == "interrupt":
+            await send(owner, "我先看一下新稿")
+            assert await answer() == "not_taken"
+        else:
+            assert await answer(choice) == ("applied" if choice == "yes" else "declined")
+        assert work.timer.bookmark is item and not item.dismissed
+        assert item.on_stuck is (choice != "yes")
+        result = await send(owner, "我卡住了")
+        if choice == "yes":
+            assert result is None and manager.session.stream_text.await_count == 2
+        else:
+            assert "Compare private drafts" in result
+        assert "Compare private drafts" in await send(owner, "/neko bookmark read")
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("case", ["no_reservation", "disabled", "unavailable", "quote"])
+async def test_task_update_never_claims_chat_or_cancels_without_an_answer(desk, monkeypatch, case):
+    from main_logic.role_runtime import action_confirm
+
+    owner, _ = desk
+    manager = owner.manager
+    try:
+        await send(owner, "/neko bookmark save Next step: Compare drafts")
+        if case != "no_reservation":
+            await send(owner, "/neko bookmark on-stuck")
+        if case == "disabled":
+            monkeypatch.setenv("NEKO_FOCUS_TIMER", "0")
+        if case == "unavailable":
+            monkeypatch.setattr(action_confirm, "offer", lambda *args, **kwargs: False)
+        text = "请帮我翻译“我换任务了”" if case == "quote" else "我换任务了"
+        assert await send(owner, text) is None
+        manager.session.stream_text.assert_awaited_once()
+        assert not action_confirm.pending(owner)
+        assert owner.component("work").timer.bookmark.on_stuck is (case != "no_reservation")
     finally:
         await owner.aclose()
 

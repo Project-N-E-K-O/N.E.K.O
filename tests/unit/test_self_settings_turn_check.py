@@ -6571,6 +6571,93 @@ async def test_role_settings_cancelled_before_commit_releases_request(action_env
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["judge", "extract", "write"])
+@pytest.mark.parametrize("transition", ["renew", "replace", "restart", "reload"])
+async def test_role_settings_pending_promise_survives_only_host_renewal(
+    action_env, monkeypatch, phase, transition,
+):
+    from utils.turn_check import TurnVerdict
+
+    env = action_env
+    mgr = env.mgr
+    mgr.conversation_id = ""
+    mgr._session_generation = 1
+    mgr._turn_context_conversation_started_at = mgr.session_start_time = datetime(2026, 1, 1)
+    original = ss_turn_check.get_live_conversation_id(mgr)
+    loop = asyncio.get_running_loop()
+    mgr.final_swap_task = loop.create_future()
+    if transition != "renew" or phase != "judge":
+        # A previous completed renewal cannot explain a later bare replacement.
+        mgr.final_swap_task.set_result(None)
+
+    def replace_session():
+        mgr.session = object()
+        if transition == "replace":
+            return
+        mgr.session_start_time = datetime(2026, 1, 1, 0, 1)
+        if mgr.final_swap_task.done():
+            mgr.final_swap_task = loop.create_future()
+        mgr.final_swap_task.set_result(None)
+        if transition == "restart":
+            mgr._session_generation += 1
+            mgr._turn_context_conversation_started_at = mgr.session_start_time
+            # Even an explicit ID reused by the new start cannot transfer the promise.
+            mgr.conversation_id = original
+        if transition == "reload":
+            mgr._reload_generation = 1
+        assert ss_turn_check.get_live_conversation_id(mgr) == original
+
+    async def judge(*args):
+        if phase == "judge":
+            replace_session()
+        return TurnVerdict(
+            kind="promised", task="enable subtitles", model_calls=1, scope="settings", raw_scope="settings",
+        )
+
+    def extract(kwargs):
+        if phase == "extract":
+            replace_session()
+        return {
+            "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+        }, "", False, kwargs["raw_user_text"]
+
+    original_apply = service._apply_setting_mutation
+
+    async def apply(*args, **kwargs):
+        if phase == "write":
+            replace_session()
+        return await original_apply(*args, **kwargs)
+
+    monkeypatch.setattr(ss_turn_check, "judge_turn_with_llm", judge)
+    monkeypatch.setattr(service, "_apply_setting_mutation", apply)
+    _mock_extractor_llm(monkeypatch, extract)
+    outcome = await ss_turn_check.run_local_self_settings_turn_check(
+        lanlan_name="Lan", user_text="enable subtitles", reply_text="I will enable subtitles",
+        llm=object(), ledger=env.ledger, config_manager=env.cm,
+    )
+    applied = transition == "renew" and phase != "write"
+    assert outcome.aborted_stale is not applied
+    assert outcome.action == ("applied" if applied else "")
+    assert len(await env.ledger.list_changes()) == int(applied)
+    assert len(mgr.passive_callbacks) == int(applied)
+    assert not mgr.proactive_callbacks
+
+
+@pytest.mark.asyncio
+async def test_role_settings_one_renewal_cannot_transfer_a_promise_twice(action_env):
+    mgr = action_env.mgr
+    mgr._session_generation = 1
+    current = ss_turn_check._pending_promise_check(mgr, mgr.conversation_id)
+    mgr.session = object()
+    mgr.final_swap_task = asyncio.get_running_loop().create_future()
+    mgr.final_swap_task.set_result(None)
+    assert current()
+    assert current()
+    mgr.session = object()
+    assert not current()
+
+
+@pytest.mark.asyncio
 async def test_role_settings_sidecar_rechecks_session_after_extraction(action_env, monkeypatch):
     env = action_env
 
