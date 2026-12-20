@@ -88,6 +88,25 @@ def test_reload_page_notice_code_distinguishes_character_settings():
 
 
 @pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reload_notice_sends_localized_message_only_to_connected_page():
+    from starlette.websockets import WebSocketState
+    from main_routers.characters_router.notify import send_reload_page_notice
+
+    socket = SimpleNamespace(client_state=WebSocketState.CONNECTED, send_text=AsyncMock())
+    session = SimpleNamespace(websocket=socket)
+    message = "設定を更新しました"
+    assert await send_reload_page_notice(session, message, message_code="RELOAD_PAGE_PERSONA")
+    socket.client_state = WebSocketState.DISCONNECTED
+    assert not await send_reload_page_notice(session, message)
+    socket.send_text.assert_awaited_once()
+    frame = json.loads(socket.send_text.await_args.args[0])
+    assert list(frame) == ["type", "message"]
+    assert frame["type"] == "reload_page"
+    assert json.loads(frame["message"]) == {"code": "RELOAD_PAGE_PERSONA", "details": {"message": message}}
+
+
+@pytest.mark.unit
 def test_get_character_data_uses_persona_override_in_runtime_view():
     # Archived preset IDs resolve their full prompt again while retaining the stored profile.
 

@@ -46,6 +46,7 @@ from config.visit_settings import (
     VISIT_LLM_ERROR_FINALIZE_COUNT,
     VISIT_STREAM_DELTAS,
 )
+from config.ws_events import WsEventType
 from services.visit.host import HostBinding
 from services.visit.runtime.room import LineRef, ReplyPlan
 from services.visit.sanitize import (
@@ -515,12 +516,12 @@ class TalkMixin:
             self.kick()
         ad_side, ad_kind = decode_addressee(h.ad)
         # Local chunks / full lines / speech stops use the same ordered display queue as the peer, preventing full lines preceding stale chunks.
-        self._post_display({
-            "type": "visit_line_delta", "visit_id": self.visit_id, "line_id": h.ln, "i": piece.index,
-            "lp": h.lp, "text": defang_markdown_media(piece.text),
-            "speaker": self.speaker_payload(self.side, "cat"), "addressee": {"side": ad_side, "kind": ad_kind},
-            "goodbye": h.wu, "ts": self.wall(), "paced": piece.paced,
-        }, droppable=True)
+        self._post_display(WsEventType.VISIT_LINE_DELTA.frame(
+            visit_id=self.visit_id, line_id=h.ln, i=piece.index,
+            lp=h.lp, text=defang_markdown_media(piece.text),
+            speaker=self.speaker_payload(self.side, "cat"), addressee={"side": ad_side, "kind": ad_kind},
+            goodbye=h.wu, ts=self.wall(), paced=piece.paced,
+        ), droppable=True)
 
     def _final_payload(self, h: Any, text: str, *, truncated: bool, reason: Optional[str], tail_ms: int) -> dict:
         payload = {
@@ -631,10 +632,10 @@ class TalkMixin:
         if reason in LINE_ABORT_REASONS:
             self._send_lossy({"t": "line_abort", "v": 1, "ln": h.ln, "lp": h.lp,
                               "i_done": self.outbox.line_i_done(h.ln), "reason": reason})
-            self._post_display({
-                "type": "visit_line_abort", "visit_id": self.visit_id, "line_id": h.ln,
-                "i_done": self.outbox.line_i_done(h.ln), "reason": reason, "ts": self.wall(),
-            })
+            self._post_display(WsEventType.VISIT_LINE_ABORT.frame(
+                visit_id=self.visit_id, line_id=h.ln,
+                i_done=self.outbox.line_i_done(h.ln), reason=reason, ts=self.wall(),
+            ))
         line.speaker.interrupt(reason)
 
     async def close_current_line(self, reason: str) -> None:

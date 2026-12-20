@@ -60,6 +60,7 @@ from utils.decision_client.workspace import (
 from utils.voice_config import read_legacy_voice_id
 from config.api_profiles import ASSIST_WORKSPACE_HOST_FIELDS, TTS_KEY_BOOK_FIELDS
 from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
+from config.ws_events import WsEventType
 
 
 # Absent-field marker (a stored value may be None).
@@ -1375,10 +1376,9 @@ async def update_core_config(request: Request):
             (name, mgr, getattr(mgr, "session", None))
             for name, mgr in session_manager.items()
         ]
-        reload_payload = json.dumps({
-            "type": "reload_page",
-            "message": "API配置已更新，页面即将刷新"
-        })
+        reload_payload = json.dumps(WsEventType.RELOAD_PAGE.frame(
+            message="API配置已更新，页面即将刷新",
+        ))
 
         async def _notify(lanlan_name, mgr):
             if not (mgr.is_active and mgr.websocket):

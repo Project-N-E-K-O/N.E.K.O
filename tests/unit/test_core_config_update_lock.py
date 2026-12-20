@@ -11,6 +11,7 @@ import asyncio
 import json
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -451,6 +452,30 @@ def _stub_powerful_migration(monkeypatch, *, block: bool):
 def _assert_core_api_applied(saved):
     assert saved["coreApiKey"] == "new-key"
     assert saved["unrelated"] == {"nested": "keep"}
+
+
+@pytest.mark.asyncio
+async def test_core_api_reload_notifies_active_page_and_ends_only_the_previous_session(
+    config_manager, core_config_router, monkeypatch
+):
+    previous = object()
+    active = SimpleNamespace(is_active=True, session=previous, end_session=AsyncMock())
+    inactive = SimpleNamespace(is_active=False, session=object(), websocket=AsyncMock(), end_session=AsyncMock())
+    frames = []
+
+    async def reconnect_on_reload(payload):
+        frames.append(json.loads(payload))
+        active.session = object()
+
+    active.websocket = SimpleNamespace(send_text=reconnect_on_reload)
+    monkeypatch.setattr(core_config_router, "get_session_manager", lambda: {"A": active, "B": inactive})
+    result = await core_config_router.update_core_config(_FakeRequest(CORE_API_PAYLOAD))
+
+    assert result["success"] and result["sessions_ended"] == 1
+    assert frames == [{"type": "reload_page", "message": "API配置已更新，页面即将刷新"}]
+    active.end_session.assert_awaited_once_with(by_server=True, expected_session=previous)
+    inactive.websocket.send_text.assert_not_awaited()
+    inactive.end_session.assert_not_awaited()
 
 
 @pytest.mark.asyncio
