@@ -2049,6 +2049,9 @@ _LOST_STANDBY = {
     "local_service": lambda service, pid, _pdir: _change_meta(service, pid, service={"enabled": True}),
     "always_active": lambda service, pid, _pdir: _change_meta(service, pid, runtime_activation="always"),
     "no_entry_preview": lambda service, pid, _pdir: _change_meta(service, pid, entries_preview=[]),
+    "tsx_panel": lambda service, pid, _pdir: _change_meta(
+        service, pid, plugin_ui={"enabled": True, "panel": [{"id": "main", "mode": "hosted-tsx", "available": True}]}
+    ),
 }
 
 
