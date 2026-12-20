@@ -330,6 +330,12 @@ export function _dryRunNekoCatMindSleepFeedbackProvider(actionId?: any, context:
 export function _dryRunNekoCatMindActionProvider(actionId?: any, context: any = {}) {
     if (actionId && typeof actionId === 'object') { context = actionId; actionId = context.actionId; }
     const normalizedActionId = typeof actionId === 'string' ? actionId : '';
+    if ((normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING
+        || normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_NAP_FEEDBACK
+        || normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_SLEEP_FEEDBACK)
+        && window.nekoActions && !window.nekoActions.capture('ambient').allowed()) {
+        return _makeNekoCatMindProviderDecision(false, 'ambient_audio_unavailable');
+    }
     const resourceCapability = _getNekoCatActionResourceCapability(normalizedActionId);
     if (!resourceCapability.available) {
         return _attachNekoCatMindProviderDiagnostics(normalizedActionId,

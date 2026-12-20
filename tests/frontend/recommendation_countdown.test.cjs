@@ -10,7 +10,7 @@ const source = flatDomainScript('static/app/app-recommendations.js');
 const id = '19f3bbca-a275-43d4-923d-1b2ceee91943';
 const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
 
-function surface(t, hub = new Set(), server = new Map()) {
+function surface(t, hub = new Set(), server = new Map(), { deferOffer = false } = {}) {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window, messages = new Map(), timers = new Map(), calls = [], plays = [], cardChoices = [];
     let now = 100000, next = 0, hidden = false, failing = false, cardChoiceStatus = 200;
@@ -26,9 +26,14 @@ function surface(t, hub = new Set(), server = new Map()) {
         updateMessage: (key, patch) => Object.assign(messages.get(key), patch) };
     w.__nekoMirrorChatUpdate = (host, messageId, patch) => {
         host.updateMessage(messageId, patch);
-        for (const peer of hub) if (peer !== w) peer.queueMicrotask(() => peer.dispatchEvent(new peer.CustomEvent('neko:chat-mirror', {
-            detail: { type: 'update', messageId, patch: JSON.parse(JSON.stringify(patch)) }
-        })));
+        for (const peer of hub) if (peer !== w) peer.queueMicrotask(() => {
+            // The real host applies the serialized patch before notifying the controller.
+            const mirrored = JSON.parse(JSON.stringify(patch));
+            peer.reactChatWindowHost.updateMessage(messageId, mirrored);
+            peer.dispatchEvent(new peer.CustomEvent('neko:chat-mirror', {
+                detail: { type: 'update', messageId, patch: mirrored }
+            }));
+        });
     };
     w.fetch = async (url, init) => {
         if (String(url).endsWith('/api/proactive/music_card_decision')) {
@@ -44,14 +49,15 @@ function surface(t, hub = new Set(), server = new Map()) {
     w.dispatchMusicPlayDetailed = async (track, options) => { plays.push({ track, options }); return { ok: true }; };
     hub.add(w);
     w.eval(source);
-    w.nekoMusicRecommendations.offer({ id, state: 'pending', expires_at: 1900,
+    const offer = () => w.nekoMusicRecommendations.offer({ id, state: 'pending', expires_at: 1900,
         track: { name: 'Song', artist: 'Artist', url: 'https://example.com/song.mp3', cover: '' } });
+    if (!deferOffer) offer();
     const message = () => messages.values().next().value;
     const action = (name, kind) => w.dispatchEvent(new w.CustomEvent('react-chat-window:action', {
         detail: { message: message(), action: { action: name, payload: { recommendationId: id, kind } } }
     }));
     t.after(() => { w.dispatchEvent(new w.Event('pagehide')); hub.delete(w); timers.clear(); w.close(); });
-    return { w, calls, plays, timers, message, cardChoices,
+    return { w, calls, plays, timers, message, cardChoices, offer,
         show: () => action('music_recommendation_shown'),
         choose: kind => action('music_recommendation_decision', kind),
         fail: value => { failing = value; },
@@ -251,4 +257,70 @@ test('a rejected card choice report is sent again on the next click', async t =>
     assert.deepEqual(s.cardChoices.map(choice => choice.decision), ['skipped', 'skipped']);
     s.choose('skipped'); await settle();
     assert.equal(s.cardChoices.length, 2, 'a delivered report is not repeated');
+});
+
+test('stop retires in-flight music offers only, without blocking the next request', async t => {
+    const s = surface(t, undefined, undefined, { deferOffer: true });
+    const oldRequest = s.w.nekoRecommendations.captureOfferContext();
+    s.w.dispatchEvent(new s.w.Event('neko:music-stop'));
+
+    // The response can still carry a non-music recommendation.
+    assert.equal(oldRequest(), true);
+    if (oldRequest('music')) { s.offer(); s.show(); }
+    await s.advance(10001);
+    assert.equal(s.plays.length, 0);
+    assert.equal(s.message(), undefined);
+
+    const freshRequest = s.w.nekoRecommendations.captureOfferContext();
+    assert.equal(freshRequest('music'), true);
+    s.offer(); s.show();
+    await s.advance(10001);
+    assert.equal(s.plays.length, 1);
+});
+
+for (const signal of ['neko:action-invalidated', 'neko:music-stop']) {
+    test(`${signal} removes the mirrored countdown but preserves a fresh explicit choice`, async t => {
+        const hub = new Set(), server = new Map(), a = surface(t, hub, server), b = surface(t, hub, server);
+        a.show(); b.show(); await a.advance(5000);
+        const stale = structuredClone(a.message());
+        a.w.dispatchEvent(new a.w.Event(signal)); await settle();
+        for (const s of [a, b]) {
+            assert.equal(s.message().blocks[0].autoPlayAt, undefined);
+            s.w.dispatchEvent(new s.w.CustomEvent('neko:chat-mirror', {detail:{type:'append',message:structuredClone(stale)}}));
+            s.show(); s.visibility(true); s.visibility(false);
+            await s.advance(11000);
+            assert.equal(s.calls.some(e => e.kind === 'accepted' || e.kind === 'skipped'), false);
+            assert.equal(s.plays.length, 0);
+        }
+        a.choose('accepted'); await settle();
+        assert.equal(a.plays.length, 1);
+        assert.equal(a.calls.find(e => e.kind === 'accepted').reason, undefined);
+    });
+    test(`${signal} during an automatic grant prevents playback`, async t => {
+        const s = surface(t);
+        const request = s.w.fetch;
+        s.w.fetch = async (url, init) => {
+            const result = await request(url, init);
+            if (JSON.parse(init.body).kind === 'accepted') s.w.dispatchEvent(new s.w.Event(signal));
+            return result;
+        };
+        s.show(); await s.advance(10000);
+        assert.equal(s.calls.filter(e => e.kind === 'accepted').length, 1);
+        assert.equal(s.plays.length, 0);
+        assert.equal(s.calls.filter(e => e.kind === 'failed').length, 1);
+    });
+}
+test('the original music ticket is checked at the deadline even without an event', async t => {
+    const s = surface(t);
+    let generation = 1;
+    s.w.nekoActions = {capture(capability) {
+        assert.equal(capability, 'music');
+        const at = generation;
+        return { allowed: () => generation === at };
+    }};
+    s.show(); await s.advance(9999); generation++; await s.advance(1);
+    assert.equal(s.plays.length, 0);
+    assert.equal(s.calls.some(e => e.kind === 'accepted'), false);
+    s.choose('accepted'); await settle();
+    assert.equal(s.plays.length, 1);
 });

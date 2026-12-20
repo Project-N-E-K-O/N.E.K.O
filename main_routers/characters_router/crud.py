@@ -38,7 +38,7 @@ from .notify import (
     release_memory_server_character,
     send_reload_page_notice,
 )
-from config import CHARACTER_GENDER_FIELD_KEYS, CHARACTER_NICKNAME_FIELD_KEYS, get_character_gender_kind
+from config import get_character_gender_kind
 from config.ws_events import WsEventType
 from .user_avatar import broadcast_user_avatar_changed
 from .voice_registry import _is_current_catgirl_voice_session_starting, _voice_session_starting_response
@@ -127,7 +127,6 @@ from utils.takeover_lease import (
     get_takeover_lease_registry,
 )
 from utils.recent_file import RecentBackupCleanupError, capture_recent_generation, write_recent_payload
-from utils.language_utils import normalize_language_code
 from utils.new_character_greeting_state import (
     mark_pending as mark_new_character_greeting_pending,
     remove_pending as remove_new_character_greeting_pending,
@@ -625,7 +624,7 @@ def _flatten_catgirl_for_response(catgirl_data: dict) -> dict:
     data = copy.deepcopy(catgirl_data)
     _sync_catgirl_field_order(data)
     if identity := legacy_card_identity(catgirl_data):
-        # Only the response copy carries this version. Translation happens later.
+        # Only the response copy carries this version.
         data["_reserved"]["delete_revision"] = identity[1]
     return flatten_reserved(data)
 
@@ -1294,8 +1293,12 @@ async def _rollback_character_operation(
 
 
 @router.get('')
-async def get_characters(request: Request):
-    """Get character data, with persona auto-translation based on the user language."""
+async def get_characters():
+    """Get character data exactly as stored.
+
+    Edit forms load this and save the whole profile back, so a translated or
+    otherwise display-only value here would overwrite what the user wrote.
+    """
     _config_manager = get_config_manager()
     # Deep-copy to avoid modifying original configuration data.
     characters_data = copy.deepcopy(await _config_manager.aload_characters())
@@ -1305,52 +1308,7 @@ async def get_characters(request: Request):
             if isinstance(cat_data, dict):
                 characters_data['猫娘'][cat_name] = _flatten_catgirl_for_response(cat_data)
 
-    # Try obtaining user language from request parameters or headers.
-    user_language = request.query_params.get('language')
-    if not user_language:
-        accept_lang = request.headers.get('Accept-Language', 'zh-CN')
-        # Accept-Language may list several languages; take the first.
-        user_language = accept_lang.split(',')[0].split(';')[0].strip()
-    # Normalize language codes with the shared helper.
-    user_language = normalize_language_code(user_language, format='full')
-
-    # Chinese needs no translation.
-    if user_language == 'zh-CN':
-        return _json_no_store_response(characters_data)
-
-    # Translate persona data on the deep copy without affecting original configuration.
-    try:
-        from utils.language_utils import get_translation_service
-        translation_service = get_translation_service(_config_manager)
-
-        # Translate owner data.
-        if '主人' in characters_data and isinstance(characters_data['主人'], dict):
-            characters_data['主人'] = await translation_service.translate_dict(
-                characters_data['主人'],
-                user_language,
-                fields_to_translate=list(CHARACTER_NICKNAME_FIELD_KEYS)
-            )
-
-        # Translate neko data concurrently for performance.
-        if '猫娘' in characters_data and isinstance(characters_data['猫娘'], dict):
-            async def translate_catgirl(name, data):
-                if isinstance(data, dict):
-                    return name, await translation_service.translate_dict(
-                        data, user_language,
-                        fields_to_translate=list(CHARACTER_NICKNAME_FIELD_KEYS + CHARACTER_GENDER_FIELD_KEYS)  # Do not translate profile names or system_prompt.
-                    )
-                return name, data
-
-            results = await asyncio.gather(*[
-                translate_catgirl(name, data)
-                for name, data in characters_data['猫娘'].items()
-            ])
-            characters_data['猫娘'] = dict(results)
-
-        return _json_no_store_response(characters_data)
-    except Exception as e:
-        logger.error(f"翻译人设数据失败: {e}，返回原始数据")
-        return _json_no_store_response(characters_data)
+    return _json_no_store_response(characters_data)
 
 
 @router.post('/catgirl/{old_name}/rename')

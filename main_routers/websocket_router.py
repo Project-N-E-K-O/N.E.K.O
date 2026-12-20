@@ -873,6 +873,14 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("[%s] voice lease revoke on demotion failed: %s", lanlan_name, exc)
 
+    async def _sync_action_state(manager) -> None:
+        from config.session_settings import role_runtime_enabled
+
+        if manager is not None and role_runtime_enabled():
+            from main_logic.role_runtime.install_work import send_action_state
+
+            await send_action_state(manager, websocket)
+
     async def _on_terminal_promoted() -> None:
         # This read-only socket just took input control. Agent results that
         # waited for a connection are delivered on accept, which a read-only
@@ -885,6 +893,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             logger.info(f"[{lanlan_name}] read-only terminal took control: "
                         f"{len(promoted_mgr.pending_agent_callbacks)} pending callbacks, scheduling delivery")
             _fire_task(promoted_mgr.trigger_agent_callbacks())
+        # Promotion can end a reload without another accept. Recheck elapsed
+        # pauses and re-arm any remaining wake on the newly bound socket.
+        if promoted_mgr.websocket is websocket:
+            await _sync_action_state(promoted_mgr)
 
     # [DIAG] Per-connection stream_data counters expose first packet #1 after reconnect.
     # sd_log_counter = 0
@@ -955,6 +967,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         if not _terminal_readonly:
             logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
         await _show_waiting_enable_card(websocket, lanlan_name)
+        await _sync_action_state(mgr)
     except BaseException:
         # Not yet inside the try/finally below (the accept was cancelled or
         # failed): take this socket off the roster here, or a dead controller

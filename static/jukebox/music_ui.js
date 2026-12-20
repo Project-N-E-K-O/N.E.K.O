@@ -446,6 +446,12 @@
     }
 
     function reportMusicPlaybackState(state, track, playbackContext, failureReason) {
+        // A ready media element can still be canceled before its first play.
+        if (state === 'playing' && playbackContext && playbackContext.source === 'proactive'
+            && !playbackContext.recommendationCounted) {
+            playbackContext.recommendationCounted = true;
+            markProactiveMusicRecommended();
+        }
         reportRecommendationPlaybackState(state, playbackContext, failureReason);
         try {
             // After a character switch the old playback's receipts must not reach
@@ -1568,6 +1574,7 @@
             const sender = mirrorBarLeaderSender;
             const playbackId = mirrorBarLastState && mirrorBarLastState.playbackId;
             rememberClosedMusicPlayback(sender, playbackId);
+            window.dispatchEvent(new CustomEvent('neko:music-stop'));
             broadcastBarCtrl('close');
             // Dismiss locally even if the owner cannot respond. These checks
             // only guard synchronous bridge re-entry; asynchronous stale controls
@@ -2144,7 +2151,7 @@
 
     // --- 主动推荐频率限流 ---
     // 用户反馈"推荐太频繁"，加一层硬性最小间隔：任意一次 proactive 推荐
-    // 成功派发后，接下来 RECOMMEND_COOLDOWN_MS 内不再放行新的 proactive 推荐。
+    // 在播放器确认起播后，接下来 RECOMMEND_COOLDOWN_MS 内不再放行新的 proactive 推荐。
     // 非 proactive 来源（用户主动点播、插件直推、对话里的 toolkit 点歌）不受影响。
     const RECOMMEND_COOLDOWN_MS = 18000;
     let lastProactiveRecommendAt = 0;
@@ -2643,6 +2650,7 @@
 
 
     function closeLocalMusicPlayer() {
+        window.dispatchEvent(new CustomEvent('neko:music-stop'));
         recordMusicCloseFeedback(playbackStartedAt);
         playbackStartedAt = 0;
         destroyMusicPlayer(true, true, true);

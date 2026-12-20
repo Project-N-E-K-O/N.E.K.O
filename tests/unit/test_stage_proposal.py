@@ -682,6 +682,9 @@ async def test_installed_work_proposal(tmp_path, monkeypatch, work_clock, provid
     monkeypatch.setenv("NEKO_FOCUS_TIMER", "1")
     monkeypatch.setattr(preferences, "aload_global_conversation_settings", AsyncMock(return_value={}))
     owner, host, client, say, calls = _proposal_chat(monkeypatch, provider, case, directory=tmp_path)
+    # Exercise the real confirmation callback before asking for a work plan.
+    owner.manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")
+    monkeypatch.setattr("main_logic.role_runtime.action_confirm.is_remote_backend_deployment", lambda: False)
     desk, life = owner.component("work"), owner.component("life")
     life.today = lambda: date(2026, 12, 16)
 

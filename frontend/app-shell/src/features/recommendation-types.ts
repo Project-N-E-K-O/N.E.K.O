@@ -62,5 +62,5 @@ export interface MusicRecommendations {
 }
 export interface ContentRecommendations {
     offer(recommendation: ContentOffer, turnId?: string): boolean;
-    captureOfferContext(): () => boolean;
+    captureOfferContext(): (kind?: 'music') => boolean;
 }

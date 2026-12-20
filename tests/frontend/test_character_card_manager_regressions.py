@@ -1,4 +1,4 @@
-import re
+import copy
 from urllib.parse import unquote
 
 import pytest
@@ -2800,8 +2800,7 @@ class _HeldSaves(list):
     def __init__(self):
         self.card = {"性格": "安静", "爱好": "看书"}
         self.other_cards = {}
-        self.translated = {}
-        self.rereads = 0
+        self.reads = 0
         self.readable = True
 
     def write(self, route) -> None:
@@ -2815,16 +2814,11 @@ class _HeldSaves(list):
         route.fulfill(json={"success": True})
 
     def read(self, route) -> None:
-        card = self.card
-        # Without this parameter other interface languages get a translated card.
-        if "language=zh-CN" not in route.request.url:
-            card = {**card, **self.translated}
-        else:
-            self.rereads += 1
-            if not self.readable:
-                route.fulfill(status=500, json={})
-                return
-        route.fulfill(json={"主人": {}, "当前猫娘": "缓存猫娘", "猫娘": {"缓存猫娘": card, **self.other_cards}})
+        self.reads += 1
+        if not self.readable:
+            route.fulfill(status=500, json={})
+            return
+        route.fulfill(json={"主人": {}, "当前猫娘": "缓存猫娘", "猫娘": {"缓存猫娘": self.card, **self.other_cards}})
 
 
 def _open_card(page: Page, name: str = "缓存猫娘") -> None:
@@ -2836,7 +2830,7 @@ def _open_card_and_hold_its_saves(page: Page, running_server: str, other_cards: 
     """Open one card. Every save of it waits in the returned list until the test answers."""
     held = _HeldSaves()
     held.other_cards = other_cards or {}
-    page.route(re.compile(r"/api/characters(\?.*)?$"), lambda route: held.read(route)
+    page.route("**/api/characters", lambda route: held.read(route)
                if route.request.method == "GET" else route.continue_())
     page.route("**/api/characters/catgirl/*", lambda route: held.append(route)
                if _is_card_save(route.request) else route.continue_())
@@ -2844,6 +2838,7 @@ def _open_card_and_hold_its_saves(page: Page, running_server: str, other_cards: 
     page.add_init_script("localStorage.setItem('neko_tutorial_chara_manager', 'true')")
     _open_character_card_manager(page, running_server)
     _open_card(page)
+    held.reads = 0
     return held
 
 
@@ -3045,7 +3040,7 @@ def test_cancel_goes_back_to_what_the_card_really_stores(mock_page: Page, runnin
             for route in reversed(held):
                 held.store(route)
     mock_page.wait_for_function("form => !form.isConnected", arg=old_form)
-    assert held.rereads == 1
+    assert held.reads == 1
     if answers in ("refused", "lost"):
         notice = mock_page.locator(".modal-overlay")
         notice.wait_for(state="visible")
@@ -3148,22 +3143,67 @@ def test_a_card_reopened_before_its_save_is_answered_follows_what_was_stored(
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("readable", [True, False])
-def test_panel_rebuilt_for_a_new_card_shows_the_original_text(mock_page: Page, running_server: str, readable: bool):
+def test_panel_rebuilt_for_a_new_card_shows_what_is_stored(mock_page: Page, running_server: str, readable: bool):
     held = _open_card_and_hold_its_saves(mock_page, running_server)
     panel = mock_page.locator("#catgirl-panel-wrapper")
     panel.locator(".panel-close-btn").click()
     panel.wait_for(state="detached")
     held.card["昵称"] = "花花"
-    held.translated = {"昵称": "Flower"}
     held.readable = readable
+    listed = {**held.card, "昵称": "列表里的旧名"}
     # Creating a card leaves it in the list, and the panel turns into that card when the card maker is blocked.
     mock_page.evaluate("""async card => {
         syncCharacterCardCache('缓存猫娘', card);
         openNewCatgirlPanel();
         await rebuildSavedCatgirlPanel(document.querySelector('#catgirl-panel-wrapper form'), '缓存猫娘');
-    }""", held.card)
+    }""", listed)
     fields = [panel.locator(f"textarea[name='{name}']").input_value() for name in ("性格", "爱好", "昵称")]
-    assert fields == ["安静", "看书", "花花"]
+    assert fields == ["安静", "看书", "花花" if readable else "列表里的旧名"]
+
+
+@pytest.mark.frontend
+def test_editing_one_field_keeps_the_original_nickname_and_gender_on_a_foreign_system(
+    mock_page: Page,
+    running_server: str,
+):
+    """Both forms save the whole profile, so whatever the backend gives them is what gets stored."""
+    from utils.config_manager import get_config_manager
+
+    api = f"{running_server}/api/characters"
+    request = mock_page.request
+    mock_page.set_extra_http_headers({"Accept-Language": "en-US,en;q=0.9"})
+    mock_page.add_init_script("localStorage.setItem('neko_tutorial_chara_manager', 'true')")
+    manager = get_config_manager()
+    before = copy.deepcopy(manager.load_characters())
+    name = before["当前猫娘"]
+    try:
+        assert request.put(f"{api}/catgirl/{name}", data={
+            "档案名": name, "昵称": "花花", "性别": "女", "爱好": "看书"}).ok
+        assert request.post(f"{api}/master", data={"昵称": "阿澄", "性别": "女", "爱好": "看书"}).ok
+        _open_character_card_manager(mock_page, running_server)
+
+        mock_page.locator("#master-profile-header").click(position={"x": 8, "y": 8})
+        hobby = mock_page.locator("#master-form textarea[name='爱好']")
+        hobby.fill("画画")
+        with mock_page.expect_response(lambda r: r.request.method == "POST" and r.url == f"{api}/master") as saved:
+            hobby.evaluate("node => { node.focus(); node.blur(); }")
+        assert saved.value.ok
+
+        _open_card(mock_page, name)
+        hobby = mock_page.locator("#catgirl-panel-wrapper textarea[name='爱好']")
+        hobby.fill("画画")
+        with mock_page.expect_response(lambda r: r.request.method == "PUT"
+                                       and unquote(r.url).endswith(f"/catgirl/{name}")) as saved:
+            hobby.evaluate("node => { node.focus(); node.blur(); }")
+        assert saved.value.ok
+
+        stored = manager.load_characters()
+        expected = {"昵称": "阿澄", "性别": "女", "爱好": "画画"}
+        assert expected.items() <= stored["主人"].items()
+        assert {**expected, "昵称": "花花"}.items() <= stored["猫娘"][name].items()
+    finally:
+        # The backend is shared by the whole session.
+        manager.save_characters(before)
 
 
 @pytest.mark.frontend
@@ -3189,7 +3229,7 @@ def test_a_saved_card_opens_with_what_is_stored_whatever_the_list_says(
     panel.wait_for(state="detached")
     _open_card(mock_page)
     expect(panel.locator("form:not([inert]) textarea[name='性格']")).to_have_value(last_on_disk)
-    assert held.rereads == 1
+    assert held.reads == 1
 
 
 @pytest.mark.frontend

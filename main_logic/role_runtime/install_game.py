@@ -1,4 +1,4 @@
-"""Project live game facts into turns that can read them. Only typed commands change hints."""
+"""Project live game facts and confirm lasting changes in their original match."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from utils.game_observation import valid_fact, valid_id
 from utils.game_route_state import _get_active_game_route_state, _route_heartbeat_expired, _route_liveness_at
 from utils.language_utils import normalize_language_code
 
-from . import expression, game_handbook, game_hint, game_library
+from . import action_confirm, actions, expression, game_handbook, game_hint, game_library
 from .partitions import Partition
-from .runtime import SessionScope, interrupt
+from .runtime import interrupt
 from .sessions import SessionError
 
 _GAME = Partition("game", priority=0, ttl=4, max_bytes=1024)
@@ -25,8 +25,8 @@ def _language(manager):
     return normalize_language_code(getattr(manager, "user_language", None) or "en", format="full")
 
 
-def _live(name):
-    state = _get_active_game_route_state(name)
+def _live(name, game=None):
+    state = _get_active_game_route_state(name, game)
     if (not state or state.get("game_started") is not True or state.get("_exit_flow_started")
             or not valid_id(state.get("game_type")) or not valid_id(state.get("_route_activation_id"))):
         return None
@@ -224,91 +224,136 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
             or (route is not None and route is not state)):
         return False
     op = game_library.action(text)
-    choice_scope = None if op else game_hint.apply(owner, state, text)
-    if not op and choice_scope is None:
+    hint = None if op else game_hint.action(state, text)
+    if not op and hint is None:
         return False
-    if choice_scope is not None and callable(on_dispatch_attempted):
-        # The choice is already in effect or queued. A cancelled notice must not replay it.
-        on_dispatch_attempted()
+
+    from utils.locale_text import get_locale_text
+    from .install_life import profile
 
     game = state["game_type"]
     activation = state["_route_activation_id"]
+    mode = state.get("mode")
     language = _language(manager)
-    scope = SessionScope(owner)
-    revision, generation = owner.input_revision, owner.reload_generation
+    ticket = actions.capture(manager, f"game.handbook.{op}" if op else "game.hints")
     socket = getattr(manager, "websocket", None)
-
-    from utils.locale_text import get_locale_text
+    session = getattr(manager, "session", None)
 
     def same_turn():
-        return scope.current(owner, revision, generation) and getattr(manager, "websocket", None) is socket
+        return (ticket.owner is owner and ticket.current() and getattr(manager, "websocket", None) is socket
+                and getattr(manager, "session", None) is session)
 
     def same_match():
-        return (same_turn() and _live(manager.lanlan_name) is state and state.get("game_type") == game
-                and state.get("_route_activation_id") == activation)
+        # The hint writer also rechecks this synchronously. Look up the exact
+        # route slot without iterating the event loop's active game registry.
+        return (same_turn() and _live(manager.lanlan_name, game) is state and state.get("game_type") == game
+                and state.get("_route_activation_id") == activation and state.get("mode") == mode)
 
     def current():
         return same_match() and _language(manager) == language
+
+    async def interrupted():
+        if same_turn():
+            label = await asyncio.to_thread(
+                get_locale_text, _language(manager), "companionSession.gameHandbook.interrupted", "",
+            )
+            if label and same_turn():
+                await manager.send_status(label)
+
+    controller = action_confirm.Controller(manager)
+
+    async def confirm(key, apply):
+        identity = profile(owner)
+
+        def question():
+            prompt = get_locale_text(language, "companionSession.intentConfirm." + key, "")
+            if op is not None:
+                title = get_locale_text(language, "companionSession.gameHandbook.source_" + game, "")
+                return prompt.format(game=title) if title else ""
+            return prompt
+
+        def valid():
+            # Sample the original control grant last, after the state checks.
+            return current() and profile(owner) == identity and controller.current(manager)
+
+        async def execute():
+            if not valid() or not ticket.claim():
+                return False
+            completed = False
+            try:
+                completed = await apply(valid)
+                return completed
+            finally:
+                ticket.finish("done" if completed else "failed")
+
+        prompt = await asyncio.to_thread(question)
+        return valid() and action_confirm.offer(
+            owner, prompt, execute, current=valid, on_unavailable=interrupted, controller=controller,
+        )
+
+    local = hint in ("pause", "resume")
+    if hint is not None and callable(on_dispatch_attempted):
+        on_dispatch_attempted()
+    if local and same_match() and ticket.claim():
+        # This-round controls still take effect before any socket wait.
+        game_hint.apply(owner, state, hint, same_match)
 
     if route is not None:
         await manager.send_user_activity()
     attempted = False
     if op:
         attempted = await games.handbook.show(
-            owner, state, op, language, current, on_dispatch_attempted=on_dispatch_attempted,
+            owner, state, op, language, current, confirm=confirm, interrupted=interrupted,
+            on_dispatch_attempted=on_dispatch_attempted,
         )
     elif same_match():
-        selection = games.choice
-        persistent = choice_scope == "persistent"
-
-        def same_choice():
-            return same_match() and (not persistent or games.choice is selection)
-
-        def notice_language():
-            # Status toasts can use a different language from the character's dialogue.
-            return getattr(manager, "_conversation_render_language", None) or _language(manager)
-
-        async def notice(key):
-            path = "companionSession.gameHandbook." + key
-            locale = notice_language()
-            label = await asyncio.to_thread(get_locale_text, locale, path, "")
-            # Refresh the wording once if the UI changed during lookup. Language
-            # does not invalidate a save result. Never replay the write or notice.
-            latest = notice_language()
-            if latest != locale and same_choice():
-                label = await asyncio.to_thread(get_locale_text, latest, path, label)
-            if label and same_choice():
-                if key == "hintNotSaved":
-                    await manager.send_status(label, message_key=path)
-                else:
-                    await manager.send_status(label)
-                return True
-            return False
-
-        async def failed():
-            await notice("hintNotSaved")
-
-        if persistent and (selection is None or (selection.pending is None and selection.disabled is None)):
-            attempted = await notice("hintNotSaved")
+        if local:
+            attempted = await _notice(manager, "hintChoice", same_match)
         else:
-            attempted = await notice("hintChoice")
-            # A fast write can finish during the acknowledgement. Register
-            # only after it, so an error can never precede its acceptance.
-            if persistent and same_choice():
-                if selection.pending is not None:
-                    selection.on_failure = failed
-                elif selection.disabled is None:
-                    await failed()
+            async def set_preference(valid):
+                selection = game_hint.apply(owner, state, hint, valid)
 
-    # A game or language change can invalidate the card while the original
-    # chat turn still needs feedback. Never replay a claimed command in a new game.
-    if not attempted and same_turn():
-        label = await asyncio.to_thread(
-            get_locale_text, _language(manager), "companionSession.gameHandbook.interrupted", "",
-        )
-        if label and same_turn():
-            await manager.send_status(label)
+                def same_choice():
+                    # A changed render language can still report this write.
+                    return same_match() and controller.current(manager) and games.choice is selection
+
+                if selection is not None:
+                    await _notice(manager, "hintChoice", same_choice)
+                    if selection.pending is not None:
+                        await asyncio.shield(selection.pending)
+                    if selection.saved:
+                        return True
+                await _notice(manager, "hintNotSaved", same_choice)
+                return False
+
+            attempted = await confirm("disableHints" if hint == "disable" else "resetHints", set_preference)
+
+    if not attempted:
+        await interrupted()
     # Ordinary streaming closes its own user turn. System cards never start one.
     if route is not None and same_turn():
         await manager._emit_agent_callback_turn_end(request_id)
+    if local:
+        ticket.finish("done")
     return True
+
+
+async def _notice(manager, key, current):
+    from utils.locale_text import get_locale_text
+
+    def notice_language():
+        return getattr(manager, "_conversation_render_language", None) or _language(manager)
+
+    path = "companionSession.gameHandbook." + key
+    locale = notice_language()
+    label = await asyncio.to_thread(get_locale_text, locale, path, "")
+    latest = notice_language()
+    if latest != locale and current():
+        label = await asyncio.to_thread(get_locale_text, latest, path, label)
+    if label and current():
+        if key == "hintNotSaved":
+            await manager.send_status(label, message_key=path)
+        else:
+            await manager.send_status(label)
+        return True
+    return False

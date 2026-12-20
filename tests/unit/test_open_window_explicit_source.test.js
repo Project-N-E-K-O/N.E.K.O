@@ -182,6 +182,7 @@ test('C4 runtime: tutorial/click-guide/home-steps.js prepareChat() calls openWin
 
 test('C4 runtime: tutorial/core/universal-manager.js prepareYuiGuideCompactChatForTutorial calls openWindow({ source: "tutorial" }) in both local fallback branches', async () => {
   const src = readRepo('static/tutorial/core/universal-manager.js');
+  const runIdSrc = extractClassMethod(src, 'currentYuiGuideLifecycleRunId');
   const methodSrc = extractClassMethod(src, 'prepareYuiGuideCompactChatForTutorial');
 
   async function runBranch({ hasNativeRelay }) {
@@ -219,7 +220,7 @@ test('C4 runtime: tutorial/core/universal-manager.js prepareYuiGuideCompactChatF
       'window',
       'console',
       'YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS',
-      `return ({ ${methodSrc} });`
+      `return ({ ${runIdSrc}, ${methodSrc} });`
     )(win, { log() {}, warn() {}, error() {} }, 5000);
     hostObj._avatarFloatingGuideStartupToken = 7;
 

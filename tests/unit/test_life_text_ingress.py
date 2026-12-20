@@ -56,6 +56,39 @@ def _input(**kwargs):
             "data": "/neko show journal", **kwargs}
 
 
+@pytest.mark.parametrize("choice", ["yes", "no"])
+async def test_long_term_preference_uses_the_chat_confirmation_before_persisting(chat, monkeypatch, choice):
+    import asyncio
+
+    from main_routers import agent_router
+
+    manager, studio = chat.manager, chat.component("life")
+    ledger = HobbyLedger(*studio.identity, create=False)
+    monkeypatch.setattr(agent_router, "get_session_manager", lambda: {manager.lanlan_name: manager})
+    send = AsyncMock()
+    manager.websocket = SimpleNamespace(send_json=send, _neko_action_scope="controller")
+    try:
+        await manager._process_stream_input(_input(data="以后的歌单封面用薄荷绿吧"))
+        await studio.settle()
+        await asyncio.sleep(0)
+        question, = [call.args[0] for call in send.await_args_list if call.args[0].get("question")]
+        assert question["task_id"].startswith("role-action:")
+        assert not ledger.path.exists()
+        click = {"question_id": question["question_id"], "choice": choice}
+        scope = question["action_scope"]
+        result = await agent_router.proxy_commission_answer(question["task_id"], click, action_scope=scope)
+        assert result == {"success": True, "applied": choice == "yes"}
+        repeat = await agent_router.proxy_commission_answer(question["task_id"], click, action_scope=scope)
+        assert repeat.status_code == 409
+        if choice == "yes":
+            assert ledger.preferences() == {"palette": "mint"}
+        else:
+            assert not ledger.path.exists()
+        manager.session.stream_text.assert_awaited_once()
+    finally:
+        await chat.aclose()
+
+
 async def test_original_card_seals_one_command_then_normal_chat_resumes(chat):
     manager = chat.manager
     life = chat.component("life")

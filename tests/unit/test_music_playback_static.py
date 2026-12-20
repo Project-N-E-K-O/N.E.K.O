@@ -51,7 +51,8 @@ def test_music_dispatch_waits_for_media_and_reports_real_failure():
     assert "sendMusicMessageDetailed(trackInfo, true, options)" in dispatch_source
     assert "return new Promise<DispatchResult>(function (resolve)" in dispatch_source
     assert "musicDispatchResult(false, 'ui_not_ready', false)" in dispatch_source
-    assert "result.ok === true && options.source === 'proactive'" in dispatch_source
+    assert "markProactiveMusicRecommended()" not in dispatch_source
+    assert "state === 'playing' && playbackContext && playbackContext.source === 'proactive'" in source
     assert "return 'queued'" not in dispatch_source
     assert "isUnsupportedMusicStream" in source
     assert "endsWith('.m3u8')" in source

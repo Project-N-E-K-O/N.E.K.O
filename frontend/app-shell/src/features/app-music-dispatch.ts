@@ -16,6 +16,8 @@ interface Track {
 }
 interface DispatchOptions {
     source?: string;
+    /** Recommendation origin stays proactive for media limits, including a manual choice. */
+    automatic?: boolean;
     recommendationId?: string;
     cardScopeId?: string;
     offerContext?: OfferContext;
@@ -40,7 +42,6 @@ declare const window: Window & MusicDispatch & {
     isMusicPending?: () => boolean;
     isRemoteMusicActive?: () => boolean;
     isMusicRecommendRateLimited?: () => boolean;
-    markProactiveMusicRecommended?: () => void;
     sendMusicMessage?: (track: Track, play: boolean, options: DispatchOptions) => boolean | Promise<boolean>;
     sendMusicMessageDetailed?: (track: Track, play: boolean, options: DispatchOptions) => Promise<DispatchResult>;
 };
@@ -65,6 +66,17 @@ export function init(): void {
         };
     }
 
+    // Check before replacing a queued request and again before the UI takes it.
+    function dispatchBlocker(options: DispatchOptions): string {
+        const canceled = options.getCancellationReason?.();
+        if (canceled) return canceled;
+        if (options.source === 'proactive' && (
+            window.isMusicPlaying?.() || window.isMusicPending?.()
+            || window.isRemoteMusicActive?.() || window.isMusicRecommendRateLimited?.()
+        )) return 'busy';
+        return '';
+    }
+
     async function sendMusicDetailed(trackInfo: Track, options: DispatchOptions) {
         if (typeof window.sendMusicMessageDetailed === 'function') {
             return window.sendMusicMessageDetailed(trackInfo, true, options);
@@ -80,31 +92,17 @@ export function init(): void {
      */
     window.dispatchMusicPlayDetailed = async function (trackInfo, options) {
         options = options || {};
-        var getCancellationReason = function () {
-            return typeof options.getCancellationReason === 'function' ? options.getCancellationReason() : '';
-        };
-        var canceled = getCancellationReason();
-        if (canceled) return musicDispatchResult(false, canceled, false);
-
-        // 拦截逻辑：如果是主动搭话触发的切歌，且本地正在放歌 / 加载中 /
-        // 其他窗口（chat.html 与 index.html 互为兄弟）也在放歌，则拦截。
-        // 单纯的 isMusicPlaying() 在"已 dispatch 但 audio 还没 play"的窗口里
-        // 会返回 false，导致并发的第二次 dispatch 被放行，最终两首歌同时响。
-        //
-        // 注意：这是有意的不对称拦截 —— 仅 source==='proactive'（主动搭话）
-        // 的推荐会被当前播放拦下；插件 music_play_url、用户在对话里点名的
-        // toolkit 播放（app-websocket.js 的 music_command）仍允许直接切歌。
-        // 用户/插件意图 > 被动推荐。
-        if (options.source === 'proactive') {
-            var localPlaying = typeof window.isMusicPlaying === 'function' && window.isMusicPlaying();
-            var localPending = typeof window.isMusicPending === 'function' && window.isMusicPending();
-            var remoteActive = typeof window.isRemoteMusicActive === 'function' && window.isRemoteMusicActive();
-            var rateLimited = typeof window.isMusicRecommendRateLimited === 'function' && window.isMusicRecommendRateLimited();
-            if (localPlaying || localPending || remoteActive || rateLimited) {
-                console.log('[MusicDispatch] 拦截来自主动搭话的切歌请求 (playing=' + localPlaying + ', pending=' + localPending + ', remote=' + remoteActive + ', rateLimited=' + rateLimited + ')');
-                return musicDispatchResult(false, 'busy', false);
-            }
+        const originalCheck = options.getCancellationReason;
+        // The card carries its original check from first exposure through to
+        // play(). Only an unbound proactive request needs a new ticket here.
+        if (options.source === 'proactive' && options.automatic !== false
+            && !(options.recommendationId && originalCheck)) {
+            const ticket = window.nekoActions?.capture('music');
+            if (ticket) options = { ...options, getCancellationReason: () => originalCheck?.()
+                || (ticket.allowed() ? '' : 'autoplay_interrupted') };
         }
+        var canceled = dispatchBlocker(options);
+        if (canceled) return musicDispatchResult(false, canceled, false);
 
         if (!trackInfo || !trackInfo.url) {
             console.warn('[MusicDispatch] 无效的音乐信息，跳过播放');
@@ -114,18 +112,12 @@ export function init(): void {
         var currentDispatchId = ++_musicDispatchId;
 
         if (window.sendMusicMessage) {
-            var result;
             try {
-                result = await sendMusicDetailed(trackInfo, options);
+                return await sendMusicDetailed(trackInfo, options);
             } catch (error) {
                 console.error('[MusicDispatch] playback failed:', error);
-                result = musicDispatchResult(false, 'player_error', false);
+                return musicDispatchResult(false, 'player_error', false);
             }
-            // proactive 来源成功派发后打上限流时间戳，阻止接下来 18s 内的再次 proactive 推荐
-            if (result.ok === true && options.source === 'proactive' && typeof window.markProactiveMusicRecommended === 'function') {
-                window.markProactiveMusicRecommended();
-            }
-            return result;
         } else {
             console.warn('[MusicDispatch] sendMusicMessage 尚未就绪，启动等待 (ID: ' + currentDispatchId + ')...');
 
@@ -160,7 +152,7 @@ export function init(): void {
 
                 var retryPlay = async function () {
                     if (settled || attempting) return;
-                    var canceled = getCancellationReason();
+                    var canceled = dispatchBlocker(options);
                     if (canceled) {
                         finish(musicDispatchResult(false, canceled, false));
                         return;
@@ -177,11 +169,7 @@ export function init(): void {
                     cleanup();
                     console.log('[MusicDispatch] 接口已就绪，补发播放请求 (ID: ' + currentDispatchId + ')');
                     try {
-                        var result = await sendMusicDetailed(trackInfo, options);
-                        if (result.ok === true && options.source === 'proactive' && typeof window.markProactiveMusicRecommended === 'function') {
-                            window.markProactiveMusicRecommended();
-                        }
-                        finish(result);
+                        finish(await sendMusicDetailed(trackInfo, options));
                     } catch (error) {
                         console.error('[MusicDispatch] queued playback failed:', error);
                         finish(musicDispatchResult(false, 'player_error', false));

@@ -780,6 +780,7 @@ export function init(): void {
     mod.receiveReviewedInputActivity = receiveReviewedInputActivity;
     function recordReviewedInputActivity(fromPeer = false, timestamp = Date.now()) {
         reviewedInputAt = Math.max(reviewedInputAt, timestamp);
+        window.nekoActions?.input();
         const manager = window.pngtuberManager;
         if (manager?.hasReviewedActions?.()) manager._reviewedIdleSince = null;
         if (fromPeer) return;
@@ -881,6 +882,7 @@ export function init(): void {
         if (suppressed === _lastProactiveSuppression) return;
         _lastProactiveSuppression = suppressed;
         if (suppressed) {
+            window.nekoActions?.invalidate();
             // follower 的定时器是接班 recheck，不能清掉；它接班后的调度仍会被闸门拦下。
             if (isProactiveLeader()) stopProactiveChatSchedule();
             return;
@@ -1588,6 +1590,7 @@ export function init(): void {
         try {
             // Capture before any await: clearing chat or switching character retires
             // this response's card offers even when its dialogue already committed.
+            const musicAction = window.nekoActions?.capture('music');
             var canOfferRecommendations = window.nekoRecommendations
                 && typeof window.nekoRecommendations.captureOfferContext === 'function'
                 ? window.nekoRecommendations.captureOfferContext() : function () { return false; };
@@ -2109,7 +2112,8 @@ export function init(): void {
                             window.nekoRecommendations!.offer(item, result.turn_id);
                         });
                     }
-                    if (canOfferRecommendations() && (result.source_mode === 'music' || result.source_mode === 'both')) {
+                    if (canOfferRecommendations('music') && (!musicAction || musicAction.current())
+                        && (result.source_mode === 'music' || result.source_mode === 'both')) {
                         var normalizedLinks = (result.source_links || []).filter(Boolean);
                         var musicLinks = normalizedLinks.filter(function (link) {
                             return link.url && (link.artist || link.source === '音乐推荐');
@@ -2302,6 +2306,7 @@ export function init(): void {
      * @param {boolean} [opts._fromIpc] 标记本次调用源自 IPC 消息，避免回环广播。
      */
     function resetProactiveChatBackoff(opts?: { _fromIpc?: boolean }) {
+        window.nekoActions?.input();
         // 重置退避级别
         S.proactiveChatBackoffLevel = 0;
         // 语音模式：用户说话了，重置无回复计数

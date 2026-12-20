@@ -34,6 +34,7 @@ from functools import partial
 from typing import Any, Callable
 
 from config.ws_events import WsEventType
+from main_logic.role_runtime import actions
 from main_logic.toolkit.registry import ActionOutcome, ActionSpec, ComponentSpec, ParamSpec
 from utils.logger_config import get_module_logger
 
@@ -55,15 +56,48 @@ def _player_connections(manager: Any, *, include_playback: bool) -> list:
     return found
 
 
-async def _send(connections: list, payload: dict) -> bool:
+async def _handoff(
+    manager: Any, ticket: actions.Ticket, payload: dict, is_stale: Callable[[], bool],
+) -> ActionOutcome | None:
+    """Share the effect boundary for direct and post-turn toolkit calls."""
+    connections = _player_connections(manager, include_playback=True)
+    if not connections:
+        return ActionOutcome("no_player")
+    if is_stale() or not ticket.claim():
+        return ActionOutcome("stale")
+    # A newer command can finish while send_json is suspended. Only the
+    # latest may update pending playback or reach another window.
+    manager._toolkit_music_request_id = payload["request_id"]
+    receipt = actions.capture(manager, ticket.capability, scope="session")
+    session = getattr(manager, "session", None)  # Legacy tickets have no session clock.
     sent = False
-    for ws in connections:
-        try:
-            await ws.send_json(payload)
-            sent = True
-        except Exception as exc:
-            logger.debug("toolkit music command not delivered: %s", type(exc).__name__)
-    return sent
+    try:
+        if payload["op"] == "stop":
+            # Supersede unresolved lookups even when there is no active player.
+            manager._toolkit_music_stop_generation = getattr(manager, "_toolkit_music_stop_generation", 0) + 1
+        for ws in connections:
+            try:
+                await ws.send_json(payload)
+                delivered = True
+            except Exception as exc:
+                logger.debug("toolkit music command not delivered: %s", type(exc).__name__)
+                delivered = False
+            current = (
+                manager._toolkit_music_request_id == payload["request_id"]
+                and getattr(manager, "session", None) is session
+                and receipt.current()
+            )
+            # Record the first success immediately. A later turn cannot
+            # unsend it, and a second send must not undo an ended receipt.
+            if delivered and not sent and current:
+                manager._toolkit_music_handed_name = payload.get("name")
+            sent = sent or delivered
+            if not current or is_stale() or not ticket.current():
+                return None if sent else ActionOutcome("stale")
+        return None if sent else ActionOutcome("no_player")
+    finally:
+        # A successful WebSocket send is only a handoff, never proof of sound.
+        ticket.finish("accepted" if sent else "failed")
 
 
 def _title_matches(requested: str, candidate: str) -> bool:
@@ -117,15 +151,19 @@ async def play(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
     artist = str(params.get("artist") or "").strip()[:200]
     if not _player_connections(manager, include_playback=True):
         return ActionOutcome("no_player")
+    ticket = actions.capture(manager, "music.play")
+    if is_stale() or not ticket.allowed():
+        return ActionOutcome("stale")
     stop_generation = getattr(manager, "_toolkit_music_stop_generation", 0)
+
+    def superseded() -> bool:
+        return is_stale() or getattr(manager, "_toolkit_music_stop_generation", 0) != stop_generation
+
     status, track = await _resolve_track(song, artist)
     if status == "not_found":
         return ActionOutcome("not_found", definitive=True)
     if status != "ok" or not isinstance(track, dict):
         return ActionOutcome("unavailable")
-    if is_stale() or getattr(manager, "_toolkit_music_stop_generation", 0) != stop_generation:
-        # The turn moved on, or a stop came while the song was looked up.
-        return ActionOutcome("stale")
     name = str(track.get("name") or song)[:200]
     track_artist = str(track.get("artist") or artist)[:200]
     payload = WsEventType.MUSIC_COMMAND.frame(
@@ -141,9 +179,9 @@ async def play(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
     # The window that already plays music takes the new song itself; the
     # others keep music_play_url's arbitration (a window seeing another one
     # play leaves it to that one).
-    if not await _send(_player_connections(manager, include_playback=True), payload):
-        return ActionOutcome("no_player")
-    manager._toolkit_music_handed_name = name
+    failure = await _handoff(manager, ticket, payload, superseded)
+    if failure is not None:
+        return failure
     return ActionOutcome(
         "handed_to_player",
         definitive=True,
@@ -159,22 +197,15 @@ async def stop(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
     # A play handed over and neither stopped nor reported ended since: what
     # the stop ends, even when the page never sent a receipt for it.
     pending = isinstance(getattr(manager, "_toolkit_music_handed_name", None), str)
-    connections = _player_connections(manager, include_playback=True)
-    if not connections:
-        return ActionOutcome("no_player")
-    if is_stale():
-        return ActionOutcome("stale")
-    # A play of this or an earlier turn still looking up its song must not
-    # start after this stop.
-    manager._toolkit_music_stop_generation = getattr(manager, "_toolkit_music_stop_generation", 0) + 1
+    ticket = actions.capture(manager, "music.stop")
     payload = WsEventType.MUSIC_COMMAND.frame(op="stop", request_id=uuid.uuid4().hex)
     if live and state.get("playback_id"):
         payload["playback_id"] = str(state.get("playback_id"))[:200]
     # Sent even when nothing is known to play: a player that has not
     # reported yet must still stop.
-    if not await _send(connections, payload):
-        return ActionOutcome("no_player")
-    manager._toolkit_music_handed_name = None
+    failure = await _handoff(manager, ticket, payload, is_stale)
+    if failure is not None:
+        return failure
     return ActionOutcome("stopped" if (live or pending) else "nothing_playing", definitive=True)
 
 

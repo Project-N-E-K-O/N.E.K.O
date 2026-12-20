@@ -87,7 +87,7 @@ interface CardAction {
     action?: { action?: string; payload?: { recommendationId?: string; kind?: CardDecision } };
 }
 interface RetryTimer { handle: ReturnType<typeof setTimeout> | null }
-interface Countdown extends RetryTimer { deadline: number }
+interface Countdown extends RetryTimer { deadline: number; allowed: () => boolean }
 type RoleChange = Event & { detail?: { reason?: string } };
 
 declare const window: Omit<Window, 'reactChatWindowHost'> & Partial<MusicDispatch> & {
@@ -128,6 +128,8 @@ export function init(): void {
     let disposed = false;
     let lifecycleEpoch = 0;
     let autoplayVisibilityEpoch = 0;
+    let autoplayEpoch = 0;
+    let musicStopEpoch = 0;
     const placeholders = new Map<Window, string>();
     const retiredIds = new Set<string>();
     let snapshotRequestId = '';
@@ -504,9 +506,11 @@ export function init(): void {
         if (stateCorrected) message = Object.assign({}, message, { blocks: [previous.blocks[0]] });
         let deadlineCorrected = false;
         const previousDeadline = previous?.blocks[0].autoPlayAt;
-        if (previousDeadline !== undefined && previousDeadline > 0 && message.blocks[0].type === 'music_recommendation'
+        if (previous?.blocks[0].type === 'music_recommendation' && previousDeadline !== 0
+            && message.blocks[0].type === 'music_recommendation'
             && message.blocks[0].state === 'pending' && isFiniteTick(message.blocks[0].autoPlayAt)) {
-            const deadline = message.blocks[0].autoPlayAt > 0
+            // No deadline means manual only. A stale mirror cannot restore permission.
+            const deadline = previousDeadline !== undefined && message.blocks[0].autoPlayAt > 0
                 ? Math.min(previousDeadline, message.blocks[0].autoPlayAt) : previousDeadline;
             deadlineCorrected = deadline !== message.blocks[0].autoPlayAt;
             message = Object.assign({}, message, { blocks: [Object.assign({}, message.blocks[0], {
@@ -517,7 +521,8 @@ export function init(): void {
         // The mirror host has already rendered the incoming patch. Correct it
         // through the same host/broadcast path; equal deadlines do not echo.
         if (deadlineCorrected || stateCorrected) update(id, message.blocks[0].state, message.blocks[0].error);
-        if (message.blocks[0].state !== 'pending' || message.blocks[0].error) cancelMusicCountdown(id);
+        if (message.blocks[0].state !== 'pending' || message.blocks[0].error
+            || message.blocks[0].autoPlayAt === undefined) cancelMusicCountdown(id);
         else if (countdownShown.has(id) && (message.blocks[0].autoPlayAt ?? 0) > 0) armMusicCountdown(id);
         // Only UI bookkeeping is evicted; pending evidence is kept separately.
         if (messages.size > 128) {
@@ -533,11 +538,32 @@ export function init(): void {
         if (timer?.handle != null) clearTimeout(timer.handle);
         musicCountdowns.delete(id);
     }
+    function manualOnly(id: string) {
+        cancelMusicCountdown(id);
+        const block = messages.get(id)?.blocks[0];
+        if (block?.type === 'music_recommendation' && block.state === 'pending' && block.autoPlayAt !== undefined) {
+            update(id, 'pending', block.error, { autoPlayAt: undefined });
+        }
+    }
+    function revokeMusicAutoplay() {
+        autoplayEpoch++;
+        for (const id of messages.keys()) manualOnly(id);
+    }
+    window.addEventListener('neko:action-invalidated', revokeMusicAutoplay);
+    window.addEventListener('neko:music-stop', () => {
+        musicStopEpoch++;
+        revokeMusicAutoplay();
+    });
     function armMusicCountdown(id: string) {
         const message = messages.get(id), block = message && message.blocks[0];
         if (disposed || document.visibilityState === 'hidden' || !belongsHere(message)
             || !block || block.type !== 'music_recommendation' || block.state !== 'pending'
             || block.error || !Number.isFinite(block.autoPlayAt) || retiredIds.has(id)) return;
+        const existing = musicCountdowns.get(id);
+        const ticket = existing ? undefined : window.nekoActions?.capture('music');
+        const epoch = autoplayEpoch;
+        const allowed = existing?.allowed ?? (() => epoch === autoplayEpoch && (!ticket || ticket.allowed()));
+        // Her own introduction may still be speaking. Judge availability at expiry.
         if (block.autoPlayAt === 0) {
             update(id, 'pending', false, { autoPlayAt: Date.now() + MUSIC_COUNTDOWN_MS });
         }
@@ -546,7 +572,7 @@ export function init(): void {
         if (deadline === undefined || deadline <= Date.now() || (block.expiresAt && deadline >= block.expiresAt)) return;
         if (musicCountdowns.get(id)?.deadline === deadline) return;
         cancelMusicCountdown(id);
-        const timer: Countdown = { deadline, handle: null };
+        const timer: Countdown = { deadline, handle: null, allowed };
         timer.handle = setTimeout(() => {
             if (musicCountdowns.get(id) !== timer) return;
             musicCountdowns.delete(id);
@@ -555,7 +581,8 @@ export function init(): void {
                 || retiredIds.has(id) || !active || active.state !== 'pending' || active.error
                 || active.autoPlayAt !== deadline || (active.expiresAt && Date.now() >= active.expiresAt)) return;
             if (Date.now() < deadline) { armMusicCountdown(id); return; }
-            void decide(current, id, 'accepted', true);
+            if (!allowed()) return manualOnly(id);
+            void decide(current, id, 'accepted', allowed);
         }, deadline - Date.now());
         musicCountdowns.set(id, timer);
     }
@@ -715,7 +742,9 @@ export function init(): void {
             } catch (_) { forget(); /* cooldown is best effort; the card decision itself is unaffected */ }
         })();
     }
-    async function decide(message: CardMessage, id: string, kind: CardDecision, automatic = false) {
+    async function decide(message: CardMessage, id: string, kind: CardDecision, autoplay?: () => boolean) {
+        const automatic = !!autoplay;
+        const stopEpoch = musicStopEpoch;
         if (inFlight.has(id) || disposed) return;
         const previous = messages.get(id);
         if (!belongsHere(previous) || retiredIds.has(id) || !['pending', 'saving'].includes(previous.blocks[0].state)) return;
@@ -740,10 +769,17 @@ export function init(): void {
             && hasOriginalOwner() && belongsHere(messages.get(id)) && !retiredIds.has(id);
         // Outlives the HTTP/dispatch await: the UI may still be waiting to play
         // after inFlight is released. A hide-and-show must not restore permission.
-        const getCancellationReason = () => disposed || epoch !== lifecycleEpoch
-            || !hasOriginalOwner() || !belongsHere(messages.get(id)) || retiredIds.has(id) ? 'recommendation_retired'
-            : automatic && (visibilityEpoch !== autoplayVisibilityEpoch || document.visibilityState === 'hidden')
-                ? 'autoplay_visibility_changed' : '';
+        const getCancellationReason = () => {
+            if (disposed || epoch !== lifecycleEpoch || !hasOriginalOwner() || !belongsHere(messages.get(id))
+                || retiredIds.has(id)) return 'recommendation_retired';
+            if (stopEpoch !== musicStopEpoch) return 'music_stopped';
+            if (!autoplay) return '';
+            if (visibilityEpoch !== autoplayVisibilityEpoch || document.visibilityState === 'hidden') {
+                return 'autoplay_visibility_changed';
+            }
+            if (!autoplay() || (block.expiresAt && Date.now() >= block.expiresAt)) return 'autoplay_interrupted';
+            return '';
+        };
         update(id, 'saving');
         const block = message.blocks[0];
         const href = block.type === 'proactive_recommendation' && block.category !== 'meme' && contentUrl(block.content.url);
@@ -816,7 +852,7 @@ export function init(): void {
             // Consent is for this track only; never substitute another song.
             const playback = typeof window.dispatchMusicPlayDetailed === 'function'
                 ? await window.dispatchMusicPlayDetailed(block.track, {
-                    source: 'proactive', recommendationId: id, cardScopeId: 'recommendation:' + id,
+                    source: 'proactive', automatic, recommendationId: id, cardScopeId: 'recommendation:' + id,
                     offerContext: copy(originalOffer),
                     getCancellationReason
                 }) : { ok: false, reason: 'ui_not_ready' };
@@ -928,7 +964,10 @@ export function init(): void {
         offer: offerContent,
         captureOfferContext() {
             const epoch = lifecycleEpoch, character = currentCharacter();
-            return () => !disposed && epoch === lifecycleEpoch && character === currentCharacter();
+            const stopEpoch = musicStopEpoch;
+            // A stop can arrive before the response creates a card or countdown.
+            return kind => !disposed && epoch === lifecycleEpoch && character === currentCharacter()
+                && (kind !== 'music' || stopEpoch === musicStopEpoch);
         }
     };
     observePageConfig();

@@ -126,6 +126,7 @@ class LiveDialogue:
             )
             self.input_voiced_ms = self.timeline.voiced_ms
             self.input_ready.clear()
+            self.notify_input_change()
             self.advice = None
             self.timeline.caption_sample = self.timeline.output_samples
             self.input_deadline = self.clock() + self.QUIET_S
@@ -183,8 +184,9 @@ class LiveDialogue:
         # A transcript may arrive before the final loud packet. Bind only
         # already-sent audio within this utterance's quiet window, and take
         # the snapshot before the host callback can admit newer speech.
+        start_ms = min(start for start, _, _ in user.parts)
         end_ms = max(end for _, end, _ in user.parts)
-        span = self.timeline.at(min(start for start, _, _ in user.parts), end_ms)
+        span = self.timeline.at(start_ms, end_ms)
         if span is not None and span is not self.timeline.spans[-1]:
             # Delayed older captions cannot close a newer microphone burst.
             if sequence > span.sequence:
@@ -200,7 +202,7 @@ class LiveDialogue:
             if (
                 sent > sequence
                 and (span is None or span is self.timeline.spans[-1])
-                and min(start for start, _, _ in user.parts) <= audio_end_ms
+                and start_ms <= audio_end_ms
                 and audio_end_ms <= end_ms + self.QUIET_S * 1000
             ):
                 sequence, voiced_ms = sent, self.timeline.voiced_ms
@@ -210,7 +212,7 @@ class LiveDialogue:
         try:
             accepted = await client._deliver_input_transcript(
                 text, on_role_advice=readers.append,
-                source_game_route_identity=span.route if span is not None else Ellipsis,
+                claim_route=lambda captured: self.timeline.claim_route(span, captured, start_ms=start_ms),
             )
         finally:
             client._scoped_transcript_task = None
@@ -334,6 +336,17 @@ class LiveDialogue:
             self._input_change.set()
             self._input_change = None
 
+    async def _wait_for_input_change(self):
+        if self._input_change is None:
+            self._input_change = asyncio.Event()
+        await self._input_change.wait()
+
+    async def wait_for_pending_pcm(self, revision):
+        # The caller owns the original lookup deadline. Never wait on a
+        # later transcript, or infer a new turn from an unfinished write.
+        while self.current() and self.revision == revision and self._new_pcm_pending():
+            await self._wait_for_input_change()
+
     def _delegation_ready(self, offset):
         if not self.input_ready.is_set():
             return False
@@ -358,9 +371,7 @@ class LiveDialogue:
                             if epoch == self.input_epoch and self._delegation_ready(offset):
                                 return deadline
                             continue
-                        if self._input_change is None:
-                            self._input_change = asyncio.Event()
-                        await self._input_change.wait()
+                        await self._wait_for_input_change()
                     return None
             except TimeoutError:
                 # Only a matching partial utterance may use the media extension.

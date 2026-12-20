@@ -32,6 +32,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+import asyncio
 import hashlib
 import inspect
 import time
@@ -50,6 +51,7 @@ from config.prompts.prompts_self_settings import (
     normalize_self_settings_lang,
 )
 from main_logic.agent_event_bus import publish_turn_check_fallback_reliably
+from main_logic.role_runtime import actions
 from main_logic.self_settings import cards, service
 from main_logic.self_settings.extractor import (
     EXTRACTION_STATUS_MATCHED,
@@ -185,6 +187,56 @@ def _is_same_live_conversation(
     elif live_cid:
         return False
     return True
+
+
+class _PendingPromise:
+    """Allow a host renewal only before dispatch. Writes and cards keep their own tickets."""
+
+    def __init__(self, mgr: Any, conversation_id: str):
+        self.mgr = mgr
+        self.ticket = actions.capture(mgr, "self_settings", scope="session")
+        self.conversation_id = conversation_id
+        self.generation = getattr(mgr, "_session_generation", None) if self.ticket.owner and conversation_id else None
+        swap = getattr(mgr, "final_swap_task", None)
+        self.previous_swap = swap if swap is not None and swap.done() else None
+
+    def current(self) -> bool:
+        return (
+            self.generation is None or self.generation == getattr(self.mgr, "_session_generation", None)
+        ) and self.ticket.current()
+
+    def _can_renew(self) -> bool:
+        owner = self.ticket.owner
+        return (
+            owner is not None and owner.current() and owner.reload_generation == self.ticket.generation
+            and self.generation is not None and self.generation == getattr(self.mgr, "_session_generation", None)
+            and self.conversation_id == get_live_conversation_id(self.mgr)
+        )
+
+    async def ready(self, created_at: float, clock: Callable[[], float]) -> bool:
+        if self.current():
+            return True
+        swap = getattr(self.mgr, "final_swap_task", None)
+        client = getattr(self.mgr, "session", None)
+        if (client is None or swap is None or swap is self.previous_swap
+                or swap is asyncio.current_task() or not self._can_renew()):
+            return False
+        if not swap.done():
+            # The host publishes the client before finishing TTS/ASR handoff.
+            # asyncio.wait never cancels the host's task on timeout or caller cancellation.
+            remaining = SELF_SETTINGS_TURN_CHECK_TTL_SECONDS - max(0.0, float(clock()) - created_at)
+            if remaining <= 0:
+                return False
+            done, _ = await asyncio.wait({swap}, timeout=remaining)
+            if (not done or getattr(self.mgr, "final_swap_task", None) is not swap
+                    or getattr(self.mgr, "session", None) is not client or not self._can_renew()):
+                return False
+        if swap.cancelled() or swap.exception() is not None:
+            return False
+        # Consume this promotion once. A second replacement needs its own swap.
+        self.previous_swap = swap
+        self.ticket = actions.capture(self.mgr, "self_settings", scope="session")
+        return self.current()
 
 
 def _has_waiting_card_for_setting(lanlan_name: str, setting_key: str) -> bool:
@@ -541,7 +593,11 @@ async def handle_self_settings_turn_check(
         )
         return outcome
 
+    promise = _PendingPromise(mgr, effective_conversation_id) if verdict == "promised" else None
+
     def _abort_if_stale() -> bool:
+        if promise is not None and not promise.current():
+            return True
         if float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
             return True
         if service.get_settings_write_generation(lanlan_name) != gen0:
@@ -619,7 +675,7 @@ async def handle_self_settings_turn_check(
         )
         calls = 1 if extraction.used_llm else 0
 
-        if _abort_if_stale():
+        if (promise is not None and not await promise.ready(origin_created_at, clock)) or _abort_if_stale():
             outcome = SelfSettingsTurnCheckOutcome(
                 verdict=verdict,
                 reason="stale",
@@ -686,7 +742,8 @@ async def handle_self_settings_turn_check(
                 )
         else:
             assert extraction.intent is not None
-            res = await service.handle_self_settings_action(
+            res = await service.dispatch_settings_action(
+                source_id=(source_message_ref if isinstance(source_message_ref, str) else None) or resolved_event_id,
                 lanlan_name=lanlan_name,
                 lang=norm_lang,
                 action=extraction.intent.action,
@@ -1315,9 +1372,9 @@ async def run_local_self_settings_turn_check(
     norm_lang = normalize_self_settings_lang(lang)
     started_at = float(clock())
     resolve_mgr = session_manager_getter or _default_session_manager_getter
-    start_cid = str(conversation_id or "").strip() or (
-        get_live_conversation_id(resolve_mgr(lanlan_name)) or ""
-    )
+    start_mgr = resolve_mgr(lanlan_name)
+    start_cid = str(conversation_id or "").strip() or (get_live_conversation_id(start_mgr) or "")
+    promise = _PendingPromise(start_mgr, start_cid) if settings_gate else None
     has_initial_gen = (
         isinstance(initial_write_generation, int)
         and not isinstance(initial_write_generation, bool)
@@ -1411,6 +1468,13 @@ async def run_local_self_settings_turn_check(
             outcome=outcome,
         )
         return outcome
+
+    if verdict.kind == "promised" and promise is not None and (
+        not await promise.ready(started_at, clock) or resolve_mgr(lanlan_name) is not start_mgr
+    ):
+        return SelfSettingsTurnCheckOutcome(
+            verdict=verdict.kind, reason="stale", model_calls=verdict.model_calls, aborted_stale=True,
+        )
 
     outcome = await handle_self_settings_turn_check(
         lanlan_name=lanlan_name,

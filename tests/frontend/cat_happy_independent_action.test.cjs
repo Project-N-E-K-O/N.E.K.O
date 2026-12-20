@@ -301,7 +301,7 @@ function harness(options = {}) {
   };
   const keyBySlot = Object.fromEntries(Object.entries(ALL_CASES).map(([key, entry]) => [entry.slot, key]));
   const context = {
-    window: {
+    window: Object.assign(new EventTarget(), {
       nekoAutoGoodbye: {
         demoteVisualTierToCat1(source, reason) {
           if (gates.tier !== 'cat2' && gates.tier !== 'cat3') return false;
@@ -311,7 +311,7 @@ function harness(options = {}) {
           return true;
         },
       },
-    },
+    }),
     Date: { now: () => nowMs },
     _NEKO_IDLE_TIER_NONE: 'none', _NEKO_IDLE_TIER_CAT1: 'cat1',
     _NEKO_IDLE_TIER_CAT2: 'cat2', _NEKO_IDLE_TIER_CAT3: 'cat3',
@@ -465,7 +465,7 @@ test('every visual action shares one kernel with an explicit profile and request
     '_requestNekoIdleCat1Cosplay1Presentation',
   ]), h.context, { filename: ACTIONS_PATH });
   vm.runInContext(
-    extractFunctionSource(ACTIONS_SOURCE, 'initIdleActionsAndAudio'),
+    extractAvatarFunctions(ACTIONS_SOURCE, ['quietAmbientAudio', 'initIdleActionsAndAudio']),
     h.context,
     { filename: ACTIONS_PATH },
   );

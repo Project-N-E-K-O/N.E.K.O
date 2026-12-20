@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from main_logic.tool_calling import ToolResult
 
+from .execution import capture_tool_action
 from .partitions import Partition
-from .runtime import SessionScope, get_runtime, unavailable as runtime_unavailable
 from .sessions import SessionError
 
 # The host bounds the entire handoff, including images. A plugin's execution
@@ -33,33 +33,39 @@ def capture(manager, session, call):
         return unavailable(call)
 
     try:
-        host = get_runtime(manager)
+        ticket, key = capture_tool_action(manager, call, f"plugin:{call.name}")
+        host = ticket.owner
     except Exception:
-        # A failed installation must not dispatch the tool outside its role.
         return decline
     if host is None:
-        return decline if runtime_unavailable(manager) else None
+        # Only a live legacy ticket may bypass role dispatch.
+        return None if ticket.current() else decline
     parent = host.root
-    scope = SessionScope(host)
-    input_revision, generation = host.input_revision, host.reload_generation
 
     def current():
         return (
-            scope.current(host, input_revision, generation)
+            ticket.current()
             and host.root is parent and getattr(manager, "session", None) is session
             and manager.tool_registry.get(call.name) is tool
         )
 
     async def invoke(*, on_attempt=None):
-        attempted = False
+        attempted = claimed = False
+        outcome = "failed"
         try:
             if not current():
                 return unavailable(call)
             with _PLUGIN_CALL.work(host) as branch:
+                claimed = ticket.claim(key)
+                if not claimed:
+                    return unavailable(call)
                 if on_attempt is not None:
                     on_attempt()
                 attempted = True
                 result = await manager.tool_registry.execute(call)
+                # The plugin ran even if the reply or its image then expires.
+                if not result.is_error:
+                    outcome = "done"
                 if not current():
                     return unavailable(call, attempted=True)
                 receipt = {"ok": not result.is_error}
@@ -80,5 +86,8 @@ def capture(manager, session, call):
                 return result
         except SessionError:
             return unavailable(call, attempted=attempted)
+        finally:
+            if claimed:
+                ticket.finish(outcome)
 
     return invoke

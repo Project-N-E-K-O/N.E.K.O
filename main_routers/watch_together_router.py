@@ -149,13 +149,27 @@ async def live(request: Request):
     manager = get_session_manager().get(str(data.get("lanlan_name", "")))
     if not manager:
         raise HTTPException(409, "Character session unavailable")
+    from main_logic.role_runtime import actions
+
+    # A gap reply belongs to this turn. A summary can outlive that turn but
+    # never a video change, an active speaker or an explicit quiet request.
+    ticket = actions.capture(manager, f"watch.{action}", source="activity",
+                             scope="turn" if action == "interject" else "session")
+    watch_id = state.get("watch_together_id")
     state[_LIVE_BUSY_KEY] = True
     callbacks = []
+    completed = False
     try:
+        if not ticket.can_speak() or not ticket.claim():
+            return {"lines": []}
         # An input during the read can close this gap. Populate the same list
         # only after a successful read so the guard also sees later withdrawals.
-        window = live_lines.capture_window(manager, action, callbacks)
-        _, current = window
+        owner, live_window = live_lines.capture_window(manager, action, callbacks)
+
+        def current():
+            return (state.get("game_route_active") and state.get("watch_together_id") == watch_id
+                    and ticket.can_speak() and live_window())
+
         try:
             video = await asyncio.to_thread(lambda: live_lines.video_context(application_library(), job, version))
         except (KeyError, ValueError, OSError):
@@ -168,32 +182,35 @@ async def live(request: Request):
         speakable = max(2.0, min(10.0, seconds - 1.0))
 
         async def produce():
+            if not current() or (action == "interject" and not callbacks):
+                return None
             lines = await live_lines.compose(manager, mode=action, callbacks=callbacks, video=video,
-                                             language=language, position=position, seconds=speakable, window=window)
-            if lines is None:  # Skipped work has no delivery, unlike a completed empty response.
+                                             language=language, position=position, seconds=speakable,
+                                             window=(owner, current))
+            if lines is None or not current():
                 return None
             return await live_lines.speak(manager, lines, language)
+
         spoken = await asyncio.wait_for(produce(), 90)
+        from main_logic.proactive_delivery import callback_is_expired
+        # Legacy managers without a role also need the original cue deadline.
+        stale = action == "interject" and all(callback_is_expired(callback) for callback in callbacks)
+        if spoken is None or stale or not current():
+            return {"lines": []}
+        # A completed empty answer still consumes cues but counts no spoken line.
+        completed = True
+        if spoken:
+            count("watch_together_live_spoken", action=action)
+        return {"lines": spoken}
     except (HTTPException, asyncio.CancelledError):
-        live_lines.settle(callbacks, False)
         raise
     except Exception as exc:
-        live_lines.settle(callbacks, False)
         print(f"Watch live {action} failed: {type(exc).__name__}")
         return {"lines": [], "error": type(exc).__name__}
     finally:
         state[_LIVE_BUSY_KEY] = False
-    from main_logic.proactive_delivery import callback_is_expired
-    # A gap line exists only to answer its cues; if they all expired while the
-    # model and TTS ran (danmaku replies are short-lived), it would be stale.
-    stale = action == "interject" and callbacks and all(callback_is_expired(callback) for callback in callbacks)
-    if spoken is None or not state.get("game_route_active") or stale or not current():
-        live_lines.settle(callbacks, False)
-        return {"lines": []}
-    live_lines.settle(callbacks, True)
-    if spoken:
-        count("watch_together_live_spoken", action=action)
-    return {"lines": spoken}
+        ticket.finish("done" if completed else "skipped")
+        live_lines.settle(callbacks, completed)
 
 
 @router.get("/live-audio/{token}")

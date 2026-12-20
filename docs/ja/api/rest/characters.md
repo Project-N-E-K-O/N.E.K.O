@@ -8,7 +8,7 @@
 
 | メソッドとパス | 用途 |
 |---|---|
-| `GET /api/characters` | キャラクタープロファイルを列挙。リクエスト言語に応じて編集フィールド名をローカライズできます。 |
+| `GET /api/characters` | 保存されているキャラクタープロファイルをそのまま列挙。フィールドの値は翻訳しないため、読み取った内容をそのまま保存し直せます。 |
 | `POST /api/characters/catgirl` | JSON プロファイルからキャラクターを作成。 |
 | `PUT /api/characters/catgirl/{name}` | 既存キャラクターの変更可能フィールドを更新。 |
 | `DELETE /api/characters/catgirl/{name}` | 安全なパス名でキャラクターを削除。 |

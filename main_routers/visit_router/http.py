@@ -46,7 +46,7 @@ import contextlib
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -66,6 +66,8 @@ from config.visit_settings import (
     VISIT_LAST_SUMMARY_MAX_TOKENS,
     VISIT_VIDEO_TIER_DEFAULT,
 )
+from main_logic.role_runtime import actions
+from main_logic.session_state import SessionEvent, session_reply_in_progress
 from main_logic.visit import char_lifecycle, local_chars, memory_bridge
 from main_logic.visit.limits import Blocklist
 from main_logic.visit.recovery import pending_upload_owner, read_pending_upload_doc_sync
@@ -212,10 +214,59 @@ _DIRECT_QUESTION_OUTPUT_MAX_TOKENS = 96
 _DIRECT_QUESTION_TIMEOUT_S = 8
 _DIRECT_QUESTION_MAX_CHARS = 180
 _DIRECT_QUESTION_PREFIX_RE = re.compile(r"^\s*(?:[-*#>]\s*)?(?:\[[^\]\n]{1,48}\]|【[^】\n]{1,48}】)\s*[:：]?\s*")
-_direct_questions: dict[tuple[str, str, str], tuple[float, str]] = {}
-"""(community account, character, visit id) → (invite expiry, generated question)."""
-_direct_question_deliveries: dict[tuple[str, str, str], float] = {}
-"""Questions already handed to the ordinary assistant reply path, until invite expiry."""
+
+
+class _DirectQuestion:
+    """One optional opening across the preview and delivery requests.
+
+    The invite itself (and its accept/decline bar) is independent of speech.
+    Only the original manager may publish, even on a legacy host without a
+    role clock. Drop the manager reference once this attempt is settled.
+    """
+
+    def __init__(self, catgirl: str):
+        from main_routers.shared_state import get_session_manager
+
+        self.catgirl = catgirl
+        self.manager = manager = get_session_manager().get(catgirl)
+        self.engagement = getattr(manager, "last_user_engagement_time", None)
+        self.ticket = actions.capture(manager, "visit.direct_question", source="ambient") if manager else None
+        self.expires_at = 0.0
+        self.text = ""
+        self.delivering = False
+        self.delivered = False
+
+    def can_speak(self) -> bool:
+        from main_routers.shared_state import get_session_manager
+
+        manager = self.manager
+        return (
+            self.ticket is not None
+            and time.time() < self.expires_at
+            and get_session_manager().get(self.catgirl) is manager
+            and getattr(manager, "last_user_engagement_time", None) == self.engagement
+            and self.ticket.can_speak()
+            and not manager.is_goodbye_silent()
+            and not manager._takeover_active
+            and not manager._is_voice_playing()
+            and not session_reply_in_progress(manager.session)
+        )
+
+    def ready(self) -> bool:
+        return self.can_speak() and self.manager.state.can_start_proactive(session=self.manager.session)
+
+    def published(self, _at: float) -> None:
+        self.delivered = True
+
+    def finish(self) -> None:
+        if self.ticket is not None:
+            self.ticket.finish("done" if self.delivered else "skipped")
+        self.manager = self.ticket = None
+        self.delivering = False
+
+
+_direct_questions: dict[tuple[str, str, str], _DirectQuestion] = {}
+"""(community account, character, visit id) → opening and publication receipt."""
 
 
 def _remember_preview(account: Optional[str], invite_code: str, preview: cr.InvitePreview, epoch: int) -> None:
@@ -309,6 +360,7 @@ async def _generate_direct_invite_question(
     own_char_uid: str,
     persona_text: str,
     lang: str,
+    before_request: Callable[[], bool] | None = None,
 ) -> tuple[str, bool]:
     """Generate a persona question, using only this pair's prior visit summary."""
     fallback = get_visit_direct_invite_question_fallback(preview.host_display_name, lang)
@@ -350,6 +402,8 @@ async def _generate_direct_invite_question(
             memory_block=memory_block,
             lang=lang,
         )
+        if before_request is not None and not before_request():
+            return fallback, False
         raw = await visit_llm.one_shot(
             prompt,
             max_tokens=_DIRECT_QUESTION_OUTPUT_MAX_TOKENS,
@@ -363,18 +417,16 @@ async def _generate_direct_invite_question(
 
 
 async def _deliver_direct_invite_question(
-    question: str,
-    *,
-    catgirl: str,
-    visit_id: str,
+    question: _DirectQuestion, *, visit_id: str,
 ) -> dict[str, Any]:
-    """Deliver the invite question through the ordinary assistant text + speech path."""
-    from main_routers.shared_state import get_session_manager
-
-    manager = get_session_manager().get(catgirl)
-    speak = getattr(manager, "mirror_assistant_speech", None)
-    if not callable(speak):
-        return {"ok": False, "reason": "project_tts_unavailable", "audio_sent": False}
+    """A visible question counts once, even when TTS later fails."""
+    if question.delivered or question.delivering:
+        return {"ok": question.delivered, "duplicate": True, "delivered": question.delivered}
+    skipped = {"ok": False, "reason": "preempted", "audio_sent": False, "delivered": False}
+    if not question.ready() or not question.ticket.claim():
+        question.finish()
+        return skipped
+    manager = question.manager
     request_id = f"visit-direct-invite-question:{visit_id}"
     metadata = build_mirror_meta(
         source="neko_visit",
@@ -382,25 +434,36 @@ async def _deliver_direct_invite_question(
         session_id=visit_id,
         event={"memory_enabled": False},
     )
+    question.delivering = True
     try:
-        result = await speak(
-            question,
-            metadata=metadata,
-            request_id=request_id,
-            speech_correlation_id=request_id,
-            mirror_text=True,
-            emit_turn_end_after=True,
-            interrupt_audio=True,
-        )
+        if not await manager.state.try_start_proactive(session=manager.session):
+            return skipped
+        try:
+            async with manager._proactive_write_lock:
+                result = await manager.mirror_assistant_speech(
+                    question.text,
+                    metadata=metadata,
+                    request_id=request_id,
+                    speech_correlation_id=request_id,
+                    mirror_text=True,
+                    emit_turn_end_after=True,
+                    interrupt_audio=False,
+                    proactive_guard=question.can_speak,
+                    on_published=question.published,
+                )
+        finally:
+            await manager.state.fire(SessionEvent.PROACTIVE_DONE)
     except Exception as exc:  # noqa: BLE001 - Invitation remains actionable when TTS is unavailable.
         logger.warning("visit: direct invite question TTS failed: %s", type(exc).__name__)
-        return {
+        result = {
             "ok": False,
             "reason": "project_tts_failed",
             "error_type": type(exc).__name__,
             "audio_sent": False,
         }
-    return dict(result) if isinstance(result, Mapping) else {"ok": True}
+    finally:
+        question.finish()
+    return {**result, "delivered": question.delivered}
 
 
 @router.get("/invites/{invite_code}/preview")
@@ -651,6 +714,7 @@ async def direct_invite_question(request: Request, visit_id: str, catgirl: str =
         return _error(400, "visit_id_format")
     if not _valid_name(catgirl):
         return _error(400, "catgirl_required")
+    question = _DirectQuestion(catgirl)
     switch_off = await runtime.visit_switch_refusal()
     if switch_off is not None:
         return _refused(switch_off.status, switch_off.body)
@@ -676,23 +740,35 @@ async def direct_invite_question(request: Request, visit_id: str, catgirl: str =
         return _error(404, "catgirl_not_found")
     cache_key = (account, catgirl, visit_id)
     cached = _direct_questions.get(cache_key)
-    if cached is not None and time.time() < cached[0]:
-        return JSONResponse({"question": cached[1], "memory_used": None})
-    for key, (expires_at, _question) in list(_direct_questions.items()):
-        if time.time() >= expires_at:
+    if cached is not None and time.time() < cached.expires_at:
+        return JSONResponse({"question": cached.text, "memory_used": None})
+    for key, entry in list(_direct_questions.items()):
+        if time.time() >= entry.expires_at:
             _direct_questions.pop(key, None)
-    question, memory_used = await _generate_direct_invite_question(
-        preview,
-        account=account,
-        catgirl=catgirl,
-        own_char_uid=own_char_uid,
-        persona_text=gate.text if gate.ok and gate.text else "",
-        lang=prompt_lang(),
-    )
-    _direct_questions[cache_key] = (preview.expires_at, question)
+    question.expires_at = preview.expires_at
+    lang = prompt_lang()
+    if question.ready():
+        question.text, memory_used = await _generate_direct_invite_question(
+            preview,
+            account=account,
+            catgirl=catgirl,
+            own_char_uid=own_char_uid,
+            persona_text=gate.text if gate.ok and gate.text else "",
+            lang=lang,
+            before_request=question.ready,
+        )
+    else:
+        # The UI requires a non-empty question to show the manual controls.
+        # Do not run the model or save a delayed opening for the next turn.
+        question.text = get_visit_direct_invite_question_fallback(preview.host_display_name, lang)
+        memory_used = False
+    if not question.ready():
+        question.finish()
+    # Concurrent notification and poll GETs must refer to a single receipt.
+    winner = _direct_questions.setdefault(cache_key, question)
     while len(_direct_questions) > _PREVIEWS_MAX:
         _direct_questions.pop(next(iter(_direct_questions)))
-    return JSONResponse({"question": question, "memory_used": memory_used})
+    return JSONResponse({"question": winner.text, "memory_used": memory_used if winner is question else None})
 
 
 @router.post("/direct/{visit_id}/deliver-question")
@@ -715,28 +791,9 @@ async def deliver_direct_invite_question(request: Request, visit_id: str):
         return _servers_error(cr.VisitLoginRequired())
     cache_key = (account, catgirl, visit_id)
     cached = _direct_questions.get(cache_key)
-    if cached is None or time.time() >= cached[0]:
+    if cached is None or time.time() >= cached.expires_at:
         return _error(409, "direct_invite_question_not_ready")
-    delivered_until = _direct_question_deliveries.get(cache_key, 0)
-    if time.time() < delivered_until:
-        return {"ok": True, "duplicate": True, "delivered": True}
-    # Mark before awaiting the manager so concurrent notification + poll paths
-    # cannot create two ordinary assistant turns for one invitation.  Even when
-    # TTS later fails, mirror_assistant_speech has already published the text.
-    _direct_question_deliveries[cache_key] = cached[0]
-    while len(_direct_question_deliveries) > _PREVIEWS_MAX:
-        _direct_question_deliveries.pop(next(iter(_direct_question_deliveries)))
-    result = await _deliver_direct_invite_question(
-        cached[1],
-        catgirl=catgirl,
-        visit_id=visit_id,
-    )
-    body = dict(result) if isinstance(result, Mapping) else {"ok": True}
-    unavailable = body.get("reason") == "project_tts_unavailable"
-    if unavailable:
-        _direct_question_deliveries.pop(cache_key, None)
-    body["delivered"] = not unavailable
-    return body
+    return await _deliver_direct_invite_question(cached, visit_id=visit_id)
 
 
 @router.post("/rooms/{visit_id}/join-direct")
@@ -1299,6 +1356,7 @@ async def visit_transcript(request: Request, visit_id: str = ""):
 def _reset_for_tests() -> None:
     """Forget the preview cache and idle admission locks (unit tests only)."""
     _previews.clear()
+    _direct_questions.clear()
     _admission_locks.clear()
 
 

@@ -11,6 +11,8 @@ from ._live_dialogue import LiveDelegation, LiveResult
 @dataclass(slots=True)
 class _FactWrite:
     # Each batch has its own marker. A late error cannot undo a newer write.
+    delegated: bool
+    started: bool = False
     rejected: bool = False
 
 
@@ -25,29 +27,64 @@ class LiveJudgment:
         self.request = None
         self.read_lock = asyncio.Lock()
         self._last_fact = None
+        self._waiting_lookup = None
 
-    @property
-    def facts_submitted(self):
-        return self._last_fact is not None and not self._last_fact.rejected
+    def _covered(self, request, deadline):
+        write = self._last_fact
+        if write is None or write.rejected:
+            return False
+        if (
+            request is not None and deadline is not None and not write.delegated
+            and (self._waiting_lookup is None or self._waiting_lookup[1] < deadline)
+        ):
+            # Keep just the request with the latest expiry. Its ID and original
+            # deadline travel together; an older ID never gains extra time.
+            self._waiting_lookup = request, deadline
+        return True
+
+    def fact_rejected(self, write):
+        if write is not self._last_fact or self._waiting_lookup is None:
+            return
+        request, deadline = self._waiting_lookup
+        self._waiting_lookup = None
+        if self._same_input() and asyncio.get_running_loop().time() < deadline:
+            self.live.track(asyncio.create_task(self._resume_lookup(request, deadline)))
+
+    async def _resume_lookup(self, request, deadline):
+        # Only the already requested lookup may proceed. Never replay the
+        # speculative payload or launch another intent decision.
+        async with asyncio.timeout_at(deadline):
+            await self.read(request, deadline=deadline)
+
+    async def _ready_for_read(self, deadline):
+        # Only formal requests have a deadline and can wait for a pending
+        # frame. The caller bounds the entire read, including admission.
+        if deadline is not None and self._same_input():
+            await self.live.dialogue.wait_for_pending_pcm(self.revision)
+            if asyncio.get_running_loop().time() >= deadline:
+                return False
+        return self.current()
 
     def current(self):
+        return self._same_input() and self.live.dialogue.committed_input_current()
+
+    def _same_input(self):
         dialogue = self.live.dialogue
         return (
             self.live.current() and self.live.judgment is self
             and dialogue.input_epoch == self.epoch and dialogue.revision == self.revision
             and not dialogue.muted and dialogue.input_ready.is_set()
-            and dialogue.committed_input_current()
         )
 
-    async def read(self, request=None):
+    async def read(self, request=None, *, deadline=None):
         """A provider lookup never waits for classification or needs its permission."""
-        if not self.current() or self.facts_submitted:
+        if not await self._ready_for_read(deadline) or self._covered(request, deadline):
             return
         if request is not None and self.request is None:
             # An explicit ID can still join a speculative read already in flight.
             self.request = request
         async with self.read_lock:
-            if self.facts_submitted or not self.current():
+            if not await self._ready_for_read(deadline) or self._covered(request, deadline):
                 return
             if request is None and self.request is not None:
                 return
@@ -58,22 +95,30 @@ class LiveJudgment:
             lookup = request or LiveDelegation("", self.live.dialogue.committed_end_ms, self.text)
             async with asyncio.timeout(5):
                 result = await callback(lookup)
-            if not isinstance(result, LiveResult) or not self.current():
+            if not isinstance(result, LiveResult):
                 return
-            # A local submission deduplicates this fact, not proof of playback.
-            # Empty/failed reads leave a later provider request free to retry.
-            write = _FactWrite()
-            if await self._submit(
-                result.content,
-                fact_write=write,
-                delegation_id=self.request.request_id if self.request else None,
-                announce=request is not None and result.announce,
-            ):
-                self._last_fact = write
+            write = _FactWrite(delegated=self.request is not None)
+            while await self._ready_for_read(deadline):
+                if await self._submit(
+                    result.content,
+                    fact_write=write,
+                    deadline=deadline,
+                    delegation_id=self.request.request_id if self.request else None,
+                    announce=request is not None and result.announce,
+                ):
+                    self._last_fact = write
+                    return
+                # A frame can arrive while queued for the send lock. Wait
+                # outside that lock and reuse the result only before part 1.
+                if deadline is None or write.started or self.current():
+                    return
 
-    async def _submit(self, content, *, fact_write=None, **kwargs):
+    async def _submit(self, content, *, fact_write=None, deadline=None, **kwargs):
+        def current():
+            return self.current() and (deadline is None or asyncio.get_running_loop().time() < deadline)
+
         submitted = await self.live.updates.submit(
-            content, guard=self.current, fact_write=fact_write, **kwargs
+            content, guard=current, fact_write=fact_write, **kwargs
         )
         # A pending microphone write can temporarily block reply tracking
         # but does not undo the completed socket write.

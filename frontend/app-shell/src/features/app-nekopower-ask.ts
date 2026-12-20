@@ -15,6 +15,7 @@
  *   - `questions`: `questions` (each `{header?, header_key?, question, question_key?, question_params?, options?, multi_select?}`);
  *   - anything else (`report`): `question`, `details`; answered in words.
  */
+import type { BusEnvelope } from '../foundation/messaging-types';
 import type {
     AgentQuestion, Answer, AnswerResponse, AnswerResult, AskBlock, AskBox, AskButton, AskCard, AskChatHost,
     AskControls, AskMessage, AskOption, AskQuestion, AskTarget, AskView, AskWindow, ButtonVariant, ChatMessage,
@@ -574,6 +575,219 @@ export function init(): void {
         return parts.join(' · ');
     }
 
+    // Only desktop followers borrow a socket. A newly opened chat may have
+    // missed the live frame. Ask the matching pet for its action scope over desktop
+    // IPC, never for card contents. /questions remains the source of truth.
+    const TERMINAL_TOPIC = 'role-action-terminal';
+    const SCOPE_HEADER = 'X-Neko-Action-Scope';
+    const LOOKUP_RETRY_MS = 10000;
+    // The last confirmed connection and the live lookup are independent.
+    // A new check supersedes only the lookup, never the displayed question.
+    type PetPage = { name: string; socket?: WebSocket | null; scope?: string } & (
+        | { state: 'restore' }
+        | { state: 'bound'; scope: string }
+        | { state: 'await-ready' }
+        | { state: 'pending' | 'late' | 'retry'; request: string; recoverChat: boolean;
+            ready: Promise<void>; dispose(): void }
+    );
+    let petPage: PetPage | null = null;
+    let waitingForScope = false;
+    let requestSeq = 0;
+
+    // One owner for both deadlines and all lookup waiters. The bus listener
+    // belongs to this chat view and outlives any one request.
+    // Replacing it also releases a sync that is still waiting on the old pet.
+    function replacePetPage(next: PetPage | null = null) {
+        const old = petPage;
+        petPage = next;
+        if (old && 'dispose' in old) old.dispose();
+    }
+
+    function currentPetPage() {
+        if (petPage && (petPage.name !== character() || petPage.socket !== window.appState?.socket)) {
+            replacePetPage();
+        }
+        return petPage;
+    }
+
+    function refreshPetPage() {
+        if (!desktopFollower() || !desktopBus()) return;
+        const page = currentPetPage();
+        // Reserve the next lookup for this restore before HTTP reads coalesce.
+        // It can start now, after another read, or at the backoff deadline.
+        if (!page?.scope && (page?.state === 'late' || page?.state === 'retry')) page.state = 'retry';
+        else replacePetPage({ name: character(), socket: window.appState?.socket, state: 'restore' });
+    }
+
+    function desktopFollower() {
+        return window.__NEKO_MULTI_WINDOW__ === true && !isElectronPetMultiWindowHost();
+    }
+
+    function localScope() {
+        return text(window.nekoTerminalControl?.actionScope?.());
+    }
+
+    function desktopBus() {
+        const bus = window.nekoCrossWindowBus;
+        return window.__NEKO_MULTI_WINDOW__ === true && bus?.getTransportMode?.() === 'electron-ipc' ? bus : null;
+    }
+
+    // Compare IPC deliveries within a sender. Remember only the active pet
+    // and its predecessor. An unnumbered notice can still prompt a scope check.
+    const petMessages = new Map<string, number>();
+
+    function notePetMessage(senderId?: string, msgId?: number) {
+        if (senderId == null || msgId === undefined || !Number.isSafeInteger(msgId)) return true;
+        const sender = String(senderId);
+        if (msgId <= (petMessages.get(sender) ?? -1)) return false;
+        petMessages.delete(sender);
+        petMessages.set(sender, msgId);
+        if (petMessages.size > 2) petMessages.delete(Array.from(petMessages.keys())[0]);
+        return true;
+    }
+
+    function receivePetMessage({ senderRole, senderId, msgId, targetScope, payload }: BusEnvelope) {
+        if (senderRole !== 'pet' || targetScope !== 'chat') return;
+        const page = currentPetPage();
+        const reply = payload as { request?: string; lanlan_name?: string; action_scope?: string; ready?: boolean } | null;
+        if (!page || reply?.lanlan_name !== page.name || window.nekoTerminalControl?.isReadonly?.()) return;
+        if (reply.ready === true) {
+            if (!notePetMessage(senderId, msgId)) return;
+            if (page.scope) {
+                // Every newer notice owns a fresh request id. Only its reply
+                // can change the binding, even if an earlier check is pending.
+                void findPetPage(true);
+            } else if (page.state === 'await-ready'
+                    || ((page.state === 'pending' || page.state === 'late') && page.recoverChat)) {
+                replacePetPage();
+                void sync(false); // One recovery, without arming another wait.
+            }
+            return;
+        }
+
+        if ((page.state !== 'pending' && page.state !== 'late') || reply.request !== page.request) return;
+        const scope = text(reply.action_scope);
+        if (!scope) return;
+        notePetMessage(senderId, msgId);
+        bindPetPage(page, scope);
+    }
+
+    function bindPetPage(page: PetPage & { recoverChat: boolean }, scope: string) {
+        replacePetPage({ name: page.name, socket: page.socket, state: 'bound', scope });
+        if (page.scope ? scope !== page.scope || page.recoverChat : page.state === 'late') void sync(false);
+    }
+
+    // Only the chat restore owns a missed read. A HUD poll or an answer check
+    // must never start a chat sync. Superseding notices inherit this one bit.
+    function deferChatRead(scope?: string) {
+        const page = currentPetPage();
+        if (page?.scope && 'recoverChat' in page && (!scope || page.scope === scope)) page.recoverChat = true;
+    }
+
+    function listenForDesktopTerminal() {
+        const bus = desktopBus();
+        if (!bus) return;
+        if (bus.getRole() !== 'pet') {
+            bus.subscribe(TERMINAL_TOPIC, receivePetMessage);
+            return;
+        }
+        // A follower can ask before our socket has received its first scope.
+        // Keep at most one request per desktop view, never a question or scope.
+        const pending = new Map<string, { name: string; request: string; until: number }>();
+        function replyWhenReady() {
+            const scope = localScope();
+            if (!scope) return;
+            pending.forEach(({ name, request, until }) => {
+                if (name !== character() || Date.now() >= until) return;
+                bus?.publish(TERMINAL_TOPIC, {
+                    request, lanlan_name: name, action_scope: scope,
+                }, { targetScope: 'chat' });
+            });
+            pending.clear();
+        }
+        function announceReady() {
+            const name = character();
+            if (!name || !localScope()) return;
+            replyWhenReady();
+            // A chat may have asked before this pet existed. Signal readiness
+            // only. A matching follower still has to request the current scope.
+            bus?.publish(TERMINAL_TOPIC, { ready: true, lanlan_name: name }, { targetScope: 'chat' });
+        }
+        window.addEventListener('neko:action-scope-changed', announceReady);
+        bus.subscribe(TERMINAL_TOPIC, ({ senderRole, targetScope, payload }) => {
+            if (targetScope !== 'pet' || (senderRole !== 'compact-chat' && senderRole !== 'full-chat')) return;
+            const request = payload as { request?: string; lanlan_name?: string } | null;
+            const name = character();
+            if (!name || request?.lanlan_name !== name || !text(request.request)) return;
+            pending.set(senderRole, { name, request: text(request.request), until: Date.now() + LOOKUP_RETRY_MS });
+            replyWhenReady();
+        });
+        announceReady();
+    }
+
+    // The pet initializes asks before the bus, the chat in the reverse order.
+    if (window.nekoCrossWindowBus) listenForDesktopTerminal();
+    else if (window.__NEKO_MULTI_WINDOW__ === true) window.addEventListener('DOMContentLoaded', listenForDesktopTerminal);
+
+    function findPetPage(recheck = false) {
+        if (!desktopFollower() || window.nekoTerminalControl?.isReadonly?.()) return;
+        const current = currentPetPage();
+        if (current && current.state !== 'restore' && !recheck) {
+            return current.state === 'pending' && !current.scope ? current.ready : undefined;
+        }
+        const recoverChat = current?.state === 'restore'
+            || Boolean(current?.scope && 'recoverChat' in current && current.recoverChat);
+        const name = character();
+        const bus = desktopBus();
+        if (!name || !bus || bus.getRole() === 'pet') return;
+
+        const request = bus.getSenderId() + ':' + (++requestSeq);
+        const socket = window.appState?.socket;
+        let release!: () => void;
+        const ready = new Promise<void>(resolve => { release = resolve; });
+        const page: PetPage = {
+            name, socket, state: 'pending', ready, request, recoverChat, scope: current?.scope,
+            dispose() {
+                clearTimeout(timer);
+                clearTimeout(expiry);
+                release();
+            },
+        };
+        replacePetPage(page);
+
+        function backoff() {
+            if (page.state !== 'pending') return;
+            page.state = 'late';
+            release(); // Let unrelated questions proceed. A valid late reply repairs one snapshot.
+        }
+        const timer = setTimeout(backoff, 500);
+        const expiry = setTimeout(() => {
+            if (currentPetPage() !== page) return;
+            if (page.state === 'retry') {
+                replacePetPage({ name, socket, state: 'restore' });
+                void sync(false);
+            } else if (page.scope) {
+                bindPetPage(page, page.scope);
+            } else {
+                replacePetPage(recoverChat ? { name, socket, state: 'await-ready' } : null);
+            }
+        }, LOOKUP_RETRY_MS);
+        const sent = bus.publish(TERMINAL_TOPIC, { request, lanlan_name: name }, { targetScope: 'pet' });
+        if (!sent.ok) backoff();
+        else if (sent.transport === 'electron-ipc') void sent.ack.then(ack => { if (!ack?.ok) backoff(); });
+        return ready;
+    }
+
+    function rolePageHeaders(forAnswer = false): Record<string, string> | null {
+        if (window.nekoTerminalControl?.isReadonly?.()) return null;
+        const owner = currentPetPage();
+        // During a check the shown card keeps its exact click route, but an
+        // empty list from the previous connection cannot withdraw the card.
+        if (desktopFollower() && !forAnswer && owner?.state !== 'bound') return null;
+        const scope = desktopFollower() ? owner?.scope : localScope();
+        return scope ? { [SCOPE_HEADER]: scope } : null;
+    }
+
     async function mutationHeaders(anew: boolean) {
         var headers: Record<string, string> = { 'Content-Type': 'application/json' };
         var security = window.nekoLocalMutationSecurity;
@@ -619,7 +833,14 @@ export function init(): void {
                 }, ANSWER_MS);
             });
             var work = (async function () {
-                var init: RequestInit = { method: 'POST', headers: await mutationHeaders(anew), body: JSON.stringify(body) };
+                var headers = await mutationHeaders(anew);
+                if (taskId.startsWith('role-action:')) {
+                    await findPetPage();
+                    const page = rolePageHeaders(true);
+                    if (!page) return null;
+                    Object.assign(headers, page);
+                }
+                var init: RequestInit = { method: 'POST', headers, body: JSON.stringify(body) };
                 if (gate) init.signal = gate.signal;
                 var sent = await fetch('/api/agent/commissions/' + encodeURIComponent(taskId) + '/answer', init);
                 var said: AnswerResponse | null = null;
@@ -636,7 +857,8 @@ export function init(): void {
             var got = await send(false);
             // Turned away for the page's token alone: nothing was passed on, so it is sent once
             // more, with a token asked for anew. Any other refusal is what it is.
-            if (got.response.status === 403 && got.result && got.result.error_code === 'csrf_validation_failed') got = await send(true);
+            if (got?.response.status === 403 && got.result && got.result.error_code === 'csrf_validation_failed') got = await send(true);
+            if (!got) return { ok: false, stale: false, noteLost: false };
             var response = got.response;
             var result = got.result;
             if (response.ok) return { ok: true, stale: false, noteLost: Boolean(result && result.note_taken === false) };
@@ -663,7 +885,7 @@ export function init(): void {
 
     function isLocalTaskId(taskId: string) {
         var id = String(taskId || '');
-        return id.indexOf('self-settings:') === 0 || id.indexOf('nekopower-enable:') === 0;
+        return id.indexOf('self-settings:') === 0 || id.indexOf('nekopower-enable:') === 0 || id.indexOf('role-action:') === 0;
     }
 
     function isSelfSettingsAsk(options: AskTarget, shown?: AskView) {
@@ -686,7 +908,7 @@ export function init(): void {
     /** Whether a task still waits with this very question: true, false, or null where that cannot be read. */
     async function whetherWaits(taskId: string, questionId: string): Promise<boolean | null> {
         var snapshot = await readWaiting();
-        if (!snapshot) return null;
+        if (!snapshot || (snapshot.roleUnreadable && taskId.startsWith('role-action:'))) return null;
         var found = snapshot.rows.some(function (row) {
             return row && String(row.task_id) === String(taskId) && view(row.question).id === (questionId || '');
         });
@@ -714,7 +936,7 @@ export function init(): void {
     }
 
     /** Read waiting questions along with whether agent_server was unreadable (partial local-only response). */
-    async function readWaiting(): Promise<WaitingSnapshot | null> {
+    async function readWaiting(restoreChat = false): Promise<(WaitingSnapshot & { roleUnreadable: boolean }) | null> {
         var gate = typeof AbortController === 'function' ? new AbortController() : null;
         var timer: ReturnType<typeof setTimeout> | undefined;
         // Given up on after a while: not read, which is not the same as nothing waiting.
@@ -724,7 +946,13 @@ export function init(): void {
                 resolve(null);
             }, READ_MS);
         });
-        var fetchOpts: RequestInit = gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' };
+        const pageReady = findPetPage();
+        if (pageReady) await pageReady;
+        const page = rolePageHeaders();
+        // The pet can publish ready immediately after its first scope reply,
+        // before this read even gets to send that scope.
+        if (restoreChat && !page) deferChatRead();
+        var fetchOpts: RequestInit = { cache: 'no-store', headers: page ?? {}, signal: gate?.signal };
         var read = (async function () {
             try {
                 var response = await fetch('/api/agent/questions', fetchOpts);
@@ -753,7 +981,14 @@ export function init(): void {
         })();
         var snapshot = await Promise.race([read, deadline]);
         clearTimeout(timer);
-        return snapshot;
+        if (!snapshot) return null;
+        const roleUnreadable = !page || page[SCOPE_HEADER] !== rolePageHeaders()?.[SCOPE_HEADER];
+        if (roleUnreadable) {
+            const rows = snapshot.rows.filter(row => !String(row?.task_id).startsWith('role-action:'));
+            if (restoreChat && page && rows.length !== snapshot.rows.length) deferChatRead(page[SCOPE_HEADER]);
+            snapshot.rows = rows;
+        }
+        return { ...snapshot, roleUnreadable };
     }
 
     /** What commissions ask right now, read from the agent process: `[{task_id, title, question, route}]`. */
@@ -1684,6 +1919,8 @@ export function init(): void {
         else said.whole = said.at;
         told.set(String(frame.task_id), said);
         if (closing) {
+            // Only the question ends. Its close can arrive after another
+            // question has bound this view to the current connection.
             close(String(frame.task_id), text(frame.question_id));
             return;
         }
@@ -1693,11 +1930,17 @@ export function init(): void {
             takeAway(String(frame.task_id));
             return;
         }
+        if (String(frame.task_id).startsWith('role-action:')) {
+            if (window.nekoTerminalControl?.isReadonly?.()) return;
+            if (desktopFollower() && text(frame.action_scope)) {
+                replacePetPage({ name: character(), socket: window.appState?.socket, state: 'bound', scope: text(frame.action_scope) });
+            }
+        }
         show(String(frame.task_id), frame.title, question, frame.route, frame.lanlan_name);
     }
 
     var syncing: Promise<void> | null = null;
-    var again = false;
+    let queuedSync = false;
     var restoringWebAsk = false;
 
     function isAskMessage(message: ChatMessage): message is AskMessage {
@@ -1755,7 +1998,7 @@ export function init(): void {
      * over closed. What the page's connection said of a task while the read was on its way is
      * newer than the read, and stands; so does the character the page is with by then.
      */
-    function sync(): Promise<void> {
+    function sync(refreshPet = true): Promise<void> {
         var api = host();
         if (!window.nekoChatHistory && api && typeof api.restoreWebAskHistory === 'function') {
             restoringWebAsk = true;
@@ -1763,24 +2006,33 @@ export function init(): void {
             restoringWebAsk = false;
         }
         rehydrateFromChat();
+        // Invalidate at the request boundary, before coalescing HTTP reads.
+        if (refreshPet) refreshPetPage();
         if (syncing) {
             // Asked for while one is on its way: that one may have been answered before what
             // prompted this, so another follows it.
-            again = true;
+            queuedSync = true;
             return syncing;
         }
         var since = tellings;
         var mine = character();
-        syncing = readWaiting().then(function (snapshot) {
+        // Every actual chat sync, including a coalesced read, can run before
+        // the new socket's scope arrives. HUD list reads never opt into this.
+        waitingForScope = !desktopFollower() && !localScope();
+        syncing = readWaiting(true).then(function (snapshot) {
             syncing = null;
-            var rerun = again || mine !== character();
-            again = false;
+            const rerun = queuedSync || mine !== character();
+            queuedSync = false;
             if (snapshot && mine === character()) {
+                // The old pet's snapshot is not authoritative for role cards
+                // across a queued reconnect. Ordinary tasks remain current.
+                const roleUnreadable = snapshot.roleUnreadable || (rerun && desktopFollower());
                 var rows = snapshot.rows;
                 var agentUnreadable = snapshot.agentUnreadable;
                 var governanceUnavailable = snapshot.governanceUnavailable;
                 var asked = new Map<string, WaitingQuestion>();
                 rows.forEach(function (row) {
+                    if (roleUnreadable && String(row?.task_id).startsWith('role-action:')) return;
                     if (row && row.task_id && row.question) asked.set(String(row.task_id), row);
                 });
                 // Whether the connection told since what a task asks now (or that whatever it asked
@@ -1805,6 +2057,7 @@ export function init(): void {
                         return;
                     }
                     if (fresh(taskId)) return;
+                    if (roleUnreadable && taskId.startsWith('role-action:')) return;
                     // Partial response (agent_server unreadable, only local cards returned): never
                     // prematurely close non-local task-agent cards that were absent from the read.
                     if (agentUnreadable && !isLocalTaskId(taskId)) return;
@@ -1817,6 +2070,7 @@ export function init(): void {
                 queued = queued.filter(function (args) {
                     var row = asked.get(args[0]);
                     if (ofAnother(mine, (row && row.lanlan_name) || args[4])) return false;
+                    if (roleUnreadable && args[0].startsWith('role-action:')) return true;
                     if (agentUnreadable && !isLocalTaskId(args[0])) return true;
                     if (governanceUnavailable && isGovernanceTaskId(args[0])) return true;
                     if (fresh(args[0]) || (row && view(row.question).id === view(args[2]).id)) return true;
@@ -1831,14 +2085,31 @@ export function init(): void {
                     show(taskId, row.title, row.question, row.route, row.lanlan_name);
                 });
             }
-            if (rerun) return sync();
+            if (rerun) return sync(false);
         });
         return syncing;
     }
 
+    // The socket opens before the controller's first frame. Reconcile the
+    // initial partial read once, without polling or waiting on ordinary asks.
+    window.addEventListener('neko:action-scope-changed', function () {
+        if (window.nekoTerminalControl?.isReadonly?.()) {
+            replacePetPage();
+            for (const id of Array.from(open.keys())) if (id.startsWith('role-action:')) takeAway(id);
+            queued = queued.filter(args => !args[0].startsWith('role-action:'));
+        } else if (waitingForScope && localScope()) {
+            waitingForScope = false;
+            void sync(false);
+        }
+    });
+    window.addEventListener('neko:websocket-disconnected', function (event) {
+        if (event.detail?.source === 'socket_close') replacePetPage();
+    });
+
     // The chat was emptied (the character was switched): its cards are gone with it. What the
     // character the page is with now is asked is read anew.
     window.addEventListener('react-chat-window:messages-cleared', function () {
+        replacePetPage();
         // One whose answer is on its way is kept: where its question still waits when that is
         // read, the card is put back as it stands (not to be answered a second time), and what
         // comes of the answer is said on it.

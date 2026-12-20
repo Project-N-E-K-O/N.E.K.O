@@ -973,7 +973,7 @@ test('app interpage sends external chat pet reports through CrossWindowBus', () 
     assert.match(source, /function postYuiGuideMessageToChat\(action,\s*payload,\s*options\) \{/);
     assert.match(source, /postInterpageMessage\(outgoing,\s*\{\s*targetScope:\s*['"]chat['"]\s*\}\)/);
     assert.match(source, /function postYuiGuideMessageToPet\(action,\s*payload,\s*options\) \{/);
-    assert.match(source, /postInterpageMessage\(outgoing,\s*\{\s*targetScope:\s*['"]pet['"]\s*\}\)/);
+    // interpage.test.ts checks the actual bus destination with both native relay outcomes.
     assert.match(source, /case ['"]tutorial_chat_identity_override['"]:/);
     assert.match(source, /applyTutorialChatIdentityOverride\(event\.data\)/);
     assert.match(source, /case ['"]yui_guide_set_chat_input_locked['"]:/);
@@ -1820,7 +1820,7 @@ test('director routes resistance interrupts through ResistanceController boundar
     assert.match(speakBlock, /catch \(error\) \{[\s\S]*?AudioContext 教程语音播放失败[\s\S]*?\}[\s\S]*?if \(this\.stopGeneration !== stopGenerationAtStart\) \{[\s\S]*?return;/);
     assert.match(audioContextPlaybackBlock, /const stopGenerationAtStart = this\.stopGeneration;[\s\S]*?decodeGuideAudioBuffer[\s\S]*?if \(this\.stopGeneration !== stopGenerationAtStart\) \{[\s\S]*?return true;/);
     assert.match(directorSource, /classList\.add\('yui-user-cursor-revealed',\s*'yui-resistance-cursor-reveal'\)/);
-    assert.match(directorSource, /syncPcSystemCursorTemporaryReveal\(normalizedDurationMs,\s*reason\)/);
+    assert.match(directorSource, /syncPcSystemCursorTemporaryReveal\(normalizedDurationMs,\s*reason,\s*\{/);
     assert.match(directorSource, /window\.setTimeout\(\(\) => \{[\s\S]*?this\.suppressResistanceCursorReveal\(\);[\s\S]*?\},\s*normalizedDurationMs\)/);
     assert.match(directorSource, /notifyPluginDashboardSystemCursorTemporaryReveal\(durationMs,\s*reason\) \{/);
     assert.match(directorSource, /type: PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
@@ -3013,7 +3013,7 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayActive = false;/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayReady = false;/);
     assert.match(externalCleanupBlock, /(?:var|const) endedRunId = typeof tutorialRunId === ['"]string['"] && tutorialRunId/);
-    assert.match(externalCleanupBlock, /getExistingYuiGuidePcOverlayRunId\(\)/);
+    assert.doesNotMatch(externalCleanupBlock, /getExistingYuiGuidePcOverlayRunId\(\)/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayRunIdOverride = ['"]['"];/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlaySpotlights = \[\];/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayCursor = null;/);
@@ -3033,10 +3033,10 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
     assert.match(externalCleanupBlock, /allowCreatePcOverlayRun: false/);
     assert.match(externalCleanupBlock, /skipPcOverlayBegin: true/);
     assert.doesNotMatch(externalCleanupBlock, /relayYuiGuideChatCommand\(\{\s*action: ['"]yui_guide_set_chat_cursor['"]/);
-    assert.match(clearOverlayBlock, /Promise\.resolve\(clearResult\)\.then\(result => \{[\s\S]*window\.nekoTutorialOverlay\.clear\(\{ reason: rawReason \}\)/);
-    assert.match(externalCleanupBlock, /window\.nekoTutorialOverlay\.clear\(\{/);
     assert.match(externalCleanupBlock, /tutorialRunId: endedRunId/);
-    assert.match(externalCleanupBlock, /Promise\.resolve\(clearResult\)\.then\(function\s*\(result\) \{[\s\S]*window\.nekoTutorialOverlay\?\.clear\?\.\(\{ reason: rawReason \}\)/);
+    for (const cleanup of [clearOverlayBlock, externalCleanupBlock]) {
+        assert.doesNotMatch(cleanup, /clear(?:\?\.)?\(\{ reason: rawReason \}\)/);
+    }
     assert.match(appInterpageSource, /case ['"]yui_guide_tutorial_lifecycle_ended['"]:/);
 });
 

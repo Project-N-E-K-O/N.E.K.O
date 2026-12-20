@@ -280,6 +280,7 @@
 
     function readPcTutorialRunId(options, ensure) {
         const normalizedOptions = options || {};
+        if (typeof normalizedOptions.tutorialRunId === 'string') return normalizedOptions.tutorialRunId;
         const host = normalizedOptions.window || root || {};
         try {
             const storage = normalizedOptions.localStorage || host.localStorage;

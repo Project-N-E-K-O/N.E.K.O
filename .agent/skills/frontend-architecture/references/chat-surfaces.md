@@ -102,7 +102,6 @@
 
 相关代码：`static/app/app-chat-avatar*.js`、`main_routers/characters_router/chat_avatar.py`、`utils/chat_avatar_store.py`。
 
-- **只需要角色 UID 时，请求 `/api/characters?language=zh-CN`**。不带语言参数会触发人设翻译，可能调用 LLM 而超时。
 - **写操作遇到 403 且 `error_code` 是 `csrf_validation_failed`**：刷新一次令牌，用同一个操作 ID 重发一次。刷新期间用户取消或换了角色就不发。「在途时取消」要单独记录、每次发送清零，只在准备重发时才转成取消——不能做成「取消一律记住」，因为结果不确定时用户会用同一个绑定显式重试，会被误拒。
 - **取凭据、等页面配置都要有期限**，超时报具体的错误码，不要无限等。
 - **每次打开头像弹窗都重新读一次服务端状态**。用这一条规则覆盖所有「弹窗里的数据是旧的」的情况，不要按错误类型逐个加标记。
