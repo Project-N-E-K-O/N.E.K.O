@@ -1038,6 +1038,10 @@ def test_tag_candidates_start_at_the_last_definite_overwrite(final):
                  id="selected-argument"),
     pytest.param("frames = [1, 2]\nfor row in frames: frames.pop()", id="shrinking-iterable"),
     pytest.param("frames = []\nholder = [frames]\nholder[0].append(1)", id="selected-receiver"),
+    pytest.param("frames = []\nholder = [frames]\nholder[0] += [1]", id="selected-in-place-add"),
+    pytest.param("frames = []\nholder = (frames,)\n(alias,) = holder\nalias.append(1)", id="tuple-unpack"),
+    pytest.param("frames = []\nholder = [None]\nholder[0] = frames\n[alias] = holder\nalias.append(1)",
+                 id="list-unpack-after-replacement"),
     pytest.param("holder = [frames]\ndef discard(): holder[0].clear()\nholder[0] = []\ndiscard()",
                  id="captured-receiver-replaced-before-call"),
     pytest.param(
@@ -1066,12 +1070,37 @@ def test_unpacking_a_shared_output_column_keeps_the_list_alias(fill):
     assert {e.name for e in events} == {"new_wire_value"}
 
 
-def test_assertion_message_edits_reach_the_handler_only():
+def test_selected_augmented_add_reads_the_receiver_before_the_rhs_replaces_its_slot():
     events = _events("""
         frames = []
+        holder = [frames]
+        holder[0] += (holder.clear() or holder.append([]) or [{"type": "new_wire_value"}])
+        for row in frames: ws.send_json(row)
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize(("initial", "edit"), [
+    ("[1]", "holder[-1] *= 0"),
+    ("[]", "holder[0] = []\nholder[0] += [1]"),
+    ("[1]", "(alias,) = holder\nholder[0] = []\nalias.clear()"),
+])
+def test_in_place_edits_only_affect_the_selected_list(initial, edit):
+    source = f"frames = {initial}\nholder = [frames]\n{edit}\n"
+    assert not _events(source + 'for row in frames: ws.send_json({"type": "not_sent"})')
+
+
+@pytest.mark.parametrize("prefix", ["", "if enabled: "])
+@pytest.mark.parametrize("message", [
+    'frames.append({"type": "new_wire_value"})',
+    '(frames := [{"type": "new_wire_value"}])',
+])
+def test_assertion_message_edits_reach_the_handler_only(prefix, message):
+    events = _events(f"""
+        frames = []
         try:
-            assert ready, frames.append({"type": "new_wire_value"})
-            for row in frames: ws.send_json({"type": "not_sent"})
+            {prefix}assert ready, {message}
+            for row in frames: ws.send_json({{"type": "not_sent"}})
         except AssertionError:
             for row in frames: ws.send_json(row)
     """)
@@ -1345,6 +1374,9 @@ def test_forwarded_patch_targets_the_row_selected_at_the_call(initial, edit, exp
     ("(frames.clear() for _ in (1,))", True),
     ("(0 for _ in (frames.clear(),))", False),
     ("True and frames.clear()", False),
+    ("[1].pop() or frames.clear()", True),
+    ("other.clear() or frames.clear()", True),
+    ("(True and [1].clear()) or frames.clear()", False),
     ("False or frames.clear()", False),
     ("0 < 1 < (frames.clear() or 2)", False),
     ("0 == 1 < (frames.clear() or 2)", True),
@@ -1444,6 +1476,38 @@ def test_repeated_materialization_consumes_a_shared_generator_once(body):
         pending = discard()
         {body}
         ws.send_json(frames[1])
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+def test_consuming_a_generator_on_an_exiting_path_does_not_exhaust_it_on_the_other_path():
+    events = _events("""
+        def emit(flag):
+            frames = []
+            def fill():
+                frames.append({"type": "new_wire_value"})
+                yield 0
+            pending = fill()
+            if flag:
+                list(pending)
+                return
+            list(pending)
+            for row in frames: ws.send_json(row)
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+def test_advancing_a_generator_once_does_not_repeat_its_prefix_at_materialization():
+    events = _events("""
+        frames = [{"type": "not_sent"}]
+        def discard():
+            frames.clear()
+            yield None
+        pending = discard()
+        next(pending)
+        frames.append({"type": "new_wire_value"})
+        list(pending)
+        for row in frames: ws.send_json(row)
     """)
     assert {e.name for e in events} == {"new_wire_value"}
 
@@ -1744,6 +1808,26 @@ def test_recursive_batch_forwarding_terminates_and_ignores_post_call_append():
         emit(frames, 2); frames.append({"type": "not_sent"})
     """)
     assert {event.name for event in events} == {"pong"}
+
+
+@pytest.mark.parametrize(("write", "send"), [
+    ('frame["speech_id"] = sid', "frame"),
+    ("last.update(speech_id=sid)", "frames[0]"),
+])
+def test_local_loop_target_keeps_field_updates_after_exit(write, send):
+    source = f"""
+        async def emit(ws, sid):
+            frames = [{{"type": "audio_chunk"}}]
+            for frame in frames:
+                last = frame
+            {write}
+            await ws.send_json({send})
+    """
+    (event,) = _events(source)
+    assert event.name == "audio_chunk"
+    assert validate_event(REGISTRY, SOURCE, event) is None
+    (missing,) = _events(source.replace("speech_id", "other_key"))
+    assert "WS_FIELDS audio_chunk missing speech_id" in validate_event(REGISTRY, SOURCE, missing)
 
 
 def test_batch_loop_exit_keeps_only_last_or_previous_binding():
