@@ -75,7 +75,7 @@
     }
 
     api.prepareChat = async function (chat = {}) {
-        const signal = chat.signal || new AbortController().signal;
+        let signal = chat.signal || new AbortController().signal;
         await api.waitUntil(() => root.reactChatWindowHost?.getState && root.reactChatWindowHost?.openWindow,
             signal, 10000);
         const host = root.reactChatWindowHost;
@@ -92,6 +92,9 @@
         if (prepare && host.getShellState?.()?.authoritativeSnapshotActive) {
             chat.lease = await prepare(chat.runId || api.createRunId('click-'), signal);
             if (!chat.lease) throw new Error('native_chat_not_ready');
+            if (chat.lease.lost && root.AbortSignal?.any) {
+                signal = root.AbortSignal.any([signal, chat.lease.lost]);
+            }
         }
         try {
             if (!chat.lease) {
@@ -102,6 +105,7 @@
                 await host.openWindow({ source: 'tutorial' });
             }
             await api.waitUntil(() => host.getState()?.mounted, signal, 10000);
+            if (chat.lease?.lost?.aborted) throw new Error('native_chat_not_ready');
             if (!chat.lease) host.setChatSurfaceMode('compact');
             host.setCompactChatState('input');
         } catch (error) {

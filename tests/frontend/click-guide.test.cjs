@@ -2550,6 +2550,159 @@ test('compact chat declines a denied resume even if another owner already minimi
     assert.equal(root.isNekoClickGuideActive, false);
 });
 
+test('lease loss while mounting releases the lease without switching the composer', async t => {
+    const { dom, api } = setup();
+    const root = dom.window;
+    t.after(() => root.close());
+    root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
+    const loss = new root.AbortController();
+    const calls = [];
+    root.appInterpage = { prepareClickGuideChat: async () => ({
+        lost: loss.signal, release: () => calls.push('released')
+    }) };
+    root.reactChatWindowHost = {
+        getState: () => ({ mounted: false }), openWindow() {},
+        getShellState: () => ({ authoritativeSnapshotActive: true }),
+        setCompactChatState: () => calls.push('input')
+    };
+    const rejected = assert.rejects(api.prepareChat({ runId: 'mounting' }), { name: 'AbortError' });
+    await delay(0);
+    loss.abort();
+    await delay(0);
+    assert.deepEqual(calls, ['released']);
+    await rejected;
+});
+
+test('home keeps click replay pending after involuntary lease loss', async t => {
+    const state = { choice: 'click', pending: true, revision: 1 };
+    const { api, manager, doc, dom, calls } = startup(state);
+    t.after(() => dom.window.close());
+    const loss = new dom.window.AbortController();
+    api.prepareChat = async chat => {
+        chat.lease = { lost: loss.signal };
+        return () => calls.push('restored');
+    };
+    api.chatSteps = () => [{ title: 'Chat' }];
+    const result = api.handleStartup(manager);
+    await delay(0);
+    loss.abort();
+    await delay(0);
+    assert.equal(doc.querySelector('.click-guide-card h2').textContent, 'clickGuide.connection.title');
+    doc.querySelector('.click-guide-next').click();
+    assert.equal(await result, false);
+    assert.equal(state.pending, true);
+    assert.deepEqual(calls, ['restored']);
+});
+
+function compactGuideLease(t) {
+    const { dom, api, doc, target } = setup();
+    const root = dom.window;
+    t.after(() => root.close());
+    root.history.replaceState(null, '', '/chat');
+    root.t = key => key;
+    const messages = [];
+    const restores = [];
+    const leases = new Map();
+    root.nekoTutorialOverlay = { relayToPet: ({ type, runId, reason }) => messages.push([runId, reason || type]) };
+    root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
+    const chatSteps = api.chatSteps;
+    api.chatSteps = () => [{ title: 'Chat' }];
+    api.createNativePresentation = () => null;
+    api.prepareChat = async chat => {
+        chat.lease = leases.get(chat.runId);
+        return () => restores.push(chat.runId);
+    };
+    root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home.js'), 'utf8'));
+    function start(id, lease = {}, resume) {
+        const loss = new root.AbortController();
+        leases.set(id, { ...lease, lost: loss.signal });
+        root.dispatchEvent(new root.CustomEvent('neko:tutorial-overlay-relay', {
+            detail: { action: 'click_guide', type: 'start', runId: id, resume }
+        }));
+        return loss;
+    }
+    return { api, doc, root, target, start, restores, messages, chatSteps };
+}
+
+test('compact guide fails without ready if its lease was lost before preparation returned', async t => {
+    const { start, messages, restores, doc } = compactGuideLease(t);
+    start('pending').abort();
+    await delay(0);
+    assert.deepEqual(messages, [['pending', 'failed']]);
+    assert.deepEqual(restores, ['pending']);
+    assert.equal(doc.querySelector('.click-guide-layer'), null);
+});
+
+test('lease loss interrupts a pending ball resume without waiting for the desktop reply', async t => {
+    const { api, start, messages, restores, root } = compactGuideLease(t);
+    const reply = Promise.withResolvers();
+    root.reactChatWindowHost = { getChatSurfaceMode: () => 'minimized' };
+    api.chatSteps = () => [{ id: 'restore' }];
+    const lost = start('resume', { setPresentation: () => reply.promise }, { startIndex: 0 });
+    await delay(0);
+    lost.abort();
+    await delay(0);
+    assert.deepEqual(messages, [['resume', 'failed']]);
+    assert.deepEqual(restores, ['resume']);
+    reply.resolve(true);
+    await delay(0);
+    assert.deepEqual(messages, [['resume', 'failed']]);
+});
+
+for (const stage of ['running', 'closing', 'restoring']) {
+    test(`compact guide reports failed on lease loss while ${stage}`, async t => {
+        const { api, start, messages, restores, root, doc } = compactGuideLease(t);
+        const cleanup = Promise.withResolvers();
+        if (stage === 'closing') api.createNativePresentation = () => ({
+            bind() {}, update() {}, close: () => cleanup.promise
+        });
+        if (stage === 'restoring') {
+            const prepare = api.prepareChat;
+            api.prepareChat = async chat => {
+                const restore = await prepare(chat);
+                return () => { restore(); return cleanup.promise; };
+            };
+        }
+        const lost = start(stage);
+        await delay(0);
+        if (stage === 'closing') doc.querySelector('.click-guide-skip').click();
+        if (stage === 'restoring') doc.querySelector('.click-guide-next').click();
+        await delay(0);
+        assert.deepEqual(messages, [[stage, 'ready']]);
+        lost.abort();
+        cleanup.resolve();
+        await delay(0);
+        assert.deepEqual(messages, [[stage, 'ready'], [stage, 'failed']]);
+        assert.deepEqual(restores, [stage]);
+        assert.equal(doc.querySelector('.click-guide-layer'), null);
+        assert.equal(root.isNekoClickGuideActive, false);
+    });
+}
+
+test('intentional ball release completes and a stale loss cannot stop the next compact guide', async t => {
+    const { api, start, messages, restores, root, target, chatSteps } = compactGuideLease(t);
+    let mode = 'minimized';
+    root.reactChatWindowHost = { getChatSurfaceMode: () => mode };
+    target.id = 'react-chat-window-shell';
+    target.className = 'is-minimized';
+    api.chatSteps = chat => chatSteps(chat).filter(step => step.id === 'restore');
+    const previous = start('ball', { async release() { mode = 'compact'; return true; } });
+    await delay(0);
+    target.click();
+    await delay(10);
+    assert.deepEqual(messages, [['ball', 'ready'], ['ball', 'completed']]);
+    api.chatSteps = () => [{ title: 'New guide' }];
+    const current = start('new');
+    await delay(0);
+    previous.abort();
+    await delay(0);
+    assert.equal(root.isNekoClickGuideActive, true);
+    current.abort();
+    await delay(0);
+    assert.deepEqual(messages.slice(2), [['new', 'ready'], ['new', 'failed']]);
+    assert.deepEqual(restores, ['ball', 'new']);
+});
+
 test('only compact chat receives the shared start while full chat stays passive', async () => {
     const contexts = ['/chat', '/chat_full'].map(chatPath => {
         const ctx = setup();

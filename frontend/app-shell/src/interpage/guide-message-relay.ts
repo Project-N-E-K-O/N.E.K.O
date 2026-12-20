@@ -1815,7 +1815,8 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         let requested = false;
         let lastGrant = 0;
         let timer = 0;
-        const lease = { kind, release, setPresentation, invalidate };
+        const loss = new AbortController();
+        const lease = { kind, lost: loss.signal, release, setPresentation, invalidate };
         activeGuide = lease;
 
         // The desktop acknowledges a missing lease as success. One idempotent
@@ -1856,6 +1857,9 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         function invalidate() {
             if (activeGuide !== lease) return;
             void release();
+            // The click runner may already be waiting on a step after its ready
+            // promise resolved. Only the holder of this particular lease is notified.
+            loss.abort();
             // Withdrawal is only for involuntary loss after ready. Normal restore
             // and replacement already came from the home page.
             if (kind === 'yui' && !pending && rt.yuiGuideCompactChatPrepareRequestId === requestId) {
@@ -1874,11 +1878,18 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             // Never reacquire a lease that the desktop has since revoked.
             const sentAt = Date.now();
             if (!host.acquireLease || (requested && (!ownsPresentation()
-                || sentAt >= lastGrant + TUTORIAL_LEASE_TTL_MS))) return false;
+                || sentAt >= lastGrant + TUTORIAL_LEASE_TTL_MS))) {
+                if (!pending) invalidate();
+                return false;
+            }
             requested = true;
             const grant = host.acquireLease({ owner: 'tutorial', leaseId, desiredPresentation });
             const result = 'promise' in grant ? await grant.promise : grant;
-            if (result.accepted !== true || !ownsPresentation()) return false;
+            if (!ownsPresentation()) {
+                if (!pending) invalidate();
+                return false;
+            }
+            if (result.accepted !== true) return false;
             lastGrant = Math.max(lastGrant, sentAt);
             if (!pending) scheduleRenewal();
             return true;

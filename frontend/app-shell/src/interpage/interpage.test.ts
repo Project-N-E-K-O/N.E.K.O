@@ -353,6 +353,7 @@ function createInterpageSandbox(options?: {
     CustomEvent: FakeCustomEvent,
     ...(options?.enableMutationObserver ? { MutationObserver: FakeMutationObserver } : {}),
     URLSearchParams,
+    AbortController,
     Date: FakeDate,
     Math,
     Object,
@@ -802,6 +803,57 @@ describe('interpage app-shell domain contract', () => {
     await settle();
     expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-one' });
     expect(renew).toHaveBeenCalledTimes(failure === 'lost' ? 1 : 3);
+  });
+
+  it.each(['denied', 'expired', 'taken-over', 'pagehide'])(
+    'notifies the click runner once on involuntary loss (%s), even if release succeeds',
+    async failure => {
+      const { env, host, commands, update, dispatch } = desktopTutorial();
+      const api = env.win.appInterpage as InterpagePublicApi;
+      const lease = await api.prepareClickGuideChat('click-lost', new AbortController().signal);
+      const lost = vi.fn();
+      lease!.lost.addEventListener('abort', lost);
+      if (failure === 'pagehide') {
+        dispatch({ type: 'pagehide' });
+      } else if (failure === 'taken-over') {
+        update({ ownerLease: null });
+        await expect(lease!.setPresentation('expanded')).resolves.toBe(false);
+      } else {
+        const renew = vi.spyOn(host, 'renewLease');
+        if (failure === 'expired') renew.mockImplementation(() => new Promise(() => {}));
+        else renew.mockResolvedValueOnce({ accepted: false, reason: 'lease-not-found' });
+        env.advanceTimersByTime(15000);
+        await settle();
+        if (failure === 'expired') {
+          expect(lost).not.toHaveBeenCalled();
+          env.advanceTimersByTime(15000);
+        }
+      }
+      expect(lost).toHaveBeenCalledOnce();
+      await expect(lease!.release()).resolves.toBe(true);
+      env.advanceTimersByTime(31000);
+      expect(lost).toHaveBeenCalledOnce();
+      expect(commands.filter(cmd => cmd.kind === 'release-lease')).toHaveLength(1);
+    },
+  );
+
+  it('keeps a voluntary release and its late renewal separate from the next click run', async () => {
+    const { env, host } = desktopTutorial();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const first = await api.prepareClickGuideChat('first', new AbortController().signal);
+    let deny!: () => void;
+    vi.spyOn(host, 'renewLease').mockImplementationOnce(() => new Promise(resolve => {
+      deny = () => resolve({ accepted: false, reason: 'lease-not-found' });
+    }));
+    env.advanceTimersByTime(15000);
+    await first!.release();
+    const next = await api.prepareClickGuideChat('second', new AbortController().signal);
+    deny();
+    await settle();
+    expect(first!.lost.aborted).toBe(false);
+    expect(next!.lost.aborted).toBe(false);
+    expect(await next!.setPresentation('minimized')).toBe(true);
+    await next!.release();
   });
 
   it('does not extend the deadline when a click demonstration is rejected', async () => {

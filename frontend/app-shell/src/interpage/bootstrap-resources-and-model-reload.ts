@@ -109,6 +109,8 @@ export interface InterpageAppState {
 
 export interface DesktopGuideLease {
     kind: 'yui' | 'click';
+    /** Aborted only on involuntary loss, never on the guide's own release. */
+    readonly lost: AbortSignal;
     release(): Promise<boolean>;
     setPresentation(desired: 'expanded' | 'minimized'): Promise<boolean>;
 }
