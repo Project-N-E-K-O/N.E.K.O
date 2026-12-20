@@ -60,6 +60,7 @@ const PAGE_CSS = [
   'static/css/mmd_emotion_manager.css',
   'static/css/live2d_parameter_editor.css',
   'static/css/character_card_manager.css',
+  'static/css/character_card_motion.css',
   'static/css/character_personality_onboarding.css',
   'static/css/api_key_settings.css',
   'static/css/memory_browser.css',
