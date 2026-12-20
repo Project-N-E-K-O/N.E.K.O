@@ -1605,6 +1605,7 @@ STAR_MAP_MOTIF_IDS = (
     "envelope-heart", "paper-plane", "four-leaf-clover", "strawberry-cake", "sunny-umbrella",
     "music-note", "retro-gamepad", "cat-headphones", "pocket-camera", "star-loupe",
     "magic-potion", "paw", "open-grimoire", "hairpin", "tail-star",
+    "work-badge", "family-together", "workout-sneaker", "cooking-pot",
 )
 """命名时可给星云挑的图案名，与前端贴纸登记表 frontend/shared/plugin-motifs/pluginCardMotifs.ts 一致。"""
 
