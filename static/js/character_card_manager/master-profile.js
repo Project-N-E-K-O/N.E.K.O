@@ -319,9 +319,16 @@ async function autoSaveMasterField(input) {
         tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
-    // 等回应的这会儿还能接着填、接着删，所以只把发出去的这一份记成已保存
-    const sentValues = new Map(Array.from(form.querySelectorAll('input, textarea'), inp => [inp, inp.value]));
+    // 每次都是整份发，所以一发出就把这一份记成已保存；没存上，就忘掉这次改过的几格存的是什么，
+    // 之后填成什么值、离开时都会再存。这样等回应时接着改、几次回应先后颠倒，都不会漏存
     const order = ++_masterAutoSaveSent;
+    const sentValues = new Map(Array.from(form.querySelectorAll('input, textarea'), inp => [inp, inp.value]));
+    const changed = Array.from(sentValues.keys()).filter(inp => hasInputChanged(inp));
+    const rememberSent = () => sentValues.forEach((value, inp) => _inputOriginalValues.set(inp, value));
+    const forgetChanged = () => changed.forEach(inp => {
+        if (_inputOriginalValues.get(inp) === sentValues.get(inp)) _inputOriginalValues.delete(inp);
+    });
+    rememberSent();
     // 空对象用于持久化“清空最后一个自定义字段”的自动保存。
     try {
         const resp = await fetch('/api/characters/master', {
@@ -332,9 +339,9 @@ async function autoSaveMasterField(input) {
         if (resp.ok) {
             loadMyAvatar();
             announceMyAvatarChange();
-            // 后面又存过一次，就由那一次来记；回应可能先后颠倒，旧的不能盖掉新的
+            // 后面又存过一次，存没存全就看那一次
             if (order !== _masterAutoSaveSent) return;
-            sentValues.forEach((value, inp) => _inputOriginalValues.set(inp, value));
+            rememberSent();
             const stillDirty = Array.from(sentValues.keys()).some(inp => !inp.isConnected)
                 || Array.from(form.querySelectorAll('input, textarea')).some(inp => hasInputChanged(inp));
             if (!stillDirty) {
@@ -344,10 +351,12 @@ async function autoSaveMasterField(input) {
                 if (cancelBtn) cancelBtn.style.display = 'none';
             }
         } else {
+            forgetChanged();
             tellMasterSaveFailed(resp);
         }
     } catch (e) {
         console.error('自动保存我的档案失败:', e);
+        forgetChanged();
         tellMasterSaveFailed();
     }
 }

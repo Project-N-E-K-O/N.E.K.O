@@ -497,7 +497,11 @@ def test_edits_made_while_a_profile_save_is_on_its_way_still_count_as_unsaved(mo
 
 
 @pytest.mark.frontend
-def test_a_late_answer_to_an_older_profile_save_does_not_count_as_the_latest(mock_page: Page, running_server: str):
+def test_going_back_to_an_earlier_value_is_saved_whatever_became_of_the_saves_between(
+    mock_page: Page,
+    running_server: str,
+):
+    """Whenever the backend may hold something else, leaving the field has to save again."""
     _open_unset(mock_page, running_server)
     held = []
     mock_page.route("**/api/characters/master", lambda route: held.append(route)
@@ -514,13 +518,33 @@ def test_a_late_answer_to_an_older_profile_save_does_not_count_as_the_latest(moc
             mock_page.wait_for_timeout(10)
         raise AssertionError(f"{value} was not saved")
 
+    def answer(route, status: int = 200) -> None:
+        with mock_page.expect_response(lambda response: response.url.endswith("/api/characters/master")):
+            route.fulfill(status=status, json={"success": status == 200})
+        mock_page.wait_for_timeout(200)
+
+    # The answers come back in the wrong order.
     save("甲")
     save("乙")
-    for route in reversed(held):
-        with mock_page.expect_response(lambda response: response.url.endswith("/api/characters/master")):
-            route.fulfill(json={"success": True})
-        mock_page.wait_for_timeout(200)
-    # The backend holds the later value, so going back to the earlier one is a change again.
+    answer(held[1])
+    answer(held[0])
+    save("甲")
+
+    # The save before it has no answer yet.
+    save("乙")
+    save("甲")
+    for route in held[2:]:
+        answer(route)
+
+    # The first one is stored and the second is refused, so neither "甲" nor "丙" is what the backend holds.
+    save("乙")
+    save("丙")
+    answer(held[5])
+    answer(held[6], status=503)
+    notice = mock_page.locator(".modal-overlay")
+    notice.locator(".modal-btn-primary").click()
+    notice.wait_for(state="detached")
+    assert mock_page.locator("#save-master-btn").is_visible()
     save("甲")
 
 
