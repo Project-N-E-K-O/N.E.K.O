@@ -875,11 +875,14 @@ export function init(): void {
 
     // 最近一次的字幕还没定：有一截说不准是不是代码、表格，或者只有代码、表格，还没有话
     let _undecidedCaption: { segmentId: string; text: string } | null = null;
+    // 只有表格的一段在聊天条里没有字，她念它的工夫记到下一段开头：那一段的话等她念完再露
+    let _unwritten = { table: 0, before: 0 };
 
     function beginCompactCaptionSegment() {
         var turnId = getCurrentAssistantTurnId();
         if (_state.captionSegmentTurnId === turnId) _settleCaption(false);
         _undecidedCaption = null;
+        _unwritten = { table: 0, before: _state.captionSegmentTurnId === turnId ? _unwritten.before + _unwritten.table : 0 };
         if (_state.captionSegmentTurnId !== turnId) {
             _state.captionSegmentTurnId = turnId;
             _state.captionSegmentSeq = 0;
@@ -1259,25 +1262,34 @@ export function init(): void {
         if (opts.final === true) parts.forEach(function (part) { delete part.held; });
         var line = _captionLine(parts);
         var cleanText = line.text;
+        var pauses = line.pauses;
         var hasBlock = parts.some(function (part) { return part.block && !part.held; });
         var spokeBefore = _state.captionSegmentsTurnId === turnId
             && _state.captionSegments.some(function (seg) { return seg.segmentId !== segmentId; });
         if (opts.final === true && opts.isEnded === true && !cleanText && hasBlock && !spokeBefore) {
             cleanText = (window.t && window.t('chat.writtenInChat')) || '';
+            pauses = pauses.map(function (pause) { return { at: cleanText.length, spoken: pause.spoken }; });
+        }
+        if (cleanText) {
+            if (_unwritten.before > 0) pauses = [{ at: 0, spoken: _unwritten.before }].concat(pauses);
+            _unwritten.table = -_unwritten.before;      // 记上了，再下一段不用再等
+        } else {
+            _unwritten.table = pauses.reduce(function (sum, pause) { return sum + pause.spoken; }, 0);
+            pauses = [];
         }
         _undecidedCaption = opts.final !== true && (!cleanText || parts.some(function (part) { return part.held; }))
             ? { segmentId: segmentId, text: text }
             : null;
         // 只来了代码、表格：聊天条没有新的字，她头边还是要说一声
         if (!cleanText && !hasBlock) return;
-        if (cleanText) _recordCaptionSegment(turnId, segmentId, cleanText, line.pauses);
+        if (cleanText) _recordCaptionSegment(turnId, segmentId, cleanText, pauses);
         var isEnded = opts.isEnded === true;
         var isTurnEnded = isEnded && opts.isTurnEnded === true;
         var syncedToStore = !!cleanText && _syncCompactCaptionToHost({
             turnId: turnId,
             segmentId: segmentId || null,
             text: cleanText,
-            pauses: line.pauses,
+            pauses: pauses,
             isEnded: isEnded,
             isTurnEnded: isTurnEnded
         });
@@ -1285,7 +1297,7 @@ export function init(): void {
             turnId: turnId,
             segmentId: segmentId,
             text: cleanText,
-            pauses: line.pauses,
+            pauses: pauses,
             parts: parts,
             __syncedToStore: syncedToStore
         };

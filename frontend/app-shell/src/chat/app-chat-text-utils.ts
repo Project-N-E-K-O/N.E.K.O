@@ -129,16 +129,15 @@ export function init(): void {
                 const next = i < lastLine ? lines[i + 1] : '';
                 if (i < lastLine && isTableRule(next, columns)) {
                     if (i + 1 === lastLine) sure = Math.min(sure, from);
-                    const framed = from === starts[i];
-                    const isRow = (row: string) => !!row && !FENCE_OPEN.test(row) && (framed ? row[0] === '|' : tableCells(row).length > 0);
+                    const isRow = (row: string) => !FENCE_OPEN.test(row) && tableCells(row).length > 0;
                     let last = i + 1;
                     while (last < lastLine && isRow(tableRow(lines[last + 1]))) last += 1;
                     const said = [line, ...lines.slice(i + 2, last + 1)]
                         .map((row) => tableCells(tableRow(row)).map((cell) => cell.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ')).join(' ');
                     pushBlock('table', from, lineEnd(last), said.length);
                     i = last;
-                    // 没画左边框的表格，没写完的一行要等到竖线来了才知道是不是下一行
-                    if (!framed && i + 1 === lastLine && lines[lastLine].trim()) sure = Math.min(sure, starts[lastLine]);
+                    // 每一行两头的竖线都可以省：没写完的一行要等到竖线来了，才知道是不是下一行
+                    if (i + 1 === lastLine && lines[lastLine].trim()) sure = Math.min(sure, starts[lastLine]);
                     continue;
                 }
                 // 表头要看下一行是不是分隔线才知道
@@ -157,8 +156,8 @@ export function init(): void {
      */
     function endOpenBlock(text?: string | null): string {
         const s = normalizeGeminiText(text);
-        const { parts, openFence } = scanBlocks(s);
-        const last = parts[parts.length - 1];
+        const { openFence } = scanBlocks(`${s}\n`);      // 断在开头那一行上的，也算开了头
+        const last = splitCaptionParts(s).pop();
         if (openFence) return `${s}\n${openFence}\n`;
         if (last && (last.block || last.held)) return `${s}\n\n`;
         return s && !/\s$/.test(s) ? `${s} ` : s;

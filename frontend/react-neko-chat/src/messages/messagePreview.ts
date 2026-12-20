@@ -69,8 +69,11 @@ export function spokenWords(text: string, streaming = false): string {
   return words || (!streaming && parts.some((part) => part.block) ? writtenInChat() : '');
 }
 
-/** One turn may be several messages: that sentence is for a turn without any words, and then once. */
-export function joinTurn(texts: string[], separator: string): string {
+/**
+ * A message may have several text blocks, and a turn several messages: that sentence is for one without any
+ * words, and then once. Join both with this, the message first.
+ */
+export function joinPreview(texts: string[], separator: string): string {
   const words = texts.filter((text) => text !== writtenInChat());
   return (words.length ? words : texts.slice(0, 1)).join(separator);
 }

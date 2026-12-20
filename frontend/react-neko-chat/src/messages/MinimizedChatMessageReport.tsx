@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useChatScreenVisibility } from './ChatScreenVisibility';
-import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, joinTurn, spokenWords } from './messagePreview';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, joinPreview, spokenWords } from './messagePreview';
 import type { ChatMessage } from '../message-schema';
 
 type PreviewMessage = { key: string; text: string };
@@ -12,10 +12,9 @@ function getMessagePreviewText(message: ChatMessage): string {
     const companionParts = extractBlockPreviewParts(message.blocks, { skipText: true })
       .map((part) => part.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim())
       .filter(Boolean);
-    return [spoken, ...companionParts].filter(Boolean).join('\n').trim();
+    return joinPreview([spoken, ...companionParts].filter(Boolean), '\n').trim();
   }
-  return extractBlockPreviewParts(message.blocks, { streaming })
-    .join('\n')
+  return joinPreview(extractBlockPreviewParts(message.blocks, { streaming }), '\n')
     .replace(/\[play_music:[^\]]*(\]|$)/g, '')
     .trim();
 }
@@ -48,7 +47,7 @@ function getLatestReply(messages: ChatMessage[], isMessageHidden: (message: Chat
     parts.push(text);
     if (!turnId) break;
   }
-  return key ? { key, text: joinTurn(parts.reverse(), '\n') } : null;
+  return key ? { key, text: joinPreview(parts.reverse(), '\n') } : null;
 }
 
 export function MinimizedChatMessageReport({ messages, onChange }: {

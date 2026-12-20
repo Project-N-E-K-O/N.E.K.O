@@ -1,4 +1,4 @@
-import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, joinTurn, spokenWords } from '../messages/messagePreview';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, joinPreview, spokenWords } from '../messages/messagePreview';
 import { type CaptionPause, normalizeCompactCaptionText } from '../chat-store';
 import type { ChatMessage } from '../message-schema';
 
@@ -40,13 +40,13 @@ function getMessageBlockPreviewText(message: ChatMessage): string {
           .map((part) => part.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim())
           .filter(Boolean)
       : [];
-    return normalizeCompactPreviewText([spoken, ...companionParts].filter(Boolean).join(' '));
+    return normalizeCompactPreviewText(joinPreview([spoken, ...companionParts].filter(Boolean), ' '));
   }
   if (!Array.isArray(message.blocks)) {
     return '';
   }
 
-  const text = extractBlockPreviewParts(message.blocks, { includeStatusAndLink: true, streaming }).join(' ');
+  const text = joinPreview(extractBlockPreviewParts(message.blocks, { includeStatusAndLink: true, streaming }), ' ');
 
   return normalizeCompactPreviewText(text);
 }
@@ -129,7 +129,7 @@ export function getCompactMessagePreview(messages: ChatMessage[]): CompactMessag
       turnTexts.push(text);
       turnAuthor = message.author || turnAuthor;
     }
-    const turnText = normalizeCompactPreviewText(joinTurn(turnTexts, ' '));
+    const turnText = normalizeCompactPreviewText(joinPreview(turnTexts, ' '));
     if (turnText) {
       return {
         messageId: turnMessageId || 'assistant-streaming',

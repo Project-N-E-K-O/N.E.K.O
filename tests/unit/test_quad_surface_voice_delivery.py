@@ -39,6 +39,7 @@ from main_logic.core.turn import TurnMixin
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.watch_together import live as watch_live
+from utils.frontend_utils import TtsMarkdownStripper
 from nekopower.host.ledger import Ledger
 from nekopower.host.paths import HostPaths
 from nekopower.host.task_agents.callbacks import CallbacksMixin
@@ -568,10 +569,18 @@ async def test_handle_text_data_forwards_ui_tts_split_and_cutover_flags() -> Non
     #    text before its line was complete, and a closing fence would open a block and drop the summary.
     mgr.tts_ready = True
     mgr.tts_pending_chunks = []
-    for said, sent in [("```" + "x" * 300 + ".", "Sum."), ("````md\n```\n", "\n````\nSum.")]:
+    for said, sent in [
+        ("```" + "x" * 300 + ".", "Sum."),
+        ("````md\n```\n", "\n````\nSum."),
+        # Cut on the closing or the opening fence itself, its line not ended yet.
+        ("Before.\n```py\nx = 1\n```", "\nSum."),
+        ("Before.\n```py", "\n```\nSum."),
+    ]:
         mgr._tts_replay_chunks = [("turn-42", said)]
         await mgr.handle_text_data("Sum.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
         assert tts_enqueued[-1] == ("turn-42", sent)
+        stripper = TtsMarkdownStripper()
+        assert (stripper.feed(said) + stripper.feed(sent) + stripper.feed(" More.\nAnd more.")).endswith("Sum. More.\nAnd more.")
 
 
 @pytest.mark.asyncio

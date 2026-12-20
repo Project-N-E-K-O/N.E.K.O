@@ -76,6 +76,9 @@ it('leaves code blocks and tables to the open chat', async () => {
   };
   expect(turn('我查一下。', table)).toBe('我查一下。');
   expect(turn(table, table)).toBe("It's in the chat");
+  const blocks = (...texts: string[]) => texts.map((text) => ({ type: 'text' as const, text }));
+  expect(show('several blocks', { blocks: blocks('先装依赖。', table, '好了。') })).toBe('先装依赖。\n好了。');
+  expect(show('only tables', { blocks: blocks(table, table) })).toBe("It's in the chat");
   // While it is still arriving, a row that may become a table is not shown yet.
   expect(show('两个都行。\n| 甲 | 乙 |', { status: 'streaming' })).toBe('两个都行。');
   // Nor does it say where the code is: the words that follow would have to replace that.

@@ -447,14 +447,20 @@ class TurnMixin:
         """The summary as the TTS should get it: after a closing fence if the reply was cut inside a code block.
 
         Code is not spoken, so without the fence the summary would be dropped as
-        more of the code. The fence is part of the chunk because buffered and
-        replayed chunks go through the stripper again. Read under ``tts_cache_lock``.
+        more of the code. A fence only counts as a whole line, so the line the
+        reply was cut on is ended first. All of it is part of the chunk because
+        buffered and replayed chunks go through the stripper again. Read under
+        ``tts_cache_lock``.
         """
         stripper = TtsMarkdownStripper()
         for sid, text in [*getattr(self, "_tts_replay_chunks", ()), *getattr(self, "tts_pending_chunks", ())]:
             if sid == speech_id:
                 stripper.feed(text)
-        return f"\n{stripper.fence}\n{summary}" if stripper.fence else summary
+        in_block = stripper.fence
+        stripper.feed("\n")
+        if stripper.fence:
+            return f"\n{stripper.fence}\n{summary}"
+        return f"\n{summary}" if in_block else summary
 
     async def handle_new_message(
         self, *, still_owned: Callable[[], bool] | None = None, asr_turn: _CoreMultimodalTurnRecord | None = None,
