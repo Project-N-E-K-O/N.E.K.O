@@ -11,6 +11,7 @@
 
 import { blockGuideInteraction, setGuideCaptureListeners } from '@neko/shared-yui-guide/interaction';
 import type {
+    DesktopGuideLease,
     InterpageChannelLike,
     InterpageRuntime,
 } from './bootstrap-resources-and-model-reload';
@@ -41,6 +42,9 @@ const YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS: readonly string[] = Object
 const YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_DELAY_MS = 50;
 // 主页面等待 ready 的上限是 4.5 秒；最多重试 4 秒，为明确失败回执预留传输时间。
 const YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT = 80;
+const YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS = 4500;
+const TUTORIAL_LEASE_TTL_MS = 30000;
+const TUTORIAL_LEASE_RENEW_MS = TUTORIAL_LEASE_TTL_MS / 2;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_RETRY_DELAY_MS = 50;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_RETRIES = 40;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_WAIT_MS = 2000;
@@ -1774,12 +1778,124 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         return startAvatarToolOpenForWaiter(waiter);
     }
 
+    // Both guide types use the same desktop slot. The lease object also guards
+    // callbacks from a previous run, including native replies delivered after a skip.
+    let activeGuide: DesktopGuideLease | null = null;
+    rt.releaseYuiGuideCompactChatLease = () => {
+        if (activeGuide?.kind === 'yui') activeGuide.release();
+    };
+    rt.yuiGuideInterpageResources.addEventListener(window, 'pagehide', () => {
+        activeGuide?.release();
+        rt.yuiGuideCompactChatPrepareRequestId = '';
+    });
+
+    rt.mod.prepareClickGuideChat = (runId, signal) => new Promise(resolve => {
+        const host = getReactChatWindowHost();
+        if (!runId || signal.aborted || !host?.getShellState?.()?.authoritativeSnapshotActive) return resolve(null);
+        void prepareDesktopGuideChat(host, runId, 'click', resolve, signal);
+    });
+
+    async function prepareDesktopGuideChat(
+        host: NonNullable<Window['reactChatWindowHost']>,
+        requestId: string,
+        kind: DesktopGuideLease['kind'],
+        onReady: (lease: DesktopGuideLease | null, nativeCollapsed?: boolean) => void,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        if (activeGuide) return onReady(null);
+        const resources = rt.yuiGuideInterpageResources;
+        const leaseId = 'tutorial:' + requestId;
+        let pending = true;
+        let requested = false;
+        let lastGrant = Date.now();
+        let timer = 0;
+        const lease: DesktopGuideLease = { kind, release, setPresentation };
+        activeGuide = lease;
+
+        function release() {
+            if (activeGuide !== lease) return;
+            activeGuide = null;
+            resources.clearTimeout(timer);
+            signal?.removeEventListener('abort', release);
+            if (requested) host.releaseLease?.('tutorial', { leaseId });
+            if (pending && kind === 'click') onReady(null);
+        }
+        function ownsPresentation() {
+            const state = host.getShellState?.();
+            return activeGuide === lease && host === window.reactChatWindowHost && state?.authoritativeSnapshotActive === true
+                && state.ownerLease?.owner === 'tutorial' && state.ownerLease.leaseId === leaseId
+                && !state.suppressions.includes('drawing-guess') && !state.suppressions.includes('user-closed');
+        }
+        async function setPresentation(desiredPresentation: 'expanded' | 'minimized') {
+            // The click guide demonstrates folding using this same temporary slot.
+            // Never reacquire a lease that the desktop has since revoked.
+            if (!host.acquireLease || (requested && !ownsPresentation())) return false;
+            requested = true;
+            lastGrant = Date.now();
+            const grant = host.acquireLease({ owner: 'tutorial', leaseId, desiredPresentation });
+            const result = 'promise' in grant ? await grant.promise : grant;
+            return result.accepted === true && ownsPresentation();
+        }
+        function scheduleRenewal() {
+            // IPC round trips and native animations consume part of the host TTL.
+            const delay = Math.max(0, lastGrant + TUTORIAL_LEASE_RENEW_MS - Date.now());
+            timer = resources.setTimeout(renew, delay);
+        }
+        async function renew() {
+            if (activeGuide !== lease) return;
+            try {
+                const sentAt = Date.now();
+                if (!ownsPresentation() || sentAt >= lastGrant + TUTORIAL_LEASE_TTL_MS) return release();
+                const result = await host.renewLease?.('tutorial', leaseId);
+                if (!result?.accepted || !ownsPresentation()) return release();
+                lastGrant = sentAt;
+                scheduleRenewal();
+            } catch {
+                release();
+            }
+        }
+        function finish(ready: boolean, nativeCollapsed = false) {
+            if (!pending || activeGuide !== lease) return;
+            pending = false;
+            resources.clearTimeout(timer);
+            if (ready) scheduleRenewal();
+            else release();
+            onReady(ready ? lease : null, nativeCollapsed);
+        }
+
+        signal?.addEventListener('abort', release, { once: true });
+        timer = resources.setTimeout(() => finish(false), YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS);
+        try {
+            const stateBefore = host.getShellState?.();
+            if (!host.releaseLease || !host.renewLease || stateBefore?.suppressions.includes('drawing-guess')
+                || stateBefore?.suppressions.includes('user-closed')) return finish(false);
+            if (!await setPresentation('expanded')) return finish(false);
+            if (activeGuide !== lease) return;
+
+            const bridge = window.nekoChatWindow;
+            const preparation = bridge?.prepareExpandedForTutorial
+                ? bridge.prepareExpandedForTutorial()
+                : bridge?.ensureExpandedForTutorial?.();
+            const open = invokeYuiGuideExternalChatOpen();
+            const [native, opened] = await Promise.all([preparation, open.promise ?? open.value]);
+            if (activeGuide !== lease) return;
+            const state = host.getShellState?.();
+            const nativeReady = !bridge?.prepareExpandedForTutorial || native?.ready === true;
+            finish(nativeReady && opened?.opened === true && opened.accepted !== false
+                && ownsPresentation() && state?.visible === true && state.surfaceMode === 'compact',
+                native?.wasCollapsed === true);
+        } catch {
+            finish(false);
+        }
+    }
+
     function prepareYuiGuideCompactChatSurface(
         message: Record<string, any> | null | undefined,
         hostRetryAttempt?: number,
     ): boolean {
         const requestId = message && message.requestId ? String(message.requestId) : '';
-        if (!requestId) return false;
+        // The full renderer also receives the broadcast. Only /chat owns the native capsule.
+        if (!requestId || window.location.pathname.startsWith('/chat_full')) return false;
 
         const retryAttempt = Number.isFinite(Number(hostRetryAttempt))
             ? Math.max(0, Number(hostRetryAttempt))
@@ -1787,6 +1903,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         if (retryAttempt > 0) {
             if (
                 rt.yuiGuideCompactChatPrepareRequestId !== requestId
+                || rt.yuiGuideCompactChatRestoreRequestId === requestId
                 || rt.yuiGuidePcOverlayLifecycleClosed
                 || !rt.isYuiGuideMessageForCurrentLifecycle(message)
             ) {
@@ -1797,6 +1914,11 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             // 同一请求可能同时经 BroadcastChannel 与原生 relay 到达；只保留一条准备/重试链。
             return true;
         } else {
+            rt.releaseYuiGuideCompactChatLease();
+            if (message?.tutorialRunId && !rt.getYuiGuidePcOverlayLifecycleRunId()) {
+                // Cold /chat can receive the queued prepare before lifecycle_started.
+                rt.openYuiGuidePcOverlayLifecycle(message);
+            }
             rt.yuiGuideCompactChatPrepareRequestId = requestId;
             // host 尚未安装时无法读取折叠态；先清空旧请求快照，准备成功后再记录真实状态。
             rt.yuiGuideCompactChatPrepareWasCollapsed = false;
@@ -1804,17 +1926,18 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
 
         const host = getReactChatWindowHost();
         const nativeBridge = window.nekoChatWindow || null;
-        const hasNativePreparation = !!(
-            nativeBridge
-            && (
-                typeof nativeBridge.prepareExpandedForTutorial === 'function'
-                || typeof nativeBridge.ensureExpandedForTutorial === 'function'
-            )
-        );
         const hasReadyHost = !!(
             host
             && typeof host.openWindow === 'function'
             && typeof host.getChatSurfaceMode === 'function'
+        );
+        const hasNativePreparation = !!(
+            nativeBridge
+            && (hasReadyHost || !window.__NEKO_DESKTOP_RUNTIME__)
+            && (
+                typeof nativeBridge.prepareExpandedForTutorial === 'function'
+                || typeof nativeBridge.ensureExpandedForTutorial === 'function'
+            )
         );
         if (!hasNativePreparation && !hasReadyHost) {
             if (retryAttempt < YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT) {
@@ -1843,6 +1966,18 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         // 主页超时后已无法收到 ready 回执；按 request 保存真实初始形态，后续取消请求
         // 才能只恢复原本的毛球，而不把原本展开的胶囊错误折叠。
         rt.yuiGuideCompactChatPrepareWasCollapsed = wasCollapsed;
+        if (host?.getShellState?.()?.authoritativeSnapshotActive) {
+            // Restore is derived from the base presentation and remaining leases.
+            // A second native minimize could overwrite a newer user choice.
+            rt.yuiGuideCompactChatRestoreRequestId = requestId;
+            void prepareDesktopGuideChat(host, requestId, 'yui', (lease, nativeCollapsed) => {
+                const posted = rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
+                    requestId, ready: !!lease, wasCollapsed: wasCollapsed || nativeCollapsed === true, timestamp: Date.now()
+                });
+                if (!posted) lease?.release();
+            });
+            return true;
+        }
 
         let nativePreparation: any = null;
         if (nativeBridge && typeof nativeBridge.prepareExpandedForTutorial === 'function') {
@@ -1905,6 +2040,12 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         if (!requestId || rt.yuiGuideCompactChatPrepareRequestId !== requestId) {
             return false;
         }
+        if (rt.yuiGuideCompactChatRestoreRequestId === requestId) {
+            rt.releaseYuiGuideCompactChatLease();
+            return true;
+        }
+        // Even a restore with no collapse snapshot cancels any outstanding host retry.
+        rt.yuiGuideCompactChatRestoreRequestId = requestId;
         let shouldRestoreCollapsed = message.wasCollapsed === true;
         if (message.restoreFromPrepareSnapshot === true) {
             // 超时恢复只信任当前 prepare 在聊天窗捕获的真实状态；主页的未知状态不能
@@ -1912,11 +2053,6 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             shouldRestoreCollapsed = rt.yuiGuideCompactChatPrepareWasCollapsed === true;
         }
         if (!shouldRestoreCollapsed) return false;
-        if (requestId && rt.yuiGuideCompactChatRestoreRequestId === requestId) {
-            return true;
-        }
-        // BroadcastChannel 与原生 relay 可能各送一次；恢复动画同样只允许启动一次。
-        rt.yuiGuideCompactChatRestoreRequestId = requestId;
 
         const nativeBridge = window.nekoChatWindow || null;
         if (nativeBridge && typeof nativeBridge.restoreCollapsedAfterTutorial === 'function') {

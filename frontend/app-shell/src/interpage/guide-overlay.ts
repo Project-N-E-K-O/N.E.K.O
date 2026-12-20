@@ -308,6 +308,7 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
             || (runId && previousRunId && runId !== previousRunId)
         ) {
             yuiGuidePcOverlayLifecycleInvalidationEpoch += 1;
+            rt.releaseYuiGuideCompactChatLease();
         }
         rt.yuiGuidePcOverlayLifecycleClosed = false;
         yuiGuidePcOverlayLifecycleRunId = runId || yuiGuidePcOverlayLifecycleRunId;
@@ -323,6 +324,7 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
         yuiGuidePcOverlayLifecycleEpoch += 1;
         yuiGuidePcOverlayLifecycleInvalidationEpoch += 1;
         rt.yuiGuidePcOverlayLifecycleClosed = true;
+        rt.releaseYuiGuideCompactChatLease();
         yuiGuidePcOverlayLifecycleRunId = '';
         if (typeof rt.cancelPendingYuiGuideAvatarToolClick === 'function') {
             rt.cancelPendingYuiGuideAvatarToolClick();

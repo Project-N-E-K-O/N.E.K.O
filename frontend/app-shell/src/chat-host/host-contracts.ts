@@ -263,6 +263,7 @@ export interface ShellMachine {
     applyInitialSurfaceMode(mode: RestorableChatSurfaceMode): void;
     applyAuthoritativeSnapshot(snapshot: ChatSurfaceSnapshot): { applied: boolean; reason?: string };
     acquireLease(input: LeaseInput): LeaseResult;
+    renewLease(owner: string, leaseId: string): Promise<ChatSurfaceCommandResult>;
     releaseLease(owner: string, options?: LeaseRelease): LeaseResult;
 }
 export interface ChoicePrompt {

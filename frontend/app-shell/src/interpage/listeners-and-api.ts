@@ -226,7 +226,9 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
             rt.requestVoiceChatComposerHiddenState();
             postGoodbyeComposerRequest();
             rt.postYuiGuideMessageToPet('request_tutorial_chat_identity');
-            rt.postYuiGuideMessageToPet('yui_guide_chat_ready');
+            rt.postYuiGuideMessageToPet('yui_guide_chat_ready', {
+                supportsTutorialLease: !window.location.pathname.startsWith('/chat_full')
+            });
             rt.yuiGuideInterpageResources.setTimeout(rt.drainPendingYuiGuideChatBridgeQueue, 0);
             // 配置注入后重新请求头像、语音与 goodbye 输入栏状态。
             rt.yuiGuideInterpageResources.addEventListener(window, 'neko:config-injected', postStandaloneChatStateRequests);

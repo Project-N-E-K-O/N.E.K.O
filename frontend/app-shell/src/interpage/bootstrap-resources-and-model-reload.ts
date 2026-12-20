@@ -10,6 +10,10 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import type { createChatShellStateMachine } from '../chat-host/bootstrap-02-shell-state-machine';
+
+type GuideSurfaceMachine = ReturnType<typeof createChatShellStateMachine>;
+
 export interface InterpageScopedResources {
     addEventListener(
         target: EventTarget | null | undefined,
@@ -103,7 +107,14 @@ export interface InterpageAppState {
     [key: string]: any;
 }
 
+export interface DesktopGuideLease {
+    kind: 'yui' | 'click';
+    release(): void;
+    setPresentation(desired: 'expanded' | 'minimized'): Promise<boolean>;
+}
+
 export interface InterpagePublicApi {
+    prepareClickGuideChat: (runId: string, signal: AbortSignal) => Promise<DesktopGuideLease | null>;
     nekoBroadcastChannel: InterpageChannelLike | null;
     handleModelReload: (
         targetLanlanName?: string,
@@ -180,6 +191,7 @@ export interface InterpageRuntime {
     yuiGuideCompactChatPrepareRequestId: string;
     yuiGuideCompactChatPrepareWasCollapsed: boolean;
     yuiGuideCompactChatRestoreRequestId: string;
+    releaseYuiGuideCompactChatLease: () => void;
 
     // Guide spotlight / PC overlay state
     yuiGuideChatSpotlightKind: string;
@@ -445,7 +457,7 @@ declare global {
             createTutorialTargetGeometryRegistry?: () => any;
             [key: string]: any;
         };
-        reactChatWindowHost?: {
+        reactChatWindowHost?: Partial<Pick<GuideSurfaceMachine, 'acquireLease' | 'renewLease' | 'releaseLease'>> & {
             setComposerHidden?: (hidden: boolean) => void;
             setGoodbyeComposerHidden?: (hidden: boolean, reason?: string) => void;
             republishCompactSurfaceLayoutChange?: (reason?: string) => void;
@@ -464,6 +476,7 @@ declare global {
             clearChoicePromptBySource?: (source: string, reason?: string) => void;
             isMounted?: () => boolean;
             getChatSurfaceMode?: () => string;
+            getShellState?: GuideSurfaceMachine['getState'];
             setChatSurfaceMode?: (mode: string) => void;
             setHomeTutorialInputLocked?: (locked: boolean, reason?: string) => void;
             setCompactHistoryOpen?: (open: boolean, reason?: string) => void;

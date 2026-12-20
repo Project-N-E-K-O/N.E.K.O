@@ -660,6 +660,18 @@ export function createChatWindowLaunchCoordinator(
         const authoritative = machine && machine.isAuthoritativeSnapshotDriven();
 
         if (authoritative) {
+            if (intent.source === 'tutorial') {
+                // A standalone guide message can arrive before prepare or after teardown.
+                // Never write through a game lease or clear a user's close on its behalf.
+                const state = machine.getState();
+                if (state.suppressions.includes('drawing-guess') || state.suppressions.includes('user-closed')
+                    || state.ownerLease?.owner === 'game'
+                    || (state.ownerLease?.owner === 'tutorial'
+                        ? state.ownerLease.desiredPresentation === 'minimized'
+                        : state.activeGameRoute?.active)) {
+                    return { opened: false, ignored: true, intent };
+                }
+            }
             if (!isMounted() && !mountWindow()) {
                 showToast(getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
                 return { opened: false, reason: 'mount-failed', intent };
@@ -845,7 +857,8 @@ export function createChatWindowLaunchCoordinator(
             && machineState.lastSnapshotSeq >= 0
             && machineState.visible === true
         );
-        const opened = accepted && appliedVisible;
+        const needsExpandedGuide = result.intent?.source === 'tutorial' && result.intent.requireExpanded;
+        const opened = accepted && appliedVisible && !(needsExpandedGuide && machineState?.minimized);
         return Object.assign({}, result, {
             opened,
             accepted,

@@ -11,6 +11,7 @@
     let active = false;
     let runId = null;
     let currentRunner = null;
+    let chatController = null;
     let remoteResolve = null;
     let lastRemoteRun = null;
     let remoteStopped = false;
@@ -45,18 +46,22 @@
     }
     async function runChat(onReady, resume) {
         let restore;
+        const controller = chatController = new AbortController();
+        const chat = { runId, signal: controller.signal };
         try {
-            restore = await api.prepareChat();
+            restore = await api.prepareChat(chat);
             if (pageHidden || (isChat && remoteStopped)) return { reason: 'failed' };
-            const steps = api.chatSteps();
+            const steps = api.chatSteps(chat);
             if (steps[resume?.startIndex]?.id === 'restore') {
-                root.reactChatWindowHost.setChatSurfaceMode('minimized');
+                if (chat.lease) await chat.lease.setPresentation('minimized');
+                else root.reactChatWindowHost.setChatSurfaceMode('minimized');
                 await api.waitUntil(() => root.reactChatWindowHost.getChatSurfaceMode() === 'minimized',
-                    new AbortController().signal, 3000);
+                    chat.signal, 3000);
             }
             onReady?.();
             return await run(steps, t('sections.chat'), { ...resume, greets: true });
         } finally {
+            if (chatController === controller) chatController = null;
             await restore?.();
         }
     }
@@ -71,6 +76,7 @@
             const lease = setInterval(() => {
                 if (Date.now() - lastPing > 6000) {
                     remoteStopped = true;
+                    chatController?.abort();
                     void currentRunner?.stop('failed');
                 }
                 send('heartbeat', runId);
@@ -88,6 +94,7 @@
             if (isChat && message.type === 'heartbeat') lastPing = Date.now();
             if (message.type === 'stop' && isChat) {
                 remoteStopped = true;
+                chatController?.abort();
                 await currentRunner?.stop(message.reason === 'failed' ? 'failed' : 'skipped');
             }
             if (!isChat) remoteResolve?.(message);
@@ -103,6 +110,7 @@
     });
     root.addEventListener('pagehide', () => {
         pageHidden = true;
+        chatController?.abort();
         if (runId) send(isChat ? 'done' : 'stop', runId, 'failed');
         remoteResolve?.({ type: 'done', reason: 'failed' });
         void currentRunner?.stop('failed');
