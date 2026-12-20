@@ -287,3 +287,50 @@ async def test_late_claim_respects_speech_started_under_the_lock(chat, carried):
         chat.session.stream_text.assert_not_awaited()
         chat._send_turn_abandoned.assert_awaited_once_with("old")
         job.cancel.assert_called_once_with()
+
+
+@pytest.mark.parametrize("boundary", ["send_user_activity", "_inject_pending_user_directives", "_focus_inline_decision"])
+@pytest.mark.parametrize("arrival", ["staged", "late"])
+async def test_abandoned_text_cannot_discard_a_new_sessions_image(chat, monkeypatch, boundary, arrival):
+    from main_logic.session_state import rotate_manager_speech_id
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+
+    chat._init_session_lifecycle_state()
+    old = chat.session
+    successor = _make_offline_session_for_callback_media()
+    del successor.stream_image  # Use the offline client's real attachment queue.
+    successor.stream_text = AsyncMock()
+    photo = _png_b64(16, 16)
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(return_value=photo))
+    text = _message(chat, "text")
+    frame = {"input_type": "user_image", "data": photo, "request_id": text["request_id"]}
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_old_text(*args, **kwargs):
+        waiting.set()
+        await release.wait()
+        return False
+
+    setattr(chat, boundary, hold_old_text)
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(chat.stream_data(text))
+        await asyncio.wait_for(waiting.wait(), timeout=3)
+        # A fresh session can receive the same frontend id. Each session gets
+        # just one request, and only the successor receives an attachment.
+        chat._session_generation += 1
+        chat.session = successor
+        rotate_manager_speech_id(chat, "successor-speech")
+        if arrival == "staged":
+            await chat.stream_data(frame)
+            assert successor._pending_images == [photo]
+        release.set()
+
+    old.stream_text.assert_not_awaited()
+    successor.stream_text.assert_not_awaited()
+    chat.send_status.assert_not_awaited()
+    if arrival == "late":
+        await chat.stream_data(frame)
+    assert successor._pending_images == [photo]
+    assert list(chat._request_staged_images) == [(frame["request_id"], photo)]
+    assert not chat._should_drop_magic_command_image(frame["request_id"])

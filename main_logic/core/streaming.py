@@ -1028,13 +1028,14 @@ class StreamingMixin:
         defer_pending_flush = False
         # The pending-input flush restores a cancelled item until dispatch.
         replay_on_cancel = callable(on_dispatch_attempted)
+        attachment_id = message.get("_attachment_request_id", message.get("request_id"))
         unfinished_text = None
         stream_owner = SessionIdentity.capture(self) if input_type in _TEXT_SESSION_INPUT_TYPES else None
         try:
             validated_one_shot_image_b64 = None
             is_sticker_msg = self._is_sticker_stream_message(message)
             if input_type == "text" and not is_sticker_msg:
-                unfinished_text = message.get("request_id")
+                unfinished_text = attachment_id
             if input_type == "text" and is_sticker_msg and data is None:
                 data = ""
             if input_type == "text" and not isinstance(data, str):
@@ -1050,7 +1051,7 @@ class StreamingMixin:
                 )
                 return
             if input_type in {"avatar_drop_image", "user_image"}:
-                if self._should_drop_magic_command_image(message.get("request_id")):
+                if self._should_drop_magic_command_image(attachment_id):
                     return
                 # Validate one-shot attachments before the destructive realtime
                 # -> offline handoff. A malformed/oversized attachment must not
@@ -1091,6 +1092,8 @@ class StreamingMixin:
             if input_type in _TEXT_SESSION_INPUT_TYPES:
                 if not await self._ensure_offline_session_for_text_input(input_type):
                     return
+                # The input may just have initiated a realtime -> offline handoff.
+                stream_owner = SessionIdentity.capture(self)
 
             if input_type == 'text':
                 # Text mode: send text directly.
@@ -1314,7 +1317,8 @@ class StreamingMixin:
                                     absorbed, absorbed_meta or message, expected_epoch=sticker_epoch,
                                 )
                             request_id = message.get("request_id")
-                            self.discard_text_attachments(request_id)
+                            if stream_owner.is_current(self):
+                                self.discard_text_attachments(attachment_id)
                             await coordinator.abandon_superseded_input(
                                 request_id, context_job=_turn_context_job, reply_turn=reply,
                             )
@@ -1779,7 +1783,7 @@ class StreamingMixin:
                             # this invocation take those images from the shared queue.
                             staged = tuple(getattr(self, "_request_staged_images", ()) or ())
                             reserved = frozenset(
-                                id(image) for rid, image in staged if rid != text_request_id
+                                id(image) for rid, image in staged if rid != attachment_id
                             )
                             if reserved:
                                 stream_text_kwargs["reserved_image_ids"] = reserved
@@ -1797,7 +1801,7 @@ class StreamingMixin:
                                 # this request's originals before yielding, even if a
                                 # concurrent prune removed them from the live ledger.
                                 if staged and stream_owner.is_current(self):
-                                    self._discard_request_staged_images(text_request_id, staged=staged)
+                                    self._discard_request_staged_images(attachment_id, staged=staged)
                                 raise
                             finally:
                                 reset_listening_packet(listening_token)
@@ -1839,7 +1843,7 @@ class StreamingMixin:
             
             if input_type in _IMAGE_INPUT_TYPES:
                 try:
-                    if self._should_drop_magic_command_image(message.get("request_id")):
+                    if self._should_drop_magic_command_image(attachment_id):
                         return
                     target_session = self.session
                     image_arrival_time = (
@@ -1937,7 +1941,7 @@ class StreamingMixin:
                                 return
                             # screen/camera validation runs in background; the same request's slash shortcut
                             # may already have executed, so recheck before buffering to avoid attaching its screenshot to the next message.
-                            if self._should_drop_magic_command_image(message.get("request_id")):
+                            if self._should_drop_magic_command_image(attachment_id):
                                 return
                             # Add only to pending queue for sending with text.
                             if callable(on_dispatch_attempted):
@@ -1949,7 +1953,7 @@ class StreamingMixin:
                             # An image-only submission has no matching text frame.
                             # Keep its existing next-message behavior.
                             if message.get("input_kind") != "image_only":
-                                self._record_request_staged_image(message.get("request_id"), image_b64)
+                                self._record_request_staged_image(attachment_id, image_b64)
                             image_data = (
                                 ""
                                 if input_type in {"avatar_drop_image", "user_image"}

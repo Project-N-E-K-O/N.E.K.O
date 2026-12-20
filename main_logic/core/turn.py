@@ -2301,7 +2301,7 @@ class TurnMixin:
         # ``_pending_images`` is session-wide with no request identity, so
         # clearing it would strip an earlier message's image whose text task
         # has not reached ``stream_text`` yet.
-        self.discard_text_attachments(request_id)
+        self.discard_text_attachments(message.get("_attachment_request_id", request_id))
         if isinstance(self.session, OmniOfflineClient):
             # The command never reaches stream_text, so a staged proactive
             # screenshot or plugin ``read`` image would otherwise leak into the

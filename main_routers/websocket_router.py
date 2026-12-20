@@ -1699,6 +1699,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # can never look newer than a proactive commit merely because
                 # its task started later.
                 message = _stamp_user_input_ingress(message)
+                # A controller handover keeps the shared offline queue. Bind the
+                # attachment pair to its admitting socket before any await, even
+                # when startup delays replay. Keep the client's ID for receipts.
+                if input_type in _TEXT_SESSION_INPUT_TYPES or input_type in {"screen", "camera"}:
+                    rid = message.get("request_id")
+                    message["_attachment_request_id"] = f"{this_session_id}:{rid}" if rid else None
                 stream_mgr = session_manager[lanlan_name]
                 if input_type in {"screen", "camera"}:
                     # Screen consent at arrival, before validation awaits: a
@@ -1777,6 +1783,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
                     if is_chat_input_source(message.get("source")) and await browser_host.guide(
                         stream_mgr, websocket, message.get("request_id"),
+                        attachment_id=message["_attachment_request_id"],
                     ):
                         continue
                 # Only ordinary, selected text is observed here. Keep the original
