@@ -6446,6 +6446,284 @@ def test_numeric_successor_receipt_ignores_another_characters_published_version_
     assert store._read(store._session_path("successor_other_cast_session"))["archived_through_revision"] == -1
 
 
+def test_numeric_successor_receipt_ignores_a_cold_archive_written_for_another_performance(tmp_path):
+    """A pre-upgrade restart may publish a newer Session under the same id; that revision is not this performance's memory."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session_id = "successor_foreign_performance"
+    character_id = "character_successor_foreign_performance"
+    binding = {"character_id": character_id, "catgirl_name": "小葵", "player_address": "哥哥"}
+
+    def session(revision: int, opening_performed_at: str):
+        return SimpleNamespace(
+            story_package_id="story_successor_foreign_performance",
+            session_id=session_id,
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performed_at=opening_performed_at,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    store._write(store._receipt_path("theater_end_" + "5" * 40), {
+        "schema": "neko.theater.numeric.v2.end-receipt",
+        "receipt_id": "theater_end_" + "5" * 40,
+        "story_id": "story_successor_foreign_performance",
+        "session_id": session_id,
+        "revision": 1,
+        "character_id": character_id,
+        "catgirl_name": "小葵",
+        "status": "written",
+        "archive_through_revision": 1,
+    })
+    # The parked cold archive belongs to another performance that reused this id: its opening clock
+    # differs, so its revision never entered memory for this performance.
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_successor_foreign_performance",
+        "session_id": session_id,
+        "character_id": character_id,
+        "catgirl_name": "小葵",
+        "revision": 2,
+        "opening": {"performed_at": "2026-12-19T00:00:00+00:00"},
+        "turns": [],
+    })
+
+    successor = store.create_or_get(session(2, "2026-12-20T00:00:00+00:00"))
+
+    assert successor["archive_from_revision"] == 2
+    assert successor["include_opening"] is False
+    assert store._read(store._session_path(session_id))["archived_through_revision"] == 1
+
+
+def test_numeric_successor_receipt_aborts_when_the_published_version_cannot_be_scanned(tmp_path, monkeypatch):
+    """A transient listing failure must not be read as "nothing was published" and reset the watermark."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_successor_scan_failure",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_successor_scan_failure",
+            session_id="successor_scan_failure_session",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    store.root.mkdir(parents=True, exist_ok=True)
+    real_scandir = os.scandir
+
+    def guarded_scandir(path="."):
+        if Path(path) == store.root:
+            raise PermissionError("denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr("services.theater.numeric_v2_archive.os.scandir", guarded_scandir)
+
+    with pytest.raises(NumericV2ArchiveError) as excinfo:
+        store.create_or_get(session(2))
+
+    assert str(excinfo.value) == "numeric_end_receipt_read_failed"
+    # Aborting must leave no pointer behind: a persisted -1 would make the next save claim the
+    # already archived range again.
+    assert store._session_path("successor_scan_failure_session").exists() is False
+
+
+def test_numeric_successor_receipt_aborts_when_the_cold_archive_cannot_be_read(tmp_path, monkeypatch):
+    """An unreadable cold archive is not "no archive": only corrupt content may be skipped."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_successor_cold_failure",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_successor_cold_failure",
+            session_id="successor_cold_failure_session",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    store._write(store._public_archive_path("successor_cold_failure_session"), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_successor_cold_failure",
+        "session_id": "successor_cold_failure_session",
+        "character_id": binding["character_id"],
+        "catgirl_name": "小葵",
+        "revision": 1,
+        "opening": {"performed_at": ""},
+        "turns": [],
+    })
+    original_read = NumericV2ArchiveStore._read
+
+    def flaky_read(path):
+        if Path(path).name == store._public_archive_path("successor_cold_failure_session").name:
+            raise NumericV2ArchiveError("numeric_end_receipt_read_failed") from PermissionError("locked")
+        return original_read(path)
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "_read", staticmethod(flaky_read))
+
+    with pytest.raises(NumericV2ArchiveError) as excinfo:
+        store.create_or_get(session(1))
+
+    assert str(excinfo.value) == "numeric_end_receipt_read_failed"
+    assert store._session_path("successor_cold_failure_session").exists() is False
+
+
+def test_start_refuses_a_session_id_that_already_owns_a_cold_archive(tmp_path, monkeypatch):
+    """A reused Session id must not open a new performance on another performance's archived range."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    reused = "reused_cold_archive_session"
+    store._write(store._public_archive_path(reused), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "numeric_v2_contract",
+        "session_id": reused,
+        "character_id": "character_" + "1" * 32,
+        "catgirl_name": "小葵",
+        "revision": 1,
+        "opening": {"performed_at": "2026-12-19T00:00:00+00:00"},
+        "turns": [],
+    })
+
+    with _client(tmp_path, monkeypatch) as client:
+        started = client.post("/api/theater-numeric/session/start", json={
+            "story_id": "numeric_v2_contract",
+            "session_id": reused,
+        })
+
+        assert started.status_code == 409, started.text
+        assert started.json()["reason"] == "numeric_session_id_already_archived"
+        # Nothing of this opening may land: the id still names the archived performance.
+        assert store.has_public_archive(reused) is True
+        assert list((tmp_path / "theater" / "numeric_v2").glob("sessions/*.json")) == []
+
+
+def test_start_still_resumes_a_session_that_already_owns_a_cold_archive(tmp_path, monkeypatch):
+    """Resuming the stored performance wins over the reused-id guard: a paused or ended Session keeps its id."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "resume_with_cold_archive"}
+
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        assert client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).status_code == 200
+        # A pause backfill leaves a cold archive behind while its Session is still the stored one.
+        store._write(store._public_archive_path(scope["session_id"]), {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": scope["story_id"],
+            "session_id": scope["session_id"],
+            "character_id": "character_" + "3" * 32,
+            "catgirl_name": "小葵",
+            "revision": 0,
+            "opening": {"performed_at": "2026-12-20T00:00:00+00:00"},
+            "turns": [],
+        })
+
+        resumed = client.post("/api/theater-numeric/session/start", json=scope)
+
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json()["resumed"] is True
+
+
+def test_session_end_reports_a_retryable_status_when_the_receipt_store_cannot_be_read(tmp_path, monkeypatch):
+    """The ending is durable; an unreadable receipt store answers 503 so the page can retry."""
+
+    scope = {"story_id": "numeric_v2_contract", "session_id": "end_receipt_read_failure"}
+
+    def failing_create_or_get(self, session):
+        raise NumericV2ArchiveError("numeric_end_receipt_read_failed")
+
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        monkeypatch.setattr(NumericV2ArchiveStore, "create_or_get", failing_create_or_get)
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+
+        assert ended.status_code == 503, ended.text
+        assert ended.json()["reason"] == "numeric_end_receipt_read_failed"
+
+
+def test_retention_prune_keeps_the_backlog_when_one_archive_cannot_be_deleted(tmp_path, monkeypatch):
+    """One undeletable archive must keep a retry marker instead of aborting the whole pruning pass."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    character_id = "character_" + "2" * 32
+    story_id = "story_retention_locked_archive"
+    for index in range(6):
+        store._write(store._public_archive_path("retention_locked_%d" % index), {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": story_id,
+            "session_id": "retention_locked_%d" % index,
+            "character_id": character_id,
+            "catgirl_name": "小葵",
+            "revision": 1,
+            "episode_status": "paused",
+            "updated_at": "2026-12-20T00:00:0%d+00:00" % index,
+            "turns": [],
+        })
+    locked = store._public_archive_path("retention_locked_0")
+    original_unlink = Path.unlink
+
+    def flaky_unlink(self, *args, **kwargs):
+        if self == locked:
+            raise PermissionError("locked")
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+
+    removed = store._prune_public_archives_with_retry(story_id=story_id, character_id=character_id)
+
+    assert removed.scan_complete is False
+    assert locked.exists() is True
+    assert store.retention_pending_paths_for_character(character_id) != []
+
+    monkeypatch.undo()
+    retried = store._prune_public_archives_with_retry(story_id=story_id, character_id=character_id)
+
+    assert retried.scan_complete is True
+    assert locked.exists() is False
+    assert store.retention_pending_paths_for_character(character_id) == []
+
+
 def test_numeric_successor_receipt_restores_the_watermark_before_consuming_the_staged_copy(tmp_path, monkeypatch):
     """If writing the successor receipt fails, the retry must not re-archive the version just published."""
 

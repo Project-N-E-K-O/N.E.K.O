@@ -341,6 +341,21 @@ class NumericV2ArchiveStore:
         )
 
     @staticmethod
+    def _same_performance(payload: Mapping[str, Any], opening_performed_at: str) -> bool:
+        """Whether a cold archive was written for this performance, not an earlier one on a reused id.
+
+        The opening clock is fixed when the Session starts and survives resuming, so it separates two
+        performances that share a Session id after the previous file was replaced. Legacy archives carry
+        no opening clock; those keep the revision cap alone, which still forbids crediting turns this
+        performance never reached.
+        """
+
+        expected = str(opening_performed_at or "").strip()
+        opening = payload.get("opening")
+        stored = str(opening.get("performed_at") or "").strip() if isinstance(opening, Mapping) else ""
+        return not expected or not stored or stored == expected
+
+    @staticmethod
     def _read(path: Path) -> dict[str, Any] | None:
         try:
             value = json.loads(_retry_windows_permission_error(lambda: path.read_text(encoding="utf-8")))
@@ -813,8 +828,15 @@ class NumericV2ArchiveStore:
                 # the newest written receipt of this Session (same character) and the cold archive, which is
                 # only replaced after memory confirmed the performance. Without it the successor declares
                 # `archive_from_revision=1` and the capsule archives revisions the player already recorded.
+                ended_revision = int(session.revision)
+                opening_performed_at = str(getattr(session, "opening_performed_at", "") or "")
                 recovered_through = -1
-                newest_written = self.newest_written_receipt_for_session(session_id)
+                # A transient read failure is not "nothing published": crediting nothing would make the
+                # successor claim the archived range again, so abort and let the caller retry.
+                newest_written = self.newest_written_receipt_for_session(
+                    session_id,
+                    raise_on_io_error=True,
+                )
                 if (
                     newest_written is not None
                     and str(newest_written.get("character_id") or "") == str(receipt["character_id"])
@@ -824,11 +846,13 @@ class NumericV2ArchiveStore:
                         newest_written.get("revision"),
                     )
                     if isinstance(newest_through, int) and not isinstance(newest_through, bool):
-                        recovered_through = max(recovered_through, newest_through)
+                        recovered_through = max(recovered_through, min(newest_through, ended_revision))
                 try:
                     public_payload = self._read(self._public_archive_path(session_id))
-                except NumericV2ArchiveError:
-                    # Unreadable cold archive stays uncredited; the next save must not claim its range.
+                except NumericV2ArchiveError as exc:
+                    if isinstance(exc.__cause__, OSError):
+                        raise
+                    # A corrupt cold archive stays uncredited; the next save must not claim its range.
                     public_payload = None
                 if (
                     public_payload is not None
@@ -840,10 +864,11 @@ class NumericV2ArchiveStore:
                         str(receipt["character_id"]),
                         str(receipt["catgirl_name"]),
                     )
+                    and self._same_performance(public_payload, opening_performed_at)
                 ):
                     public_revision = public_payload.get("revision")
                     if isinstance(public_revision, int) and not isinstance(public_revision, bool):
-                        recovered_through = max(recovered_through, public_revision)
+                        recovered_through = max(recovered_through, min(public_revision, ended_revision))
                 if recovered_through >= 0:
                     archived_through_revision = max(archived_through_revision, recovered_through)
             # The staged publication above may have advanced the watermark; the successor must be written
@@ -1440,6 +1465,18 @@ class NumericV2ArchiveStore:
             )
         return True
 
+    def has_public_archive(self, session_id: str) -> bool:
+        """Whether this Session id already owns a cold archive, therefore an earlier performance.
+
+        Reopening keeps cold archives while a replacement deletes the previous Session file, so the
+        archive is the lasting mark that the id belongs to another performance.
+        """
+
+        normalized_session_id = str(session_id or "").strip()
+        if not normalized_session_id:
+            return False
+        return self._public_archive_path(normalized_session_id).is_file()
+
     def discard_staged_public_archive(self, receipt_id: str) -> None:
         try:
             self._staged_archive_path(receipt_id).unlink()
@@ -1933,6 +1970,11 @@ class NumericV2ArchiveStore:
                 removed += 1
             except FileNotFoundError:
                 pass
+            except OSError:
+                # One undeletable archive must not abort retention for the whole scope: report the scan
+                # as incomplete so the retry marker keeps this backlog for the next pruning pass.
+                logger.warning("Numeric v2 cannot delete an over-limit public archive", exc_info=True)
+                scan_complete = False
         return _PruneResult(removed, scan_complete=scan_complete)
 
     def _mark_retention_pending(

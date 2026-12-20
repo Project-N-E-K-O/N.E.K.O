@@ -1440,6 +1440,11 @@ async def _start_numeric_session(request: Request):
                     return _error("numeric_replacement_session_id_must_differ", 400)
                 if existing.session.status != "ended":
                     return _error("numeric_active_session_cannot_restart", 409)
+            # This opening creates a new performance. A Session id is client-supplied and may be reused
+            # once its file is gone, while the previous performance's cold archive survives: crediting
+            # that archived range would skip this performance's turns. Resume paths above keep the id.
+            if await asyncio.to_thread(_archive_store(config_manager).has_public_archive, session_id):
+                return _error("numeric_session_id_already_archived", 409)
 
         # Opening model calls hold neither character nor story locks; reread/revalidate all mutable facts before final commit.
         opening = await generate_validated_opening(
@@ -1697,6 +1702,12 @@ async def get_active_numeric_session(story_id: str, character_id: str = ""):
             archive_public_pending = await _archive_public_pending(config_manager, receipt)
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
+    except NumericV2ArchiveError as exc:
+        # Repairing the ending receipt is a maintenance step; an unreadable receipt store must not
+        # block reading an ended performance, and the repair is retried on the next load.
+        logger.warning("Numeric v2 cannot repair the ending receipt while loading the active session", exc_info=True)
+        receipt = None
+        archive_public_pending = False
     except NumericV2StoreError as exc:
         return _error(str(exc), 422)
     except ValueError as exc:
@@ -1739,6 +1750,11 @@ async def get_numeric_session(request: Request, session_id: str, story_id: str, 
             archive_public_pending = await _archive_public_pending(config_manager, receipt)
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
+    except NumericV2ArchiveError as exc:
+        # Same as the active-session read: keep the performance readable and retry the repair later.
+        logger.warning("Numeric v2 cannot repair the ending receipt while reading a session", exc_info=True)
+        receipt = None
+        archive_public_pending = False
     except NumericV2StoreError as exc:
         return _error(str(exc), 422)
     except ValueError as exc:
@@ -1899,6 +1915,10 @@ async def _submit_numeric_input_once(
         if str(exc) == "session_already_ended":
             return _error("session_already_ended", 409)
         return _error("numeric_base_revision_mismatch", 409)
+    except NumericV2ArchiveError as exc:
+        # Repairing the ending receipt aborts on a transient read failure instead of claiming the
+        # archived range is empty; the turn itself is durable, so let the page retry.
+        return _error(_archive_scan_reason(exc), 503)
     except NumericV2DuplicateTurnError:
         return _error("numeric_duplicate_client_turn_id", 409)
     except _NumericV2ForgetPendingError:
@@ -2038,6 +2058,10 @@ async def end_numeric_session(request: Request):
         return _error("numeric_base_revision_mismatch", 409)
     except NumericV2SessionNotFoundError:
         return _error("numeric_session_not_found", 404)
+    except NumericV2ArchiveError as exc:
+        # The ending itself is durable; only the receipt (and its watermark recovery) failed to read,
+        # so answer 503 and let the page retry instead of reporting an empty archived range.
+        return _error(_archive_scan_reason(exc), 503)
     except (NumericV2StoreError, NumericV2RuntimeError) as exc:
         return _domain_value_error(exc, 400)
     except ValueError as exc:
