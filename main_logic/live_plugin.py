@@ -40,7 +40,7 @@ def _eligible(tool):
 
 
 def _shortlist(text, tools):
-    from utils.tokenize import count_tokens
+    from utils.tokenize import count_tokens, truncate_to_tokens
 
     # Lexical overlap ranks candidates only. Unmatched names remain eligible.
     def pairs(value):
@@ -66,7 +66,11 @@ def _shortlist(text, tools):
         selected.append(tool)
         if len(selected) == MAX_TOOLS:
             break
-    return selected, _json(data)
+    message = _json(data)
+    # Check the full schema on this worker, including the constant prompt.
+    if selected and truncate_to_tokens(message, available) != message:
+        return [], ""
+    return selected, message
 
 
 def _decode(raw, tools):
@@ -99,8 +103,12 @@ def _decode(raw, tools):
                 if (any(not isinstance(k, str) or k not in types for k in allowed)
                         or not any(type(arg) in types[k] for k in allowed)):
                     return None
-            if "enum" in spec and arg not in spec["enum"]:
-                return None
+            if "enum" in spec:
+                values = spec["enum"]
+                if not isinstance(values, list) or not any(
+                    isinstance(arg, bool) == isinstance(value, bool) and arg == value for value in values
+                ):
+                    return None
         # Keep the displayed arguments identical to the ones dispatched.
         encoded = _json(args)
         question = f'{tool.metadata["source"]} / {tool.name}\n{encoded}'
@@ -114,15 +122,9 @@ def _decode(raw, tools):
 async def _select(text, tools, current):
     from utils.config_manager import get_config_manager
     from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
-    from utils.tokenize import count_tokens, truncate_to_tokens
 
     selected, message = await asyncio.to_thread(_shortlist, text, tools)
     if not selected or not current() or os.getenv("NEKO_OFFLINE_REVIEW") == "1":
-        return None
-    # The selection must be parseable in full. Never send half a schema,
-    # change its index or trim the end of the user's actual request.
-    available = INPUT_TOKENS - _ENVELOPE - count_tokens(_INSTRUCTIONS)
-    if await asyncio.to_thread(truncate_to_tokens, message, available) != message:
         return None
     manager = get_config_manager(migrate=False)
     cfg = await manager.aget_model_api_config("agent")
@@ -181,14 +183,14 @@ def bind_live_plugin(host, session):
             # set may no longer be installed. Never mark a later reply's set.
             if (not text.strip() or len(text) > 500 or not valid()
                     or getattr(host, "_last_live_action_serial", None) == serial
+                    or getattr(host, "_live_plugin_proposal_serial", None) == serial
                     or not isinstance(marks, set) or marks or host._turn_acted_through_tools
                     or host._turn_provisional_acts
                     or action_confirm.pending(owner)):
                 return False
-            # Reserve the same post-turn slot as a normal in-flight tool.
-            # Once the turn ends, a second path must not repeat a pending action.
-            mark = object()
-            marks.add(mark)
+            # A user interruption can start a new turn without closing the
+            # previous reply. Reserve this input serial, not a shared mark.
+            host._live_plugin_proposal_serial = serial
             offered = False
             try:
                 async with asyncio.timeout(6):
@@ -225,8 +227,8 @@ def bind_live_plugin(host, session):
                 )
                 return offered
             finally:
-                if not offered:
-                    marks.discard(mark)
+                if not offered and host._live_plugin_proposal_serial == serial:
+                    host._live_plugin_proposal_serial = None
 
         return propose
 

@@ -534,8 +534,12 @@ def _track_registration(plugin_id, name, role, record, failed_roles=()):
     owned = _plugin_tools[plugin_id]
     old = owned.get(name)
     if role is None:
-        scopes = {failed["role"]: _registration(old, failed["role"])
-                  for failed in failed_roles if isinstance(failed, dict) and failed.get("role")}
+        scopes = {
+            failed["role"]: _registration(old, failed["role"])
+            for failed in failed_roles
+            if isinstance(failed, dict) and failed.get("role")
+            and failed.get("registration_id") != record.get("registration_id")
+        }
     elif "live_host" in record or (old and ("live_host" in old or "scopes" in old)):
         scopes = old.get("scopes", {None: old}) if old else {}
         scopes.pop(role, None)
@@ -550,16 +554,29 @@ def _track_registration(plugin_id, name, role, record, failed_roles=()):
         owned[name] = {"scopes": scopes}
 
 
-def _forget_registration(plugin_id, name, role, expected=None, *, different=False):
+def _forget_registration(plugin_id, name, role, expected=None, *, refused=()):
     owned = _plugin_tools.get(plugin_id)
     if not owned or name not in owned:
         return
     entry = owned[name]
     if "scopes" not in entry and "live_host" not in entry:
-        if different or (expected and entry.get("registration_id") != expected):
+        if refused or (expected and entry.get("registration_id") != expected):
             return
     else:
         scopes = entry.get("scopes", {None: entry})
+        for decision in refused:
+            target = decision.get("role")
+            active = decision.get("registration_id")
+            if not target:
+                return  # Legacy reply: no scope to reconcile safely.
+            previous = _registration(entry, target)
+            if previous and previous.get("registration_id") != active:
+                # Main still routes ordinary calls here. Its ID alone is
+                # insufficient evidence for a new Live handler binding.
+                scopes[target] = {
+                    "registration_id": active,
+                    "timeout_seconds": previous.get("timeout_seconds"),
+                }
         for scope in list(scopes) if role is None else [role]:
             record = scopes.get(scope, scopes.get(None))
             if record and (not expected or record.get("registration_id") == expected):
@@ -665,6 +682,11 @@ async def _register_remote_tool_locked(
     callback_url = build_callback_url(plugin_id, name)
     with state.acquire_plugin_hosts_read_lock():
         registered_host = state.plugin_hosts.get(plugin_id)
+    # Both dedicated and shared hosts publish their communication manager
+    # before the child runs decorators/startup and before attach_host().
+    startup_channel = None
+    if registered_host is None and live_handler_id:
+        startup_channel = getattr(state.get_downlink_sender(plugin_id), "__self__", None)
     httpx = await ensure_httpx()
     host = _tool_host_instance
     try:
@@ -716,9 +738,11 @@ async def _register_remote_tool_locked(
     # Capture the same binding for a lost acknowledgement. Never re-read the
     # host during recovery: the plugin may already have restarted.
     live_binding = {}
-    if host is not None and registered_host is not None and live_handler_id:
+    if host is not None and live_handler_id and (registered_host is not None or startup_channel is not None):
         payload["live_confirmation"] = True
         live_binding = {"live_host": registered_host, "live_handler_id": live_handler_id}
+        if startup_channel is not None:
+            live_binding["startup_channel"] = startup_channel
 
     try:
         body = await _post_register(httpx, client, url, payload, plugin_id=plugin_id, name=name)
@@ -753,6 +777,16 @@ async def _register_remote_tool_locked(
                 why="register failed after plugin stop", cause=exc,
                 body=exc.body if isinstance(exc, RemoteToolError) else None,
             )
+        if live_binding and isinstance(exc, RemoteToolError) and exc.code == "rejected":
+            failures = exc.body.get("failed_roles") or ()
+            if any(isinstance(f, dict) and f.get("registration_id") == registration_id for f in failures):
+                async with _lock:
+                    if not stopped():
+                        _track_registration(plugin_id, name, role, {
+                            "timeout_seconds": float(timeout_seconds),
+                            "registration_id": registration_id,
+                            **live_binding,
+                        }, failures)
         # The plugin runs. A definite failure (nothing sent, an error status,
         # ``rejected``) is raised as it is. A lost or unreadable answer leaves
         # the outcome unknown: main_server may hold the tool while nothing
@@ -991,11 +1025,22 @@ async def _reconcile_unknown_register(
     # ``timeout_seconds``).
     async with _lock:
         if not stopped():
-            _track_registration(plugin_id, name, role, {
+            record = {
                 "timeout_seconds": float(timeout_seconds),
                 "registration_id": registration_id,
                 **live_binding,
-            })
+            }
+            old = _plugin_tools.get(plugin_id, {}).get(name)
+            if role is None and old and live_binding:
+                # A lost global acknowledgement can hide per-role refusals.
+                # Keep one previous snapshot, never a chain. Main checks the
+                # effective role ledger again before every confirmed dispatch.
+                scopes = old.get("scopes", {None: old})
+                record["previous"] = {
+                    key: {k: v for k, v in value.items() if k != "previous"} if value else None
+                    for key, value in scopes.items()
+                }
+            _track_registration(plugin_id, name, role, record)
     return False
 
 
@@ -1194,15 +1239,15 @@ async def _apply_unregister_answer(
         )
     async with _lock:
         entry = _plugin_tools.get(plugin_id, {}).get(name, {})
-        other_registration = any(
-            isinstance(r, dict) and r.get("reason") == "different registration"
-            for r in (refused_roles or [])
-        )
+        other_registration = [
+            r for r in (refused_roles or [])
+            if isinstance(r, dict) and r.get("reason") == "different registration"
+        ]
         # A late response for a different ID must not remove a sibling.
         scoped = "scopes" in entry or "live_host" in entry
         _forget_registration(
             plugin_id, name, role, expected if scoped else drop_tracking_only_of,
-            different=other_registration,
+            refused=other_registration,
         )
     return body
 
@@ -1316,8 +1361,18 @@ def confirmed_tool_binding(
     if not isinstance(role, str) or not role or (plugin_id, name) in _name_locks:
         return None
     entry = _registration(_plugin_tools.get(plugin_id, {}).get(name), role)
-    if (entry and registration_id and entry.get("registration_id") == registration_id
-            and host is not None and entry.get("live_host") is host):
+    if not entry or host is None or not registration_id:
+        return None
+    if entry.get("registration_id") != registration_id:
+        previous = entry.get("previous", {})
+        entry = previous.get(role, previous.get(None))
+    if not entry or entry.get("registration_id") != registration_id or not entry.get("live_handler_id"):
+        return None
+    channel = entry.get("startup_channel")
+    if channel is not None and getattr(host, "comm_manager", None) is channel:
+        entry["live_host"] = host
+        del entry["startup_channel"]
+    if entry.get("live_host") is host:
         return entry["timeout_seconds"], entry["live_handler_id"]
     return None
 

@@ -35,6 +35,13 @@ def test_model_limits_and_no_keyword_gate():
                     '{"index":1,"arguments":{"title":"b","extra":1}}', "a " * 500):
         assert live_plugin._decode(invalid, tools) is None
 
+def test_enum_without_type_keeps_booleans_separate_from_numbers():
+    tool = candidate()
+    tool.parameters = {"properties": {"n": {"enum": [1, False]}}}
+    for arg, accepted in (("true", False), ("0", False), ("1", True), ("false", True)):
+        raw = '{"index":0,"arguments":{"n":' + arg + '}}'
+        assert bool(live_plugin._decode(raw, [tool])) is accepted
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("allow", [False, True])
@@ -63,7 +70,7 @@ async def test_one_model_call_at_most_and_quota(monkeypatch, allow):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", [
     "yes", "no", "changed", "replaced", "closed", "chat", "disabled", "off",
-    "after_reply", "after_action", "new_input",
+    "after_reply", "after_action", "new_input", "overtaken", "next_offer",
 ])
 async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0" if case == "off" else "1")
@@ -116,6 +123,25 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
             assert not host._turn_provisional_acts
         card = host.websocket.send_json.await_args.args[0]
         assert "blue" in card["question"]["question"]
+        if case in ("overtaken", "next_offer"):
+            from main_logic.core.turn import TurnMixin
+
+            host._activity_tracker = Mock()
+            host._turn_toolkit_outcomes = []
+            runtime.interrupt(host)
+            TurnMixin._note_user_turn(host, text="another request")
+            if case == "next_offer":
+                assert await client.capture_live_plugin()("another request", lambda: True)
+                await asyncio.sleep(0)
+                frames = [a.args[0] for a in host.websocket.send_json.await_args_list if a.args[0].get("question")]
+                assert len(frames) == 2
+                assert frames[0]["question_id"] != frames[1]["question_id"]
+                plugin.assert_not_called()
+                return
+            assert not TurnMixin._close_turn_tool_state(host)
+            assert getattr(host, "_last_live_action_serial", None) != host._user_turn_serial
+            assert not host._turn_provisional_acts
+            return
         if case == "changed":
             await live.handle(caption("cancel", 500))
         elif case == "replaced":

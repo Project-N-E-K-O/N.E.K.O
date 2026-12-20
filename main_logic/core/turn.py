@@ -1208,6 +1208,9 @@ class TurnMixin:
         else:
             # No turn end named it (a session end, a turn closed without one).
             serial, noted = getattr(self, "_user_turn_serial", 0), False
+        if getattr(self, "_live_plugin_proposal_serial", None) == serial:
+            acted = True
+            self._live_plugin_proposal_serial = None
         if acted and getattr(getattr(self, "session", None), "supports_live_plugin_proposals", False) is True:
             # A delayed classification must not re-offer an already handled
             # action after this response's provisional marks have been reset.

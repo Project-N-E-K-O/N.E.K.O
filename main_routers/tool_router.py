@@ -524,6 +524,7 @@ async def _remote_dispatch(call: ToolCall, metadata: Dict[str, Any]) -> ToolResu
         if (not metadata.get("live_confirmation") or not all(binding)
                 or call.provider_meta["live_confirmation"] != binding
                 or not isinstance(role, str) or not role or metadata.get("role") not in (None, role)
+                or not _current_live_registration(call.name, role, metadata)
                 or route.path != expected or route.params or route.query or route.fragment):
             return ToolResult(call.call_id, call.name, {"error": "registration changed"}, is_error=True)
         # A legacy callback would silently ignore the identity fields. Its
@@ -716,6 +717,15 @@ class _LedgerEntry:
 
 
 _remote_tool_ledger: Dict[Tuple[Optional[str], str], _LedgerEntry] = {}
+
+
+def _current_live_registration(name: str, role: str, metadata: dict) -> bool:
+    """Confirm against the definition this role would receive on rebuild."""
+    entry = _remote_tool_ledger.get((role, name)) or _remote_tool_ledger.get((None, name))
+    if entry is None or role in entry.excluded_roles:
+        return False
+    return all(entry.tool.metadata.get(key) == metadata.get(key)
+               for key in ("source", "host_instance_id", "registration_id", "live_confirmation"))
 
 
 def _ledger_record(
@@ -964,7 +974,12 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
         except Exception as e:
             err_text = f"{type(e).__name__}: {e}"
             logger.warning("register_tool to %s failed: %s", role_name, err_text)
-            failed.append({"role": role_name, "error": err_text})
+            failure = {"role": role_name, "error": err_text}
+            # register_tool_and_sync writes first. A later provider error
+            # does not undo that write or the role's replay record.
+            if req.live_confirmation and mgr.tool_registry.get(req.name) is tool:
+                failure["registration_id"] = registration_id
+            failed.append(failure)
     # Every target this request actually tried refused: no registry holds the tool, so the record goes.
     # Targets skipped above (record retired / replaced, role excluded) do not count as accepting.
     if ownership_refused and len(ownership_refused) == attempted:

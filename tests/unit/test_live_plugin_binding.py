@@ -177,7 +177,7 @@ async def test_live_binding_at_plugin_execution(monkeypatch, case):
             msg = ctx.message_queue.get_nowait()
             if msg.get("type") == "LLM_TOOL_REGISTER":
                 return msg
-        pytest.fail("Missing SDK registration")
+        raise AssertionError("Missing SDK registration")
 
     message = install("original")
     if case == "old_sdk":
@@ -246,3 +246,111 @@ async def test_live_binding_at_plugin_execution(monkeypatch, case):
         else:
             assert not result.is_error, result.error_message
             assert calls == [("original", {"title": "blue"})]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_live_registration_before_host_publication(monkeypatch, replacement):
+    class StartupChannel:
+        async def send_plugin_response(self, response):
+            return None
+
+    manager = _Session()
+    async with _services(monkeypatch, {"Demo": manager}) as original:
+        channel = StartupChannel()
+        original.comm_manager = channel
+        monkeypatch.setattr(state, "get_downlink_sender", lambda _: channel.send_plugin_response)
+        state.plugin_hosts.pop("demo")
+        await registry.register_remote_tool(
+            plugin_id="demo", name="save", description="test", parameters={},
+            timeout_seconds=10, registration_id="early", live_handler_id="handler",
+        )
+        tool = manager.tool_registry.get("save")
+        assert live_plugin._eligible(tool)
+        host = SimpleNamespace(trigger=AsyncMock(), comm_manager=StartupChannel()) if replacement else original
+        state.plugin_hosts["demo"] = host
+        call = ToolCall(name="save", call_id="one", arguments={},
+                        provider_meta={"live_confirmation": ("host-A", "early"), "live_role": "Demo"})
+        result = await manager.tool_registry.execute(call)
+        assert result.is_error is replacement
+        assert host.trigger.await_count == int(not replacement)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["sync_failed", "all_sync_failed", "refused", "lost"])
+async def test_live_global_registration_preserves_actual_role_owners(monkeypatch, case):
+    managers = {role: _Session(role) for role in ("A", "B")}
+    async with _services(monkeypatch, managers) as host:
+        async def register(number, timeout):
+            await registry.register_remote_tool(
+                plugin_id="demo", name="save", description="test", parameters={},
+                timeout_seconds=timeout, registration_id=number, live_handler_id="same-handler",
+            )
+
+        await register("first", 10)
+        if case in ("refused", "lost"):
+            managers["B"].session.supports_live_plugin_proposals = False
+        else:
+            managers["B"]._sync_tools_to_active_session = AsyncMock(side_effect=RuntimeError("sync failed"))
+        if case == "all_sync_failed":
+            managers["A"]._sync_tools_to_active_session = AsyncMock(side_effect=RuntimeError("sync failed"))
+        old = managers["A"].tool_registry.get("save")
+        if case == "lost":
+            post = registry._post_register
+
+            async def lose(*args, **kwargs):
+                await post(*args, **kwargs)
+                raise registry.RemoteToolError("reply lost", code="timeout")
+
+            monkeypatch.setattr(registry, "_post_register", lose)
+            monkeypatch.setattr(registry, "_remove_registration", AsyncMock(return_value=False))
+        if case in ("lost", "all_sync_failed"):
+            with pytest.raises(registry.RemoteToolError):
+                await register("second", 20)
+        else:
+            await register("second", 20)
+
+        stale = ToolCall(name="save", call_id="stale", arguments={},
+                         provider_meta={"live_confirmation": ("host-A", "first"), "live_role": "A"})
+        assert (await tool_router._remote_dispatch(stale, old.metadata)).is_error
+        host.trigger.assert_not_called()
+        for role in ("A", "B"):
+            rebuilt = _Session(role)
+            assert tool_router.replay_remote_tools(rebuilt, role) == ["save"]
+            registration = "first" if role == "B" and case in ("refused", "lost") else "second"
+            assert rebuilt.tool_registry.get("save").metadata["registration_id"] == registration
+            call = ToolCall(name="save", call_id=role, arguments={},
+                            provider_meta={"live_confirmation": ("host-A", registration), "live_role": role})
+            result = await rebuilt.tool_registry.execute(call)
+            assert not result.is_error, result.error_message
+            assert host.trigger.await_args.args[2] == (10 if registration == "first" else 20)
+
+
+@pytest.mark.asyncio
+async def test_live_different_registration_refusal_preserves_only_that_role(monkeypatch):
+    managers = {role: _Session(role) for role in ("A", "B")}
+    async with _services(monkeypatch, managers) as host:
+        await registry.register_remote_tool(
+            plugin_id="demo", name="save", description="test", parameters={},
+            timeout_seconds=10, registration_id="original", live_handler_id="handler",
+        )
+        # A late register reached main but its local acknowledgement did not.
+        await tool_router.register_tool(tool_router.ToolRegisterRequest(
+            name="save", source="plugin:demo", description="second", role="B", parameters={},
+            callback_url=registry.build_callback_url("demo", "save"),
+            host_instance_id="host-A", host_pid=123, host_process_started_at=1,
+            registration_id="other", live_confirmation=True,
+        ))
+        response = await registry.unregister_remote_tool(
+            plugin_id="demo", name="save", expected_registration_id="original",
+        )
+        assert response["refused_roles"][0]["reason"] == "different registration"
+        assert registry.has_plugin_tool("demo", "save")
+        assert registry.confirmed_tool_binding("demo", "save", "A", "original", host) is None
+        assert registry.confirmed_tool_binding("demo", "save", "B", "original", host) is None
+        assert registry.confirmed_tool_binding("demo", "save", "B", "other", host) is None
+        result = await managers["B"].tool_registry.execute(ToolCall(name="save", arguments={}, call_id="text"))
+        assert not result.is_error
+        await registry.unregister_remote_tool(
+            plugin_id="demo", name="save", role="B", expected_registration_id="other",
+        )
+        assert not registry.has_plugin_tool("demo", "save")
