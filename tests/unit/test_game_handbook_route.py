@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import threading
 import time
 from itertools import count
@@ -242,6 +243,47 @@ async def test_hint_worker_rechecks_before_mutating_the_marker(playing, chat, ma
     assert result == ("applied" if boundary == "committed" else "not_taken")
     store.assert_called_once()
     assert model.await_count == int(boundary == "input")
+
+
+@pytest.mark.parametrize("change", ["window", "input"])
+async def test_hint_opt_out_superseded_after_fsync(playing, chat, monkeypatch, change):
+    from main_logic import game_hint_preferences
+    from main_logic.role_runtime import install_life
+
+    send, model = playing
+    identity = install_life.profile(chat)
+    marker = game_hint_preferences._marker(identity, "badminton")
+    assert game_hint_preferences.read(identity, "badminton") is False
+    synced, release = threading.Event(), threading.Event()
+    fsync = os.fsync
+
+    def pause_after_sync(fd):
+        fsync(fd)
+        synced.set()
+        if not release.wait(5):
+            raise TimeoutError("hint marker not released")
+
+    await send("这款游戏以后只陪我玩，不主动讲攻略")
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", pause_after_sync)
+            confirmation = asyncio.create_task(answer(chat))
+            assert await asyncio.to_thread(synced.wait, 3)
+        # Only the staged file exists. The confirmation must still be revocable.
+        staged, = marker.parent.iterdir()
+        assert staged != marker and staged.stat().st_size > 0
+        if change == "input":
+            await send("你刚才是不是在放水？")
+        else:
+            chat.manager.websocket = Mock(send_json=AsyncMock(), _neko_action_scope="controller")
+    finally:
+        release.set()
+
+    assert await confirmation == "not_taken"
+    assert game_hint_preferences.read(identity, "badminton") is False
+    assert chat.component("games").choice.disabled is False
+    assert not staged.exists()
+    assert model.await_count == int(change == "input")
 
 
 @pytest.mark.parametrize("change", ["input", "opted_out", "unreadable", "paused", "renewed", "later", "round", "failed"])
