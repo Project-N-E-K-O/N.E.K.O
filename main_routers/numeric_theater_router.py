@@ -1443,7 +1443,22 @@ async def _start_numeric_session(request: Request):
             # This opening creates a new performance. A Session id is client-supplied and may be reused
             # once its file is gone, while the previous performance's cold archive survives: crediting
             # that archived range would skip this performance's turns. Resume paths above keep the id.
-            if await asyncio.to_thread(_archive_store(config_manager).has_public_archive, session_id):
+            try:
+                session_id_claimed = await asyncio.to_thread(
+                    _archive_store(config_manager).session_id_is_claimed,
+                    session_id,
+                    raise_on_io_error=True,
+                )
+            except (NumericV2ArchiveError, OSError) as exc:
+                # Reading an owned id as free would let this opening adopt the receipt or overwrite
+                # the staged copy of a performance that still owns the id.
+                logger.warning(
+                    "Numeric v2 检查会话 id 占用状态失败: %s",
+                    session_id,
+                    exc_info=True,
+                )
+                return _error(_archive_scan_reason(exc), 503)
+            if session_id_claimed:
                 return _error("numeric_session_id_already_archived", 409)
 
         # Opening model calls hold neither character nor story locks; reread/revalidate all mutable facts before final commit.
@@ -1500,7 +1515,20 @@ async def _start_numeric_session(request: Request):
             # Session with this same id, archive it and replace it while the opening generates, so the
             # storage check here only sees that the old Session file is gone. Recheck under the lock
             # used for the commit, after the resume branches, before this opening may take the id.
-            if await asyncio.to_thread(_archive_store(config_manager).has_public_archive, session_id):
+            try:
+                session_id_claimed = await asyncio.to_thread(
+                    _archive_store(config_manager).session_id_is_claimed,
+                    session_id,
+                    raise_on_io_error=True,
+                )
+            except (NumericV2ArchiveError, OSError) as exc:
+                logger.warning(
+                    "Numeric v2 检查会话 id 占用状态失败: %s",
+                    session_id,
+                    exc_info=True,
+                )
+                return _error(_archive_scan_reason(exc), 503)
+            if session_id_claimed:
                 return _error("numeric_session_id_already_archived", 409)
 
             await _assert_numeric_writable(config_manager, "sessions")
@@ -1593,6 +1621,7 @@ async def _start_numeric_session(request: Request):
                         legacy_receipt = await asyncio.to_thread(
                             archive_store.newest_written_receipt_for_session,
                             existing.session.session_id,
+                            character_id=str(binding.get("character_id") or ""),
                             raise_on_io_error=True,
                         )
                     except (NumericV2ArchiveError, OSError) as exc:
@@ -1614,15 +1643,46 @@ async def _start_numeric_session(request: Request):
                     if not isinstance(legacy_revision, int) or isinstance(legacy_revision, bool):
                         legacy_revision = session_revision if isinstance(session_revision, int) else None
                     needs_legacy_archive = legacy_receipt is not None
+                    legacy_opening_performed_at = str(
+                        getattr(existing.session, "opening_performed_at", "") or ""
+                    )
                     if needs_legacy_archive and await asyncio.to_thread(
                         archive_store.has_valid_public_archive,
                         session_id=existing.session.session_id,
                         story_id=legacy_story_id,
                         revision=legacy_revision,
+                        character_id=str(binding.get("character_id") or ""),
+                        catgirl_name=str(binding.get("catgirl_name") or ""),
+                        opening_performed_at=legacy_opening_performed_at,
                     ):
                         # A retry after a failed Session replacement must not rewrite a cold archive
                         # that an earlier restart already published from the receipt's staged copy.
                         needs_legacy_archive = False
+                    if (
+                        needs_legacy_archive
+                        and not await asyncio.to_thread(
+                            archive_store.has_valid_public_archive,
+                            session_id=existing.session.session_id,
+                            story_id=legacy_story_id,
+                            character_id=str(binding.get("character_id") or ""),
+                            catgirl_name=str(binding.get("catgirl_name") or ""),
+                            opening_performed_at=legacy_opening_performed_at,
+                        )
+                        and await asyncio.to_thread(
+                            archive_store.has_valid_public_archive,
+                            session_id=existing.session.session_id,
+                            story_id=legacy_story_id,
+                        )
+                    ):
+                        # The one archive slot for this id holds a readable copy of another
+                        # performance: writing here would overwrite its visible copy, so keep the
+                        # old Session, receipts and staged copies. A corrupt copy still gets the
+                        # backfill that repairs it.
+                        logger.warning(
+                            "Numeric v2 重新开始前发现旧会话冷档属于其他演绎: %s",
+                            existing.session.session_id,
+                        )
+                        return _error("numeric_public_archive_conflict", 409)
                     if needs_legacy_archive:
                         legacy_session = existing.session
                         confirmed_revision = legacy_revision

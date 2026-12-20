@@ -439,9 +439,14 @@ class NumericV2ArchiveStore:
             return False
         if receipt.get("revision") != int(session.revision):
             return False
-        return str(receipt.get("character_id") or "") == str(
+        if str(receipt.get("character_id") or "") != str(
             session.catgirl_binding.get("character_id") or ""
-        )
+        ):
+            return False
+        stored_opening = str(receipt.get("opening_performed_at") or "").strip()
+        current_opening = str(getattr(session, "opening_performed_at", "") or "").strip()
+        # Legacy receipts predate the field; those keep the Session-id and revision match alone.
+        return not stored_opening or not current_opening or stored_opening == current_opening
 
     def reconcile_written_receipt(self, receipt: Mapping[str, Any]) -> bool:
         """Repair interruption between receipt writing and Session watermark commit."""  # noqa: DOCSTRING_CJK
@@ -774,6 +779,7 @@ class NumericV2ArchiveStore:
                 "archive_from_revision": max(1, archived_through_revision + 1),
                 "archive_through_revision": int(session.revision),
                 "include_opening": archived_through_revision < 0,
+                "opening_performed_at": str(getattr(session, "opening_performed_at", "") or ""),
             }
             if not previous_receipt_id:
                 # The Session pointer can be lost on its own while the receipt (and its staged cold
@@ -781,6 +787,17 @@ class NumericV2ArchiveStore:
                 # it instead of rewriting it as pending, or the page offers save/skip again and skip
                 # retracts the remembered performance and deletes the only unpublished copy.
                 detached = self._load_adoptable_receipt(receipt["receipt_id"])
+                if (
+                    detached is not None
+                    and detached.get("revision") == int(session.revision)
+                    and str(detached.get("character_id") or "")
+                    == str(session.catgirl_binding.get("character_id") or "")
+                    and not self._same_ended_session(detached, session, session_id)
+                ):
+                    # The id seed omits the opening clock, so another performance that reused this id
+                    # maps to the same receipt name. Overwriting it would adopt its watermark and
+                    # orphan its staged copy; refuse and let the caller report a retryable error.
+                    raise NumericV2ArchiveError("numeric_end_receipt_identity_conflict")
                 if detached is not None and self._same_ended_session(detached, session, session_id):
                     if detached.get("status") == "written":
                         completed_revision = detached.get(
@@ -805,6 +822,7 @@ class NumericV2ArchiveStore:
                     for unpublished in self.list_unpublished_written_receipts(
                         session_id,
                         receipt["character_id"],
+                        raise_on_io_error=True,
                     ):
                         try:
                             # Persist the recovered watermark through the old receipt before its staged copy is
@@ -849,6 +867,7 @@ class NumericV2ArchiveStore:
                 # successor claim the archived range again, so abort and let the caller retry.
                 newest_written = self.newest_written_receipt_for_session(
                     session_id,
+                    character_id=str(receipt["character_id"]),
                     raise_on_io_error=True,
                 )
                 if (
@@ -1032,9 +1051,10 @@ class NumericV2ArchiveStore:
         self,
         session_id: str,
         *,
+        character_id: str = "",
         raise_on_io_error: bool = False,
     ) -> dict[str, Any] | None:
-        """Newest written receipt of this Session, so reopening can backfill at its own revision.
+        """Newest written receipt of this Session (and character), so reopening can backfill its own revision.
 
         ``raise_on_io_error`` aborts on a transient read failure instead of reporting "no receipt":
         a caller that replaces (and then deletes receipts of) the old Session must not read an
@@ -1043,6 +1063,7 @@ class NumericV2ArchiveStore:
         """
 
         normalized_session_id = str(session_id or "").strip()
+        normalized_character_id = str(character_id or "").strip()
         if not normalized_session_id or not self.root.is_dir():
             return None
         newest: dict[str, Any] | None = None
@@ -1055,6 +1076,13 @@ class NumericV2ArchiveStore:
                     raise
                 continue
             if receipt is None or str(receipt.get("session_id") or "") != normalized_session_id:
+                continue
+            if (
+                normalized_character_id
+                and str(receipt.get("character_id") or "") != normalized_character_id
+            ):
+                # Another character's higher revision on the same reused id would otherwise shadow
+                # this character's watermark and get adopted as its confirmation.
                 continue
             if receipt.get("status") != "written":
                 continue
@@ -1298,6 +1326,18 @@ class NumericV2ArchiveStore:
             # archive would publish nothing readable. Move it aside and publish the staged copy.
             self._quarantine_public_archive(public_path)
             existing = None
+        staged_character_id = str(archive.get("character_id") or "")
+        staged_catgirl_name = str(archive.get("catgirl_name") or "")
+        if (
+            existing is not None
+            and str(existing.get("session_id") or "") == session_id
+            and str(existing.get("story_id") or "") == str(archive.get("story_id") or "")
+            and not self._matches_character(existing, staged_character_id, staged_catgirl_name)
+        ):
+            # The single archive slot is keyed by Session id and a legacy copy carries no opening
+            # clock: another character's copy cannot prove this performance was published, and
+            # writing here would overwrite that character's visible archive instead.
+            return _CommitResult(0, status="not_pointed")
         if (
             existing is not None
             and str(existing.get("session_id") or "") == session_id
@@ -1328,15 +1368,29 @@ class NumericV2ArchiveStore:
             and str(existing.get("story_id") or "") == str(archive.get("story_id") or "")
             and "revision" in archive
             and existing.get("revision") == archive.get("revision")
+        ):
             # The same id, story and version may belong to another performance that reused the id.
             # Reusing its body would consume this staged copy while the visible archive keeps the
             # other performance, so this version would be reported as saved without ever being shown.
-            and self._same_performance(existing, staged_opening_performed_at)
-        ):
+            if not self._same_performance(existing, staged_opening_performed_at):
+                return _CommitResult(0, status="not_pointed")
             # A previous attempt already published this version and only retention or staged cleanup
             # failed. Keep the visible copy unchanged so later favorites and identity refreshes win;
             # this retry only finishes retention and removes the staged copy.
             archive = existing
+            revision = archive.get("revision")
+            if isinstance(revision, int) and not isinstance(revision, bool):
+                confirmed = archive.get("confirmed_revision")
+                if (
+                    not isinstance(confirmed, int)
+                    or isinstance(confirmed, bool)
+                    or confirmed < int(revision)
+                ):
+                    # Persist this confirmation on the visible copy: a surviving older receipt would
+                    # otherwise pull the watermark back after the pointer is lost, and the rebuild
+                    # would offer this already-saved revision again.
+                    archive["confirmed_revision"] = int(revision)
+                    self._write(public_path, archive)
         else:
             if existing is not None:
                 # Writing a newer revision must not drop a favorite or original creation time that
@@ -1599,6 +1653,49 @@ class NumericV2ArchiveStore:
         if not normalized_session_id:
             return False
         return self._public_archive_path(normalized_session_id).is_file()
+
+    def session_id_is_claimed(self, session_id: str, *, raise_on_io_error: bool = True) -> bool:
+        """Whether a pointer, receipt or staged copy still belongs to this Session id.
+
+        A Session id may be reused once its file is gone, but a performance that only reached the
+        receipt or staged stage still owns the id: its receipt name is derived without the opening
+        clock, so a new performance would adopt that receipt or overwrite its staged copy. Callers
+        ask before starting a performance on the id; ``raise_on_io_error`` keeps a transient read
+        failure from reporting the id as free.
+        """
+
+        normalized_session_id = str(session_id or "").strip()
+        if not normalized_session_id:
+            return False
+        if self.has_public_archive(normalized_session_id):
+            return True
+        if self._session_path(normalized_session_id).is_file():
+            return True
+        if not self.root.is_dir():
+            return False
+        try:
+            with os.scandir(self.root) as entries:
+                names = sorted(entry.name for entry in entries if entry.is_file())
+        except OSError as exc:
+            if raise_on_io_error:
+                raise NumericV2ArchiveError("numeric_end_receipt_read_failed") from exc
+            return True
+        for name in names:
+            if not (
+                re.fullmatch(r"theater_end_[0-9a-f]{40}\.json", name)
+                or re.fullmatch(r"staged-theater_end_[0-9a-f]{40}\.json", name)
+            ):
+                continue
+            try:
+                payload = self._read(self.root / name)
+            except NumericV2ArchiveError as exc:
+                if raise_on_io_error and isinstance(exc.__cause__, OSError):
+                    raise
+                # An unreadable copy may still belong to this id, so keep the id taken.
+                return True
+            if payload is not None and str(payload.get("session_id") or "") == normalized_session_id:
+                return True
+        return False
 
     def discard_staged_public_archive(self, receipt_id: str) -> None:
         try:
