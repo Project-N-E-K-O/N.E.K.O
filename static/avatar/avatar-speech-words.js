@@ -187,8 +187,9 @@
     }
 
     // 一句话到哪里算完。中文标点见到就算；英文句点后面得是空白或者整段的末尾（3.5、a.com 不算），「1. 」这种编号也不算
-    const CLOSERS = '"\'”’」』）)\\]';
-    const SENTENCE_END = `(?:\\.+|[。！？；!?;…]+)[${CLOSERS}]*(?=\\s|$)|[。！？；!?;…]+[”’」』）)]*`;
+    const JOINED = '\\uFE0E\\uFE0F\\u20E3\\u0300-\\u036F';      // 和前一个字符合成一个字的记号：跟着标点走，不落到下一页开头
+    const CLOSERS = `"'”’」』）)\\]${JOINED}`;
+    const SENTENCE_END = `(?:\\.+|[。！？；!?;…]+)[${CLOSERS}]*(?=\\s|$)|[。！？；!?;…]+[”’」』）)${JOINED}]*`;
     const SENTENCES = new RegExp(`(?:\\d{3,}|\\d{1,2}\\.\\s|(?!${SENTENCE_END})[\\s\\S])+(?:${SENTENCE_END})?\\s*|(?:${SENTENCE_END})\\s*`, 'g');
     // 字还没到齐时，末尾的英文句点先不算：后面可能接着数字。等到空白来了才算
     const FINISHED = new RegExp(`(?:[。！？；!?;…][${CLOSERS}]*|\\.[${CLOSERS}]*\\s)\\s*$`);
@@ -685,13 +686,14 @@
                     schedule();
                 }
             },
-            /** 中途才轮到头边来写（聊天条刚收成球）：从声音说到的地方接着；没有声音的，从第 walked 个字接着。 */
+            /** 中途才轮到头边来写（聊天条刚收成球）：从聊天条露到的地方接着；没有声音的，从第 walked 个字接着。 */
             catchUp(walked) {
                 const playback = playbackNow();
                 // 按这一轮已经到了的全文算，不按排好的那几页：没写完的那句还没排，走到它跟前才排（readyParagraphs）
                 const length = st.segments.reduce((n, segment) => n + segment.text.length, 0);
+                // 声音念得再快，聊天条也按每秒最多这么多字露；这里用同一条算法，接上的就是条里刚露到的地方，不跳过没露的
                 st.shown = Math.floor(Math.max(0, Math.min(length, playback && playback.duration > 0.05
-                    ? length * (playback.time - playback.start) / playback.duration
+                    ? length * (playback.time - playback.start) / Math.max(playback.duration, length / TIMING.maxCharsPerSecond)
                     : Number(walked) || 0)));
                 if (!playback && st.shown > 0) st.silent = true;
                 layout();

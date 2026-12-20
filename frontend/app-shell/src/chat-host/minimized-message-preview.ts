@@ -746,8 +746,8 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         const below = workArea && viewBounds
             ? (workArea.y + workArea.height - viewBounds.y) / zoomFactor - ball.bottom
             : 0;
-        // 内容没有最大的样子那么高时，上方放得下它就放上方。
-        const showAbove = above >= Math.min(height, measureContentHeight() + 28 + 2 * gap) || above >= below;
+        // 内容没有最大的样子那么高时，上方放得下它就放上方。和 placePreview 同一个算法，不然腾的是下方，摆的时候也只能摆下方。
+        const showAbove = above - 2 * gap >= Math.min(height - 2 * gap, measureContentHeight()) || above >= below;
         const ballCenter = (ball.left + ball.right) / 2;
         // 这一边没有最大的样子那么高时，只要到工作区边上为止（最少留多少和 placePreview 一样）。
         const roomHeight = Math.min(height, Math.max(80, showAbove ? above : below));

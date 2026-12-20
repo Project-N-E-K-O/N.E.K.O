@@ -140,7 +140,7 @@
 .neko-minimized-card-copy {
     display: flex;
     flex: 0 99999 auto;
-    min-height: calc(1lh + var(--nk-s-3) + 13px);   /* 不算描边：它画出来多粗看屏幕，算多了一行字的气泡会凭空高出一截 */
+    min-height: calc(1lh + var(--nk-s-3) + 13px + 2px);   /* 2px 是上下描边：--nk-stroke 写的是 1.5px，普通屏幕上画成 1px，照 1.5 算一行字的气泡会凭空高出 1px */
     padding: var(--nk-s-3) var(--nk-s-5) 13px;
 }
 

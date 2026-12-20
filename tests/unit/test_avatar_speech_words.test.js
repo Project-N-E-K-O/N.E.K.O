@@ -121,7 +121,7 @@ test('pages keep every character, hold three rows at most, and share a page only
         assert.ok(pages.every((page) => page.length <= MAX_ROWS), JSON.stringify(pages));
         assert.ok(pages.flat().every(fits), JSON.stringify(pages));
     }
-    assert.deepEqual(cut(TWO), [['外面好像停雨了，', '要不要一起出去走走？'], ['我想去上次那家店看看', '有没有新出的布丁。']].map((page, i) => (i ? cut(TWO)[1] : page)));
+    assert.deepEqual(cut(TWO), [['外面好像停雨了，', '要不要一起出去走走？'], ['我想去上次那家店看看', '有没有新出的布丁。']]);
     assert.deepEqual(cut('在呢。我听着。'), [['在呢。我听着。']]);
 });
 
@@ -527,6 +527,10 @@ test('a sentence ends at a full stop followed by a space, not inside a number or
     const pages = (text) => Array.from(paginate([text], (s) => s.trimEnd().length <= 22, MAX_ROWS, SHARED_ROWS), (page) => Array.from(page).join('').trim());
     assert.deepEqual(pages('Sure, I can help with that. Let me look at the file first. It is version 3.5 of the reader.'),
         ['Sure, I can help with that.', 'Let me look at the file first.', 'It is version 3.5 of the reader.']);
+    const marked = 'Wow!\uFE0F\u20E3 That is quite something, look at it.';
+    for (const page of Array.from(paginate([marked], (s) => s.trimEnd().length <= 12, MAX_ROWS, SHARED_ROWS), (lines) => Array.from(lines).join(''))) {
+        assert.ok(!/^[\uFE0F\u20E3]/.test(page), JSON.stringify(page));
+    }
     assert.deepEqual(pages('1. Wash the rice three times. 2. Add the water and wait.'), ['1. Wash the rice three times.', '2. Add the water and wait.']);
     for (const text of ['她说：“好。”然后就走了，头也没回地走了很远很远。“等等！”我喊。', 'She said "wait here for me." Then she left the room. "Why?" I asked.']) {
         for (const width of [8, 11, 14, 22]) {
@@ -586,6 +590,52 @@ test('an old reply put back in the middle of a turn does not take its place', as
     page.fold(true);
     await page.clock.run(100);
     assert.ok(page.writing() && TWO.startsWith(page.said()), page.said());
+});
+
+test('a fast voice does not make her skip what the chat bar had not shown yet', async (t) => {
+    const page = await ready(t, { folded: false });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    page.speak('t1', LONG.length / 40);      // 40 characters a second; the bar shows 8 at most
+    await page.clock.run(2000);
+    page.fold(true);
+    await page.clock.run(60);
+    const at = LONG.indexOf(page.lines().join(''));
+    const shown = at + page.said().length;
+    assert.ok(at >= 0 && shown >= 14 && shown <= 20, `${shown}: ${page.said()}`);
+});
+
+test('more words for a turn that is just being put away bring it back', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    for (let i = 0; i < 100 && !page.bubble().classList.contains('is-fading'); i += 1) await page.clock.run(50);
+    assert.equal(page.bubble().classList.contains('is-fading'), true);
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });   // the same again: nothing new
+    assert.equal(page.bubble().classList.contains('is-fading'), true);
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's2', text: '对了，记得带伞。' });
+    await page.clock.run(800);
+    assert.equal(page.visible(), true);
+    assert.deepEqual(page.announced.filter(([phase]) => phase === 'end'), []);
+    await page.clock.run(4000);
+    assert.equal(page.visible(), false);
+    assert.equal(page.announced.filter(([phase]) => phase === 'end').length, 1);
+});
+
+test('switching the mood off in another window takes the face off at once and keeps the words', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.speak('t1', 20);
+    await page.clock.run(1000);
+    assert.equal(page.bubble().dataset.face, 'on');
+    page.w.avatarReactionBubbleEnabled = false;
+    page.w.appState.avatarReactionBubbleEnabled = false;
+    page.fire('neko:settings-changed', { key: 'avatarReactionBubbleEnabled', value: false, ok: true, external: true });
+    assert.deepEqual([page.bubble().dataset.face, page.writing()], ['off', true]);
 });
 
 test('a voice that comes after the words have gone does not write them again', async (t) => {

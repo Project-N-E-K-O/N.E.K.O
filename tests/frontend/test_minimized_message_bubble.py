@@ -289,6 +289,7 @@ def test_a_word_is_not_split_between_two_lines(page: Page):
 
 
 def test_a_short_reply_is_a_short_bubble(page: Page, host):
+    # One line, its margins and a hairline on each side, nothing more.
     m = _show(page, host, SHORT)
     assert len(m["lines"]) == 1, m
     assert m["card"]["width"] < 130, m
@@ -400,7 +401,7 @@ def test_a_low_window_lets_the_helpers_rows_scroll(page: Page, text, theme_packa
     if text:
         # One line of her words stays readable.
         m = page.evaluate(MEASURE)
-        assert m["card"]["top"] >= 0 and abs(m["copy"]["height"] - m["lineHeight"]) <= 3, m
+        assert m["card"]["top"] >= 0 and abs(m["copy"]["height"] - m["lineHeight"]) <= 0.5, m
 
 
 def test_the_helpers_rows_are_not_a_scrolling_box_when_they_fit(page: Page, host):

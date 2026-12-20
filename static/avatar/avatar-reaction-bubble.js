@@ -729,14 +729,23 @@
         }
         var id = detail.segmentId === undefined || detail.segmentId === null ? '' : String(detail.segmentId);
         var known = spoken.segments.find(function (segment) { return segment.id === id; });
+        var more = !known || known.text !== text;
         if (known) {
             known.text = text;
         } else {
             spoken.segments.push({ id: id, text: text });
         }
-        // 停顿太久先收了气泡，其实她还没说完：后面的话接着写
-        if (wordsDoneTurnId === turnId && !spoken.ended) {
+        // 当她说完了、正要收，或者停顿太久已经收了，这一轮却又来了字：不收了，接着写
+        if (more && wordsDoneTurnId === turnId && (isWriting() || !spoken.ended)) {
             wordsDoneTurnId = null;
+            if (isWriting()) {
+                pendingStar = null;
+                clearTimer('hideTimerId');
+                if (state.phase === 'fading') {
+                    state.phase = state.theme === 'thinking' ? 'thinking' : 'emotion-ready';
+                    applyVisualState();
+                }
+            }
         }
         if (isWriting()) {
             words.setText(turnId, id, text);
@@ -3237,8 +3246,13 @@
         // 在别的窗口里拨的（桌面端的设置是另一个窗口）只有这一个通知
         window.addEventListener('neko:settings-changed', function (event) {
             var detail = event.detail || {};
-            if (detail.external === true && detail.key === 'avatarBubbleTextEnabled') {
+            if (detail.external !== true) {
+                return;
+            }
+            if (detail.key === 'avatarBubbleTextEnabled') {
                 handleBubbleTextSetting();
+            } else if (detail.key === 'avatarReactionBubbleEnabled') {
+                handleSettingChanged({});
             }
         });
         window.addEventListener('neko-compact-caption-update', function (event) {
