@@ -8,7 +8,7 @@ def bind_live_intent(host, session):
 
     async def judge(text):
         from config.nekopower_settings import DECISION_QUESTION_TIMEOUT_SECONDS
-        from config.prompts.prompts_live_intent import INSTRUCTIONS, OPTIONS
+        from config.prompts.prompts_live_intent import INSTRUCTIONS, OPTIONS, PLUGIN_OPTION
         from utils.config_manager import get_config_manager
         from utils.decision_client import ChoiceQuestion, ask_site_questions, native_decision_usable
         from utils.decision_client.routing import SITE_TURN_CHECK
@@ -39,7 +39,7 @@ def bind_live_intent(host, session):
         # Never fall back to chat, switch providers or pass a conversation history.
         criteria = OPTIONS
         if getattr(getattr(connection, "judgment", None), "plugin", None) is not None:
-            criteria = {**OPTIONS, "plugin": "明确请求使用已安装的插件或其功能，非一般委托。"}
+            criteria = {**OPTIONS, "plugin": PLUGIN_OPTION}
         answers = await ask_site_questions(
             SITE_TURN_CHECK,
             state=text,
