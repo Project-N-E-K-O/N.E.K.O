@@ -152,3 +152,324 @@ async def test_connection_failure_classification_follows_the_lifecycle_hook(monk
     assert json.loads(host.send_status.await_args.args[0]) == {
         "code": "API_POLICY_VIOLATION", "details": {"finish_reason": "fixture"},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [True, False])
+@pytest.mark.parametrize("reconnected", [False, True])
+async def test_swap_close_generation_change_distinguishes_dead_source_from_reconnect(cancelled, reconnected):
+    from tests.unit.test_hot_swap_cancellation import (
+        _FakeSession, _drain_task, _make_fake_realtime_session, _make_swap_manager,
+    )
+
+    host = _make_swap_manager()
+    old = host.session = _make_fake_realtime_session("source")
+    candidate = host.pending_session = _FakeSession("target")
+    old._connection_generation = 10
+    host._reconcile_independent_asr_after_core_change = AsyncMock()
+    close = old.close
+    host.is_hot_swap_imminent = host.is_active = True
+    host.pending_agent_callbacks = []
+    host.send_status = AsyncMock()
+    successor_socket = object()
+
+    async def close_and_advance():
+        await close()
+        old._connection_generation += 1
+        if reconnected:
+            old.ws = successor_socket
+            old.closed = False
+        if cancelled:
+            host.final_swap_task.cancel()
+
+    old.close = close_and_advance
+    try:
+        swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
+        await swap
+        assert old._connection_generation == 11
+        assert candidate.closed == (cancelled or reconnected)
+        host.send_status.assert_not_awaited()
+        if reconnected:
+            assert host.session is old and host.is_active
+            assert old.ws is successor_socket and not old.closed
+            assert host.message_handler_task is None
+        elif cancelled:
+            assert old.ws is None and host.session is None
+            assert not host.is_active and host.message_handler_task is None
+        else:
+            assert host.session is candidate and host.is_active
+            assert host.message_handler_task is not None
+    finally:
+        await _drain_task(host.message_handler_task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_accepted_end_owns_promoted_slot_before_its_cleanup_task_runs(fail):
+    from tests.unit.test_hot_swap_cancellation import _FakeSession, _drain_task, _make_swap_manager
+    from tests.unit.test_session_handoff_lifecycle import make_manager
+
+    host = make_manager()
+    for name, value in vars(_make_swap_manager()).items():
+        if not hasattr(host, name):
+            setattr(host, name, value)
+    host.session.allow_close.set()
+    target = host.pending_session = _FakeSession("target")
+    host.is_active = host.is_hot_swap_imminent = host.session_ready = True
+    host.pending_agent_callbacks = []
+    host._reconcile_independent_asr_after_core_change = AsyncMock()
+    host._sync_tools_to_active_session = AsyncMock()
+    host._flush_hot_swap_audio_cache = AsyncMock()
+    host._prime_late_next_session_context_after_swap = AsyncMock(return_value=0)
+    ending = None
+
+    async def end_during_route_change():
+        nonlocal ending
+        ending = host.request_end_session(by_server=True, expected_session=target)
+        if fail:
+            raise RuntimeError("route error")
+
+    host._apply_pending_tts_route_after_swap = end_during_route_change
+    try:
+        swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
+        await swap
+        assert ending is not None
+        await asyncio.wait_for(asyncio.shield(ending), 2)
+        assert host.session is None and not host.is_active and target.closed
+        assert host.message_handler_task is None
+        host.send_status.assert_not_awaited()
+    finally:
+        await _drain_task(host.message_handler_task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takeover", [
+    "new_start", "reconnect", "listener", "operation", "pending", "before_promote", "normal_return",
+])
+async def test_swap_does_not_adopt_winner_installed_before_await_returns(takeover):
+    from tests.unit.test_hot_swap_cancellation import _FakeSession, _drain_task, _make_swap_manager
+
+    host = _make_swap_manager()
+    source = host.session = _FakeSession("source")
+    target = host.pending_session = _FakeSession("target")
+    target._connection_generation = 1
+    winner = _FakeSession("winner") if takeover in ("new_start", "before_promote", "normal_return") else target
+    successor_pending = _FakeSession("next")
+    host.is_active = host.is_hot_swap_imminent = True
+    host.pending_agent_callbacks = []
+    host.send_status = AsyncMock()
+    listener = asyncio.create_task(winner.handle_messages()) if takeover == "listener" else None
+
+    async def take_over():
+        if takeover in ("new_start", "before_promote", "normal_return"):
+            host._session_generation += 1
+            host.session = winner
+        elif takeover == "reconnect":
+            target._connection_generation += 1
+        elif takeover == "operation":
+            host._start_operation = object()
+        host.message_handler_task = listener
+        if takeover in ("new_start", "before_promote", "normal_return", "pending"):
+            host.pending_session = successor_pending
+        host.message_cache_for_new_session = ["successor"]
+        if takeover != "normal_return":
+            raise RuntimeError("late failure")
+
+    if takeover == "before_promote":
+        host._inject_pending_user_directives = take_over
+    else:
+        host._apply_pending_tts_route_after_swap = take_over
+    try:
+        swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
+        await swap
+        assert host.session is winner and host.is_active and not winner.closed
+        assert source.closed == (takeover != "before_promote")
+        if takeover in ("new_start", "before_promote", "normal_return", "pending"):
+            assert host.pending_session is successor_pending and not successor_pending.closed
+        assert host.message_cache_for_new_session == ["successor"]
+        assert host.message_handler_task is listener
+        assert listener is None or not listener.done()
+        host.send_status.assert_not_awaited()
+    finally:
+        await _drain_task(host.message_handler_task)
+        await _drain_task(listener)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["abort", "status"])
+async def test_cancel_during_recovery_cannot_strand_a_private_candidate(during):
+    from tests.unit.test_hot_swap_cancellation import _FakeSession, _make_swap_manager
+    from tests.unit.test_voice_activation_lifecycle_swap import _install_activation_handoff
+
+    host = _make_swap_manager()
+    source = host.session = _FakeSession("source")
+    target = host.pending_session = _FakeSession("target")
+    host.pending_agent_callbacks = []
+    host.is_hot_swap_imminent = host.is_active = True
+    _install_activation_handoff(host, source, target, [])
+    source.close = AsyncMock(side_effect=RuntimeError("close error"))
+    closed = asyncio.Event()
+    target.close = AsyncMock(side_effect=closed.set)
+    suspended = asyncio.Event()
+
+    async def block(*args, **kwargs):
+        suspended.set()
+        await asyncio.Event().wait()
+
+    if during == "abort":
+        host._abort_voice_activation_handoff = block
+    else:
+        host.send_status = block
+    swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
+    try:
+        await asyncio.wait_for(suspended.wait(), timeout=2)
+        assert host.pending_session is None
+        swap.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await swap
+        await asyncio.wait_for(closed.wait(), timeout=1)
+        target.close.assert_awaited_once()
+    finally:
+        if not swap.done():
+            swap.cancel()
+        await asyncio.gather(swap, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_rejected_media_cannot_close_a_reconnected_client_during_listener_stop():
+    from tests.unit.test_hot_swap_cancellation import _FakeSession, _drain_task, _make_swap_manager
+
+    host = _make_swap_manager()
+    host._init_session_lifecycle_state()
+    promoted = host.session = _FakeSession("promoted")
+    promoted._connection_generation = 1
+    host.is_active = True
+    started = asyncio.Event()
+
+    async def receive():
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        finally:
+            promoted._connection_generation += 1
+            host.message_handler_task = asyncio.create_task(promoted.handle_messages())
+
+    old = host.message_handler_task = asyncio.create_task(receive())
+    try:
+        await started.wait()
+        await host.session_shutdown_coordinator.retire_rejected_media(
+            promoted, old, {}, handoff_ticket=None, start_timeout=1,
+        )
+        assert old.done() and host.message_handler_task is not old
+        assert host.session is promoted and not promoted.closed
+        assert not host.message_handler_task.done()
+    finally:
+        await _drain_task(old)
+        await _drain_task(host.message_handler_task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["abort", "status", "cleanup", "reset", "cancel_cleanup", "reconnect"])
+async def test_failed_swap_cannot_reset_or_restart_a_successor(during):
+    from tests.unit.test_hot_swap_cancellation import _FakeSession, _drain_task, _make_swap_manager
+    from tests.unit.test_voice_activation_lifecycle_swap import _install_activation_handoff
+
+    host = _make_swap_manager()
+    source, target, winner = (_FakeSession(name) for name in ("source", "target", "winner"))
+    host.session, host.pending_session = source, target
+    host.is_active = host.is_hot_swap_imminent = True
+    host.pending_agent_callbacks = []
+    successor_pending = _FakeSession("next")
+    target._connection_generation = 1
+
+    async def take_over(*args, **kwargs):
+        if during == "reconnect":
+            target._connection_generation += 1
+        else:
+            host.session = winner
+        host.pending_session = successor_pending
+        host.message_handler_task = None
+
+    # The replacement has just been published. Let a new start or a reconnect
+    # win during each recovery await, before it installs its own listener.
+    if during == "abort":
+        _install_activation_handoff(host, source, target, [])
+        host._abort_voice_activation_handoff = AsyncMock(side_effect=take_over)
+    failure = asyncio.CancelledError() if during == "cancel_cleanup" else RuntimeError("route error")
+    host._apply_pending_tts_route_after_swap = AsyncMock(side_effect=failure)
+    host.send_status = AsyncMock(side_effect=take_over if during in ("status", "reconnect") else None)
+    host._cleanup_pending_session_resources = AsyncMock(
+        side_effect=take_over if during in ("cleanup", "cancel_cleanup") else None,
+    )
+    host._reset_preparation_state = AsyncMock(side_effect=take_over if during == "reset" else None)
+
+    try:
+        await host._perform_final_swap_sequence()
+        host._apply_pending_tts_route_after_swap.assert_awaited_once()
+        assert host.session is (target if during == "reconnect" else winner)
+        assert host.pending_session is successor_pending
+        assert host.message_handler_task is None
+        assert host.is_active and not winner.closed and not successor_pending.closed
+        if during in ("abort", "cancel_cleanup"):
+            host.send_status.assert_not_awaited()
+        if during in ("abort", "status", "reconnect"):
+            host._cleanup_pending_session_resources.assert_not_awaited()
+        if during != "reset":
+            host._reset_preparation_state.assert_not_awaited()
+    finally:
+        await _drain_task(host.message_handler_task)
+
+
+@pytest.mark.asyncio
+async def test_recovered_promoted_listener_still_schedules_live_delivery(monkeypatch):
+    from main_logic.core import live_swap
+    from tests.unit.test_hot_swap_cancellation import _FakeSession, _drain_task, _make_swap_manager
+
+    host = _make_swap_manager()
+    host.session = _FakeSession("source")
+    target = host.pending_session = _FakeSession("target")
+    host.pending_agent_callbacks = []
+    host.is_active = host.is_hot_swap_imminent = True
+    host._apply_pending_tts_route_after_swap = AsyncMock(side_effect=RuntimeError("route error"))
+    delivery = Mock()
+    monkeypatch.setattr(live_swap, "schedule_passive_delivery", delivery)
+    try:
+        await host._perform_final_swap_sequence()
+        assert host.session is target and not target.closed
+        assert host.message_handler_task is not None and not host.message_handler_task.done()
+        delivery.assert_called_once_with(host)
+    finally:
+        await _drain_task(host.message_handler_task)
+
+
+@pytest.mark.parametrize("outcome", ["promoted", "cancelled", "superseded"])
+def test_live_passive_delivery_runs_after_swap_claims_are_released(monkeypatch, outcome):
+    from main_logic.core import live_swap
+    from main_logic.proactive_delivery import SWAP_PRIME_DELIVERY_CLAIM_KEY
+    from tests.unit.test_hot_swap_cancellation import _make_swap_manager
+
+    host = _make_swap_manager()
+    owner = host.session_shutdown_coordinator
+    replacement = object()
+    host.session = object() if outcome == "superseded" else replacement
+    host.is_hot_swap_imminent = True
+    host._purge_undeliverable_callbacks = Mock()
+    extra, passive = ({SWAP_PRIME_DELIVERY_CLAIM_KEY: True} for _ in range(2))
+
+    def schedule(manager):
+        assert manager is host and not host.is_hot_swap_imminent
+        assert not extra and not passive
+        host._purge_undeliverable_callbacks.assert_called_once_with()
+
+    # A patch installed after the shutdown coordinator is bound must still win.
+    delivery = Mock(side_effect=schedule)
+    monkeypatch.setattr(live_swap, "schedule_passive_delivery", delivery)
+    owner.finish_hot_swap(
+        replacement, cancelled=outcome == "cancelled",
+        selected_extras=[], extra_callbacks=[], claimed_extras=[extra], passive_selection=[passive],
+    )
+    assert not extra and not passive and not host.is_hot_swap_imminent
+    if outcome == "promoted":
+        delivery.assert_called_once_with(host)
+    else:
+        delivery.assert_not_called()

@@ -53,15 +53,22 @@ class TtsPipelineCoordinator(SessionCollaborator):
         what leaked meanwhile is dropped) and ``_finish_tts_clear``.
         ``still_owned``, when given, is rechecked before draining leaked
         responses and again under ``tts_cache_lock`` before clearing pending
-        caches, so an overtaken caller leaves successor speech untouched.
+        caches. A speech id change during this clear always leaves successor
+        audio alone and returns False. Otherwise preserve the legacy None result.
         """
         host = self._host
+        speech_id = getattr(host, "current_speech_id", None)
         interrupt = host._interrupt_tts_now()
-        await host._let_tts_interrupt_land(interrupt, still_owned=still_owned)
-        if still_owned is None:
-            await host._finish_tts_clear(interrupt)
-        else:
-            await host._finish_tts_clear(interrupt, still_owned=still_owned)
+
+        def owns_speech():
+            return getattr(host, "current_speech_id", None) == speech_id and (
+                still_owned is None or still_owned()
+            )
+
+        await host._let_tts_interrupt_land(interrupt, still_owned=owns_speech)
+        await host._finish_tts_clear(interrupt, still_owned=owns_speech)
+        if getattr(host, "current_speech_id", None) != speech_id:
+            return False
 
     @staticmethod
     def _drain_tts_responses(response_queue, runtime=None) -> None:

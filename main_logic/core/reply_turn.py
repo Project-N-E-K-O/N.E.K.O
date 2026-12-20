@@ -19,6 +19,7 @@ older hosts keep updating their own fields as well.
 """
 
 import asyncio
+from collections.abc import Callable
 
 from config.ws_events import WsEventType
 
@@ -44,6 +45,83 @@ class ReplyTurnCoordinator(SessionCollaborator):
     def defer_wrap_up(self) -> None:
         """Mark a skipped completion for the next live, idle owner."""
         self._host._turn_wrap_up_owed = True
+
+    def same_reply_speech(self, speech_id: str | None) -> bool:
+        """Recovery and hot swap can carry the same reply onto a fresh speech id."""
+        current = self._host.current_speech_id
+        return current == speech_id or (
+            bool(speech_id) and speech_id in self._toolkit_turn_lineage(current)
+        )
+
+    async def interrupt_for_text_input(
+        self, *, mini_game_command: bool = False, still_owned: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Stop the previous reply and report whether this input can continue.
+
+        Ordinary text has already acquired an offline session. Mini-game commands
+        can run before session startup or during realtime voice, where only the
+        playing speech should be dropped. The caller holds any owed wrap-up
+        until its own reply or command completes.
+        """
+        from . import turn
+
+        host = self._host
+        async with host.lock:
+            interrupted_speech_id = host.current_speech_id
+
+        if still_owned is not None and not still_owned():
+            return False
+        # Stop the producer before rotating the speech id. Otherwise late
+        # deltas can land on the next reply and either stream can end both.
+        if not mini_game_command or isinstance(host.session, turn.OmniOfflineClient):
+            try:
+                await host._interrupt_offline_reply(host.session)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # A broken producer must not swallow the new input. Provider
+                # exception text may contain conversation data.
+                from . import streaming
+
+                log = turn.logger if mini_game_command else streaming.logger
+                log.warning(
+                    "[%s] %s could not interrupt the reply: %s",
+                    host.lanlan_name,
+                    "mini-game magic command" if mini_game_command else "text input",
+                    type(exc).__name__,
+                )
+
+        if still_owned is not None and not still_owned():
+            return False
+        # The producer can yield while sending its own close. Do not even
+        # begin a TTS interrupt if another input has already taken over.
+        if not self.same_reply_speech(interrupted_speech_id):
+            return False
+        host.audio_resampler.clear()
+        # TTS protects audio by physical speech id. A changed id can
+        # invalidate its cleanup without superseding the input itself.
+        before_clear = host.current_speech_id
+        if still_owned is None:
+            cleared = await host._clear_tts_pipeline()
+        else:
+            cleared = await host._clear_tts_pipeline(still_owned=still_owned)
+        if cleared is False and (
+            host.current_speech_id == before_clear or not self.same_reply_speech(before_clear)
+        ):
+            return False
+        if still_owned is not None and not still_owned():
+            return False
+        speech_id = host.current_speech_id
+        await host.send_user_activity(interrupted_speech_id)
+        return self.same_reply_speech(speech_id) and (still_owned is None or still_owned())
+
+    async def abandon_superseded_input(self, request_id, *, context_job=None) -> None:
+        """Release only the displaced input. A turn end would seal the newer bubble."""
+        host = self._host
+        if context_job is not None:
+            context_job.cancel()
+        if request_id and request_id != getattr(host, "_active_text_request_id", None):
+            await host._send_turn_abandoned(request_id)
 
     async def _interrupt_offline_reply(self, session) -> bool:
         """Stop ``session``'s reply and close it as its own AI turn.

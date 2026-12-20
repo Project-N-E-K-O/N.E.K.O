@@ -21,6 +21,7 @@ a successor's resources.
 import asyncio
 import inspect
 import json
+from collections.abc import Callable
 
 from fastapi import WebSocketDisconnect
 
@@ -519,6 +520,16 @@ class SessionShutdownCoordinator(SessionCollaborator):
         await host.send_session_ended_by_server()
         return detached.is_current(host)
 
+    def has_accepted_end(self, owner: SessionIdentity) -> bool:
+        """An accepted end already captured its producers, even before it detaches them."""
+        # A physical close inside a swap also marks the connection retired.
+        # Only a manager retirement transfers ownership of the entire slot.
+        return any(
+            record.generation == owner.generation and record.session is owner.session
+            and not record.handoff_safe.is_set()
+            for record in self._host._session_retirements
+        )
+
     def owns_stopping_listener(self, owner: SessionIdentity, listener, *, operation) -> bool:
         """A new start or an accepted retirement can reserve the slot before detaching it."""
         host = self._host
@@ -530,6 +541,43 @@ class SessionShutdownCoordinator(SessionCollaborator):
             and host._start_operation is operation
             and (record is None or not record.retired)
         )
+
+    async def finish_interrupted_listener_stop(
+        self, owner: SessionIdentity, listener, *, operation, deadline, candidate_close,
+    ) -> None:
+        """Settle an interrupted, pre-promotion listener stop within its original budget."""
+        host = self._host
+        # A multimodal handoff can cancel a speculative swap and then fail
+        # before it publishes a client. The old receiver must finish unwinding
+        # before we can decide whether to resume that connection.
+        waiting = {listener}
+        if candidate_close is not None:
+            waiting.add(candidate_close)
+        try:
+            await asyncio.wait(waiting, timeout=max(0.0, deadline - asyncio.get_running_loop().time()))
+        finally:
+            # A further cancel must not leave an active client with a dead
+            # receiver. Check all ownership before touching the shared slot.
+            if listener.done() and not listener.cancelled():
+                listener.exception()
+            if self.owns_stopping_listener(owner, listener, operation=operation):
+                if not listener.done():
+                    # Keep the existing close-after-recv ordering. Even a slow
+                    # status send must not extend this cancellation's deadline.
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            await self.finish_listener_timeout(
+                                owner, listener, TimeoutError("interrupted listener stop"), operation=operation,
+                            )
+                    except TimeoutError:
+                        pass
+                elif host._swap_session_is_dead(owner.session):
+                    host.session = None
+                    host.message_handler_task = None
+                    set_manager_session_active(host, False)
+                    set_manager_session_ready(host, False)
+                elif hasattr(owner.session, "handle_messages"):
+                    host.message_handler_task = asyncio.create_task(owner.session.handle_messages())
 
     async def finish_listener_timeout(self, owner: SessionIdentity, listener, error: Exception, *, operation) -> None:
         """Recover from a stalled final swap without taking over a successor's client."""
@@ -621,6 +669,131 @@ class SessionShutdownCoordinator(SessionCollaborator):
         except Exception as exc:
             logger.debug("Final Swap Sequence: %s close failed (ignored): %s", stage, type(exc).__name__)
 
+    async def abort_voice_handoff(self, ticket, *, reason: str) -> None:
+        if ticket is None:
+            return
+        abort = getattr(self._host, "_abort_voice_activation_handoff", None)
+        if callable(abort):
+            await abort(ticket, reason=reason)
+
+    async def retire_rejected_media(
+        self, session, listener, close_tasks, *, handoff_ticket, start_timeout: float,
+        owns_slot: Callable[[], bool] | None = None,
+    ) -> None:
+        """Retire the rejected client and listener without detaching a concurrent winner."""
+        host = self._host
+        host._init_session_lifecycle_state()
+        owner = SessionIdentity.capture(host, session)
+        operation = host._start_operation
+
+        def owns_pair():
+            return (
+                owner.is_current(host) and host.message_handler_task is listener
+                and host._start_operation is operation and (owns_slot is None or owns_slot())
+            )
+
+        await self.abort_voice_handoff(handoff_ticket, reason="passive_media_barrier_failed")
+        async with host.lock:
+            owned = owns_pair()
+            if not owned and host.session is session and host.message_handler_task is listener:
+                return
+        if not listener.done():
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+        # Cancelling the listener may itself trigger a reconnect of this object.
+        # Still close a detached predecessor when a different client took over.
+        async with host.lock:
+            if host.pending_session is session or (host.session is session and not (owned and owns_pair())):
+                return
+        await self.retire_replacement_session(
+            session, close_tasks, stage="passive-media replacement",
+            start_timeout=start_timeout, handoff_ticket=handoff_ticket,
+        )
+        # Cancellation and close both yield. Revalidate the pair under the lock.
+        async with host.lock:
+            if (not owned or host.session is not session or host.message_handler_task is not listener
+                    or host._session_generation != owner.generation or host._start_operation is not operation):
+                logger.info("Final Swap Sequence: preserving concurrent session after passive media rejection")
+                return
+            host.session = None
+            host.message_handler_task = None
+            set_manager_session_active(host, False)
+        if await self.stop_detached_voice(failure_status={
+            "code": "INTERNAL_UPDATE_FAILED",
+            "details": {"error": "passive media session-update barrier failed"},
+        }):
+            await host._reset_preparation_state(clear_main_cache=True, from_final_swap=True)
+
+    async def recover_hot_swap(
+        self, error: BaseException, replacement, close_tasks, *, owns_slot: Callable[[], bool],
+        handoff_ticket, start_timeout: float,
+        timed_out_audio_generation: int | None, removed_extras: list, removed_cb_backed_ids: set,
+        removed_passive_cbs: list,
+    ) -> asyncio.Task | None:
+        """Retire the candidate and return only a listener installed by this recovery."""
+        host = self._host
+        cancelled = isinstance(error, asyncio.CancelledError)
+
+        def private_candidate():
+            return replacement is not None and replacement is not host.session and replacement is not host.pending_session
+
+        # No other owner can close a private candidate if the caller is cancelled
+        # again while aborting the handoff or sending the failure notification.
+        if private_candidate():
+            self.start_replacement_close(replacement, close_tasks)
+        # The activation runtime may yield while releasing its output writer.
+        # Keep checking the slot that the caller owned before the failed await.
+        await self.abort_voice_handoff(
+            handoff_ticket, reason="final_swap_cancelled" if cancelled else "final_swap_failed",
+        )
+        if not cancelled and owns_slot():
+            if timed_out_audio_generation is not None:
+                # ASR must detach synchronously before another start can take over.
+                try:
+                    async with asyncio.timeout(start_timeout):
+                        await host._close_independent_asr(next_route_mode="blocked")
+                except Exception as asr_error:
+                    logger.warning("Final Swap Sequence: ASR teardown failed: %s", type(asr_error).__name__)
+                if not owns_slot() or host.session is not None or host._session_generation != timed_out_audio_generation:
+                    return
+                await host.send_session_ended_by_server()
+            if owns_slot():
+                await host.send_status(json.dumps({"code": "INTERNAL_UPDATE_FAILED", "details": {"error": str(error)}}))
+
+        # Join the registered close or retire a replacement detached during the awaits.
+        if private_candidate():
+            await self.retire_replacement_session(
+                replacement, close_tasks, stage="cancelled replacement" if cancelled else "failed replacement",
+                start_timeout=start_timeout, handoff_ticket=handoff_ticket,
+            )
+
+        # Status, retirement and reset can each yield to a restart or reconnect.
+        if not owns_slot():
+            return
+        await host._cleanup_pending_session_resources()
+        if not owns_slot():
+            return
+        await host._reset_preparation_state(clear_main_cache=True)
+        if not owns_slot():
+            return
+        dead = host._swap_session_is_dead(host.session)
+        if dead:
+            host.session = None
+            set_manager_session_active(host, False)
+        # A surviving promoted session still has its primed context. Cancellation
+        # hands it to an external closer, so restore its entries without replaying
+        # them through a listener in the meantime.
+        if cancelled or dead:
+            host._restore_undelivered_swap_extras(removed_extras, removed_cb_backed_ids)
+            host._restore_undelivered_swap_passive_cbs(removed_passive_cbs)
+        if cancelled and (removed_extras or removed_passive_cbs):
+            return
+        if (host.is_active and host.session and hasattr(host.session, "handle_messages")
+                and (not host.message_handler_task or host.message_handler_task.done())):
+            host.message_handler_task = asyncio.create_task(host.session.handle_messages())
+            return host.message_handler_task
+        return None
+
     def finish_hot_swap(
         self, new_session, *, cancelled: bool, selected_extras: list, extra_callbacks: list,
         claimed_extras: list, passive_selection: list,
@@ -654,6 +827,12 @@ class SessionShutdownCoordinator(SessionCollaborator):
             notify_lifecycle()
         if host.final_swap_task and host.final_swap_task.done():
             host.final_swap_task = None
+
+        if not cancelled and new_session is not None and host.session is new_session:
+            # The Live writer must see both the released claims and a cleared swap flag.
+            from .live_swap import schedule_passive_delivery
+
+            schedule_passive_delivery(host)
 
     def request_end_session(
         self, by_server=False, *, expected_session=None, reset_starting_count=True,

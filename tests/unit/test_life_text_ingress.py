@@ -267,7 +267,7 @@ async def test_accepted_read_cannot_finish_a_newer_input_or_call(chat, monkeypat
         return True
 
     if case == "cleanup":
-        manager._clear_tts_pipeline = AsyncMock(side_effect=lambda: runtime.interrupt(manager))
+        manager._clear_tts_pipeline = AsyncMock(side_effect=lambda *, still_owned: runtime.interrupt(manager))
         manager.send_user_activity = AsyncMock()
 
     monkeypatch.setattr(install_life, "try_local_read", accepted)

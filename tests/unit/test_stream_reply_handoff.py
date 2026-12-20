@@ -1,0 +1,289 @@
+"""Reply handoff across typed inputs, local reads and mini-game commands."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from main_logic import core
+from main_logic.role_runtime import install_work
+from tests.unit.test_core_game_route_memory_contract import (
+    _make_callback_media_manager,
+    _make_offline_session_for_callback_media,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+@pytest.fixture
+def chat(monkeypatch):
+    session = _make_offline_session_for_callback_media()
+    session.handle_interruption = AsyncMock(return_value=False)
+    session.stream_text = AsyncMock()
+    manager = _make_callback_media_manager(session)
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    monkeypatch.setattr(core, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(install_work, "try_local_read", AsyncMock(return_value=True))
+    manager._start_turn_context = Mock(return_value=None)
+    manager._collect_turn_context = AsyncMock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    manager.send_status = AsyncMock()
+    manager._send_turn_abandoned = AsyncMock()
+    manager.mirror_user_input = AsyncMock()
+    manager._emit_agent_callback_turn_end = AsyncMock()
+    manager._push_mini_game_magic_command_launch = AsyncMock()
+    manager.tts_cache_lock = asyncio.Lock()
+    return manager
+
+
+def _message(manager, entry):
+    if entry == "read":
+        manager._role_runtime = SimpleNamespace(
+            current=lambda: True, input_revision=1, component=lambda _: object(),
+        )
+    return {
+        "input_type": "text", "source": "react-chat-window", "request_id": "old",
+        "data": {"read": "/neko show journal", "game": "/一起看", "text": "hello"}[entry],
+    }
+
+
+@pytest.mark.parametrize("entry", ["read", "game", "text"])
+@pytest.mark.parametrize("rotation", ["unchanged", "carried", "overtaken"])
+async def test_input_waiting_for_tts_cache_only_clears_its_own_speech(chat, entry, rotation):
+    manager = chat
+    manager.tts_pending_chunks.append(("old-speech", "old"))
+    interrupt_landed = asyncio.Event()
+    land = manager._let_tts_interrupt_land
+
+    async def acknowledge(*args, **kwargs):
+        await land(*args, **kwargs)
+        interrupt_landed.set()
+
+    manager._let_tts_interrupt_land = acknowledge
+    async with asyncio.TaskGroup() as tasks:
+        async with manager.tts_cache_lock:
+            tasks.create_task(manager.stream_data(_message(manager, entry)))
+            await asyncio.wait_for(interrupt_landed.wait(), timeout=3)
+            if rotation == "carried":
+                manager.current_speech_id = "carried"
+                manager._carry_reply_turn("old-speech", reply_in_progress=True)
+            elif rotation == "overtaken":
+                # Another source of speech need not change the role input revision.
+                manager.current_speech_id = "new-speech"
+                manager.tts_pending_chunks.append(("new-speech", "new"))
+                manager._tts_done_pending_until_ready = True
+
+    manager.send_status.assert_not_awaited()
+    manager.session.handle_interruption.assert_awaited_once_with()
+    if rotation == "overtaken":
+        assert manager.tts_pending_chunks == [("new-speech", "new")]
+        assert manager._tts_done_pending_until_ready
+        assert manager.current_speech_id == "new-speech"
+        assert manager.user_activity == []
+        manager.session.stream_text.assert_not_awaited()
+        manager._emit_agent_callback_turn_end.assert_not_awaited()
+        manager._push_mini_game_magic_command_launch.assert_not_awaited()
+        manager._send_turn_abandoned.assert_awaited_once_with("old")
+    else:
+        assert manager.tts_pending_chunks == []
+        assert manager.user_activity == ["old-speech"]
+        manager._send_turn_abandoned.assert_not_awaited()
+        if entry == "text":
+            manager.session.stream_text.assert_awaited_once()
+        else:
+            manager.session.stream_text.assert_not_awaited()
+            manager._emit_agent_callback_turn_end.assert_awaited_once_with("old")
+            if entry == "game":
+                manager._push_mini_game_magic_command_launch.assert_awaited_once()
+
+
+@pytest.mark.parametrize("entry", ["text", "game"])
+@pytest.mark.parametrize("boundary", ["_interrupt_offline_reply", "_let_tts_interrupt_land", "send_user_activity"])
+async def test_late_input_cleanup_cannot_take_back_a_newer_stream(chat, entry, boundary):
+    interrupted = asyncio.Event()
+    release = asyncio.Event()
+    step = getattr(chat, boundary)
+
+    async def delayed(*args, **kwargs):
+        result = await step(*args, **kwargs)
+        if not interrupted.is_set():
+            interrupted.set()
+            await release.wait()
+        return result
+
+    setattr(chat, boundary, delayed)
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(chat.stream_data(_message(chat, entry)))
+        await asyncio.wait_for(interrupted.wait(), timeout=3)
+        await chat.stream_data({"input_type": "text", "data": "newer", "request_id": "newer"})
+        successor = chat.current_speech_id
+        chat.tts_pending_chunks.append((successor, "new"))
+        chat._tts_done_pending_until_ready = True
+        release.set()
+
+    chat.send_status.assert_not_awaited()
+    assert chat.current_speech_id == successor != "old-speech"
+    assert chat.tts_pending_chunks == [(successor, "new")]
+    assert chat._tts_done_pending_until_ready
+    expected_activity = 2 if boundary == "send_user_activity" else 1
+    assert chat.user_activity == ["old-speech"] * expected_activity
+    chat.session.stream_text.assert_awaited_once()
+    assert chat.session.stream_text.await_args.args[0] == "newer"
+    chat._emit_agent_callback_turn_end.assert_not_awaited()
+    chat._push_mini_game_magic_command_launch.assert_not_awaited()
+    chat._send_turn_abandoned.assert_awaited_once_with("old")
+
+
+@pytest.mark.parametrize("entry", ["read", "text", "game"])
+@pytest.mark.parametrize("boundary", ["_interrupt_offline_reply", "_let_tts_interrupt_land", "send_user_activity"])
+async def test_carrying_the_same_reply_does_not_abandon_the_input(chat, entry, boundary):
+    step = getattr(chat, boundary)
+
+    async def carry(*args, **kwargs):
+        result = await step(*args, **kwargs)
+        chat.current_speech_id = "carried"
+        chat._carry_reply_turn("old-speech", reply_in_progress=True)
+        return result
+
+    setattr(chat, boundary, carry)
+    await chat.stream_data(_message(chat, entry))
+
+    chat.send_status.assert_not_awaited()
+    chat._send_turn_abandoned.assert_not_awaited()
+    assert chat.user_activity == ["old-speech"]
+    if entry == "text":
+        chat.session.stream_text.assert_awaited_once()
+    else:
+        chat._emit_agent_callback_turn_end.assert_awaited_once_with("old")
+        if entry == "game":
+            chat._push_mini_game_magic_command_launch.assert_awaited_once()
+
+
+@pytest.mark.parametrize("command", [False, True])
+async def test_failed_interrupt_keeps_input_and_reports_only_old_speech(chat, monkeypatch, command):
+    """The hook may change during a handoff. Its interrupted sid must not."""
+    from main_logic.core import streaming, turn
+
+    manager, session = chat, chat.session
+    log = Mock()
+    monkeypatch.setattr(turn if command else streaming, "logger", log)
+    events = []
+
+    async def fail_to_stop(client):
+        events.append(("interrupt", client))
+        # A hot swap or recovery can carry the interrupted turn to another id.
+        manager.current_speech_id = "carried"
+        manager._carry_reply_turn("old-speech")
+        raise RuntimeError("private provider detail")
+
+    async def clear():
+        events.append("tts")
+        manager.send_user_activity = AsyncMock(side_effect=lambda sid: events.append(("activity", sid)))
+
+    manager._interrupt_offline_reply = fail_to_stop
+    manager.audio_resampler = Mock()
+    manager.audio_resampler.clear.side_effect = lambda: events.append("resample")
+    manager._clear_tts_pipeline = clear
+    manager.mirror_user_input = AsyncMock(side_effect=lambda *a, **kw: events.append("mirror"))
+    manager._emit_agent_callback_turn_end = AsyncMock(side_effect=lambda _: events.append("seal"))
+    manager._push_mini_game_magic_command_launch = AsyncMock(side_effect=lambda _: events.append("launch"))
+    session.stream_text = AsyncMock(side_effect=lambda *a, **kw: events.append("reply"))
+
+    await manager._stream_data_now({
+        "input_type": "text", "data": "/一起看" if command else "hello", "request_id": "input",
+    })
+
+    manager.send_status.assert_not_awaited()
+    assert events == [
+        ("interrupt", session), "resample", "tts", ("activity", "old-speech"),
+        *(["mirror", "seal", "launch"] if command else ["reply"]),
+    ]
+    assert "RuntimeError" in str(log.warning.call_args_list)
+    assert "private provider detail" not in str(log.warning.call_args_list)
+
+
+async def test_mini_game_handoff_rechecks_live_client_after_taking_lock(monkeypatch):
+    from main_logic.core import turn
+
+    manager = _make_callback_media_manager(_make_offline_session_for_callback_media())
+    manager._interrupt_offline_reply = AsyncMock()
+    manager._clear_tts_pipeline = AsyncMock()
+    manager.lock = asyncio.Lock()
+    coordinator = manager.reply_turn_coordinator
+    async with manager.lock:
+        task = asyncio.create_task(coordinator.interrupt_for_text_input(mini_game_command=True))
+        await asyncio.sleep(0)
+        assert not task.done()
+        manager.session = object.__new__(core.OmniRealtimeClient)
+        manager.current_speech_id = "live"
+    assert await task
+    manager._interrupt_offline_reply.assert_not_awaited()
+    manager._clear_tts_pipeline.assert_awaited_once_with()
+    assert manager.user_activity == ["live"]
+
+    monkeypatch.setattr(turn, "OmniOfflineClient", type(manager.session))
+    manager._interrupt_offline_reply.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await coordinator.interrupt_for_text_input(mini_game_command=True)
+    manager._interrupt_offline_reply.assert_awaited_once_with(manager.session)
+    manager._clear_tts_pipeline.assert_awaited_once_with()
+    assert manager.user_activity == ["live"]
+
+
+async def test_late_tts_ack_does_not_drain_successor_audio(chat):
+    manager = chat
+    manager.tts_thread = SimpleNamespace(is_alive=lambda: True)
+    manager._interrupt_offline_reply = AsyncMock(return_value=False)
+    runtime = manager._snapshot_tts_runtime()
+    successor = ("new-speech", b"next")
+
+    def acknowledge(generation):
+        manager.current_speech_id = "new-speech"
+        manager.tts_response_queue.put(successor)
+        runtime.resolve_interrupt_ack(generation)
+
+    def interrupt(message):
+        action, generation = message
+        assert action == "__interrupt__"
+        asyncio.get_running_loop().call_soon(acknowledge, generation)
+
+    manager.tts_request_queue.put = interrupt
+    await manager.stream_data(_message(manager, "text"))
+
+    assert runtime.acked_interrupt_generation == 1
+    manager.session.stream_text.assert_not_awaited()
+    assert manager.tts_response_queue.messages == [successor]
+    assert manager.user_activity == []
+
+
+@pytest.mark.parametrize("carried", [False, True])
+async def test_late_claim_respects_speech_started_under_the_lock(chat, carried):
+    chat.lock = asyncio.Lock()
+    entered = asyncio.Event()
+    job = Mock()
+    chat._start_turn_context.return_value = job
+
+    async def activity(_):
+        await chat.lock.acquire()
+        entered.set()
+
+    chat.send_user_activity = activity
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(chat.stream_data(_message(chat, "text")))
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        chat.current_speech_id = "new"
+        if carried:
+            chat._carry_reply_turn("old-speech", reply_in_progress=True)
+        chat.lock.release()
+
+    chat.send_status.assert_not_awaited()
+    if carried:
+        chat.session.stream_text.assert_awaited_once()
+        chat._send_turn_abandoned.assert_not_awaited()
+        job.cancel.assert_not_called()
+    else:
+        assert chat.current_speech_id == "new"
+        chat.session.stream_text.assert_not_awaited()
+        chat._send_turn_abandoned.assert_awaited_once_with("old")
+        job.cancel.assert_called_once_with()

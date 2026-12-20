@@ -22,6 +22,7 @@ Method-only mixin: every instance attribute is assigned in
 import asyncio
 import json
 import time
+from .reply_turn import ReplyTurnCoordinator
 from .session_records import INPUT_DISPATCH_DEFERRED, SessionIdentity
 from websockets import exceptions as web_exceptions
 from utils.screenshot_utils import overlay_avatar_annotation
@@ -1080,7 +1081,6 @@ class StreamingMixin:
             if input_type == 'text':
                 # Text mode: send text directly.
                 if isinstance(data, str):
-                    no_interrupt = is_sticker_msg
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     combined_items: list[dict] = []
                     had_queued_stickers = False
@@ -1279,58 +1279,27 @@ class StreamingMixin:
                     if hasattr(self.session, 'update_max_response_length'):
                         self.session.update_max_response_length(self._get_text_guard_max_length())
 
-                    if not no_interrupt:
-                        # First interrupt currently playing speech (old speech_id), avoiding interruption of the new response.
-                        async with self.lock:
-                            interrupted_speech_id = self.current_speech_id
-
-                        if local_read and not _same_read_turn():
-                            return
-                        # Then stop the **producer**: an offline session may be running an independent-ASR
-                        # external turn (_external_voice_submit_task), or an ordinary text response not yet
-                        # fully received. speech_id rotates below; without cancellation that stream
-                        # continues emitting deltas attached to the new message's sid. Both streams also share
-                        # _is_responding; whichever finishes first sets False and truncates the other.
-                        # Same criterion as handle_interruption() before preparing an independent-ASR turn.
-                        try:
-                            await self._interrupt_offline_reply(self.session)
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception as _interrupt_error:
-                            # Interruption is best effort: a broken session must not swallow the user's newly typed message
-                            # too. On failure the old stream may keep emitting deltas (the issue this code addresses),
-                            # but that is less harmful than losing the message.
-                            logger.warning(
-                                "[%s] text input could not interrupt the session: %s",
-                                self.lanlan_name,
-                                _interrupt_error,
+                    if not is_sticker_msg:
+                        coordinator = ReplyTurnCoordinator.for_manager(self)
+                        if not await coordinator.interrupt_for_text_input(
+                            still_owned=_same_read_turn if local_read else None,
+                        ):
+                            await coordinator.abandon_superseded_input(
+                                message.get("request_id"), context_job=_turn_context_job,
                             )
-                        # Interrupted responses no longer reach turn end (cancelled generations skip
-                        # on_response_done). _interrupt_offline_reply finalizes when something was actually
-                        # interrupted (record AI turn + synchronize turn end); pending renewal checks
-                        # and callback delivery become debt, unpaid during this input's processing (_process_stream_input),
-                        # settled by the new response's _finalize_turn_after_emit; if no new response occurs, settle after input processing
-                        # when the session becomes idle.
-
-                        if local_read and not _same_read_turn():
                             return
-                        self.audio_resampler.clear()
-                        await self._clear_tts_pipeline()
-                        if local_read and not _same_read_turn():
-                            return
-                        await self.send_user_activity(interrupted_speech_id)
 
                     if local_read:
-                        # Seal the command just like a local menu command. No assistant
-                        # turn, text callback, memory analysis or fresh speech id.
-                        if _same_read_turn():
-                            await self._emit_agent_callback_turn_end(message.get("request_id"))
+                        # Seal the command without an assistant turn or fresh speech id.
+                        await self._emit_agent_callback_turn_end(message.get("request_id"))
                         return
 
                     # Then generate a new speech_id for this response (TTS and lipsync).
                     sticker_requeued = False
                     sticker_discarded = False
+                    speech_before_claim = self.current_speech_id
                     async with self.lock:
+                        superseded = not is_sticker_msg and not coordinator.same_reply_speech(speech_before_claim)
                         if is_sticker_msg and _sticker_turn_invalidated():
                             sticker_discarded = True
                         elif is_sticker_msg and self._is_speaking_for_sticker(in_own_setup=True):
@@ -1341,12 +1310,17 @@ class StreamingMixin:
                                     expected_epoch=sticker_epoch,
                                 )
                             sticker_requeued = True
-                        else:
+                        elif not superseded:
                             new_user_sid = rotate_manager_speech_id(self, str(uuid4()))
                             # Like handle_new_message: synchronously flip _preempted in the same critical section
                             # as writing sid, preventing prepare_proactive_delivery from intervening between lock
                             # release and fire() to overwrite the new user sid.
                             self.state.mark_user_input_preempt()
+                    if superseded:
+                        await coordinator.abandon_superseded_input(
+                            message.get("request_id"), context_job=_turn_context_job,
+                        )
+                        return
                     if sticker_discarded:
                         logger.debug(
                             "[%s] Session ended or sticker queue reset before claiming speech_id; discarding",

@@ -2322,26 +2322,11 @@ class TurnMixin:
                 game_type,
             )
             return True
-        # The turn end below seals the frontend's current assistant bubble, so
-        # stop an in-flight reply first, the same way a new text message does,
-        # without tearing the session down. Only the offline producer is
-        # cancelled here; a realtime voice session keeps running and just has
-        # its current speech dropped by the frontend.
-        async with self.lock:
-            interrupted_speech_id = self.current_speech_id
-        if isinstance(self.session, OmniOfflineClient):
-            try:
-                await self._interrupt_offline_reply(self.session)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "[%s] mini-game magic command could not interrupt the reply: %s",
-                    self.lanlan_name, exc,
-                )
-        self.audio_resampler.clear()
-        await self._clear_tts_pipeline()
-        await self.send_user_activity(interrupted_speech_id)
+        coordinator = ReplyTurnCoordinator.for_manager(self)
+        if not await coordinator.interrupt_for_text_input(mini_game_command=True):
+            await coordinator.abandon_superseded_input(request_id)
+            return
+        speech_id = self.current_speech_id
         await self.mirror_user_input(
             data,
             metadata={
@@ -2351,6 +2336,9 @@ class TurnMixin:
             },
             request_id=request_id,
         )
+        if not coordinator.same_reply_speech(speech_id):
+            await coordinator.abandon_superseded_input(request_id)
+            return
         await self._emit_agent_callback_turn_end(request_id)
         await self._push_mini_game_magic_command_launch(game_type)
         logger.info(
