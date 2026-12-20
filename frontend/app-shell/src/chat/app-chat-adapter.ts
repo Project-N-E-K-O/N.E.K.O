@@ -637,21 +637,24 @@ export function init(): void {
     // 也会调用旧名的 createGeminiBubble。旧名做成存取器，读写都转到新名，所以上面新名
     // 的 shim（写入计数、通知订阅者、取消 drain 等待）对旧名的写法同样生效。
     // 旧版桌面壳在读，下一个桌面版本发出后删。
-    function _defineDesktopShellLegacyAlias(oldName: string, newName: string) {
+    // 调用处把旧名写成 defineProperty 的字面量参数，desktop-contract.test.ts 据此认出页面发布了它。
+    function _desktopShellLegacyAlias(oldName: string, newName: string): PropertyDescriptor | null {
         var existingDesc = Object.getOwnPropertyDescriptor(window, oldName);
         if (existingDesc && existingDesc.configurable === false) {
-            return;
+            return null;
         }
         var target = window as unknown as Record<string, unknown>;
-        Object.defineProperty(window, oldName, {
+        return {
             configurable: false,
             enumerable: false,
             get: function () { return target[newName]; },
             set: function (val: unknown) { target[newName] = val; }
-        });
+        };
     }
-    _defineDesktopShellLegacyAlias('_realisticGeminiQueue', '_assistantReplyQueue');
-    _defineDesktopShellLegacyAlias('_realisticGeminiVersion', '_assistantReplyVersion');
+    var _queueAlias = _desktopShellLegacyAlias('_realisticGeminiQueue', '_assistantReplyQueue');
+    if (_queueAlias) Object.defineProperty(window, '_realisticGeminiQueue', _queueAlias);
+    var _versionAlias = _desktopShellLegacyAlias('_realisticGeminiVersion', '_assistantReplyVersion');
+    if (_versionAlias) Object.defineProperty(window, '_realisticGeminiVersion', _versionAlias);
 
     // ======================== 工具函数与首次对话成就（原 app-chat.js 合并） ========================
 
@@ -4608,7 +4611,8 @@ export function init(): void {
 
     window.appendMessage = appendMessage;
     window.createAssistantBubble = createAssistantBubble;
-    _defineDesktopShellLegacyAlias('createGeminiBubble', 'createAssistantBubble');
+    var _bubbleAlias = _desktopShellLegacyAlias('createGeminiBubble', 'createAssistantBubble');
+    if (_bubbleAlias) Object.defineProperty(window, 'createGeminiBubble', _bubbleAlias);
     window.processRealisticQueue = processRealisticQueue;
     window.setReactMessageStatus = setReactMessageStatus;
     window.getCurrentTimeString = getCurrentTimeString;
