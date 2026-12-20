@@ -207,6 +207,10 @@ test('cross-window prompt changes preserve the proactive timer', async () => {
   h.listeners.get('storage')({key: 'project_neko_settings', newValue: JSON.stringify({activityContextPromptEnabled: false})});
   assert.equal(h.window.appState.activityContextPromptEnabled, false);
   assert.equal(schedules, 0);
+  // Neither do the words beside her head.
+  h.listeners.get('storage')({key: 'project_neko_settings', newValue: JSON.stringify({avatarBubbleTextEnabled: false})});
+  assert.equal(h.window.appState.avatarBubbleTextEnabled, false);
+  assert.equal(schedules, 0);
   h.listeners.get('storage')({key: 'project_neko_settings', newValue: JSON.stringify({proactiveChatInterval: 123})});
   assert.equal(schedules, 1);
 });
