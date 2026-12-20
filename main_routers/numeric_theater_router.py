@@ -2601,7 +2601,16 @@ async def archive_numeric_session(request: Request):
                                     store.has_pending_public_archive,
                                     receipt,
                                 ):
-                                    commit_result = await store.acommit_staged_public_archive(receipt)
+                                    # A pointer that moved on must not strand this written version:
+                                    # a non-pointed retry publishes its own staged copy under the
+                                    # checks already taken here (locks, character admission, forget),
+                                    # while the commit keeps the visible archive monotonic and never
+                                    # takes the successor's pointer. Without this the retry answers
+                                    # "already written" forever and the cold copy is never published.
+                                    commit_result = await store.acommit_staged_public_archive(
+                                        receipt,
+                                        allow_non_pointed=True,
+                                    )
                                     public_pending = getattr(commit_result, "status", "complete") in {
                                         "pending",
                                         "not_pointed",

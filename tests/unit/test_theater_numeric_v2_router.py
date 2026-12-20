@@ -7399,6 +7399,86 @@ def test_restart_backfills_a_legacy_written_receipt_at_its_own_revision(tmp_path
         assert store.load(receipt["receipt_id"]) is None
 
 
+def test_written_receipt_retry_publishes_its_staged_copy_after_its_pointer_moved(tmp_path, monkeypatch):
+    """A non-pointed written receipt finishes its own publication instead of answering "already written" forever."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    character_id = "character_" + "1" * 32
+    session_id = "non_pointed_retry"
+    store.root.mkdir(parents=True, exist_ok=True)
+
+    def session_at(revision):
+        return SimpleNamespace(
+            story_package_id="numeric_v2_contract",
+            session_id=session_id,
+            revision=revision,
+            status="ended",
+            ended_reason="user_exit",
+            catgirl_binding={
+                "character_id": character_id,
+                "catgirl_name": "测试猫娘",
+                "player_address": "你",
+            },
+            opening_performance={},
+            performance_history=(),
+        )
+
+    old_id = "theater_end_" + "a" * 40
+    new_id = "theater_end_" + "b" * 40
+    old_receipt = {
+        "schema": "neko.theater.numeric.v2.end-receipt",
+        "receipt_id": old_id,
+        "story_id": "numeric_v2_contract",
+        "session_id": session_id,
+        "revision": 1,
+        "character_id": character_id,
+        "catgirl_name": "测试猫娘",
+        "status": "written",
+        "archive_request_id": "theater_archive_" + "a" * 40,
+        "archive_from_revision": 1,
+        "archive_through_revision": 1,
+        "include_opening": False,
+    }
+    store._write(store._receipt_path(old_id), old_receipt)
+    store._write(store._receipt_path(new_id), {
+        **old_receipt,
+        "receipt_id": new_id,
+        "revision": 2,
+        "status": "pending",
+        "archive_request_id": "theater_archive_" + "b" * 40,
+        "archive_from_revision": 2,
+        "archive_through_revision": 2,
+    })
+    # The successor owns the pointer and has not published; this written version kept only its staged copy.
+    store._write(store._session_path(session_id), {"receipt_id": new_id, "archived_through_revision": 0})
+    store._write(
+        store._staged_archive_path(old_id),
+        build_numeric_v2_public_archive(title="Story", session=session_at(1), ending=None),
+    )
+    store._write(
+        store._public_archive_path(session_id),
+        build_numeric_v2_public_archive(title="Story", session=session_at(0), ending=None),
+    )
+
+    with _client(tmp_path, monkeypatch) as client:
+        response = client.post("/api/theater-numeric/session/archive", json={
+            "story_id": "numeric_v2_contract",
+            "session_id": session_id,
+            "revision": 1,
+            "end_receipt_id": old_id,
+            "archive_request_id": old_receipt["archive_request_id"],
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "already_written"
+        assert response.json()["archive_public_pending"] is False
+
+    published = store._read(store._public_archive_path(session_id))
+    assert published["revision"] == 1
+    assert store.has_staged_public_archive(old_id) is False
+    # Publishing must not move the pointer back to the older receipt.
+    assert store._read(store._session_path(session_id))["receipt_id"] == new_id
+
+
 def test_restart_backfills_a_legacy_receipt_as_the_pause_it_was(tmp_path, monkeypatch):
     """An earlier confirmed version was resumed away from a player exit, so it is a pause, not an ending."""
 
