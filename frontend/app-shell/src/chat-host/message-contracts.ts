@@ -224,7 +224,9 @@ export interface MessageWindow extends Pick<Window, 'document' | 'innerWidth' | 
     __nekoGoodbyeChatComposerHidden?: { hidden: boolean; reason: string; timestamp: number };
     requestGoodbyeChatComposerHiddenState?(reason: string): boolean;
     __nekoDesktopCompactBallHandoff?: {
-        requestCollapseHandoff(input: { commit(options?: { fallbackToLegacy?: boolean }): void }): boolean;
+        requestCollapseHandoff(input: {
+            commit(options?: { fallbackToLegacy?: boolean; awaitResult?: boolean }): false | void | Promise<boolean>;
+        }): boolean;
     };
     __nekoRequestAvatarPreview?(): void;
     __nekoJukeboxToggle?(): void;

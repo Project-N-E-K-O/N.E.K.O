@@ -10,6 +10,7 @@
 | 自分で Python を書く | [クイックスタート](./quick-start)（ソース版の N.E.K.O を使います） |
 | 基本はわかっていて、知りたいことが決まっている | [下の表](#i-want-to) |
 | 古い N.E.K.O 向けに書いたプラグインがある | [古いプラグインを移行する](./migration-v0.9) |
+| 2026 年 11 月中旬より前にプラグインを書いた | [Plugin host changes since 2026-11-15](/changelog/plugin-host-changes)（英語・[中国語](/zh-CN/changelog/plugin-host-changes)）：本体の変更点と、プラグインの修正が必要かどうか |
 
 公開する前に[ベストプラクティス](./best-practices)を読んでください。必ず守るルールとチェックリストがあります。
 

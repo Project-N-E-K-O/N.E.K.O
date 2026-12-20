@@ -1238,15 +1238,8 @@ async function _companionTryAutoSave(state) {
         }
         let ok = true;
         try {
-            // _autoCreated 的卡其实已经 POST 到后端了 → 对它来说这次只是 PUT 更新。但若仍
-            // 把 isNew=true 传进去，saveCatgirlFromPanel 的**保存成功后 UI 分支**会按原始
-            // isNew 去 closeCatgirlPanel / 开卡面制作弹窗，把正在进行的 companion 聊天打断
-            //（Codex #3328942156）。它的请求方法本就按内部 effectiveIsNew(=isNew && !_autoCreated)
-            // 走 PUT、不受这里影响；这里按"是否已落库"把 _autoCreated 当作已保存卡传进去，
-            // 让 post-save 走原地刷新而不是甩走面板。走到这一步：要么本就是已保存卡 / _autoCreated，
-            // 要么是「新卡 + in-flight save」竞态等完后卡已落库（未落库的已被上面的二次 guard 拦掉）。
-            const effectiveIsNew = state.isNew && !state.form._autoCreated;
-            const ret = await saveCatgirlFromPanel(state.form, state.originalName, effectiveIsNew);
+            // 助手只更新已有目标，保存后原地重建表单；是否使用临时卡回执由表单决定。
+            const ret = await saveCatgirlFromPanel(state.form, state.originalName, false);
             if (ret === false) ok = false;
         } catch (e) {
             console.warn('[card-companion] auto-save after action failed:', e);

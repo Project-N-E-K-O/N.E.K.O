@@ -505,11 +505,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             : '请输入新的猫娘档案名';
         nameInput.dataset.i18nPlaceholder = 'character.enterNewProfileName';
         nameInput.addEventListener('change', function () {
-            if (form._autoCreated && form._autoCreatedName !== nameInput.value.trim()) {
-                form._autoCreatedDetachedName = form._autoCreatedName;
-                form._autoCreated = false;
-                form._autoCreatedName = '';
-            }
+            if (form._autoCreated?.name !== nameInput.value.trim()) form._autoCreated = null;
         });
     }
     _panelAttachProfileNameLimiter(nameInput);
@@ -2745,7 +2741,7 @@ async function rebuildSavedCatgirlPanel(form, catgirlName) {
         }
         if (leftSection) {
             leftSection.querySelector('.card-panel-actions')?.remove();
-            leftSection.appendChild(buildCreatedCatgirlPanelActions(catgirlName));
+            leftSection.appendChild(buildCreatedCatgirlPanelActions(catgirlName, rawData));
         }
         buildCatgirlDetailForm(catgirlName, rawData, false, container);
     } catch (e) {
@@ -2757,11 +2753,12 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
     // 返回 true 表示真正落库成功；false 表示任一失败/早退分支（重复提交、
     // 校验失败、HTTP 错、success:false）。调用方（如 card-assist 的"应用并保存"）
     // 依赖这个返回值决定是否关闭面板/弹成功提示，否则会出现保存失败但 UI 报成功的假象。
-    if (form.dataset.submitting === 'true') {
+    if (form.dataset.submitting === 'true' || form._creatingTemporary) {
         console.log('表单正在提交中，忽略重复提交');
         return false;
     }
     form.dataset.submitting = 'true';
+    const pendingCreation = form._autoCreated;
     // Save grants only the choice visible at this click, before any async form work.
     // A disabled/loading preference stays unknown; a late load cannot authorize history.
     const syncChoice = form.querySelector('[name="chat_sync_enabled"]');
@@ -2798,58 +2795,108 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             : String(voiceSelect?.value || form._selectedVoiceId || '').trim();
         const previousVoiceId = form._previousVoiceId || '';
         const { data, duplicateKey, fieldOrder } = collectCharacterFields(form, {
-            baseData: { '档案名': nameInput.value.trim() },
+            // 旧档案的原名可能带空格。更新和后续单独保存必须使用同一个名册键。
+            baseData: { '档案名': isNew || pendingCreation ? nameInput.value.trim() : originalName },
             excludeFieldNames: ['档案名', 'voice_id', 'chat_sync_enabled'],
         });
         if (duplicateKey) {
             showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
-            return;
+            return false;
         }
         attachCharacterFieldOrderPayload(data, fieldOrder);
 
-        // 如果新建猫娘已被临时保存（自动创建），则改用 PUT 更新
+        // 助手保存后留在当前面板，但临时卡仍必须按最初的创建回执更新。
         const shouldSelectAfterSave = !!isNew;
-        const effectiveIsNew = isNew && !form._autoCreated;
-        const url = '/api/characters/catgirl' + (effectiveIsNew ? '' : '/' + encodeURIComponent(effectiveIsNew ? '' : (form._autoCreatedName || originalName)));
+        const profileName = data['档案名'];
+        let temporary = form._autoCreated;
+        if (!isNew && (temporary !== pendingCreation || (temporary
+                ? temporary.name !== profileName
+                : !originalName || form._isNew))) {
+            showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
+            return false;
+        }
+        if (isNew && temporary?.name !== profileName) {
+            // Editing the name and changing it back must not turn a failed
+            // cleanup into a POST that silently creates another copy.
+            const matching = [...(form._temporaryCatgirls || [])].filter(item => item.name === profileName);
+            if (matching.length > 1) {
+                showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
+                return false;
+            }
+            temporary = matching[0];
+        }
+        const effectiveIsNew = isNew && !temporary;
+        let url = '/api/characters/catgirl';
+        if (temporary) {
+            if (temporary.deleting || temporary.targetUnavailable || !catgirlDeleteIdentity({ character_uid: temporary.uid })) {
+                showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
+                return false;
+            }
+            url += '/' + encodeURIComponent(temporary.name) + '/profile/checked?expected_character_uid='
+                + encodeURIComponent(temporary.uid);
+        } else if (!isNew) {
+            url += '/' + encodeURIComponent(originalName);
+        }
+        const body = JSON.stringify(data);
+        const panelSave = trackCatgirlPanelSave(form, isNew || temporary ? null : originalName);
+        // The backend persists the profile before refreshing its runtime.
+        // A lost response or a failed refresh cannot authorize deleting it.
+        const earlierSaveUncertain = temporary?.saveUnconfirmed;
+        if (temporary) temporary.saveUnconfirmed = true;
         const response = await fetch(url, {
             method: effectiveIsNew ? 'POST' : 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(data)
+            body
         });
 
         if (!response.ok) {
             const errorText = await response.text();
-            let errorMessage = errorText;
+            let errorJson;
             try {
-                const errorJson = JSON.parse(errorText);
-                if (errorJson.error) errorMessage = errorJson.error;
-            } catch (e) { /* keep original */ }
+                errorJson = JSON.parse(errorText);
+            } catch (e) { /* keep the original text */ }
+            if (temporary && isTemporaryCatgirlTargetUnavailable(response.status, errorJson)) {
+                temporary.targetUnavailable = true;
+                showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
+                return false;
+            }
+            // Only an explicit pre-write rejection resolves this attempt.
+            // It cannot resolve an earlier PUT whose response was lost.
+            if (temporary && !earlierSaveUncertain && response.status === 400 && errorJson?.success === false) {
+                temporary.saveUnconfirmed = false;
+            }
+            const errorMessage = errorJson?.error || errorText;
             showMessage(window.t ? window.t('character.saveFailedWithError', { error: errorMessage }) : '保存失败: ' + errorMessage, 'error');
             return false;
         }
 
         const result = await response.json();
-        if (result.success === false) {
-            showMessage(result.error || (window.t ? window.t('character.saveFailed') : '保存失败'), 'error');
+        if (result?.success === false || (temporary && result?.success !== true)) {
+            showMessage(result?.error || (window.t ? window.t('character.saveFailed') : '保存失败'), 'error');
             return false;
         }
-        const savedCatgirlName = String(result.character_name || data['档案名'] || '').trim();
+        // 只保留本次实际提交的临时卡，其他改名留下的回执仍按各自的窗口归属收尾。
+        if (temporary) {
+            form._temporaryCatgirls.delete(temporary);
+            if (form._autoCreated === temporary) form._autoCreated = null;
+        }
+        const savedCatgirlName = effectiveIsNew ? String(result.character_name || profileName).trim() : profileName;
+        panelSave.accept(result);
         if (savedCatgirlName && savedCatgirlName !== data['档案名']) {
             data['档案名'] = savedCatgirlName;
             if (nameInput) nameInput.value = savedCatgirlName;
         }
         const localRawData = buildLocalCatgirlRawData(savedCatgirlName, data, fieldOrder);
+        if (isNew || temporary) {
+            const uid = effectiveIsNew ? result.character_uid : temporary.uid;
+            if (uid) {
+                localRawData._reserved = { ...localRawData._reserved, character_uid: uid };
+            }
+        }
         let savedVoiceIdForLocalRawData = null;
         let savedRawDataForCache = localRawData;
-        syncCharacterCardCache(savedCatgirlName, localRawData, { render: !shouldSelectAfterSave });
-        if (form._autoCreatedDetachedName) {
-            await rollbackAutoCreatedCatgirl(form, form._autoCreatedDetachedName);
-            form._autoCreated = false;
-            form._autoCreatedName = '';
-        } else if (form._autoCreated) {
-            form._autoCreated = false;
-            form._autoCreatedName = '';
-        }
+        panelSave.publish(savedCatgirlName, localRawData, { render: !shouldSelectAfterSave });
+        if (form._temporaryCatgirls?.size) await rollbackAutoCreatedCatgirl(form);
 
         // voice_id 通过专用接口更新
         if (selectedVoiceId !== previousVoiceId) {
@@ -2884,6 +2931,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                             'error'
                         );
                     } else {
+                        panelSave.accept(voiceResult);
                         savedVoiceIdForLocalRawData = selectedVoiceId;
                         applyLocalVoiceIdToRawData(localRawData, savedVoiceIdForLocalRawData);
                     }
@@ -2910,6 +2958,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                             'error'
                         );
                     } else {
+                        panelSave.accept(clearResult);
                         savedVoiceIdForLocalRawData = '';
                         applyLocalVoiceIdToRawData(localRawData, savedVoiceIdForLocalRawData);
                     }
@@ -2976,6 +3025,8 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                         const l2dResult = await l2dResp.json().catch(() => ({}));
                         if (!l2dResp.ok || l2dResult.success === false) {
                             console.warn('[saveCatgirlFromPanel] 保存待机动作失败:', l2dResult.error || l2dResp.statusText);
+                        } else {
+                            panelSave.accept(l2dResult);
                         }
                     } catch (l2dErr) {
                         console.warn('[saveCatgirlFromPanel] 保存待机动作请求失败:', l2dErr);
@@ -3054,12 +3105,14 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                 const freshRawData = freshData && freshData['猫娘'] && freshData['猫娘'][savedCatgirlName]
                     ? freshData['猫娘'][savedCatgirlName]
                     : {};
-                savedRawDataForCache = mergeFreshCatgirlRawDataWithLocal(freshRawData, localRawData);
+                if (panelSave.matches(freshRawData)) {
+                    savedRawDataForCache = mergeFreshCatgirlRawDataWithLocal(freshRawData, localRawData);
+                }
                 if (savedVoiceIdForLocalRawData !== null) {
                     applyLocalVoiceIdToRawData(savedRawDataForCache, savedVoiceIdForLocalRawData);
                 }
                 setLocalRawDataFieldOrder(savedRawDataForCache, fieldOrder);
-                syncCharacterCardCache(savedCatgirlName, savedRawDataForCache);
+                panelSave.publish(savedCatgirlName, savedRawDataForCache);
                 buildCatgirlDetailForm(savedCatgirlName, savedRawDataForCache, false, container);
             } catch (e) {
                 console.error('重新加载猫娘数据失败:', e);
@@ -3071,7 +3124,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         }
         await loadCharacterCards();
         setLocalRawDataFieldOrder(savedRawDataForCache, fieldOrder);
-        syncCharacterCardCache(savedCatgirlName, savedRawDataForCache);
+        panelSave.publish(savedCatgirlName, savedRawDataForCache);
         return true;
     } catch (error) {
         console.error('保存猫娘失败:', error);
@@ -3080,7 +3133,49 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         return false;
     } finally {
         form.dataset.submitting = 'false';
+        if (form._cardPanelClosed) await rollbackAutoCreatedCatgirl(form);
     }
+}
+
+function trackCatgirlPanelSave(form, name) {
+    // 使用打开面板时选中的身份，不能按名从刚刷新的列表领取同名新卡的版本。
+    const panel = form.closest?.('.catgirl-panel-wrapper');
+    const selection = panel?.querySelector('.card-panel-actions .delete-btn')?._deleteSelection;
+    let expected = name && selection?.name === name ? selection.expected : null;
+    const previous = new Set();
+
+    function matches(rawData) {
+        if (!expected?.expected_character_id) return true;
+        const candidate = catgirlDeleteIdentity(rawData?._reserved);
+        return candidate?.expected_character_id === expected.expected_character_id
+            && (candidate.expected_character_revision === expected.expected_character_revision
+                || previous.has(candidate.expected_character_revision));
+    }
+
+    function accept(result) {
+        const snapshot = result?.delete_snapshot;
+        if (result?.success !== true || !expected?.expected_character_id) return;
+        // 同一面板可能已经收到前一笔失焦保存的回执。只允许从该面板确认的版本继续。
+        const current = form._cardPanelClosed ? expected : selection.expected;
+        if (snapshot?.previous_revision !== current.expected_character_revision) return;
+        const next = catgirlDeleteIdentity(snapshot);
+        if (next?.expected_character_id !== expected.expected_character_id) return;
+        previous.add(current.expected_character_revision);
+        if (!form._cardPanelClosed) selection.expected = next;
+        expected = next;
+    }
+
+    function publish(savedName, rawData, options) {
+        // 列表刷新可能落后于回执，也可能已经加载了同名新卡。只更新本次写入涉及的版本。
+        if (expected?.expected_character_id) {
+            const cached = window.characterCards?.find?.(card => card?.originalName === name);
+            if (savedName !== name || !matches(cached?.rawData) || !matches(rawData)) return;
+            rawData._reserved = { ...rawData._reserved, delete_revision: expected.expected_character_revision };
+        }
+        syncCharacterCardCache(savedName, rawData, options);
+    }
+
+    return { accept, matches, publish };
 }
 
 async function ensureCanModifyCardsOutsideVoiceMode() {
@@ -3633,9 +3728,44 @@ async function workshopSwitchCatgirl(name) {
     }
 }
 
+function catgirlDeleteIdentity(reserved) {
+    const uid = reserved?.character_uid;
+    if (typeof uid === 'string' && /^[0-9a-f]{32}$/.test(uid)) return { expected_character_uid: uid };
+    const id = reserved?.character_id;
+    const revision = reserved?.delete_revision;
+    if (typeof id === 'string' && /^character_[0-9a-f]{32}$/.test(id)
+            && typeof revision === 'string' && /^[0-9a-f]{64}$/.test(revision)) {
+        return { expected_character_id: id, expected_character_revision: revision };
+    }
+    return null;
+}
+
+function requestCatgirlDeletion(name, expected, purpose) {
+    if (!name || !expected || !purpose) throw new Error('Missing character identity or intent');
+    // 旧后端会忽略额外的身份字段。使用独立入口，回退版本时也不能变成按名删除。
+    return fetch('/api/characters/catgirl/delete-checked', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, purpose, ...expected })
+    });
+}
+
+function catgirlDeleteTargetChangedMessage() {
+    return window.t ? window.t('cloudsave.error.localCharacterChanged') : '本地角色已变更，请刷新列表后重试。';
+}
+
 // 删除猫娘
 // 返回值约定：成功删除返回 true；任何早退/失败/用户取消都返回 false——给调用方据此决定是否关面板
-async function workshopDeleteCatgirl(name, options = {}) {
+function workshopDeleteCatgirl(card, options) {
+    // 只读用户点击的存档，跨窗口改名或同名重建时不能从最新名单按名补身份。
+    return confirmCatgirlDeletion(card?.originalName, catgirlDeleteIdentity(card?.rawData?._reserved), options);
+}
+
+async function confirmCatgirlDeletion(name, expected, options = {}) {
+    if (!name || !expected) {
+        await showAlertDialog(catgirlDeleteTargetChangedMessage(), { type: 'warning' });
+        return false;
+    }
     const shouldReload = options && options.skipReload ? false : true;
     // 先做语音态预检并拿到权威当前角色名，避免别窗口切换后本地缓存失效
     const guard = await ensureCanModifyCardsOutsideVoiceMode();
@@ -3691,22 +3821,14 @@ async function workshopDeleteCatgirl(name, options = {}) {
     if (!confirmed) return false;
 
     try {
-        const useBodyDelete = isUnsafeCharacterPathSegment(name);
-        const resp = await fetch(
-            useBodyDelete ? '/api/characters/catgirl/delete' : '/api/characters/catgirl/' + encodeURIComponent(name),
-            useBodyDelete
-                ? {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name })
-                }
-                : { method: 'DELETE' }
-        );
+        const resp = await requestCatgirlDeletion(name, expected, 'confirmed');
         if (!resp.ok) {
             let serverMsg = '';
             try {
                 const data = await resp.json();
-                serverMsg = data?.error || data?.message || '';
+                serverMsg = data?.error_code === 'character_delete_target_changed'
+                    ? catgirlDeleteTargetChangedMessage()
+                    : data?.error || data?.message || '';
             } catch (_) { /* 响应不是 JSON 就退回到默认文案 */ }
             const msg = serverMsg || (window.t ? window.t('character.deleteError') : '删除猫娘时发生错误');
             showMessage(msg, 'error', 6000);

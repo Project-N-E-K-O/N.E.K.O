@@ -47,6 +47,8 @@ test('a character always gets the same sticker, and different names spread over 
     const picks = names.map((name) => api.pickCardFaceSticker(name));
     assert.deepEqual(names.map((name) => api.pickCardFaceSticker(name)), picks);
     assert.ok(new Set(picks).size >= 4, picks.join(','));
+    // and it stays the same one when stickers are added to the set: the list here is its own
+    assert.deepEqual(picks, ['cat-bell', 'daimao', 'strawberry-cake', 'heart-wings', 'yarn-ball', 'hairpin', 'hairpin', 'hairpin']);
 });
 
 test('a card without a face shows the sticker above the line of text, both inside the placeholder that gets hidden', () => {

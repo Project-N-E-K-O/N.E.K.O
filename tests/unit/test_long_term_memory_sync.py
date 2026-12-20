@@ -1291,6 +1291,20 @@ async def test_character_release_drains_capture_and_removes_pending_request(owne
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('queue', ['queue_capture', 'queue_capture_after_extraction'])
+async def test_capture_registers_through_the_current_task_tracker(owner, monkeypatch, queue):
+    """long_term_sync is first imported on demand. A tracker that happens to be stubbed at that moment
+    must not stay bound afterwards, or later captures run where a character release cannot find them."""
+    from app.memory_server import post_turn
+    track, tracked = post_turn._track_character_post_turn_task, []
+    monkeypatch.setattr(post_turn, '_track_character_post_turn_task',
+                        lambda name, task: tracked.append(name) or track(name, task))
+    getattr(owner.native, queue)('Neko')
+    assert tracked == ['Neko']
+    assert await post_turn.cancel_character_post_turn_tasks('Neko') == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('outcome,retrying,force', [
     ('renamed', False, True), ('rollback', False, True), ('renamed-with-reused-name', False, True),
     ('renamed', True, True), ('rollback', True, True), ('renamed-with-reused-name', True, True),
@@ -3894,7 +3908,7 @@ async def test_a_capture_owed_after_extraction_survives_a_restart(owner, monkeyp
         spawned.append(coroutine)
         return asyncio.get_running_loop().create_future()
     monkeypatch.setattr(owner.native.runtime, '_spawn_background_task', spawn, raising=False)
-    monkeypatch.setattr(owner.native, '_track_character_post_turn_task', lambda name, task: task)
+    monkeypatch.setattr(owner.native.post_turn, '_track_character_post_turn_task', lambda name, task: task)
     monkeypatch.setattr(owner.native, '_extraction_captures', {})
     atomic_write_json(owner.directory / 'facts.json', [native_fact('mine', 'extracted just now')])
     assert await owner.native.resume_owed_capture('Neko') is False

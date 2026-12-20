@@ -328,6 +328,18 @@ async def close_runtime() -> None:
     await close_desktop_chat_sync_runtimes()
 
 
+@router.post("/recovery/preview")
+async def installation_recovery_preview(runtime: Runtime, body: None = Body(default=None)):
+    """Renew installation authority without requiring an existing local character."""
+    try:
+        # The runtime always uses its built-in origin; the browser never supplies one.
+        return await runtime.recover_writer_installation()
+    except ValueError as exc:
+        raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
+
+
 @router.post("/characters/{character_uid}/recovery/preview")
 async def recovery_preview(character_uid: str, runtime: Runtime):
     """Renew installation authority and verify one role against the cloud."""
@@ -337,3 +349,5 @@ async def recovery_preview(character_uid: str, runtime: Runtime):
         return await runtime.recover_writer_role(character_uid, character["displayName"])
     except ValueError as exc:
         raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None

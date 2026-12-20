@@ -28,5 +28,9 @@
   "paw": {"day":[-8.8,3.9],"night":[-10.8,1.9]},
   "open-grimoire": {"day":[-7.7,-4.2],"night":[-4.4,-4.4]},
   "hairpin": {"day":[-8.6,-2.4],"night":[-12.6,-0.6]},
-  "tail-star": {"day":[-4.4,-1.8],"night":[-13.6,1.9]}
+  "tail-star": {"day":[-4.4,-1.8],"night":[-13.6,1.9]},
+  "work-badge": {"day":[-4.4,-2.4],"night":[-4.1,1]},
+  "family-together": {"day":[0,-5.4],"night":[-2.3,-4]},
+  "workout-sneaker": {"day":[-0.1,-8.9],"night":[-0.7,-11.2]},
+  "cooking-pot": {"day":[-3.6,-4.7],"night":[-4.4,-2.6]}
 }

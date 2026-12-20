@@ -27,10 +27,9 @@ from utils.config_manager.reserved_schema import get_character_uid
 from utils.file_utils import atomic_write_bytes, atomic_write_json, atomic_write_text
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 
-from . import review, runtime
+from . import post_turn, review, runtime
 from ._shared import logger, validate_lanlan_name
 from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
-from .post_turn import _track_character_post_turn_task
 
 
 _EVENT = 'memory.long_term_replaced'
@@ -641,7 +640,7 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
                 logger.warning('[LongTermSync] capture task stopped after unhandled error')
             elif name in _capture_requests:
                 _queue_capture_with_uid(name, resolved[0], force=_capture_requests[name], verify_uid=verify_uid)
-    task = _track_character_post_turn_task(name, runtime._spawn_background_task(run()))
+    task = post_turn._track_character_post_turn_task(name, runtime._spawn_background_task(run()))
     _capture_tasks[name] = task
     task.add_done_callback(finished)
 
@@ -721,7 +720,7 @@ def _spawn_extraction_capture(name, uid=None):
         else:
             await aqueue_capture(name, force=None)
 
-    task = _track_character_post_turn_task(name, runtime._spawn_background_task(run()))
+    task = post_turn._track_character_post_turn_task(name, runtime._spawn_background_task(run()))
     _extraction_captures[name] = task
     task.add_done_callback(finished)
 

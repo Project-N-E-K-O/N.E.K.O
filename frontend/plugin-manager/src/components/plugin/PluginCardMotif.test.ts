@@ -6,6 +6,7 @@ import PluginCardMotif from './PluginCardMotif.vue'
 import {
   BUILTIN_PLUGIN_MOTIFS,
   PLUGIN_CARD_MOTIFS,
+  STAR_MAP_MOTIFS,
   hashPluginId,
   resolvePluginCardMotif,
   type MotifId,
@@ -32,14 +33,13 @@ function mountMotif(props: { pluginId: string; motifId?: MotifId }): HTMLDivElem
   return container
 }
 
+const ALL_MOTIFS = [...PLUGIN_CARD_MOTIFS, ...STAR_MAP_MOTIFS]
+
 describe('PluginCardMotif', () => {
-  it('ships 30 unique fine-line night motifs with contour and accent/sparkle hierarchy', () => {
-    expect(PLUGIN_CARD_MOTIFS).toHaveLength(30)
+  it('ships unique fine-line night motifs with contour and accent/sparkle hierarchy', () => {
+    expect(new Set(ALL_MOTIFS.map((m) => m.id)).size).toBe(ALL_MOTIFS.length)
 
-    const ids = new Set(PLUGIN_CARD_MOTIFS.map((m) => m.id))
-    expect(ids.size).toBe(30)
-
-    for (const spec of PLUGIN_CARD_MOTIFS) {
+    for (const spec of ALL_MOTIFS) {
       const classes = [
         ...spec.paths.map((p) => p[1]),
         ...(spec.rects?.map((r) => r[5]) ?? []),
@@ -58,7 +58,7 @@ describe('PluginCardMotif', () => {
   })
 
   it('pairs every MotifId 1-to-1 with a valid daytime duotone paper-cut spec', () => {
-    const fineLineIds = PLUGIN_CARD_MOTIFS.map((m) => m.id).sort()
+    const fineLineIds = ALL_MOTIFS.map((m) => m.id).sort()
     const paperCutIds = Object.keys(PLUGIN_CARD_PAPERCUT_MOTIFS).sort()
     expect(paperCutIds).toEqual(fineLineIds)
 
@@ -121,7 +121,27 @@ describe('PluginCardMotif', () => {
     expect(resolvePluginCardMotif('lifekit', 'non-existent-id').id).toBe('sunny-umbrella')
   })
 
-  it('covers all 30 hash slots across generated third-party plugin IDs', () => {
+  it('keeps the hash pool exactly as it is, so no plugin changes its picture', () => {
+    // A third-party plugin gets slot `hash % pool length`. One more entry, one
+    // fewer or another order moves almost every plugin to a different picture.
+    // New motifs belong in STAR_MAP_MOTIFS; do not edit this list to match.
+    expect(PLUGIN_CARD_MOTIFS.map((m) => m.id)).toEqual([
+      'daimao', 'cat-bell', 'fish-cookie', 'yarn-ball', 'sleepy-cat', 'cat-teacup',
+      'cat-alarm', 'orbit-bridge', 'ears-hoops', 'heart-wings', 'crystal-wand', 'cloud-moon',
+      'crescent-lantern', 'sakura-blossom', 'ribbon', 'envelope-heart', 'paper-plane', 'four-leaf-clover',
+      'strawberry-cake', 'sunny-umbrella', 'music-note', 'retro-gamepad', 'cat-headphones', 'pocket-camera',
+      'star-loupe', 'magic-potion', 'paw', 'open-grimoire', 'hairpin', 'tail-star',
+    ])
+  })
+
+  it('hands out the star map motifs by name only', () => {
+    expect(STAR_MAP_MOTIFS.length).toBeGreaterThan(0)
+    for (const spec of STAR_MAP_MOTIFS) {
+      expect(resolvePluginCardMotif('lifekit', spec.id)).toBe(spec)
+    }
+  })
+
+  it('covers every hash slot, and nothing else, across generated third-party plugin IDs', () => {
     const hitSlots = new Set<number>()
     const hitMotifIds = new Set<MotifId>()
     for (let i = 0; i < 400; i += 1) {
@@ -130,7 +150,7 @@ describe('PluginCardMotif', () => {
       hitMotifIds.add(resolvePluginCardMotif(id).id)
     }
     expect(hitSlots.size).toBe(PLUGIN_CARD_MOTIFS.length)
-    expect(hitMotifIds.size).toBe(PLUGIN_CARD_MOTIFS.length)
+    expect([...hitMotifIds].sort()).toEqual(PLUGIN_CARD_MOTIFS.map((m) => m.id).sort())
   })
 
   it('renders both daytime paper-cut and nighttime fine-line layers with unique mask IDs', () => {

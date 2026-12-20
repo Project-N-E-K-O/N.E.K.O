@@ -1505,3 +1505,53 @@ def test_received_memory_refresh_waits_for_the_voice_session_to_end(busy):
         assert.equal(refreshed,1);
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """.replace('BUSY', json.dumps(busy)))
+
+
+def test_installation_recovery_runs_without_local_character_and_guards_late_role():
+    """Installation quarantine remains recoverable even when no local character exists."""
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        let quarantined=true, characters=[];
+        const requests=[];
+        global.fetch=async(path,options)=>{
+            requests.push({path,method:options?.method||'GET',body:options?.body});
+            if(path.endsWith('/status')){
+                return{ok:true,json:async()=>({writerRecoveryRequired:quarantined,characters})};
+            }
+            if(path==='/api/chat-sync/recovery/preview'){
+                assert.equal(options.method,'POST');
+                assert.equal(options.body,undefined);
+                quarantined=false;
+                return{ok:true,json:async()=>({deletions:{count:0}})};
+            }
+            throw new Error('Unexpected path '+path);
+        };
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0];
+        const recover=modal.querySelector('[data-sync-action="recover"]');
+        const footer=modal.children.find(node=>String(node.className||'').includes('chat-sync-recovery-row'));
+        const shown=()=>modal.children.find(node=>node.className==='chat-sync-status').textContent;
+        assert.equal(recover.disabled,false);
+        assert.equal(footer.hidden,false);
+        assert(shown().includes('chatSync.writerRecoveryRequired'));
+
+        await recover.events.click();
+        assert.equal(requests.filter(r=>r.path==='/api/chat-sync/recovery/preview').length,1);
+        assert.equal(recover.disabled,true);
+        assert.equal(footer.hidden,true);
+        assert(shown().includes('chatSync.recoveryChecked'));
+
+        // If a local character appears during pre-flight refresh, abort installation-only recovery
+        // so the next click runs the full per-character recovery route instead.
+        modal.close();
+        quarantined=true;
+        characters=[];
+        requests.length=0;
+        await window.nekoChatSync.openSettings();
+        assert.equal(recover.disabled,false);
+        characters=[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:null}];
+        await recover.events.click();
+        assert.equal(requests.filter(r=>r.path.endsWith('/recovery/preview')).length,0);
+        assert.equal(recover.disabled,false);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)

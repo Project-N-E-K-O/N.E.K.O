@@ -2683,12 +2683,18 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             && desktopHandoff
             && typeof desktopHandoff.requestCollapseHandoff === 'function') {
             var cancelSeq = I.compactMinimizeCancelSeq;
+            var currentDraft = I.shellStateMachine?.captureAudioHandoff?.();
             var handled = false;
             try {
                 handled = desktopHandoff.requestCollapseHandoff({
-                    commit: function (options: { fallbackToLegacy?: boolean }) {
-                        if (I.compactMinimizeCancelSeq !== cancelSeq) return;
-                        if (requireBinding(I, 'getCurrentChatSurfaceMode')() !== 'compact') return;
+                    commit: function (options?: { fallbackToLegacy?: boolean; awaitResult?: boolean }) {
+                        if (I.compactMinimizeCancelSeq !== cancelSeq || (currentDraft && !currentDraft.isCurrent())) return false;
+                        var mode = requireBinding(I, 'getCurrentChatSurfaceMode')();
+                        if (mode !== 'compact' && mode !== 'minimized') return false;
+                        // The desktop can broadcast its minimized carrier before
+                        // commit. Still send the button override for this draft.
+                        if (mode === 'minimized' && !currentDraft?.commit) return;
+                        if (options?.awaitResult === true && currentDraft?.commit) return currentDraft.commit();
                         var takenOver = !(options && options.fallbackToLegacy === true);
                         requireBinding(I, 'setChatSurfaceMode')('minimized', {
                             skipShellCollapseAnimation: true,

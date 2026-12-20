@@ -307,9 +307,9 @@ async function _dissolveCharaCardElement(target) {
     target.style.pointerEvents = '';
 }
 
-async function _deleteCharaCardWithParticle(name, targetCardElement, triggerButton) {
+async function _deleteCharaCardWithParticle(card, targetCardElement, triggerButton) {
     try {
-        const deleted = await workshopDeleteCatgirl(name, { skipReload: true });
+        const deleted = await workshopDeleteCatgirl(card, { skipReload: true });
         if (!deleted) {
             if (triggerButton) triggerButton.disabled = false;
             return false;
@@ -406,6 +406,25 @@ function createCardDeco(className) {
 }
 
 // 卡片视图渲染
+// 只有从存档构建的卡带 originalName。切换、删除和固定窗口都只能操作正式存档。
+function getCharaCardViewState(cards, currentCatgirl, hiddenKeys) {
+    const savedByName = new Map();
+    for (const card of cards) {
+        if (card.originalName) savedByName.set(card.originalName, card);
+    }
+    const lead = savedByName.get(currentCatgirl);
+    return {
+        lead,
+        forCard(card) {
+            const name = card.originalName || card.name;
+            const isSaved = savedByName.get(name) === card;
+            // 隐藏设置只按名字保存在本地。独立文件可照常隐藏，但不得连带隐藏同名存档。
+            const canToggleHidden = isSaved || (!savedByName.has(name) && name !== currentCatgirl);
+            return { name, isSaved, isCurrent: card === lead, isHidden: (hiddenKeys || []).includes(name), canToggleHidden };
+        }
+    };
+}
+
 function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, options) {
     const grid = document.createElement('div');
     grid.className = 'chara-cards-grid';
@@ -414,11 +433,8 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
     const shownCurrent = container.querySelector('.chara-cards-grid')?.dataset.current;
     const justOpened = !!currentCatgirl && !shownCurrent;
 
-    // 当前角色站主角位，排在最前面。顺序直接写进结构里，按 Tab 走的先后和看到的一样
-    // 主角只有一位：旧格式的角色卡可以和它同名，先认存档里的那张
-    const lead = currentCatgirl
-        ? cards.find(card => card.originalName === currentCatgirl) || cards.find(card => card.name === currentCatgirl)
-        : null;
+    const view = getCharaCardViewState(cards, currentCatgirl, hiddenKeys);
+    const { lead } = view;
     const ordered = lead ? [lead, ...cards.filter(card => card !== lead)] : cards;
 
     // 重画前记下每张卡在哪、多大，卡面图是哪张
@@ -434,11 +450,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
 
     const sameName = new Map();
     ordered.forEach(card => {
-        const name = card.originalName || card.name;
-        const isCurrent = card === lead;
-        // 和主角同名的旧格式卡：切换、删除、隐藏都按名字走，落到的会是正在用的那位，所以不给点
-        const isNamesake = !isCurrent && !!currentCatgirl && name === currentCatgirl;
-        const isHidden = (hiddenKeys || []).includes(name);
+        const { name, isSaved, isCurrent, isHidden, canToggleHidden } = view.forCard(card);
 
         const item = document.createElement('div');
         // 重画前后靠它认出是同一张。只看名字会认错：模型目录里旧格式的角色卡（没有 originalName）可以和存档的同名，几个模型里的也可以同名
@@ -455,7 +467,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
         };
 
         // 左上角隐藏/显示按钮
-        if (!isCurrent && !isNamesake) {
+        if (!isCurrent && canToggleHidden) {
             const cornerBtn = document.createElement('button');
             cornerBtn.className = 'card-hide-corner';
             cornerBtn.type = 'button';
@@ -548,18 +560,18 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
             switchBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="swap" aria-hidden="true"></svg>'
                 + '<span>' + (window.t ? window.t('character.switchCard') : '切换角色') + '</span>';
             if (window.NekoIcons) window.NekoIcons.hydrate(switchBtn);
+            switchBtn.disabled = !isSaved;
             switchBtn.onclick = function (e) {
                 e.stopPropagation();
-                workshopSwitchCatgirl(name);
+                if (!switchBtn.disabled) workshopSwitchCatgirl(name);
             };
-            switchBtn.disabled = isNamesake;
             actionsRow.appendChild(switchBtn);
 
             if (!isCurrent) {
                 const deleteBtn = document.createElement('button');
                 deleteBtn.type = 'button';
                 deleteBtn.className = 'card-action-btn delete-btn card-action-btn--icon nk-btn nk-btn--danger';
-                deleteBtn.disabled = isNamesake;
+                deleteBtn.disabled = !isSaved;
                 const deleteCardLabel = window.t ? window.t('character.deleteCard') : '删除角色卡';
                 deleteBtn.title = deleteCardLabel;
                 deleteBtn.setAttribute('aria-label', deleteCardLabel);
@@ -569,7 +581,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
                     e.stopPropagation();
                     if (deleteBtn.disabled) return;
                     deleteBtn.disabled = true;
-                    const deleted = await _deleteCharaCardWithParticle(name, item, deleteBtn);
+                    const deleted = await _deleteCharaCardWithParticle(card, item, deleteBtn);
                     if (!deleted) deleteBtn.disabled = false;
                 };
                 actionsRow.appendChild(deleteBtn);
@@ -577,7 +589,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
 
             item.appendChild(actionsRow);
         }
-        appendPinnedCharacterWindowButton(item, name, false);
+        if (isSaved) appendPinnedCharacterWindowButton(item, name, false);
         if (isCurrent) {
             // 主角位是一个占两列两行的格子，卡放在里面：窗口矮、卡被压矮时，它只在这个格子里跟着滚，不会压到下面的卡
             const slot = document.createElement('div');
@@ -607,11 +619,10 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
 function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
     const list = document.createElement('div');
     list.className = 'chara-cards-list';
+    const view = getCharaCardViewState(cards, currentCatgirl, hiddenKeys);
 
     cards.forEach(card => {
-        const name = card.originalName || card.name;
-        const isCurrent = name === currentCatgirl;
-        const isHidden = (hiddenKeys || []).includes(name);
+        const { name, isSaved, isCurrent, isHidden, canToggleHidden } = view.forCard(card);
 
         const item = document.createElement('div');
         item.className = 'chara-list-item nk-card' + (isCurrent ? ' active' : '') + (isHidden ? ' hidden-catgirl-item' : '');
@@ -650,15 +661,15 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
         switchBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="swap" aria-hidden="true"></svg>'
             + '<span class="list-action-label">' + (window.t ? window.t('character.switchCard') : '切换该角色') + '</span>';
         if (window.NekoIcons) window.NekoIcons.hydrate(switchBtn);
-        switchBtn.disabled = isCurrent && !(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable(name));
+        switchBtn.disabled = !isSaved || (isCurrent && !(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable(name)));
         switchBtn.onclick = function (e) {
             e.stopPropagation();
-            workshopSwitchCatgirl(name);
+            if (!switchBtn.disabled) workshopSwitchCatgirl(name);
         };
         actions.appendChild(switchBtn);
-        appendPinnedCharacterWindowButton(actions, name, true);
+        if (isSaved) appendPinnedCharacterWindowButton(actions, name, true);
 
-        if (isHidden) {
+        if (canToggleHidden && isHidden) {
             const unhideBtn = document.createElement('button');
             unhideBtn.type = 'button';
             unhideBtn.className = 'list-action-btn nk-btn nk-btn--secondary';
@@ -671,7 +682,7 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
                 workshopUnhideCatgirl(name);
             };
             actions.appendChild(unhideBtn);
-        } else if (!isCurrent) {
+        } else if (canToggleHidden && !isCurrent) {
             const hideBtn = document.createElement('button');
             hideBtn.type = 'button';
             hideBtn.className = 'list-action-btn nk-btn nk-btn--secondary';
@@ -689,6 +700,7 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
         const deleteBtn = document.createElement('button');
         deleteBtn.type = 'button';
         deleteBtn.className = 'list-action-btn delete-btn nk-btn nk-btn--danger';
+        deleteBtn.disabled = !isSaved;
         deleteBtn.title = window.t ? window.t('character.deleteCard') : '删除角色卡';
         deleteBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>'
             + '<span class="list-action-label">' + (window.t ? window.t('character.deleteCard') : '删除角色卡') + '</span>';
@@ -697,7 +709,7 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
             e.stopPropagation();
             if (deleteBtn.disabled) return;
             deleteBtn.disabled = true;
-            const deleted = await _deleteCharaCardWithParticle(name, item, deleteBtn);
+            const deleted = await _deleteCharaCardWithParticle(card, item, deleteBtn);
             if (!deleted) deleteBtn.disabled = false;
         };
         actions.appendChild(deleteBtn);
@@ -763,6 +775,13 @@ function updateCatgirlPanelSteamCardLayout(panel) {
 
 function openCatgirlPanel(card, originEl) {
     if (_catgirlPanelOpen) return;
+    // 编辑、导出和模型设置都按存档名寻址，冲突时只展示旧文件自己的说明。
+    if (card && !card.originalName && (card.name === window._workshopCurrentCatgirl
+            || window.characterCards?.some(saved => saved.originalName === card.name))) {
+        const warning = window.t ? window.t('cloudsave.error.localCharacterExists') : '本地已存在同名角色。';
+        void showAlertDialog([card.description, warning].filter(Boolean).join('\n'), { title: card.name, type: 'warning' });
+        return;
+    }
     _catgirlPanelOpen = true;
 
     const name = card ? (card.originalName || card.name) : null;
@@ -949,16 +968,10 @@ function openCatgirlPanel(card, originEl) {
         deleteBtn.setAttribute('aria-label', deleteTitle);
         deleteBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>';
         if (window.NekoIcons) window.NekoIcons.hydrate(deleteBtn);
-        deleteBtn.onclick = async function (e) {
-            e.stopPropagation();
-            // 不再用打开面板时快照的 isCurrentChara 拦截——workshopDeleteCatgirl 内部会用权威当前角色名做判断，
-            // 这样跨窗口切换、用户取消、后端拒绝等情况都会被正确处理，且只有真正删除成功后才关面板，避免提前关掉丢未保存改动
-            const deleted = await workshopDeleteCatgirl(name);
-            if (deleted) {
-                closeCatgirlPanel();
-            }
-        };
-        actions.appendChild(deleteBtn);
+        if (card.originalName) {
+            bindCatgirlPanelDelete(deleteBtn, name, rawData);
+            actions.appendChild(deleteBtn);
+        }
 
         leftSection.appendChild(actions);
     }
@@ -1246,7 +1259,18 @@ function openNewCatgirlPanel() {
 }
 window.openNewCatgirlPanel = openNewCatgirlPanel;
 
-function buildCreatedCatgirlPanelActions(name) {
+function bindCatgirlPanelDelete(button, name, rawData) {
+    const selection = { name, expected: catgirlDeleteIdentity(rawData?._reserved) };
+    button._deleteSelection = selection;
+    button.onclick = async function (e) {
+        e.stopPropagation();
+        // 已打开的确认框仍持有点击时的身份对象，保存回执只影响下一次点击。
+        const deleted = await confirmCatgirlDeletion(name, selection.expected);
+        if (deleted && button.isConnected) closeCatgirlPanel();
+    };
+}
+
+function buildCreatedCatgirlPanelActions(name, rawData) {
     const actions = document.createElement('div');
     actions.className = 'card-panel-actions';
 
@@ -1278,68 +1302,76 @@ function buildCreatedCatgirlPanelActions(name) {
     deleteBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>'
         + '<span data-i18n="character.deleteCard">' + (window.t ? window.t('character.deleteCard') : '删除') + '</span>';
     if (window.NekoIcons) window.NekoIcons.hydrate(deleteBtn);
-    deleteBtn.onclick = async function (e) {
-        e.stopPropagation();
-        const deleted = await workshopDeleteCatgirl(name);
-        if (deleted) {
-            closeCatgirlPanel();
-        }
-    };
+    bindCatgirlPanelDelete(deleteBtn, name, rawData);
     actions.appendChild(deleteBtn);
 
     return actions;
 }
 
-async function rollbackAutoCreatedCatgirl(form, targetName = '') {
-    if (!form) return;
-    const tempNames = Array.from(new Set(
-        (targetName
-            ? [targetName]
-            : [form._autoCreatedName, form._autoCreatedDetachedName]
-        ).filter(Boolean)
-    ));
-    if (!tempNames.length) return;
-    const deletedNames = [];
-    try {
-        for (const tempName of tempNames) {
-            const resp = await fetch('/api/characters/catgirl/' + encodeURIComponent(tempName), {
-                method: 'DELETE'
-            });
-            if (!resp.ok) {
-                const errData = await resp.json().catch(() => ({}));
-                console.warn('[角色面板] 回滚临时角色失败:', tempName, errData.error || resp.statusText);
+function isTemporaryCatgirlTargetUnavailable(status, result) {
+    // 404 can mean the checked route is missing. Never fall back to a
+    // name-only mutation. A temporary conflict such as VISIT_DATA_BUSY can retry.
+    return status === 404 || (status === 409 && result?.error_code === 'character_delete_target_changed');
+}
+
+async function rollbackAutoCreatedCatgirl(form, { only, except } = {}) {
+    const pending = form?._temporaryCatgirls;
+    if (!pending?.size) return;
+    let changed = false;
+    // 每一笔创建都有自己的 UID 和模型窗口。改名只会切断当前绑定，不丢弃旧回执。
+    for (const receipt of [...pending].reverse()) {
+        if (receipt === except || (only && receipt !== only) || receipt.deleting
+                || receipt.saveUnconfirmed || receipt.targetUnavailable) continue;
+        if (receipt.popup) observeTemporaryModelManager(form, receipt, receipt.popup);
+        if (!pending.has(receipt)) continue;
+        if (receipt.popup) {
+            receipt.rollbackWhenClosed = true;
+            continue;
+        }
+        const expected = catgirlDeleteIdentity({ character_uid: receipt.uid });
+        if (!expected) continue;
+        const { name } = receipt;
+        receipt.deleting = true;
+        try {
+            const resp = await requestCatgirlDeletion(name, expected, 'rollback');
+            const result = await resp.json().catch(() => null);
+            if (isTemporaryCatgirlTargetUnavailable(resp.status, result)) receipt.targetUnavailable = true;
+            if (!resp.ok || result?.success !== true) {
+                console.warn('[角色面板] 回滚临时角色失败:', name, result?.error || resp.statusText);
                 continue;
             }
-            deletedNames.push(tempName);
+            pending.delete(receipt);
+            if (form._autoCreated === receipt) form._autoCreated = null;
+            changed = true;
             if (typeof window.clearConversationLanguagePreference === 'function') {
-                window.clearConversationLanguagePreference(tempName);
+                window.clearConversationLanguagePreference(name);
             }
-            if (window._cardFaceNames) window._cardFaceNames.delete(tempName);
-            if (window._cardMetas) delete window._cardMetas[tempName];
+            if (window._cardFaceNames) window._cardFaceNames.delete(name);
+            if (window._cardMetas) delete window._cardMetas[name];
+        } catch (e) {
+            console.warn('[角色面板] 回滚临时角色请求失败:', name, e);
+        } finally {
+            receipt.deleting = false;
         }
-        if (!deletedNames.length) return;
-        if (deletedNames.includes(form._autoCreatedName)) {
-            form._autoCreated = false;
-            form._autoCreatedName = '';
-        }
-        if (deletedNames.includes(form._autoCreatedDetachedName)) {
-            form._autoCreatedDetachedName = '';
-        }
-        if (!form._autoCreatedName && !form._autoCreatedDetachedName) {
-            form._autoCreatedRollbackWhenDependentCloses = false;
-            form._autoCreatedDependentPopupSaved = false;
-        }
-        if (typeof loadCharacterCards === 'function') {
-            loadCharacterCards().catch(e => console.warn('刷新角色列表失败:', e));
-        }
-    } catch (e) {
-        console.warn('[角色面板] 回滚临时角色请求失败:', tempNames.join(', '), e);
+    }
+    if (changed && typeof loadCharacterCards === 'function') {
+        loadCharacterCards().catch(e => console.warn('刷新角色列表失败:', e));
     }
 }
 
-function hasOpenAutoCreatedDependentPopup(form) {
-    const popup = form && form._autoCreatedDependentPopup;
-    return !!(popup && !popup.closed);
+function observeTemporaryModelManager(form, receipt, popup) {
+    if (!receipt || receipt.popup !== popup) return;
+    try {
+        // 关闭可能早于下一次轮询。只查这一笔创建时打开的窗口，保存或归属不明都保留。
+        const owner = popup._modelManagerLanlanName;
+        if (popup._modelManagerHasSaved || (owner && owner !== receipt.name)) {
+            form._temporaryCatgirls.delete(receipt);
+        }
+        if (popup.closed) receipt.popup = null;
+    } catch (_) {
+        form._temporaryCatgirls.delete(receipt);
+        receipt.popup = null;
+    }
 }
 
 async function closeCatgirlPanel() {
@@ -1388,17 +1420,10 @@ async function closeCatgirlPanel() {
         window.removeEventListener('neko:character-personality-updated', currentForm._characterPersonalityUpdateHandler);
         delete currentForm._characterPersonalityUpdateHandler;
     }
-    // _autoCreatedDependentPopupSaved 由 500ms 轮询置位，存在 popup 已关到 timer 下次触发之间的窗口；
-    // 同时直接读 popup._modelManagerHasSaved 兜底，避免误把刚保存好的临时角色回滚掉
-    const dependentPopupForCheck = currentForm && currentForm._autoCreatedDependentPopup;
-    const dependentSaved = !!(currentForm && (
-        currentForm._autoCreatedDependentPopupSaved
-        || (dependentPopupForCheck && dependentPopupForCheck._modelManagerHasSaved)
-    ));
-    if (!dependentSaved && hasOpenAutoCreatedDependentPopup(currentForm)) {
-        currentForm._autoCreatedRollbackWhenDependentCloses = true;
-    } else if (!dependentSaved) {
-        await rollbackAutoCreatedCatgirl(currentForm);
+    if (currentForm) {
+        currentForm._cardPanelClosed = true;
+        // 正在显式保存的表单由提交方在结束时收尾，避免提前删掉正在写入的角色。
+        if (currentForm.dataset?.submitting !== 'true') await rollbackAutoCreatedCatgirl(currentForm);
     }
 
     // 取消所有预览加载：包括尚未完成的 Live2D/VRM/MMD 异步加载，避免清理后又把预览建回来
