@@ -229,6 +229,39 @@ def test_a_refused_choice_does_not_swallow_a_read_that_was_on_its_way(mock_page:
 
 
 @pytest.mark.frontend
+def test_the_last_of_several_quick_choices_wins(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    result = mock_page.evaluate(
+        """async () => {
+            const real = window.fetch;
+            const sent = [], marks = [];
+            window.fetch = async (url, options = {}) => {
+                if (options.method === 'PUT') {
+                    sent.push(JSON.parse(options.body).choice);
+                    await new Promise(next => setTimeout(next, 60));
+                }
+                return real(url, options);
+            };
+            const pick = id => document.querySelector(`input[name=master-avatar][value=${id}]`).click();
+            try {
+                for (const id of ['cartoon-girl', 'cartoon-boy', 'cartoon-girl']) pick(id);
+                const watch = setInterval(() => marks.push(document.querySelector('input[name=master-avatar]:checked').value), 5);
+                await _myAvatarSaves;
+                clearInterval(watch);
+            } finally {
+                window.fetch = real;
+            }
+            return { sent, marks: [...new Set(marks)], choice: _myAvatar.choice };
+        }"""
+    )
+    assert result["sent"] == ["cartoon-girl", "cartoon-boy", "cartoon-girl"]
+    assert result["choice"] == "cartoon-girl"
+    # The mark stays on the last choice while the earlier ones are still being saved.
+    assert result["marks"] == ["cartoon-girl"]
+    _wait_photo(mock_page, "/cartoon-girl.webp")
+
+
+@pytest.mark.frontend
 def test_cancel_unreadable_and_failed_saves_keep_the_current_avatar(mock_page: Page, running_server: str):
     _open_unset(mock_page, running_server)
     mock_page.locator("input[value=cartoon-boy]").check()

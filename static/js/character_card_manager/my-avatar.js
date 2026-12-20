@@ -11,7 +11,8 @@ const MY_AVATAR_LABELS = {
 
 let _myAvatar = null;
 let _myAvatarReadGeneration = 0;
-let _myAvatarBusy = false;
+let _myAvatarSaves = Promise.resolve();
+let _myAvatarPendingSaves = 0;
 
 function myAvatarText(key, fallback) {
     return window.t ? window.t(key) : fallback;
@@ -38,7 +39,7 @@ async function loadMyAvatar() {
         // 读不到就保持原样；存的时候已经拿到更新的一份，晚到的旧结果不要
         if (!body || !body.success || generation !== _myAvatarReadGeneration) return;
         _myAvatar = body;
-        renderMyAvatar();
+        if (!_myAvatarPendingSaves) renderMyAvatar();
     } catch (error) {
         console.error('加载头像失败:', error);
     }
@@ -180,13 +181,15 @@ async function uploadMyAvatar(file) {
     await saveMyAvatar('/image', { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: picture });
 }
 
+/** 一次存一个，后点的排在后面，最后停在用户最后选的那张。全存完才重画，中途选中的那一颗不来回跳 */
+function saveMyAvatar(path, options) {
+    _myAvatarPendingSaves += 1;
+    _myAvatarSaves = _myAvatarSaves.then(() => sendMyAvatar(path, options));
+    return _myAvatarSaves;
+}
+
 /** 存一次改动。没存上就把选中的那一颗拨回真正在用的那张 */
-async function saveMyAvatar(path, options) {
-    if (_myAvatarBusy) {
-        renderMyAvatar();
-        return;
-    }
-    _myAvatarBusy = true;
+async function sendMyAvatar(path, options) {
     const generation = ++_myAvatarReadGeneration;
     let failed = false;
     try {
@@ -203,7 +206,7 @@ async function saveMyAvatar(path, options) {
         // 起这次保存时把还没回来的读取作废了，没存上就得重读，不然会停在更早的样子
         loadMyAvatar();
     }
-    _myAvatarBusy = false;
-    renderMyAvatar();
+    _myAvatarPendingSaves -= 1;
+    if (!_myAvatarPendingSaves) renderMyAvatar();
     if (failed) tellMyAvatarProblem('character.avatarSaveFailed', '头像没换成，请再试一次');
 }
