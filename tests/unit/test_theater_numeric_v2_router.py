@@ -9384,6 +9384,8 @@ def test_numeric_public_archive_commit_does_not_reuse_another_performances_versi
     assert store.commit_staged_public_archive(receipt).status == "complete"
     published = store._read(store._public_archive_path(session_id))
     assert published["opening"]["performed_at"] == "2026-12-21T00:00:00+00:00"
+    # Publishing records the version memory confirmed, so recovery can bound this copy by itself.
+    assert published["confirmed_revision"] == 1
     assert [turn["revision"] for turn in published["turns"]] == [1]
     assert "本场第一幕" in json.dumps(published["turns"], ensure_ascii=False)
     assert "旧场" not in json.dumps(published, ensure_ascii=False)
@@ -9474,3 +9476,277 @@ def test_cleanup_receipts_aborts_when_the_receipt_directory_cannot_be_listed(tmp
     assert pointer_path.exists() is True
     assert receipt_path.exists() is True
     assert staged_path.exists() is True
+
+
+def test_numeric_successor_receipt_credits_a_published_archive_beyond_an_older_surviving_receipt(tmp_path):
+    """A published version is bounded by its own recorded confirmation, not by an older receipt."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session_id = "successor_published_beyond_older_receipt"
+    character_id = "character_successor_published_beyond"
+    binding = {"character_id": character_id, "catgirl_name": "小葵", "player_address": "哥哥"}
+    opening_performed_at = "2026-12-20T00:00:00+00:00"
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_successor_published_beyond",
+            session_id=session_id,
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performed_at=opening_performed_at,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    # Revision 2 was saved normally, so this copy records the version memory confirmed; the receipt
+    # that confirmed it is gone and only the revision-1 receipt survived the pointer loss.
+    store._write(store._receipt_path("theater_end_" + "7" * 40), {
+        "schema": "neko.theater.numeric.v2.end-receipt",
+        "receipt_id": "theater_end_" + "7" * 40,
+        "story_id": "story_successor_published_beyond",
+        "session_id": session_id,
+        "revision": 1,
+        "character_id": character_id,
+        "catgirl_name": "小葵",
+        "status": "written",
+        "archive_through_revision": 1,
+    })
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_successor_published_beyond",
+        "session_id": session_id,
+        "character_id": character_id,
+        "catgirl_name": "小葵",
+        "revision": 2,
+        "confirmed_revision": 2,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [],
+    })
+
+    successor = store.create_or_get(session(2))
+
+    assert successor["archive_from_revision"] == 3
+    assert successor["include_opening"] is False
+    assert successor["status"] == "skipped"
+    assert store._read(store._session_path(session_id))["archived_through_revision"] == 2
+
+
+def test_cleanup_receipts_keeps_the_receipt_bounding_a_backfilled_archive(tmp_path):
+    """Deleting that receipt would let the next recovery credit turns memory never confirmed."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session_id = "cleanup_bounds_backfilled_archive"
+    character_id = "character_cleanup_bounds_backfilled"
+    binding = {"character_id": character_id, "catgirl_name": "小葵", "player_address": "哥哥"}
+    opening_performed_at = "2026-12-20T00:00:00+00:00"
+    receipt_id = "theater_end_" + "8" * 40
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_cleanup_bounds_backfilled",
+            session_id=session_id,
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performed_at=opening_performed_at,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.end-receipt",
+        "receipt_id": receipt_id,
+        "story_id": "story_cleanup_bounds_backfilled",
+        "session_id": session_id,
+        "revision": 1,
+        "character_id": character_id,
+        "catgirl_name": "小葵",
+        "status": "written",
+        "archive_through_revision": 1,
+    })
+    # The pre-upgrade reopen backfilled revision 2 into the cold archive while memory stopped at 1,
+    # and that copy carries no confirmation of its own.
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_cleanup_bounds_backfilled",
+        "session_id": session_id,
+        "character_id": character_id,
+        "catgirl_name": "小葵",
+        "revision": 2,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [],
+    })
+
+    assert store.cleanup_receipts(set())["receipts_removed"] == 0
+    assert store._receipt_path(receipt_id).is_file() is True
+
+    # Revision 2 therefore stays unarchived, and the player can still save it.
+    successor = store.create_or_get(session(2))
+
+    assert successor["archive_from_revision"] == 2
+    assert successor["status"] == "pending"
+    assert successor["include_opening"] is False
+
+
+def test_numeric_public_archive_commit_keeps_a_newer_archive_from_another_performance(tmp_path):
+    """A newer archive that belongs to another performance must not consume this staged copy."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session_id = "commit_reused_id_newer_other_performance"
+    binding = {
+        "character_id": "character_commit_reused_id_newer",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+    opening_performed_at = "2026-12-21T00:00:00+00:00"
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_commit_reused_id_newer",
+            session_id=session_id,
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performed_at=opening_performed_at,
+            opening_performance={"performance": "本场开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": opening_performed_at,
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "本场第%d幕" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_commit_reused_id_newer",
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小葵",
+        "revision": 2,
+        "confirmed_revision": 2,
+        "opening": {"performed_at": "2026-12-19T00:00:00+00:00"},
+        "turns": [],
+    })
+
+    receipt = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=receipt, title="本场", session=session(1), ending=None)
+    receipt = store.update(receipt, status="written")
+    staged = store._staged_archive_path(str(receipt["receipt_id"]))
+
+    assert store.commit_staged_public_archive(receipt).status == "not_pointed"
+    # The other performance's archive stays, and this performance's only cold copy is kept.
+    published = store._read(store._public_archive_path(session_id))
+    assert published["opening"]["performed_at"] == "2026-12-19T00:00:00+00:00"
+    assert "本场第1幕" not in json.dumps(published, ensure_ascii=False)
+    assert staged.is_file() is True
+
+
+def test_numeric_successor_handoff_finishes_when_the_stale_receipt_cannot_be_deleted(tmp_path, monkeypatch):
+    """The successor and its pointer are already written; a leftover file must not fail the call."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session_id = "successor_handoff_locked"
+    binding = {"character_id": "character_successor_handoff_locked", "catgirl_name": "小葵", "player_address": "哥哥"}
+    opening_performed_at = "2026-12-20T00:00:00+00:00"
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_successor_handoff_locked",
+            session_id=session_id,
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performed_at=opening_performed_at,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": opening_performed_at,
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="第一版", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    assert store.commit_staged_public_archive(first).status == "complete"
+    stale = store._receipt_path(str(first["receipt_id"]))
+    original_unlink = Path.unlink
+
+    def locked_unlink(self, *args, **kwargs):
+        if self == stale:
+            raise PermissionError("locked")
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked_unlink)
+
+    successor = store.create_or_get(session(2))
+
+    assert successor["receipt_id"] != first["receipt_id"]
+    assert store._read(store._session_path(session_id))["receipt_id"] == successor["receipt_id"]
+    assert store.load(str(successor["receipt_id"])) is not None
+
+
+def test_cleanup_receipts_keeps_an_active_pending_receipt_after_an_enumeration_recovers(tmp_path, monkeypatch):
+    """An active pending receipt and its staged copy survive a failed scan that later succeeds."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {"character_id": "character_cleanup_active_pending", "catgirl_name": "小葵", "player_address": "哥哥"}
+    store.root.mkdir(parents=True, exist_ok=True)
+    session = SimpleNamespace(
+        story_package_id="story_cleanup_active_pending",
+        session_id="cleanup_active_pending_session",
+        revision=1,
+        catgirl_binding=binding,
+        opening_performance={"performance": "开场。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt_id = str(receipt["receipt_id"])
+    pointer_path = store._session_path("cleanup_active_pending_session")
+    receipt_path = store._receipt_path(receipt_id)
+    staged_path = store._staged_archive_path(receipt_id)
+    real_scandir = os.scandir
+    attempts = {"count": 0}
+
+    def failing_once_scandir(path="."):
+        if Path(path) == store.root:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise PermissionError("denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr("services.theater.numeric_v2_archive.os.scandir", failing_once_scandir)
+
+    with pytest.raises(NumericV2ArchiveError) as excinfo:
+        store.cleanup_receipts({"cleanup_active_pending_session"})
+
+    assert str(excinfo.value) == "numeric_end_receipt_read_failed"
+    assert store.cleanup_receipts({"cleanup_active_pending_session"}) == {
+        "receipts_removed": 0,
+        "pointers_removed": 0,
+    }
+    assert pointer_path.is_file() is True
+    assert receipt_path.is_file() is True
+    assert staged_path.is_file() is True

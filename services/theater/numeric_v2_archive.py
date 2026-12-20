@@ -873,7 +873,15 @@ class NumericV2ArchiveStore:
                     public_revision = public_payload.get("revision")
                     if isinstance(public_revision, int) and not isinstance(public_revision, bool):
                         archived_version = min(public_revision, ended_revision)
-                        if receipt_confirmed >= 0:
+                        published_confirmed = public_payload.get("confirmed_revision")
+                        if isinstance(published_confirmed, int) and not isinstance(
+                            published_confirmed, bool
+                        ):
+                            # This copy recorded the version memory confirmed when it was published,
+                            # so it bounds itself: an older receipt that outlived its newer sibling
+                            # must not push a version that is already in memory back to `pending`.
+                            archived_version = min(archived_version, published_confirmed)
+                        elif receipt_confirmed >= 0:
                             # That legacy backfill can also hold turns memory never confirmed while a
                             # written receipt stops at the version that was. Credit the archive only up
                             # to that receipt, so the rest stays unarchived and the player can still save.
@@ -916,6 +924,14 @@ class NumericV2ArchiveStore:
                             stale_path.unlink()
                         except FileNotFoundError:
                             pass
+                        except OSError:
+                            # The successor receipt and its pointer are already written, so this
+                            # handoff has completed; a leftover file must not turn it into a
+                            # failure the caller would have to retry reads for.
+                            logger.warning(
+                                "Numeric v2 cannot delete a superseded receipt file",
+                                exc_info=True,
+                            )
             return receipt
 
     def load(self, receipt_id: str) -> dict[str, Any] | None:
@@ -1261,6 +1277,10 @@ class NumericV2ArchiveStore:
             # archive would publish nothing readable. Move it aside and publish the staged copy.
             self._quarantine_public_archive(public_path)
             existing = None
+        staged_opening = archive.get("opening")
+        staged_opening_performed_at = (
+            str(staged_opening.get("performed_at") or "") if isinstance(staged_opening, Mapping) else ""
+        )
         if (
             existing is not None
             and str(existing.get("session_id") or "") == session_id
@@ -1269,6 +1289,12 @@ class NumericV2ArchiveStore:
             and isinstance(existing.get("revision"), int)
             and existing.get("revision") > archive.get("revision")
         ):
+            if not self._same_performance(existing, staged_opening_performed_at):
+                # A newer version can also belong to another performance that reused this id, where
+                # the visible archive holds none of this performance's turns. Deleting the staged copy
+                # as redundant would drop its only cold copy and report it as saved; keep it
+                # unpublished so the retry can publish it once that archive is gone.
+                return _CommitResult(0, status="not_pointed")
             # A late retry of an older confirmed version can outlive its pointer: its staged copy
             # survived one pointer loss, a successor version was published, and then the pointer
             # was lost again. The visible archive already holds every turn this older version had,
@@ -1279,10 +1305,6 @@ class NumericV2ArchiveStore:
             except FileNotFoundError:
                 pass
             return _CommitResult(0, status="superseded")
-        staged_opening = archive.get("opening")
-        staged_opening_performed_at = (
-            str(staged_opening.get("performed_at") or "") if isinstance(staged_opening, Mapping) else ""
-        )
         if (
             existing is not None
             and str(existing.get("session_id") or "") == session_id
@@ -1306,6 +1328,11 @@ class NumericV2ArchiveStore:
                     archive["pinned"] = existing.get("pinned") is True
                 if existing.get("created_at"):
                     archive["created_at"] = str(existing.get("created_at"))
+            revision = archive.get("revision")
+            if isinstance(revision, int) and not isinstance(revision, bool):
+                # Memory confirmed exactly this version before publication. Recording it lets a later
+                # recovery bound this copy on its own, when no receipt for that version survives.
+                archive["confirmed_revision"] = int(revision)
             self._write(public_path, archive)
         try:
             removed = self._prune_public_archives_with_retry(
@@ -1374,6 +1401,43 @@ class NumericV2ArchiveStore:
         # reporting it as pending while this receipt still owns the pointer so the retry can finish.
         pointer = self._read(self._session_path(str(receipt.get("session_id") or ""))) or {}
         return str(pointer.get("receipt_id") or "") == receipt_id
+
+    def _bounds_a_backfilled_archive(self, receipt: Mapping[str, Any]) -> bool:
+        """Whether this written receipt is the only record of how far memory was confirmed.
+
+        A pre-upgrade reopen backfills the cold archive from the whole Session, so its revision can
+        exceed the version that reached memory. A copy published by this version carries
+        ``confirmed_revision`` and bounds itself; without it this receipt is the only bound, and
+        deleting it lets the next recovery credit turns the player never saved. Unreadable archives
+        keep the receipt for the same reason a failed scan must not read as "nothing to keep".
+        """
+
+        session_id = str(receipt.get("session_id") or "")
+        if not session_id:
+            return False
+        path = self._public_archive_path(session_id)
+        if not path.is_file():
+            return False
+        try:
+            payload = self._read(path)
+        except NumericV2ArchiveError as exc:
+            if isinstance(exc.__cause__, OSError):
+                return True
+            return False
+        if payload is None or not self._valid_public_archive_payload(payload):
+            return False
+        if str(payload.get("session_id") or "") != session_id:
+            return False
+        published_confirmed = payload.get("confirmed_revision")
+        if isinstance(published_confirmed, int) and not isinstance(published_confirmed, bool):
+            return False
+        archive_revision = payload.get("revision")
+        if not isinstance(archive_revision, int) or isinstance(archive_revision, bool):
+            return False
+        through_revision = receipt.get("archive_through_revision", receipt.get("revision"))
+        if not isinstance(through_revision, int) or isinstance(through_revision, bool):
+            return False
+        return archive_revision > through_revision
 
     def _has_pending_forget(self, story_id: str, character_id: str) -> bool:
         """Whether an interrupted forget owns this story/character scope."""
@@ -2476,6 +2540,16 @@ class NumericV2ArchiveStore:
                 kept_receipt_ids.add(receipt_path.stem)
                 continue
             receipt_session_id = str((receipt or {}).get("session_id") or "")
+            if (
+                receipt is not None
+                and receipt.get("status") == "written"
+                and self._bounds_a_backfilled_archive(receipt)
+            ):
+                # Deleting this receipt would erase the only record of how far memory was confirmed
+                # while the visible archive reaches further (a pre-upgrade backfill); the next
+                # recovery would then credit the whole archive and drop the player's unsaved turns.
+                kept_receipt_ids.add(receipt_path.stem)
+                continue
             if self.has_pending_public_archive(receipt or {}) or (
                 receipt is not None
                 and receipt.get("status") == "written"
