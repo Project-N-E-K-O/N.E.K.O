@@ -1742,3 +1742,29 @@ async def test_gemini_sdk_receives_only_the_game_summary_on_the_first_wake(monke
         )
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_wake_diagnostics_count_only_fixed_categories(monkeypatch):
+    from main_logic.core import context_append
+
+    host = context_append.ContextAppendMixin()
+    host.session_ready = True
+    host.session = SimpleNamespace(
+        supports_deferred_context=True,
+        waiting_for_voice_activation=True,
+        prime_context=AsyncMock(),
+    )
+    log = Mock()
+    monkeypatch.setattr(context_append, "logger", log)
+    for source in ("game.postgame", "icebreaker", "icebreaker", "private-source"):
+        await host.append_context(source=source, text="private-text", role="system")
+    flushed = await host._flush_context_at_voice_activation(lambda: True, deadline=0)
+    assert flushed
+    log.info.assert_called_once()
+    _, counts, total, expired = log.info.call_args.args
+    assert counts == {"game.postgame": 1, "icebreaker": 2, "other": 1}
+    assert total == 4 and expired and "private" not in str(log.info.call_args)
+    await host.append_context(source="icebreaker", text="delivered", role="system")
+    flushed = await host._flush_context_at_voice_activation(lambda: True)
+    assert flushed and log.info.call_count == 1

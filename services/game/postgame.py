@@ -1152,6 +1152,17 @@ async def _deliver_postgame_to_realtime(
             "reason": getattr(append_result, "reason", None) or "context_inject_failed",
         }
 
+    if getattr(append_result, "reason", None) == "context_superseded":
+        return {
+            "ok": True,
+            "action": "skip",
+            "mode": "realtime",
+            "nudge_scheduled": False,
+            "context_injected": False,
+            "context_queued": False,
+            "reason": "context_superseded",
+        }
+
     if "pending_ready" in getattr(append_result, "targets", ()):
         return {
             "ok": True,

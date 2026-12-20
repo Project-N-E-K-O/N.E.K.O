@@ -9981,3 +9981,57 @@ async def test_gemini_standby_attaches_only_latest_summary_once(monkeypatch, _fa
         resumed = await resume_live(host, session, None)
         assert resumed
         assert starts[1] == "persona" and not session.create_response_calls
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["realtime", "postgame"])
+async def test_live_game_retry_cannot_restore_or_claim_a_replaced_update(monkeypatch, _fake_realtime, source):
+    from main_logic.core.context_append import ContextAppendMixin
+
+    class Manager(ContextAppendMixin, _FakeRealtimeManager):
+        pass
+
+    session = _fake_realtime(model_lower="gpt-live-1.2")
+    session.supports_deferred_context = session.waiting_for_voice_activation = True
+    mgr = Manager(session)
+    mgr.session_ready = True
+    mgr.lanlan_name = "Lan"
+    _gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
+
+    async def submit(request_id):
+        if source == "realtime":
+            return await gr_runtime.game_realtime_context(
+                "example-game",
+                _FakeRequest({
+                    "lanlan_name": "Lan", "session_id": "match",
+                    "sdk_route_instance_id": "first", "source": "game_event",
+                    "state": {"phase": request_id}, "request_id": request_id,
+                }),
+            )
+        return await gr_runtime._deliver_postgame_to_realtime(
+            mgr,
+            {"game_type": "example-game", "session_id": "match", "lanlan_name": "Lan",
+             "ended_at": "100" if request_id == "old" else "101", "summary": request_id},
+            {"trigger_voice": True}, source_state=state,
+        )
+
+    with reset_game_route_state():
+        state = gr_runtime._activate_game_route("example-game", "match", "Lan")
+        state["_sdk_route_instance_id"] = "first"
+        if source == "postgame":
+            state["game_route_active"] = False
+        for value in ["old", "new"]:
+            result = await submit(value)
+            assert result["context_queued"]
+        for awake in [False, True]:
+            if awake:
+                flushed = await mgr._flush_context_at_voice_activation(lambda: True)
+                assert flushed
+                session.waiting_for_voice_activation = False
+            previous = await submit("old")
+            assert previous["reason"] == "context_superseded"
+            assert not previous["context_injected"] and not previous["context_queued"]
+            assert not mgr.voice_nudge_calls
+        assert len(session.prime_context_calls) == 1
+        assert "new" in session.prime_context_calls[0][0]

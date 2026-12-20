@@ -73,6 +73,8 @@ class ContextAppendMixin:
         source = str(payload.get("source") or "").strip()
         lifetime = str(payload.get("lifetime") or "current_session").strip().lower()
         if lifetime == "current_session":
+            if payload.get("_dedup_superseded"):
+                return (source, request_id, lifetime, id(getattr(self, "session", None)), "superseded")
             if payload.get("_dedup_pending_ready"):
                 return (source, request_id, lifetime, "pending_ready")
             session_id = payload.get("_dedup_session_id")
@@ -533,6 +535,10 @@ class ContextAppendMixin:
         )
         if payload is None:
             return ContextAppendResult(appended=False, reason="invalid_context")
+        if (payload["lifetime"] == "current_session" and payload["source"] in _WAKE_GAME_SOURCES
+                and payload["request_id"]
+                and self._context_append_request_seen(dict(payload, _dedup_superseded=True))):
+            return ContextAppendResult(appended=False, deduped=True, reason="context_superseded")
         # Standby retains the logical session, but has no socket to accept
         # even an immediate update. Queue only facts that still need delivery.
         waiting = payload["lifetime"] != "next_session" and self._waiting_for_context_connection()
@@ -603,10 +609,17 @@ class ContextAppendMixin:
                 payload["_deferred_guard"] = deferred_guard
                 if deferred_guard is not None or payload["ordering_key"]:
                     # A role can only play one foreground game at a time.
-                    pending[:] = [
-                        item for item in pending
-                        if not (item.get("_optional_game") and item["source"] == payload["source"])
-                    ]
+                    retained = []
+                    for item in pending:
+                        if item.get("_optional_game") and item["source"] == payload["source"]:
+                            # Remember the outcome in the bounded dedup cache.
+                            # A retry must not displace the replacement or
+                            # report delivery, even after the socket wakes.
+                            self._forget_context_append_request_id(item)
+                            self._remember_context_append_request_id(dict(item, _dedup_superseded=True))
+                        else:
+                            retained.append(item)
+                    pending[:] = retained
             pending.append(payload)
             result = ContextAppendResult(appended=True, targets=("pending_ready",))
             if inflight_result is not None and not inflight_result.done():
@@ -724,13 +737,25 @@ class ContextAppendMixin:
 
         if not current() or self.pending_context_appends is not pending:
             return False
+        skipped: dict[str, int] = {}
         for payload in pending:
             if delivered.get(payload["_sequence"]):
                 self._promote_context_append_request_id_to_current_session(payload)
-            elif not payload.get("_durable_cached"):
-                self._forget_context_append_request_id(payload)
+                continue
             # Family/next-session entries already have a local copy and its
             # dedup record. Neither implies receipt on this physical socket.
+            if not payload.get("_durable_cached"):
+                self._forget_context_append_request_id(payload)
+            # Never include arbitrary source names, identifiers or contents.
+            source = payload["source"]
+            if source not in _WAKE_GAME_SOURCES and source != "icebreaker":
+                source = "other"
+            skipped[source] = skipped.get(source, 0) + 1
+        if skipped:
+            logger.info(
+                "Live wake context skipped=%s total=%d deadline_reached=%s",
+                skipped, len(pending), loop.time() >= cutoff,
+            )
         pending.clear()
         return True
 

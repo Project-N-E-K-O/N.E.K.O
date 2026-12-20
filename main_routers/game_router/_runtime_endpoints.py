@@ -1205,6 +1205,16 @@ async def _game_realtime_context_impl(game_type: str, request: Request):
             "lanlan_name": lanlan_name,
         }
 
+    if getattr(append_result, "reason", None) == "context_superseded":
+        return {
+            "ok": True,
+            "action": "skip",
+            "lanlan_name": lanlan_name,
+            "context_injected": False,
+            "context_queued": False,
+            "reason": "context_superseded",
+        }
+
     if "pending_ready" in getattr(append_result, "targets", ()):
         return {
             "ok": True,
