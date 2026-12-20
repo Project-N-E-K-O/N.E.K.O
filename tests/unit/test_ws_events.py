@@ -987,6 +987,19 @@ def test_replay_factory_validates_the_returned_rows_with_their_final_updates():
     assert [e.name for e in events if validate_event(REGISTRY, SOURCE, e)] == ["new_wire_value"]
 
 
+@pytest.mark.parametrize("write", ['target["type"] = "pong"', 'target.update(type="pong")'])
+def test_conditional_row_alias_can_leave_the_original_discriminator(write):
+    events = _events(f"""
+        frame = {{"type": "new_wire_value"}}
+        frames = [frame]
+        other = [{{}}]
+        target = frames[0] if condition else other[0]
+        {write}
+        ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"new_wire_value", "pong"}
+
+
 @pytest.mark.parametrize("final", [False, True])
 def test_tag_candidates_start_at_the_last_definite_overwrite(final):
     source = dedent("""
@@ -1020,6 +1033,10 @@ def test_tag_candidates_start_at_the_last_definite_overwrite(final):
     pytest.param("frames = []\ndef fill(**rows): rows['out'].append(1)\nfill(out=frames)", id="kwargs"),
     pytest.param("def discard():\n    frames.clear()\n    yield None\npending = discard()", id="unconsumed-generator"),
     pytest.param("0 > 1 > frames.clear()", id="skipped-comparator"),
+    pytest.param("assert condition, frames.clear()", id="skipped-assert-message"),
+    pytest.param("frames = []\nholder = [frames]\ndef fill(rows): rows.append(1)\nfill(holder[0])",
+                 id="selected-argument"),
+    pytest.param("frames = [1, 2]\nfor row in frames: frames.pop()", id="shrinking-iterable"),
     pytest.param("frames = []\nholder = [frames]\nholder[0].append(1)", id="selected-receiver"),
     pytest.param("holder = [frames]\ndef discard(): holder[0].clear()\nholder[0] = []\ndiscard()",
                  id="captured-receiver-replaced-before-call"),
@@ -1045,6 +1062,18 @@ def test_unpacking_a_shared_output_column_keeps_the_list_alias(fill):
         {fill}
         for row in frames:
             ws.send_json(row)
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+def test_assertion_message_edits_reach_the_handler_only():
+    events = _events("""
+        frames = []
+        try:
+            assert ready, frames.append({"type": "new_wire_value"})
+            for row in frames: ws.send_json({"type": "not_sent"})
+        except AssertionError:
+            for row in frames: ws.send_json(row)
     """)
     assert {e.name for e in events} == {"new_wire_value"}
 
@@ -1386,6 +1415,37 @@ def test_only_known_materializers_consume_generator_edits(consumer, sent):
         for row in frames: ws.send_json(row)
     """)
     assert bool(events) is sent
+
+
+@pytest.mark.parametrize("after", ["", "holder[0] = []"])
+def test_captured_slot_is_read_when_the_helper_runs(after):
+    events = _events(f"""
+        frames = [{{"type": "ordinary_business_record"}}]
+        holder = [frames]
+        def discard():
+            holder[0].clear()
+        discard()
+        {after}
+        for row in frames: ws.send_json(row)
+    """)
+    assert not events
+
+
+@pytest.mark.parametrize("body", [
+    'for _ in (0, 1): list(pending); frames.append({"type": "new_wire_value"})',
+    '[(tuple(pending), frames.append({"type": "new_wire_value"})) for _ in (0, 1)]',
+])
+def test_repeated_materialization_consumes_a_shared_generator_once(body):
+    events = _events(f"""
+        frames = []
+        def discard():
+            frames.clear()
+            yield None
+        pending = discard()
+        {body}
+        ws.send_json(frames[1])
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
 
 
 def test_lambda_reads_and_mutations_apply_at_calls():
