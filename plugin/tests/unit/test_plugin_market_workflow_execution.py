@@ -671,6 +671,7 @@ def test_workflow_flags_uv_lock_sync_only_when_package_omits_vendor(tmp_path, mo
         ("lock-with-reqs", None, True, True, "0"),
         ("vendored-no-lock", vendored, False, False, "0"),
         ("vendored-with-lock", vendored, True, False, "0"),
+        ("neither", None, False, False, "0"),
     ):
         case_dir = tmp_path / case_name
         case_dir.mkdir()
