@@ -36,7 +36,7 @@ async function tellMasterSaveFailed(resp) {
 
 let _cardSaveProblemShown = false;
 
-/** 角色卡自动保存没存上，标题写是哪张卡。和上面一样，已经在说了就不再叠一个 */
+/** 角色卡没存上，标题写是哪张卡。自动保存和手动保存共用，已经在说了就不再叠一个 */
 async function tellCardSaveProblem(catgirlName, message) {
     if (_cardSaveProblemShown) return;
     _cardSaveProblemShown = true;
@@ -342,7 +342,7 @@ function trackAutoSave(form) {
         });
     }
 
-    return { accept, reject };
+    return { order, accept, reject };
 }
 
 async function autoSaveMasterField(input) {
@@ -421,11 +421,15 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
     } catch (e) {
         console.error('自动保存猫娘字段失败:', e);
     }
+    // 几次回应可能先后颠倒。每次都是整份存，更晚发出的已经存上，这一次没存上也不缺什么
+    const superseded = autoSave.order < (form._autoSaved?.order || 0);
     if (!saved) {
+        if (superseded) return;
         autoSave.reject();
         showActionButtons(true);
-        // 面板已经关掉，或者点取消换了一张新表单，就没有地方可以手动保存这些内容了，只说没存上
-        const failed = form._cardPanelClosed || !form.isConnected
+        // 面板已经关掉，或者点了取消（表单锁着等这次结果，或已经换了一张新的），
+        // 就没有地方可以手动保存这些内容了，只说没存上
+        const failed = form._cardPanelClosed || form.inert || !form.isConnected
             ? (window.t ? window.t('character.saveFailed') : '保存失败')
             : (window.t ? window.t('character.autoSaveFailed') : '自动保存失败，请手动保存后再关闭页面');
         tellCardSaveProblem(catgirlName, result?.error ? `${failed}\n${result.error}` : failed);
@@ -433,6 +437,8 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
     }
     panelSave.accept(result);
     panelSave.publish(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
+    // 点取消时退回到这一份
+    if (!superseded) form._autoSaved = { order: autoSave.order, data, fieldOrder };
     if (autoSave.accept() && !form._hasManualOnlyEdits) showActionButtons(false);
 }
 
@@ -723,7 +729,8 @@ function panelAttachAutoSaveListener(input, catgirlName) {
             // 表单重建也会触发 blur，旧表单不能再次写回。
             if (!input.isConnected || handlesEdit(document.activeElement)) return;
             if (hasInputChanged(input)) {
-                panelAutoSaveCatgirlField(input, catgirlName);
+                const form = input.form;
+                form._autoSaving = Promise.allSettled([form._autoSaving, panelAutoSaveCatgirlField(input, catgirlName)]);
             }
         }, 0);
     });
