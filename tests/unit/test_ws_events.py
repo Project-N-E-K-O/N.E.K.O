@@ -330,6 +330,185 @@ def test_batch_loop_exit_keeps_only_last_or_previous_binding():
     assert {event.name for event in events} == {"pong", "new_wire_value"}
 
 
+@pytest.mark.parametrize("edit", [
+    "frames.clear()",
+    "frames.pop()",
+    "del frames[0]",
+    'frames[0] = {"type": "pong"}',
+])
+def test_conditional_batch_edit_does_not_erase_the_other_path(edit):
+    events = _events(f"""
+        frames = [{{"type": "unknown_before_edit"}}]
+        if reset:
+            {edit}
+        for frame in frames:
+            ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == (
+        {"unknown_before_edit", "pong"} if "pong" in edit else {"unknown_before_edit"}
+    )
+    assert any("WS_UNKNOWN_TYPE" in (validate_event(REGISTRY, SOURCE, e) or "") for e in events)
+
+
+def test_conditional_batch_slots_preserve_both_arms_without_leaking_other_rows():
+    events = _events("""
+        frames = [{"type": "overwritten"}, {"type": "not_selected"}]
+        alias = frames
+        if primary:
+            alias[0] = {"type": "audio_done"}
+        else:
+            frames[0] = {"type": "audio_done", "speech_id": "ok"}
+        ws.send_json(frames[0])
+    """)
+    assert {event.name for event in events} == {"audio_done"}
+    assert sorted((validate_event(REGISTRY, SOURCE, e) or "") for e in events) == [
+        "", "services/example.py:5 WS_FIELDS audio_done missing speech_id",
+    ]
+
+
+def test_batch_edits_are_path_local_and_unconditional_edits_still_win():
+    events = _events("""
+        frames = [{"type": "cleared_on_both_paths"}]
+        if reset:
+            frames.clear()
+            for frame in frames:
+                ws.send_json(frame)
+        else:
+            frames.clear()
+            frames.append({"type": "pong"})
+        for frame in frames:
+            ws.send_json(frame)
+        if more:
+            frames.append({"type": "never_sent"})
+        frames.clear()
+        for frame in frames:
+            ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"pong"}
+
+
+def test_many_conditional_overwrites_merge_per_slot():
+    source = 'frames = [{"type": "pong"}]\n'
+    for index in range(48):
+        source += f'if choice_{index}: frames[0] = {{"type": "variant_{index}"}}\n'
+    events = _events(source + "ws.send_json(frames[0])")
+    assert {event.name for event in events} == {"pong", *(f"variant_{i}" for i in range(48))}
+
+
+def test_possibly_empty_loop_preserves_the_incoming_binding():
+    events = _events("""
+        frame = {"type": "unknown_before_loop"}
+        for frame in opaque_stream:
+            pass
+        ws.send_json(frame)
+    """)
+    (event,) = events
+    assert "WS_UNKNOWN_TYPE WsEventType.unknown_before_loop" in validate_event(REGISTRY, SOURCE, event)
+
+
+def test_conditional_clear_can_leave_loop_target_unchanged():
+    events = _events("""
+        frame = {"type": "unknown_before_loop"}
+        frames = [{"type": "pong"}]
+        if reset:
+            frames.clear()
+        for frame in frames:
+            pass
+        ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"pong", "unknown_before_loop"}
+
+
+def test_break_preserves_possible_exit_values_without_the_prior_binding():
+    events = _events("""
+        frame = {"type": "overwritten"}
+        for frame in [{"type": "unknown_at_break"}, {"type": "pong"}]:
+            if stop:
+                break
+        ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"unknown_at_break", "pong"}
+
+
+def test_direct_break_keeps_only_the_first_row_and_skips_loop_else():
+    events = _events("""
+        for frame in [{"type": "pong"}, {"type": "not_reached"}]:
+            break
+        else:
+            frame = {"type": "not_reached_either"}
+        ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"pong"}
+
+
+def test_inner_break_and_loop_else_do_not_change_an_outer_loop_exit():
+    events = _events("""
+        for frame in [{"type": "not_sent"}, {"type": "pong"}]:
+            if debug:
+                for unused in records:
+                    break
+        ws.send_json(frame)
+        for other in messages:
+            if cancel:
+                other = {"type": "at_break"}
+                break
+                other = {"type": "unreachable"}
+        else:
+            other = {"type": "completed"}
+        ws.send_json(other)
+        for old in [{"type": "deleted"}]:
+            del old
+        ws.send_json(old)
+    """)
+    assert {e.name for e in events} == {"pong", "at_break", "completed"}
+
+
+def test_batch_helper_uses_the_last_slot_only_after_exhaustion():
+    events = _events("""
+        def last(batch):
+            for row in batch:
+                pass
+            ws.send_json(row)
+        last([{"type": "not_sent"}, {"type": "pong"}])
+    """)
+    assert {event.name for event in events} == {"pong"}
+
+
+def test_conditional_rebind_and_clear_do_not_retain_dead_members():
+    events = _events("""
+        batch = [{"type": "not_sent"}]
+        if replace:
+            batch = []
+        else:
+            batch.clear()
+        for frame in batch:
+            ws.send_json(frame)
+    """)
+    assert events == set()
+
+
+def test_repeated_batch_extension_checks_rows_without_expanding_every_copy():
+    source = 'batch0 = [{"type": "retained"}]\n'
+    for i in range(12):
+        source += f"batch{i+1} = []\nbatch{i+1}.extend(batch{i})\nbatch{i+1}.extend(batch{i})\n"
+    events = _events(source + "for frame in batch12: ws.send_json(frame)")
+    assert {event.name for event in events} == {"retained"}
+
+
+def test_old_or_breaking_mapping_cannot_borrow_speech_id_from_another_exit():
+    events = _events("""
+        frame = {"type": "audio_chunk"}
+        for frame in opaque_stream:
+            pass
+        ws.send_json(frame)
+        for frame in [{"type": "audio_done"}, {"type": "audio_done", "speech_id": "ok"}]:
+            if stop:
+                break
+        ws.send_json(frame)
+    """)
+    assert sorted(e.name for e in events if validate_event(REGISTRY, SOURCE, e)) == ["audio_chunk", "audio_done"]
+
+
 def test_conditional_origins_and_discriminator_aliases_survive_the_branch_merge():
     events = _events("""
         if full:
