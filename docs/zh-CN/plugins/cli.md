@@ -1,340 +1,261 @@
-# 把插件发布到 N.E.K.O 插件市场
+# 发布和更新插件
 
-::: info 包级 profile 与运行时配置
-插件中心安装会部署插件代码，包括插件自身的 `profiles.toml` 和 `profiles/` 文件；不再将 `payload/profiles/` 部署到 `.neko-package-profiles`。已有包配置目录不会阻止安装或重装，安装、升级、卸载均保留这些历史目录原样。实际运行时配置、数据和缓存仍保存在独立的插件状态目录。Python `unpack_package()` API 仍可完整解包，包括导出包级 profile。
-:::
+插件已经能用了，想放到 [N.E.K.O 插件市场](https://market.project-neko.cn)，或者以后要发新版本，就看这一页。如果只是把插件给某一个人，这些都用不着：在**插件工坊**里，到项目的**概览**标签页点**打包下载**，或者运行 `neko-plugin build`，再把 `.neko-plugin` 文件发给对方。
 
-这篇教程接着[快速开始](/zh-CN/plugins/quick-start)往下走：把已经能在源码版 N.E.K.O 中运行的插件上传到 GitHub，提交第一次审核，发布第一个可安装版本，然后继续发布后续版本。
+有两种方式，做的事是一样的：
 
-下面使用快速开始中创建的 `hello_world` 作为示例。它的源码一直放在：
+- **「发布」标签页。** 打开**插件工坊**，选择你的项目，再点**发布**。安装版和源码版都能用。它会显示每一步要做什么、还缺什么，以及该点哪个按钮。
+- **命令行。** 需要一份源码（见[快速开始](./quick-start)）。例子里的插件叫 `hello_world`，命令都在 N.E.K.O 根目录运行。
 
-```text
-N.E.K.O/plugin/plugins/hello_world/
-```
+| 步骤 | 「发布」标签页 | 命令行 |
+| --- | --- | --- |
+| 0. 工具 | **准备工具** | `git`、`uv`，需要的话再加上 `gh` |
+| 1. 公开仓库 | **公开仓库** | `create-repo`、`git push` |
+| 2. 检查 | **验证工作流** | `precheck`，然后是 GitHub 上的 Verify |
+| 3. 审核，只在第一次 | **Market 投稿** | 市场网站 |
+| 4. GitHub 上的版本 | **GitHub Release** | `publish` |
+| 5. 市场上的版本 | **Market 版本** | `publish` 会一起完成 |
 
-这个目录就是插件的 Git 仓库，也是开发时实际运行的源码。整个流程不需要复制插件、创建符号链接，也不需要把安装包导入自己的开发环境。
+## 开始之前 {#before-you-start}
 
-完成后，整个流程会是：
+你需要一个 GitHub 账号，一个验证过邮箱的市场账号，设置好名字和邮箱的 [Git](https://git-scm.com/downloads)，还有 [uv](https://docs.astral.sh/uv/)。安装版会自己准备 `uv`：点一次**准备插件工具**就行。
 
-```text
-源码开发
-  → 推送到 GitHub
-  → 提交 Market 首次审核
-  → 审核通过
-  → 发布 GitHub Release
-  → Market 出现可安装版本
-  → 修改源码并继续发布新版本
-```
+[GitHub CLI](https://cli.github.com/)（`gh`）不是必需的，但有它会方便些。用 `gh auth login` 登录，或者设置环境变量 `GH_TOKEN`。两样都没有的话，GitHub 每小时只允许读取 60 次，时间较长的 `publish` 可能会卡在这个限制上。
 
-::: info 开始前
-除非步骤中明确写了 `cd`，下面的 `uv run neko-plugin ...` 命令都在 N.E.K.O 源码根目录运行。
-:::
+### 发布需要的文件 {#files-that-publishing-needs}
 
-## 1. 确认插件已经可以发布
-
-先确认插件目录中至少有这些文件：
+`neko-plugin init` 和**新建插件**会把它们全部创建好：
 
 ```text
-plugin/plugins/hello_world/
+hello_world/
 ├── .git/
-├── .github/workflows/
-│   ├── verify.yml
-│   └── release.yml
-├── plugin.toml
-├── config.example.toml
+├── .github/workflows/verify.yml
+├── .github/workflows/release.yml
+├── .gitignore
+├── .vscode/settings.json
+├── .vscode/tasks.json
+├── README.md
 ├── __init__.py
-└── tests/
+├── plugin.toml
+└── tests/test_smoke.py
 ```
 
-`.git/` 表示这个插件目录本身就是一个 Git 仓库。快速开始中的 `neko-plugin init` 已经创建了它；虽然插件位于 N.E.K.O 源码目录中，但插件的提交、远程仓库和版本标签都属于这个插件自己的仓库。
-
-运行检查：
+如果你的插件比较旧，或者少了其中几个，运行下面的命令。你已有的文件会保留：
 
 ```bash
-uv run neko-plugin check hello_world
+uv run neko-plugin setup-repo hello_world --git --github-actions
 ```
 
-如果插件添加了第三方 Python 库，先更新插件自己的 `vendor/`：
+插件文件夹必须有自己的 Git 仓库。只由 N.E.K.O 仓库跟踪的插件不能发布。
+
+### ID 和版本号 {#id-and-version}
+
+- ID 定了就不能改。用户的数据和市场上的条目都跟着它走。它必须符合 `^[a-z][a-z0-9_]*$`，最多 100 个字符。
+- 版本号以 `X.Y.Z` 开头，是有效的 [PEP 440](https://peps.python.org/pep-0440/) 版本，最多 50 个字符。
+- 每个版本号只能用一次。撤回之后也不能再用，正式版和 beta 版之间也不能重复。
+
+### 限制 {#limits}
+
+| 对象 | 上限 |
+| --- | --- |
+| 单个文件 | 2 MiB。常见的图片、音频、视频、字体和模型文件不受限制。 |
+| 安装包 | 32 MiB |
+| 解压后的安装包 | 128 MiB |
+| 文件和文件夹总数 | 5000 |
+| 程序、编译好的库、压缩包、wheel 文件 | 不允许 |
+
+市场目前没有强制执行这些限制，`precheck` 也不检查。但还是请遵守，因为它们随时可能恢复。想按这些限制检查安装包，就把环境变量 `NEKO_PLUGIN_MARKET_SECURITY_CHECKS` 设为 `1`，再运行 `precheck`。
+
+## 1. 把插件放进公开仓库 {#_1-put-the-plugin-in-a-public-repository}
+
+**「发布」标签页：** 在**公开仓库**这一步点**创建 GitHub 仓库**。没有 `gh` 时，页面会列出手动操作的步骤。然后用页面上给出的命令提交并推送。
+
+**命令行：**
 
 ```bash
-uv run neko-plugin sync hello_world --clean
-uv run neko-plugin check hello_world
+uv run neko-plugin create-repo hello_world
 ```
 
-有 error 或 `[FAIL]` 时先修复，不要继续发布。没有使用第三方库时，不需要运行 `sync`。
-
-最后打开 `plugin/plugins/hello_world/plugin.toml`，确认插件 ID 和第一个版本号：
-
-```toml
-[plugin]
-id = "hello_world"
-version = "0.1.0"
-```
-
-插件 ID 发布后应保持不变。每一个已经发布过的版本号也不能再次使用。
-
-## 2. 创建 GitHub 仓库并推送源码
-
-在 GitHub 创建一个公开的空仓库，仓库名必须是：
-
-```text
-n.e.k.o_plugin_hello_world
-```
-
-推荐的命名规则是 `n.e.k.o_plugin_<插件 ID>`；名称不一致时，`neko-plugin check -r --market-release` 只给出警告。创建仓库时不要让 GitHub 自动添加 README、`.gitignore` 或 License，因为插件目录中已经有需要提交的文件。
-
-然后进入插件目录，提交并推送源码：
+它会在你的账号下创建公开仓库 `n.e.k.o_plugin_hello_world`，并设为 `origin`。它不会推送，提交和推送要你自己来：
 
 ```bash
 cd plugin/plugins/hello_world
-git add .
-git commit -m "feat: first release"
-git remote add origin https://github.com/your-name/n.e.k.o_plugin_hello_world.git
+git add -A
+git commit -m "Initial commit"
 git push -u origin main
 cd ../../..
 ```
 
-如果 `origin` 已经存在，不要再次运行 `git remote add`。先在插件目录中运行下面的命令，确认它指向正确的 GitHub 仓库：
+没有 `gh` 的话，就在 GitHub 上创建一个空的公开仓库，不要带 README。推送之前，在插件文件夹里运行 `git remote add origin <仓库 URL>`。仓库名只是习惯，市场接受任何名字。
 
-```bash
-git remote -v
-```
-
-推送完成后，打开 GitHub 仓库的 **Actions** 页面，等待 **Verify N.E.K.O Plugin** 工作流通过。它会检查代码、依赖、插件配置、测试和构建结果。
-
-::: warning 提交的是插件仓库
-在 `plugin/plugins/hello_world/` 中运行 Git 命令。不要把整个 N.E.K.O 仓库当作你的插件仓库推送。
+::: warning 在插件文件夹里提交
+Git 命令要在 `plugin/plugins/hello_world/` 里运行。不要把 N.E.K.O 仓库当成你的插件推送上去。
 :::
 
-## 3. 提交第一次审核
+## 2. 通过检查 {#_2-pass-the-checks}
 
-打开 [N.E.K.O 插件市场投稿页](https://market.project-neko.cn/#/upload)并登录，然后依次完成：
+每次推送后，GitHub 都会运行 **Verify N.E.K.O Plugin** 工作流。先在自己的电脑上运行同样的检查。
 
-1. 填写 GitHub 仓库地址，例如 `https://github.com/your-name/n.e.k.o_plugin_hello_world`。
-2. 点击“读取仓库信息”。
-3. 确认插件名称，选择分区和 1–5 个标签；介绍可以按需要填写。
-4. 点击“提交审核申请”。
-5. 在“我的插件”中打开这次申请，查看检查结果和审核意见。
+**「发布」标签页：** 在**验证工作流**这一步点**开始检查**。
 
-这里提交的是 GitHub 仓库中的一个确定版本。Market 会把当前分支解析成完整的 commit，并审核这份不会移动的代码快照。此时还没有提交 `.neko-plugin` 安装包，也没有发布可下载版本。
+**命令行：**
 
-一个插件只提交一次首次申请。在申请没有关闭时，不要为同一个仓库反复创建新申请。
+```bash
+uv run neko-plugin precheck hello_world
+```
 
-### 审核中需要修改怎么办
+只运行 `check` 不够。它不运行 lint、测试和构建。见[检查级别](./cli-reference#check-levels)。
 
-如果审核员要求修改：
+然后推送，打开仓库的 **Actions** 页面，等工作流变绿。
 
-1. 继续修改 `plugin/plugins/hello_world/` 中的源码。
-2. 重新运行 `neko-plugin check hello_world`。
-3. 在插件自己的仓库中 commit 并 push。
-4. 运行 `git rev-parse HEAD`，复制新的完整 commit SHA。
-5. 回到原申请的“版本更新”区域，填写修复说明和新的 commit。
-6. 点击“确认提交新 Revision”。
+## 3. 提交插件审核 {#_3-submit-the-plugin-for-review}
 
-新 Revision 会替换原来等待审核的代码快照。它不是插件的新版本，也不会创建 Market Version。
+每个插件只需要做一次。审核员会看你的仓库，这一步还不会发送安装包。
 
-如果申请已经被关闭，作者不能自行提交 Revision。被拒绝的申请需要审核员先重新打开，才能继续提交修改。
+**「发布」标签页：** 在**Market 投稿**这一步登录，选一个分区和 1 到 5 个标签。然后点**创建草稿**，再点**提交审核**。
 
-## 4. 等待插件审核通过
+**命令行：** 没有对应的命令。打开[投稿页面](https://market.project-neko.cn/#/upload)，登录，填写仓库 URL。
 
-审核通过后，插件会进入 Market 的插件目录，但这时仍然可能没有下载按钮。
+市场审核的是某一个确切的提交，也就是你投稿时的那个。等待期间不要改动插件，也不要提高版本号。如果第一个版本是从别的提交构建的，就要重新审核。
 
-请把下面两个动作分清：
-
-| 动作 | 得到什么 |
+| 状态 | 怎么办 |
 | --- | --- |
-| 首次审核通过 | Market 中的插件条目 |
-| 发布第一个版本 | 用户可以安装的插件版本 |
+| 已提交、审核中 | 等待 |
+| 需要你处理 | 看审核意见，修改代码，提交，运行 `precheck`，再推送。然后点**提交新一稿**，写明改了什么，再点**提交**。在网站上操作的话，把新的提交（`git rev-parse HEAD`）填到你的投稿里。 |
+| 已通过 | 发布第一个版本 |
+| 已驳回、已撤回、已被取代、已关闭 | 修改代码，推送，再为同一个仓库创建新的投稿 |
 
-所以审核通过后还要继续下一步，发布第一个 GitHub Release 和 Market Version。
+新一稿会替换掉正在审核的提交。它不是插件的新版本。
 
-## 5. 发布第一个可安装版本
+审核通过后，市场上会出现这个插件，但谁都还不能安装。要做完第 4 步才行。
 
-先确认准备发布的代码已经全部提交并推送：
+## 4. 发布版本 {#_4-publish-the-version}
 
-```bash
-cd plugin/plugins/hello_world
-git status --short
-git push
-cd ../../..
-```
+**「发布」标签页：** 在**GitHub Release**这一步点**发布到 GitHub + Market**。
 
-`git status --short` 应当没有任何输出。然后在 N.E.K.O 源码根目录运行：
+**命令行：**
 
 ```bash
 uv run neko-plugin publish hello_world
 ```
 
-这条命令会连续完成：
+这条命令依次做下面的事，遇到第一个问题就停下：
 
-1. 检查插件目录包含自己的 `.git/`，而且没有未提交修改。
-2. 检查标准 `release.yml` 是当前版本。
-3. 运行发布检查、测试、构建和安装包校验。
-4. 确认当前 commit 已经推送到 `origin`。
-5. 根据 `plugin.toml` 的 `0.1.0` 创建并推送 `v0.1.0` 标签。
-6. 等待 GitHub Actions 创建 GitHub Release，并确认 `hello_world.neko-plugin`、`hello_world.market-release-check.txt` 和 `market-evidence.json` 三个资产都已上传完成且可以下载。
-7. 通知 Market 读取这个 Release，并把它发布到 `stable` 渠道。
+1. 检查所有改动都已提交，`release.yml` 是最新的，`origin` 只指向一个 GitHub 仓库。
+2. 同步依赖包，再运行发布检查，包括你的测试和一次安装包构建。
+3. 检查提交已经推送，运行 `lint`，再检查仓库是公开的。
+4. 推送标签 `v<version>`，版本号取自 `plugin.toml`。
+5. 等 GitHub 构建好 Release，里面有三个文件：`hello_world.neko-plugin`、`hello_world.market-release-check.txt` 和 `market-evidence.json`。
+6. 请市场把这个 Release 发布为正式版。
 
-正常完成时，终端会先显示 GitHub Release 已就绪，再显示 Market 已发布对应版本。
+它从不推送你的代码，只推送标签。它最多等 GitHub 15 分钟（`--timeout`），等市场 30 分钟（`--market-wait`）。这两个选项的单位都是秒。
 
-`publish` 推送版本标签时使用你的 GitHub 凭据，它不会推送插件代码；通知 Market 的这一步不需要填写 Market 密码或令牌。Market 只接受已经审核通过、仓库匹配并且标准发布验证成功的插件。
+最后它会打印市场的答复。答复是 `published` 或 `already_published` 时，用户就能安装这个版本了：
 
-::: warning 只推送标签还没有完成发布
-`release.yml` 负责创建 GitHub Release，但它不会自己在 Market 中创建版本。正常情况下应当让 `neko-plugin publish` 完整运行到“Market 发布成功”。
-:::
+| `[MARKET] status=` | 含义 | 怎么办 |
+| --- | --- | --- |
+| `published`、`already_published` | 版本已经上线 | 什么都不用做 |
+| `accepted`、`waiting_build`、`verifying`、`retry_wait` | 市场还在处理 | 晚一点看市场上的版本列表 |
+| `pending_review` | 需要审核员看一下，通常是因为它不是从审核通过的那个提交构建的 | 等待 |
+| `approved` | 审核员之前已经批准了这个 Release | 看看市场的版本列表里有没有它 |
+| `rejected` | 市场拒绝的就是这一个 Release | 修好后发布新版本 |
+| `superseded` | 同一版本有了更新的 Release，取代了它 | 看市场上的版本列表 |
+| `platform_attention` | 需要市场团队处理 | 联系 N.E.K.O 团队 |
 
-## 6. 确认用户已经可以安装
+最后三种会让命令失败。其他的都以退出码 `0` 结束。
 
-发布成功后检查两个位置：
+## 5. 发布更新 {#_5-publish-an-update}
 
-1. 打开 GitHub 仓库的 **Releases** 页面，确认 `v0.1.0` 下存在 `hello_world.neko-plugin`、检查报告和发布证据。
-2. 打开 Market 中的插件详情，确认版本列表中出现 `0.1.0`，并且 stable 最新版本不再为空。
+更新不需要重新投稿。
 
-Market 保存的是 GitHub Release 中安装包的地址和校验值。开发者不需要再把 `.neko-plugin` 文件手动上传到 Market。
-
-到这里，第一个版本才算完整发布。
-
-## 7. 发布后续版本
-
-首次审核通过后，普通功能更新不需要重新提交审核申请。以后每一版都按下面的顺序进行：
-
-1. 修改 `plugin/plugins/hello_world/` 中的源码。
-2. 在 `plugin.toml` 中换成一个从未发布过的新版本号。
-3. 如果依赖有变化，运行 `uv run neko-plugin sync hello_world --clean`。
-4. 运行 `neko-plugin check hello_world`。
-5. 在插件仓库中 commit 并 push。
-6. 运行 `neko-plugin publish hello_world`。
-
-例如把版本从 `0.1.0` 更新到 `0.1.1` 后：
+1. 修改代码。
+2. 提高 `plugin.toml` 里的 `version`，或者在项目的**概览**标签页改。它必须高于当前的正式版。
+3. 先提交，再运行 `precheck`。插件不在 `plugin/plugins/` 里时，有没提交的文件它就会停下。查出问题就改好，再提交一次。
+4. 推送，然后像第 4 步那样发布。
 
 ```bash
-uv run neko-plugin check hello_world
+git -C plugin/plugins/hello_world add -A
+git -C plugin/plugins/hello_world commit -m "Improve the greeting"
 
-cd plugin/plugins/hello_world
-git add .
-git commit -m "fix: improve greeting"
-git push
-cd ../../..
+uv run neko-plugin precheck hello_world
 
+git -C plugin/plugins/hello_world push
 uv run neko-plugin publish hello_world
 ```
 
-匿名发布须使用 PEP 440 版本，且高于当前 stable 版本。如果当前版本使用历史非标准标签，请通过 CLI 打印的 Market 链接，以作者身份提交一次 Release。已被取代的回执会以非零状态退出。 收到 `platform_attention` 也会以失败退出，需要 Market 平台人员处理。
+## Beta 版和更新说明 {#beta-versions-and-release-notes}
 
-## 8. 发布 beta 或填写更新说明
-
-默认的 `neko-plugin publish hello_world` 只发布 stable，并且不填写 Changelog。
-
-如果需要选择 beta 渠道或填写更新说明，先只创建 GitHub Release：
+`publish` 总是发布到正式版渠道，也不带更新说明。想发 beta 版，或者想写更新说明，就只创建 GitHub Release：
 
 ```bash
 uv run neko-plugin publish github hello_world
 ```
 
-GitHub Release 就绪后：
+在**发布**标签页里，对应的按钮是**仅创建 GitHub Release**。然后登录市场，打开插件的版本页面，选择这个 Release，选正式版或 beta 版，再写上更新说明。
 
-1. 登录 Market，打开这个插件的版本页面。
-2. 点击“发布新版本”。
-3. 选择刚生成的 GitHub Release。
-4. 选择 `stable` 或 `beta`。
-5. 按需要填写 Changelog，然后确认发布。
+Beta 版不能用同一个版本号变成正式版。要先提高版本号，再发布新的 Release。
 
-同一插件中的版本号全局唯一，不按 stable 和 beta 分开计算。已经作为 beta 发布的版本不能再使用同一个版本号发布为 stable；正式发布时必须使用新的版本号和新的 Release。
+## 发布中途停下时 {#when-publishing-stops}
 
-## 9. 发布中断后继续
+看最后一行 `[FAIL]`。修好以后，再运行同一条命令。它会重新检查一遍，然后接着用已经存在的标签或 Release 往下走。
 
-如果命令中断，先看它停在哪一步。
+| 消息 | 怎么办 |
+| --- | --- |
+| `does not have its own git repository` | 运行带 `--git` 的 `setup-repo`，写法见[发布需要的文件](#files-that-publishing-needs) |
+| `uncommitted changes` | 提交这些文件，或者把它们加进 `.gitignore` |
+| `git remote 'origin' must ...` | 只连接一个 GitHub 仓库，见[第 1 步](#_1-put-the-plugin-in-a-public-repository) |
+| `dependency sync did not pass`、`release checks did not pass` | 原因在上面几行里。`precheck` 也会显示。 |
+| `standard release workflow is not current` | 见[更新工作流](#update-the-workflows) |
+| `has no upstream`、`HEAD is not pushed` | 运行它打印出来的 `git push` 命令 |
+| `is private`、`is not visible` | 在 GitHub 上把仓库设为公开 |
+| `Ruff check failed` | 运行 `uv run neko-plugin lint hello_world`，修改它指出的那些行 |
+| `remote tag v0.1.0 points to ..., not HEAD` | 这个版本已经存在，而且代码不同。提高版本号。 |
+| `local tag v0.1.0 points to ..., not HEAD` | 提高版本号，或者用它打印的命令删掉这个标签 |
+| `release workflow for v0.1.0 concluded failure` | 打开链接。如果只是网络问题，在 GitHub 上重新运行工作流，再运行一次 `publish`。如果必须改代码，就提高版本号。 |
+| `GitHub API rate limit reached` | 运行 `gh auth login`，或者设置 `GH_TOKEN` |
+| `timed out waiting for ...` | 看一下 **Actions** 页面，再运行一次 `publish` |
+| `still not accepted after ... s` | 晚一点再通知市场一次，方法见下文 |
+| `release_version_not_newer` | 提高版本号。如果打印了市场的链接，就在登录状态下打开它，在那里把这个 Release 发布一次。 |
 
-### GitHub Release 已经成功
-
-直接重新运行完整命令：
-
-```bash
-uv run neko-plugin publish hello_world
-```
-
-如果远程标签仍然指向当前 commit，CLI 会继续等待或通知 Market，不会创建第二个版本。
-
-也可以复制 GitHub Release 页面地址，只重试 Market 通知：
-
-```bash
-uv run neko-plugin publish market \
-  https://github.com/your-name/n.e.k.o_plugin_hello_world/releases/tag/v0.1.0
-```
-
-这个模式仍然只会发布经过标准验证的 stable 版本。
-
-### GitHub Actions 失败
-
-打开插件仓库的 **Actions** 页面查看失败步骤。
-
-- 如果只是临时网络问题，没有修改代码，可以在 GitHub 重新运行失败的工作流，再重新执行 `publish`。
-- 如果必须修改代码或发布配置，修复后使用新的版本号，commit、push，再发布新的 tag。不要让同一个版本号指向另一份代码。
-
-### 标准发布配置不是当前版本
-
-先预览 CLI 准备修改什么：
+只想重做最后一步，就在命令里写上 Release 的 URL。在**发布**标签页里，对应的按钮是**仅通知 Market**：
 
 ```bash
-uv run neko-plugin setup-repo hello_world \
-  --upgrade-github-actions \
-  --dry-run
+uv run neko-plugin publish market https://github.com/your-name/n.e.k.o_plugin_hello_world/releases/tag/v0.1.0
 ```
 
-确认没有冲突后执行更新：
+如果插件还没通过审核，或者投稿时用的是另一个仓库，市场会拒绝。
+
+### 更新工作流 {#update-the-workflows}
+
+**「发布」标签页：** 在**公开仓库**这一步点**预览工作流更新**，再点**应用工作流更新**。
+
+**命令行：**
 
 ```bash
-uv run neko-plugin setup-repo hello_world \
-  --upgrade-github-actions
+uv run neko-plugin setup-repo hello_world --upgrade-github-actions --dry-run
+uv run neko-plugin setup-repo hello_world --upgrade-github-actions
 ```
 
-然后在插件仓库中提交并推送 `.github/workflows/` 和 `ruff.toml` 的修改，再重新发布。CLI 发现无法识别的自定义工作流内容时会停止，不会直接覆盖。
+然后提交并推送。它只会改 `verify.yml`、`release.yml` 和 `ruff.toml`。如果其中有你改过的文件，命令会打印 `[CONFLICT]` 和文件名，什么都不改。这时把你自己的步骤移到另一个工作流文件里，删掉它点名的文件，再运行一次命令。
 
-### Market 提示找不到可发布插件
+## 撤回版本 {#withdraw-a-version}
 
-确认以下三件事：
+在市场上打开插件的版本页面，填写原因，撤回这个版本。撤回后不能恢复，这个版本号也不能再用。修好插件，发布一个更高的版本。
 
-- 首次审核已经通过，不只是已经提交申请。
-- Market 中绑定的仓库就是当前 `origin` 指向的仓库。
-- GitHub Release 已经由标准 `release.yml` 成功生成并通过验证。
+## 插件在仓库的子文件夹里 {#plugin-in-a-subfolder-of-its-repository}
 
-`publish` 不能替代首次投稿，也不能把尚未审核通过的仓库直接发布到 Market。
+`publish` 要求 `.git` 直接在插件文件夹里，所以插件在子文件夹里时不能用它。要这样做：
 
-## 10. 撤回错误版本
+把 `.github/workflows/verify.yml` 和 `release.yml` 放在仓库最外层。在这两个文件里，都要在 `plugin-id` 下面写上插件文件夹：
 
-如果已经发布的版本有严重问题，可以在 Market 的版本管理页面填写原因并撤回。
-
-撤回是单向操作：版本不能恢复，也不能使用相同版本号或同一个 GitHub Release 重新发布。正确做法是修复源码，使用新版本号创建新的 Release，再发布新版本。
-
-## 一页流程速查
-
-### 第一次发布
-
-```text
-check
-  → Git commit
-  → push GitHub main
-  → 等待 Verify 通过
-  → Market 提交首次审核
-  → 按审核意见提交 Revision
-  → 审核通过
-  → neko-plugin publish
-  → GitHub Release
-  → Market stable Version
+```yaml
+    with:
+      plugin-id: hello_world
+      plugin-directory: plugins/hello_world
 ```
 
-### 后续迭代
+然后自己推送标签，比如 `git tag v0.1.0` 和 `git push origin v0.1.0`。Release 准备好后，用它的 URL 运行 `publish market`。
 
-```text
-修改源码
-  → 更新 plugin.toml 版本号
-  → check
-  → Git commit / push
-  → neko-plugin publish
-```
+`.github`、`.vscode` 和 `.gitignore` 可以放在仓库最外层，GitHub 在那里能找到。本地的 `precheck` 仍然会说插件文件夹里缺少它们。
 
-## 现有插件需要满足什么
-
-这篇教程假定插件目录本身包含 `.git/`，并且有标准 `verify.yml` 和 `release.yml`。使用当前快速开始中的 `neko-plugin init` 创建的插件已经满足这些条件。
-
-如果现有插件只由外层 N.E.K.O 仓库跟踪，插件目录自身没有 `.git/`，当前 `publish` 会停止。可以用 `neko-plugin setup-repo <plugin> --git --github-actions` 转换这个目录（加 `--remote <url>` 设置 `origin`），它会为插件建立自己的 Git 仓库和标准工作流。已有的 `.github/workflows/release.yml` 会原样保留；如果之后 `publish` 提示发布工作流不是当前版本，先用 `neko-plugin setup-repo <plugin> --upgrade-github-actions --dry-run` 预览，再去掉 `--dry-run` 执行升级；`neko-plugin create-repo <plugin>` 可以用 `gh` 创建 GitHub 仓库。不要用复制目录、安装包导入或符号链接伪装成发布流程。
+还有一个可选的输入项 `package-name`，用来给安装包换个文件名。把它紧接着写在 `plugin-id`、`plugin-directory` 下面，直接写值，不要加引号和注释，也不要用工作流表达式。插件有自己的仓库时也能用：`publish` 会从 `release.yml` 里读出这个名字。

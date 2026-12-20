@@ -225,6 +225,10 @@ const messages: RuntimeSchedulerMessages = {
         title: '{plugin_id}이(가) 동적 실행 구문을 사용합니다',
         desc: '{first_file}:{first_line}에서 {first_detail} 감지 — 정적 임포트로 바꾸면 공유 심사를 통과합니다',
       },
+      DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS: {
+        title: '{plugin_id}이(가) asyncio로 자식 프로세스를 실행합니다',
+        desc: '{first_file}:{first_line}에서 {first_detail} 감지 — Windows의 공유 프로세스에서는 동작하지 않습니다. asyncio.to_thread 안에서 subprocess.run을 쓰면 양쪽 모두에서 동작합니다',
+      },
       DEV_BLOCKED_FROM_SHARED_SERVICE: {
         title: '{plugin_id}은(는) 로컬 서비스를 선언합니다',
         desc: '[plugin.service]는 설계상 전용 프로세스에서 실행됩니다',

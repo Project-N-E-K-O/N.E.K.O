@@ -2424,8 +2424,17 @@ async def test_a_deferred_timeout_is_reported_the_way_the_plugin_asked(server, h
 
 
 async def _deferred(host: Any, commission_id: str) -> bool:
+    """Whether the commission is deferred and its timer is set.
+
+    The deadline is stored first. A test that went on in between would have the
+    timer it changes or checks replaced by the one still to be set.
+    """
     commission = await host.ledger.get(commission_id)
-    return commission is not None and commission.deferred_until is not None
+    return (
+        commission is not None
+        and commission.deferred_until is not None
+        and commission_id in host.brain._deferred_timers
+    )
 
 
 async def test_completing_something_that_is_not_deferred_is_refused(server, hosts, tmp_path):

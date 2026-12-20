@@ -634,24 +634,35 @@ def _run_tests(plugin_dir: Path, *, plugin_id: str, defaults: CliDefaults, skip_
     if not tests_dir.is_dir():
         return "not-found"
     command = [sys.executable, "-m", "pytest"]
-    env: dict[str, str] | None = None
     pytest_ini = Path(os.environ.get("NEKO_PLUGIN_TEST_CONFIG", defaults.repo_root / "pytest.ini"))
     if pytest_ini.is_file():
         # CI runs the tests from plugin/plugins/<id> of a N.E.K.O checkout, where
         # pytest picks up that checkout's pytest.ini; use the same configuration.
         test_root = plugin_dir if "NEKO_PLUGIN_TEST_CONFIG" in os.environ else defaults.repo_root
         command += ["-c", str(pytest_ini), "--rootdir", str(test_root)]
-    if (defaults.plugin_root / "plugins" / plugin_id).resolve() != plugin_dir.resolve():
-        # Out of tree: import plugin.plugins.<id> from here instead of a mount.
-        command += ["-p", "plugin.neko_plugin_cli.plugin_import_alias"]
-        env = {
-            **os.environ,
-            "PYTHONPATH": os.pathsep.join(
-                filter(None, [str(defaults.repo_root), os.environ.get("PYTHONPATH")])
-            ),
-            PLUGIN_ID_ENV: plugin_id,
-            PLUGIN_SOURCE_ENV: str(plugin_dir),
-        }
+    if not plugin_dir.is_relative_to(defaults.plugin_root):
+        # pytest would collect every directory from the drive root down to the
+        # plugin, and one it cannot read fails the run before any test. Not for
+        # a plugin in the checkout, which needs the checkout's plugin/conftest.py.
+        command += ["--confcutdir", str(plugin_dir)]
+        # That conftest keeps tests away from the user's real data and logs. The
+        # packaged CLI has no test tree to load it from; its environment points
+        # the data root at a directory of its own instead.
+        if (defaults.repo_root / "tests" / "real_data_write_guard.py").is_file():
+            command += ["-p", "plugin.conftest"]
+    # vendor/ and plugin.plugins.<id> as in the plugin process, wherever the
+    # plugin is kept.
+    command += ["-p", "plugin.neko_plugin_cli.plugin_import_alias"]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, [str(defaults.repo_root), os.environ.get("PYTHONPATH")])
+        ),
+        PLUGIN_ID_ENV: plugin_id,
+        PLUGIN_SOURCE_ENV: str(plugin_dir),
+        # Read once, when the usage tracker is imported: a test run reports nothing.
+        "NEKO_DO_NOT_TRACK": "1",
+    }
     completed = subprocess.run(
         [*command, str(tests_dir)],
         cwd=plugin_dir,

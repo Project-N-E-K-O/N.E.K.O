@@ -1200,7 +1200,7 @@ class PluginRuntimeRegistry:
         elif meta.get("runtime_load_state") == "failed":
             rec.state = PluginLifecycleState.FAILED
             rec.pending_load_recovery = False
-        elif rec.state is PluginLifecycleState.STANDBY and (
+        elif self._awaits_wake_locked(rec) and (
             meta.get("runtime_enabled") is False
             or meta.get("runtime_auto_start") is False
             or meta.get("runtime_source_missing") is True
@@ -1863,6 +1863,26 @@ class PluginRuntimeRegistry:
             self._notify_invalidate_snapshot_cache("hosts")
         return snap
 
+    def _awaits_wake_locked(self, rec: PluginRuntimeRecord) -> bool:
+        """Return whether ``rec`` is down only because lazy activation put it to sleep.
+
+        Covers startup deferral (``STANDBY``) and an idle freeze (``FROZEN`` without
+        the manual-freeze marker). Caller MUST hold ``_lifecycle_lock`` (level 5).
+        """
+        if rec.state is PluginLifecycleState.STANDBY:
+            return True
+        if rec.state is not PluginLifecycleState.FROZEN:
+            return False
+        with self._frozen_plugins_lock:
+            return rec.plugin_id not in self._frozen_plugins
+
+    def awaits_wake(self, plugin_id: str) -> bool:
+        """Return True when only lazy activation keeps ``plugin_id`` from running."""
+        pid = str(plugin_id or "").strip()
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            return rec is not None and self._awaits_wake_locked(rec)
+
     def mark_standby_plugins(
         self,
         standby_ids: Collection[str],
@@ -1910,7 +1930,7 @@ class PluginRuntimeRegistry:
                         if pid in standby_set or pid in hosts_map or pid in frozen_ids:
                             continue
                         rec = self._records.get(pid)
-                        if rec is not None and rec.state is PluginLifecycleState.STANDBY:
+                        if rec is not None and self._awaits_wake_locked(rec):
                             rec.state = (
                                 PluginLifecycleState.REGISTERED
                                 if pid in plugins_map

@@ -1516,6 +1516,12 @@
             titleKey: 'settings.toggles.avatarReactionBubble', title: '表情气泡',
             hintKey: 'avatarMenu.settings.avatar.bubbleHint', hint: '她头顶冒出来的思考和情绪小气泡'
         }));
+        expressionChecks.appendChild(checkCell({
+            prefix,
+            key: 'avatarBubbleTextEnabled',
+            titleKey: 'settings.toggles.avatarBubbleText', title: '气泡文字',
+            hintKey: 'avatarMenu.settings.avatar.bubbleTextHint', hint: '聊天收成毛线球时，她说的话写在头边的气泡里'
+        }));
 
         const trackingOn = () => sdisplay('mouseTrackingEnabled') !== false;
         let modeRow = null;

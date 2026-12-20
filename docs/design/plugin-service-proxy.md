@@ -1,6 +1,8 @@
 # 插件本地 HTTP / SSE / WebSocket 服务与同源反代
 
-> **文档性质：design & architecture specification。** 本文定义 N.E.K.O 插件子进程暴露本地 HTTP/SSE/WebSocket 服务、经宿主插件服务器同源反代、并通过 `@service.asgi()` 与 `system.network:listen` 接入生命周期与权限系统的完整架构。
+> 插件作者请看 [Static pages and local service](/plugins/static-ui#local-http-service)，那里有清单写法、示例和限制。本文是给改宿主的人看的设计记录。
+>
+> **文档性质：implemented design record。** 代码和测试是权威。本文定义 N.E.K.O 插件子进程暴露本地 HTTP/SSE/WebSocket 服务、经宿主插件服务器同源反代、并通过 `@service.asgi()` 与 `system.network:listen` 接入生命周期与权限系统的完整架构。
 
 ---
 
@@ -33,7 +35,7 @@ N.E.K.O 宿主插件服务器
       │  3. 隔离连接池（按 plugin_id 独立 httpx.AsyncClient）+ 流数量上限
       │  4. 响应剥离 hop-by-hop + Set-Cookie；仅重写指向插件内网地址的 Location
       ▼  loopback HTTP/WS (127.0.0.1:<OS 分配端口>, trust_env=False)
-插件独立子进程（plugin/core/host.py spawn）
+插件独立子进程（plugin/core/child_runner.py；启用服务的插件不进共享进程，也不进待机）
 ├── 主线程（命令事件循环）── 控制 RPC / @plugin_entry / @ui.context / PERMISSIONS_UPDATE
 ├── 定时器线程（如有）      ── @timer_interval
 └── SDK HTTP 服务守护线程   ── uvicorn.Server（loopback:0 独立 asyncio loop）

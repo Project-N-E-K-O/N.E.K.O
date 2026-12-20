@@ -54,7 +54,7 @@ def test_fresh_is_passed_through_to_the_remote_read(monkeypatch, tmp_path):
         detached=False,
         dirty_paths=("notes.txt",),
     )
-    local = publish_status.LocalStatus(tmp_path, "demo", "0.1.0", state, {})
+    local = publish_status.LocalStatus(tmp_path, "demo", "0.1.0", state, {}, "demo.neko-plugin")
     monkeypatch.setattr(publish_status, "read_local_status", lambda _id: local)
     calls = []
 
@@ -64,7 +64,7 @@ def test_fresh_is_passed_through_to_the_remote_read(monkeypatch, tmp_path):
 
     monkeypatch.setattr(publish_status, "read_remote_github", remote)
     result = asyncio.run(publish_status.get_publish_status("p1", fresh=True))
-    assert calls == [(("owner/repo", "a" * 40, "v0.1.0", "demo"), True)]
+    assert calls == [(("owner/repo", "a" * 40, "v0.1.0", "demo", tmp_path), True)]
     assert result["repository"]["dirty_paths"] == ("notes.txt",)
     assert result["repository"]["detached"] is False
     # The page shows the server's quoted push command rather than building one.
@@ -72,3 +72,24 @@ def test_fresh_is_passed_through_to_the_remote_read(monkeypatch, tmp_path):
     assert result["repository"]["branch_argument"] == "main"
     assert result["repository"]["upstream_argument"] is None
     assert isinstance(result["plugin_dir_argument"], str)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("", "demo.neko-plugin"),
+        ("      package-name: demo-0.1.0.neko-plugin\n", "demo-0.1.0.neko-plugin"),
+        ('      package-name: "demo-0.1.0.neko-plugin"\n', None),
+    ],
+    ids=["default", "custom", "unreadable"],
+)
+def test_local_status_names_the_package_release_yml_sets(monkeypatch, tmp_path, line, expected):
+    workflow = tmp_path / ".github" / "workflows" / "release.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(f"    with:\n      plugin-id: demo\n{line}      neko-ref: main\n", encoding="utf-8")
+    (tmp_path / "plugin.toml").write_text(
+        '[plugin]\nid = "demo"\nname = "Demo"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    record = store.ProjectRecord("p1", tmp_path, "2026-11-05T00:00:00+00:00")
+    monkeypatch.setattr(store, "list_records", lambda: [record])
+    assert publish_status.read_local_status("p1").package_name == expected

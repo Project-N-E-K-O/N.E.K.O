@@ -1,13 +1,13 @@
 ---
-title: Build Plugins with Coding Agents
-description: Build your first N.E.K.O plugin without writing code — let an AI coding agent set everything up, or use the Plugin studio in your installed N.E.K.O app.
+title: Build plugins with coding agents
+description: Build your first N.E.K.O plugin without writing code. An AI coding agent writes it, and you run, check and share it with buttons in the app.
 ---
 
-# Build Plugins with Coding Agents
+# Build plugins with coding agents
 
-You do not need to write code. Pick an AI coding agent, copy one message to it, and the AI does the rest — you only click Allow and buttons in the app.
+You do not need to write code. You say in one sentence what you want, an AI coding agent writes the plugin, and you click buttons in N.E.K.O. If you write Python yourself, use the [Quick start](./quick-start).
 
-**What you can build**: for example, a plugin where the catgirl reminds you to drink water, a tool she can call in chat, or a small panel showing today's tasks — if you can describe it in one sentence, you can build it.
+Ideas for a first plugin: the character reminds you to drink water, she gets a tool she can use in chat, or a small panel shows today's tasks.
 
 ## 1. Pick a route
 
@@ -21,125 +21,164 @@ You do not need to write code. Pick an AI coding agent, copy one message to it, 
 
 <CodingAgentRoute route="A">
 
-1. **Open an empty folder** in your agent (anywhere — a dedicated folder for this project; see the official tutorials in your agent's card in section 2 for how).
-2. Send it this message:
+1. **Open an empty folder** in your agent. Make a new folder for this project. The card in section 2 says how to open it.
+2. Send the agent this message:
 
    <CodingAgentOnboarding section="prompt" route="A" />
 
-3. Click Allow whenever the AI asks to run something. It downloads and installs everything itself — be patient, this takes a while.
-4. Open the URL it gives you. The first time, fill in a model API (if you don't have an API key yet, you can pick "Free Version" as the page's top tip says):
+3. Click Allow whenever the AI asks to run something. It downloads and installs everything itself. This takes a while.
+4. Open the address it gives you. The first time, choose an AI model: move the mouse over the character, click the four-pointed star (**Settings**), then **AI Service**.
+   - Without an API key: click **Free**. Set **Provider** to **Free Version** under **Voice model** and under **General model**. Click **Save Settings**.
+   - With an API key: click **Your own key**. Pick a provider and paste its key under both headings. Click **Save Settings**.
+5. Open NekoPower and go to **Plugins > Installed** (see [How to open the plugin manager](#how-to-open-plugin-manager)). If your plugin is not there, click **More > Refresh**. **More** is the button with three dots at the top right of the page. Each card has one of its own.
 
-   ![Filling in the model API on first open](/images/plugins/onboarding/neko-api-setup-en.png)
+   ![The switch and the More button on a plugin's card under Plugins > Installed](/images/plugins/onboarding/forge-installed-card-en.png)
 
-   1. Pick a Voice Model Provider.
-   2. Enter your API key.
-   3. Click "Save Settings".
+6. Turn on the switch on your plugin's card. From now on the plugin also starts together with N.E.K.O. A window may ask about [permissions](./permissions#what-the-user-sees) first. Decide each item, then click **Start**.
+7. Try it. Ask her in the chat to use it, or click the card to open the plugin's page and its panel.
+8. Tell the AI what you want changed. The plugin reloads by itself after each change. If a change does not show, click **More > Reload** on the card.
 
-5. Open Plugin Manager (see [How to open Plugin Manager](#how-to-open-plugin-manager)).
-6. In the plugin list, click your plugin:
-
-   ![Clicking your plugin in the plugin list](/images/plugins/onboarding/neko-plugin-list-en.png)
-
-   1. Click your plugin card to open its detail page.
-
-7. Click "Start" to try it:
-
-   ![The Start and Reload buttons on the plugin detail page](/images/plugins/onboarding/neko-plugin-detail-en.png)
-
-   1. Click "Start" to run the plugin.
-   2. Changes reload automatically; click "Reload" here only if a change didn't take effect.
-
-8. After that, just tell the AI what you want changed; next time, say "start N.E.K.O for me".
+Next time, just tell the AI "start N.E.K.O for me".
 
 </CodingAgentRoute>
 
 <CodingAgentRoute route="B">
 
-1. Install Git first (the Route B card has the official download link — run the installer).
-2. Open Plugin Manager (see [How to open Plugin Manager](#how-to-open-plugin-manager)).
-3. In the sidebar, open "Plugins" and click "Plugin forge" under it, then "New plugin":
+**Create the project**
 
-   ![The Plugin studio entry and the New plugin button](/images/plugins/onboarding/neko-studio-entry-en.png)
+1. Install Git. The Route B card has the link, and the default options are fine. Then quit N.E.K.O completely and open it again. If it still says later that Git is missing, restart the computer.
+2. Open NekoPower and check that it is on (see [How to open the plugin manager](#how-to-open-plugin-manager)).
+3. Click **Developer center** at the bottom of the sidebar, then **Plugin forge**, then **New plugin** at the top right.
 
-   1. "Plugin studio" in the sidebar.
-   2. The "New plugin" button at the top right.
+   ![The New plugin button at the top right of the Plugin forge page](/images/plugins/onboarding/forge-new-plugin-en.png)
 
-4. Fill in the name and ID, and click "Choose folder" to pick where the project goes:
+4. Fill in the form:
 
-   ![Filling in the plugin name, ID and folder](/images/plugins/onboarding/neko-studio-new-en.png)
+   | Field | What to enter |
+   | --- | --- |
+   | **Parent directory** | Click **Choose folder** and pick where the project goes, for example your Documents folder |
+   | **Name** | Anything you like |
+   | **Plugin ID** | Lowercase letters, digits and `_`, starting with a letter, for example `drink_water`. You cannot change it later |
+   | **Description** | One sentence on what the plugin does. N.E.K.O reads it to decide when your plugin fits what you ask for |
+   | **Author** | Your name, or nothing |
+   | **Type** | Leave it at **Plugin** |
 
-   1. Plugin name (anything you like).
-   2. Plugin ID (starts with a lowercase letter).
-   3. "Choose folder" picks where the project is saved.
+5. Click **Preview project**. The list on the right now shows the files, with `AGENTS.md` among them. Click **Create plugin**.
 
-5. Click "Preview project" to confirm the standard files (you will see AGENTS.md), then click "Create plugin":
+   ![The create dialog with AGENTS.md in the file preview and the Create plugin button](/images/plugins/onboarding/forge-preview-en.png)
 
-   ![Previewing the standard project files and creating the plugin](/images/plugins/onboarding/neko-studio-preview-en.png)
+6. The project page opens. **Source directory** shows where the project folder is. **Open folder** opens it.
 
-   1. The boxed AGENTS.md and CLAUDE.md in the preview are the guides the AI will read.
-   2. Click "Create plugin" when it looks right.
-
-6. Done — **remember where the project folder is**:
-
-   ![The project info and source directory after creation](/images/plugins/onboarding/neko-studio-created-en.png)
-
-   1. "Source directory" is the project folder location.
-   2. "Open folder" shows the files inside.
-   3. "Open in plugin manager" jumps to the plugin detail page.
+**Let the AI write it**
 
 7. **Open this project folder** in your agent and send it this message:
 
    <CodingAgentOnboarding section="prompt" route="B" />
 
-8. Click "Open in plugin manager" to reach the plugin detail page, then "Start" to try it; after each change the AI makes, click "Reload":
+**Run it and read the log**
 
-   ![The Start and Reload buttons on the plugin detail page](/images/plugins/onboarding/neko-plugin-detail-en.png)
+8. When the AI is done, click **View logs** on the project page. The **Plugin diagnosis** page opens. You can do all of the testing here.
 
-   1. Click "Start" to run the plugin.
-   2. After each change the AI makes, click "Reload" to see it.
+   ![The Plugin diagnosis page with Start and Reload at the top and the Log and Entry points tabs](/images/plugins/onboarding/forge-diagnosis-en.png)
 
-9. If something goes wrong, open the "Logs" tab and copy the error to the AI as-is:
+9. Click **Start** at the top. A window may ask about [permissions](./permissions#what-the-user-sees) first. Decide each item, then click **Start**.
+10. Look at the **Log** tab. If a line says ERROR, copy it and the lines below it, and paste them to the AI as they are.
+11. Try the plugin. Ask her in the chat to use it. Or open the **Entry points** tab, click **Trigger** next to a function, fill in the fields and click **Trigger** again. The result is in **Developer center > Runs**.
 
-   ![Copying an error from the plugin logs](/images/plugins/onboarding/neko-plugin-logs-en.png)
+    If the plugin has a panel, go back to the project page and click **Open in plugin manager**.
 
-   1. Click the "Logs" tab.
-   2. Copy the lines marked ERROR and send them to the AI.
+**Change it**
+
+12. Tell the AI what you want changed. When it is done, click **Reload** on the **Plugin diagnosis** page, confirm, and try again. Repeat until you like it.
+
+**Check it**
+
+13. Tell the AI: "Commit all changes with Git. If Git does not know my name and email yet, ask me for them and set them." The check fails while there are uncommitted changes.
+14. On the project page, open the **Publish** tab. Step 0, **Prepare tools**, shows a **Prepare plugin tools** button the first time. Click it and wait. It downloads the tools the check needs.
+15. Go to step 2, **Verification workflow**, and click **Run check**. You can ignore the note that step 1 comes first. GitHub runs the same check when you publish. If a part says **Failed**, open it, copy the text and paste it to the AI.
+
+    ![The Publish tab at step 2, Verification workflow, with the Run check button and a passed check](/images/plugins/onboarding/forge-publish-check-en.png)
 
 </CodingAgentRoute>
 
-## How to open Plugin Manager
+## How to open the plugin manager {#how-to-open-plugin-manager}
 
-Both routes use the plugin manager. Open it from the N.E.K.O main window:
+The plugin manager is the part of the NekoPower window that shows your plugins.
 
-1. Hover over the catgirl and click the round hammer button (NekoPower) that appears. NekoPower opens in a new window.
-2. If the "NekoPower" switch at the top of its home page is off, turn it on; plugins are switched on with it. If NekoPower is already on but plugins are not running ("User Plugin" was switched off by itself earlier), switch NekoPower off and on again.
-3. Click "Plugins" in the sidebar on the left.
+1. Move the mouse over the character and click the four-pointed star (**Settings**).
+2. Click **NekoPower**, the first row of the small panel. The NekoPower window opens.
 
-On the few Linux desktops that take screenshots through a shared screen stream, the hammer still opens the old popup: hover over the "User Plugin" row and click the "Management Panel" button that appears.
+   ![The star button beside the character and the NekoPower row in the small panel](/images/plugins/onboarding/quick-panel-nekopower-en.png)
+
+3. Look at the star in the title bar of that window. It is the main switch. If the title bar says "NekoPower is off", click the star. Plugins run only while NekoPower is on.
+4. Use the sidebar on the left. **Plugins** holds your installed plugins. **Developer center**, at the bottom, holds **Plugin forge** and the other pages for plugin authors.
+
+- **There is no NekoPower row:** open **Settings** in the same small panel, go to **Advanced** and turn off **Hide NekoPower Entry**.
+- **A small popup opens instead of the window:** this happens on some Linux desktops and when the browser blocks new windows. Move the mouse over **User Plugin** in the popup and click **Management Panel**.
 
 ## 4. Share it with others
 
-**Route B**: on your project page in the studio, click "Build package":
+Make a `.neko-plugin` file:
 
-![The Build package button in the studio](/images/plugins/onboarding/neko-studio-package-en.png)
+- **Route A:** open the plugin's page, then **More > Export**.
+- **Route B:** open the project page, **Overview** tab, then **Build package**.
 
-1. Click "Build package" to get a `.neko-plugin` file.
+Your friend opens **Plugins > Installed**, clicks **More** (the three dots at the top right) and **Import**, drops the file into the window and clicks **Import**. The plugin is off after that. Your friend turns on the switch on its card.
 
-**Route A**: just ask the AI to package it.
+## 5. Publish it on the Market
 
-A friend who gets the `.neko-plugin` file clicks "Import" in Plugin Manager and drops it in:
+Everyone can install a plugin from the Market. You need a [GitHub](https://github.com/signup) account and a Market account with a verified email. Your code becomes public, and so do the name and email that Git writes into every commit.
 
-![The Import button on the Plugins page](/images/plugins/onboarding/neko-import-en.png)
+**Route A:** the AI runs the commands, and you send in the review. Point the AI to [Publish and update a plugin](./cli).
 
-![Dropping a plugin package into the import dialog](/images/plugins/onboarding/neko-import-dialog-en.png)
+1. Tell the AI: "Put this plugin into a public GitHub repository and make the checks pass."
+2. Open the [Market upload page](https://market.project-neko.cn/#/upload), sign in, and submit the address of that repository. A person looks at your plugin. Do not change the code while you wait, unless the reviewer asks for it.
+3. After the approval, tell the AI: "Publish this version."
 
-1. Click "Import" on the Plugins page.
-2. Drop the `.neko-plugin` file into the box, or click to choose it.
+**Route B:** use the **Publish** tab of the project. It has six steps. Each one has a **Beginner guide** that explains the words and the problems.
 
-Publishing to the Market works on both routes and needs a GitHub account: let the AI upload the project to GitHub and release a version; the first review submission is a few clicks on the [Market upload page](https://market.project-neko.cn/#/upload). See [Publish a Plugin](/plugins/cli) for the full flow. On Route B, the studio’s one-click publish isn’t available in the Steam / desktop build, so just hand it to the AI.
+| Step | What you do |
+| --- | --- |
+| 0. Prepare tools | Click **Prepare plugin tools** if you have not done so. Every line in the list should say **Ready**. If **Git user.name / user.email**, **GitHub CLI (gh)** or **GitHub** is not ready, send the AI the message below |
+| 1. Public repository | Click **Create GitHub repository**. Then tell the AI: "Commit everything and push it with `git push -u origin HEAD`." |
+| 2. Verification workflow | Click **Run check**. GitHub runs the same check after every push. Wait until this step says **Done** |
+| 3. Market submission | Sign in to the Market. Choose a zone and at least one tag first, then click **Create a draft**, then **Submit for review**. A person looks at your plugin. Do not change the code while you wait. If the reviewer asks for changes, let the AI make, commit and push them, then click **Send a new revision** and **Send revision** |
+| 4. GitHub Release | After the approval, click **Publish to GitHub + Market** and confirm. It takes some minutes |
+| 5. Market version | Nothing to do if step 4 worked. It says **Done** when the Market lists your version |
 
-> If the new project has no AGENTS.md, your N.E.K.O version is too old — update to the latest version and try again.
+Click **Refresh status** after each step. The page does not notice by itself what the AI did.
 
----
+The message for step 0:
 
-**Running a source checkout or prefer to build manually?** Read [Getting Started with Plugin Development](/plugins/plugin-development) or the [Quick Start](/plugins/quick-start).
+```text
+Get this computer ready for publishing my plugin: install the GitHub CLI (gh) if it is missing, set my Git name and email if they are not set, and sign me in to GitHub through the browser. Run every command yourself. Tell me what to click and which code to type in the browser.
+```
+
+Restart N.E.K.O after the AI has installed something. Otherwise the page does not find it.
+
+For a new version, change **Version** on the **Overview** tab (**Edit**), tell the AI to commit and push, and do step 4 again. Each version number can be published only once. You do not submit the plugin for review again.
+
+## When something does not work
+
+| What you see | What to do |
+| --- | --- |
+| "Plugin system off" on the project | NekoPower is off. Click the star in the title bar. If it is already on, switch it off and on again. Then click **Refresh** on the project page |
+| "Not loaded" or "Load failed" on the project | Read the notice on the **Overview** tab. Open **Technical details**, copy the text and paste it to the AI |
+| "Startup degraded" on the project | The plugin runs, but a part of it failed at the start. Click **View logs** and paste the ERROR lines to the AI |
+| There is no **View logs** button | The project is not loaded. The status under its name says why: see the first two rows |
+| `MissingPythonDependencies` in the technical details or the log | The plugin needs a Python library. Stop the plugin, open the **Dependencies** tab of the project and click **Install / update**. See [Use Python packages in a plugin](./project-python-packages) |
+| A change has no effect | Click **Reload**. On Route B, saving a file does not reload the plugin |
+| She never uses the plugin in the chat | Check that the plugin is running, and that the **In development** switch on the **Overview** tab is off. Then ask the AI to make the descriptions clearer |
+| "This N.E.K.O. package has no compatible plugin tooling resources" | This copy of N.E.K.O cannot check or publish. Update it, or use Route A |
+| The new project has no `AGENTS.md` | Your N.E.K.O is too old. Update it and create the project again |
+
+## More about Plugin forge
+
+- **Add existing project** takes a folder that already holds a `plugin.toml`. The folder name must be the same as the plugin ID. A `-` in the folder name may stand for `_`.
+- The folder can be anywhere on your computer, but not inside a folder where N.E.K.O keeps its own plugins.
+- No other plugin or project may use the same plugin ID.
+- A project is listed under **Plugins > Installed** like any other plugin. It never starts together with N.E.K.O. Its switch only starts and stops it.
+- **In development**, on the **Overview** tab, keeps an unfinished plugin out of the way. While it is on, tasks from the chat do not pick the plugin, its chat tools are not registered, and [hot reload](./runtime-model#hot-reload-while-developing) skips it. It is off for projects you create. It is on for projects that a familiar (N.E.K.O's task agent) creates.
+- **Remove from workbench** stops the plugin and takes it off the lists. Your files stay. **Uninstall** does not work for a project.
+
+Do you want more checks, or to write some code yourself? Switch to a source checkout with the [Quick start](./quick-start). Every other topic is in the [Plugin overview](./).

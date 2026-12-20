@@ -3434,6 +3434,93 @@ def test_release_check_runs_out_of_tree_tests_like_ci(tmp_path: Path) -> None:
     assert not (neko_plugin_cli.resolve_default_paths().plugins_root / "pytest_demo").exists()
 
 
+@pytest.mark.parametrize("location", ["plugins_root", "own_directory"])
+def test_plugin_tests_import_their_own_vendor_wherever_the_plugin_is(tmp_path, monkeypatch, location):
+    plugin_root = tmp_path / "checkout" / "plugin"
+    plugins_root = plugin_root / "plugins"
+    defaults = CliDefaults(plugin_root, tmp_path / "target", plugins_root, tmp_path / "profiles")
+    parent = plugins_root if location == "plugins_root" else tmp_path / "elsewhere"
+    plugin_dir = parent / "vendor_demo"
+    for owner, package in ((plugin_dir, "neko_vendored_probe"), (plugins_root / "sibling", "neko_sibling_probe")):
+        (owner / "vendor").mkdir(parents=True)
+        (owner / "vendor" / f"{package}.py").write_text(f"OWNER = {owner.name!r}\n", encoding="utf-8")
+    tests_dir = plugin_dir / "tests"
+    tests_dir.mkdir()
+    # Already while conftest.py loads, as a plugin module may import it at the top.
+    (tests_dir / "conftest.py").write_text("import neko_vendored_probe  # noqa: F401\n", encoding="utf-8")
+    (tests_dir / "test_vendor.py").write_text(
+        "import importlib.util\nimport logging\n\nimport neko_vendored_probe\n\n\n"
+        "def test_only_the_own_vendor_is_importable():\n"
+        "    assert neko_vendored_probe.OWNER == 'vendor_demo'\n"
+        "    assert importlib.util.find_spec('neko_sibling_probe') is None\n\n\n"
+        "def test_the_import_hook_opened_no_log_file():\n"
+        "    handlers = [h for name in logging.root.manager.loggerDict for h in logging.getLogger(name).handlers]\n"
+        "    assert not [h for h in handlers if isinstance(h, logging.FileHandler)]\n",
+        encoding="utf-8",
+    )
+    # The stand-in checkout holds no N.E.K.O code; the test run finds it here.
+    monkeypatch.setenv("PYTHONPATH", str(neko_plugin_cli.resolve_default_paths().repo_root))
+
+    assert release_cmd._run_tests(plugin_dir, plugin_id="vendor_demo", defaults=defaults, skip_tests=False) == "passed"
+
+
+def _stand_in_checkout(tmp_path, monkeypatch) -> CliDefaults:
+    """A checkout with only a pytest.ini; the test run finds the N.E.K.O code here."""
+    root = tmp_path / "checkout"
+    (root / "plugin" / "plugins").mkdir(parents=True)
+    (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    # Added to what is there: that is how the real-data write guard reaches the run.
+    paths = [str(neko_plugin_cli.resolve_default_paths().repo_root), os.environ["PYTHONPATH"]]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(paths))
+    return CliDefaults(root / "plugin", tmp_path / "target", root / "plugin" / "plugins", tmp_path / "profiles")
+
+
+def test_tests_of_a_plugin_in_its_own_directory_do_not_look_at_the_directories_around_it(tmp_path, monkeypatch):
+    defaults = _stand_in_checkout(tmp_path, monkeypatch)
+    plugin_dir = tmp_path / "elsewhere" / "demo"
+    (plugin_dir / "tests").mkdir(parents=True)
+    (plugin_dir / "tests" / "test_demo.py").write_text("def test_demo():\n    pass\n", encoding="utf-8")
+    # Stands for a system directory, or one that another program is deleting:
+    # pytest looks for __init__.py in each directory it collects, and that raises.
+    (tmp_path / "elsewhere" / "unreadable").mkdir()
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    (probe_dir / "neko_unreadable_probe.py").write_text(
+        "import pytest\n\n\n"
+        "@pytest.hookimpl(tryfirst=True)\n"
+        "def pytest_collect_directory(path):\n"
+        "    if path.name == 'unreadable':\n"
+        "        raise OSError(f'cannot read {path}')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([os.environ["PYTHONPATH"], str(probe_dir)]))
+    monkeypatch.setenv("PYTEST_PLUGINS", "neko_unreadable_probe")
+
+    assert release_cmd._run_tests(plugin_dir, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
+
+
+# The checkout may also hold the plugin under its Market repository name.
+@pytest.mark.parametrize("directory", ["demo", "n.e.k.o_plugin_demo"])
+def test_tests_of_a_plugin_in_the_checkout_load_the_checkout_conftest(tmp_path, monkeypatch, directory):
+    defaults = _stand_in_checkout(tmp_path, monkeypatch)
+    # The real one turns usage reporting off and blocks writes to the user's data.
+    (defaults.plugin_root / "conftest.py").write_text(
+        "import os\n\nos.environ['NEKO_CHECKOUT_CONFTEST_PROBE'] = 'loaded'\n", encoding="utf-8"
+    )
+    tests_dir = defaults.plugins_root / directory / "tests"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_demo.py").write_text(
+        "import os\n\n\n"
+        "def test_demo():\n"
+        "    assert os.environ.get('NEKO_CHECKOUT_CONFTEST_PROBE') == 'loaded'\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        release_cmd._run_tests(tests_dir.parent, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
+    )
+
+
 def test_external_repository_can_use_a_plugin_plugins_subdirectory(tmp_path):
     from plugin.neko_plugin_cli.commands import release_cmd
     root = tmp_path / "external"
@@ -3471,6 +3558,7 @@ def test_run_tests_uses_the_packaged_test_config(tmp_path, monkeypatch):
     config.parent.mkdir()
     config.write_text("[pytest]\n", encoding="utf-8")
     monkeypatch.setenv("NEKO_PLUGIN_TEST_CONFIG", str(config))
+    monkeypatch.delenv("NEKO_DO_NOT_TRACK")
     root = tmp_path / "checkout"
     (root / "pytest.ini").parent.mkdir(parents=True)
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
@@ -3483,9 +3571,119 @@ def test_run_tests_uses_the_packaged_test_config(tmp_path, monkeypatch):
 
     monkeypatch.setattr(release_cmd.subprocess, "run", run)
     assert release_cmd._run_tests(source, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
-    command, _ = calls[0]
+    command, kwargs = calls[0]
     assert command[command.index("-c") + 1] == str(config)
     assert command[command.index("--rootdir") + 1] == str(source)
+    # The packaged CLI ships no tests/, which plugin/conftest.py loads its guards from.
+    assert "plugin.conftest" not in command
+    assert kwargs["env"]["NEKO_DO_NOT_TRACK"] == "1"
+
+
+_PLUGIN_OBJECT = """
+from plugin.sdk.plugin import NekoPluginBase
+
+
+class Ctx:
+    plugin_id = "guard_demo"
+    logger = None
+
+    def __init__(self, config_path):
+        self.config_path = config_path
+
+
+def make_plugin(tmp_path):
+    manifest = tmp_path / "plugin.toml"
+    manifest.write_text('[plugin]\\nid = "guard_demo"\\n', encoding="utf-8")
+    return NekoPluginBase(Ctx(manifest))
+
+
+def save(plugin):
+    target = plugin.data_path("notes.txt")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("from a test", encoding="utf-8")
+"""
+
+
+@pytest.fixture
+def user_data(tmp_path, monkeypatch):
+    """A directory that plays the user's real data root for the test runs of a plugin."""
+    from tests import real_data_write_guard
+
+    core = real_data_write_guard.core
+    home = tmp_path / "home"
+    root = home / "Library" / "Application Support" / "N.E.K.O"
+    root.mkdir(parents=True)
+    # Where the SDK looks for it on Windows and on Linux.
+    monkeypatch.setenv("LOCALAPPDATA", str(root.parent))
+    monkeypatch.setenv("XDG_DATA_HOME", str(root.parent))
+    if sys.platform == "darwin":
+        # There it goes by the home directory. Elsewhere that stays the real one:
+        # the guard knows the log directory in it, and would not know a made-up one.
+        monkeypatch.setenv("HOME", str(home))
+    # A shell started from the app has these.
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(root))
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(root))
+    monkeypatch.setenv(core.ROOTS_ENV, core.encode_roots([*core.roots(), core.normalize(root)]))
+    return root
+
+
+def _run_guard_demo(tmp_path: Path, test: str) -> str:
+    plugin_dir = tmp_path / "guard_demo"
+    (plugin_dir / "tests").mkdir(parents=True)
+    (plugin_dir / "tests" / "test_guard.py").write_text(_PLUGIN_OBJECT + test, encoding="utf-8")
+    return release_cmd._run_tests(
+        plugin_dir, plugin_id="guard_demo", defaults=neko_plugin_cli.resolve_default_paths(), skip_tests=False
+    )
+
+
+def test_plugin_tests_outside_the_checkout_cannot_write_real_data(tmp_path, user_data, capsys):
+    # The write fails the test even when the plugin hides the error.
+    with pytest.raises(RuntimeError, match="tests failed"):
+        _run_guard_demo(
+            tmp_path,
+            "\n\ndef test_saves(tmp_path):\n"
+            "    try:\n        save(make_plugin(tmp_path))\n"
+            "    except OSError:\n        pass\n",
+        )
+    assert list(user_data.iterdir()) == []
+    error = capsys.readouterr().err
+    assert str(user_data).casefold() in error.casefold()
+    assert 'monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path))' in error
+
+
+def test_plugin_tests_outside_the_checkout_may_log_and_save_to_tmp_path(tmp_path, user_data):
+    assert (
+        _run_guard_demo(
+            tmp_path,
+            "\n\ndef test_logs(tmp_path):\n"
+            "    make_plugin(tmp_path).logger.info('hello')\n"
+            "\n\ndef test_saves(tmp_path, monkeypatch):\n"
+            "    monkeypatch.setenv('NEKO_STORAGE_SELECTED_ROOT', str(tmp_path))\n"
+            "    plugin = make_plugin(tmp_path)\n"
+            "    save(plugin)\n"
+            "    assert plugin.data_path('notes.txt').is_relative_to(tmp_path)\n",
+        )
+        == "passed"
+    )
+    assert list(user_data.iterdir()) == []
+
+
+@pytest.mark.parametrize("in_checkout", [False, True])
+def test_a_plugin_conftest_may_log_while_it_is_imported(tmp_path, monkeypatch, user_data, in_checkout):
+    defaults = _stand_in_checkout(tmp_path, monkeypatch) if in_checkout else neko_plugin_cli.resolve_default_paths()
+    plugin_dir = (defaults.plugins_root if in_checkout else tmp_path) / "guard_demo"
+    (plugin_dir / "tests").mkdir(parents=True)
+    # As a package, pytest imports it under the name "tests", which N.E.K.O's own must not hold.
+    (plugin_dir / "tests" / "__init__.py").touch()
+    (plugin_dir / "tests" / "conftest.py").write_text(
+        "from plugin.logging_config import get_logger\n\nget_logger('guard_demo').info('hello')\n", encoding="utf-8"
+    )
+    (plugin_dir / "tests" / "test_demo.py").write_text("def test_demo():\n    pass\n", encoding="utf-8")
+
+    assert (
+        release_cmd._run_tests(plugin_dir, plugin_id="guard_demo", defaults=defaults, skip_tests=False) == "passed"
+    )
+    assert list(user_data.iterdir()) == []
 
 
 def test_test_import_hook_exposes_the_plugin_vendor_directory(tmp_path, monkeypatch):
@@ -3506,6 +3704,28 @@ def test_test_import_hook_exposes_the_plugin_vendor_directory(tmp_path, monkeypa
     plugin_import_alias.pytest_load_initial_conftests()
 
     assert sys.path[0] == str(vendor)
+
+
+def test_test_import_hook_leaves_a_mounted_plugin_to_the_ordinary_import(tmp_path, monkeypatch):
+    import sys
+
+    from plugin.neko_plugin_cli import plugin_import_alias
+
+    source = tmp_path / "plugin" / "plugins" / "demo"
+    (source / "vendor").mkdir(parents=True)
+    hook = tmp_path / "plugin" / "neko_plugin_cli" / "plugin_import_alias.py"
+    monkeypatch.setattr(plugin_import_alias, "__file__", str(hook))
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_SOURCE_ENV, str(source))
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_ID_ENV, "demo")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    finders = list(sys.meta_path)
+
+    plugin_import_alias.pytest_load_initial_conftests()
+
+    assert sys.path[0] == str(source / "vendor")
+    # plugin.plugins.demo is already this directory, as in the plugin process.
+    assert sys.meta_path == finders
 
 
 def _validate_with_extra_toml(tmp_path: Path, extra: str) -> list[tuple[str, str]]:

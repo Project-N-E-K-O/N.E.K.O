@@ -6,13 +6,13 @@ N.E.K.O.'s main FastAPI server listens on port `48911` by default. These pages d
 
 | Surface | Intended consumer | Compatibility expectation |
 |---|---|---|
-| [Runtime Tools API](/api/rest/tools) | Local plugins and companion processes | Documented local integration contract |
+| [Runtime Tools API](/api/rest/tools) | The plugin server only | Internal; every other caller gets HTTP `403` when it tries to change tools |
 | [Main WebSocket protocol](/api/websocket/protocol) | N.E.K.O. web, Electron, and mobile clients | Documented client protocol; message families marked internal may change with the first-party UI |
 | [Cloud Save API](/api/rest/cloudsave) | Local data-management clients | Documented destructive data-operation contract; require explicit user action |
 | Other main-server REST routes | First-party N.E.K.O. pages and contributors | Implementation-facing; may evolve with the UI and are not a general public web API |
 | Memory server and Agent server | Main-server-to-service traffic | Internal only; use through the main server unless debugging N.E.K.O. itself |
 
-N.E.K.O. does not currently publish a separately versioned HTTP API with a blanket backward-compatibility guarantee. The stable extension surface is the [plugin system](/plugins/); use the runtime-tools contract only when a plugin needs to expose model-callable callbacks.
+N.E.K.O. does not currently publish a separately versioned HTTP API with a blanket backward-compatibility guarantee. The stable extension surface is the [plugin system](/plugins/). To give the chat model a tool, write a plugin with `@llm_tool`, see [Tools the character can call](/plugins/tool-calling).
 
 ## Base URL and security
 
@@ -30,7 +30,7 @@ Paths documented here do not end in `/` unless explicitly shown.
 
 | Router | Prefix | Boundary |
 |---|---|---|
-| [Runtime tools](/api/rest/tools) | `/api/tools` | Loopback-only plugin callback registration |
+| [Runtime tools](/api/rest/tools) | `/api/tools` | Loopback only; tools are registered by the plugin server, not by plugins |
 | [Cloud save](/api/rest/cloudsave) | `/api/cloudsave` | Character-unit upload/download; destructive operations |
 | [Capture bridge](/api/rest/capture) | `/api/capture` | Loopback-only first-party Electron/GalGame bridge |
 

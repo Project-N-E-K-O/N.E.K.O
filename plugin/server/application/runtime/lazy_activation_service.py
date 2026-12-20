@@ -471,26 +471,23 @@ def _has_registered_llm_tools_sync(plugin_id: str) -> bool:
         return False
 
 
-def is_lazy_standby_eligible(
+def _may_start_by_itself(
     plugin_id: str,
     plugin_meta: Mapping[str, Any],
     *,
     autostart_pending_ids: frozenset[str] | None = None,
     autostart_store_readable: bool = True,
     denied_ids: set[str] | frozenset[str] | None = None,
-    policy_snapshot: TenantPolicySnapshot | None = None,
-    policy_store: TenantPolicyStore | None = None,
     manually_stopped: bool = False,
     is_frozen: bool = False,
 ) -> bool:
-    """Return True when ``plugin_id`` qualifies for opt-in ``standby`` status."""
+    """Return True when the host may start ``plugin_id`` without the user asking right now.
+
+    The same gate as startup autostart, plus the stops and refusals of this session.
+    """
     if not isinstance(plugin_meta, Mapping):
         return False
     if plugin_meta.get("source") == PROJECT_SOURCE:
-        return False
-    if not _is_standard_plugin_type(plugin_meta):
-        return False
-    if _is_service_enabled(plugin_meta):
         return False
     if plugin_meta.get("runtime_enabled") is False:
         return False
@@ -514,6 +511,22 @@ def is_lazy_standby_eligible(
             return False
     elif plugin_id in _get_denied_plugin_ids((plugin_id,)):
         return False
+    return True
+
+
+def _qualifies_for_standby(
+    plugin_id: str,
+    plugin_meta: Mapping[str, Any],
+    *,
+    policy_snapshot: TenantPolicySnapshot | None = None,
+    policy_store: TenantPolicyStore | None = None,
+    unreadable_source_blocks: bool = True,
+) -> bool:
+    """Return True when ``plugin_id`` opted in and can be woken by everything it offers."""
+    if not _is_standard_plugin_type(plugin_meta):
+        return False
+    if _is_service_enabled(plugin_meta):
+        return False
     activation, _ = resolve_activation_config(
         plugin_id,
         plugin_meta,
@@ -524,7 +537,11 @@ def is_lazy_standby_eligible(
         return False
     if not has_static_entries_preview(plugin_meta):
         return False
-    blocked = detect_standby_blocking_capabilities(plugin_id, plugin_meta)
+    blocked = [
+        reason
+        for reason in detect_standby_blocking_capabilities(plugin_id, plugin_meta)
+        if unreadable_source_blocks or reason != "source_unreadable"
+    ]
     if blocked:
         logger.debug(
             "Plugin '{}' excluded from standby/idle-freeze due to push-only capabilities: {}",
@@ -533,6 +550,35 @@ def is_lazy_standby_eligible(
         )
         return False
     return True
+
+
+def is_lazy_standby_eligible(
+    plugin_id: str,
+    plugin_meta: Mapping[str, Any],
+    *,
+    autostart_pending_ids: frozenset[str] | None = None,
+    autostart_store_readable: bool = True,
+    denied_ids: set[str] | frozenset[str] | None = None,
+    policy_snapshot: TenantPolicySnapshot | None = None,
+    policy_store: TenantPolicyStore | None = None,
+    manually_stopped: bool = False,
+    is_frozen: bool = False,
+) -> bool:
+    """Return True when ``plugin_id`` qualifies for opt-in ``standby`` status."""
+    return _may_start_by_itself(
+        plugin_id,
+        plugin_meta,
+        autostart_pending_ids=autostart_pending_ids,
+        autostart_store_readable=autostart_store_readable,
+        denied_ids=denied_ids,
+        manually_stopped=manually_stopped,
+        is_frozen=is_frozen,
+    ) and _qualifies_for_standby(
+        plugin_id,
+        plugin_meta,
+        policy_snapshot=policy_snapshot,
+        policy_store=policy_store,
+    )
 
 
 def _host_is_alive(host_obj: object) -> bool:
@@ -676,6 +722,7 @@ class LazyActivationService:
         self._can_freeze_timeout = max(0.5, float(can_freeze_timeout))
         self._wake_waiting_on: dict[str, dict[int, set[str]]] = {}
         self._warm_trigger_tasks: set[asyncio.Task[Any]] = set()
+        self._outgrown_starts: set[asyncio.Task[bool]] = set()
         self._sweep_task: asyncio.Task[None] | None = None
         self._sweep_stop: asyncio.Event | None = None
 
@@ -783,20 +830,69 @@ class LazyActivationService:
         denied_ids: set[str] | frozenset[str] | None = None,
         policy_snapshot: TenantPolicySnapshot | None = None,
     ) -> bool:
-        """Evaluate whether ``plugin_id`` is currently in ``standby`` from snapshots."""
+        """Evaluate whether ``plugin_id`` is currently in ``standby`` from snapshots.
+
+        A plugin already asleep stays in standby after it stops qualifying (an
+        upgrade added a panel, say): calls keep waking it until the sweep starts it.
+        """
         if running_plugin_ids is not None and plugin_id in running_plugin_ids:
             return False
-        return is_lazy_standby_eligible(
+        return _may_start_by_itself(
             plugin_id,
             plugin_meta,
             autostart_pending_ids=autostart_pending_ids,
             autostart_store_readable=autostart_store_readable,
             denied_ids=denied_ids,
-            policy_snapshot=policy_snapshot,
-            policy_store=self._policy_store,
             manually_stopped=self.is_manually_stopped(plugin_id),
             is_frozen=state.is_plugin_frozen(plugin_id),
+        ) and (
+            self._registry.awaits_wake(plugin_id)
+            or _qualifies_for_standby(
+                plugin_id,
+                plugin_meta,
+                policy_snapshot=policy_snapshot,
+                policy_store=self._policy_store,
+            )
         )
+
+    def _outgrown_standby_ids_sync(self, plugin_ids: Sequence[str] | None = None) -> list[str]:
+        """Return plugins that are still asleep although they no longer qualify for standby."""
+        try:
+            snap = self.policy_store.policy_snapshot()
+        except Exception:
+            # The user may have chosen on demand there over the manifest, so
+            # nothing is known to have outgrown standby. The next sweep asks again.
+            return []
+        plugins_map, _ = _snapshot_plugins_and_hosts_sync()
+        target_ids = [
+            pid
+            for pid in (plugins_map if plugin_ids is None else plugin_ids)
+            if pid in plugins_map and self._registry.awaits_wake(pid)
+        ]
+        if not target_ids:
+            return []
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+        denied_ids = _get_denied_plugin_ids(target_ids)
+        return [
+            pid
+            for pid in target_ids
+            if self.is_standby_for_meta(
+                pid,
+                plugins_map[pid],
+                autostart_pending_ids=autostart_pending,
+                autostart_store_readable=autostart_readable,
+                denied_ids=denied_ids,
+                policy_snapshot=snap,
+            )
+            and not _qualifies_for_standby(
+                pid,
+                plugins_map[pid],
+                policy_snapshot=snap,
+                policy_store=self._policy_store,
+                # Shows nothing new about the plugin, and may be over in a moment.
+                unreadable_source_blocks=False,
+            )
+        ]
 
     def is_standby_sync(
         self,
@@ -812,16 +908,19 @@ class LazyActivationService:
         if host is not None and _host_is_alive(host):
             if not (allow_freezing_host and bool(getattr(host, "is_freezing", False))):
                 return False
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
         result = self.is_standby_for_meta(
             plugin_id,
             meta,
+            autostart_pending_ids=autostart_pending,
+            autostart_store_readable=autostart_readable,
             policy_snapshot=policy_snapshot,
         )
         mark_standby = getattr(self._registry, "mark_standby_plugins", None)
         if callable(mark_standby):
             if result:
                 mark_standby((plugin_id,))
-            else:
+            elif autostart_readable:
                 mark_standby((), demote_ids=(plugin_id,))
         return result
 
@@ -831,7 +930,11 @@ class LazyActivationService:
         *,
         policy_snapshot: TenantPolicySnapshot | None = None,
     ) -> None:
-        """Reconcile ``STANDBY`` / ``REGISTERED`` lifecycle states from effective activation config."""
+        """Reconcile ``STANDBY`` / ``REGISTERED`` lifecycle states from effective activation config.
+
+        Unreadable approvals keep every plugin from starting but end nobody's standby:
+        a plugin that outgrew it meanwhile would never be started afterwards.
+        """
         mark_standby = getattr(self._registry, "mark_standby_plugins", None)
         if not callable(mark_standby):
             return
@@ -864,7 +967,7 @@ class LazyActivationService:
                 policy_snapshot=snap,
             ):
                 standby_ids.append(pid)
-            else:
+            elif autostart_readable:
                 demote_ids.append(pid)
         if standby_ids or demote_ids:
             mark_standby(standby_ids, demote_ids=demote_ids)
@@ -1606,7 +1709,22 @@ class LazyActivationService:
                         expected_wake_generation=wake_gen_before,
                     )
 
-        # 2. Scan running opt-in on_demand plugins for idle freeze off-loop so
+        # 2. Start sleeping plugins that no longer qualify for standby. Startup
+        # autostart skipped them only because they did, and it does not run again.
+        for pid in await asyncio.to_thread(self._outgrown_standby_ids_sync):
+            # Shielded, so stopping the sweep at shutdown does not wait for the start.
+            start = asyncio.create_task(self._start_outgrown_plugin(pid), name=f"outgrown_start:{pid}")
+            self._outgrown_starts.add(start)
+            start.add_done_callback(self._outgrown_starts.discard)
+            try:
+                if await asyncio.shield(start):
+                    woken.append(pid)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Failed to start plugin '{}' that outgrew standby: {}", pid, exc)
+
+        # 3. Scan running opt-in on_demand plugins for idle freeze off-loop so
         # directory walks and AST capability checks never block the event loop.
         def _collect_idle_freeze_candidates_sync() -> list[tuple[str, Any, float]]:
             try:
@@ -1726,6 +1844,33 @@ class LazyActivationService:
             pass
 
         return {"woken": woken, "frozen": frozen, "vetoed": vetoed}
+
+    @serialized_plugin_operation
+    async def _start_outgrown_plugin(self, plugin_id: str) -> bool:
+        """Start one sleeping plugin that stopped qualifying for standby, once.
+
+        Asks again under the operation lock and keeps it until the plugin runs: an
+        upgrade may have rolled back meanwhile, or the user changed the setting back.
+        """
+        from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+
+        if not await asyncio.to_thread(self._outgrown_standby_ids_sync, (plugin_id,)):
+            return False
+        logger.info("Starting plugin '{}': it no longer qualifies for standby", plugin_id)
+        try:
+            await PluginLifecycleService().start_standby_plugin(
+                plugin_id,
+                expected_stop_generation=self.get_stop_generation(plugin_id),
+            )
+        except Exception:
+            # As with startup autostart, a failed start is not retried: a plugin
+            # still marked asleep here would be started again by every sweep. One no
+            # longer due was refused, for example because approvals became unreadable.
+            if await asyncio.to_thread(self._outgrown_standby_ids_sync, (plugin_id,)):
+                await asyncio.to_thread(self._registry.mark_standby_plugins, (), demote_ids=(plugin_id,))
+            raise
+        self.record_standby_wake_completed(plugin_id)
+        return True
 
     @serialized_plugin_operation
     async def _freeze_idle_plugin(

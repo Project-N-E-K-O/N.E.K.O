@@ -204,7 +204,8 @@ async function createWeb5Harness(t, options = {}) {
 
   const dom = new JSDOM(
     `<!doctype html><head><style>
-      .neko-minimized-message-frame { padding: 12px 0; border: 1px solid; --message-max-block-size: 280px; }
+      .neko-minimized-message-frame { --message-max-block-size: 280px; }
+      .neko-minimized-card { padding: 12px 0; border: 1px solid; }
       .neko-minimized-message-frame button { margin: 0; }
     </style></head><body class="${web ? '' : 'electron-chat-window neko-electron-runtime'}">${OVERLAY_HTML}</body>`,
     { url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true },
@@ -2115,7 +2116,7 @@ test('PR #4945 review R6: visibilitychange retries deferred shrink, rejected pre
   await busyPage.hoverBall();
   assert.equal(busyPage.isOpen(), false, 'busy preview-room must not open preview');
   assert.deepEqual(busyPage.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed', 'preview-room']);
-  assert.equal(busyPage.state.bounds.height, 411);
+  assert.equal(busyPage.state.bounds.height, 571);
 
   // Next visible non-drag snapshot still triggers deferred preview-closed shrink!
   busyPage.pushSnapshot({

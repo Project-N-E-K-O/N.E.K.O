@@ -69,9 +69,16 @@ test('a face that is still loading gets only the text; the large face in the det
 
 test('every part of the empty photo is coloured by the stylesheet, and two photos do not share gradient ids', () => {
     const window = {};
+    const prepended = [];
     vm.runInNewContext(read('static/js/character_card_manager/empty-photo.js'), {
-        window, document: { createElement: () => ({ setAttribute() {}, innerHTML: '' }) },
+        window,
+        document: {
+            createElement: () => ({ setAttribute() {}, innerHTML: '' }),
+            getElementById: (id) => (id === 'character-card-cover-placeholder' ? { prepend: (node) => prepended.push(node) } : null),
+        },
     });
+    assert.equal(prepended.length, 1, 'the sidebar cover frame gets its own photo as soon as the page loads');
+    assert.match(read('templates/character_card_manager.html'), /id="character-card-cover-placeholder"/);
     const [first, second] = [window.createEmptyPhoto().innerHTML, window.createEmptyPhoto().innerHTML];
     const css = read('static/css/character_card_manager.css');
     for (const name of new Set(first.match(/ep-[a-z-]+(?=")/g))) {
