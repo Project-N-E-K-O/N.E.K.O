@@ -62,6 +62,9 @@ def environment(tmp_path, mode, directory="", name=""):
             "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "321", "GITHUB_RUN_ATTEMPT": "2",
             "NEKO_REPOSITORY": "Project-N-E-K-O/N.E.K.O", "NEKO_REF": "main", "NEKO_COMMIT": "b" * 40,
             "PLUGIN_TESTS_NEKO_COMMIT": "b" * 40,
+            # `check -r` runs the plugin's tests: keep that pytest from scanning the shared temp
+            # directory above, where other workers' build directories vanish while it looks.
+            "PYTEST_ADDOPTS": f"--confcutdir={shlex.quote(tmp_path.as_posix())}",
             "PYTHONPATH": str(ROOT), "PYTHONUTF8": "1"}
 
 
@@ -417,9 +420,16 @@ def test_plugin_owned_invalid_tooling_is_preserved_and_still_blocks_sdk_check(tm
     assert not (target / "market-evidence.json").exists()
 
 
-def _build_release_fixture(workspace: Path, *, vendor_files: dict[str, str] | None = None) -> tuple[dict[str, str], Path, Path]:
-    """Build a release package fixture plus release-build-output/ and mounted plugin/ tree."""
-    env = environment(workspace, "release")
+def _build_release_fixture(
+    workspace: Path,
+    *,
+    mode: str = "release",
+    vendor_files: dict[str, str] | None = None,
+    source_files: dict[str, str] | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[dict[str, str], Path, Path]:
+    """Build a checked package fixture plus <mode>-build-output/ and mounted plugin/ tree."""
+    env = {**environment(workspace, mode), **(extra_env or {})}
     neko = workspace / "neko"
     plugins = neko / "plugin/plugins"
     plugin_dir = plugins / "voice_bridge"
@@ -436,6 +446,11 @@ def _build_release_fixture(workspace: Path, *, vendor_files: dict[str, str] | No
             file_path = plugin_dir / "vendor" / rel_path
             file_path.parent.mkdir(parents=True, exist_ok=True)
             file_path.write_text(content, encoding="utf-8")
+    for rel_path, content in (source_files or {}).items():
+        (plugin_dir / rel_path).write_text(content, encoding="utf-8")
+    if "uv.lock" in (source_files or {}):
+        # As the build job's own sync step does before the check.
+        cli("sync", str(plugin_dir), "--clean", cwd=neko, env=env)
 
     target = neko / "plugin/neko_plugin_cli/target"
     checked = cli(
@@ -452,12 +467,14 @@ def _build_release_fixture(workspace: Path, *, vendor_files: dict[str, str] | No
     )
     assert "payload_hash_verified=True" in checked.stdout
 
-    release_output = workspace / "release-build-output"
+    release_output = workspace / f"{mode}-build-output"
     release_output.mkdir()
     package_path = release_output / "voice_bridge.neko-plugin"
     package_path.write_bytes((target / "voice_bridge.neko-plugin").read_bytes())
-    (release_output / "voice_bridge.market-release-check.txt").write_text(checked.stdout, encoding="utf-8")
-    return {**env, "MARKET_PACKAGE_NAME": "voice_bridge.neko-plugin"}, plugin_dir, release_output
+    report_name = "voice_bridge.market-release-check.txt" if mode == "release" else "voice_bridge.check-release.txt"
+    (release_output / report_name).write_text(checked.stdout, encoding="utf-8")
+    env.update(MARKET_PACKAGE_NAME="voice_bridge.neko-plugin", MARKET_PLUGIN_VERSION="0.7.1")
+    return env, plugin_dir, release_output
 
 
 def test_plugin_tests_restores_exact_release_vendor_payload_and_replaces_stale_vendor(tmp_path):
@@ -645,50 +662,148 @@ def test_verify_workflow_restores_vendor_and_writes_evidence_on_branch_ref(tmp_p
     assert "ref_name" not in evidence
 
 
-def test_verify_workflow_flags_uv_lock_sync_only_when_package_omits_vendor(tmp_path):
-    """Verify plugin-tests signals lock sync when a uv.lock package ships without vendor/."""
-    base_env = {
-        **environment(tmp_path, "verify"),
-        "GITHUB_REF_TYPE": "branch",
-        "GITHUB_REF_NAME": "main",
-    }
-    for case_name, with_lock, with_reqs, expect_sync in (
-        ("lock-only", True, False, "1"),
-        ("lock-with-reqs", True, True, "0"),
-        ("vendored-no-lock", False, False, "0"),
+@pytest.mark.parametrize("mode", ["verify", "release"])
+def test_workflow_flags_uv_lock_sync_only_when_package_omits_vendor(tmp_path, mode):
+    """Plugin-tests signals lock sync when a uv.lock package ships without vendor/."""
+    vendored = {"demo_pkg/__init__.py": "V = 1\n"}
+    for case_name, vendor_files, with_lock, with_reqs, expect_sync in (
+        ("lock-only", None, True, False, "1"),
+        ("lock-with-reqs", None, True, True, "0"),
+        ("vendored-no-lock", vendored, False, False, "0"),
+        ("vendored-with-lock", vendored, True, False, "0"),
     ):
         case_dir = tmp_path / case_name
         case_dir.mkdir()
-        env, plugin_dir, build_out = _build_release_fixture(
-            case_dir,
-            vendor_files=None if with_lock else {"demo_pkg/__init__.py": "V = 1\n"},
-        )
-        env = {
-            **base_env,
-            "MARKET_PACKAGE_NAME": env["MARKET_PACKAGE_NAME"],
-            "MARKET_PLUGIN_VERSION": "0.7.1",
-            "GITHUB_OUTPUT": str(case_dir / "github-output"),
-        }
-        verify_out = case_dir / "verify-build-output"
-        verify_out.mkdir()
-        pkg = verify_out / "voice_bridge.neko-plugin"
-        src_pkg = build_out / "voice_bridge.neko-plugin"
-        if with_lock:
-            with zipfile.ZipFile(src_pkg, "r") as src_zip, zipfile.ZipFile(pkg, "w") as dst_zip:
-                for item in src_zip.infolist():
-                    dst_zip.writestr(item, src_zip.read(item.filename))
-                dst_zip.writestr("payload/plugins/voice_bridge/uv.lock", b"version = 1\n")
-                if with_reqs:
-                    dst_zip.writestr("payload/plugins/voice_bridge/requirements.txt", b"requests==2.32.3\n")
-        else:
-            pkg.write_bytes(src_pkg.read_bytes())
-        report_text = (build_out / "voice_bridge.market-release-check.txt").read_text(encoding="utf-8")
+        env, plugin_dir, build_out = _build_release_fixture(case_dir, mode=mode, vendor_files=vendor_files)
+        if mode == "verify":
+            env.update(GITHUB_REF_TYPE="branch", GITHUB_REF_NAME="main")
+        pkg = build_out / "voice_bridge.neko-plugin"
+        with zipfile.ZipFile(pkg, "a") as archive:
+            if with_lock:
+                archive.writestr("payload/plugins/voice_bridge/uv.lock", b"version = 1\n")
+            if with_reqs:
+                archive.writestr("payload/plugins/voice_bridge/requirements.txt", b"requests==2.32.3\n")
+        report = next(build_out.glob("*.txt"))
         new_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
-        report_text = re.sub(r"package_sha256=[0-9a-f]{64}", f"package_sha256={new_sha}", report_text)
-        (verify_out / "voice_bridge.check-release.txt").write_text(report_text, encoding="utf-8")
+        report.write_text(
+            re.sub(r"package_sha256=[0-9a-f]{64}", f"package_sha256={new_sha}", report.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
 
-        res = execute("verify", "Restore verify vendor payload", case_dir, env, "plugin-tests")
+        res = execute(mode, f"Restore {mode} vendor payload", case_dir, env, "plugin-tests")
         assert res.returncode == 0, res.stderr
         outputs = dict(line.split("=", 1) for line in (case_dir / "github-output").read_text(encoding="utf-8").splitlines())
-        assert outputs["needs-lock-sync"] == expect_sync
-        assert (plugin_dir / "plugin.toml").is_file()
+        assert outputs["needs-lock-sync"] == expect_sync, case_name
+        assert (plugin_dir / "vendor").exists() is bool(vendor_files), case_name
+
+
+_DEPENDENCY = "neko-market-demo-dep"
+_DEPENDENCY_METADATA = f"Metadata-Version: 2.1\nName: {_DEPENDENCY}\nVersion: 1.0.0\n"
+_DEPENDENT_PYPROJECT = (
+    '[project]\nname = "voice_bridge"\nversion = "0.7.1"\nrequires-python = ">=3.11"\n'
+    f'dependencies = ["{_DEPENDENCY}==1.0.0"]\n'
+)
+
+
+def _locked_dependency(root: Path) -> tuple[str, dict[str, str]]:
+    """The dependency's uv.lock, and an environment where uv finds its wheel in a local index, offline."""
+    module = _DEPENDENCY.replace("-", "_")
+    wheel = root / "index" / _DEPENDENCY / f"{module}-1.0.0-py3-none-any.whl"
+    wheel.parent.mkdir(parents=True)
+    info = f"{module}-1.0.0.dist-info"
+    members = {
+        f"{module}.py": "SOURCE = 'lock'\n",
+        f"{info}/METADATA": _DEPENDENCY_METADATA,
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    members[f"{info}/RECORD"] = "".join(f"{name},,\n" for name in (*members, f"{info}/RECORD"))
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    (wheel.parent / "index.html").write_text(
+        f'<!DOCTYPE html><a href="{wheel.name}#sha256={digest}">{wheel.name}</a>\n', encoding="utf-8",
+    )
+    lock = f"""version = 1
+requires-python = ">=3.11"
+
+[[package]]
+name = "{_DEPENDENCY}"
+version = "1.0.0"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [
+    {{ url = "https://files.pythonhosted.org/packages/{wheel.name}", hash = "sha256:{digest}", size = {wheel.stat().st_size} }},
+]
+
+[[package]]
+name = "voice-bridge"
+version = "0.7.1"
+source = {{ virtual = "." }}
+dependencies = [
+    {{ name = "{_DEPENDENCY}" }},
+]
+
+[package.metadata]
+requires-dist = [{{ name = "{_DEPENDENCY}", specifier = "==1.0.0" }}]
+"""
+    return lock, {"UV_DEFAULT_INDEX": (root / "index").as_uri(), "UV_CACHE_DIR": str(root / "uv-cache"), "UV_OFFLINE": "1"}
+
+
+def _run_steps_after_restore(mode, workspace, env, plugin_dir):
+    """Run what plugin-tests runs once vendor/ is restored, honouring each step's ``if``."""
+    steps = steps_of(mode, "plugin-tests")
+    restore = next(index for index, step in enumerate(steps) if step["name"] == f"Restore {mode} vendor payload")
+    ran = []
+    for step in steps[restore + 1:]:
+        if "if" in step:
+            written = (workspace / "github-output").read_text(encoding="utf-8").splitlines()
+            outputs = dict(line.split("=", 1) for line in written)
+            condition = re.fullmatch(r"steps\.([\w-]+)\.outputs\.([\w-]+) == '([^']*)'", step["if"])
+            assert condition is not None and condition[1] == steps[restore]["id"], step["if"]
+            if outputs[condition[2]] != condition[3]:
+                continue
+        # The same command line, on this interpreter and the fixture's plugin tree.
+        command = [Template(token).substitute(env, PLUGIN_ID=str(plugin_dir)) for token in shlex.split(step["run"])]
+        command = [sys.executable, *command[command.index("python") + 1:]]
+        if "check" in command:
+            command += ["--plugins-root", str(plugin_dir.parent), "-t", str(workspace / "plugin-tests-target")]
+        result = subprocess.run(command, cwd=workspace / step["working-directory"], env=env,
+                                capture_output=True, text=True, encoding="utf-8", timeout=120)
+        assert result.returncode == 0, f"{step['name']}: {result.stdout}{result.stderr}"
+        ran.append(step["name"])
+    return ran
+
+
+@pytest.mark.parametrize("mode", ["verify", "release"])
+@pytest.mark.parametrize("locked", [True, False], ids=["locked", "vendored"])
+def test_plugin_tests_pass_for_a_plugin_with_external_dependencies(tmp_path, mode, locked):
+    """A locked plugin's package has no vendor/ to restore; its tests still need the dependencies."""
+    module = _DEPENDENCY.replace("-", "_")
+    lock, uv_env = _locked_dependency(tmp_path)
+    env, plugin_dir, build_output = _build_release_fixture(
+        tmp_path,
+        mode=mode,
+        source_files={"pyproject.toml": _DEPENDENT_PYPROJECT, **({"uv.lock": lock} if locked else {})},
+        vendor_files=None if locked else {
+            f"{module}.py": "SOURCE = 'package'\n",
+            f"{module}-1.0.0.dist-info/METADATA": _DEPENDENCY_METADATA,
+        },
+        extra_env=uv_env,
+    )
+    with zipfile.ZipFile(build_output / "voice_bridge.neko-plugin") as archive:
+        payload = {name.removeprefix("payload/plugins/voice_bridge/") for name in archive.namelist()}
+    assert ("uv.lock" in payload) is locked
+    assert any(name.startswith("vendor/") for name in payload) is not locked
+    # plugin-tests mounts a fresh checkout: nothing the build job synced is there.
+    shutil.rmtree(plugin_dir / "vendor")
+    handed_over = {path.name: path.read_bytes() for path in build_output.iterdir()}
+
+    restored = execute(mode, f"Restore {mode} vendor payload", tmp_path, env, "plugin-tests")
+    assert restored.returncode == 0, restored.stderr
+    ran = _run_steps_after_restore(mode, tmp_path, env, plugin_dir)
+
+    assert ran == [*(["Restore locked test dependencies"] if locked else []), "Run plugin tests"]
+    installed = (plugin_dir / "vendor" / f"{module}.py").read_text(encoding="utf-8")
+    assert installed == ("SOURCE = 'lock'\n" if locked else "SOURCE = 'package'\n")
+    # Installing for the tests never touches the package that gets signed.
+    assert {path.name: path.read_bytes() for path in build_output.iterdir()} == handed_over
