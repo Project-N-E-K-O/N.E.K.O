@@ -27,7 +27,7 @@ from websockets import exceptions as web_exceptions
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
-from main_logic.turn_context import with_task_note
+from main_logic.turn_context import retract_notices_on_record, with_task_note
 from main_logic.music_context import bind_listening_packet, reset_listening_packet
 from main_logic.session_state import (
     ProactivePhase,
@@ -1731,6 +1731,8 @@ class StreamingMixin:
                                 )
                                 if _noted_context is not None:
                                     stream_text_kwargs["turn_context"] = _noted_context
+                            if retract_notices_on_record(self.session, self.pending_agent_callbacks):
+                                self._purge_undeliverable_callbacks()
                             # No await before the following call: this captures the actual client receiving this turn.
                             reply_turn.session = self.session
                             stream_owner = SessionIdentity.capture(self, reply_turn.session)

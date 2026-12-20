@@ -435,29 +435,52 @@ async def test_the_notice_is_queued_and_says_whether_the_task_is_on_record(monke
     assert [callback.get("filed_task_key") for callback in told] == ["1:abc" if recorded else None]
 
 
-@pytest.mark.parametrize("session_now, told", [("same", False), ("replaced", True)])
-async def test_the_notice_goes_only_to_a_session_that_does_not_show_the_record(monkeypatch, session_now, told):
+@pytest.mark.parametrize("session_now", ["same", "replaced", "replaced_before_sending"])
+async def test_the_notice_goes_only_to_a_session_that_does_not_show_the_record(monkeypatch, session_now):
     from main_logic import core as core_module
+
+    def ready(session):
+        session._pending_images = []
+        session.update_max_response_length = lambda *_args, **_kwargs: None
+        # The turn reaches the history, or what was taken for it is queued again.
+        session.stream_text = AsyncMock(
+            side_effect=lambda _text, *, on_turn_committed=None, **_kwargs: on_turn_committed and on_turn_committed(),
+        )
+        return session
+
+    def told(session):
+        return session.stream_text.await_args.kwargs["system_prefix"] or ""
 
     recording = _manager(_session("好，这就调。"))
     key = await _say(recording, "音量调小点")
     assert recording.record_filed_task(_filed(key)) is True
-    session = recording.session if session_now == "same" else _session("在呢。")
-    assert session.shows_filed_task(key) is not told
-    session._pending_images = []
-    session.update_max_response_length = lambda *_args, **_kwargs: None
-    session.stream_text = AsyncMock()
-    manager = _entry_manager(session)
+    shows, other = ready(recording.session), ready(_session("在呢。"))
+    assert (shows.shows_filed_task(key), other.shows_filed_task(key)) == (True, False)
+    manager = _entry_manager(other if session_now == "replaced" else shows)
     monkeypatch.setattr(core_module, "dispatch_text_user_message", lambda *_: None)
     for text, name in (("替你派发了", key), ("另一条通知", None)):
         manager.enqueue_agent_callback({
             "origin": "event", "source_kind": "system", "channel": "nekopower", "status": "completed",
             "summary": text, "delivery_mode": "passive", **({"filed_task_key": name} if name else {}),
         })
+    if session_now == "replaced_before_sending":
+        async def swap(_text):
+            # One of the waits between taking the queue and handing the turn over.
+            manager.session = other
+            return False
+        manager._focus_inline_decision = swap
     await manager._process_stream_data_internal({"input_type": "text", "data": "在吗"})
 
-    prefix = session.stream_text.await_args.kwargs["system_prefix"]
-    assert ("替你派发了" in prefix) is told and "另一条通知" in prefix
+    if session_now == "replaced":
+        assert "替你派发了" in told(other) and "另一条通知" in told(other)
+    elif session_now == "same":
+        assert "替你派发了" not in told(shows) and "另一条通知" in told(shows)
+    else:
+        assert "替你派发了" not in told(other) and "另一条通知" in told(other)
+        # Not told this time, but not lost either: the next turn brings it.
+        await manager._process_stream_data_internal({"input_type": "text", "data": "还在吗"})
+        assert "替你派发了" in told(other)
+    assert manager.pending_agent_callbacks == []
 
 
 async def test_what_a_plugin_says_is_never_taken_for_a_filed_task(monkeypatch):

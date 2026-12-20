@@ -370,16 +370,24 @@ def with_task_note(manager, turn_context, session, user_text, *, speech_id=None)
     )
 
 
-def retract_notices_on_record(session, callbacks) -> None:
-    """Retract the queued notice of a filed task that ``session`` shows in the
-    reply she agreed in. Asked when a text turn takes the queue, so a session
-    that replaced the one it was recorded in still gets the notice."""
-    if not isinstance(session, OmniOfflineClient):
-        return
-    for callback in callbacks or ():
-        key = callback.get("filed_task_key") if isinstance(callback, dict) else None
-        if key and session.shows_filed_task(key):
-            callback[DELIVERY_RETRACTED_KEY] = True
+def notice_is_on_record(session, callback) -> bool:
+    """Whether ``callback`` tells of a filed task that ``session`` shows in the
+    reply she agreed in already."""
+    key = callback.get("filed_task_key") if isinstance(callback, dict) else None
+    return bool(key) and isinstance(session, OmniOfflineClient) and session.shows_filed_task(key)
+
+
+def retract_notices_on_record(session, callbacks) -> bool:
+    """Retract the queued notices ``session`` has no need of; whether there was one.
+
+    Only for the session a text turn is being handed to, at that very moment: a
+    turn that takes the queue just leaves them there, as the session may still
+    be replaced before it is sent, and the new one shows no record.
+    """
+    on_record = [callback for callback in callbacks or () if notice_is_on_record(session, callback)]
+    for callback in on_record:
+        callback[DELIVERY_RETRACTED_KEY] = True
+    return bool(on_record)
 
 
 def describe(results: dict[str, dict | None], context: TurnContext | None) -> str:
