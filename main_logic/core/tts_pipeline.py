@@ -556,8 +556,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
         audio_emitted = bool(getattr(host, "_tts_replay_audio_emitted", False))
         held_text = ""
         if audio_emitted:
-            # What is replayed below is text already stripped. The stripper starts afresh, so it gets what it was
-            # still holding: otherwise it would read the rest of a code block, or take its end for a new one.
+            # What is replayed below is text already stripped. The stripper starts afresh, so it is told about a code
+            # block that is under way: otherwise it would read the rest of it, or take its end for a new one.
             if pending_chunks or not replay_done:
                 held_text = getattr(getattr(host, "_tts_markdown_stripper", None), "held", "")
             if getattr(host, "_tts_replay_progress_supported", False):

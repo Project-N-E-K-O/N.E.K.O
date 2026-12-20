@@ -736,8 +736,14 @@ class TtsMarkdownStripper:
 
     @property
     def held(self) -> str:
-        """What puts a fresh stripper where this one is: text fed but not emitted, after the fence it is inside of."""
-        return f"\n{self._fence}\n{self._pending}" if self._fence else self._pending
+        """What tells a fresh stripper about the code block this one is inside of, or may be about to enter.
+
+        Other text it holds back is left out: an aside in brackets may have begun
+        before it, which only the bracket stripper after this one knows.
+        """
+        if self._fence:
+            return f"\n{self._fence}\n{self._pending}"
+        return self._pending[self._fence_hold(self._pending):]
 
     def feed(self, chunk: str) -> str:
         """Feed a new chunk and return stripped text currently safe to emit."""

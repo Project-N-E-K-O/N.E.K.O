@@ -994,6 +994,8 @@ def test_fallback_skips_complete_replay_after_audio_reached_playback(monkeypatch
     ("Here it is.\n~~~js\nx = 1\n~~~", "\n~~~\n~~~", "\nRun it."),
     ("Here it is.\n~~~js", "~~~js", "\ny = 2\n~~~\nRun it."),
     ("Here it is.\n", "", "Run it."),
+    # Held back, but nothing to do with code: it may be part of an aside that is not to be read.
+    ("Here it is.\n（=aside **=aside", "", "Run it."),
 ])
 def test_fallback_hands_over_what_the_stripper_was_holding(monkeypatch, progress, said, held, rest):
     """The replacement provider must not read the rest of the code, nor take its closing fence for a new one."""
