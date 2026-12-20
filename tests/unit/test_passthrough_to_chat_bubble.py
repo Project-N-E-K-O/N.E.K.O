@@ -801,6 +801,9 @@ _FROM_FOO = {"kind": "plugin", "id": "foo", "name": "Foo Plugin"}
         ({"visibility": None}, [None]),
         # A task result has its own row in the task HUD.
         ({"event_type": "task_result"}, [None]),
+        # Written with the old delivery="silent" / reply=False: the status line only, as before.
+        ({"legacy_silent": True}, [None]),
+        ({"legacy_silent": "yes"}, [_FROM_FOO]),
         ({"visibility": ["chat"]}, []),
         # What NekoPower says of itself, by topic.
         (

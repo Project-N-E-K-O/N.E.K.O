@@ -72,9 +72,10 @@ The older parameters (`message_type`, `content`, `binary_data`, `delivery`, `rep
 
 Use `"chat"` for everything the user must see: a line in the HUD is gone after a few seconds. Both need her page, the window that shows her, to be open at that moment. Otherwise the text is lost.
 
-Five things to know about the line in the HUD:
+Six things to know about the line in the HUD:
 
 - It is for text the user can see nowhere else. If you also pass `"chat"`, or use `ai_behavior="respond"`, no line appears. The text then only reaches the status line of the small panel behind the **NekoPower** button.
+- The old `delivery="silent"` and `reply=False` make no line appear either: the text only reaches that status line, as it always did. Pass `visibility=["hud"], ai_behavior="blind"` for the line.
 - Keep it short. While the HUD is folded, at most the first 8 lines show. The user sees the whole text by opening the HUD.
 - Only your newest text counts. A push that arrives while your previous line is showing waits for it to end, and replaces any other that waits.
 - Your plugin can make the line pop up three times a minute at most. After that, the newest text waits.
