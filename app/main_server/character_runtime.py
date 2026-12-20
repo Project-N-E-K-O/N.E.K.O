@@ -1982,6 +1982,12 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                 lanlan,
             )
             return
+        if event_type == "proactive_message" and event.get("channel") == "nekopower" and event.get("filed_task"):
+            # A task filed for her after she agreed to it out loud. Shown in
+            # the turn she agreed in, it needs no notice in her next one.
+            if mgr.record_filed_task(event["filed_task"]):
+                logger.info("[EventBus] filed task recorded in its turn (lanlan=%s)", lanlan)
+                return
         if event_type in ("task_result", "proactive_message"):
             raw_text = event.get("text") or ""
             # Why: the chat render must preserve verbatim whitespace (the

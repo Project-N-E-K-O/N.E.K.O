@@ -27,6 +27,7 @@ from websockets import exceptions as web_exceptions
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.turn_context import with_task_note
 from main_logic.music_context import bind_listening_packet, reset_listening_packet
 from main_logic.session_state import (
     ProactivePhase,
@@ -1722,6 +1723,14 @@ class StreamingMixin:
                                 and self.current_speech_id == new_user_sid
                             ):
                                 expression.attach(stream_text_kwargs, role_reader)
+                            if not is_sticker_msg and is_chat_input_source(message_source):
+                                # Last, for the session that really takes this turn.
+                                _noted_context = with_task_note(
+                                    self, stream_text_kwargs.get("turn_context"), self.session,
+                                    record_data, speech_id=new_user_sid,
+                                )
+                                if _noted_context is not None:
+                                    stream_text_kwargs["turn_context"] = _noted_context
                             # No await before the following call: this captures the actual client receiving this turn.
                             reply_turn.session = self.session
                             stream_owner = SessionIdentity.capture(self, reply_turn.session)

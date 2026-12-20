@@ -891,6 +891,7 @@ class Reporter:
         text: str,
         delivery_mode: str = "proactive",
         commission: Commission | None = None,
+        filed_task: dict[str, str] | None = None,
     ) -> int:
         """Report what the turn check found: something she said does not match what was done.
 
@@ -899,6 +900,10 @@ class Reporter:
         (the same, right after an answer told her what is done), ``filed`` (she
         agreed; it was dispatched for her) or ``promised_failed`` (she agreed;
         it could not be dispatched).
+
+        ``filed_task`` (``turn_key``, ``task``, ``receipt``) comes with a task
+        handed over for her. Main puts it into the turn it belongs to if that
+        turn is still there, and tells her by this notice if it is not.
         """
         payload = {
             "lanlan_name": lanlan_name,
@@ -909,6 +914,8 @@ class Reporter:
             "text": text,
             "delivery_mode": delivery_mode,
         }
+        if filed_task:
+            payload["filed_task"] = dict(filed_task)
         return await self._add(commission, KIND_CORRECTION, payload)
 
     async def builtin_turn_check(

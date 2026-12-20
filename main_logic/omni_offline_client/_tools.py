@@ -172,12 +172,13 @@ class _ToolingMixin(_TurnContextMixin):
         Before all of this, the session's resident turn context (knowledge
         kept beside the history, ``_turn_context``) goes back right after the
         user messages it answered, so every request of the session carries it
-        at the same place.
+        at the same place. A reply she agreed to something in, and whose
+        task was then filed for her, goes out with that call and its receipt.
         """
         if isinstance(instruction, TurnContext):
             instruction = instruction.request_ephemeral()
         context_ids = self._turn_context_message_ids(instruction)
-        messages = self._with_resident_context(messages)
+        messages = self._with_filed_tasks(self._with_resident_context(messages))
         if instruction is not None:
             messages = self._with_instruction(messages, instruction, own_rounds)
         # The synthetic context blocks are not the user's turn: the screen

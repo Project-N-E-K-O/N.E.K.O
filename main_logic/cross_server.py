@@ -2476,7 +2476,8 @@ async def run_sync_connector(
                                                     conversation_id=turn_conversation_id or uuid.uuid4().hex,
                                                     language=_current_analyze_language(),
                                                     settings_write_generation=turn_settings_write_generation,
-                                                    # Only a turn without a toolkit call may get a builtin follow-up.
+                                                    # Only a turn without a toolkit call may get a builtin follow-up,
+                                                    # or a task filed for her put back into it.
                                                     user_turn_serial=None if turn_toolkit_called else turn_user_serial,
                                                 )
                                                 if sent:

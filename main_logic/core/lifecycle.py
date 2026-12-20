@@ -30,6 +30,7 @@ from websockets import exceptions as web_exceptions
 from fastapi import WebSocket
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.turn_context import with_task_note
 from main_logic.session_state import (
     rotate_manager_speech_id,
     session_reply_in_progress,
@@ -1182,6 +1183,11 @@ class LifecycleMixin:
                         or self.session is not current
                     ):
                         return False
+                    noted_context = with_task_note(
+                        self, context_kwargs.get('turn_context'), current, turn.transcript,
+                    )
+                    if noted_context is not None:
+                        context_kwargs = {'turn_context': noted_context}
                     # Screen consent revoked since the freeze: only the user's
                     # own screenshots may go (None: none left, send as text).
                     sendable_turn = multimodal_turn_after_revocation(
@@ -1483,6 +1489,11 @@ class LifecycleMixin:
                     or self.session is not candidate
                 ):
                     return False
+                # Nothing was looked up for this session; it has its tools by now.
+                noted_context = with_task_note(self, None, candidate, turn.transcript)
+                context_kwargs = (
+                    {'turn_context': noted_context} if noted_context is not None else {}
+                )
                 # Screen consent revoked since the freeze: only the user's
                 # own screenshots may go (none left: send as text).
                 sendable_turn = multimodal_turn_after_revocation(
@@ -1516,6 +1527,7 @@ class LifecycleMixin:
                     delivered = await submit_text(
                         turn.transcript,
                         turn_id=turn.turn_id,
+                        **context_kwargs,
                     )
                     return delivered is not False
                 submit = getattr(candidate, 'submit_multimodal_turn', None)
@@ -1528,6 +1540,7 @@ class LifecycleMixin:
                     # As above: frame-bus channel labels travel with frames.
                     source=turn.source,
                     **multimodal_turn_attachment_kwargs(sendable_turn),
+                    **context_kwargs,
                 )
                 return delivered is not False
             finally:
