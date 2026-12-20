@@ -28,6 +28,20 @@ function createMessageHandlers(services: WebSocketServices, ensureWebSocketOpen:
 
 export type HandledEvent = keyof ReturnType<typeof createMessageHandlers>;
 
+// Wire names a frame may arrive under before the server registry adopts them.
+// Each one is routed into the existing handler of its registered name, so both
+// names share one processing path. Step 1 of retiring `gemini_response`: the
+// server still sends `gemini_response`; once the next desktop release reads
+// `assistant_response` too, the server switches to sending it (step 2) and the
+// registry and handler take the new name.
+export const WS_EVENT_ALIASES: Readonly<Record<string, HandledEvent>> = Object.freeze({
+    assistant_response: 'gemini_response',
+});
+
+export function resolveHandledEventType(type: string): string {
+    return Object.prototype.hasOwnProperty.call(WS_EVENT_ALIASES, type) ? WS_EVENT_ALIASES[type] : type;
+}
+
 export function createMessageDispatcher(
     services: WebSocketServices,
     ensureWebSocketOpen: (timeoutMs?: number) => Promise<void>,
@@ -117,10 +131,11 @@ export function createMessageDispatcher(
                     window.dispatchEvent(new CustomEvent('neko-visit-frame', { detail: response }));
                 } catch (_) { /* noop */ }
             }
-            if (Object.prototype.hasOwnProperty.call(handlers, response.type)) {
+            const handledType = resolveHandledEventType(response.type);
+            if (Object.prototype.hasOwnProperty.call(handlers, handledType)) {
                 // The discriminator and payload come from the same frame. Keep the
                 // dynamic lookup here, after checking the concrete handler table.
-                (handlers[response.type as HandledEvent] as WsEventHandler)(response, _thisSocket);
+                (handlers[handledType as HandledEvent] as WsEventHandler)(response, _thisSocket);
             }
         } catch (parseError) {
             console.error(window.t('console.messageProcessingFailed'), parseError);

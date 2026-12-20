@@ -44,7 +44,7 @@ async function exerciseResponse(body, options = {}) {
             proactiveChatInterval: 20, isRecording: !!options.voice, dom: {} };
         w.appConst = {};
         w.lanlan_config = { lanlan_name: 'Neko' };
-        w.realisticGeminiCurrentTurnId = options.lateTurn ? 'previous-turn' : body.turn_id;
+        w.assistantReplyCurrentTurnId = options.lateTurn ? 'previous-turn' : body.turn_id;
         let parts;
         let host = { appendMessage: message => messages.push(message), updateMessage() {} };
         if (options.realHost) {
@@ -86,7 +86,7 @@ async function exerciseResponse(body, options = {}) {
         assert.equal(!!calls[0].body.voice_mode, !!options.voice);
         // A late turn/host must not flush previously withheld raw attachments.
         w.reactChatWindowHost = host;
-        w.realisticGeminiCurrentTurnId = body.turn_id;
+        w.assistantReplyCurrentTurnId = body.turn_id;
         w.appProactive._flushProactiveAttachments(body.turn_id);
         for (const callback of timers.splice(0)) await callback();
         const displayed = parts ? parts.state.messages : messages;

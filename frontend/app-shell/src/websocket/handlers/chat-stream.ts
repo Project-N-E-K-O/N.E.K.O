@@ -11,6 +11,9 @@ export function createChatStreamHandlers(services: WebSocketServices) {
     } = services.assistant;
 
     return {
+        // 线上类型名仍叫 gemini_response，是历史名：它承载所有厂商的助手回复流，与
+        // Google Gemini 无关。分发器把 assistant_response 也路由到这里（见
+        // message-dispatcher.ts 的 WS_EVENT_ALIASES）；第二步后端改发 assistant_response。
         gemini_response(response) {
             // 串门期间普通会话可能已关闭，但邀请询问、自家猫娘台词、回家仪式语
             // 和复盘语都通过正式助手消息链路送达。仅按完整的服务端 mirror 身份
@@ -28,7 +31,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             var isTtsOnlyChunk = response.ui_enabled === false && response.tts_enabled === true;
             if (isTtsOnlyChunk) {
                 if (typeof window.appendMessage === 'function') {
-                    window.appendMessage(response.text, 'gemini', false, {
+                    window.appendMessage(response.text, 'assistant', false, {
                         ui_enabled: response.ui_enabled,
                         tts_enabled: response.tts_enabled,
                         tts_cutover: response.tts_cutover,
@@ -96,6 +99,10 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                     && S.assistantTurnAwaitingBubble
                     && (getRenderableAssistantChunkText(response.text)
                         || hasStructuredResponseBlocks)) {
+                // 来源标签 gemini_response_first_chunk / gemini_response_visible_bubble
+                // 这次值不变：桌面壳 forge-dropper 按字符串精确匹配这两个值决定能否掉落。
+                // 第二步（下一个桌面版本发出、壳两种都认之后）改成
+                // assistant_response_first_chunk / assistant_response_visible_bubble。
                 ensureAssistantTurnStarted(
                     'gemini_response_first_chunk',
                     response.turn_id,
@@ -108,7 +115,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                 if (hasStructuredResponseBlocks && !hasStreamRoutingMeta) {
                     createdVisibleBubble = window.appendMessage(
                         response.text,
-                        'gemini',
+                        'assistant',
                         isNewMessage,
                         { blocks: response.blocks }
                     ) === true;
@@ -123,12 +130,12 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                     if (Array.isArray(response.delivery_ids)) appendOpts.delivery_ids = response.delivery_ids;
                     createdVisibleBubble = window.appendMessage(
                         response.text,
-                        'gemini',
+                        'assistant',
                         isNewMessage,
                         appendOpts
                     ) === true;
                 } else {
-                    createdVisibleBubble = window.appendMessage(response.text, 'gemini', isNewMessage) === true;
+                    createdVisibleBubble = window.appendMessage(response.text, 'assistant', isNewMessage) === true;
                 }
             }
             if (createdVisibleBubble && response.request_id) {
@@ -141,6 +148,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                 }
             }
             if (!S.assistantTurnId && S.assistantTurnAwaitingBubble && createdVisibleBubble) {
+                // 值暂不改，原因同上面的 gemini_response_first_chunk。
                 ensureAssistantTurnStarted(
                     'gemini_response_visible_bubble',
                     response.turn_id,
@@ -149,7 +157,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                 );
             }
             if (response.turn_id) {
-                window.realisticGeminiCurrentTurnId = response.turn_id;
+                window.assistantReplyCurrentTurnId = response.turn_id;
                 // 如果有暂存的主动搭话附件，立即展示
                 if (window.appProactive && typeof window.appProactive._flushProactiveAttachments === 'function') {
                     window.appProactive._flushProactiveAttachments(response.turn_id);
@@ -215,7 +223,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.discardCurrentTurn === 'function') {
                 window.AssistantTurnPipeline.discardCurrentTurn();
             }
-            window.realisticGeminiCurrentTurnId = null;
+            window.assistantReplyCurrentTurnId = null;
 
             // 推进 epoch 并清空入站音频队列，防止在途 TTS blob 被消费播放
             S.incomingAudioEpoch += 1;

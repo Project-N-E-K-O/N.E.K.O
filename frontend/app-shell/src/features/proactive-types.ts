@@ -288,7 +288,7 @@ interface BrowserServices extends Partial<PublicScheduler>, Partial<Pick<ScreenA
     reactChatWindowHost?: AttachmentHost;
     __nekoMirrorChatAppend?(host: AttachmentHost, message: AttachmentMessage): void;
     _proactiveAttachmentBuffer?: Record<TurnId, { memes?: Attachment[]; links?: Attachment[] }>;
-    realisticGeminiCurrentTurnId?: TurnId;
+    assistantReplyCurrentTurnId?: TurnId;
     lanlan_config?: { lanlan_name?: string };
     _currentCatgirl?: string;
     currentCatgirl?: string;

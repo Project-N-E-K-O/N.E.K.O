@@ -211,7 +211,7 @@ test('role mirror: source cards cannot acquire a new author during the display d
         getIdentity: () => identity,
         isCurrent: origin => origin.uid === identity.uid && origin.identityEpoch === identity.identityEpoch,
     };
-    pet.window.realisticGeminiCurrentTurnId = 'fallback';
+    pet.window.assistantReplyCurrentTurnId = 'fallback';
     pet.window.reactChatWindowHost = { appendMessage: message => cards.push(message) };
     const schedule = () => {
         pet.window._proactiveAttachmentBuffer = { fallback: { links: [{ title: 'source' }] } };

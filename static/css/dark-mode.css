@@ -144,7 +144,7 @@ html #vrm-canvas {
   color: #ffffff;
 }
 
-[data-theme="dark"] .message.gemini {
+[data-theme="dark"] .message.assistant {
   background: rgba(42, 123, 196, 0.18);
   color: #e0e0e0;
 }

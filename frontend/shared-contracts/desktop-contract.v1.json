@@ -158,7 +158,7 @@
       "__nekoGetCompactInteractionGeometry",
       "__nekoIcebreakerBridgeReady",
       "checkAndToggleTaskHUD",
-      "createGeminiBubble",
+      "createAssistantBubble",
       "getSpeakerVolume",
       "handleHideMainUI",
       "handleShowMainUI",

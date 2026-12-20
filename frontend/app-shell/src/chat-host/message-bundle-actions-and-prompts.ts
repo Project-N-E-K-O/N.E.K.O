@@ -2272,7 +2272,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
 
         return new Promise<BubbleWait>(function (resolve) {
             function isDrained() {
-                var q = window._realisticGeminiQueue;
+                var q = window._assistantReplyQueue;
                 var processing = !!window._isProcessingRealisticQueue;
                 var queueEmpty = !Array.isArray(q) || q.length === 0;
                 return queueEmpty && !processing;
@@ -3437,7 +3437,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         var currentBubbles = new Map<string, LiveBubble>();
         var trackedBubbles = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getTurnBubbles === 'function')
             ? window.AssistantTurnPipeline.getTurnBubbles()
-            : (window.currentTurnGeminiBubbles || []);
+            : (window.currentTurnAssistantBubbles || []);
         trackedBubbles.forEach(function (bubble) {
             var id = bubble?.dataset?.reactChatMessageId;
             if (id) currentBubbles.set(id, bubble);
@@ -3933,7 +3933,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
         var bubble = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getActiveBubble === 'function')
             ? window.AssistantTurnPipeline.getActiveBubble()
-            : window.currentGeminiMessage;
+            : window.currentAssistantMessage;
         if (patch?.status === 'streaming' && Array.isArray(patch.blocks)
                 && bubble?.dataset?.reactChatMessageId === targetId && bubble.restoredHistoryBlocks) {
             // Text-only stream chunks leave attachments intact. An explicit block array replaces them.
