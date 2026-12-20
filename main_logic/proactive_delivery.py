@@ -45,9 +45,8 @@ WHICH cue and WHEN to hand one off, applying:
   ``text_end``), plus a min-gap. Only one batch is in flight at a time.
 * **Min-gap pacing** — never release within ``min_gap_s`` of the last
   playback end (anti-flood).
-* **Preemption / staleness** — when the gate opens the current highest
-  priority cue wins the slot; a cue that has waited longer than ``ttl_s``
-  is dropped rather than spoken stale.
+* **Preemption / staleness** — check bound callbacks' own deadlines before
+  budgeting and release. Cross-turn promises outlive the queue TTL.
 
 The manager runs entirely inside the asyncio event loop; all public methods
 are synchronous and schedule the actual (awaitable) hand-off via
@@ -430,7 +429,7 @@ def resolve_callback_delivery_ack(callback: dict, delivered: bool) -> None:
 
 def _callback_deadline(callback: dict) -> Optional[float]:
     deadline = callback.get(CALLBACK_EXPIRES_AT_KEY)
-    if isinstance(deadline, bool):
+    if deadline is None or isinstance(deadline, bool):
         return None
     try:
         value = float(deadline)
@@ -453,6 +452,11 @@ def callback_is_expired(callback: dict, *, now: Optional[float] = None) -> bool:
     return deadline is not None and (time.monotonic() if now is None else now) >= deadline
 
 
+def _bound_callback_expired(callback: dict, now: float) -> bool:
+    # Unbound legacy cues defer their deadlines to the session filter.
+    return callback.get(CALLBACK_ACTION_KEY) is not None and callback_is_expired(callback, now=now)
+
+
 def effective_priority(raw: Any) -> int:
     # Repo-wide convention (the "greatest common denominator" of existing
     # producers): HIGHER number = more important. Matches every current
@@ -468,15 +472,22 @@ def effective_priority(raw: Any) -> int:
 
 
 class _QueuedCue:
-    __slots__ = ("eff_priority", "seq", "coalesce_key", "callback", "submitted_at")
+    __slots__ = ("eff_priority", "seq", "coalesce_key", "callback", "submitted_at", "on_wait_timeout")
 
     def __init__(self, eff_priority: int, seq: int, coalesce_key: str,
-                 callback: dict, submitted_at: float) -> None:
+                 callback: dict, submitted_at: float, on_wait_timeout: Optional[Callable[[], None]]) -> None:
         self.eff_priority = eff_priority
         self.seq = seq
         self.coalesce_key = coalesce_key
         self.callback = callback
         self.submitted_at = submitted_at
+        action = callback.get(CALLBACK_ACTION_KEY)
+        self.on_wait_timeout = on_wait_timeout if getattr(action, "scope", None) == "role" else None
+
+    def wait_deadline(self, ttl_s: float) -> Optional[float]:
+        if self.on_wait_timeout is not None and ttl_s > 0:
+            return self.submitted_at + ttl_s
+        return None
 
     @property
     def sort_key(self) -> tuple[int, int]:
@@ -573,8 +584,15 @@ class ProactiveDeliveryManager:
 
     # ── producer ─────────────────────────────────────────────────────────
     def submit(self, callback: dict, *, priority: Any = 0,
-               coalesce_key: Optional[str] = None) -> list[str]:
+               coalesce_key: Optional[str] = None,
+               on_wait_timeout: Optional[Callable[[], None]] = None) -> list[str]:
+        """Notify once if a cross-turn promise outlasts the pacing TTL, without settling delivery."""
         key = self._resolve_key(callback, coalesce_key)
+        now = self._now()
+        # An already-expired replacement must not displace a live promise.
+        if _bound_callback_expired(callback, now):
+            resolve_callback_delivery_ack(callback, False)
+            return [key]
         eff = effective_priority(priority)
         # Coalesce: newest replaces any queued cue with the same key.
         if self._queue:
@@ -587,10 +605,11 @@ class ProactiveDeliveryManager:
                     "[proactive%s] coalesced %d queued cue(s) on key=%r",
                     self._suffix(), len(dropped), key,
                 )
-        self._queue.append(
-            _QueuedCue(eff, next(self._seq), key, callback, self._now())
-        )
-        evicted_keys = self._enforce_queue_budget()
+        # A busy gate can leave expired cues waiting until the next pump.
+        # Reclaim both depth and image bytes before choosing budget victims.
+        evicted_keys = self._drop_stale(now=now)
+        self._queue.append(_QueuedCue(eff, next(self._seq), key, callback, now, on_wait_timeout))
+        evicted_keys.extend(self._enforce_queue_budget())
         logger.debug(
             "[proactive%s] submit key=%r eff_priority=%d queue=%d",
             self._suffix(), key, eff, len(self._queue),
@@ -772,37 +791,63 @@ class ProactiveDeliveryManager:
     def _suffix(self) -> str:
         return f":{self._name}" if self._name else ""
 
-    def _schedule_pump(self, delay: float) -> None:
+    def _schedule_pump(self, delay: Optional[float]) -> None:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             # No running loop (e.g. constructed before the server is up).
             # A later signal/submit that runs in-loop will reschedule.
             return
+        # Even an indefinitely closed playback gate must wake for queued
+        # deadlines and wait notifications. Reuse the single pump timer.
+        if delay is None or delay > 0:
+            now = self._now()
+            for cue in self._queue:
+                if cue.callback.get(CALLBACK_ACTION_KEY) is None:
+                    continue
+                for deadline in (_callback_deadline(cue.callback), cue.wait_deadline(self._ttl_s)):
+                    if deadline is not None:
+                        delay = deadline - now if delay is None else min(delay, deadline - now)
+            if delay is None:
+                return
         if self._pump_handle is not None:
-            # Collapse multiple scheduled pumps; keep the soonest.
             self._pump_handle.cancel()
         self._pump_handle = loop.call_later(max(0.0, delay), self._pump)
 
-    def _drop_stale(self) -> None:
+    def _drop_stale(self, *, now: Optional[float] = None) -> list[str]:
+        dropped: list[str] = []
         if not self._queue:
-            return
-        now = self._now()
+            return dropped
+        if now is None:
+            now = self._now()
         fresh: list[_QueuedCue] = []
+        notifications: list[Callable[[], None]] = []
         for c in self._queue:
             ttl_stale = self._ttl_s > 0 and now - c.submitted_at > self._ttl_s
             # Cross-turn promises have their own deadlines and cancellation.
             # The generic freshness window only governs optional openings.
             action = c.callback.get(CALLBACK_ACTION_KEY)
-            if ttl_stale and (action is None or action.scope != "role"):
+            expired = _bound_callback_expired(c.callback, now)
+            if expired or (ttl_stale and (action is None or action.scope != "role")):
+                dropped.append(c.coalesce_key)
                 resolve_callback_delivery_ack(c.callback, False)
                 logger.info(
-                    "[proactive%s] dropping stale cue key=%r age=%.1fs reason=ttl",
-                    self._suffix(), c.coalesce_key, now - c.submitted_at,
+                    "[proactive%s] dropping stale cue key=%r age=%.1fs reason=%s",
+                    self._suffix(), c.coalesce_key, now - c.submitted_at, "deadline" if expired else "ttl",
                 )
             else:
                 fresh.append(c)
+                wait_deadline = c.wait_deadline(self._ttl_s)
+                if c.on_wait_timeout is not None and wait_deadline is not None and now >= wait_deadline:
+                    notifications.append(c.on_wait_timeout)
+                    c.on_wait_timeout = None
         self._queue = fresh
+        for notify in notifications:
+            try:
+                notify()
+            except Exception as exc:
+                logger.warning("[proactive%s] wait notification failed: %s", self._suffix(), type(exc).__name__)
+        return dropped
 
     def release_inflight_noop(self) -> None:
         """Free the inflight slot for a release that delivered nothing.
@@ -835,10 +880,9 @@ class ProactiveDeliveryManager:
                 )
                 self._playing = False
             else:
-                # Still audibly speaking — don't inject; re-check at the
-                # watchdog deadline in case no end signal arrives.
-                if self._max_play_s > 0:
-                    self._schedule_pump(self._play_start_ts + self._max_play_s - now)
+                # No release while speaking, even when a cue timer wakes us.
+                watchdog = self._play_start_ts + self._max_play_s - now if self._max_play_s > 0 else None
+                self._schedule_pump(watchdog)
                 return
         if self._inflight:
             if now < self._inflight_deadline:
