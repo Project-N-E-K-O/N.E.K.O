@@ -455,6 +455,7 @@ TSX 面板和使用说明在一个封闭的 iframe 里运行，访问不了 N.E.
 | `localStorage`、`sessionStorage`（会抛出异常） | 界面状态用 `useLocalState`，数据交给 Python，存法见[设置、数据与文件](./storage) |
 | `alert()`、`confirm()`、`prompt()`、弹出窗口 | `useToast()`、`useConfirm()`、动作的 `confirm` |
 | 用 `fetch()` 访问 N.E.K.O | `props.api` |
+| TSX 里让表单自己提交（`action`、`form.submit()`） | 在表单上写 `onSubmit`，再用 `props.api` |
 | TSX 里的链接（`<a>`），以及用 `window.open()` 打开网站 | 带 `href` 的 `FileDownload`，它会在用户的浏览器里打开地址 |
 
 密钥、其他保密内容和网络请求都放在 Python 里。

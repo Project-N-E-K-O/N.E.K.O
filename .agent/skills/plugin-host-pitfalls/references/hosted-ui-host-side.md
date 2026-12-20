@@ -74,7 +74,9 @@ uv run pytest plugin/tests/unit/server/test_plugin_ui_query_service.py -q
 
 ## 2. surface 调入口：只能走桥，只能调 UI action
 
-surface 的 iframe 是 `sandbox="allow-scripts"`，没有 `allow-same-origin`，来源是不透明的。
+surface 的 iframe 是 `sandbox="allow-scripts allow-forms"`（Markdown 只有 `allow-scripts`），没有 `allow-same-origin`，来源是不透明的。
+
+- **`allow-forms` 只是为了让 `onSubmit` 能触发**，去掉它浏览器会在派发 submit 事件之前就拦下提交。面板自己的表单仍然不能往外发，也不能让面板重新加载，靠的是三处一起：`hosted/hostedSandbox.ts` 的 `form-action 'none'`、`ui-kit/runtime.js` 开头的 submit 监听和 `form.submit()` 空函数。少一处都有漏的写法。从网络加载的子页面不继承这份策略，能提交它自己的表单；它本来就能用 `fetch` 发，所以没有另外去堵。测试是 `src/e2e/hosted-form-submit.e2e.ts`（happy-dom 测不出来）。
 
 - **直接 `fetch('/runs')` 在浏览器里一定失败。** 请求带的是 `Origin: null`，而插件服务的 CORS 只放行配置的来源和 localhost，并且带凭据（`plugin/server/http_app.py`）。桌面端窗口里能不能通，取决于壳的窗口安全设置，不要依赖它。同一结论在 `.agent/skills/neko-plugin/references/hosted-ui-authoring.md` 的 What the Sandbox Blocks 一节也有。
 - **支持的路径是 `props.api.call(actionId, args)`。** 它经 `postMessage` 交给宿主页面，再打到 `POST /plugin/{id}/hosted-ui/action/{action_id}`。

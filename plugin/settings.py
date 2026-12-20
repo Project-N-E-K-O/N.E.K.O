@@ -315,10 +315,13 @@ BLOB_UPLOAD_SESSION_TTL_SECONDS = _get_float_env("NEKO_BLOB_UPLOAD_SESSION_TTL_S
 
 # ========== Timeouts and polling, seconds ==========
 
-# Maximum plugin-entry execution duration.
-# Env: NEKO_PLUGIN_EXECUTION_TIMEOUT, default=30.0
-# SDK protection for long-running entries, e.g. HTTP-triggered entry points.
-PLUGIN_EXECUTION_TIMEOUT = _get_float_env("NEKO_PLUGIN_EXECUTION_TIMEOUT", 30.0)
+# Limit of an entry that declares no ``timeout``, when the user calls it: the plugin
+# manager, a page, a panel or a chat card.
+# Env: NEKO_PLUGIN_EXECUTION_TIMEOUT, default=300.0
+# The same five minutes as RUN_EXECUTION_TIMEOUT, which ends such an entry when the Agent
+# calls it: who calls must not decide how long an entry may run. Only the caller waits;
+# each call is a task of its own in the plugin process.
+PLUGIN_EXECUTION_TIMEOUT = _get_float_env("NEKO_PLUGIN_EXECUTION_TIMEOUT", 300.0)
 
 # Host-to-plugin trigger response timeout.
 # Env: NEKO_PLUGIN_TRIGGER_TIMEOUT, default=10.0

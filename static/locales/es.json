@@ -5087,6 +5087,7 @@
             "allowInterrupt": "Permitir interrupción",
             "mergeMessages": "Fusionar mensajes",
             "avatarReactionBubble": "Burbuja de expresión",
+            "avatarBubbleText": "Texto en la burbuja",
             "focusCognition": "Modo concentración",
             "focusCognitionTooltip": "Cuando está activado, se concentra y piensa más a fondo cuando te abres o preguntas algo complejo; desactivado desactiva la concentración por completo.",
             "autoMemoryRecall": "Recordar automáticamente",
@@ -9307,6 +9308,7 @@
             "avatar": {
                 "expressionGroup": "Expresión",
                 "bubbleHint": "Burbujas de ideas y emociones",
+                "bubbleTextHint": "Con el chat hecho un ovillo, lo que dice aparece junto a su cabeza",
                 "trackingHint": "Su mirada sigue al puntero del ratón",
                 "edgePeek": "Asomarse por el borde",
                 "edgePeekHint": "Quedarse en el borde de la pantalla y asomarse cuando interactúas",
