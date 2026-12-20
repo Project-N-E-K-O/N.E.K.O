@@ -6,6 +6,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import date, timedelta
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -843,6 +844,14 @@ async def test_leaving_work_while_retry_is_reading_settings_drops_the_open(desk,
         await owner.aclose()
 
 
+def _handoff_controller(owner, boundary):
+    if boundary == "window":
+        owner.manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")
+    else:
+        assert boundary == "renewed"
+        owner.manager.websocket._neko_action_scope = "renewed"
+
+
 @contextmanager
 def _waiting_writer(ledger, monkeypatch):
     connect = sqlite3.connect
@@ -864,9 +873,50 @@ def _waiting_writer(ledger, monkeypatch):
         yield waiting
 
 
+@contextmanager
+def _before_studio_refresh(monkeypatch):
+    """Pause the worker after its transaction, before the click gets a receipt."""
+    loop = asyncio.get_running_loop()
+    committed, resume = asyncio.Event(), Event()
+    snapshot = HobbyLedger.snapshot
+
+    def paused(ledger, **kwargs):
+        loop.call_soon_threadsafe(committed.set)
+        if not resume.wait(5):
+            raise TimeoutError("studio refresh was not released")
+        return snapshot(ledger, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(HobbyLedger, "snapshot", paused)
+        try:
+            yield committed
+        finally:
+            resume.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["window", "renewed"])
+async def test_committed_preference_survives_controller_handoff(desk, monkeypatch, boundary):
+    open_role, *_ = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    try:
+        _say(owner, "以后的歌单封面用薄荷绿吧")
+        await studio.settle()
+        with _before_studio_refresh(monkeypatch) as committed:
+            answer = asyncio.create_task(_answer(owner))
+            await asyncio.wait_for(committed.wait(), 3)
+            assert ledger.preferences() == {"palette": "mint"} and not answer.done()
+            _handoff_controller(owner, boundary)
+        assert await answer == "applied"
+        assert ledger.preferences() == {"palette": "mint"}
+    finally:
+        await owner.aclose()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("explicit", [False, True])
-@pytest.mark.parametrize("boundary", ["session", "reload", "off", "new_input"])
+@pytest.mark.parametrize("boundary", ["session", "reload", "off", "new_input", "window", "renewed"])
 async def test_preference_rechecks_session_under_the_writer_lock(desk, monkeypatch, explicit, boundary):
     open_role, _, _, day = desk
     owner, studio = open_role()
@@ -894,14 +944,16 @@ async def test_preference_rechecks_session_under_the_writer_lock(desk, monkeypat
                 owner.manager._reload_generation = owner.reload_generation + 1
             elif boundary == "off":
                 monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
-            else:
+            elif boundary == "new_input":
                 runtime.interrupt(owner.manager)
+            else:
+                _handoff_controller(owner, boundary)
         await studio.settle()
-        same_session = boundary == "new_input"
-        assert ledger.preferences() == {"palette": "mint" if same_session else "blue"}
-        assert (ledger.read().content != draft.content) is same_session
+        applied = boundary == "new_input" or (explicit and boundary in ("window", "renewed"))
+        assert ledger.preferences() == {"palette": "mint" if applied else "blue"}
+        assert (ledger.read().content != draft.content) is applied
         if answer is not None:
-            assert await answer == ("applied" if same_session else "not_taken")
+            assert await answer == ("applied" if applied else "not_taken")
     finally:
         if answer is not None:
             await asyncio.gather(answer, return_exceptions=True)

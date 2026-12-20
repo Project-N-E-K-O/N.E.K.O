@@ -12,6 +12,7 @@ from main_logic.role_runtime import (
     action_confirm, composition, expression, install_life, install_stage, install_work, resources, settings,
 )
 from main_logic.role_runtime.stage_time import stage_settlement
+from tests.unit.test_installed_life import _before_studio_refresh, _handoff_controller, _waiting_writer
 from tests.unit.test_installed_work import _say
 from tests.unit.test_role_expression import _owner
 from tests.unit.test_role_supervisor import collect, reply
@@ -445,6 +446,42 @@ async def test_no_panel_cannot_authorize_an_edit(project):
     await _settle(owner)
     assert not life.work.goal.pending
     assert json.loads(answer())["role_observation"]["project_request"] == "not_executed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", [ADOPT, BUDGET])
+@pytest.mark.parametrize("boundary", ["unchanged", "window", "renewed", "committed"])
+async def test_confirmed_stage_handoff_at_the_writer(project, monkeypatch, action, boundary):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    if action == BUDGET:
+        _say(owner, ADOPT)
+        await _settle(owner)
+    ledger = HobbyLedger(*life.identity, create=False)
+    before = ledger.saved_stage_goal(), ledger.saved_stage_budget()
+    read = _say(owner, action)
+    pause = _before_studio_refresh(monkeypatch) if boundary == "committed" else _waiting_writer(ledger, monkeypatch)
+    with pause as waiting:
+        click = asyncio.create_task(answer_stage_offer(owner))
+        await asyncio.wait_for(waiting.wait(), 3)
+        assert not click.done()
+        if boundary == "committed":
+            assert (ledger.saved_stage_goal(), ledger.saved_stage_budget()) != before
+            _handoff_controller(owner, "window")
+        elif boundary != "unchanged":
+            _handoff_controller(owner, boundary)
+    result = await click
+    await _settle(owner)
+    applied = boundary in ("unchanged", "committed")
+    if not applied:
+        assert (ledger.saved_stage_goal(), ledger.saved_stage_budget()) == before
+    elif action == ADOPT:
+        assert ledger.saved_stage_goal().pending
+    else:
+        assert ledger.saved_stage_budget().remaining_s == 600
+    assert result == ("applied" if applied else "not_taken")
+    assert json.loads(read())["role_observation"]["project_request"] == ("applied" if applied else "not_executed")
 
 
 @pytest.mark.asyncio
