@@ -410,10 +410,10 @@ same process, once it falls out of the window.
     lock key. The loop skips any key whose `validate_lanlan_name` result differs
     from the raw key; names that differ only by case on a case-insensitive file
     system are not detected.
-  - The character lifecycle lease the loop takes only excludes rename / delete
-    callers that take a publication hold. Cloud downloads and workshop
-    unsubscribe take none and do not drain. Unsubscribe can remove the directory
-    at any moment; compaction therefore never creates a directory and returns
+  - Rename, delete and Workshop removal wait for the character lifecycle
+    lease held by the loop. Cloud downloads use a separate write fence.
+    A directory may still disappear outside that protocol, so compaction
+    never creates a directory and returns
     `no_character_dir` instead of writing into a vanished one. One window is
     left, the same one every atomic writer in that directory has: a removal
     that overlaps the temp file's write and fsync either lists the directory
@@ -424,8 +424,7 @@ same process, once it falls out of the window.
     recreating the directory around the replace is caught: compaction
     compares the directory identity before and after the write and removes
     the journal it just put into the new directory, so a same-named role
-    never inherits the old history. Unsubscribe still takes no lease hold;
-    making it take one is outside the journal's scope.
+    never inherits the old history.
     Cloud import and restore run under the cloud-apply fence, which the
     compaction write transaction excludes.
 - Outbox recovery and event replay solve different failure windows: the outbox

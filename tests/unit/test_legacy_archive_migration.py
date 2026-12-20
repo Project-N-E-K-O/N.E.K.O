@@ -2,8 +2,11 @@
 
 import asyncio
 import errno
+import hashlib
 import json
+import os
 import threading
+import time
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -683,3 +686,272 @@ async def test_fact_migration_defers_instead_of_waiting_for_legacy_cleanup(tmp_p
     assert not await ForgetArchiveMixin.aone_shot_archive_migration(manager, "Character")
     assert attempts == [False]
     assert source.read_bytes() == original and not (tmp_path / shards.FACT_ARCHIVE_DIRNAME).exists()
+
+
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+def test_receipt_hides_only_an_identical_unremoved_source(tmp_path, monkeypatch, kind):
+    folder = tmp_path / f"{kind}_archive"
+    flat = tmp_path / f"{kind}s_archive.json"
+    original = {"id": "same", "text": "original"}
+    atomic_write_json(flat, [original])
+    real_remove = shards.os.remove
+
+    def locked(path, *args, **kwargs):
+        if Path(path) == flat:
+            raise PermissionError("retained source")
+        return real_remove(path, *args, **kwargs)
+
+    def paths():
+        if kind == "fact":
+            return shards.fact_archive_file_paths(str(tmp_path))
+        return shards.archive_read_paths(str(folder), include_legacy_reflections=True)
+
+    with monkeypatch.context() as publishing:
+        publishing.setattr(shards.os, "remove", locked)
+        assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (True, 1, 1)
+    assert flat.exists()
+    with monkeypatch.context() as after_commit:
+        def no_second_read(*args):
+            pytest.fail("a committed legacy source must not be read again")
+
+        after_commit.setattr("utils.archive_layout.read_bytes_tolerating_replace", no_second_read)
+        assert len(paths()) == 1 and str(flat) not in paths()
+    atomic_write_json(flat, [{"id": "other", "text": "restored from older client"}])
+    assert len(paths()) == 2 and str(flat) in paths()
+
+
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+def test_restored_archive_is_visible_after_an_equal_size_write_preserving_mtime(tmp_path, kind):
+    from utils import archive_layout as layout
+
+    folder = tmp_path / f"{kind}_archive"
+    flat = tmp_path / f"{kind}s_archive.json"
+    original = b'[{"id":"x"}]'
+    flat.write_bytes(original)
+    stat = flat.stat()
+    receipt = {
+        "source": flat.name,
+        "source_sha256": hashlib.sha256(original).hexdigest(),
+        "source_stamp": layout.archive_source_stamp(flat),
+    }
+    atomic_write_json(folder / layout.MIGRATION_SENTINEL_FILENAME, receipt)
+    assert not layout.pending_flat_archive(flat, folder)
+
+    # Timestamp resolution depends on the host filesystem. Allow a fresh
+    # tick while keeping the file, size and original modification time.
+    deadline = time.monotonic() + 2
+    while True:
+        flat.write_bytes(b'[{"id":"y"}]')
+        os.utime(flat, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        if layout.pending_flat_archive(flat, folder) or time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    assert layout.pending_flat_archive(flat, folder)
+
+
+def test_replacement_plan_respects_scopes_order_limits_and_existing_names(monkeypatch):
+    from utils import archive_layout
+
+    monkeypatch.setattr(archive_layout, "ARCHIVE_FILE_MAX_ENTRIES", 2)
+    entries = [{"id": str(i), "created_at": f"2025-01-0{5-i}"} for i in range(5)]
+    entries.append({"id": "0", "subject_kind": "group", "subject_id": "group:1", "scope": "shared"})
+    planned = archive_layout.plan_fact_archive_shards(entries, identity_fn=_fact_scoped_identity)
+    assert [len(chunk) for chunk in planned.values()] == [2, 2, 2]
+    assert [row for name in sorted(planned) for row in planned[name]] == entries
+    assert all(shards.is_fact_archive_relative(path) for path in planned)
+    ordered = entries[:5][::-1]
+    dates = archive_layout.plan_fact_archive_shards(ordered, identity_fn=_fact_scoped_identity)
+    assert [Path(name).name[:10] for name in dates] == [row["created_at"] for row in ordered]
+    suffixes = iter(["12345678", "87654321"])
+    monkeypatch.setattr(archive_layout, "uuid4", lambda: SimpleNamespace(hex=next(suffixes)))
+    rerolled = archive_layout.plan_fact_archive_shards(
+        ordered[:1], identity_fn=_fact_scoped_identity, occupied={"fact_archive/2025-01-01_12345678.json"},
+    )
+    assert list(rerolled) == ["fact_archive/2025-01-01_87654321.json"]
+    with pytest.raises(ValueError, match="conflicting"):
+        archive_layout.plan_fact_archive_shards([*entries, {"id": "0"}], identity_fn=_fact_scoped_identity)
+    with pytest.raises(ValueError, match="duplicate"):
+        archive_layout.parse_archive_rows(b'[{"id": "1", "id": "2"}]')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["descending", "undated", "current"])
+async def test_restored_history_never_joins_the_daily_append_scan(tmp_path, monkeypatch, layout):
+    from datetime import datetime, timedelta
+    from memory.hybrid_recall import _aload_archive_facts
+    from utils.archive_layout import plan_fact_archive_shards
+
+    now = datetime.now()
+    days = [(now.date() - timedelta(days=n)).isoformat() for n in (2, 3)]
+    rows = [{"id": str(i), "text": "x" * 320} for i in range(20_000)]
+    if layout == "descending":
+        for index, row in enumerate(rows):
+            row["created_at"] = days[index // 10_000]
+    elif layout == "current":
+        for row in rows:
+            row["archived_at"] = now.isoformat()
+
+    files = plan_fact_archive_shards(rows, identity_fn=_fact_scoped_identity)
+    for name, chunk in files.items():
+        atomic_write_json(tmp_path / name, chunk)
+    assert shards.read_fact_archive_sync(str(tmp_path), strict=True) == rows
+
+    # Measure real work, not wall-clock time on the CI machine.
+    read = shards.read_json_tolerating_replace
+    scanned = []
+
+    def count(path):
+        batch = read(path)
+        scanned.append(len(batch))
+        return batch
+
+    with monkeypatch.context() as tracking:
+        tracking.setattr(shards, "read_json_tolerating_replace", count)
+        for fid, text in [("0", "updated"), ("new", "new"), ("0", "retried")]:
+            shards.append_fact_archive_sync(
+                str(tmp_path), [{"id": fid, "text": text}], today=now, identity_fn=_fact_scoped_identity,
+            )
+    assert scanned == [1, 2]
+    expected = [{"id": "0", "text": "retried"}, *rows[1:], {"id": "new", "text": "new"}]
+    assert shards.read_fact_archive_sync(str(tmp_path), strict=True, identity_fn=_fact_scoped_identity) == expected
+    store = SimpleNamespace(_facts_archive_path=lambda _: str(tmp_path / "facts_archive.json"))
+    recalled = await _aload_archive_facts(store, "Restored")
+    assert len(recalled) == len(expected)
+    assert {row["id"]: row["text"] for row in recalled if row["id"] in {"0", "new"}} == {
+        "0": "retried", "new": "new",
+    }
+
+
+def test_startup_conversion_keeps_order_and_does_not_fill_the_open_day(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    monkeypatch.setattr(shards, "ARCHIVE_FILE_MAX_ENTRIES", 2)
+    suffixes = iter(["bbbbbbbb", "cccccccc", "aaaaaaaa"])
+    monkeypatch.setattr(shards, "_new_uuid8", lambda: next(suffixes))
+    rows = [{"id": str(i)} for i in range(5)]
+    atomic_write_json(tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME, rows)
+    assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (True, 5, 3)
+    assert shards.read_fact_archive_sync(str(tmp_path), strict=True) == rows
+    assert all(Path(path).name[:10] < datetime.now().date().isoformat()
+               for path in shards.fact_archive_shard_paths(str(tmp_path)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+async def test_browser_snapshot_only_copies_uncommitted_legacy_rows(tmp_path, monkeypatch, kind):
+    """A compressed snapshot rewrites whitespace. It must omit an already retired source."""
+    from memory.analytics.snapshots import arestore_snapshot, create_snapshot_sync
+
+    name = "Synthetic"
+    directory = tmp_path / name
+    directory.mkdir()
+    flat = directory / f"{kind}s_archive.json"
+    folder = directory / f"{kind}_archive"
+    flat.write_bytes(b'[{"id":"retired","text":"never reappear","entity":"master"}]')
+    real_remove = shards.os.remove
+
+    def locked(path, *args, **kwargs):
+        if Path(path) == flat:
+            raise PermissionError("retained archive")
+        return real_remove(path, *args, **kwargs)
+
+    with monkeypatch.context() as publishing:
+        publishing.setattr(shards.os, "remove", locked)
+        assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (True, 1, 1)
+    shard, = folder.glob("*.json")
+    retained = [{"id": "retained", "text": "current", "entity": "master"}]
+    atomic_write_json(shard, retained)
+    snapshot = create_snapshot_sync(name, memory_dir=tmp_path)
+    atomic_write_json(shard, [])
+    await arestore_snapshot(name, snapshot["snapshot_id"], memory_dir=tmp_path)
+    assert _rows(folder) == retained
+    assert not shards.pending_flat_archive(flat, folder)
+    assert flat.name not in snapshot['files']
+
+    # A different, pending import must remain eligible for backup.
+    atomic_write_json(flat, [{"id": "arrived", "text": "new", "entity": "master"}])
+    pending = create_snapshot_sync(name, memory_dir=tmp_path)
+    assert flat.name in pending["files"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+async def test_restoring_a_pre_migration_snapshot_makes_the_original_archive_visible(tmp_path, kind):
+    from memory.analytics.snapshots import arestore_snapshot, create_snapshot_sync
+
+    name = "Synthetic"
+    directory = tmp_path / name
+    directory.mkdir()
+    flat = directory / f"{kind}s_archive.json"
+    folder = directory / f"{kind}_archive"
+    rows = [{"id": "original", "text": "restored", "entity": "master"}]
+    flat.write_bytes(json.dumps(rows, ensure_ascii=False, indent=2).encode("utf-8"))
+    old = create_snapshot_sync(name, memory_dir=tmp_path)
+    assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (True, 1, 1)
+    await arestore_snapshot(name, old["snapshot_id"], memory_dir=tmp_path)
+    if kind == "fact":
+        assert shards.read_fact_archive_sync(str(directory), strict=True) == rows
+    else:
+        from memory.cold_store import read_full
+
+        assert read_full(str(directory), kind="reflection") == rows
+
+
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_browser_restore_receipt_rollback_and_interrupted_replay(tmp_path, monkeypatch, kind, interrupted):
+    from memory.analytics import snapshots
+
+    name = "Synthetic"
+    directory = tmp_path / name
+    directory.mkdir()
+    flat = directory / f"{kind}s_archive.json"
+    folder = directory / f"{kind}_archive"
+    marker = folder / shards.MIGRATION_SENTINEL_FILENAME
+    flat.write_bytes(b'[{"id":"prior","text":"prior","entity":"master"}]')
+    snapshot = snapshots.create_snapshot_sync(name, memory_dir=tmp_path)
+    assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (True, 1, 1)
+    shard, = folder.glob("*.json")
+    shard.write_bytes(b'[\n{"id":"current","text":"unmodified","entity":"master"}\n]')
+    before = marker.read_bytes(), shard.read_bytes()
+    real_remove = shards.os.remove
+    event = {}
+
+    class PowerLoss(BaseException):
+        pass
+
+    def interrupt(path, *args, **kwargs):
+        if Path(path) == marker:
+            if interrupted:
+                raise PowerLoss()
+            raise PermissionError("synthetic busy marker")
+        return real_remove(path, *args, **kwargs)
+
+    def record(owner, _kind, payload, *, sync_load_view, sync_save_view, **_kwargs):
+        plan = sync_load_view(owner)
+        event.update(payload)
+        sync_save_view(owner, plan)
+
+    journal = SimpleNamespace(read_sentinel=lambda _: None, record_and_save=record)
+    with monkeypatch.context() as transaction:
+        transaction.setattr(snapshots.os, "remove", interrupt)
+        with pytest.raises(PowerLoss if interrupted else PermissionError):
+            snapshots._restore_snapshot_files_sync(
+                name, snapshot["snapshot_id"], memory_dir=tmp_path, event_log=journal if interrupted else None,
+            )
+    if not interrupted:
+        assert (marker.read_bytes(), shard.read_bytes()) == before
+        assert not flat.exists()
+        return
+
+    assert marker.exists() and not shard.exists()
+    handler = snapshots.make_snapshot_restore_handler(memory_dir_fn=lambda: tmp_path, directives_manager_fn=lambda: None)
+    assert handler(name, event)
+    assert not marker.exists()
+    assert shards.pending_flat_archive(flat, folder)
+    assert not handler(name, event)
+    relative = marker.relative_to(directory).as_posix()
+    assert not snapshots._is_allowed_snapshot_relpath(relative)
+    # Local replay may retire a receipt for a restored legacy file, never install one.
+    event["target_files"][relative] = "json:forged"
+    assert snapshots._restore_payload_parts(event) is None

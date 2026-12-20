@@ -334,7 +334,7 @@ def test_cat_world_relay_http_and_assets_form_one_bounded_pipeline():
 
 
 def test_cat_scene_visible_runner_is_loaded_after_chat_api_and_uses_group_resources():
-    index = _read(ROOT / "templates" / "index.html")
+    index = expand_init_domains(_read(ROOT / "templates" / "index.html"))
     assert "/static/css/visit-cat-scene.css" in index
     assert index.index("/static/visit/display-relay.js") < index.index(
         'data-init-domain="chat-host-features"'
@@ -662,8 +662,9 @@ def test_every_key_the_chat_surface_uses_exists_in_every_locale():
 def test_no_dehumanizing_address_in_visit_copy():
     banned = ("主人", "ご主人", "주인", "хозяин", "master")
     for lang in LOCALES:
-        for key in _flatten("visit", _locale(lang)["visit"]):
-            node = _locale(lang)
+        locale = _locale(lang)
+        for key in _flatten("visit", locale["visit"]):
+            node = locale
             for part in key.split("."):
                 node = node[part]
             low = str(node).lower()

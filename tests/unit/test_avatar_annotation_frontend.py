@@ -1274,6 +1274,39 @@ recaptureWithoutNeko({
     assert out["satellitesRestored"] is True
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("success", [True, False, None])
+def test_recapture_requires_no_explicit_host_mask_failure_and_always_restores(success):
+    # Older desktop hosts only return hiddenIds. Explicit failure must stop
+    # every capture path even when a source is selected and still valid.
+    script = """
+const calls = [];
+const S = { selectedScreenSourceId: 'window:active' };
+const setTimeout = (callback) => callback();
+const getDesktopProvider = () => ({
+  captureSourceAsDataUrl() {},
+  hideNekoWindows: async () => (__REPLY__),
+  restoreNekoWindows: async ids => calls.push('restore-' + ids.join(','))
+});
+const hideNekoUI = () => { calls.push('hide'); return 'original'; };
+const restoreNekoUI = value => calls.push(value);
+const window = {
+  captureDesktopSourceWithTimeout: async () => {
+    calls.push('capture');
+    return { success: true, dataUrl: 'synthetic' };
+  },
+  fetchBackendScreenshot: async () => { throw new Error('unexpected backend capture'); }
+};
+__RECAPTURE__
+recaptureWithoutNeko(null).then(data => console.log(JSON.stringify({ calls, data })));
+""".replace("__RECAPTURE__", _fn(_buttons_src(), "recaptureWithoutNeko"))
+    reply = {"hiddenIds": [7]} if success is None else {"hiddenIds": [7], "success": success}
+    result = _run(script.replace("__REPLY__", json.dumps(reply)))
+    expected = ["hide"] + ([] if success is False else ["capture"]) + ["restore-7", "original"]
+    assert result["calls"] == expected
+    assert result["data"] == (None if success is False else "synthetic")
+
+
 _PROACTIVE_REMEMBERED_TMPL = """
 const isHomeTutorialFeatureSuppressed = () => false;
 const isProactiveVisionEnabledNow = () => true;

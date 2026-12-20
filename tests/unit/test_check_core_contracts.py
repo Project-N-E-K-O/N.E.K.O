@@ -23,6 +23,12 @@ def contract_checker():
     return module
 
 
+@pytest.fixture(scope="module")
+def real_tree_violations(contract_checker):
+    """Everything the checker reports on this repository, scanned once for the module."""
+    return contract_checker.run(PROJECT_ROOT)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("source", "expected"),
@@ -3110,9 +3116,9 @@ def test_lock_gate_holds_on_the_real_core_package(contract_checker) -> None:
 
 
 @pytest.mark.unit
-def test_interception_layers_hold_on_the_real_tree(contract_checker) -> None:
+def test_interception_layers_hold_on_the_real_tree(real_tree_violations) -> None:
     violations = [
-        violation for violation in contract_checker.run(PROJECT_ROOT)
+        violation for violation in real_tree_violations
         if violation.code == "ASR_LAYERING"
     ]
     assert violations == [], "\n".join(v.render(PROJECT_ROOT) for v in violations)
@@ -3174,9 +3180,9 @@ def test_transport_interception_contract_must_remain_neutral(
 
 
 @pytest.mark.unit
-def test_ingress_interception_layers_hold_on_the_real_tree(contract_checker) -> None:
+def test_ingress_interception_layers_hold_on_the_real_tree(real_tree_violations) -> None:
     violations = [
-        violation for violation in contract_checker.run(PROJECT_ROOT)
+        violation for violation in real_tree_violations
         if violation.code == "VOICE_INPUT_LAYERING"
     ]
     assert violations == [], "\n".join(v.render(PROJECT_ROOT) for v in violations)

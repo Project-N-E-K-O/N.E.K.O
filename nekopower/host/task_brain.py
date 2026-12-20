@@ -2596,11 +2596,14 @@ class TaskBrain:
         settings_write_generation: int | None = None,
         user_turn_serial: int | None = None,
         builtin_toolkit: bool = True,
+        before_text: str = "",
     ) -> TurnCheck:
         """Check a finished turn in which she called no task tool.
 
         ``external_intent`` is the score the input-time model gave the user's
-        sentence, or None when there is none. See the module docstring.
+        sentence, or None when there is none. ``before_text`` is what she had
+        said before that sentence, which may be a mere "go ahead" to it. See
+        the module docstring.
         """
         from config.nekopower_settings import (
             SELF_SETTINGS_TURN_CHECK_TTL_SECONDS,
@@ -2653,7 +2656,7 @@ class TaskBrain:
         if has_external_cap and not external_gate_passed and not settings_candidate and not builtin_candidate:
             return TurnCheck("skipped", skipped="gate")
 
-        verdict = await self._decision.judge_turn(user_text, reply_text, lang)
+        verdict = await self._decision.judge_turn(user_text, reply_text, lang, before_text=before_text)
         if verdict.kind == "none":
             return TurnCheck("none", task="", model_calls=verdict.model_calls, scope="", raw_scope="")
 

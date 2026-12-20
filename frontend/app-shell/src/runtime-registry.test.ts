@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
-import { appShellTestBuild, repoPath } from '../test/built-shell';
+import { appShellTestBuild, hostDocument, prepareHostInit, readExpandedTemplate, repoPath, templateScriptSlots } from '../test/built-shell';
 import {
   APP_SHELL_REGISTRY_GLOBAL,
   createAppShellRegistry,
@@ -329,10 +329,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     const isChatDomain = (name: string): name is Domain => Object.prototype.hasOwnProperty.call(globalByDomain, name);
     const expected = template === 'character_card_manager.html'
       ? ['app-chat-sync'] : Object.keys(globalByDomain);
-    const html = fs.readFileSync(repoPath('templates', template), 'utf8');
-    const slots = Array.from(html.matchAll(/<script\b[^>]*data-init-domain="([^"]+)"[^>]*>/g))
-      .flatMap(match => match[1].split(',').map(name => name.trim()))
-      .filter(isChatDomain);
+    const slots = templateScriptSlots(template).filter(isChatDomain);
     expect(slots).toEqual(expected);
     const listeners: string[] = [];
     const subscribe = (name: string) => { listeners.push(name); };
@@ -366,6 +363,156 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     if (template === 'character_card_manager.html') {
       expect(host.AssistantTurnPipeline).toBeUndefined();
       expect(host.appChatExport).toBeUndefined();
+    }
+  });
+
+  const hosts = [
+    { template: 'index.html', pathname: '/', plan: 'pet-all', first: '/static/libs/APlayer.min.js' },
+    { template: 'chat.html', pathname: '/chat', plan: 'chat-all', first: '/static/libs/ogg-opus-decoder.min.js' },
+  ] as const;
+
+  it.each(hosts)('$plan runs once in the head and advances at each real classic-script boundary', ({
+    template, pathname, plan, first,
+  }) => {
+    const doc = hostDocument(template, pathname);
+    const browser = doc.defaultView!;
+    try {
+      const scripts = [...doc.querySelectorAll<HTMLScriptElement>('script[src]')];
+      const entries = scripts.filter(script => new URL(script.src).pathname === '/static/dist/app-shell/init.js');
+      expect(entries).toHaveLength(1);
+      expect(doc.querySelectorAll('script[data-init-domain]')).toHaveLength(1);
+      expect(entries[0].parentElement).toBe(doc.head);
+      expect(entries[0].dataset.initDomain).toBe(plan);
+      expect(entries[0].matches('[async],[defer],[nomodule],[type="module"]')).toBe(false);
+      const dependencies = scripts.filter(script => script.hasAttribute('data-shell-dependency'));
+      expect(new URL(dependencies[0].src).pathname).toBe(first);
+
+      const actual: string[] = [];
+      const errors: string[] = [];
+      const unregistered: string[] = [];
+      const env = createStrictBareWindowSandbox();
+      const hostBundle = plan === 'pet-all' ? 'neko-pet-shell.iife.js' : 'neko-chat-shell.iife.js';
+      browser.addEventListener('error', event => { event.preventDefault(); errors.push(event.message); });
+      const detach = vi.spyOn(doc, 'removeEventListener');
+      const init = prepareHostInit(doc, name => {
+        const registry = env.backing[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+        if (!registry.hasDomain(name)) unregistered.push(name);
+        actual.push(name);
+        return true;
+      });
+      for (const script of scripts) {
+        if (script === entries[0]) {
+          const registry = env.backing[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+          expect(registry.listRegisteredDomains()).toEqual(terminalDomains);
+          init.run();
+          expect(actual.slice(-3)).toEqual(terminalDomains);
+          expect(doc.currentScript).toBeNull();
+          // Same path and query do not authorize an unmarked dynamic copy,
+          // a cross-origin script, a non-classic script or an early successor.
+          for (const change of [
+            (copy: HTMLScriptElement) => copy.removeAttribute('data-shell-dependency'),
+            (copy: HTMLScriptElement) => { copy.src = 'https://other.test' + first + '?v=a%2Bb%26c'; },
+            (copy: HTMLScriptElement) => { copy.src = first + '?v=different'; },
+            (copy: HTMLScriptElement) => { copy.src += '&copy=1'; },
+            (copy: HTMLScriptElement) => { copy.type = 'module'; },
+            (copy: HTMLScriptElement) => { copy.defer = true; },
+            (copy: HTMLScriptElement) => { copy.async = true; },
+            (copy: HTMLScriptElement) => { copy.noModule = true; },
+          ]) {
+            const copy = dependencies[0].cloneNode(true) as HTMLScriptElement;
+            change(copy);
+            doc.head.append(copy);
+            init.complete(copy);
+            copy.remove();
+          }
+          init.complete(dependencies[1], 'error');
+          expect(actual.slice(-3)).toEqual(terminalDomains);
+          continue;
+        }
+        const src = script.getAttribute('src')!.split(/[?#]/, 1)[0];
+        actual.push(src);
+        if (src === '/static/dist/app-shell/neko-terminal-boot.iife.js' || src === '/static/dist/app-shell/' + hostBundle) {
+          const file = path.join(tempOutDir, path.basename(src));
+          vm.runInContext(fs.readFileSync(file, 'utf8'), env.context, { filename: file });
+        }
+        // A failed classic script must release its slot just like a successful
+        // one. Dispatch a second signal to catch duplicate activation.
+        if (script.hasAttribute('data-shell-dependency')) {
+          const before = actual.length;
+          script.dispatchEvent(new browser.Event('load'));
+          script.dispatchEvent(new browser.Event('error'));
+          const wrongVersion = script.cloneNode() as HTMLScriptElement;
+          wrongVersion.src = src + '?v=wrong';
+          script.after(wrongVersion);
+          init.complete(wrongVersion);
+          wrongVersion.remove();
+          expect(actual.length, src).toBe(before);
+        }
+        init.complete(script, script === dependencies[0] ? 'error' : 'load');
+        init.complete(script);
+      }
+      expect(actual).toEqual(templateScriptSlots(template));
+      expect(unregistered).toEqual([]);
+      expect(env.forbiddenHits).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(detach).toHaveBeenCalledWith('load', expect.any(Function), true);
+      expect(detach).toHaveBeenCalledWith('error', expect.any(Function), true);
+      expect(detach).toHaveBeenCalledWith('DOMContentLoaded', expect.any(Function));
+    } finally {
+      browser.close();
+    }
+  });
+
+  it.each(hosts)('$plan keeps later slots live after early and deferred initializer failures', ({
+    template, pathname,
+  }) => {
+    const doc = hostDocument(template, pathname);
+    const browser = doc.defaultView!;
+    try {
+      const calls: string[] = [];
+      const errors: string[] = [];
+      browser.addEventListener('error', event => { event.preventDefault(); errors.push(event.message); });
+      const init = prepareHostInit(doc, name => {
+        calls.push(name);
+        if (name === 'app-readonly-lock' || name === 'app-state') throw new Error('failed ' + name);
+        return true;
+      });
+      expect(init.run).toThrow('failed app-readonly-lock');
+      expect(calls).toEqual(terminalDomains);
+      for (const script of doc.querySelectorAll('script[data-shell-dependency]')) {
+        init.complete(script);
+      }
+      doc.dispatchEvent(new browser.Event('DOMContentLoaded'));
+      expect(errors).toEqual(['failed app-state']);
+      expect(calls).toEqual(templateScriptSlots(template).filter(slot => !slot.startsWith('/')));
+    } finally {
+      browser.close();
+    }
+  });
+
+  it.each(hosts)('$plan reports its first missing dependency and ignores late loads after parsing', ({
+    template, pathname, plan, first,
+  }) => {
+    const doc = hostDocument(template, pathname);
+    const browser = doc.defaultView!;
+    try {
+      const calls: string[] = [];
+      const errors: string[] = [];
+      browser.addEventListener('error', event => { event.preventDefault(); errors.push(event.message); });
+      const init = prepareHostInit(doc, name => { calls.push(name); return true; });
+      init.run();
+      doc.dispatchEvent(new browser.Event('DOMContentLoaded'));
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain(plan);
+      expect(errors[0]).toContain(first);
+      for (const script of doc.querySelectorAll('script[data-shell-dependency]')) {
+        init.complete(script);
+      }
+      doc.dispatchEvent(new browser.Event('DOMContentLoaded'));
+      expect(calls).toEqual(terminalDomains);
+      expect(errors).toHaveLength(1);
+    } finally {
+      browser.close();
     }
   });
 
@@ -477,8 +624,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     expect(registry.listInitializedDomains()).toEqual([]);
     expect(registry.listRegisteredDomains().filter(isFeature).sort()).toEqual([...slots].sort());
 
-    const template = repoPath('templates', `${page}.html`);
-    const html = fs.readFileSync(template, 'utf8');
+    const html = readExpandedTemplate(`${page}.html`);
     const activated: string[] = [];
     for (const script of html.matchAll(/<script\b[^>]*\bdata-init-domain="([^"]+)"[^>]*>/g)) {
       const features = script[1].split(',').map(name => name.trim()).filter(isFeature);

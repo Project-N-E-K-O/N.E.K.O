@@ -89,6 +89,10 @@ TURN_CHECK_REPLY_MAX_TOKENS = 300
 """Cap on her reply shown to the turn check; the end of a long reply is kept
 out, the opening is what says whether she agreed or declined."""
 
+TURN_CHECK_BEFORE_MAX_TOKENS = 100
+"""Cap on what she had said before the user's sentence, shown so that a short
+"go ahead" can be told apart; the end is kept, where her question stands."""
+
 TURN_CHECK_OUTPUT_MAX_TOKENS = 120
 """``max_completion_tokens`` of the turn check: a verdict and one sentence."""
 

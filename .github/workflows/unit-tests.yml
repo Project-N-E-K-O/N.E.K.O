@@ -14,9 +14,10 @@ name: Unit Tests
 # Two layers, because the full suite outgrew the PR loop:
 #
 # * Full suite, after merge only. `Unit pytest (Windows)` runs every unmarked
-#   file (2026-12-19: ~2010 files, ~80k tests): 60-68 minutes of pytest, 65-72
-#   minutes per job. Nobody waited for it on a PR any more, so it was a gate in name only
-#   and sat red on main unnoticed. It now runs on push to main and on demand.
+#   file (2026-12-19: ~2010 files, ~80k tests), split over three Windows jobs:
+#   in one job it had grown to 65-72 minutes. Nobody waited for it on a PR any
+#   more, so it was a gate in name only and sat red on main unnoticed. It now
+#   runs on push to main and on demand.
 #   When it fails, main-red-reporter.yml opens (or updates) a `main-red`
 #   issue naming the failed tests and every commit since the last green run,
 #   and a `--lf` re-run below tells a flaky failure from a real one.
@@ -55,8 +56,65 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan-full:
+    name: Plan the full unit suite
+    if: github.event_name != 'pull_request'
+    # One plan for all shards, made once: each shard making its own could read the
+    # durations of a different run and leave a file to nobody.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read  # to download the durations artifacts of an earlier run
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Fetch test durations from the latest full run on main
+        # Best effort: without them the selector balances by test count.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh run list -R "$GITHUB_REPOSITORY" --workflow unit-tests.yml --branch main --event push --status completed --limit 10 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$id" -R "$GITHUB_REPOSITORY" -p "unit-durations*" -D "$RUNNER_TEMP/unit-durations"; then
+              echo "Using test durations from run $id"
+              exit 0
+            fi
+          done
+          echo "No durations artifact found on main; balancing by test count."
+
+      - name: Split every unmarked test file over the shards
+        id: plan
+        run: >-
+          python scripts/ci/select_related_tests.py --full --max-shards 3
+          --out-dir full-suite-plan
+          --github-output "$GITHUB_OUTPUT"
+          --summary "$GITHUB_STEP_SUMMARY"
+          --durations "$RUNNER_TEMP/unit-durations"
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-suite-plan
+          path: full-suite-plan/
+          if-no-files-found: error
+          # "Re-run failed jobs" reuses this plan, and GitHub offers it for 30 days.
+          retention-days: 30
+          # "Re-run all jobs" plans again in the same run, under the same name.
+          overwrite: true
+
   unit-pytest:
-    name: Unit pytest (Windows)
+    name: Unit pytest (Windows, shard ${{ matrix.shard }})
+    needs: plan-full
     # Full suite: push to main and manual runs only (see the header).
     if: github.event_name != 'pull_request'
     # windows-latest for the same reason as plugin-tests.yml: parts of the
@@ -64,12 +122,15 @@ jobs:
     # platform. It is also where the command-line length limit that silently
     # broke the cat-mind harness lives, so the guard against it stays honest.
     runs-on: windows-latest
-    # On 2026-12-19 the suite took 60-68 minutes here and the job 65-72; the
-    # `--lf` re-run after a failure may add up to its own 15-minute cap. Nothing
-    # waits on this job, so the ceiling only has to stop a hung run without
-    # cutting a slow runner off in the middle of the suite or the re-run. At 75 it
-    # did: a run on a slower runner was cancelled at 95% with nothing wrong (#5036).
-    timeout-minutes: 100
+    # In one job the suite had grown to 65-72 minutes, and a run on a slower runner
+    # was cancelled at 95% with nothing wrong (#5036). The `--lf` re-run after a
+    # failure may add up to its own 15-minute cap. Nothing waits on these jobs, so
+    # the ceiling only has to stop a hung run without cutting off a slow runner.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan-full.outputs.matrix) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -118,7 +179,13 @@ jobs:
         shell: pwsh
         run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
 
-      - name: Run unit test suite
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: full-suite-plan
+          path: full-suite-plan
+
+      - name: Run unit test suite (shard ${{ matrix.shard }})
         id: full-suite
         # Separate pytest process from plugin/tests, which carries its own
         # pytest.ini.
@@ -175,14 +242,18 @@ jobs:
         # at all (`tests="0"`); pytest would exit 0 or 5 there (5 is mapped to
         # success in the related shards), and tests/xdist_crash_guard.py (loaded
         # by tests/conftest.py) turns that into exit 1.
-        run: uv run pytest tests/unit -q -n auto --dist loadfile --max-worker-restart 0 --basetemp "${{ runner.temp }}/neko-unit-suite" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/full.xml" -o junit_family=xunit1
+        # The file list goes in through pytest's `@file` argument, as in the related
+        # shards. Quoted: a bare @ is an operator in PowerShell.
+        run: uv run pytest "@full-suite-plan/shard-${{ matrix.shard }}.args" -q -n auto --dist loadfile --max-worker-restart 0 --basetemp "${{ runner.temp }}/neko-unit-suite" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/full.xml" -o junit_family=xunit1
 
       - name: Upload test durations for PR shard planning
         # Kept on failure too: a red run still measured every file it ran.
         if: always() && github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unit-durations
+          # The PR selector and the next full run read all shards (`unit-durations*`).
+          name: unit-durations-${{ matrix.shard }}
+          overwrite: true  # a re-run of this shard uploads the same name again
           path: ${{ runner.temp }}/unit-junit/full.xml
           if-no-files-found: ignore
           retention-days: 30
@@ -208,7 +279,7 @@ jobs:
         timeout-minutes: 15
         shell: pwsh
         run: |
-          uv run pytest tests/unit -q -n 0 --lf --lfnf none --basetemp "${{ runner.temp }}/neko-unit-rerun" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract"
+          uv run pytest "@full-suite-plan/shard-${{ matrix.shard }}.args" -q -n 0 --lf --lfnf none --basetemp "${{ runner.temp }}/neko-unit-rerun" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract"
           $rc = $LASTEXITCODE
           $junit = "${{ runner.temp }}/unit-junit/full.xml"
           $cutShort = -not (Test-Path -LiteralPath $junit) -or (Select-String -LiteralPath $junit -Pattern 'crashed while running' -SimpleMatch -Quiet) -or (Select-String -LiteralPath $junit -Pattern '<testsuite [^>]*\btests="0"' -Quiet)
@@ -258,7 +329,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for id in $(gh run list -R "$GITHUB_REPOSITORY" --workflow unit-tests.yml --branch main --event push --status completed --limit 10 --json databaseId --jq '.[].databaseId'); do
-            if gh run download "$id" -R "$GITHUB_REPOSITORY" -n unit-durations -D "$RUNNER_TEMP/unit-durations"; then
+            if gh run download "$id" -R "$GITHUB_REPOSITORY" -p "unit-durations*" -D "$RUNNER_TEMP/unit-durations"; then
               echo "Using test durations from run $id"
               exit 0
             fi
@@ -428,11 +499,7 @@ jobs:
   plugin-manager-vitest:
     name: Plugin manager vitest
     if: github.event_name != 'pull_request'
-    # 前端侧的同一个洞。frontend/plugin-manager 有 36 个 vitest 文件、327 条用例，
-    # 在此之前没有任何 npm 脚本或 workflow 会执行它们：`test:hosted` 只覆盖
-    # src/components/plugin/hosted，而 build-desktop.yml 只跑 `npm run build-only`。
-    # 结果和 tests/unit 当年一样 —— 补齐依赖后一跑，10 条是红的，其中
-    # src/utils/i18nLabel.test.ts 的兜底顺序断言从写下起就没对过。
+    # Run the complete plugin-manager suite independently of release builds.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -462,11 +529,7 @@ jobs:
         run: npm run test:unit --workspace=frontend/plugin-manager
 
       - name: Typecheck
-        # 这个包的类型检查此前没有任何 workflow 会跑：build-desktop.yml 用的是
-        # `npm run build-only`，跳过了 `npm run build` 里的 type-check。结果是
-        # src/views/ModelApi.vue 的 4 条 vue-tsc 报错一直留在 main 上（#4138 修掉），
-        # 本机 `npm run build` 是坏的却没人知道。
-        #
+        # Give type failures their own result, even when the unit suite fails.
         # 用 `npm run type-check`（vue-tsc --build）。和 react-neko-chat 一样，
         # tsconfig.json 是 solution-style（"files": [] + references），裸的
         # `vue-tsc --noEmit` 一个文件都不检查，永远绿。

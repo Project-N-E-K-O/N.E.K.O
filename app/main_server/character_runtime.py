@@ -70,10 +70,10 @@ _PLUGIN_IMAGE_FETCH_BATCH_SIZE = 2
 # timeout). Budgets are in DECODED bytes, matching _PLUGIN_IMAGE_MAX_BYTES.
 #
 # The 8 images / 8 MiB figures are the contract docs/plugins/push-message.md
-# (and its zh-CN / ja translations) already advertises to plugin authors ("At
-# most 8 images totaling 8 MiB are injected into the model per message"); all
-# three locales are pinned by tests/unit/test_plugin_image_delivery.py. One push is one turn's worth, so share the constants with the
-# per-turn budget in proactive_delivery rather than keeping a second spelling.
+# (and its zh-CN / ja translations) advertises to plugin authors in its image
+# table; all three locales are pinned by tests/unit/test_plugin_image_delivery.py.
+# One push is one turn's worth, so share the constants with the per-turn budget
+# in proactive_delivery rather than keeping a second spelling.
 _PLUGIN_IMAGE_MAX_COUNT = CALLBACK_IMAGE_MAX_COUNT
 _PLUGIN_IMAGE_TOTAL_MAX_BYTES = CALLBACK_IMAGE_MAX_TOTAL_BYTES
 # The chat path is separate: URL-backed blocks cost the frontend a fetch (count
@@ -2346,6 +2346,10 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                     "context_type": event_metadata.get("context_type") or "",
                     CALLBACK_EXPIRES_AT_KEY: expires_at_monotonic,
                     "plugin_push": plugin_push,
+                    # Limited unless the plugin server says otherwise.
+                    "own_tools_only": (
+                        plugin_push and event.get("every_tool") is not True
+                    ),
                     "drop_tool_calls": (
                         plugin_push and event.get("speech_only") is True
                     ),

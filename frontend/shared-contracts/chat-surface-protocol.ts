@@ -7,11 +7,12 @@
  * module cleanly.
  */
 
-import type { ChatSurfaceMode } from './index';
+export const VALID_CHAT_SURFACE_MODES = Object.freeze(['full', 'compact', 'minimized'] as const);
+export type ChatSurfaceMode = typeof VALID_CHAT_SURFACE_MODES[number];
 
 export type RestorableChatSurfaceMode = 'full' | 'compact';
 
-export type CompactChatState = 'default' | 'options' | 'input';
+export type CompactChatState = typeof VALID_COMPACT_CHAT_STATES[number];
 
 export type ChatSurfaceHostKind = 'pet' | 'screen' | 'game' | 'standalone';
 
@@ -78,6 +79,8 @@ export interface ChatSurfaceSnapshot {
   reason?: string;
   visible?: boolean;
   renderActive?: boolean;
+  visibility?: 'visible' | 'hidden' | 'parked-render';
+  needsHostRoom?: boolean;
   surfaceMode?: ChatSurfaceMode | string;
   basePresentation?: string;
   compactPresentation?: string;
@@ -92,7 +95,9 @@ export interface ChatSurfaceSnapshot {
   hostKind?: ChatSurfaceHostKind | string | null;
   displayId?: string | null;
   zoomFactor?: number;
+  geometrySeq?: number;
   viewportRevision?: number;
+  committedViewportRevision?: number;
   initialMinimized?: boolean;
   hostDragActive?: boolean;
   timestamp?: number;
@@ -265,11 +270,11 @@ export const VALID_SUPPRESSION_REASONS: readonly ChatSurfaceSuppressionReason[] 
   'storage-gate',
 ]);
 
-export const VALID_COMPACT_CHAT_STATES: readonly CompactChatState[] = Object.freeze([
+export const VALID_COMPACT_CHAT_STATES = Object.freeze([
   'default',
   'options',
   'input',
-]);
+] as const);
 
 export function isValidMinimizedImplementation(value: unknown): value is MinimizedImplementation {
   return (

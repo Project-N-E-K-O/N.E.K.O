@@ -25,6 +25,7 @@ from typing import Any
 
 from plugin.logging_config import get_logger
 from plugin.sdk.shared.core.push_message_schema import AI_BEHAVIOR_VALUES
+from plugin.server.application.plugins.push_tool_scope import every_tool
 
 try:
     import zmq
@@ -535,6 +536,10 @@ class ProactiveBridge:
                 proactive_event["expires_in_s"] = expires_in_s
             if speech_only:
                 proactive_event["speech_only"] = True
+            # The user's setting, not the author's: read per push, so a change
+            # holds from the next one on.
+            if every_tool(str(plugin_id or "")):
+                proactive_event["every_tool"] = True
             # delivery_mode="silent" (ai_behavior=blind) tells the
             # proactive_message handler to skip the LLM injection. Whether a
             # HUD agent_notification still fires is decided separately, by

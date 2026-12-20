@@ -287,7 +287,7 @@ def get_plugin_rpc_quotas() -> PluginRpcQuotas:
 RUN_TOKEN_SECRET = os.getenv("NEKO_RUN_TOKEN_SECRET", "dev-insecure-run-token-secret")
 RUN_TOKEN_TTL_SECONDS = _get_int_env("NEKO_RUN_TOKEN_TTL_SECONDS", 3600)
 # Maximum run execution seconds; automatically mark timeout after expiry.
-# Env: NEKO_RUN_EXECUTION_TIMEOUT, default=30.0 (five minutes).
+# Env: NEKO_RUN_EXECUTION_TIMEOUT, default=300.0 (five minutes).
 RUN_EXECUTION_TIMEOUT = _get_float_env("NEKO_RUN_EXECUTION_TIMEOUT", 300.0)
 # Maximum terminal runs retained by InMemoryRunStore; evict oldest above the cap.
 # Env: NEKO_RUN_STORE_MAX_COMPLETED, default=500

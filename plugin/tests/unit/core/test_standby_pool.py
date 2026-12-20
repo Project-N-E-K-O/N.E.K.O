@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import threading
 from pathlib import Path
 import time
 from typing import Any
@@ -522,6 +523,19 @@ async def test_sync_blocking_can_freeze_hook_respects_probe_timeout_and_preserve
     assert await k_fast.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "s1", "timeout": 1.0}) is True
     assert replies[-1]["data"]["allow"] is True
     assert seen_handler_ctx == ["lifecycle.can_freeze"]
+
+    # A probe sent right after the last one was answered is a new one, even when
+    # the last one's thread is slow to finish after the hook returned.
+    class _SlowClear(threading.Event):
+        def clear(self) -> None:
+            time.sleep(0.2)
+            super().clear()
+
+    k_again = _make_kernel(lambda: {"allow": True})
+    k_again._sync_can_freeze_inflight = _SlowClear()
+    for req_id in ("r1", "r2"):
+        assert await k_again.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": req_id, "timeout": 2.0}) is True
+        assert replies[-1]["data"]["allow"] is True, replies[-1]["data"]["reason"]
 
     sync_invocations = 0
 

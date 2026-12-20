@@ -10,15 +10,15 @@
 
 现行规则：
 
-- **共享的插件根目录不进 `sys.path`。** `plugin/core/registry.py` 的 `_prepare_plugin_import_roots` 是故意留空的；`plugin/core/host.py` 的 `_prepare_child_plugin_import_roots` 还会把继承来的候选根从 `sys.path` 里摘掉。理由：根目录一旦上了路径，没被选中的兄弟插件全都变成顶层模块，用户目录里一个叫 `types.py` 或 `utils/` 的东西就能盖住标准库和宿主模块。
-- **所有入口导入走 `_import_plugin_module`，并传 `plugin.toml` 路径。** 现在的调用点是：子进程启动（`host.py`）、`registry._import_plugin_entry_module`、`metadata_scanner`。`config_path=None` 时它就是普通 `importlib.import_module`，没有任何兜底。新增导入点（比如给扩展或别的包类型加载代码）要照这个规矩来。
+- **共享的插件根目录不进 `sys.path`。** `plugin/core/registry.py` 的 `_prepare_plugin_import_roots` 是故意留空的；`plugin/core/child_runner.py` 的 `_prepare_child_plugin_import_roots` 还会把继承来的候选根从 `sys.path` 里摘掉。理由：根目录一旦上了路径，没被选中的兄弟插件全都变成顶层模块，用户目录里一个叫 `types.py` 或 `utils/` 的东西就能盖住标准库和宿主模块。
+- **所有入口导入走 `_import_plugin_module`，并传 `plugin.toml` 路径。** 现在的调用点是：独立子进程启动（`child_runner.py`）、共享进程加载插件（`shared_worker.py`）、`registry._import_plugin_entry_module`、`metadata_scanner`。`config_path=None` 时它就是普通 `importlib.import_module`，没有任何兜底。新增导入点（比如给扩展或别的包类型加载代码）要照这个规矩来。
 - 目录名和包名允许差一个连字符：`plugin_package_matches_directory` 认 `my-cool-plugin` 目录对应 `my_cool_plugin` 包，别的差异一律当配置错误。
 
 踩过的坑（#1679）：用户插件「插件管理器刚打开显示失败，重载后恢复」。根因是当时把每个插件根的父目录都塞进了 `sys.path`，内置根的父目录是 `plugin/`，顶层 `import plugins` 被钉到了内置目录，`plugins.<用户插件id>` 找不到。现在的结构就是为了不再有这个问题。
 
 回归测试在 `plugin/tests/unit/core/test_host_plugin_import_fallback.py` 和 `plugin/tests/unit/core/test_source_only_imports.py`。改导入逻辑后跑这两个文件。
 
-相关的一条：`host._find_project_root` 从 `plugin.toml` 往上找不到仓库根时，按宿主文件 `plugin/core/host.py` 自身的位置推出仓库根，而不是从插件的 `plugin.toml` 往上数固定层数。按层数数的话，用户目录里的插件会数到用户的文档目录，而这个值会被插到子进程 `sys.path` 最前面。
+相关的一条：`_find_project_root`（`child_runner.py`）从 `plugin.toml` 往上找不到仓库根时，按宿主文件 `plugin/core/host.py` 自身的位置推出仓库根，而不是从插件的 `plugin.toml` 往上数固定层数。按层数数的话，用户目录里的插件会数到用户的文档目录，而这个值会被插到子进程 `sys.path` 最前面。
 
 ## 2. 路径根：两种读法
 

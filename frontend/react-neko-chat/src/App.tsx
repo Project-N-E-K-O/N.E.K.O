@@ -163,6 +163,9 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
     ? <AudioMessageComposer composer={audioComposer} entryMic={props.chatSurfaceMode === 'full'} />
     : null;
   const surfaceProps = { ...props, composerDisabled: !!props.composerDisabled || audioComposer.active,
+    // The direct mount path can receive props from a previous desktop host.
+    compactToolDrawerOpenRequest: props.compactToolDrawerOpenRequest === undefined
+      ? props.compactToolFanOpenRequest : props.compactToolDrawerOpenRequest,
     audioMessageControl, audioMessageActive: audioComposer.active,
   };
   const {
@@ -172,9 +175,8 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
     compactUnfoldFrom: _fullOmitCompactUnfoldFrom,
     compactInputLocked: _fullOmitCompactInputLocked,
     goodbyeComposerHidden: _fullOmitGoodbyeComposerHidden,
+    compactToolDrawerOpenRequest: _fullOmitCompactToolDrawerOpenRequest,
     compactToolFanOpenRequest: _fullOmitCompactToolFanOpenRequest,
-    compactToolWheelRotateRequest: _fullOmitCompactToolWheelRotateRequest,
-    compactToolWheelIndexRequest: _fullOmitCompactToolWheelIndexRequest,
     compactHistoryOpenRequest: _fullOmitCompactHistoryOpenRequest,
     onCompactChatStateChange: _fullOmitCompactChatStateChange,
     onCompactMinimizeRequest: _fullOmitCompactMinimizeRequest,
@@ -533,10 +535,8 @@ const StoreCompactChatAppBridge = memo(function StoreCompactChatAppBridge({
       theaterPresentation={extensions.theaterPresentation}
       visitBar={extensions.visitBar}
       avatarToolMenuOpenRequest={extensions.avatarToolRequests.avatarToolMenuOpenRequest}
-      compactToolFanOpenRequest={extensions.avatarToolRequests.compactToolFanOpenRequest}
+      compactToolDrawerOpenRequest={extensions.avatarToolRequests.compactToolDrawerOpenRequest}
       compactHistoryOpenRequest={extensions.avatarToolRequests.compactHistoryOpenRequest}
-      compactToolWheelRotateRequest={extensions.avatarToolRequests.compactToolWheelRotateRequest}
-      compactToolWheelIndexRequest={extensions.avatarToolRequests.compactToolWheelIndexRequest}
       title={chrome.title}
       iconSrc={chrome.iconSrc}
       userName={chrome.userName}

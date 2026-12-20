@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,11 +72,15 @@ class _FakeFactStore:
 
 
 @pytest.fixture
-def wire(monkeypatch):
+def wire(monkeypatch, tmp_path):
+    registry = tmp_path / "characters.json"
+    registry.write_text(json.dumps({"猫娘": {"Neko": {"_reserved": {"character_uid": "1" * 32}}}}), encoding="utf-8")
+    manager = SimpleNamespace(get_runtime_config_path=lambda filename: tmp_path / filename)
+
     def _wire(persona_manager, fact_store=None):
         monkeypatch.setattr(routes_mod.runtime, "persona_manager", persona_manager, raising=False)
         monkeypatch.setattr(routes_mod.runtime, "fact_store", fact_store or _FakeFactStore(), raising=False)
-        monkeypatch.setattr(routes_mod.runtime, "_config_manager", object(), raising=False)
+        monkeypatch.setattr(routes_mod.runtime, "_config_manager", manager, raising=False)
         monkeypatch.setattr(routes_mod, "assert_cloudsave_writable", lambda *a, **k: None)
         monkeypatch.setattr(routes_mod, "validate_lanlan_name", lambda n: n)
         monkeypatch.setattr(

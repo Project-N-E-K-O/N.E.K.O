@@ -18,6 +18,7 @@ from memory.evidence import count_fact_sources, reinforcement_change, vote_messa
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
 from memory.long_term_merge import COLD_MAX, coldened, complete_fact_source_time, crossing_fact_vote_settlement, empty_evidence, merge_retirement, reconcile_wording_retirements, withdrawn_signal_votes
 from memory.scopes import is_legacy_private_entry
+from utils.archive_layout import plan_fact_archive_shards
 from utils.long_term_memory_protocol import MAX_ENTRIES, SCHEMA_VERSION, document, head, retired_wording_id, validate_permanent_suppression
 from utils.recent_memory_protocol import canonical
 
@@ -113,14 +114,23 @@ def managed_path(relative):
     return (
         relative in FILES.values()
         or relative == 'reflections_archive.json'
+        or relative == 'fact_archive/.migrated_from_flat'
         or cold_store.is_managed_relative(relative)
         or bool(_FACT_ARCHIVE_SHARD_RELATIVE_RE.match(relative))
     )
 
 
-def view_files(views):
-    return {**{filename: views[key] for key, filename in FILES.items()},
-            **{relative: rows for key in COLD_VIEWS for relative, rows in views.get(key, {}).items()}}
+def view_files(views, *, occupied=()):
+    """Prepare native files; FILES['archive'] remains a legacy journal key."""
+    from memory.facts._shared import _fact_scoped_identity
+
+    files = {filename: views[key] for key, filename in FILES.items() if key != 'archive'}
+    if views['archive']:
+        files.update(plan_fact_archive_shards(
+            views['archive'], identity_fn=_fact_scoped_identity, occupied=occupied,
+        ))
+    files.update({relative: rows for key in COLD_VIEWS for relative, rows in views.get(key, {}).items()})
+    return files
 
 
 EVIDENCE_FIELDS = {'reinforcement': 'reinforcement', 'disputation': 'disputation', 'importance': 'importance',

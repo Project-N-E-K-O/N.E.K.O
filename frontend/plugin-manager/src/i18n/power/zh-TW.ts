@@ -904,6 +904,7 @@ const messages: PowerMessages = {
     },
   },
   transcript: {
+    inOtherRuntime: '對話由另一個執行環境保存，這裡讀不到。',
     inDsh: '這隻使魔在 dsh 上執行，對話由 dsh 自己保存，這裡讀不到。它的動態照常能看。',
     empty: '它還沒有說過什麼，或者對話已經被清掉了。',
     earlier: '更早的',

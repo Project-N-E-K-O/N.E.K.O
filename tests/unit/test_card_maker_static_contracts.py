@@ -20,6 +20,7 @@ CHARACTER_CARD_MANAGER_PART_NAMES = (
     "subscriptions-and-scan.js",
     "character-data-and-transfer.js",
     "empty-photo.js",
+    "card-motion.js",
     "card-list-and-panel.js",
     "card-form-and-actions.js",
     "workshop-card-and-upload.js",
@@ -668,6 +669,7 @@ def test_workshop_add_character_card_messages_exist_in_all_locales():
         "characterCardAlreadyExistsTitle",
         "characterCardAlreadyExistsMessage",
         "workshopCharacterAdded",
+        "workshopMemoryConflict",
         "workshopCharacterNotFound",
         "workshopCharacterAddFailed",
         "characterCardsRefreshFailed",
@@ -675,6 +677,7 @@ def test_workshop_add_character_card_messages_exist_in_all_locales():
     placeholder_checks = {
         "characterCardAlreadyExistsMessage": "{{names}}",
         "workshopCharacterAdded": "{{names}}",
+        "workshopMemoryConflict": "{{names}}",
         "workshopCharacterAddFailed": "{{error}}",
     }
     missing_keys = []

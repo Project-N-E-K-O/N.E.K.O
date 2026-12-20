@@ -25,12 +25,12 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { getChatHostContext, resolveChatHostContext } from './context';
+import { getChatHostContext, resolveChatHostContext, type ChatHostContext } from './context';
 
 export interface GameLeaseBridgeConfig {
     window?: any;
     document?: any;
-    parts?: Record<string, any>;
+    parts?: ChatHostContext;
     surfaceProtocol?: any;
     shellStateMachine?: any;
     legacyDesktopShim?: any;
@@ -81,7 +81,7 @@ export function createGameLeaseBridge(config?: GameLeaseBridgeConfig): GameLease
     const opts = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
     const targetDocument: any = opts.document || getDefaultDocument(targetWindow);
-    const I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
+    const I = resolveChatHostContext(targetWindow, opts.parts);
 
     let initialized = false;
     let destroyed = false;

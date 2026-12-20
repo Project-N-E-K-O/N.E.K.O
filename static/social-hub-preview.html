@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self'; base-uri 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>喵宇宙串门面板预览</title>
   <link rel="stylesheet" href="/static/css/neko-ui.css?v=real-mutuals-1">
@@ -66,10 +67,6 @@
   <script src="/static/avatar/avatar-ui-icons.js?v=real-mutuals-1"></script>
   <script src="/static/avatar/avatar-popup-common.js?v=real-mutuals-1"></script>
   <script src="/static/social-hub.js?v=real-mutuals-1"></script>
-  <script>
-    document.getElementById('preview-btn-social').addEventListener('click', function () {
-      window.nekoSocialHub.toggle();
-    });
-  </script>
+  <script src="social-hub-preview.js?v=real-mutuals-1"></script>
 </body>
 </html>

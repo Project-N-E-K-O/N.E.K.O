@@ -18,7 +18,7 @@
  * - Enforces A6.2: consumes accompanying `snapshot` from command replies
  *   regardless of whether `accepted` is true or false, forwarding into
  *   `ChatShellStateMachine.applyAuthoritativeSnapshot()`.
- * - Reports `client-capabilities({ protocolVersionSupported: 1, managesOwnAutoOpen: true })`.
+ * - Reports startup ownership and view geometry support independently on protocol v1.
  *
  * Strictly zero top-level side effects: `I.surfaceProtocol` and
  * `window.nekoChatSurfaceProtocol` are attached only when
@@ -27,7 +27,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { getChatHostContext, resolveChatHostContext } from './context';
+import { getChatHostContext, resolveChatHostContext, type ChatHostContext } from './context';
 
 import {
     CHAT_SURFACE_PROTOCOL_VERSION,
@@ -53,7 +53,7 @@ const STATE_SNAPSHOT_DOM_EVENT = CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT;
 
 export interface ChatSurfaceProtocolConfig {
     window?: any;
-    parts?: Record<string, any>;
+    parts?: ChatHostContext;
     now?: () => number;
     shellStateMachine?: any;
     getDesktopChatSurface?: () => any;
@@ -86,7 +86,7 @@ const activeProtocols = new WeakMap<object, ChatSurfaceProtocolApi>();
 const supersededProtocols = new WeakSet<object>();
 const protocolPartsRebinders = new WeakMap<
     ChatSurfaceProtocolApi,
-    (nextParts: Record<string, any>) => void
+    (nextParts: ChatHostContext) => void
 >();
 
 function cloneSnapshot(snapshot: any): any {
@@ -173,7 +173,7 @@ export function createChatSurfaceProtocol(
 ): ChatSurfaceProtocolApi {
     const opts: ChatSurfaceProtocolConfig = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
-    let I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
+    let I = resolveChatHostContext(targetWindow, opts.parts);
     let fallbackMachine: any = null;
     const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
 
@@ -682,6 +682,9 @@ export function createChatSurfaceProtocol(
             kind: 'client-capabilities',
             protocolVersionSupported: PROTOCOL_VERSION,
             managesOwnAutoOpen: true,
+            // Older v1 clients also own startup, but anchor compact resize
+            // to the native window origin. Only this client reads the view bounds.
+            usesChatSurfaceGeometry: true,
         }).then(function (reply: any) {
             if (capabilitiesReportInFlight === request) {
                 capabilitiesReportInFlight = null;
@@ -983,7 +986,7 @@ export function createChatSurfaceProtocol(
         },
     };
     apiRef = api;
-    protocolPartsRebinders.set(api, function rebindParts(nextParts: Record<string, any>) {
+    protocolPartsRebinders.set(api, function rebindParts(nextParts: ChatHostContext) {
         if (nextParts && typeof nextParts === 'object') {
             if (I && I.shellStateMachine) {
                 fallbackMachine = I.shellStateMachine;

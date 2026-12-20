@@ -904,6 +904,7 @@ const messages: PowerMessages = {
     },
   },
   transcript: {
+    inOtherRuntime: 'Outro ambiente de execução guarda esta conversa, então não é possível lê-la aqui.',
     inDsh: 'Este familiar roda no dsh, que guarda a conversa por conta própria: não dá para ler aqui. A atividade dele continua aparecendo.',
     empty: 'Ele ainda não disse nada, ou a conversa já foi apagada.',
     earlier: 'Anteriores',

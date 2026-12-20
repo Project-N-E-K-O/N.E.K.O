@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from main_routers import pages_router, shared_state
+from tests.support.shell_template import expand_init_domains
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -54,7 +55,7 @@ def test_theater_selector_and_capsule_runtime_assets_are_scoped():
 
     assert "react-chat-window-root" in chat_html
     assert "/static/js/theater_transport.js" in chat_html
-    assert 'data-init-domain="app-theater-runtime"' in chat_html
+    assert 'data-init-domain="app-theater-runtime"' in expand_init_domains(chat_html)
     assert "/static/js/theater_selector.js" not in chat_html
 
     assert "subtitle-display" in subtitle_html

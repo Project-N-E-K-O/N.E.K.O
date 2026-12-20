@@ -2,6 +2,7 @@
 import io
 import re
 import zipfile
+from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -139,7 +140,7 @@ def test_declining_allows_importing_a_user_template(page, running_server):
     assert downloads == []
 
 
-def test_reopening_and_cached_restore_paths_require_acknowledgement(page, running_server):
+def test_cached_restore_requires_acknowledgement_and_remembers_it_after_reload(page, running_server):
     downloads = _builtin(page, hooks=True)
     page.goto(running_server + "/emote_maker", wait_until="networkidle")
     dialog = page.locator("#builtin-template-license")
@@ -162,9 +163,80 @@ def test_reopening_and_cached_restore_paths_require_acknowledgement(page, runnin
             builtinPackage: window.licenseTest.pkg(), restoreKey: 'builtin:license-test', fromArchive: true,
         })""", archive)
     page.reload(wait_until="networkidle")
-    expect(dialog).to_be_visible()
+    card = page.locator('[data-template-built-in="true"] .template-lib-open')
+    expect(card).to_be_visible()
+    expect(dialog).to_be_hidden()
     expect(page.locator("body")).not_to_have_class(re.compile(r"\beditor-has-template\b"))
     assert downloads == []
+    card.click()
+    expect(page.locator("body")).to_have_class(re.compile(r"\beditor-has-template\b"), timeout=30000)
+    assert len(downloads) == 1
+
+
+def test_only_explicit_acknowledgement_persists_across_editor_windows(page, running_server):
+    url = running_server + "/emote_maker"
+    with page.context.new_page() as first:
+        _builtin(first)
+        first.goto(url, wait_until="networkidle")
+        dialog = first.locator("#builtin-template-license")
+        dialog.locator("form button").click()
+        first.reload(wait_until="networkidle")
+        expect(dialog).to_be_visible()
+        first.locator("#builtin-license-acknowledge").click()
+        expect(dialog).to_be_hidden()
+
+    _builtin(page)
+    page.goto(url, wait_until="networkidle")
+    info = page.locator('[data-template-built-in="true"] .template-lib-license')
+    expect(info).to_be_visible()
+    review = page.locator("#builtin-template-license")
+    expect(review).to_be_hidden()
+    info.click()
+    expect(review).to_be_visible()
+    expect(review.locator("form button")).to_have_attribute("data-i18n", "common.close")
+
+
+def test_previous_license_version_requires_new_acknowledgement(page, running_server):
+    _builtin(page)
+    page.add_init_script("""localStorage.setItem('neko-emote-maker-builtin-license', '2025-01-01');""")
+    page.goto(running_server + "/emote_maker", wait_until="networkidle")
+    dialog = page.locator("#builtin-template-license")
+    expect(dialog).to_be_visible()
+    page.locator("#builtin-license-acknowledge").click()
+    expect(dialog).to_be_hidden()
+    version = page.evaluate("localStorage.getItem('neko-emote-maker-builtin-license')")
+    revision = dialog.locator("#builtin-license-revision")
+    assert version == revision.get_attribute("datetime") and version != "2025-01-01"
+    saved = date.fromisoformat(version)
+    expect(revision).to_have_text(f"{saved.year}年{saved.month}月{saved.day}日")
+
+
+@pytest.mark.parametrize("method", ["getItem", "setItem"])
+def test_license_storage_failure_still_allows_activation_on_this_page(page, running_server, method):
+    downloads = _builtin(page)
+    page.add_init_script(f"""
+        const method = '{method}';
+        const original = Storage.prototype[method];
+        Storage.prototype[method] = function(key, ...args) {{
+            if (key === 'neko-emote-maker-builtin-license') {{
+                window.licenseStorageFailed = true;
+                throw new DOMException('Storage unavailable', 'SecurityError');
+            }}
+            return original.call(this, key, ...args);
+        }};
+    """)
+    page.goto(running_server + "/emote_maker", wait_until="networkidle")
+    dialog = page.locator("#builtin-template-license")
+    expect(dialog).to_be_visible()
+    page.locator("#builtin-license-acknowledge").click()
+    expect(dialog).to_be_hidden()
+    assert page.evaluate("window.licenseStorageFailed")
+    page.locator('[data-template-built-in="true"] .template-lib-open').click()
+    expect(page.locator("body")).to_have_class(re.compile(r"\beditor-has-template\b"), timeout=30000)
+    assert len(downloads) == 1
+    if method == "setItem":
+        page.reload(wait_until="networkidle")
+        expect(dialog).to_be_visible()
 
 
 def _multi_resource_zip():
