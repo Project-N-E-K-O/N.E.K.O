@@ -162,7 +162,8 @@ if not result["submitted"]:
   repeated; other reasons may pass later.
 - `"hud"` is one line in the task HUD for about 4 s, three times a minute at
   most. Keep it short: a folded HUD shows its first 8 lines only. It shows only
-  without `"chat"` and with `"read"` or `"blind"`. Use `"chat"` for what the
+  without `"chat"` and with `"read"` or `"blind"`, and never for the old
+  `delivery="silent"` / `reply=False`. Use `"chat"` for what the
   user must see.
 - For news that gets old: `coalesce_key="<plugin id>:score"` replaces a waiting
   push, `metadata={"expires_in_s": 60}` drops it.
