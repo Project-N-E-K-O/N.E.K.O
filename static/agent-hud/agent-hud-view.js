@@ -21,7 +21,7 @@
        steps: [当前, 共几步], progress (0–1), level, detail (能不能去详文), ask: { qid, ... }, subs: [...], openSub }
      status：running / ask / queued / done / failed / blocked / cancelled
    还有一种不是差事：只给悬浮窗的一句话（插件推的、程序自己的提醒，调用方见 common-ui-hud.js 的 showNotice）：
-     { id, kind: 'notice', status: 'note', who, title（就是那句话）, icon, when（不写就是「刚刚」）, speaking }
+     { id, kind: 'notice', status: 'note', source（plugin / system）, who, title（就是那句话）, icon, when（不写就是「刚刚」）, speaking }
      它和差事坐一排、占一行；speaking 的那一句在收起时自己冒出气泡，什么时候收走由调用方定（setTasks 里不再带它）。
      只有它、没有差事时：悬浮窗按收起的样子出来说一句，不管用户平时是不是展开着（st.peek），来了差事再照用户选的样子
    规矩（体验页第三轮定下的）：一切从窗台出发，回到窗台；两个主题方向一致，只是光和节奏不同。
@@ -1012,7 +1012,9 @@
                 el.appendChild(title);
                 if (want.type === 'note') {
                     el.setAttribute('role', 'status');
-                    el.appendChild(h('div', 'nkh-bubble__say nkh-bubble__say--note', t.title));
+                    const words = h('div', 'nkh-bubble__say nkh-bubble__say--note', t.title);
+                    words.dataset.source = t.source;
+                    el.appendChild(words);
                 } else if (want.type === 'say') el.appendChild(h('div', 'nkh-bubble__say', st.say.text));
                 else {
                     w = cardWidth(en.key);

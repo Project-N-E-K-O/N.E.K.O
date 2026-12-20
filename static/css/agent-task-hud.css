@@ -414,6 +414,9 @@
 .nkh-bubble__title b { font-weight: 500; color: var(--nk-ink); }
 .nkh-bubble__say { font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); overflow-wrap: anywhere; }
 .nkh-bubble__say--note { white-space: pre-line; }
+/* 插件的话最多露 8 行：一句话最多说 12 秒，也就读得完这么多（common-ui-hud.js 的 HUD_NOTICE_SAY_MAX_MS），再长会把桌宠下面整块盖住。
+   全文在展开后的那一行里。程序自己的提醒字数有数，最后半句常是该去哪里处理，写全 */
+.nkh-bubble__say--note[data-source="plugin"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
 .nkh-bubble__more { margin: 0; padding: 0; list-style: none; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); }
 .nkh-bubble__more li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nkm-bub__page .nkh-row { padding: 0; cursor: default; }

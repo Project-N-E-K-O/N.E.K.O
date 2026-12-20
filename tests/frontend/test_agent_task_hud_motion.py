@@ -979,3 +979,29 @@ def test_in_the_open_panel_a_notice_waits_unseen_while_text_is_being_composed(pa
     assert page.evaluate("() => document.querySelector('[data-task-id=\"notice:plugin:weather\"]').innerText").find(NOTICE[1]) >= 0
     now, whole = page.evaluate(left)
     assert now == whole
+
+
+@pytest.mark.frontend
+def test_a_wall_of_text_from_a_plugin_stays_a_small_bubble_and_is_whole_in_the_open_panel(page: Page):
+    _open_harness(page)
+    _feed(page, [RUN_A])
+    page.mouse.move(5, 5)
+    height = "() => [window.AgentHUD._view.debugBubble().v['--bh'], document.querySelector('.nkm-bub__page:not(.is-leaving)').classList.contains('is-tight')]"
+    for text in ("明天多云转晴，" * 170, "一行\n" * 60 + "完"):
+        page.evaluate("() => { window.AgentHUD._notices = []; window.AgentHUD._noticePops = new Map(); window.AgentHUD._noticeTick(); }")
+        _notify(page, [NOTICE[0], text])
+        page.wait_for_function("(t) => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.textContent.includes(t) && window.AgentHUD._view.debugBubble().v['--bv'] > .95; }", arg=text)
+        tall, tight = page.evaluate(height)
+        assert 150 < tall < 230 and tight is False, (tall, tight)
+    page.click(".nkm-star")
+    _settle(page, 500)
+    row = page.evaluate("() => { const t = document.querySelector('[data-task-id=\"notice:plugin:weather\"] .nkh-title'); return [t.scrollHeight - t.clientHeight, t.clientHeight]; }")
+    assert row[0] <= 1 and row[1] > 1000
+    # What NekoPower says of itself is never cut: its last words are often where to go.
+    page.click(".nkm-star")
+    _settle(page, 500)
+    page.evaluate("() => { window.AgentHUD._notices = []; window.AgentHUD._noticeTick(); }")
+    _notify(page, [LONG_NOTICE[0], LONG_NOTICE[1] * 2 + "\n" + LONG_NOTICE[1]])
+    page.wait_for_function("() => document.querySelector('.nkm-bub__page:not(.is-leaving) [data-source=\"system\"]')")
+    said = page.evaluate("() => { const e = document.querySelector('[data-source=\"system\"]'); return [e.scrollHeight - e.clientHeight, e.clientHeight]; }")
+    assert said[0] <= 1 and said[1] > 8 * 21

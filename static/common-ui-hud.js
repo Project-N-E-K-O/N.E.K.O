@@ -1867,7 +1867,7 @@ window.AgentHUD._hudNoticesNow = function () {
         const who = n.who || (n.kind === 'plugin' ? agentHudWords('typeUserPlugin') || '用户插件' : agentHudWords('panelTitle') || '喵能力');
         const late = Date.now() - n.at > 60000;
         return {
-            id: hudNoticeId(n), kind: 'notice', role: '', who, whoFull: who, title: n.text, status: 'note',
+            id: hudNoticeId(n), kind: 'notice', source: n.kind, role: '', who, whoFull: who, title: n.text, status: 'note',
             icon: n.kind === 'plugin' ? 'puzzle' : 'bolt',
             when: late ? new Date(n.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
             startTime: '', doing: '', note: '', detail: false, speaking: n.speaking
