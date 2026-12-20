@@ -2731,10 +2731,10 @@ function trackCatgirlSave(name, saving) {
     return saving;
 }
 
-/** 重读这张卡在后端存着的内容。带 language=zh-CN 拿到的是原文；不带的话，别的界面语言会收到翻译过的昵称和性别 */
+/** 重读这张卡在后端存着的内容 */
 async function loadStoredCatgirl(name) {
     try {
-        const resp = await fetch('/api/characters?language=zh-CN', { cache: 'no-store' });
+        const resp = await fetch('/api/characters', { cache: 'no-store' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         return (await resp.json())['猫娘']?.[name];
     } catch (e) {

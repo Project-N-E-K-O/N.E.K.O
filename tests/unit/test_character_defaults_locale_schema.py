@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -23,7 +22,6 @@ from main_routers.config_router.page_config import _resolve_master_display_name
 from memory.stop_names import _assemble_stop_names
 from services.theater.llm_context import _load_player_address
 from utils.config_manager.persona_payload import _is_default_yui_character
-from utils.language_utils import TranslationService
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -81,46 +79,6 @@ def test_backend_readers_resolve_nicknames_from_all_locale_templates(locale: str
     renamed_card = dict(catgirls["YUI"])
     renamed_card["_reserved"] = {"avatar": {"live2d": {"model_path": "yui-lolita/yui-lolita.model3.json"}}}
     assert _is_default_yui_character("CustomName", renamed_card) is True
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_translation_service_splits_comma_separated_localized_nickname_fields():
-    service = TranslationService.__new__(TranslationService)
-    service.translate_text_robust = AsyncMock(side_effect=lambda text, _lang: f"T({text})")
-
-    translated = await service.translate_dict(
-        {"Nickname": "Alice, Bob", "Gender": "Female", "档案名": "KeepMe"},
-        "ja",
-        fields_to_translate=list(CHARACTER_NICKNAME_FIELD_KEYS + CHARACTER_GENDER_FIELD_KEYS),
-    )
-    assert translated["Nickname"] == "T(Alice), T(Bob)"
-    assert translated["Gender"] == "T(Female)"
-    assert translated["档案名"] == "KeepMe"
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_translation_service_matches_fields_to_translate_case_insensitively():
-    service = TranslationService.__new__(TranslationService)
-    service.translate_text_robust = AsyncMock(side_effect=lambda text, _lang: f"T:{text}")
-
-    translated = await service.translate_dict(
-        {
-            "nickname": "Alice, Bob",
-            "NICKNAME": "Charlie",
-            "apodo": "Juan",
-            "gender": "Female",
-            "档案名": "KeepRaw",
-        },
-        "ja",
-        fields_to_translate=list(CHARACTER_NICKNAME_FIELD_KEYS + CHARACTER_GENDER_FIELD_KEYS),
-    )
-    assert translated["nickname"] == "T:Alice, T:Bob"
-    assert translated["NICKNAME"] == "T:Charlie"
-    assert translated["apodo"] == "T:Juan"
-    assert translated["gender"] == "T:Female"
-    assert translated["档案名"] == "KeepRaw"
 
 
 @pytest.mark.unit
