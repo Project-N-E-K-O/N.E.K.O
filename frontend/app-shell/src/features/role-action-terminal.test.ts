@@ -462,12 +462,14 @@ describe('desktop role confirmation routing', () => {
     }
   });
 
-  it.each(['restore', 'hud'])('uses one matching readiness notice after an unanswered %s lookup expires', async source => {
+  it.each(['restore', 'queued', 'backoff', 'unanswered retry', 'hud'])('uses one matching readiness notice after an unanswered %s lookup expires', async source => {
     vi.useFakeTimers();
     const previous = window.location.href;
     window.history.replaceState(null, '', '/chat_full');
+    const attempts = source === 'queued' || source === 'backoff' ? 2 : 1;
+    const responds = source !== 'unanswered retry' && source !== 'hud';
     const publish = vi.fn<HostBus['publish']>((topic, value) => {
-      if (publish.mock.calls.length > 1) bus.deliver({
+      if (responds && publish.mock.calls.length > attempts) bus.deliver({
         topic, senderRole: 'pet', targetScope: 'chat',
         payload: { ...(value as object), action_scope: 'pet-Lan' },
       });
@@ -478,19 +480,23 @@ describe('desktop role confirmation routing', () => {
       initAsk();
       asks = (window as unknown as AskWindow).NekoPowerAsk;
       waiting = true;
-      const first = source === 'restore' ? asks.sync() : asks.waiting();
-      await vi.advanceTimersByTimeAsync(12000);
-      await first;
+      const first = source === 'hud' ? asks.waiting() : asks.sync();
+      if (source === 'backoff') await vi.advanceTimersByTimeAsync(500);
+      const merged = attempts === 2 ? asks.sync() : undefined;
+      await vi.advanceTimersByTimeAsync(22000);
+      await Promise.all([first, merged]);
       const ready = { topic: 'role-action-terminal', senderRole: 'pet', targetScope: 'chat',
         payload: { ready: true, lanlan_name: 'Lan' } } as const;
       bus.deliver({ ...ready, payload: { ready: true, lanlan_name: 'Else' } });
       bus.deliver({ ...ready, senderRole: 'compact-chat' });
-      expect(publish).toHaveBeenCalledTimes(1);
+      expect(publish).toHaveBeenCalledTimes(attempts);
       bus.deliver(ready);
       bus.deliver(ready);
       await vi.advanceTimersByTimeAsync(30000);
-      expect(publish).toHaveBeenCalledTimes(source === 'restore' ? 2 : 1);
-      expect(messages.map(m => m.blocks[0].state)).toEqual(source === 'restore' ? ['pending'] : []);
+      bus.deliver(ready); // Even an unanswered readiness-triggered retry cannot arm itself.
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(publish).toHaveBeenCalledTimes(attempts + (source === 'hud' ? 0 : 1));
+      expect(messages.map(m => m.blocks[0].state)).toEqual(responds ? ['pending'] : []);
     } finally {
       bus.destroy();
       window.history.replaceState(null, '', previous);
