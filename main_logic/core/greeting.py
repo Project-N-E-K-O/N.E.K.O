@@ -1255,10 +1255,6 @@ class GreetingMixin:
             )
             return
 
-        delivered = False
-        proactive_sid = None
-        history_len = None
-        appended_snapshot = None
         try:
             async with self._proactive_write_lock:
                 if self._is_voice_session_active_or_starting():
@@ -1274,9 +1270,6 @@ class GreetingMixin:
                     )
                 await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)
                 await self.state.fire(SessionEvent.PROACTIVE_PHASE2)
-                history = getattr(self.session, "_conversation_history", None)
-                if isinstance(history, list):
-                    history_len = len(history)
                 from main_logic.omni_offline_client._lifecycle import (
                     _ephemeral_published_text_chunks,
                 )
@@ -1301,19 +1294,12 @@ class GreetingMixin:
                     _proactive_published_text_chunks.reset(_pub_token)
                     _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
-                if history_len is not None and isinstance(history, list) and len(history) > history_len:
-                    appended_snapshot = list(history[history_len:])
                 logger.info("[%s] trigger_new_character_greeting: delivered=%s", self.lanlan_name, delivered)
         finally:
             try:
-                interrupted = bool(proactive_sid) and self.current_speech_id != proactive_sid
-                if (not delivered or interrupted) and history_len is not None:
-                    history = getattr(self.session, "_conversation_history", None)
-                    if isinstance(history, list) and appended_snapshot:
-                        suffix_len = len(appended_snapshot)
-                        if suffix_len <= len(history) and history[-suffix_len:] == appended_snapshot:
-                            del history[-suffix_len:]
-                if delivered and not interrupted:
+                # The offline client commits only published deltas. Its history
+                # may already contain the user's next turn by the time it returns.
+                if greeting.spoken:
                     try:
                         await remove_pending(config_manager, self.lanlan_name)
                     except Exception as exc:

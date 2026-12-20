@@ -15,6 +15,7 @@
 
 from inspect import signature
 
+from main_logic.omni_offline_client import _strip_nonverbal_directives
 from main_logic.role_runtime import actions
 from main_logic.session_state import session_reply_in_progress
 
@@ -71,11 +72,15 @@ class GreetingDelivery:
         manager._proactive_publish_guard = (sid, can_publish)
         try:
             delivered = await session.prompt_ephemeral(instruction, **kwargs)
-            self.spoken = bool(delivered and can_publish())
-            return self.spoken
         finally:
-            self.spoken = self.spoken or bool(chunks)
             manager._proactive_publish_guard = None
+            # A later turn can veto the next delta, never a published prefix.
+            # Completion itself may yield or be cancelled after publication.
+            self.spoken = bool(_strip_nonverbal_directives("".join(chunks)).strip())
+        if delivered and not chunks and not getattr(session, "on_text_delta", None):
+            # Legacy hosts without a delta callback only report a boolean.
+            self.spoken = can_publish()
+        return self.spoken
 
     def finish(self):
         self.ticket.finish("done" if self.spoken else "skipped")
