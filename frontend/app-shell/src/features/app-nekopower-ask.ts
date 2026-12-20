@@ -574,14 +574,85 @@ export function init(): void {
         return parts.join(' · ');
     }
 
-    // Browser tabs use the same per-page pid as their /ws connection. Desktop
-    // chat followers borrow the pet's socket, so use the pid on its live frame.
-    var forwardedPid = '';
+    // Only desktop followers borrow a socket. A newly opened chat may have
+    // missed the live frame. Ask the matching pet for its page id over desktop
+    // IPC, never for card contents. /questions remains the source of truth.
+    const TERMINAL_TOPIC = 'role-action-terminal';
+    let forwarded: { name: string; pid: string } | null = null;
+    let requestSeq = 0;
+    let lookup: { name: string; until: number; ready: Promise<void> } | null = null;
 
-    function rolePageHeaders(): Record<string, string> {
+    function resetPetPage() {
+        ++requestSeq;
+        forwarded = lookup = null;
+    }
+
+    function pagePid() {
         var page: { terminal_pid?: string } = {};
         window.nekoTerminalControl?.stampPage?.(page);
-        var pid = forwardedPid || page.terminal_pid;
+        return page.terminal_pid || '';
+    }
+
+    function desktopBus() {
+        const bus = window.nekoCrossWindowBus;
+        return window.__NEKO_MULTI_WINDOW__ === true && bus?.getTransportMode?.() === 'electron-ipc' ? bus : null;
+    }
+
+    function listenForFollowers() {
+        const bus = desktopBus();
+        if (!bus || bus.getRole() !== 'pet') return;
+        bus.subscribe(TERMINAL_TOPIC, ({ senderRole, targetScope, payload }) => {
+            if (targetScope !== 'pet' || (senderRole !== 'compact-chat' && senderRole !== 'full-chat')) return;
+            const request = payload as { request?: string; lanlan_name?: string } | null;
+            const name = character();
+            if (!name || request?.lanlan_name !== name || !text(request.request)) return;
+            bus.publish(TERMINAL_TOPIC, {
+                request: request.request, lanlan_name: name, terminal_pid: pagePid(),
+            }, { targetScope: 'chat' });
+        });
+    }
+
+    // The pet initializes asks before the bus, the chat in the reverse order.
+    if (window.nekoCrossWindowBus) listenForFollowers();
+    else if (window.__NEKO_MULTI_WINDOW__ === true) window.addEventListener('DOMContentLoaded', listenForFollowers);
+
+    function findPetPage() {
+        const name = character();
+        if ((forwarded && forwarded.name !== name) || (lookup && lookup.name !== name)) resetPetPage();
+        if (forwarded || !name || isElectronPetMultiWindowHost()) return;
+        const bus = desktopBus();
+        if (!bus || bus.getRole() === 'pet') return;
+        // Share an in-flight lookup, then back off after a missed reply. A
+        // disconnected pet must not delay each poll of unrelated questions.
+        if (lookup && Date.now() < lookup.until) return lookup.ready;
+        const seq = ++requestSeq;
+        const request = bus.getSenderId() + ':' + seq;
+        const ready = new Promise<void>(resolve => {
+            function finish() {
+                clearTimeout(timer);
+                unsubscribe();
+                resolve();
+            }
+            const timer = setTimeout(finish, 500);
+            const unsubscribe = bus.subscribe(TERMINAL_TOPIC, ({ senderRole, targetScope, payload }) => {
+                const reply = payload as { request?: string; lanlan_name?: string; terminal_pid?: string } | null;
+                if (senderRole !== 'pet' || targetScope !== 'chat'
+                        || reply?.request !== request || reply.lanlan_name !== name) return;
+                if (seq === requestSeq && name === character() && !forwarded && text(reply.terminal_pid)) {
+                    forwarded = { name, pid: text(reply.terminal_pid) };
+                }
+                finish();
+            });
+            const sent = bus.publish(TERMINAL_TOPIC, { request, lanlan_name: name }, { targetScope: 'pet' });
+            if (!sent.ok) finish();
+            else if (sent.transport === 'electron-ipc') void sent.ack.then(ack => { if (!ack?.ok) finish(); });
+        });
+        lookup = { name, until: Date.now() + 10000, ready };
+        return ready;
+    }
+
+    function rolePageHeaders(): Record<string, string> {
+        const pid = forwarded?.name === character() ? forwarded.pid : pagePid();
         return pid ? { 'X-Neko-Terminal-Pid': pid } : {};
     }
 
@@ -631,7 +702,10 @@ export function init(): void {
             });
             var work = (async function () {
                 var headers = await mutationHeaders(anew);
-                if (taskId.startsWith('role-action:')) Object.assign(headers, rolePageHeaders());
+                if (taskId.startsWith('role-action:')) {
+                    await findPetPage();
+                    Object.assign(headers, rolePageHeaders());
+                }
                 var init: RequestInit = { method: 'POST', headers, body: JSON.stringify(body) };
                 if (gate) init.signal = gate.signal;
                 var sent = await fetch('/api/agent/commissions/' + encodeURIComponent(taskId) + '/answer', init);
@@ -737,6 +811,8 @@ export function init(): void {
                 resolve(null);
             }, READ_MS);
         });
+        const pageReady = findPetPage();
+        if (pageReady) await pageReady;
         var fetchOpts: RequestInit = { cache: 'no-store', headers: rolePageHeaders(), signal: gate?.signal };
         var read = (async function () {
             try {
@@ -1697,6 +1773,9 @@ export function init(): void {
         else said.whole = said.at;
         told.set(String(frame.task_id), said);
         if (closing) {
+            if (String(frame.task_id).startsWith('role-action:') && !ofAnother(character(), frame.lanlan_name)) {
+                resetPetPage();
+            }
             close(String(frame.task_id), text(frame.question_id));
             return;
         }
@@ -1706,9 +1785,9 @@ export function init(): void {
             takeAway(String(frame.task_id));
             return;
         }
-        if (frame.task_id.startsWith('role-action:') && window.__NEKO_MULTI_WINDOW__ === true
-                && !isElectronPetMultiWindowHost()) {
-            forwardedPid = text(frame.terminal_pid);
+        if (String(frame.task_id).startsWith('role-action:') && window.__NEKO_MULTI_WINDOW__ === true
+                && !isElectronPetMultiWindowHost() && text(frame.terminal_pid)) {
+            forwarded = { name: character(), pid: text(frame.terminal_pid) };
         }
         show(String(frame.task_id), frame.title, question, frame.route, frame.lanlan_name);
     }
@@ -1856,6 +1935,7 @@ export function init(): void {
     // The chat was emptied (the character was switched): its cards are gone with it. What the
     // character the page is with now is asked is read anew.
     window.addEventListener('react-chat-window:messages-cleared', function () {
+        resetPetPage();
         // One whose answer is on its way is kept: where its question still waits when that is
         // read, the card is put back as it stands (not to be answered a second time), and what
         // comes of the answer is said on it.

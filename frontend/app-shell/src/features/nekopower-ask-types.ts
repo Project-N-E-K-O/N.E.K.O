@@ -339,6 +339,7 @@ export interface NekoPowerAsk {
 }
 
 interface AskEvents {
+    'DOMContentLoaded': undefined;
     'react-chat-window:messages-cleared': undefined;
     'react-chat-window:messages-replaced': { historyRestore?: boolean };
     'react-chat-window:action': {
@@ -357,6 +358,7 @@ export interface AskWindow {
         getMutationHeaders?(): Record<string, string> | Promise<Record<string, string>>;
     };
     nekoChatHistory?: object;
+    nekoCrossWindowBus?: import('../foundation/messaging-types').CrossWindowBus;
     safeT?(key: string, options?: string | TranslationParams): string;
     t?(key: string, options?: string | TranslationParams): string;
     AgentHUD?: { openPowerWindow?(ref: PowerDetailRef): void };
