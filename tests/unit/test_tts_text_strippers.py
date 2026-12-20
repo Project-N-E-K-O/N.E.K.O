@@ -361,6 +361,7 @@ def test_markdown_code_block_ends_at_a_fence_as_long_as_its_own_or_longer(size):
     ["```py\n", "`" * 300, "\nDone."],
     ["```py\n", "x" * 300 + "```", "\ny\n```\nDone."],
     ["```py\r\nx\r\n", "`" * 300 + "\r", "\nDone."],
+    ["```py\nx\n", "\u3000" * 300 + "```\u00a0", "\nDone."],
     ["A" * 255 + "``", "`py\nx\n```\nDone."],
     [" " * 70 + "Words ", "~~~ and more.\nDone."],
     ["\u3000" * 70 + "Words ", "~~~ and more.\nDone."],

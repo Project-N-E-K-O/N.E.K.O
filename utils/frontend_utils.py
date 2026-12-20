@@ -806,7 +806,7 @@ class TtsMarkdownStripper:
             if self._fence:
                 if not newline:
                     # Only a whole line can be the closing fence. Of a long one that is not, the end will do.
-                    code = line.strip(f"{self._fence[0]}> \t\r")
+                    code = re.search(rf"[^\s>{self._fence[0]}]", line)
                     long = code and len(line) > self._MAX_PENDING
                     self._pending = f"x{line[-self._MAX_PENDING:]}" if long else line
                     return kept
