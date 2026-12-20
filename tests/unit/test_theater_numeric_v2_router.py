@@ -7333,6 +7333,72 @@ def test_restart_publishes_pending_written_staged_archive_without_overwriting_it
         assert store.load(first_payload["end_receipt_id"]) is None
 
 
+def test_restart_backfills_a_legacy_written_receipt_at_its_own_revision(tmp_path, monkeypatch):
+    """A pre-upgrade receipt is backfilled from its own revision, not dropped with the old Session."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    scope = {"story_id": "numeric_v2_contract", "session_id": "legacy_backfill_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        first_end = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 0,
+            "end_receipt_id": first_end["end_receipt_id"],
+            "archive_request_id": first_end["archive_request_id"],
+        })
+        assert archived.status_code == 200, archived.text
+        receipt = store.load(first_end["end_receipt_id"])
+        assert receipt["status"] == "written"
+        # Pre-upgrade data: the confirmed receipt exists, but neither a staged nor a public copy.
+        try:
+            store._staged_archive_path(receipt["receipt_id"]).unlink()
+        except FileNotFoundError:
+            pass
+        store._public_archive_path(scope["session_id"]).unlink()
+        resumed = client.post("/api/theater-numeric/session/resume", json={
+            **scope,
+            "base_revision": 0,
+            "base_lifecycle_revision": first_end["session"]["lifecycle_revision"],
+        })
+        assert resumed.status_code == 200, resumed.text
+        assert client.post("/api/theater-numeric/session/input", json={
+            **scope,
+            "client_turn_id": "continued_after_legacy_archive",
+            "base_revision": 0,
+            "message": "这段续演内容玩家没有确认归档。",
+        }).status_code == 200
+        second_end = client.post("/api/theater-numeric/session/end", json={
+            **scope,
+            "base_revision": 1,
+            "base_lifecycle_revision": resumed.json()["session"]["lifecycle_revision"],
+        })
+        assert second_end.status_code == 200, second_end.text
+        # The unconfirmed later revision has its own pending receipt; the confirmed one stays written.
+        assert store.load(receipt["receipt_id"])["status"] == "written"
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "legacy_backfill_target", "replace_existing": True,
+        })
+        assert restarted.status_code == 200, restarted.text
+        published = store._read(store._public_archive_path(scope["session_id"]))
+        assert published["revision"] == 0
+        assert "这段续演内容玩家没有确认归档。" not in json.dumps(published, ensure_ascii=False)
+        assert store.load(receipt["receipt_id"]) is None
+
+
 def test_restart_does_not_publish_a_staged_archive_while_a_forget_is_pending(tmp_path, monkeypatch):
     """An interrupted forget froze its delete list; a restart must not resurrect the staged copy."""
 

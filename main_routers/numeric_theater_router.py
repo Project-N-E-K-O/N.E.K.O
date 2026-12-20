@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -1519,54 +1520,67 @@ async def _start_numeric_session(request: Request):
                         )
                 if not pending_written_archive and not forget_pending:
                     session_revision = getattr(existing.session, "revision", None)
-                    written_receipt = (
-                        previous_receipt
-                        if previous_receipt is not None
-                        and previous_receipt.get("status") == "written"
-                        and previous_receipt.get("revision") == session_revision
-                        else None
-                    )
-                    # Only a receipt confirmed at this Session's own revision can stand for it:
-                    # a stale written receipt of an older revision must never turn the latest
-                    # snapshot (including turns the player did not record) into its archive.
-                    needs_legacy_archive = written_receipt is not None or await asyncio.to_thread(
-                        archive_store.has_written_receipt_for_session,
+                    # A pre-upgrade receipt has no staged copy: backfill from the Session snapshot
+                    # truncated at the revision that receipt itself confirmed. Treating a confirmed
+                    # older receipt as "nothing to archive" would delete the only full copy with the
+                    # old Session, and archiving the whole newer snapshot would persist turns the
+                    # player never recorded (review 6429177309).
+                    legacy_receipt = await asyncio.to_thread(
+                        archive_store.newest_written_receipt_for_session,
                         existing.session.session_id,
-                        session_revision,
                     )
-                    if needs_legacy_archive:
-                        legacy_story_id = (
-                            str(written_receipt.get("story_id") or "")
-                            if written_receipt is not None
-                            else str(existing.session.story_package_id or "")
-                        )
-                        legacy_revision = (
-                            written_receipt.get("revision")
-                            if written_receipt is not None
-                            else getattr(existing.session, "revision", None)
-                        )
+                    legacy_story_id = str(
+                        (legacy_receipt or {}).get("story_id")
+                        or existing.session.story_package_id
+                        or ""
+                    )
+                    legacy_revision = (legacy_receipt or {}).get("revision")
+                    if not isinstance(legacy_revision, int) or isinstance(legacy_revision, bool):
+                        legacy_revision = session_revision if isinstance(session_revision, int) else None
+                    needs_legacy_archive = legacy_receipt is not None
+                    if needs_legacy_archive and await asyncio.to_thread(
+                        archive_store.has_valid_public_archive,
+                        session_id=existing.session.session_id,
+                        story_id=legacy_story_id,
+                        revision=legacy_revision,
+                    ):
                         # A retry after a failed Session replacement must not rewrite a cold archive
                         # that an earlier restart already published from the receipt's staged copy.
-                        if await asyncio.to_thread(
-                            archive_store.has_valid_public_archive,
-                            session_id=existing.session.session_id,
-                            story_id=legacy_story_id,
-                            revision=legacy_revision,
-                        ):
-                            needs_legacy_archive = False
+                        needs_legacy_archive = False
                     if needs_legacy_archive:
-                        previous_public = (await _numeric_payload(
-                            runtime,
-                            existing,
-                            display_binding=binding,
-                            story_projection_compatible=compatible,
-                        ))
+                        legacy_session = existing.session
+                        confirmed_revision = legacy_revision
+                        if (
+                            isinstance(confirmed_revision, int)
+                            and isinstance(session_revision, int)
+                            and confirmed_revision < session_revision
+                        ):
+                            legacy_session = dataclasses.replace(
+                                existing.session,
+                                revision=confirmed_revision,
+                                performance_history=tuple(
+                                    turn
+                                    for turn in existing.session.performance_history
+                                    if isinstance(turn.get("revision"), int)
+                                    and not isinstance(turn.get("revision"), bool)
+                                    and turn["revision"] <= confirmed_revision
+                                ),
+                            )
                         # Support preupgrade Sessions already written to memory but lacking cold archives;
                         # never delete old recovery slots if cold-archive persistence fails.
+                        ending = None
+                        if legacy_session is existing.session:
+                            previous_public = (await _numeric_payload(
+                                runtime,
+                                existing,
+                                display_binding=binding,
+                                story_projection_compatible=compatible,
+                            ))
+                            ending = (previous_public["scene"] or {}).get("ending")
                         await archive_store.awrite_public_archive(
                             title=str(runtime.engine.story["meta"]["title"]),
-                            session=existing.session,
-                            ending=(previous_public["scene"] or {}).get("ending"),
+                            session=legacy_session,
+                            ending=ending,
                         )
                 stored = await runtime.replace_active_session(
                     previous_session_id=existing.session.session_id,

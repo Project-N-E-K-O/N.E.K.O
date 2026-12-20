@@ -859,6 +859,31 @@ class NumericV2ArchiveStore:
                 return True
         return False
 
+    def newest_written_receipt_for_session(self, session_id: str) -> dict[str, Any] | None:
+        """Newest written receipt of this Session, so reopening can backfill at its own revision."""
+
+        normalized_session_id = str(session_id or "").strip()
+        if not normalized_session_id or not self.root.is_dir():
+            return None
+        newest: dict[str, Any] | None = None
+        newest_revision = -1
+        for path in self.root.glob("theater_end_*.json"):
+            try:
+                receipt = self._read(path)
+            except NumericV2ArchiveError:
+                continue
+            if receipt is None or str(receipt.get("session_id") or "") != normalized_session_id:
+                continue
+            if receipt.get("status") != "written":
+                continue
+            revision = receipt.get("revision")
+            if not isinstance(revision, int) or isinstance(revision, bool):
+                continue
+            if revision > newest_revision:
+                newest_revision = revision
+                newest = receipt
+        return newest
+
     def update(
         self,
         receipt: Mapping[str, Any],
