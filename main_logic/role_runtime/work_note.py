@@ -94,6 +94,37 @@ _CANCEL_REMINDER = frozenset({
     "no me recuerdes el marcador",
 })
 
+# The existing task updates and requests for space remain ordinary chat.
+# They can suggest cancelling a reservation, never authorize a change.
+_PAUSE = frozenset({
+    "先别帮忙", "先別幫忙", "don't help me for now", "今は手伝わないで", "지금은 도와주지 마",
+    "пока не помогай", "não me ajude por enquanto", "por ahora no me ayudes",
+    "我先想一想", "我先想想", "我先自己想想", "让我先想一想", "我换个任务了", "我换任务了",
+    "我先自己想一想", "讓我先想一想", "我換個任務了", "我換任務了",
+    "let me think first", "i'll think about it myself", "i switched tasks",
+    "まず自分で考えてみる", "別の作業に切り替えた",
+    "먼저 혼자 생각해 볼게", "다른 작업으로 바꿨어",
+    "дай мне сначала подумать", "я переключился на другую задачу", "я переключилась на другую задачу",
+    "deixa eu pensar primeiro", "mudei de tarefa",
+    "déjame pensar primero", "cambié de tarea",
+    # The current task must be explicit. "Done" might refer to just one step.
+    "这条任务已经完成了", "这项任务已经完成了", "这个任务已经完成了", "当前任务已完成",
+    "这条任务完成了", "这项任务完成了", "这个任务完成了", "我已经完成了这项任务",
+    "這條任務已經完成了", "這項任務已經完成了", "這個任務已經完成了", "目前的任務已完成",
+    "這條任務完成了", "這項任務完成了", "這個任務完成了", "我已經完成了這項任務",
+    "i finished this task", "i've finished this task", "i completed this task", "this task is done",
+    "この作業は終わりました", "この作業は終わった", "このタスクは完了しました",
+    "이 작업은 끝났어요", "이 작업은 끝났어", "이 작업을 완료했어요",
+    "эта задача выполнена", "я закончил эту задачу", "я закончила эту задачу",
+    "terminei esta tarefa", "já terminei esta tarefa", "concluí esta tarefa",
+    "terminé esta tarea", "ya terminé esta tarea", "he terminado esta tarea",
+})
+
+
+def _suggest_cancel(text) -> bool:
+    return type(text) is str and len(text) <= 80 and text.strip().lower().rstrip("。.!！") in _PAUSE
+
+
 # A standalone statement is not a command. Only a previously authorized
 # one-shot reminder can make it a private request instead of ordinary chat.
 _STUCK = frozenset({
@@ -262,6 +293,9 @@ class Bookmark:
         return (bool(self.body) and desk.mode == "work" and self._expires > desk.clock()
                 and getattr(desk.owner.manager, "session", None) is self.session)
 
+    def has_reminders(self):
+        return self.on_stuck or self.reminder is not None
+
     def answer(self, desk, op):
         if op == "read":
             return "savedText", self.body
@@ -375,10 +409,13 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
     owner = desk.owner
     item = _active(desk)
     command = parse(text, working=desk.mode == "work", bookmarked=item is not None)
-    if command is None:
-        if item is None or not item.on_stuck or not states_difficulty(text):
-            return False
+    if command is None and item is not None and item.on_stuck and states_difficulty(text):
         command = Command("stuck")
+    task_update = command is None
+    if task_update:
+        if item is None or not item.has_reminders() or not _suggest_cancel(text):
+            return False
+        command = Command("cancel")
     op = command.op
     if not command.explicit and (op == "invalid" or (item is None and op != "save")):
         return False
@@ -391,7 +428,8 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
         return (ticket.owner is owner and ticket.current()
                 and getattr(owner.manager, "websocket", None) is controller
                 and owner.component("work") is desk and desk.revision == revision
-                and desk.timer.bookmark is item and (item is None or item.current(desk)))
+                and desk.timer.bookmark is item and (item is None or item.current(desk))
+                and (not task_update or item.has_reminders()))
 
     async def commit():
         result = _commit(desk, item, command, ticket)
@@ -415,7 +453,23 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
             return False
         return await commit()
 
+    async def propose(on_unavailable):
+        key = "confirmReplace" if op == "save" and item is not None else _QUESTIONS[op]
+        question = await asyncio.to_thread(_reply, owner.manager, key)
+        if not current():
+            return
+        offered = action_confirm.offer(
+            owner, question, confirmed, current=current, on_unavailable=on_unavailable,
+        )
+        if not offered and on_unavailable:
+            await on_unavailable()
+
     local = await enabled("focus")
+    if task_update:
+        # Chat still owns delivery and retries. An unavailable card stays silent.
+        if local and current():
+            await propose(None)
+        return False
     # The local path owns this input even if the receipt or question is interrupted.
     if callable(on_dispatch_attempted):
         on_dispatch_attempted()
@@ -434,10 +488,5 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
     elif command.explicit or op == "stuck":
         await commit()
     else:
-        key = "confirmReplace" if op == "save" and item is not None else _QUESTIONS[op]
-        question = await asyncio.to_thread(_reply, owner.manager, key)
-        if current() and not action_confirm.offer(
-            owner, question, confirmed, current=current, on_unavailable=unavailable,
-        ):
-            await unavailable()
+        await propose(unavailable)
     return True
