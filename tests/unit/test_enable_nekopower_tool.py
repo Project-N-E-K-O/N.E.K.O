@@ -69,11 +69,11 @@ def _fresh_rules():
 # ---- the rules ---------------------------------------------------------------------------
 
 
-def _ask(now=0.0):
+def _ask(now=None):
     return nekopower_enable.ask(NAME, lang="zh", name=NAME, now=now)
 
 
-def _answer(question_id, choice="", text="", now=0.0):
+def _answer(question_id, choice="", text="", now=None):
     return nekopower_enable.answer(NAME, question_id, choice=choice, text=text, now=now)
 
 
@@ -335,11 +335,11 @@ def test_a_tool_call_cancelled_while_the_card_is_sent_leaves_no_card_up():
 
 
 def test_a_card_nobody_answers_is_withdrawn_and_she_is_told(monkeypatch):
-    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     page = _Page()
     manager = _session(page=page)
     asyncio.run(manager._handle_enable_nekopower_call({}))
     card = nekopower_enable.waiting_card(NAME)
+    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     asyncio.run(manager.fired.pop())
     assert nekopower_enable.waiting_card(NAME) is None
     assert page.frames[-1] == nekopower_enable.closed_frame(NAME, card)
@@ -349,12 +349,13 @@ def test_a_card_nobody_answers_is_withdrawn_and_she_is_told(monkeypatch):
 
 
 def test_a_card_answered_before_it_expires_is_left_alone(monkeypatch):
-    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     manager = _session(page=_Page())
     asyncio.run(manager._handle_enable_nekopower_call({}))
     expiry = manager.fired.pop()
     asyncio.run(manager.answer_enable_nekopower_card(nekopower_enable.waiting_card(NAME), choice="no"))
+    assert [report["summary"] for report in manager.reports] == [ENABLE_REPORT_DECLINED["zh"]]
     manager.reports.clear()
+    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     asyncio.run(expiry)
     assert manager.reports == []
 
