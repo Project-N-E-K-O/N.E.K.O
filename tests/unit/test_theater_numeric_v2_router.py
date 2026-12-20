@@ -2684,7 +2684,7 @@ def test_numeric_v2_router_passes_budget_profile_to_opening(tmp_path, monkeypatc
     client = _client(tmp_path, monkeypatch)
     captured: dict[str, str] = {}
 
-    async def opening(_self, *, engine, actor_budget_profile, allow_suggestion_fill=True):
+    async def opening(_self, *, engine, actor_budget_profile, allow_suggestion_fill=True, character_profile=None):
         captured["profile"] = actor_budget_profile
         # Pass recommendation-module switches with opening calls; this test checks tier forwarding only, excluding them from captured.
         return _performance("按精简档生成的开场。", opening=True)

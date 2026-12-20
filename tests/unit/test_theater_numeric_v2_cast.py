@@ -1021,6 +1021,7 @@ def test_turn_profile_read_holds_character_lock_without_spanning_model_call(tmp_
 
     lock = TrackingLock()
     profile_held: list[bool] = []
+    opening_held: list[bool] = []
     model_held: list[bool] = []
     original_profile = NumericV2Actor._character_profile
 
@@ -1028,16 +1029,23 @@ def test_turn_profile_read_holds_character_lock_without_spanning_model_call(tmp_
         profile_held.append(lock.held)
         return original_profile(self)
 
+    async def recording_opening(self, *_args, **_kwargs):
+        opening_held.append(lock.held)
+        return _performance("开场。", opening=True)
+
     async def recording_turn(self, *_args, **_kwargs):
         model_held.append(lock.held)
         return _performance("我在听。")
 
     monkeypatch.setattr(numeric_v2_workflow, "character_config_mutation_lock", lock)
     monkeypatch.setattr(NumericV2Actor, "_character_profile", recording_profile)
+    monkeypatch.setattr(NumericV2Actor, "generate_opening", recording_opening)
     monkeypatch.setattr(NumericV2Actor, "generate_turn", recording_turn)
     with client:
         _enable_casting(client, True)
         assert _start_cast_session(client).status_code == 200
+        assert profile_held and all(profile_held), f"开场前的人设读取必须持锁：{profile_held}"
+        assert opening_held == [False], f"开场模型调用期间不得持生命周期锁：{opening_held}"
         profile_held.clear()
         model_held.clear()
         assert _submit_turn(client, "lock_profile_turn").status_code == 200
