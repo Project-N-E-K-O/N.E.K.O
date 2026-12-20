@@ -32,9 +32,12 @@ class LiveJudgment:
         write = self._last_fact
         if write is None or write.rejected:
             return False
-        if request and not write.delegated and self._waiting_lookup is None:
-            # A speculative write has no provider ID. Keep one real request
-            # until its original deadline, without extending voice standby.
+        if (
+            request is not None and deadline is not None and not write.delegated
+            and (self._waiting_lookup is None or self._waiting_lookup[1] < deadline)
+        ):
+            # Keep just the request with the latest expiry. Its ID and original
+            # deadline travel together; an older ID never gains extra time.
             self._waiting_lookup = request, deadline
         return True
 
@@ -43,23 +46,26 @@ class LiveJudgment:
             return
         request, deadline = self._waiting_lookup
         self._waiting_lookup = None
-        if self.current() and asyncio.get_running_loop().time() < deadline:
+        if self._same_input() and asyncio.get_running_loop().time() < deadline:
             self.live.track(asyncio.create_task(self._resume_lookup(request, deadline)))
 
     async def _resume_lookup(self, request, deadline):
         # Only the already requested lookup may proceed. Never replay the
         # speculative payload or launch another intent decision.
-        if asyncio.get_running_loop().time() < deadline:
-            async with asyncio.timeout_at(deadline):
+        async with asyncio.timeout_at(deadline):
+            await self.live.dialogue.wait_for_pending_pcm(self.revision)
+            if asyncio.get_running_loop().time() < deadline:
                 await self.read(request, deadline=deadline)
 
     def current(self):
+        return self._same_input() and self.live.dialogue.committed_input_current()
+
+    def _same_input(self):
         dialogue = self.live.dialogue
         return (
             self.live.current() and self.live.judgment is self
             and dialogue.input_epoch == self.epoch and dialogue.revision == self.revision
             and not dialogue.muted and dialogue.input_ready.is_set()
-            and dialogue.committed_input_current()
         )
 
     async def read(self, request=None, *, deadline=None):

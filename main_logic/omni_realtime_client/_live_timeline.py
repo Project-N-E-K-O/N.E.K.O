@@ -12,6 +12,7 @@ class VoicedSpan:
     first_sequence: int
     voiced_ms: int
     route: tuple[str, str, str] | None
+    verified: bool = False
 
 
 class SpeechTimeline:
@@ -64,8 +65,9 @@ class SpeechTimeline:
         if span.first_sequence <= self.disputed_through:
             return False, None
         if captured is Ellipsis:
-            # Further fragments of the same proven span reuse its recorded owner.
-            if span.sequence == self.claimed_through:
+            # Verification belongs to this recording, not to the latest
+            # sequence number. More PCM or a later span can move that cursor.
+            if span.verified:
                 return True, span.route
             # A split consumed the shared ingress snapshot. Only the next
             # unused recorded onset can supply another independent owner.
@@ -78,6 +80,7 @@ class SpeechTimeline:
             # remaining fragment of this batch can prove a successor route.
             self.disputed_through = self.claimed_through = self.spans[-1].sequence
             return False, None
+        span.verified = True
         self.claimed_through = max(self.claimed_through, span.sequence)
         return True, captured
 

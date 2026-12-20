@@ -944,3 +944,109 @@ async def test_late_pieces_of_a_verified_span_keep_the_recorded_route(monkeypatc
         assert [c.kwargs["source_game_route_identity"] for c in calls] == [route, route]
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["extended", "late_piece"])
+async def test_verified_recording_keeps_its_source_across_timeline_changes(monkeypatch, case):
+    client, _ = await open_client(monkeypatch)
+    route = ("game", "1", "a")
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    live = client.ws
+    entered, resume = asyncio.Event(), asyncio.Event()
+    send = live.send
+    writing = None
+
+    async def hold_write(kind, **kwargs):
+        if kind == "session.input_audio.append":
+            entered.set()
+            await resume.wait()
+        await send(kind, **kwargs)
+
+    async def piece(text, offset):
+        await live.handle(caption(text, offset))
+        await live.dialogue.commit_input()
+
+    try:
+        await _pcm(client, 8, loud=True)
+        expected = ["first"]
+        if case == "extended":
+            # The ingress snapshot exists, but the final PCM frame is still in flight.
+            monkeypatch.setattr(live, "send", hold_write)
+            writing = asyncio.create_task(_pcm(client, 1, loud=True))
+            await asyncio.wait_for(entered.wait(), 1)
+            await piece("first", 100)
+            resume.set()
+            await writing
+        else:
+            await piece("first", 100)
+            await _pcm(client, 16, loud=False)
+            await _pcm(client, 8, loud=True)
+            await piece("second", 2500)
+            expected.append("second")
+        await piece("tail", 500)
+        expected.append("tail")
+        calls = client.on_input_transcript_with_route.await_args_list
+        assert [(c.args[0], c.kwargs["source_game_route_identity"]) for c in calls] == [
+            (text, route) for text in expected
+        ]
+    finally:
+        resume.set()
+        if writing:
+            await writing
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["later_request", "noise", "interrupted", "expired"])
+async def test_pre_read_rejection_resumes_only_a_live_request_in_its_original_window(monkeypatch, case):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("fact"))
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        rejection = {"type": "error", "error": {
+            "type": "invalid_request_error", "client_event_id": sock.sent[-1]["event_id"],
+        }}
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        now = 0.0
+        monkeypatch.setattr(loop, "time", lambda: start + now)
+        await live.handle(delegation("one"))
+        await asyncio.gather(*live.pending)
+        if case == "later_request":
+            now = 4.0
+            await live.handle(delegation("two"))
+            await asyncio.gather(*live.pending)
+            now = 5.1
+            await live.handle(rejection)
+        else:
+            async with live.updates.lock:
+                sending = asyncio.create_task(_pcm(client, 1, loud=True))
+                await asyncio.sleep(0)
+                assert not sending.done()
+                await live.handle(rejection)
+                await asyncio.sleep(0)
+                client.on_live_delegation.assert_awaited_once()
+                if case == "interrupted":
+                    live.dialogue.interrupt()
+                if case == "expired":
+                    now = 5.1
+            await sending
+        outcomes = await asyncio.gather(*live.pending, return_exceptions=True)
+        assert all(
+            result is None or (case == "expired" and isinstance(result, TimeoutError))
+            for result in outcomes
+        )
+        expected = {"later_request": ["two"], "noise": ["one"]}.get(case, [])
+        assert [e["delegation_id"] for e in sock.sent if e.get("delegation_id")] == expected
+        client.on_live_intent.assert_awaited_once()
+        assert client.on_live_delegation.await_count == 1 + len(expected)
+    finally:
+        await client.close()

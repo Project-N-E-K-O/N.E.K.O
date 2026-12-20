@@ -126,6 +126,7 @@ class LiveDialogue:
             )
             self.input_voiced_ms = self.timeline.voiced_ms
             self.input_ready.clear()
+            self.notify_input_change()
             self.advice = None
             self.timeline.caption_sample = self.timeline.output_samples
             self.input_deadline = self.clock() + self.QUIET_S
@@ -334,6 +335,17 @@ class LiveDialogue:
             self._input_change.set()
             self._input_change = None
 
+    async def _wait_for_input_change(self):
+        if self._input_change is None:
+            self._input_change = asyncio.Event()
+        await self._input_change.wait()
+
+    async def wait_for_pending_pcm(self, revision):
+        # The caller owns the original lookup deadline. Never wait on a
+        # later transcript, or infer a new turn from an unfinished write.
+        while self.current() and self.revision == revision and self._new_pcm_pending():
+            await self._wait_for_input_change()
+
     def _delegation_ready(self, offset):
         if not self.input_ready.is_set():
             return False
@@ -358,9 +370,7 @@ class LiveDialogue:
                             if epoch == self.input_epoch and self._delegation_ready(offset):
                                 return deadline
                             continue
-                        if self._input_change is None:
-                            self._input_change = asyncio.Event()
-                        await self._input_change.wait()
+                        await self._wait_for_input_change()
                     return None
             except TimeoutError:
                 # Only a matching partial utterance may use the media extension.
