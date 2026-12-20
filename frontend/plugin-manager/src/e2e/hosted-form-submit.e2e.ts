@@ -43,7 +43,7 @@ export default function Panel(props) {
       document.body.append(nested)
     }}>nested</button>
     <button id="open-note" type="button" onClick={() => document.getElementById('note').showModal()}>note</button>
-    <dialog id="note"><form method="dialog"><button id="close-note">close</button></form></dialog>
+    <dialog id="note"><form method="dialog"><input name="method" type="hidden" /><button id="close-note">close</button></form></dialog>
   </Page>
 }`
 
