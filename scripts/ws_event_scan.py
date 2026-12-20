@@ -642,8 +642,15 @@ class _Flow(ast.NodeVisitor):
                 return pattern.value is node.subject.value
             return isinstance(pattern, ast.MatchAs) and pattern.pattern is None
 
+        def optional_guard(guard: ast.expr, *, widen: bool = False) -> ast.If:
+            branch = ast.If(test=ast.Constant(None), body=[ast.Expr(value=guard)], orelse=[])
+            branch._widen_list_edits = widen
+            return ast.copy_location(branch, guard)
+
         arms = []
         guards = []
+        overflow = []
+        leading = []
         for case in node.cases:
             # A failed guard can affect later cases. Keep a single shared
             # suffix and bound consecutive splits like other short histories.
@@ -651,10 +658,13 @@ class _Flow(ast.NodeVisitor):
                 guards.append((arms, case))
                 arms = []
                 continue
-            body = case.body
             if case.guard:
-                body = [ast.copy_location(ast.Expr(value=case.guard), case.guard), *body]
-            arms.append(body)
+                # Past the split budget, merge each guard once before the
+                # remaining bodies. A failed guard can precede any later arm.
+                if not overflow:
+                    leading, arms = arms, []
+                overflow.append(optional_guard(case.guard, widen=True))
+            arms.append(case.body)
         last = node.cases[-1]
         if last.guard or not always_matches(last):
             arms.append([])
@@ -672,6 +682,8 @@ class _Flow(ast.NodeVisitor):
             return [branch]
 
         remaining = alternatives(arms)
+        if overflow:
+            remaining = alternatives([*leading, [*overflow, *remaining]])
         for prefix, case in reversed(guards):
             branch = ast.copy_location(ast.If(test=case.guard, body=case.body, orelse=remaining), case.guard)
             branch.end_lineno, branch.end_col_offset = node.end_lineno, node.end_col_offset
@@ -680,8 +692,7 @@ class _Flow(ast.NodeVisitor):
                 # The pattern may skip the guard. Join its edits with the
                 # incoming state before splitting the mutually exclusive bodies.
                 branch.test = ast.Constant(None)
-                optional = ast.If(test=ast.Constant(None), body=[ast.Expr(value=case.guard)], orelse=[])
-                path.insert(0, ast.copy_location(optional, case.guard))
+                path.insert(0, optional_guard(case.guard))
             remaining = alternatives([*prefix, path])
         return self._suite(remaining)
 
@@ -711,8 +722,9 @@ class _Flow(ast.NodeVisitor):
             # arm. Callers may observe writes to a parameter or captured list.
             if single_exit and not isinstance(batch, ast.arg) and self.owners.get(batch) is self.function:
                 outside = yes_alive
+            repetitions = None if getattr(node, "_widen_list_edits", False) else 1
             self._record_list_edit(batch, _ListBranch(node, yes_edits.get(batch, []),
-                                                      no_edits.get(batch, []), outside))
+                                                      no_edits.get(batch, []), outside, repetitions=repetitions))
         if not no_alive:
             self.env = yes
         elif yes_alive:
@@ -1108,6 +1120,13 @@ class _Flow(ast.NodeVisitor):
         unmatched = {*node.args, *(kw.value for kw in node.keywords)}
         if fn in self.effects:
             self.arguments[node] = self._arguments(node, fn, unmatched)
+            if unmatched and (fn.args.vararg or fn.args.kwarg) and not getattr(fn, "decorator_list", ()):
+                # A local helper that neither reads its variadics nor calls
+                # other code cannot mutate a batch through those arguments.
+                packed = {arg.arg for arg in (fn.args.vararg, fn.args.kwarg) if arg}
+                if not any(isinstance(part, ast.Call) or isinstance(part, ast.Name) and part.id in packed
+                           for part in ast.walk(fn)):
+                    unmatched.clear()
             for ref in self.free_extensions.get((fn, self.function), ()):
                 if (current := self.env.get(ref.id)) and current is not self.sources[ref]:
                     self.extension_inputs[node, ref] = current
@@ -1470,8 +1489,11 @@ class _Flow(ast.NodeVisitor):
             nonlocal remaining
             for edit in edits:
                 if until and (pos := _edit_position(edit)) >= (until.lineno, until.col_offset):
-                    if not any(t.finalbody[0].lineno <= pos[0] <= t.end_lineno
-                               for t in self.exit_finalizers.get(until, ())):
+                    # Returning rows[i] selects its object before finally.
+                    # Returning rows itself exposes later edits to the list.
+                    if isinstance(until, ast.Subscript) or not any(
+                        t.finalbody[0].lineno <= pos[0] <= t.end_lineno for t in self.exit_finalizers.get(until, ())
+                    ):
                         continue
                 if isinstance(edit, _Invocation):
                     if remaining <= 0:

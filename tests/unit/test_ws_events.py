@@ -185,6 +185,15 @@ def test_voice_owner_notice_and_visit_replay_detect_wire_name_drift(name, source
     for item in batch:
         emit(item)
     """,
+    """
+    def make():
+        frames = [{"type": "new_wire_value"}]
+        try:
+            return frames[0]
+        finally:
+            frames.clear()
+    ws.send_json(make())
+    """,
 ])
 def test_batch_discriminator_reaches_the_existing_wire_guard(source):
     assert may_send(source.encode())
@@ -421,6 +430,17 @@ def test_known_reader_aliases_do_not_invalidate_list_slots(reader):
         ws.send_json(frames[0])
     """)
     assert {event.name for event in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize(("params", "argument"), [("*rows", "frames"), ("**rows", "out=frames")])
+def test_unused_variadic_arguments_preserve_fixed_slots(params, argument):
+    events = _events(f"""
+        def noop({params}): pass
+        frames = [{{"type": "new_wire_value"}}]
+        noop({argument})
+        ws.send_json(frames[0])
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
 
 
 def test_reader_alias_with_an_opaque_alternative_cannot_guarantee_a_slot():
@@ -1003,6 +1023,11 @@ def test_tag_candidates_start_at_the_last_definite_overwrite(final):
     pytest.param("frames = []\nholder = [frames]\nholder[0].append(1)", id="selected-receiver"),
     pytest.param("holder = [frames]\ndef discard(): holder[0].clear()\nholder[0] = []\ndiscard()",
                  id="captured-receiver-replaced-before-call"),
+    pytest.param(
+        "frames = []\nmatch mode:\n" + "    case _ if False: frames.append(0)\n" * 16
+        + "    case _ if frames.append(0): pass\n    case _: frames.append(0)\nframes.pop()",
+        id="guard-and-fallback-past-budget",
+    ),
 ])
 def test_control_flow_can_leave_rows_for_a_later_send(body):
     events = _events(f'frames = [1]\n{body}\nfor row in frames: ws.send_json({{"type": "new_wire_value"}})')
