@@ -786,6 +786,9 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
                     _DummyRequest({"voice_id": "new-voice"}),
                 )
 
+        # This card has no permanent UID, so the answer also links the version an open page may still hold to the new one.
+        receipt = result.pop("delete_snapshot")
+        assert receipt["character_id"] and receipt["previous_revision"] != receipt["delete_revision"]
         assert result == {"success": True, "session_restarted": True, "voice_id_changed": True}
         reload_notice.assert_not_awaited()
         current_session.send_session_ended_by_server.assert_awaited_once_with()
