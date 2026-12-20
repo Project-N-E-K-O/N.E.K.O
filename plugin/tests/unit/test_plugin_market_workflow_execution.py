@@ -62,9 +62,6 @@ def environment(tmp_path, mode, directory="", name=""):
             "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "321", "GITHUB_RUN_ATTEMPT": "2",
             "NEKO_REPOSITORY": "Project-N-E-K-O/N.E.K.O", "NEKO_REF": "main", "NEKO_COMMIT": "b" * 40,
             "PLUGIN_TESTS_NEKO_COMMIT": "b" * 40,
-            # `check -r` runs the plugin's tests: keep that pytest from scanning the shared temp
-            # directory above, where other workers' build directories vanish while it looks.
-            "PYTEST_ADDOPTS": f"--confcutdir={shlex.quote(tmp_path.as_posix())}",
             "PYTHONPATH": str(ROOT), "PYTHONUTF8": "1"}
 
 
