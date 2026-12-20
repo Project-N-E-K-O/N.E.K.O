@@ -491,8 +491,11 @@
                 const asks = us.filter((u) => u.rank === 0), notes = us.filter((u) => isNote(u.tasks[0]));
                 const others = us.filter((u) => u.rank !== 0 && !isNote(u.tasks[0]));
                 const left = Math.max(0, cap - 1 - asks.length - notes.length);
-                shown = asks.concat(others.slice(0, left), notes);
-                rest = others.slice(left);
+                // 它占掉座位时，刚办完的先坐：那句结果只说一次，没有座位就说不出来了
+                const said = notes.length ? others.filter((u) => u.tasks.some((t) => t.status === 'done')) : [];
+                const seated = new Set(said.concat(others.filter((u) => !said.includes(u))).slice(0, left));
+                shown = asks.concat(others.filter((u) => seated.has(u)), notes);
+                rest = others.filter((u) => !seated.has(u));
             }
             // 窗台。键盘选中的那只猫：整排重建后按它是哪只重新选中（差事推送频繁时焦点不掉回页面）。
             // 按 unitKey 认：插件那只猫是一组插件，排头那件办完换了别的排头，还是同一只

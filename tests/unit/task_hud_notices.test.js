@@ -174,6 +174,24 @@ test('the pointer on it, or a bubble busy with something else, stops its time', 
     assert.equal(said().length, 0);
 });
 
+test('time it cannot be seen counts for nothing: a bubble busy for minutes does not use it up, ten minutes do', () => {
+    const { hud, view, pass, said } = load();
+    hud.showNotice(WEATHER, '今晚有大风');
+    view.busy = true;
+    pass(300000);
+    view.busy = false;
+    pass(3750);
+    assert.deepEqual(said(), ['今晚有大风']);
+    pass(250);
+    assert.deepEqual(said(), []);
+    // The pointer left on another cat for good: given up like any other that cannot be seen.
+    view.busy = true;
+    view.held = true;
+    hud.showNotice(WEATHER, '又一句');
+    pass(600250);
+    assert.equal(hud._notices.length, 0);
+});
+
 test('in the open panel every one has a row, as long as a finished task while there is work', () => {
     const { hud, view, pass, said } = load();
     hud._activeTasks = [{ id: 'c1', type: 'task_agent', status: 'running', params: { description: '整理下载文件夹' } }];
@@ -219,6 +237,21 @@ test('read in the open panel, it is not said again once the panel is folded', ()
     assert.equal(said().length, 0);
 });
 
+test('back just before the ten minutes are up: its row still stays as long as any other', () => {
+    const { hud, view, document, pass, said } = load();
+    hud._activeTasks = [{ id: 'c1', type: 'task_agent', status: 'running', params: {} }];
+    view.open = true;
+    view.setTasks(hud._hudTasksNow());
+    document.hidden = true;
+    hud.showNotice(WEATHER, '今晚有大风');
+    pass(599000);
+    document.hidden = false;
+    pass(24000);
+    assert.deepEqual(said(), ['今晚有大风']);
+    pass(1500);
+    assert.deepEqual(said(), []);
+});
+
 test('a plugin page over the list: the rows cannot be seen, so their time does not run', () => {
     const { hud, view, pass, said } = load();
     view.tasks = [{ id: 'x' }];
@@ -237,6 +270,19 @@ test('the x on its row takes it away', async () => {
     view.tasks = [{ id: 'x' }];
     view.open = true;
     hud.showNotice(WEATHER, '今晚有大风');
+    assert.equal(await hud._stopHudTask(view.tasks.find((t) => t.kind === 'notice')), true);
+    assert.deepEqual(said(), []);
+});
+
+test('the x on a row that is out of date does not take away the newer one nobody has seen', async () => {
+    const { hud, view, said } = load();
+    view.tasks = [{ id: 'x' }];
+    view.open = true;
+    hud.showNotice(WEATHER, '今晚有大风');
+    const old = view.tasks.find((t) => t.kind === 'notice');
+    hud.showNotice(WEATHER, '风停了');   // the view still shows the old row while an answer is on its way
+    assert.equal(await hud._stopHudTask(old), false);
+    assert.deepEqual(said(), ['风停了']);
     assert.equal(await hud._stopHudTask(view.tasks.find((t) => t.kind === 'notice')), true);
     assert.deepEqual(said(), []);
 });
@@ -310,6 +356,25 @@ test('put away half way through for too long: newer news of the same plugin is j
     assert.deepEqual(said(), ['新的']);
     pass(4000);
     assert.deepEqual(said(), []);
+});
+
+test('news that waited too long behind one still being said is given up as well', () => {
+    const { hud, document, pass, said } = load();
+    hud.showNotice(WEATHER, LONG);
+    pass(1000);
+    hud.showNotice(WEATHER, '第二句');
+    document.hidden = true;
+    pass(540000);
+    document.hidden = false;
+    pass(1000);
+    document.hidden = true;
+    pass(120000);
+    document.hidden = false;
+    pass(250);
+    const heard = new Set();
+    for (let i = 0; i < 48; i += 1) { said().forEach((text) => heard.add(text)); pass(250); }
+    assert.deepEqual([...heard], [LONG]);
+    assert.equal(hud._notices.length, 0);
 });
 
 test('the native chat window leaves it to the pet window', () => {

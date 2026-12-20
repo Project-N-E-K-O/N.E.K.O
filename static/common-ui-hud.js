@@ -1878,9 +1878,12 @@ window.AgentHUD._noticeTick = function () {
     const now = Date.now();
     const passed = Math.min(1000, Math.max(0, now - (this._noticeTickAt || now)));
     this._noticeTickAt = now;
-    // 说到一半那句等过了头时，排在它后面的新一句按自己的时间算，不跟着作废
-    const fresh = (n) => now - (n.speaking ? n.seen : n.at) < HUD_NOTICE_WAIT_MS;
-    let list = (this._notices || []).map((n) => (fresh(n) ? n : n.next)).filter((n) => n && fresh(n));
+    // 十分钟从上次看得到它的时候算起，还没露过面就从收到时算。排在后面的新一句按自己的时间算，不跟着前一句走
+    const fresh = (n) => !!n && now - (n.seen || n.at) < HUD_NOTICE_WAIT_MS;
+    let list = (this._notices || []).map((n) => {
+        if (!fresh(n.next)) n.next = null;
+        return fresh(n) ? n : n.next;
+    }).filter(Boolean);
     if (!isAgentTaskHudVisiblePreferenceEnabled()) list = [];
     if (list.length && (!this._view || !document.getElementById('agent-task-hud'))) this.createAgentTaskHUD();
     const view = this._view;
@@ -1894,6 +1897,7 @@ window.AgentHUD._noticeTick = function () {
                 if (n.next) { Object.assign(n, n.next); }
                 n.speaking = false;
                 if (view.isContentMode()) return;
+                n.seen = now;
                 n.out += passed;
                 if (!counts && n.out <= HUD_NOTICE_HOLD_MAX_MS) return;
                 n.left -= passed;
@@ -1911,9 +1915,12 @@ window.AgentHUD._noticeTick = function () {
             list = list.filter((n) => !n.said);   // 展开着时已经看过的，收起后不再说一遍
             const talking = list.find((n) => n.speaking);
             if (talking) {
-                talking.seen = now;
-                talking.out += passed;
-                if (counts && view.isSaying(hudNoticeId(talking))) talking.left -= passed;
+                // 气泡让给了别的（先说办完的结果、正在回答问话、鼠标指着别的猫）就看不到它，这段时间什么都不算
+                if (view.isSaying(hudNoticeId(talking))) {
+                    talking.seen = now;
+                    talking.out += passed;
+                    if (counts) talking.left -= passed;
+                }
                 if (talking.left <= 0 || talking.out > HUD_NOTICE_HOLD_MAX_MS) {
                     list = list.filter((n) => n !== talking).concat(talking.next ? [talking.next] : []);
                 }
@@ -1950,6 +1957,11 @@ window.AgentHUD._stopHudTask = async function (vt) {
     const id = vt && vt.id;
     if (!id) return false;
     if (vt.kind === 'notice') {
+        // 这一行可能是旧的（同下）：同一来历已经换成新的一句了，就不收走没看过的那句
+        if ((this._notices || []).some((n) => hudNoticeId(n) === id && n.text !== vt.title)) {
+            this._rerenderHud();
+            return false;
+        }
         this._notices = (this._notices || []).filter((n) => hudNoticeId(n) !== id);
         this._noticeTick();
         return true;

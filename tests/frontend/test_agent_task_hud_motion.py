@@ -932,3 +932,18 @@ def test_a_task_done_while_a_notice_is_said_tells_its_result_first_then_the_noti
     page.wait_for_function("(text) => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.innerText.includes(text); }",
                            arg=LONG_NOTICE[1], timeout=5000)
     page.wait_for_function("() => window.AgentHUD._view.debugSeats().length === 1", timeout=15000)
+
+
+@pytest.mark.frontend
+def test_with_a_full_sill_a_task_done_while_a_notice_is_said_still_has_a_seat_to_tell_its_result(page: Page):
+    _open_harness(page)
+    tasks = [_run_task(f"t{i}", "general", f"差事 {i}") for i in range(6)]
+    _feed(page, tasks)
+    assert page.evaluate("() => window.AgentHUD._view.debugSeats().length") == 6
+    page.mouse.move(5, 5)
+    _notify(page, LONG_NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    _feed(page, tasks[:5] + [{**tasks[5], "status": "completed", "outcome_brief": "分好了，一共 6 类"}])
+    page.wait_for_function("() => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.innerText.includes('分好了，一共 6 类'); }", timeout=3000)
+    keys = [s["key"] for s in _seats(page)]
+    assert "t:t5" in keys and "t:notice:system:low_disk" in keys and keys[-1] == "more", keys
