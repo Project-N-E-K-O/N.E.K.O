@@ -1,8 +1,10 @@
 // Part responsibility: the user's own avatar in "My Profile" (presets, uploaded picture, default look).
 
 const MY_AVATAR_ENDPOINT = '/api/characters/master/avatar';
-// 聊天页没有自己的后端连接时，靠这个频道知道头像换了（user-avatar.ts 在听）
-const MY_AVATAR_CHANNEL = 'neko-user-avatar';
+// 别的页面靠这个频道知道头像换了：聊天页（user-avatar.ts 在听），和同时开着的另一个角色卡页。
+// 收发用同一个对象，自己发的自己收不到
+const _myAvatarChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('neko-user-avatar') : null;
+if (_myAvatarChannel) _myAvatarChannel.onmessage = () => { loadMyAvatar(); };
 const MY_AVATAR_LABELS = {
     'cartoon-girl': ['character.avatarGirl', '女生'],
     'cartoon-boy': ['character.avatarBoy', '男生'],
@@ -50,10 +52,7 @@ async function loadMyAvatar() {
 
 /** 告诉别的页面重读头像：换了头像，或者档案改了（没选过头像时，默认那张跟着性别走） */
 function announceMyAvatarChange() {
-    if (typeof BroadcastChannel !== 'function') return;
-    const channel = new BroadcastChannel(MY_AVATAR_CHANNEL);
-    channel.postMessage({});
-    channel.close();
+    if (_myAvatarChannel) _myAvatarChannel.postMessage({});
 }
 
 function renderMyAvatar() {

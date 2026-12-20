@@ -211,6 +211,22 @@ def test_profile_changes_reach_the_avatar_here_and_on_other_pages(mock_page: Pag
 
 
 @pytest.mark.frontend
+def test_another_open_card_page_follows_without_losing_what_is_being_typed(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    other = mock_page.context.new_page()
+    try:
+        _open(other, running_server)
+        _wait_photo(other, "/cartoon-boy.webp")
+        other.locator("#master-form textarea[name='性别']").fill("还没写完")
+        mock_page.locator("input[value=cartoon-girl]").check()
+        _wait_photo(other, "/cartoon-girl.webp")
+        assert other.evaluate(CHECKED) == "cartoon-girl"
+        assert other.locator("#master-form textarea[name='性别']").input_value() == "还没写完"
+    finally:
+        other.close()
+
+
+@pytest.mark.frontend
 def test_a_refused_choice_does_not_swallow_a_read_that_was_on_its_way(mock_page: Page, running_server: str):
     _open_unset(mock_page, running_server)
     _save_profile(mock_page, 性别="男")
