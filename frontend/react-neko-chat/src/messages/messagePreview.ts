@@ -55,8 +55,9 @@ const writtenInChat = () => i18n('chat.writtenInChat', "It's in the chat");
 
 /**
  * What is left of a message for the chat bar and the yarn ball: her words. Code blocks and tables are for
- * the open chat; a message that has nothing else says where it is. While it is still arriving, the end that
- * may yet turn into either is left out as well (`held`, see splitCaptionParts in app-chat-text-utils.ts).
+ * the open chat; a message that has nothing else says where it is. While it is still arriving, words may yet
+ * follow, so it does not say that, and the end that may yet turn into either is left out as well (`held`, see
+ * splitCaptionParts in app-chat-text-utils.ts).
  */
 export function spokenWords(text: string, streaming = false): string {
   const split = (window as Window & {
@@ -65,7 +66,7 @@ export function spokenWords(text: string, streaming = false): string {
   if (typeof split !== 'function') return text.trim();
   const parts = split(text).filter((part) => !streaming || !part.held);
   const words = parts.map((part) => (part.block ? '\n\n' : part.text)).join('').replace(/\n\s*\n/g, '\n\n').trim();
-  return words || (parts.some((part) => part.block) ? writtenInChat() : '');
+  return words || (!streaming && parts.some((part) => part.block) ? writtenInChat() : '');
 }
 
 /** One turn may be several messages: that sentence is for a turn without any words, and then once. */

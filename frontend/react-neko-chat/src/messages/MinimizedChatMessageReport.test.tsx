@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import App from '../App';
 import { ChatScreenVisibilityProvider, useChatScreenVisibility } from './ChatScreenVisibility';
 import { MinimizedChatMessageReport } from './MinimizedChatMessageReport';
+import { getCompactMessagePreview } from '../compact/message-preview';
 import { parseChatMessage, parseChatWindowProps } from '../message-schema';
 
 function reply(id: string, turnId: string, text: string) {
@@ -77,5 +78,9 @@ it('leaves code blocks and tables to the open chat', async () => {
   expect(turn(table, table)).toBe("It's in the chat");
   // While it is still arriving, a row that may become a table is not shown yet.
   expect(show('两个都行。\n| 甲 | 乙 |', { status: 'streaming' })).toBe('两个都行。');
+  // Nor does it say where the code is: the words that follow would have to replace that.
+  const arriving = (text: string) => getCompactMessagePreview([{ ...reply('m', 't', text), status: 'streaming' }])?.text;
+  expect(arriving('```js\nconst a = 1;')).toBeUndefined();
+  expect(arriving('```js\nconst a = 1;\n```\n好了。')).toBe('好了。');
   expect(show('两个都行。\n| 甲 | 乙 | ')).toBe('两个都行。\n| 甲 | 乙 |');
 });
