@@ -104,9 +104,11 @@ def product_modules_loaded() -> tuple[str, ...]:
 def redirect_logs() -> None:
     """Send the product's log files to a directory of this process under the temp directory.
 
-    Also what ``plugin/conftest.py`` uses for the plugin-owned test trees, where
-    nothing else is redirected: one log line of a plugin would otherwise open
-    files in the real ``Documents/N.E.K.O/logs``.
+    Also what ``plugin/conftest.py`` and ``neko-plugin check --release``
+    (``plugin/neko_plugin_cli/plugin_import_alias.py``) use for the plugin-owned
+    test trees, where nothing else is redirected: one log line of a plugin would
+    otherwise open files in the real ``Documents/N.E.K.O/logs``. Where both run,
+    the directory is the same one, as its name depends only on the process.
     """
     global TEST_LOG_ROOT
     # Override only the Documents fallback of RobustLoggerConfig._get_log_directory.

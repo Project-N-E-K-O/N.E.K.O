@@ -75,6 +75,7 @@ Write tests that need no running N.E.K.O:
 - To test a method of the plugin object, pass a stand-in `ctx`: a class with
   `plugin_id`, `logger = None`, `config_path`, and what else the code uses. First
   set `NEKO_STORAGE_SELECTED_ROOT` to `tmp_path` with `monkeypatch.setenv`. A
-  test that writes to the user's real N.E.K.O data fails.
+  test that writes to the user's real N.E.K.O data fails, unless the plugin is
+  kept inside that data folder: then nothing stops the write.
 - `check -r`, `precheck`, and GitHub put the plugin's own `vendor/` on the import
   path. Plain `pytest` does not.
