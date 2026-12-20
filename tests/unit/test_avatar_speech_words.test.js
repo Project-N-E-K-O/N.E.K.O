@@ -613,7 +613,7 @@ test('an old reply put back in the middle of a turn does not take its place', as
     assert.ok(page.writing() && TWO.startsWith(page.said()), page.said());
 });
 
-// In these three the bar is at 16, 20 and 8 characters; her head picks up six characters before that.
+// In these three the bar is at 16, 20 and 12 characters; her head picks up six characters before that.
 test('a fast voice does not make her skip what the chat bar had not shown yet', async (t) => {
     const page = await ready(t, { folded: false });
     page.fire('neko-assistant-turn-start', { turnId: 't1' });
@@ -642,12 +642,12 @@ test('text that keeps coming while she speaks does not push the place to go on f
     assert.ok(at >= 0 && shown >= 13 && shown <= 16, `${shown}: ${page.said()}`);
 });
 
-test('while the text grows faster than it can be shown, the place to go on from waits like the chat bar does', async (t) => {
+test('while the text grows faster than it can be shown, the place to go on from keeps moving like the chat bar does', async (t) => {
     const page = await ready(t, { folded: false });
     page.fire('neko-assistant-turn-start', { turnId: 't1' });
     page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG.slice(0, 20) });
     page.speak('t1', 40);
-    // A few characters every 100 ms: the bar starts the next character over each time and gets nowhere.
+    // A few characters every 100 ms, closer together than one shown character: the bar walks on at the voice's pace.
     for (let length = 23; length < 110; length += 3) {
         await page.clock.run(100);
         page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG.slice(0, length) });
@@ -657,7 +657,7 @@ test('while the text grows faster than it can be shown, the place to go on from 
     await page.clock.run(60);
     const at = LONG.indexOf(page.lines().join(''));
     const shown = at + page.said().length;
-    assert.ok(at >= 0 && shown >= 1 && shown <= 4, `${shown}: ${page.said()}`);
+    assert.ok(at >= 0 && shown >= 6 && shown <= 8, `${shown}: ${page.said()}`);
 });
 
 test('a mark that joins the full stop before it stays with it, also when it arrives later', async (t) => {

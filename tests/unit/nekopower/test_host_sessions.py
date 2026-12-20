@@ -765,6 +765,45 @@ async def test_a_new_submission_respects_its_sessions_queue_when_a_slot_opens(ho
     assert not agents._filed
 
 
+@pytest.mark.parametrize("fail_on", [1, 2])
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
+async def test_another_commissions_readiness_error_releases_only_the_incoming_candidate(hosts, tmp_path, fail_on, error_type):
+    host, session, started, file, finish_one = await _slot_handoff(hosts, tmp_path)
+    agents = host.task_agents
+    holder, queued, arriving = await file("open"), await file("edit"), await file("save")
+    checks = iter(())
+
+    def ready() -> bool:
+        result = next(checks, False)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    assert await agents.submit(holder)
+    assert await agents.submit(queued, queued_still_ready=ready)
+    await finish_one(holder.id)
+    await wait_until(lambda: agents.has_deferred_queued() and not agents._starting, what="a free session")
+
+    # The task brain may already have kept an excerpt when it hands over.
+    agents._excerpts[arriving.id] = ["synthetic"]
+    failure = error_type("readiness check failed")
+    checks = iter([True] * (fail_on - 1) + [failure])
+    with pytest.raises(error_type) as caught:
+        await agents.submit(arriving, candidate_plugin_ids=["example"])
+    assert caught.value is failure
+    for table in (agents._candidates, agents._excerpts, agents._session_of):
+        assert arriving.id not in table
+    assert not agents._ordering_for_queue and not agents._settling_for_queue
+    assert agents.queued == [queued.id] and agents._session_of[queued.id] == session.id
+    assert agents._queued_ready[queued.id] is ready
+    checks = iter([True])
+    agents.poke_queue()
+    await wait_until(lambda: len(started) == 2, what="the original queued commission")
+    assert started == [holder.id, queued.id]
+    await finish_one(queued.id)
+    await _let_go(host)
+
+
 @pytest.mark.parametrize("outcome", ["queued", "aborted", "cancelled", "both_cancelled", "failed", "closed"])
 async def test_only_the_last_competing_submission_releases_a_free_session(hosts, tmp_path, outcome):
     host, session, started, file, finish_one = await _slot_handoff(hosts, tmp_path)
