@@ -41,22 +41,33 @@ def read(identity: tuple[Path, str] | None, game_id: str) -> bool | None:
         return None
 
 
+class _Superseded(Exception):
+    """The proposed change expired before publication."""
+
+
 def set(
     identity: tuple[Path, str] | None, game_id: str, disabled: bool, *, authorized: Callable[[], bool] | None = None,
 ) -> bool | None:
-    """Return True on commit, False on failure, None if superseded before file work."""
+    """Return True on commit, False on failure, None for a withdrawn change."""
+    def check_current():
+        if authorized is not None and authorized() is not True:
+            raise _Superseded
+
     if type(disabled) is not bool:
         return False
     try:
         path = _marker(identity, game_id)
         if path is None:
             return False
-        if authorized is not None and authorized() is not True:
-            return None
+        # A saved choice changes at the final replace/unlink. The controller
+        # can change during staging, fsync, or backoff between attempts.
+        check_current()
         if disabled:
-            atomic_write_text(path, _DISABLED, encoding="ascii")
+            atomic_write_text(path, _DISABLED, encoding="ascii", before_replace=check_current)
         else:
             path.unlink(missing_ok=True)
         return True
+    except _Superseded:
+        return None
     except (OSError, ValueError):
         return False

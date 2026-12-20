@@ -273,7 +273,8 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
             return prompt
 
         def valid():
-            return current() and controller.current(manager) and profile(owner) == identity
+            # Sample the original control grant last, after the state checks.
+            return current() and profile(owner) == identity and controller.current(manager)
 
         async def execute():
             if not valid() or not ticket.claim():
