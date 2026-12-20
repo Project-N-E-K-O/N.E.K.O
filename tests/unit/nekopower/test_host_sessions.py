@@ -765,6 +765,156 @@ async def test_a_new_submission_respects_its_sessions_queue_when_a_slot_opens(ho
     assert not agents._filed
 
 
+@pytest.mark.parametrize("wait, fail_on", [(False, 1), (True, 1), (True, 2)])
+async def test_a_readiness_error_defers_only_the_broken_item(hosts, tmp_path, wait, fail_on):
+    host, session, started, file, finish_one = await _slot_handoff(hosts, tmp_path)
+    agents = host.task_agents
+    holder, queued, arriving = [await file(text) for text in ("open", "edit", "save")]
+    checks = iter(())
+
+    def ready() -> bool:
+        result = next(checks, False)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    assert await agents.submit(holder)
+    assert await agents.submit(queued, queued_still_ready=ready)
+    await finish_one(holder.id)
+    await wait_until(lambda: agents.has_deferred_queued() and not agents._starting, what="a free session")
+    checks = iter([True] * (fail_on - 1) + [RuntimeError("temporary failure")])
+    assert await agents.submit(arriving, wait=wait)
+    assert started == [holder.id, arriving.id]
+    assert agents.queued == [queued.id] and agents._queued_ready[queued.id] is ready
+    assert agents._session_of[queued.id] == session.id
+    checks = iter([True])
+    await finish_one(arriving.id)
+    await wait_until(lambda: len(started) == 3, what="recovered queued work")
+    assert started[-1] == queued.id
+    await finish_one(queued.id)
+    await _let_go(host)
+
+
+async def test_broken_readiness_cannot_hide_an_earlier_ready_peer(hosts, tmp_path):
+    host, _, started, file, finish_one = await _slot_handoff(hosts, tmp_path)
+    agents = host.task_agents
+    holder, broken, peer, arriving = [await file(text) for text in ("open", "edit", "review", "save")]
+    release_peer = False
+    recovered = False
+
+    def ready() -> bool:
+        if not recovered:
+            raise RuntimeError("temporarily unavailable")
+        return True
+
+    assert await agents.submit(holder)
+    assert await agents.submit(broken, queued_still_ready=ready)
+    assert await agents.submit(peer, queued_still_ready=lambda: release_peer)
+    await finish_one(holder.id)
+    await wait_until(lambda: agents.has_deferred_queued() and not agents._starting, what="two waiting items")
+    release_peer = True
+    assert await agents.submit(arriving)
+    await wait_until(lambda: len(started) == 2, what="the earlier ready peer")
+    assert started == [holder.id, peer.id] and agents.queued == [broken.id, arriving.id]
+    recovered = True
+    await finish_one(peer.id)
+    await wait_until(lambda: len(started) == 3, what="the earlier item regaining its turn")
+    assert started[-1] == broken.id
+    await finish_one(broken.id)
+    await wait_until(lambda: len(started) == 4, what="the latest arrival")
+    assert started[-1] == arriving.id
+    await finish_one(arriving.id)
+    await _let_go(host)
+
+
+@pytest.mark.parametrize("other_session", [False, True])
+async def test_drain_skips_a_broken_check_once_and_preserves_ready_order(hosts, tmp_path, caplog, other_session):
+    host, session, started, file, finish_one = await _slot_handoff(hosts, tmp_path)
+    agents = host.task_agents
+    other = await host.ledger.create_session(kind="single", name="Photos", lanlan_name="Lan") if other_session else session
+    holder, paused = await file("open"), await file("edit")
+    next_job, last = await file("save", other), await file("close", other)
+    attempts = 0
+    recovered = False
+
+    def ready() -> bool:
+        nonlocal attempts
+        attempts += 1
+        if not recovered:
+            raise RuntimeError("private sentinel")
+        return True
+
+    assert await agents.submit(holder)
+    assert await agents.submit(paused, queued_still_ready=ready)
+    assert await agents.submit(next_job)
+    assert await agents.submit(last)
+    # Probes do not own deferral. Only a drain may notify and warn.
+    for _ in range(3):
+        assert not agents._ready_in_queue(paused.id)
+    assert not agents.has_deferred_queued() and "readiness" not in caplog.text
+    attempts = 0
+    await finish_one(holder.id)
+    await wait_until(lambda: not agents._starting, what="first drain")
+    assert started == [holder.id, next_job.id]
+    assert attempts == 1 and agents.has_deferred_queued()
+    assert agents.queued == [paused.id, last.id]
+    assert "private sentinel" not in caplog.text
+    assert "readiness" in caplog.text
+    await finish_one(next_job.id)
+    await wait_until(lambda: not agents._starting, what="second drain")
+    assert started == [holder.id, next_job.id, last.id]
+    assert agents.queued == [paused.id]
+    await finish_one(last.id)
+    await wait_until(lambda: not agents._starting, what="a single paused item")
+    assert attempts == 3 and agents.has_deferred_queued()
+    assert agents._queued_ready[paused.id] is ready
+    assert caplog.text.count("readiness") == 1
+    recovered = True
+    agents.poke_queue()
+    await wait_until(lambda: len(started) == 4, what="the previously failing item")
+    assert started[-1] == paused.id and not agents.has_deferred_queued()
+    await finish_one(paused.id)
+    await _let_go(host)
+
+
+@pytest.mark.parametrize("fail_on", [1, 2])
+async def test_readiness_cancellation_releases_only_the_incoming_candidate(hosts, tmp_path, fail_on):
+    host, session, started, file, finish_one = await _slot_handoff(hosts, tmp_path)
+    agents = host.task_agents
+    holder, queued, arriving = await file("open"), await file("edit"), await file("save")
+    checks = iter(())
+
+    def ready() -> bool:
+        result = next(checks, False)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    assert await agents.submit(holder)
+    assert await agents.submit(queued, queued_still_ready=ready)
+    await finish_one(holder.id)
+    await wait_until(lambda: agents.has_deferred_queued() and not agents._starting, what="a free session")
+
+    # The task brain may already have kept an excerpt when it hands over.
+    agents._excerpts[arriving.id] = ["synthetic"]
+    failure = asyncio.CancelledError("readiness check failed")
+    checks = iter([True] * (fail_on - 1) + [failure])
+    with pytest.raises(asyncio.CancelledError) as caught:
+        await agents.submit(arriving, candidate_plugin_ids=["example"])
+    assert caught.value is failure
+    for table in (agents._candidates, agents._excerpts, agents._session_of):
+        assert arriving.id not in table
+    assert not agents._ordering_for_queue and not agents._settling_for_queue
+    assert agents.queued == [queued.id] and agents._session_of[queued.id] == session.id
+    assert agents._queued_ready[queued.id] is ready
+    checks = iter([True])
+    agents.poke_queue()
+    await wait_until(lambda: len(started) == 2, what="the original queued commission")
+    assert started == [holder.id, queued.id]
+    await finish_one(queued.id)
+    await _let_go(host)
+
+
 @pytest.mark.parametrize("outcome", ["queued", "aborted", "cancelled", "both_cancelled", "failed", "closed"])
 async def test_only_the_last_competing_submission_releases_a_free_session(hosts, tmp_path, outcome):
     host, session, started, file, finish_one = await _slot_handoff(hosts, tmp_path)

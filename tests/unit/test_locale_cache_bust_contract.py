@@ -67,6 +67,9 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
         "2026-12-20-bubble-text-workshop-memory-merge",
+        "2026-12-20-theater-cast-text-workshop-merge",
+        "2026-12-20-chat-sync-delete-bubble-text-merge",
+        "2026-12-19-status-text-icons-merge",
         "2026-12-19-theater-story-retry-status-merge",
         "2026-12-19-theater-story-list-retry-copy",
         "2026-12-19-theater-memory-verify",
@@ -934,11 +937,16 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-18-browser-pairing-merge",
         "2026-12-18-browser-pairing-retry",
         "2026-12-18-browser-pairing-confirmation",
+        "2026-12-18-chat-sync-cloud-delete",
+        "2026-12-18-chat-sync-cloud-delete-merge",
         "2026-12-19-publication-icon-merge",
         "2026-12-19-status-text-without-icons",
-        "2026-12-19-status-text-icons-merge",
+        "2026-12-19-chat-sync-cloud-delete-merge",
+        "2026-12-19-chat-sync-delete-and-icons-merge",
         "2026-12-19-avatar-crop-workshop-memory",
         "2026-12-20-bubble-text-setting",
+        "2026-12-20-chat-sync-delete-avatar-crop-merge",
+        "2026-12-20-bubble-text-workshop-memory-merge",
     }
 )
 
@@ -951,7 +959,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "d6c235195692d77b5b7f89557c97f5ad92d8b1313e586a27057ddf68d10be0b9"
+LOCALE_KEY_SIGNATURE = "e02e109c55f9a944126bd600fc161f2d3ed8f7ff017cf26e547056d804cfb0ad"
 
 
 _BUMP_INSTRUCTIONS = (

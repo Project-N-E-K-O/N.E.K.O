@@ -645,6 +645,11 @@ def _run_tests(plugin_dir: Path, *, plugin_id: str, defaults: CliDefaults, skip_
         # plugin, and one it cannot read fails the run before any test. Not for
         # a plugin in the checkout, which needs the checkout's plugin/conftest.py.
         command += ["--confcutdir", str(plugin_dir)]
+        # That conftest keeps tests away from the user's real data and logs. The
+        # packaged CLI has no test tree to load it from; its environment points
+        # the data root at a directory of its own instead.
+        if (defaults.repo_root / "tests" / "real_data_write_guard.py").is_file():
+            command += ["-p", "plugin.conftest"]
     # vendor/ and plugin.plugins.<id> as in the plugin process, wherever the
     # plugin is kept.
     command += ["-p", "plugin.neko_plugin_cli.plugin_import_alias"]
@@ -655,6 +660,8 @@ def _run_tests(plugin_dir: Path, *, plugin_id: str, defaults: CliDefaults, skip_
         ),
         PLUGIN_ID_ENV: plugin_id,
         PLUGIN_SOURCE_ENV: str(plugin_dir),
+        # Read once, when the usage tracker is imported: a test run reports nothing.
+        "NEKO_DO_NOT_TRACK": "1",
     }
     completed = subprocess.run(
         [*command, str(tests_dir)],

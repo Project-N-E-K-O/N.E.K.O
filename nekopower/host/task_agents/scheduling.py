@@ -193,22 +193,16 @@ class SchedulingMixin:
             room_to_work is not None and not self._closed and (still_wanted is None or still_wanted())
             and not await room_to_work(commission)
         ):
-            self._candidates.pop(commission.id, None)
-            self._excerpts.pop(commission.id, None)
-            self._session_of.pop(commission.id, None)
+            self._discard_unplaced(commission.id)
             return False
         # Before the looks below, which nothing awaited may come between.
         await self._read_limit()
         if self._closed:
-            self._candidates.pop(commission.id, None)
-            self._excerpts.pop(commission.id, None)
-            self._session_of.pop(commission.id, None)
+            self._discard_unplaced(commission.id)
             await self._ledger.transition(commission.id, "failed", reason=_SHUT_DOWN_REASON)
             return False
         if still_wanted is not None and not still_wanted():
-            self._candidates.pop(commission.id, None)
-            self._excerpts.pop(commission.id, None)
-            self._session_of.pop(commission.id, None)
+            self._discard_unplaced(commission.id)
             return False
         self._new_work_in(self._session_of.get(commission.id), stops)
         # Up to when it was filed, which is when the sentence was dispatched.
@@ -239,9 +233,7 @@ class SchedulingMixin:
                     # A raise may have run out while it was settled: read before the looks below.
                     await self._read_limit()
                 except (asyncio.CancelledError, Exception):
-                    self._candidates.pop(commission.id, None)
-                    self._excerpts.pop(commission.id, None)
-                    self._session_of.pop(commission.id, None)
+                    self._discard_unplaced(commission.id)
                     raise
                 finally:
                     stopped = commission.id in self._stopped_while_settling
@@ -249,30 +241,22 @@ class SchedulingMixin:
             if stopped or not queueable:
                 # Over meanwhile (cancelled with everything else, say), when
                 # nothing could find it to stop it: not queued.
-                self._candidates.pop(commission.id, None)
-                self._excerpts.pop(commission.id, None)
-                self._session_of.pop(commission.id, None)
+                self._discard_unplaced(commission.id)
                 return False
             if self._closed:
                 # Shut down meanwhile: what was queued then has been seen to,
                 # and this would wait in the queue for nobody.
-                self._candidates.pop(commission.id, None)
-                self._excerpts.pop(commission.id, None)
-                self._session_of.pop(commission.id, None)
+                self._discard_unplaced(commission.id)
                 await self._ledger.transition(commission.id, "failed", reason=_SHUT_DOWN_REASON)
                 return False
             if still_wanted is not None and not still_wanted():
-                self._candidates.pop(commission.id, None)
-                self._excerpts.pop(commission.id, None)
-                self._session_of.pop(commission.id, None)
+                self._discard_unplaced(commission.id)
                 return False
             queue_with_session = self._queue_with_session(commission.id)
             placed = not queue_with_session and self._take_place(commission.id)
         if not placed:
             if not wait:
-                self._candidates.pop(commission.id, None)
-                self._excerpts.pop(commission.id, None)
-                self._session_of.pop(commission.id, None)
+                self._discard_unplaced(commission.id)
                 await self._ledger.transition(commission.id, "failed", reason=_NO_PLACE_REASON)
                 return False
             if on_handoff is not None:
@@ -333,6 +317,12 @@ class SchedulingMixin:
         task.add_done_callback(self._starting.discard)
         return task
 
+    def _discard_unplaced(self, commission_id: str) -> None:
+        """Drop only the state collected before a submission gets a slot or enters the queue."""
+        self._candidates.pop(commission_id, None)
+        self._excerpts.pop(commission_id, None)
+        self._session_of.pop(commission_id, None)
+
     def _queue_with_session(self, commission_id: str) -> bool:
         """Let the queue order new work when a free session already has work waiting.
 
@@ -345,16 +335,26 @@ class SchedulingMixin:
             return False
         if session_id in self._ordering_for_queue:
             return True
-        return (
-            bool(self._queue)
-            and self._session_free_for(commission_id)
-            and any(self._session_of.get(item) == session_id and self._ready_in_queue(item) for item in self._queue)
-        )
+        if not self._queue or not self._session_free_for(commission_id):
+            return False
+        try:
+            return any(self._session_of.get(item) == session_id and self._ready_in_queue(item) for item in self._queue)
+        except (asyncio.CancelledError, Exception):
+            # The queued work keeps its turn. Only this handoff failed.
+            self._discard_unplaced(commission_id)
+            raise
 
-    def _ready_in_queue(self, commission_id: str) -> bool:
+    def _ready_in_queue(self, commission_id: str, *, report: bool = False) -> bool:
         """A temporarily paused commission keeps its turn but does not block another one."""
         ready = self._queued_ready.get(commission_id)
-        return ready is None or ready()
+        try:
+            return ready is None or bool(ready())
+        except Exception as exc:  # noqa: BLE001 - isolate this item, without catching cancellation
+            # Admission can probe the same item many times. Only the drain
+            # that actually defers it warns, never each probe or later poll.
+            if report and commission_id not in self._deferred_queued:
+                logger.warning("Queued readiness check failed (%s), deferring this item", type(exc).__name__)
+            return False
 
     def _take_place(self, commission_id: str) -> bool:
         """Take a place for a commission, or return False when none is free.
@@ -2771,7 +2771,7 @@ class SchedulingMixin:
                 self._resume.pop(commission_id, None)
                 self._discard(commission_id)
                 continue
-            if not self._ready_in_queue(commission_id):
+            if not self._ready_in_queue(commission_id, report=True):
                 waits.add(commission_id)
                 self._deferred_queued.add(commission_id)
                 if self._on_deferred_queue is not None:

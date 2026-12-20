@@ -47,7 +47,7 @@ export const zhCN: PublishGuide = {
     },
     uv: {
       purpose:
-        'uv 是 Python 的工具管理器。发布前的检查和正式发布都会用它自带的 uvx 运行固定版本的代码检查工具 ruff，这和 Market 的自动审核用的是同一个版本。没有 uv，第 2 步的检查和第 4 步的发布都无法运行。',
+        '桌面版不用装：点「准备插件工具」时会自动下载。只有从源码运行 N.E.K.O 时，才需要照下面的步骤装。uv 是 Python 的工具管理器。发布前的检查和正式发布都会用它自带的 uvx 运行固定版本的代码检查工具 ruff，这和 Market 的自动审核用的是同一个版本。没有 uv，第 2 步的检查和第 4 步的发布都无法运行。',
       install: [
         {
           platform: 'Windows（PowerShell）',
