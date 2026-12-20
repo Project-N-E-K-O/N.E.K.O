@@ -117,6 +117,9 @@ export interface PlaybackState {
 export interface SpeechPlaybackState {
     type: string;
     active: boolean;
+    // Only meaningful while inactive: true once no more audio of the turn is to
+    // be played, false in a gap between two bursts of it.
+    ended: boolean;
     speechId: TurnId;
     correlationId: string;
     turnId: TurnId;

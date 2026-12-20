@@ -23,7 +23,7 @@
         catchUpRatio: 1.6,          // 翻页停顿欠下的，追着补
         afterSpeechCharsPerSecond: 12,   // 声音先停了，剩下的字走完的速度
         aheadRatio: 0.5,            // 字跑到声音前面了，慢下来等
-        noSpeechDelayMs: 1200,      // 字到了这么久还没声音，就先按固定速度走
+        noSpeechDelayMs: 700,       // 这一轮的字开始来了这么久还没声音，就先按固定速度走。和聊天条一样
         overlapChars: 6,            // 从聊天条接手时往回退几个字：两边逐帧走，会差几个字，宁可重露几个也不跳过
         pageHoldMs: 520,            // 一页说完停一下再翻
         doneHoldMs: 1300,           // 全说完再停一会儿
@@ -296,7 +296,7 @@
             active: false, turnId: null, segments: [], settled: false,
             pages: [], total: 0, laidOut: '', shown: 0, carry: 0, pageAt: -1, pageEl: null,
             textWidth: 0, textHeight: 0, geometry: null, side: 'left',
-            timer: 0, lastTick: 0, holdUntil: 0, textAt: 0, movedAt: 0,
+            timer: 0, lastTick: 0, holdUntil: 0, textAt: 0, firstTextAt: 0, movedAt: 0,
             playback: null, speechStarted: false, silent: false, finished: false, doneTimer: 0
         };
 
@@ -572,7 +572,7 @@
                 return st.shown - expected > 8 ? rate * TIMING.aheadRatio : rate;
             }
             if (st.speechStarted) return TIMING.afterSpeechCharsPerSecond;
-            if (st.silent || now - st.textAt >= TIMING.noSpeechDelayMs) return TIMING.maxCharsPerSecond;
+            if (st.silent || now - st.firstTextAt >= TIMING.noSpeechDelayMs) return TIMING.maxCharsPerSecond;
             return 0;
         }
 
@@ -653,7 +653,7 @@
                 Object.assign(st, {
                     active: true, turnId: String(turnId), segments: [], settled: false, pages: [], total: 0, laidOut: '',
                     shown: 0, carry: 0, textWidth: 46, textHeight: 26, geometry: null, lastTick: Date.now(), holdUntil: 0,
-                    textAt: Date.now(), movedAt: 0, speechStarted: false, silent: false, finished: false
+                    textAt: Date.now(), firstTextAt: 0, movedAt: 0, speechStarted: false, silent: false, finished: false
                 });
                 root.hidden = false;
                 root.dataset.kind = 'thinking';
@@ -669,6 +669,7 @@
                 if (known) known.text = clean;
                 else st.segments.push({ id, text: clean });
                 st.textAt = Date.now();
+                if (!st.firstTextAt) st.firstTextAt = st.textAt;
                 if (st.finished) unfinish();
                 if (!st.timer) st.lastTick = Date.now();
                 schedule();

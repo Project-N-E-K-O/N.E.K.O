@@ -535,6 +535,7 @@ export function init(): void {
         var state: SpeechPlaybackState = Object.assign({
             type: 'speech_playback_state',
             active: remaining > 0.05 || S.scheduledSources.length > 0 || S.audioBufferQueue.length > 0 || pendingAudioWork,
+            ended: false,
             speechId: S.currentPlayingSpeechId || null,
             correlationId: S.currentPlayingSpeechCorrelationId || '',
             turnId: S.assistantSpeechActiveTurnId || S.assistantTurnId || null,
@@ -892,6 +893,15 @@ export function init(): void {
         emitAssistantSpeechLifecycleEvent('neko-assistant-speech-end', {
             turnId: normalizedTurnId,
             source: 'audio_playback'
+        });
+        // 放空一次只报 active: false，分不出是两阵音频之间的空档还是真说完了；
+        // 真说完了在这里补报一次，聊天条和头边的字据此收尾。
+        publishSpeechPlaybackState('speech_end', {
+            active: false,
+            ended: true,
+            turnId: normalizedTurnId,
+            playbackTurnId: normalizedTurnId,
+            scheduledEndAudioTime: S.audioPlayerContext ? S.audioPlayerContext.currentTime : 0
         });
         var reason = playbackObservation && playbackObservation.turnId === normalizedTurnId
             ? (playbackObservation.closeReason || 'unknown') : 'unknown';
@@ -1572,6 +1582,7 @@ export function init(): void {
             S.audioStartTime = 0;
             publishSpeechPlaybackState('speech_cancel', {
                 active: false,
+                ended: true,
                 speechId: S.currentPlayingSpeechId || null,
                 turnId: S.assistantSpeechActiveTurnId || S.assistantTurnId || null,
                 scheduledEndAudioTime: S.audioPlayerContext ? S.audioPlayerContext.currentTime : 0,
@@ -1633,6 +1644,7 @@ export function init(): void {
         S.nextChunkTime = 0;
         publishSpeechPlaybackState('clear_audio_queue', {
             active: false,
+            ended: true,
             speechId: null,
             turnId: null,
             scheduledEndAudioTime: S.audioPlayerContext ? S.audioPlayerContext.currentTime : 0,
@@ -1675,6 +1687,7 @@ export function init(): void {
         S.nextChunkTime = 0;
         publishSpeechPlaybackState('clear_audio_queue_without_decoder_reset', {
             active: false,
+            ended: true,
             speechId: null,
             turnId: null,
             scheduledEndAudioTime: S.audioPlayerContext ? S.audioPlayerContext.currentTime : 0,

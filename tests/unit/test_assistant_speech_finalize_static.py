@@ -130,6 +130,12 @@ function createHarness() {
       .map((e) => (e.detail || {}).turnId);
   }
 
+  function endedStates() {
+    return dispatched
+      .filter((e) => e.type === 'neko-speech-playback-state' && (e.detail || {}).ended === true)
+      .map((e) => [e.detail.reason, e.detail.active, e.detail.turnId]);
+  }
+
   // 把一轮摆成"已经放过音频、四个队列此刻都空了"——
   // 也就是阵间空档和真结束长得一模一样的那个瞬间。
   function primeSpeakingTurn(turnId) {
@@ -153,7 +159,7 @@ function createHarness() {
 
   return {
     win, S, mod, timers,
-    flushTimers, speechEnds, primeSpeakingTurn, turnEnd,
+    flushTimers, speechEnds, endedStates, primeSpeakingTurn, turnEnd,
     pendingTimers() { return timers.size; },
   };
 }
@@ -176,10 +182,12 @@ const report = {};
   h.mod.rememberAssistantAudioSpeechTurn('sid-1', 'T1');
   h.turnEnd('T1');
   report.gap_speech_ends = h.speechEnds();
+  report.gap_ended_states = h.endedStates();
   report.gap_armed_timer = h.pendingTimers() > 0;
   h.mod.noteAssistantAudioStreamClosed('sid-1');
   await drainQueue(h);
   report.gap_after_audio_done = h.speechEnds();
+  report.gap_after_ended_states = h.endedStates();
   report.gap_timer_cleared = h.pendingTimers();
 }
 
@@ -365,6 +373,12 @@ def test_audio_done_finalizes_immediately(report):
     """The authoritative signal releases the gate without waiting for give-up."""
     assert report["gap_after_audio_done"] == ["T1"]
     assert report["gap_timer_cleared"] == 0
+
+
+def test_playback_state_says_ended_only_once_the_turn_is_over(report):
+    """Captions show the rest at once on ``ended``; a gap must not claim it."""
+    assert report["gap_ended_states"] == []
+    assert report["gap_after_ended_states"] == [["speech_end", False, "T1"]]
 
 
 def test_give_up_timer_finalizes_when_signal_never_arrives(report):
