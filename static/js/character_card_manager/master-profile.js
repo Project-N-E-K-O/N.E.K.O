@@ -34,6 +34,19 @@ async function tellMasterSaveFailed(resp) {
     }
 }
 
+let _cardSaveProblemShown = false;
+
+/** 角色卡自动保存没存上，标题写是哪张卡。和上面一样，已经在说了就不再叠一个 */
+async function tellCardSaveProblem(catgirlName, message) {
+    if (_cardSaveProblemShown) return;
+    _cardSaveProblemShown = true;
+    try {
+        await showAlert(message, catgirlName);
+    } finally {
+        _cardSaveProblemShown = false;
+    }
+}
+
 /** 左栏窄，删除钮只放一个小图标 */
 function configureMasterFieldDeleteButton(button) {
     _panelConfigureFieldDeleteButton(button);
@@ -303,7 +316,34 @@ function attachAutoSaveListener(input, type, catgirlName) {
     });
 }
 
-let _masterAutoSaveSent = 0;
+/**
+ * 给一次自动保存记账，发出前调用，有了结果再调用 accept 或 reject。
+ * 每次都是整份发，所以一发出就把这一份记成已保存；没存上，就忘掉这次改过的几格存的是什么，
+ * 之后填成什么值、离开时都会再存。这样等回应时接着改、几次回应先后颠倒，都不会漏存
+ */
+function trackAutoSave(form) {
+    const order = form._autoSaveOrder = (form._autoSaveOrder || 0) + 1;
+    const fields = () => Array.from(form.querySelectorAll('input[name], textarea[name]'));
+    const sentValues = new Map(fields().map(inp => [inp, inp.value]));
+    const changed = fields().filter(hasInputChanged);
+    const rememberSent = () => sentValues.forEach((value, inp) => _inputOriginalValues.set(inp, value));
+    rememberSent();
+
+    /** 存上了。返回这张表单是不是没有别的改动了；后面又存过一次的话，存没存全就看那一次 */
+    function accept() {
+        if (order !== form._autoSaveOrder) return false;
+        rememberSent();
+        return Array.from(sentValues.keys()).every(inp => inp.isConnected) && !fields().some(hasInputChanged);
+    }
+
+    function reject() {
+        changed.forEach(inp => {
+            if (_inputOriginalValues.get(inp) === sentValues.get(inp)) _inputOriginalValues.delete(inp);
+        });
+    }
+
+    return { accept, reject };
+}
 
 async function autoSaveMasterField(input) {
     const form = input.closest('form');
@@ -319,16 +359,7 @@ async function autoSaveMasterField(input) {
         tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
-    // 每次都是整份发，所以一发出就把这一份记成已保存；没存上，就忘掉这次改过的几格存的是什么，
-    // 之后填成什么值、离开时都会再存。这样等回应时接着改、几次回应先后颠倒，都不会漏存
-    const order = ++_masterAutoSaveSent;
-    const sentValues = new Map(Array.from(form.querySelectorAll('input, textarea'), inp => [inp, inp.value]));
-    const changed = Array.from(sentValues.keys()).filter(inp => hasInputChanged(inp));
-    const rememberSent = () => sentValues.forEach((value, inp) => _inputOriginalValues.set(inp, value));
-    const forgetChanged = () => changed.forEach(inp => {
-        if (_inputOriginalValues.get(inp) === sentValues.get(inp)) _inputOriginalValues.delete(inp);
-    });
-    rememberSent();
+    const autoSave = trackAutoSave(form);
     // 空对象用于持久化“清空最后一个自定义字段”的自动保存。
     try {
         const resp = await fetch('/api/characters/master', {
@@ -339,24 +370,19 @@ async function autoSaveMasterField(input) {
         if (resp.ok) {
             loadMyAvatar();
             announceMyAvatarChange();
-            // 后面又存过一次，存没存全就看那一次
-            if (order !== _masterAutoSaveSent) return;
-            rememberSent();
-            const stillDirty = Array.from(sentValues.keys()).some(inp => !inp.isConnected)
-                || Array.from(form.querySelectorAll('input, textarea')).some(inp => hasInputChanged(inp));
-            if (!stillDirty) {
+            if (autoSave.accept()) {
                 const saveBtn = form.querySelector('#save-master-btn');
                 const cancelBtn = form.querySelector('#cancel-master-btn');
                 if (saveBtn) saveBtn.style.display = 'none';
                 if (cancelBtn) cancelBtn.style.display = 'none';
             }
         } else {
-            forgetChanged();
+            autoSave.reject();
             tellMasterSaveFailed(resp);
         }
     } catch (e) {
         console.error('自动保存我的档案失败:', e);
-        forgetChanged();
+        autoSave.reject();
         tellMasterSaveFailed();
     }
 }
@@ -373,41 +399,41 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
         excludeFieldNames: ['档案名', 'voice_id'],
     });
     if (duplicateKey) {
-        showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+        tellCardSaveProblem(catgirlName, window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
     attachCharacterFieldOrderPayload(data, fieldOrder);
     const panelSave = trackCatgirlPanelSave(form, catgirlName);
+    const autoSave = trackAutoSave(form);
+    const showActionButtons = visible => form.querySelectorAll('#save-button, #cancel-button').forEach(button => {
+        button.style.display = visible ? '' : 'none';
+    });
+    let saved = false;
+    let result = null;
     try {
         const resp = await fetch('/api/characters/catgirl/' + encodeURIComponent(catgirlName), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         });
-        if (resp.ok) {
-            const result = await resp.json().catch(() => null);
-            if (result?.success === false) return;
-            panelSave.accept(result);
-            panelSave.publish(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
-            storeOriginalValue(input);
-            const allInputs = form.querySelectorAll('input, textarea');
-            const sentFields = new Set(Object.keys(data));
-            allInputs.forEach(inp => {
-                if (inp.name && sentFields.has(inp.name)) {
-                    storeOriginalValue(inp);
-                }
-            });
-            const stillDirty = Array.from(allInputs).some(inp => hasInputChanged(inp));
-            if (!stillDirty) {
-                const saveBtn = form.querySelector('#save-button');
-                const cancelBtn = form.querySelector('#cancel-button');
-                if (saveBtn) saveBtn.style.display = 'none';
-                if (cancelBtn) cancelBtn.style.display = 'none';
-            }
-        }
+        result = await resp.json().catch(() => null);
+        saved = resp.ok && result?.success !== false;
     } catch (e) {
         console.error('自动保存猫娘字段失败:', e);
     }
+    if (!saved) {
+        autoSave.reject();
+        showActionButtons(true);
+        // 面板已经关掉的话，没有地方可以手动保存了，只说没存上
+        const failed = form._cardPanelClosed
+            ? (window.t ? window.t('character.saveFailed') : '保存失败')
+            : (window.t ? window.t('character.autoSaveFailed') : '自动保存失败，请手动保存后再关闭页面');
+        tellCardSaveProblem(catgirlName, result?.error ? `${failed}\n${result.error}` : failed);
+        return;
+    }
+    panelSave.accept(result);
+    panelSave.publish(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
+    if (autoSave.accept() && !form._hasManualOnlyEdits) showActionButtons(false);
 }
 
 async function addMasterField() {

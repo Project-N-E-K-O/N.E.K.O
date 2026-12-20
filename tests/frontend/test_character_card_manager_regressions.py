@@ -1,3 +1,5 @@
+from urllib.parse import unquote
+
 import pytest
 from playwright.sync_api import Page
 
@@ -2787,3 +2789,145 @@ def test_rescue_preflight_keeps_current_switch_revision(
     assert state["switchRevision"] == 901
     assert state["skippedVoiceCheckForInvalidName"] is True
 
+
+CARD_SAVE = "/api/characters/catgirl/缓存猫娘"
+
+
+def _open_card_and_hold_its_saves(page: Page, running_server: str) -> list:
+    """Open one card against a fixed roster. Every save of it waits in the returned list until the test answers."""
+    held = []
+    roster = {"主人": {}, "当前猫娘": "缓存猫娘", "猫娘": {"缓存猫娘": {"性格": "安静", "爱好": "看书"}}}
+    page.route("**/api/characters", lambda route: route.fulfill(json=roster)
+               if route.request.method == "GET" else route.continue_())
+    page.route("**/api/characters/catgirl/*", lambda route: held.append(route)
+               if _is_card_save(route.request) else route.continue_())
+    _open_character_card_manager(page, running_server)
+    page.locator(".chara-card-item").filter(has_text="缓存猫娘").locator(".card-name").click()
+    page.wait_for_selector("#catgirl-panel-wrapper textarea[name='爱好'][data-auto-save-attached='true']")
+    return held
+
+
+def _is_card_save(request) -> bool:
+    return request.method == "PUT" and unquote(request.url).endswith(CARD_SAVE)
+
+
+def _wait_for_save(page: Page, held: list, count: int) -> None:
+    for _ in range(200):
+        if len(held) >= count:
+            return
+        page.wait_for_timeout(10)
+    raise AssertionError("leaving the field did not save it")
+
+
+def _leave_field(page: Page, held: list, field) -> None:
+    before = len(held)
+    field.evaluate("node => { node.focus(); node.blur(); }")
+    _wait_for_save(page, held, before + 1)
+
+
+@pytest.mark.frontend
+def test_card_edits_made_while_a_save_is_on_its_way_still_count_as_unsaved(mock_page: Page, running_server: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    hobby = panel.locator("textarea[name='爱好']")
+    save_button = panel.locator("#save-button")
+
+    def answer() -> None:
+        with mock_page.expect_response(lambda response: _is_card_save(response.request)):
+            held[-1].fulfill(json={"success": True})
+        mock_page.wait_for_timeout(200)
+
+    trait.fill("活泼")
+    _leave_field(mock_page, held, trait)
+    hobby.fill("画画")
+    answer()
+    assert save_button.is_visible()
+    _leave_field(mock_page, held, hobby)
+    assert held[-1].request.post_data_json == {
+        "档案名": "缓存猫娘", "性格": "活泼", "爱好": "画画", "_field_order": ["性格", "爱好"],
+    }
+    answer()
+    assert save_button.is_hidden()
+
+    trait.fill("傲娇")
+    _leave_field(mock_page, held, trait)
+    panel.locator(".field-row-wrapper:has(textarea[name='爱好']) .btn.delete").click()
+    answer()
+    assert save_button.is_visible()
+    trait.fill("温柔")
+    _leave_field(mock_page, held, trait)
+    assert "爱好" not in held[-1].request.post_data_json
+    answer()
+    assert save_button.is_hidden()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("choice", ["select[name='voice_id']", "input[name='chat_sync_enabled']"])
+def test_card_save_button_stays_for_a_choice_that_only_the_button_saves(
+    mock_page: Page,
+    running_server: str,
+    choice: str,
+):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    panel.locator(choice).evaluate("node => node.dispatchEvent(new Event('change', { bubbles: true }))")
+    trait.fill("活泼")
+    _leave_field(mock_page, held, trait)
+    with mock_page.expect_response(lambda response: _is_card_save(response.request)):
+        held[0].fulfill(json={"success": True})
+    mock_page.wait_for_function("node => !hasInputChanged(node)", arg=trait.element_handle())
+    mock_page.wait_for_timeout(200)
+    assert panel.locator("#save-button").is_visible()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("status", [503, 200, None], ids=["refused", "unsuccessful", "unreachable"])
+def test_a_card_that_could_not_be_saved_says_so_once_and_keeps_what_was_typed(
+    mock_page: Page,
+    running_server: str,
+    status: int | None,
+):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    hobby = panel.locator("textarea[name='爱好']")
+    notices = mock_page.locator(".modal-overlay")
+
+    def refuse() -> None:
+        # Without a status there is no answer at all, the way a stopped backend behaves.
+        if status is None:
+            held[-1].abort()
+        else:
+            held[-1].fulfill(status=status, json={"success": False, "error": "disk full"})
+
+    def notice_is(key: str) -> None:
+        notices.wait_for(state="visible")
+        expected = mock_page.evaluate("key => t(key)", key) + ("" if status is None else "\ndisk full")
+        assert notices.locator(".modal-body").inner_text() == expected
+
+    trait.fill("没存上的性格")
+    _leave_field(mock_page, held, trait)
+    hobby.fill("没存上的爱好")
+    refuse()
+    notice_is("character.autoSaveFailed")
+
+    # The notice takes the focus from the field still being typed in, which saves that one too.
+    _wait_for_save(mock_page, held, 2)
+    refuse()
+    mock_page.wait_for_timeout(300)
+    assert notices.count() == 1
+    notices.locator(".modal-btn-primary").click()
+    notices.wait_for(state="detached")
+    assert (trait.input_value(), hobby.input_value()) == ("没存上的性格", "没存上的爱好")
+    assert panel.locator("#save-button").is_visible()
+
+    # Both are still unsaved, so leaving a field without another edit saves again.
+    _leave_field(mock_page, held, hobby)
+    assert held[-1].request.post_data_json["性格"] == "没存上的性格"
+
+    # Closing the panel before the answer leaves nothing to save by hand, so the notice does not ask for it.
+    panel.locator(".panel-close-btn").click()
+    refuse()
+    notice_is("character.saveFailed")

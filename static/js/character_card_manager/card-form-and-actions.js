@@ -1716,6 +1716,9 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             input.addEventListener('change', showCatgirlActionButtons);
             if (input.type === 'text' || input.tagName === 'TEXTAREA') {
                 input.addEventListener('input', showCatgirlActionButtons);
+            } else {
+                // 音色和同步开关只有点保存才会存，文字自动保存成功后不能把按钮收起来
+                input.addEventListener('change', () => { form._hasManualOnlyEdits = true; });
             }
         });
         form.querySelectorAll('.btn.delete').forEach(btn => {
