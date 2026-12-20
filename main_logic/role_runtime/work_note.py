@@ -426,12 +426,12 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
         return False
 
     ticket = actions.capture(owner.manager, "work.bookmark")
-    controller = getattr(owner.manager, "websocket", None)
+    controller = action_confirm.Controller(owner.manager)
     revision = desk.revision
 
     def current():
         return (ticket.owner is owner and ticket.current()
-                and getattr(owner.manager, "websocket", None) is controller
+                and getattr(owner.manager, "websocket", None) is controller.socket
                 and owner.component("work") is desk and desk.revision == revision
                 and desk.timer.bookmark is item and (item is None or item.current(desk))
                 and (not task_update or item.has_reminders()))
@@ -449,9 +449,10 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
             await _show(desk, "manual", op)
 
     async def confirmed():
-        # Settings can change while the user considers the question.
+        # The same socket can lose and regain control while we read settings.
+        # Only a card needs its original grant. Direct commands stay local.
         local = await enabled("focus")
-        if not current():
+        if not controller.current(owner.manager) or not current():
             return False
         if not local:
             await _show(desk, "unavailable")
@@ -464,7 +465,7 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
         if not current():
             return
         offered = action_confirm.offer(
-            owner, question, confirmed, current=current, on_unavailable=on_unavailable,
+            owner, question, confirmed, current=current, on_unavailable=on_unavailable, controller=controller,
         )
         if not offered and on_unavailable:
             await on_unavailable()
