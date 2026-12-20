@@ -13,6 +13,7 @@ class VoicedSpan:
     first_sequence: int
     voiced_ms: int
     route: tuple[str, str, str] | None
+    source_generation: int
     source_state: Literal["pending", "verified", "disputed"] = "pending"
 
 
@@ -22,16 +23,31 @@ class SpeechTimeline:
     def __init__(self, quiet_s):
         self.quiet_ms = round(quiet_s * 1000)
         self.spans = deque(maxlen=32)
+        self._source = Ellipsis
+        self._source_generation = 0
         self.output_samples = 0
         self.caption_sample = 0
 
-    def sent(self, start, end, sequence, route):
+    def sent(self, start, end, sequence, route, *, loud=True):
+        # None (ordinary chat) may occur both before and after a game.
+        # Observe even quiet frames so returning to it cannot revive old proof.
+        if self._source is not Ellipsis and self._source != route:
+            self._source_generation += 1
+        self._source = route
+        if not loud:
+            return
         if not self.spans or start - self.spans[-1].end >= self.quiet_ms:
-            self.spans.append(VoicedSpan(start, end, sequence, sequence, end - start, route))
+            self.spans.append(VoicedSpan(
+                start, end, sequence, sequence, end - start, route, self._source_generation
+            ))
         else:
-            self.spans[-1].end = end
-            self.spans[-1].sequence = sequence
-            self.spans[-1].voiced_ms += end - start
+            span = self.spans[-1]
+            if span.source_generation != self._source_generation:
+                # A single continuous burst contains more than one source.
+                span.source_state = "disputed"
+            span.end = end
+            span.sequence = sequence
+            span.voiced_ms += end - start
 
     @property
     def voiced_ms(self):
@@ -60,9 +76,9 @@ class SpeechTimeline:
     def claim_route(self, span, captured):
         """A time estimate cannot override the sources recorded at upload."""
         if span is None:
-            # Silence can refresh the ingress snapshot, but only a new voiced
-            # span can end a disputed batch. Do not consume pending evidence.
-            if self.spans and self.spans[-1].source_state == "disputed":
+            # Without a matching recording the latest snapshot alone can
+            # identify a caption only on a single-source connection.
+            if self._source_generation:
                 return False, None
             route = None if captured is Ellipsis else captured
             if any(s.source_state == "pending" and s.route != route for s in self.spans):
@@ -72,8 +88,13 @@ class SpeechTimeline:
         if span.source_state == "disputed":
             return False, None
         if span.source_state == "verified":
-            # The snapshot may already belong to the next game. Let the host
-            # check the old tail against its original route independently.
+            # A conflicting tail does not invalidate the newer recording.
+            if span.source_generation != self._source_generation:
+                return False, None
+            if captured is not Ellipsis and captured != span.route:
+                span.source_state = "disputed"
+                self._source_generation += 1
+                return False, None
             return True, span.route
 
         # A cough can produce a local span without producing a caption. Check
@@ -83,6 +104,7 @@ class SpeechTimeline:
         if (captured is not Ellipsis and captured != span.route) or any(
             s.route != span.route for s in prefix
         ):
+            self._source_generation += 1
             for item in pending:
                 item.source_state = "disputed"
             return False, None

@@ -427,13 +427,13 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
             samples=samples,
             input_sequence=handoff_input_sequence,
         )
-        if loud:
-            end = client._voice_handoff_audio_samples
-            connection.dialogue.timeline.sent(
-                (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity
-            )
-            if connection.dialogue.input_ready.is_set():
-                connection.dialogue.notify_input_change()
+        end = client._voice_handoff_audio_samples
+        connection.dialogue.timeline.sent(
+            (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity,
+            loud=loud,
+        )
+        if loud and connection.dialogue.input_ready.is_set():
+            connection.dialogue.notify_input_change()
         return True if require_output_commit else None
 
     async def clear_audio_buffer(self, client):

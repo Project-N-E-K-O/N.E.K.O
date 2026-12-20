@@ -1102,9 +1102,12 @@ async def test_prior_tail_keeps_its_route_without_invalidating_next_game(monkeyp
         await _pcm(client, 8, loud=True)
         await live.handle(caption("tail", 600))
         await live.dialogue.commit_input()
+        # The old proof cannot override newer audio, even before host admission.
+        assert live.dialogue.recent.text() == ""
+        assert seen == [("one", first)]
         await live.handle(caption("two", 2700))
         await live.dialogue.commit_input()
-        assert seen == [("one", first), ("tail", first), ("two", second)]
+        assert seen == [("one", first), ("two", second)]
         assert live.dialogue.recent.text() == "two"
     finally:
         await client.close()
@@ -1138,5 +1141,78 @@ async def test_untranscribed_audio_before_a_caption_is_checked_by_source(monkeyp
         assert [(c.args[0], c.kwargs["source_game_route_identity"]) for c in calls] == [
             (text, first) for text in expected
         ]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_route", [None, ("game", "2", "b")])
+async def test_unmatched_tail_cannot_borrow_a_fresh_recording_after_conflict(monkeypatch, new_route):
+    client, _ = await open_client(monkeypatch)
+    route = ("game", "1", "a")
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = new_route
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("conflict", 2500))
+        await live.dialogue.commit_input()
+        await _pcm(client, 12, loud=False)
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("old tail in gap", 3500))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
+
+        await live.handle(caption("new question", 4600))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_live_intent.assert_awaited_once_with("new question")
+        assert client.on_input_transcript_with_route.await_args.kwargs["source_game_route_identity"] == route
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pause_frames", [0, 16])
+async def test_game_speech_cannot_reuse_a_verified_chat_span_after_exit(monkeypatch, pause_frames):
+    client, _ = await open_client(monkeypatch)
+    route = None
+    client.get_input_route_identity = lambda: route
+    recorded = []
+
+    async def accept(text, *, source_game_route_identity, **_):
+        if source_game_route_identity != route:
+            return False
+        recorded.append(text)
+        return True
+
+    client.on_input_transcript_with_route = accept
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+
+    async def deliver(text, offset):
+        await live.handle(caption(text, offset))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+
+    try:
+        await _pcm(client, 8, loud=True)
+        await deliver("ordinary chat", 100)
+        await _pcm(client, pause_frames, loud=False)
+        route = ("game", "1", "a")
+        await _pcm(client, 8, loud=True)
+        route = None
+        await deliver("game input", 300)
+        await deliver("late part", 500)
+        if not pause_frames:
+            await deliver("same burst", 1100)
+        assert recorded == ["ordinary chat"]
+        client.on_live_intent.assert_awaited_once_with("ordinary chat")
     finally:
         await client.close()
