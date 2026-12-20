@@ -14,7 +14,7 @@ from fastapi.responses import Response
 from config import get_character_gender_kind
 from main_routers.shared_state import get_config_manager
 from main_routers.system_router._shared import _validate_local_mutation_request
-from utils.asyncio_retirement import await_retirement
+from utils.asyncio_retirement import await_completion_with_cancel
 from utils.character_memory import character_config_mutation_lock
 from utils.chat_avatar_connections import notify_user_avatar_changed
 from utils.chat_avatar_store import NORMALIZED_MAX_BYTES, ChatAvatarError, limits, normalize_png
@@ -78,9 +78,12 @@ async def _save(request: Request, read_change):
         change = await read_change()
         async with character_config_mutation_lock:
             # A disconnecting client must not release the fences while the worker is still writing.
-            payload = await await_retirement(asyncio.ensure_future(
-                asyncio.to_thread(_commit, config_manager, expected_root, change)))
-        await await_retirement(broadcast_user_avatar_changed(payload["revision"]))
+            payload, write_cancelled = await await_completion_with_cancel(
+                asyncio.to_thread(_commit, config_manager, expected_root, change))
+        # What reached the disk is always announced: the page that asked may be gone and cannot do it.
+        _, announce_cancelled = await await_completion_with_cancel(broadcast_user_avatar_changed(payload["revision"]))
+        if write_cancelled or announce_cancelled:
+            raise asyncio.CancelledError
         return _json_no_store_response(payload)
     except (ChatAvatarError, MaintenanceModeError) as exc:
         return _error_response(exc)

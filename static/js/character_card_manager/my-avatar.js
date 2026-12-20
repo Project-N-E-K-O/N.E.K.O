@@ -180,7 +180,9 @@ async function saveMyAvatar(path, options) {
         const response = await _charTransferMutationFetch(MY_AVATAR_ENDPOINT + path, options);
         const body = await response.json().catch(() => null);
         if (!response.ok || !body || !body.success) throw new Error((body && (body.code || body.error)) || `HTTP ${response.status}`);
-        if (generation === _myAvatarReadGeneration) _myAvatar = body;
+        _myAvatar = body;
+        // 写的时候又起了一次读（填完信息马上点头像，自动保存会重读）：那次读到的可能是旧的，作废重读
+        if (generation !== _myAvatarReadGeneration) loadMyAvatar();
         if (typeof BroadcastChannel === 'function') {
             const channel = new BroadcastChannel(MY_AVATAR_CHANNEL);
             channel.postMessage({ revision: body.revision });

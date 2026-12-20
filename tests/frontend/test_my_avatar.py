@@ -128,6 +128,53 @@ def test_upload_is_cropped_kept_and_removable(mock_page: Page, running_server: s
 
 
 @pytest.mark.frontend
+def test_a_read_that_overlaps_a_choice_never_puts_the_old_avatar_back(mock_page: Page, running_server: str):
+    """Filling in a field and pressing an avatar right away saves the field too, which reads the avatar again."""
+    _open_unset(mock_page, running_server)
+    mock_page.locator("input[value=mature-boy]").check()
+    _wait_photo(mock_page, "/mature-boy.webp")
+    # The read starts while the choice is being written, sees the old avatar, and answers on either side of it.
+    for value, read_answers_last in (("cartoon-girl", True), ("mature-girl", False)):
+        shown = mock_page.evaluate(
+            """async ([value, readLast]) => {
+                const real = window.fetch;
+                const gates = {};
+                const wait = name => new Promise(open => { gates[name] = open; });
+                let held = false;
+                const until = async name => { while (!gates[name]) await new Promise(next => setTimeout(next, 5)); };
+                window.fetch = async (url, options = {}) => {
+                    const mine = String(url).endsWith('/api/characters/master/avatar');
+                    // The choice is sent only once the read has its (old) answer in hand.
+                    if (mine && options.method === 'PUT') await until('read');
+                    const response = await real(url, options);
+                    if (mine && options.method === 'PUT') await wait('write');
+                    else if (mine && !held) { held = true; await wait('read'); }
+                    return response;
+                };
+                try {
+                    const old = _myAvatar;
+                    const write = saveMyAvatar('', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ choice: value }) });
+                    const read = loadMyAvatar();
+                    await Promise.all([until('write'), until('read')]);
+                    for (const name of readLast ? ['write', 'read'] : ['read', 'write']) {
+                        gates[name]();
+                        await new Promise(next => setTimeout(next, 120));
+                    }
+                    await Promise.all([write, read]);
+                    return [old.choice !== value, _myAvatar.choice];
+                } finally {
+                    window.fetch = real;
+                }
+            }""",
+            [value, read_answers_last],
+        )
+        assert shown == [True, value]
+        _wait_photo(mock_page, f"/{value}.webp")
+        assert mock_page.evaluate(CHECKED) == value
+
+
+@pytest.mark.frontend
 def test_cancel_unreadable_and_failed_saves_keep_the_current_avatar(mock_page: Page, running_server: str):
     _open_unset(mock_page, running_server)
     mock_page.locator("input[value=mature-boy]").check()

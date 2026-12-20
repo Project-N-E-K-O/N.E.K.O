@@ -2485,6 +2485,11 @@ async def update_master(request: Request):
             _append_profile_rename_event(next_master, previous_profile_name, profile_name)
         characters['主人'] = next_master
         _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
+    # An avatar nobody chose follows the gender field, so chat pages read it again when that changes.
+    # Told before the reload: a request cancelled during it would otherwise leave them on the old one.
+    if get_character_gender_kind(next_master) != get_character_gender_kind(previous_master):
+        _, notify_cancelled = await await_completion_with_cancel(broadcast_user_avatar_changed(""))
+        cancelled = cancelled or notify_cancelled
     # Automatically reload configuration.
     try:
         await await_retirement(initialize_character_data())
@@ -2493,9 +2498,6 @@ async def update_master(request: Request):
             logger.warning("取消后重载主人配置失败: %s", exc, exc_info=exc)
             raise asyncio.CancelledError from exc
         raise
-    # An avatar nobody chose follows the gender field, so chat pages read it again when that changes.
-    if get_character_gender_kind(next_master) != get_character_gender_kind(previous_master):
-        await broadcast_user_avatar_changed("")
     if cancelled:
         raise asyncio.CancelledError
     return {"success": True}

@@ -2,8 +2,9 @@
 import asyncio
 import io
 import json
+import threading
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -201,6 +202,65 @@ def test_changing_the_gender_field_tells_chat_pages_to_read_the_default_again(ba
     save(性别="男", 喜欢的事="看海")
     assert sent == []
     save(性别="女")
+    assert sent == [""]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice,committed", [("mature-boy", True), ("custom", False)], ids=["committed", "rejected"])
+async def test_cancelled_request_still_announces_a_choice_that_reached_the_disk(backend, monkeypatch, choice, committed):
+    entered, release = threading.Event(), threading.Event()
+    real_commit = route._commit
+    notify = AsyncMock()
+
+    def blocked(*args):
+        entered.set()
+        assert release.wait(5)
+        return real_commit(*args)
+
+    monkeypatch.setattr(route, "_commit", blocked)
+    monkeypatch.setattr(route, "notify_user_avatar_changed", notify)
+    monkeypatch.setattr(route, "_validate_local_mutation_request", lambda *_args, **_kwargs: None)
+
+    async def read_change():
+        return {"choice": choice}
+
+    task = asyncio.create_task(route._save(None, read_change))
+    assert await asyncio.to_thread(entered.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    record = store.read_record(record_file(backend).parent)
+    assert record["choice"] == ("mature-boy" if committed else "default")
+    assert [call.args for call in notify.await_args_list] == ([(record["revision"],)] if committed else [])
+
+
+@pytest.mark.asyncio
+async def test_profile_save_cancelled_during_the_reload_still_announces_the_new_default(backend, monkeypatch):
+    sent, reloading, release = [], asyncio.Event(), asyncio.Event()
+
+    async def broadcast(revision):
+        sent.append(revision)
+
+    async def slow_reload():
+        reloading.set()
+        await release.wait()
+
+    class ProfileRequest:
+        async def json(self):
+            return {"性别": "女"}
+
+    monkeypatch.setattr(crud, "broadcast_user_avatar_changed", broadcast)
+    monkeypatch.setattr(crud, "get_initialize_character_data", lambda: slow_reload)
+    task = asyncio.create_task(crud.update_master(ProfileRequest()))
+    await asyncio.wait_for(reloading.wait(), 5)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
     assert sent == [""]
 
 
