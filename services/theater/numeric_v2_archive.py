@@ -808,6 +808,44 @@ class NumericV2ArchiveStore:
                         )
                         if isinstance(published_through, int) and not isinstance(published_through, bool):
                             archived_through_revision = max(archived_through_revision, published_through)
+                # A version that already published leaves no staged copy, so the loop above sees nothing even
+                # though its range is in memory. Recover that watermark from what outlives the lost pointer:
+                # the newest written receipt of this Session (same character) and the cold archive, which is
+                # only replaced after memory confirmed the performance. Without it the successor declares
+                # `archive_from_revision=1` and the capsule archives revisions the player already recorded.
+                recovered_through = -1
+                newest_written = self.newest_written_receipt_for_session(session_id)
+                if (
+                    newest_written is not None
+                    and str(newest_written.get("character_id") or "") == str(receipt["character_id"])
+                ):
+                    newest_through = newest_written.get(
+                        "archive_through_revision",
+                        newest_written.get("revision"),
+                    )
+                    if isinstance(newest_through, int) and not isinstance(newest_through, bool):
+                        recovered_through = max(recovered_through, newest_through)
+                try:
+                    public_payload = self._read(self._public_archive_path(session_id))
+                except NumericV2ArchiveError:
+                    # Unreadable cold archive stays uncredited; the next save must not claim its range.
+                    public_payload = None
+                if (
+                    public_payload is not None
+                    and self._valid_public_archive_payload(public_payload)
+                    and str(public_payload.get("session_id") or "") == session_id
+                    and str(public_payload.get("story_id") or "") == str(receipt["story_id"])
+                    and self._matches_character(
+                        public_payload,
+                        str(receipt["character_id"]),
+                        str(receipt["catgirl_name"]),
+                    )
+                ):
+                    public_revision = public_payload.get("revision")
+                    if isinstance(public_revision, int) and not isinstance(public_revision, bool):
+                        recovered_through = max(recovered_through, public_revision)
+                if recovered_through >= 0:
+                    archived_through_revision = max(archived_through_revision, recovered_through)
             # The staged publication above may have advanced the watermark; the successor must be written
             # with the range that is still unarchived, not the one computed from the lost pointer alone.
             receipt["status"] = "skipped" if archived_through_revision >= int(session.revision) else "pending"

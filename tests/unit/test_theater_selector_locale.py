@@ -167,7 +167,7 @@ let selectorSource = fs.readFileSync('static/js/theater_selector.js', 'utf8');
 const selectorTail = '})();';
 const selectorTailIndex = selectorSource.lastIndexOf(selectorTail);
 selectorSource = selectorSource.slice(0, selectorTailIndex)
-  + "window.__theaterInternals = { state: state, bindingReady: bindingReady, maybePromptMemory: maybePromptMemory, selectStory: selectStory, loadStories: loadStories, loadMemoryArchives: loadMemoryArchives, get characterEpoch() { return characterEpoch; }, get memoryArchivesRequestEpoch() { return memoryArchivesRequestEpoch; }, get lastMemoryArchivesRequest() { return lastMemoryArchivesRequest; }, bumpSelectionEpoch() { storySelectionEpoch += 1; } };"
+  + "window.__theaterInternals = { state: state, bindingReady: bindingReady, maybePromptMemory: maybePromptMemory, selectStory: selectStory, loadStories: loadStories, loadMemoryArchives: loadMemoryArchives, get characterEpoch() { return characterEpoch; }, get memoryArchivesRequestEpoch() { return memoryArchivesRequestEpoch; }, get lastMemoryArchivesRequest() { return lastMemoryArchivesRequest; }, get selectionEpoch() { return storySelectionEpoch; }, reverifyAndPromptPendingMemory: reverifyAndPromptPendingMemory, bumpSelectionEpoch() { storySelectionEpoch += 1; } };"
   + selectorSource.slice(selectorTailIndex);
 vm.runInContext(selectorSource, window, { filename: 'static/js/theater_selector.js' });""",
 )
@@ -7734,6 +7734,234 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_keeps_a_foreign_cast_pending_receipt_when_its_cast_returns():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_FOREIGN_PENDING_RECEIPT_SURVIVES_ANOTHER_CAST_RETURN_SCENARIO)
+
+_CAST_FOREIGN_PENDING_RECEIPT_KEEPS_THE_MARKET_ENTRY_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  async function settle() {
+    for (let i = 0; i < 12; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  const stories = [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_d', title: 'Story D', revision: 1, display_intro: {} },
+  ];
+  // 前提：页面绑定 C，B 在 story_a 结束演绎后投递了结束通知。
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_c' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_c', name: '别的猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: stories });
+  await respond(/\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: stories });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  window.location.assign = url => { window.__marketTarget = url; };
+  window.close = () => { window.__closed = true; };
+  // B 的待处理回执留在页面上，但它不属于当前登台的 C。
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_b', revision: 6,
+    end_receipt_id: 'receipt_b', archive_status: 'pending', archive_request_id: 'archive_b',
+    character_id: 'cast_b',
+  };
+  api.state.session = null;
+  element('#theater-market-btn').listeners.click();
+  assert.equal(window.__marketTarget, '/theater?market=browse', '异角色回执不得挡住当前角色的「更多剧本」入口');
+  window.dispatchEvent({
+    type: 'message',
+    origin: 'https://local.test',
+    data: { action: 'theater:market-opened', schema: 'neko.theater.interpage.v1' },
+  });
+  assert.equal(window.__closed, true, '异角色回执不得让空闲窗口拒绝市场关窗');
+
+  // 当前角色自己的待处理回执仍必须挡住跳转与关窗：那份选择还没做。
+  window.__marketTarget = null;
+  window.__closed = false;
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_c', revision: 3,
+    end_receipt_id: 'receipt_c', archive_status: 'pending', archive_request_id: 'archive_c',
+    character_id: 'cast_c',
+  };
+  element('#theater-market-btn').listeners.click();
+  assert.equal(window.__marketTarget, null, '自己角色的待处理回执仍必须挡住市场入口');
+  window.dispatchEvent({
+    type: 'message',
+    origin: 'https://local.test',
+    data: { action: 'theater:market-opened', schema: 'neko.theater.interpage.v1' },
+  });
+  assert.equal(window.__closed, false, '自己角色的待处理回执仍必须挡住市场关窗');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_FOREIGN_RECHECK_CLEARS_ONLY_THE_CONFIRMED_NO_SESSION_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  async function settle() {
+    for (let i = 0; i < 12; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  const stories = [{ story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} }];
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_c' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_c', name: '别的猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: stories });
+  await respond(/\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: stories });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  const foreignReceipt = {
+    story_id: 'story_a', session_id: 'session_b', revision: 6,
+    end_receipt_id: 'receipt_b', archive_status: 'pending', archive_request_id: 'archive_b',
+    character_id: 'cast_b',
+  };
+  // 页面上残留 B 那场已结束的会话视图（切到 C 后没有被清掉），待处理回执也属于 B。
+  api.state.session = { session_id: 'session_b', character_id: 'cast_b', status: 'ended', revision: 6 };
+  api.state.pendingEnd = Object.assign({}, foreignReceipt);
+
+  // 一：await 期间世代变了（玩家又切了剧本）。此时不得按旧结论清会话视图。
+  const staleEpoch = api.reverifyAndPromptPendingMemory(api.characterEpoch, 'story_a', 'session_b', api.selectionEpoch);
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  api.bumpSelectionEpoch();
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_b', character_id: 'cast_b', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_b',
+    archive_status: 'pending',
+  });
+  await staleEpoch;
+  await settle();
+  assert.equal(api.state.session && api.state.session.session_id, 'session_b', '世代已变时不得清掉会话视图');
+  assert.equal(api.state.pendingEnd && api.state.pendingEnd.end_receipt_id, 'receipt_b', '世代已变时不得改写回执');
+
+  // 二：世代未变、按 C 确认没有会话、按 B 复核回执仍待处理：会话视图必须清掉，回执保留。
+  const confirmed = api.reverifyAndPromptPendingMemory(api.characterEpoch, 'story_a', 'session_b', api.selectionEpoch);
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_b', character_id: 'cast_b', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_b',
+    archive_status: 'pending',
+  });
+  await confirmed;
+  await settle();
+  assert.equal(api.state.session, null, '按当前绑定确认没有会话后，残留的旧会话视图必须清掉');
+  assert.equal(api.state.pendingEnd && api.state.pendingEnd.end_receipt_id, 'receipt_b', 'B 的待处理回执仍要保留');
+  assert.equal(api.state.pendingEnd.character_id, 'cast_b', '回执仍归属结束它那场演绎的角色');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_foreign_recheck_only_clears_a_confirmed_absent_session():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_FOREIGN_RECHECK_CLEARS_ONLY_THE_CONFIRMED_NO_SESSION_SCENARIO)
+
+
+def test_selector_keeps_the_market_entry_usable_with_a_foreign_cast_pending_receipt():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_FOREIGN_PENDING_RECEIPT_KEEPS_THE_MARKET_ENTRY_SCENARIO)
+
+
+_CAST_PENDING_END_CANDIDATE_OF_ANOTHER_STORY_SURVIVES_SELECTION_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  async function settle() {
+    for (let i = 0; i < 12; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  const stories = [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_b', title: 'Story B', revision: 1, display_intro: {} },
+  ];
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: stories });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  // 忙碌态（例如正在导入 story_b）里收到 story_a 的结束通知：候选回执挂在 pendingEndSelection
+  // 上等解除忙碌，此刻 selectStory('story_b', true) 正在读另一个剧本。
+  api.state.busy = true;
+  window.dispatchEvent({
+    type: 'message',
+    origin: 'https://local.test',
+    data: {
+      action: 'theater:post-end', schema: 'neko.theater.interpage.v1',
+      story_id: 'story_a', session_id: 'session_a', end_receipt_id: 'receipt_a',
+    },
+  });
+  assert.equal(api.state.pendingEnd && api.state.pendingEnd.end_receipt_id, 'receipt_a', '候选回执应先写入 pendingEnd');
+  const switching = api.selectStory('story_b', true);
+  await respond(/\/session\/active\?story_id=story_b$/, { ok: true, session: null });
+  await drain(/\/memory\/archives\?story_id=story_b$/, { ok: true, archives: [] });
+  await switching;
+  await settle();
+  assert.equal(
+    api.state.pendingEnd && api.state.pendingEnd.end_receipt_id, 'receipt_a',
+    '读别的剧本不得把 story_a 的候选回执清空',
+  );
+  assert.equal(api.state.pendingEnd.candidate, true, '候选标记要保留，解除忙碌后才按它回去核对');
+
+  // 解除忙碌后回到 story_a：服务端确认回执仍待处理，询问必须照常出现。
+  api.state.busy = false;
+  const returning = api.selectStory('story_a');
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+  });
+  await drain(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await returning;
+  await settle();
+  assert.equal(api.state.pendingEnd && api.state.pendingEnd.end_receipt_id, 'receipt_a', '回到 story_a 后回执仍待处理');
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/, '回到 story_a 后要询问是否写入记忆');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_keeps_another_storys_candidate_receipt_while_reading_a_selected_story():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_PENDING_END_CANDIDATE_OF_ANOTHER_STORY_SURVIVES_SELECTION_SCENARIO)
+
 
 _DEFAULT_PATH_PENDING_RECEIPT_WITH_SESSION_CHARACTER_SCENARIO = r"""async function run() {
   async function drain(pattern, data) {

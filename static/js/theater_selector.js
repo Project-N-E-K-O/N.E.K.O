@@ -1202,6 +1202,11 @@
         var own = String((receipt && receipt.character_id) || '');
         return Boolean(own && own !== confirmedCastCharacterId());
     }
+    // 「当前角色自己的待处理回执」：别的角色留下的回执仍持久化在服务端，切回原角色时由 /session/active 照常
+    // 恢复，不能让它挡住市场入口或关窗；否则页面停在另一个角色上时市场按钮永久失效。
+    function hasOwnPendingEnd() {
+        return Boolean(state.pendingEnd && !pendingReceiptOwnedByOtherCast(state.pendingEnd));
+    }
     // 返回回执（仍待处理，已按它自己的角色刷新）/ null（确认已结算或会话不存在）/ 'keep'（读不到，保留现状）/
     // undefined（不适用，调用方沿用原判定）。
     async function reverifyPendingReceiptForItsCast(receipt, expectedCharacterEpoch, expectedStoryId) {
@@ -1270,12 +1275,23 @@
                 // 回执可能结束在另一个角色下：按当前绑定读 /active 只会得到「没有会话」，
                 // 不能据此丢弃它，否则页面不会提供保存/跳过，也没人再发布这场已确认的演绎。
                 if (pendingReceiptOwnedByOtherCast(state.pendingEnd)) {
-                    var foreignReceipt = await reverifyPendingReceiptForItsCast(state.pendingEnd, expectedCharacterEpoch, expectedStoryId);
-                    if (foreignReceipt && foreignReceipt !== 'keep'
-                        && state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
+                    var foreignPendingEnd = state.pendingEnd;
+                    var foreignReceipt = await reverifyPendingReceiptForItsCast(foreignPendingEnd, expectedCharacterEpoch, expectedStoryId);
+                    if (
+                        expectedCharacterEpoch !== characterEpoch
+                        || expectedSelectionEpoch !== storySelectionEpoch
+                        || state.storyId !== expectedStoryId
+                        || state.pendingEnd !== foreignPendingEnd
+                    ) {
+                        renderActions();
+                        return;
+                    }
+                    // 当前绑定确实没有这个剧本的会话：确认世代未变后再清掉页面上残留的旧会话视图，
+                    // 否则 await 期间切过角色就会把新角色的会话视图一起抹掉。
+                    adoptConfirmedSession(null);
+                    if (foreignReceipt && foreignReceipt !== 'keep') {
                         state.pendingEnd = foreignReceipt;
-                    } else if (foreignReceipt === null
-                        && state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
+                    } else if (foreignReceipt === null) {
                         state.pendingEnd = null;
                     }
                     renderActions();
@@ -1297,7 +1313,12 @@
             var reverifiedReceipt = pendingReceiptFromActive(active, expectedStoryId, existingArchiveRequestId);
             if (reverifiedReceipt) {
                 state.pendingEnd = reverifiedReceipt;
-            } else if (state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
+            } else if (
+                state.pendingEnd
+                && String(state.pendingEnd.story_id || '') === expectedStoryId
+                // 属于别的角色的回执不是这次 /active 的结论：留着等它自己的角色复核，别在这里丢掉。
+                && !pendingReceiptOwnedByOtherCast(state.pendingEnd)
+            ) {
                 state.pendingEnd = null;
             }
             renderActions();
@@ -1509,10 +1530,13 @@
                 var nextSession = null;
                 var sessionStatusUnknown = !result.ok && result._status !== 404;
                 var prevPendingEnd = state.pendingEnd;
-                var prevWasCandidate = Boolean(prevPendingEnd && prevPendingEnd.candidate === true);
                 var prevPendingForStory = Boolean(
                     prevPendingEnd && String(prevPendingEnd.story_id || '') === String(storyId || '')
                 );
+                // 候选回执挂在 pendingEndSelection 上等忙碌结束：读别的剧本时清掉它，setBusy(false) 后的
+                // selectPendingEnd 会因 state.pendingEnd 不再等于那份回执而早退，那场演绎的保存/跳过询问被静默吞掉。
+                // 因此候选只在「当前正在读的剧本」上参与清理判定。
+                var prevWasCandidate = Boolean(prevPendingForStory && prevPendingEnd.candidate === true);
                 var canClearPendingForSelection = prevPendingForStory;
                 var nextPendingEnd = prevPendingEnd;
                 var loadWarning = false;
@@ -2021,6 +2045,9 @@
             state.pendingEnd = result.end_receipt_id && result.archive_status !== 'skipped' && (result.archive_status !== 'written' || result.archive_public_pending === true) ? {
                 story_id: targetStoryId,
                 session_id: result.session.session_id,
+                // 回执属于结束这场演绎的角色：与 pendingReceiptFromActive 和 theater:post-end 保持一致，
+                // 否则切到别的角色后这条回执会被当成当前角色自己的，锁住选角控件。
+                character_id: String((result.session && result.session.character_id) || ''),
                 revision: result.end_receipt_revision != null ? result.end_receipt_revision : result.session.revision,
                 end_receipt_id: result.end_receipt_id || '',
                 archive_request_id: result.archive_request_id || '',
@@ -2925,7 +2952,7 @@
         var message = event && event.data;
         if (!message || typeof message !== 'object') return;
         if (String(message.action || '').indexOf('theater:') === 0 && message.schema !== MESSAGE_SCHEMA) return;
-        if (message.action === 'theater:market-opened' && !state.busy && !state.pendingEnd && !state.memoryPromptActive) {
+        if (message.action === 'theater:market-opened' && !state.busy && !hasOwnPendingEnd() && !state.memoryPromptActive) {
             // Market replaces an idle local library left behind after exit; keep unfinished memory decisions.
             window.close();
         } else if (message.action === 'theater:post-end' && message.story_id && message.session_id && message.end_receipt_id) {
@@ -3146,7 +3173,7 @@
         watchStatusOverflow();
         bindModalKeyboard();
         $('theater-market-btn').addEventListener('click', function () {
-            if (state.busy || state.pendingEnd || state.memoryPromptActive) return;
+            if (state.busy || hasOwnPendingEnd() || state.memoryPromptActive) return;
             // Reuse this window: closing an Electron opener also closes its market child.
             window.location.assign('/theater?market=browse');
         });

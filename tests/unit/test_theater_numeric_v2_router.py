@@ -6303,6 +6303,149 @@ def test_numeric_successor_receipt_publishes_a_staged_written_version_after_poin
     assert store._read(public_path)["revision"] == 2
 
 
+def test_numeric_successor_receipt_recovers_the_watermark_from_a_published_version_after_pointer_loss(tmp_path):
+    """A version that already published still counts as archived when the Session pointer is lost."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_successor_published",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_successor_published",
+            session_id="successor_published_session",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="第一版", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    assert store.commit_staged_public_archive(first).status == "complete"
+
+    second = store.create_or_get(session(2))
+    store.stage_public_archive(receipt=second, title="第二版", session=session(2), ending=None)
+    second = store.update(second, status="written")
+    # Published normally: the staged copy is consumed, so nothing but the receipt and the cold
+    # archive still record that revision 2 reached memory.
+    assert store.commit_staged_public_archive(second).status == "complete"
+    assert store.has_staged_public_archive(str(second["receipt_id"])) is False
+    next(store.root.glob("session-*.json")).unlink()
+
+    third = store.create_or_get(session(3))
+
+    assert third["status"] == "pending"
+    assert third["archive_from_revision"] == 3
+    assert third["archive_through_revision"] == 3
+    assert third["include_opening"] is False
+    pointer = store._read(store._session_path("successor_published_session"))
+    assert pointer["receipt_id"] == third["receipt_id"]
+    assert pointer["archived_through_revision"] == 2
+
+
+def test_numeric_successor_receipt_recovers_the_watermark_from_the_cold_archive_after_pointer_loss(tmp_path):
+    """Cleanup may reclaim the receipt too; the published cold archive still names the watermark."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_successor_cold_only",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_successor_cold_only",
+            session_id="successor_cold_only_session",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="第一版", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    assert store.commit_staged_public_archive(first).status == "complete"
+
+    second = store.create_or_get(session(2))
+    store.stage_public_archive(receipt=second, title="第二版", session=session(2), ending=None)
+    second = store.update(second, status="written")
+    assert store.commit_staged_public_archive(second).status == "complete"
+    # Pointer lost and cleanup reclaimed the newest receipt: only the version-1 receipt and the
+    # version-2 cold archive are left, so the cold archive alone has to carry revision 2.
+    next(store.root.glob("session-*.json")).unlink()
+    store._receipt_path(str(second["receipt_id"])).unlink()
+
+    third = store.create_or_get(session(3))
+
+    assert third["archive_from_revision"] == 3
+    assert third["include_opening"] is False
+    assert store._read(store._session_path("successor_cold_only_session"))["archived_through_revision"] == 2
+    assert store._read(store._public_archive_path("successor_cold_only_session"))["revision"] == 2
+
+
+def test_numeric_successor_receipt_ignores_another_characters_published_version_after_pointer_loss(tmp_path):
+    """Another character's written receipt of the same Session must not advance this receipt's range."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+
+    def session(revision: int, character_id: str):
+        return SimpleNamespace(
+            story_package_id="story_successor_other_cast",
+            session_id="successor_other_cast_session",
+            revision=revision,
+            catgirl_binding={"character_id": character_id, "catgirl_name": "小葵", "player_address": "哥哥"},
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    foreign = store.create_or_get(session(2, "character_successor_other_cast_b"))
+    store.stage_public_archive(
+        receipt=foreign, title="别的角色", session=session(2, "character_successor_other_cast_b"), ending=None,
+    )
+    foreign = store.update(foreign, status="written")
+    assert store.commit_staged_public_archive(foreign).status == "complete"
+    next(store.root.glob("session-*.json")).unlink()
+
+    own = store.create_or_get(session(3, "character_successor_other_cast_a"))
+
+    # The other character's version is not this character's memory: the range still starts at 1,
+    # but its cold archive must not be credited either.
+    assert own["archive_from_revision"] == 1
+    assert own["include_opening"] is True
+    assert store._read(store._session_path("successor_other_cast_session"))["archived_through_revision"] == -1
+
+
 def test_numeric_successor_receipt_restores_the_watermark_before_consuming_the_staged_copy(tmp_path, monkeypatch):
     """If writing the successor receipt fails, the retry must not re-archive the version just published."""
 
