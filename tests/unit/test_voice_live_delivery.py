@@ -1467,7 +1467,8 @@ async def test_live_frame_cannot_confirm_next_notice_reusing_sid(monkeypatch, ra
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["backlog", "reject", "no_receipt"])
-async def test_live_optional_game_context_cannot_block_microphone(monkeypatch, mode):
+@pytest.mark.parametrize("source", ["game", "icebreaker"])
+async def test_live_wake_context_cannot_block_microphone(monkeypatch, mode, source):
     from main_logic.core.context_append import ContextAppendMixin
     from main_logic.core.live_activation import defer_live_start, resume_live
     from main_logic.omni_realtime_client import _openai_live
@@ -1497,7 +1498,7 @@ async def test_live_optional_game_context_cannot_block_microphone(monkeypatch, m
             return
         if mode == "backlog":
             await asyncio.sleep(0.05)
-        elif event["content"] == "state-39":
+        elif event["content"].endswith(failing_message):
             sock.incoming.get_nowait()
             if mode == "reject":
                 sock.incoming.put_nowait(
@@ -1512,21 +1513,36 @@ async def test_live_optional_game_context_cannot_block_microphone(monkeypatch, m
 
     sock.send = respond
     try:
-        for index in range(40):
+        if source == "icebreaker":
+            failing_message = "intro-0"
+            texts = [f"intro-{i}" for i in range(40 if mode == "backlog" else 2)]
+            for index, text in enumerate(texts):
+                await host.append_context(
+                    source="icebreaker",
+                    role="user",
+                    text=text,
+                    lifetime="session_family",
+                    timing="when_ready",
+                    ordering_key="tutorial",
+                    request_id=str(index),
+                )
+        else:
+            failing_message = "state-39"
+            for index in range(40):
+                await host.append_context(
+                    source="game.realtime_context",
+                    role="system",
+                    text=f"state-{index}",
+                    ordering_key="game",
+                    request_id=str(index),
+                )
             await host.append_context(
-                source="game.realtime_context",
+                source="game.postgame",
                 role="system",
-                text=f"state-{index}",
-                ordering_key="game",
-                request_id=str(index),
+                text="summary",
+                ordering_key="summary",
+                request_id="final",
             )
-        await host.append_context(
-            source="game.postgame",
-            role="system",
-            text="summary",
-            ordering_key="summary",
-            request_id="final",
-        )
         resumed = await resume_live(host, client, None)
         assert resumed
         await client.stream_audio(b"ab" * 1600)
@@ -1535,9 +1551,16 @@ async def test_live_optional_game_context_cannot_block_microphone(monkeypatch, m
         inputs = [
             e["content"] for e in sock.sent if e["type"] == "session.thinking.append"
         ]
-        assert "state-39" in inputs and len(inputs) <= 2
-        if mode != "no_receipt":
-            assert "summary" in inputs
+        if source == "icebreaker":
+            assert [
+                entry["text"] for entry in host.next_session_context_messages
+            ] == texts
+            if mode == "reject":
+                assert any(text.endswith("intro-1") for text in inputs)
+        else:
+            assert "state-39" in inputs and len(inputs) <= 2
+            if mode != "no_receipt":
+                assert "summary" in inputs
         connect.assert_awaited_once()
     finally:
         await client.close()
@@ -1614,7 +1637,10 @@ async def test_live_game_stream_cannot_extend_the_wake_until_another_retry():
 
 
 @pytest.mark.asyncio
-async def test_live_wake_cannot_consume_batch_after_provider_closes(monkeypatch):
+@pytest.mark.parametrize("failure", ["session_closed", "socket_closed"])
+async def test_live_wake_cannot_consume_batch_after_provider_closes(
+    monkeypatch, failure
+):
     from main_logic.core.context_append import ContextAppendMixin
     from main_logic.core.live_activation import defer_live_start, resume_live
     from main_logic.omni_realtime_client import _openai_live
@@ -1635,7 +1661,19 @@ async def test_live_wake_cannot_consume_batch_after_provider_closes(monkeypatch)
     monkeypatch.setattr(
         _openai_live.websockets, "connect", AsyncMock(side_effect=[sock, retry])
     )
-    sock.incoming.put_nowait({"type": "session.closed", "usage": {"seconds": 1}})
+    if failure == "session_closed":
+        sock.incoming.put_nowait({"type": "session.closed", "usage": {"seconds": 1}})
+    else:
+        from websockets.exceptions import ConnectionClosedError
+
+        send = sock.send
+
+        async def lose_socket(raw):
+            if json.loads(raw)["type"] == "session.thinking.append":
+                raise ConnectionClosedError(None, None)
+            await send(raw)
+
+        sock.send = lose_socket
     await host.append_context(
         source="game.postgame", role="system", text="summary", request_id="msg"
     )

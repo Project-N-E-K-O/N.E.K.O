@@ -30,7 +30,7 @@ from ._shared import (
     _CONTEXT_APPEND_DEDUP_MAX_ENTRIES,
     _CONTEXT_APPEND_READY_FLUSH_MAX_PASSES,
     _WAKE_GAME_SOURCES,
-    _WAKE_GAME_SECONDS,
+    _WAKE_CONTEXT_SECONDS,
     _CONTEXT_APPEND_SOURCE_MAX_TOKENS,
     _CONTEXT_APPEND_BARE_PRIME_SOURCES,
     logger,
@@ -678,11 +678,9 @@ class ContextAppendMixin:
             self.pending_context_appends = retry + self.pending_context_appends
         return flushed
 
-    async def _try_wake_game_context(self, payload, current, deadline):
-        """Revalidate under the original game lock, sharing one time budget."""
-        if asyncio.get_running_loop().time() >= deadline:
-            return False
-        guard = payload["_deferred_guard"]
+    async def _try_wake_context(self, payload, current, deadline):
+        """Revalidate guarded game facts and bound every source's receipt wait."""
+        guard = payload.get("_deferred_guard")
         try:
             async with asyncio.timeout_at(deadline):
                 async with (guard() if guard else nullcontext(True)) as valid:
@@ -704,44 +702,37 @@ class ContextAppendMixin:
         pending = self.pending_context_appends
         loop = asyncio.get_running_loop()
         now = loop.time()
-        game_deadline = now + _WAKE_GAME_SECONDS
+        cutoff = now + _WAKE_CONTEXT_SECONDS
         if deadline is not None:
-            game_deadline = min(game_deadline, now + (deadline - now) / 2)
-        processed = set()
-        skipped = set()
-        for attempt in range(_CONTEXT_APPEND_READY_FLUSH_MAX_PASSES):
+            cutoff = min(cutoff, now + (deadline - now) / 2)
+
+        # One budget for the whole wake, including facts arriving during a
+        # receipt. A refused append must not force an otherwise live socket
+        # to reconnect. A lost connection still raises before queue commit.
+        delivered = {}
+        for _ in range(_CONTEXT_APPEND_READY_FLUSH_MAX_PASSES):
             for payload in sorted(pending, key=self._context_append_order):
                 if not current() or self.pending_context_appends is not pending:
                     return False
-                sequence = payload["_sequence"]
-                if sequence in processed:
-                    continue
-                processed.add(sequence)
-                if not payload.get("_optional_game"):
-                    result = await self._append_context_to_targets(payload, require_current=True)
-                    if not result.appended:
-                        return False
-                    continue
-                # A failed or stale game snapshot must never veto the microphone.
-                # Keep one shared budget even when new events arrive mid-flush.
-                if not await self._try_wake_game_context(payload, current, game_deadline):
-                    skipped.add(sequence)
-            if not current() or self.pending_context_appends is not pending:
-                return False
-            if attempt + 1 == _CONTEXT_APPEND_READY_FLUSH_MAX_PASSES:
-                # A game may publish a new event for every acknowledgement.
-                # Do not reconnect indefinitely to chase that moving target.
-                skipped.update(p["_sequence"] for p in pending
-                               if p.get("_optional_game") and p["_sequence"] not in processed)
-            if all(p["_sequence"] in processed or p["_sequence"] in skipped for p in pending):
-                for payload in pending:
-                    if payload["_sequence"] in skipped:
-                        self._forget_context_append_request_id(payload)
-                    else:
-                        self._promote_context_append_request_id_to_current_session(payload)
-                pending.clear()
-                return True
-        return False
+                if loop.time() >= cutoff:
+                    break
+                seq = payload["_sequence"]
+                if seq not in delivered:
+                    delivered[seq] = await self._try_wake_context(payload, current, cutoff)
+            if loop.time() >= cutoff or all(p["_sequence"] in delivered for p in pending):
+                break
+
+        if not current() or self.pending_context_appends is not pending:
+            return False
+        for payload in pending:
+            if delivered.get(payload["_sequence"]):
+                self._promote_context_append_request_id_to_current_session(payload)
+            elif not payload.get("_durable_cached"):
+                self._forget_context_append_request_id(payload)
+            # Family/next-session entries already have a local copy and its
+            # dedup record. Neither implies receipt on this physical socket.
+        pending.clear()
+        return True
 
     async def _drain_pending_context_appends_before_ready(self) -> None:
         if self._waiting_for_context_connection():

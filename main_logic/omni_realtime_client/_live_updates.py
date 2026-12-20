@@ -21,6 +21,8 @@ import json
 from collections import OrderedDict
 from uuid import uuid4
 
+from websockets.exceptions import ConnectionClosed
+
 # Live caps each update at 500 tokens. Each byte provides a conservative
 # upper bound without loading an encoder or splitting a Unicode character.
 _MAX_BYTES = 500
@@ -115,6 +117,12 @@ class LiveUpdates:
                 if self._disconnected or not live.current():
                     raise ConnectionError("Live disconnected during context delivery")
                 return accepted
+            except ConnectionClosed as exc:
+                # The physical socket died before the receiver could signal
+                # disconnection. This is different from one rejected command.
+                raise ConnectionError(
+                    "Live socket closed during context delivery"
+                ) from exc
             finally:
                 self._context_ids.clear()
                 self._context_done = None
