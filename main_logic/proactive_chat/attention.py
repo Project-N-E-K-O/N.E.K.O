@@ -19,76 +19,77 @@ from .contracts import (
 )
 
 if TYPE_CHECKING:
-    from main_logic.role_runtime.runtime import RoleRuntime, SessionScope
+    from main_logic.role_runtime.actions import Ticket
+    from main_logic.role_runtime.runtime import RoleRuntime
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Opportunity:
+    """One original turn. The chosen effect inherits its work and engagement boundary."""
+
     owner: RoleRuntime
     turn: int
-    work: object | None
-    revision: int | None
     engagement: float | None
-    reload_generation: int
-    _scope: SessionScope = field(init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        from main_logic.role_runtime.runtime import SessionScope
-
-        object.__setattr__(self, "_scope", SessionScope(self.owner))
+    _ticket: Ticket = field(repr=False)
+    _claimed: bool = field(default=False, init=False, repr=False)
 
     @classmethod
     def capture(cls, manager) -> Opportunity | None:
         if not settings.enabled():
             return None
-        from main_logic.role_runtime.runtime import get_runtime, unavailable
+        from main_logic.role_runtime import actions
 
-        owner = get_runtime(manager)
+        ticket = actions.capture(manager, "proactive.chat", source="ambient")
+        owner = ticket.owner
         if owner is None:
-            if unavailable(manager):
+            if not ticket.current():
                 raise DispatchSkipped(PROACTIVE_REASON_DELIVERY_PREEMPTED)
             return None
-        work = owner.component("work")
-        return cls(
-            owner, owner.input_revision, work, work.revision if work is not None else None,
-            getattr(manager, "last_user_engagement_time", None),
-            owner.reload_generation,
-        )
+        return cls(owner, owner.input_revision, getattr(manager, "last_user_engagement_time", None), ticket)
+
+    def _engagement_unchanged(self) -> bool:
+        return getattr(self.owner.manager, "last_user_engagement_time", None) == self.engagement
 
     def current(self) -> bool:
-        owner = self.owner
-        return (
-            self._scope.current(owner, self.turn, self.reload_generation, allow_start=True)
-            and getattr(owner.manager, "last_user_engagement_time", None) == self.engagement
-            and owner.component("work") is self.work
-            and (self.work is None or self.work.revision == self.revision)
-        )
-
-    def _initiative(self) -> str | None:
-        if not self.current():
-            return "quiet"
-        if self.work is None:
-            return None
-        view = self.work.read()
-        if view["mode"] not in (None, "leisure") or view["quiet"] or view["initiative"] == "quiet":
-            return "quiet"
-        return view["initiative"] if view["mode"] == "leisure" else None
+        return self._ticket.current() and self._engagement_unchanged()
 
     def allowed(self) -> bool:
-        return self._initiative() != "quiet"
+        return self._ticket.can_speak() and self._engagement_unchanged()
 
-    def admit_candidate(self, *, followup=False, available=True) -> str | None:
-        """Claim one new leisure opening. Rechecks and promised follow-ups never spend it."""
-        level = self._initiative()
-        if level == "quiet":
+    def admit_candidate(
+        self, capability="proactive.chat", *, followup=False, available=True, source="ambient",
+    ) -> str | None:
+        """Claim the selected action once. Retries and first-output checks do not spend cadence."""
+        from main_logic.role_runtime import actions
+
+        if self._claimed or not self._engagement_unchanged():
             raise DispatchSkipped(PROACTIVE_REASON_PASS_DISABLED)
-        if level is None or followup:
-            return None
-        if not available:
-            raise DispatchSkipped(PROACTIVE_REASON_PASS_SOURCE_EMPTY)
-        if not self.work.claim_opening(level):
-            raise DispatchSkipped(PROACTIVE_REASON_PASS_THROTTLED)
-        return level
+        if capability != self._ticket.capability or source != self._ticket.source:
+            # Selection can await a tracker or story. Never recapture a stale
+            # turn as a new action, even for a scheduled reminder.
+            if not self._ticket.current():
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_DISABLED)
+            ticket = actions.capture(self.owner.manager, capability, source=source)
+            if ticket.owner is not self.owner:
+                raise DispatchSkipped(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+            self._ticket = ticket
+        level = self._ticket.initiative()
+        if level == "quiet" or not actions.user_input_idle(self.owner.manager):
+            raise DispatchSkipped(PROACTIVE_REASON_PASS_DISABLED)
+        if level is not None and not followup:
+            if not available:
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_SOURCE_EMPTY)
+            if not self._ticket.work.claim_opening(level):
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_THROTTLED)
+        if not self._ticket.claim():
+            raise DispatchSkipped(PROACTIVE_REASON_PASS_DISABLED)
+        self._claimed = True
+        return None if followup else level
+
+    def finish(self, outcome: str) -> None:
+        if self._claimed:
+            self._ticket.finish(outcome)
+            self._claimed = False
 
 
 @dataclass(slots=True)
@@ -190,6 +191,11 @@ class _ProactiveCall:
 class ProactiveDispatch:
     role_id: str
     current: Callable[[], bool]
+    opening: Opportunity | None = None
+
+    def delivered(self) -> None:
+        if self.opening is not None:
+            self.opening.finish("done")
 
     def _check(self):
         if not self.current():

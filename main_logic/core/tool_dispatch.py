@@ -117,9 +117,24 @@ class ToolDispatchCoordinator(SessionCollaborator):
         use_runtime = role_runtime_enabled()
         invoke_plugin = None
         invoke_query = None
+        action = None
         if use_runtime:
             initial_tool = host.tool_registry.get(call.name)
-            if call.name == bridge.QUERY_TOOL_NAME and host._held_by_builtin(host.tool_registry, call.name):
+            builtin = initial_tool is not None and (initial_tool.metadata or {}).get("source") == "builtin"
+            if builtin and call.name in (bridge.DISPATCH_TOOL_NAME, host._self_settings_tool_name()):
+                from main_logic.role_runtime.execution import capture_tool_action, tool_action
+
+                args = call.arguments if isinstance(call.arguments, dict) else {}
+                operation = str(args.get("action") or "").strip().lower()
+                dispatch = call.name == bridge.DISPATCH_TOOL_NAME
+                if dispatch or operation in ("set", "undo"):
+                    capability = call.name if dispatch else f"{call.name}.{operation}"
+                    try:
+                        action = capture_tool_action(host, call, capability)
+                    except Exception:
+                        call.mark_never_ran()
+                        return ToolResult(call.call_id, call.name, {"error": "tool_unavailable", "retry": False}, is_error=True)
+            elif builtin and call.name == bridge.QUERY_TOOL_NAME:
                 from main_logic.role_runtime.execution import capture_query
 
                 invoke_query = capture_query(host, turn_session, call)
@@ -208,6 +223,15 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 if toolkit_entry is not None and toolkit_entry[1] == bridge.PENDING:
                     toolkit_entry[1] = bridge.NOT_COUNTED
                 return unavailable(call)
+            if action is not None and (
+                turn_session is not getattr(host, "session", None)
+                or current_tool is not initial_tool
+                or not action[0].current()
+            ):
+                if provisional_entry is not None:
+                    provisional.discard(provisional_entry)
+                call.mark_never_ran()
+                return ToolResult(call.call_id, call.name, {"error": "tool_unavailable", "retry": False}, is_error=True)
         if call.reply_owner is not None:
             from main_logic.reply_tail import reply_tail_registry
 
@@ -347,9 +371,12 @@ class ToolDispatchCoordinator(SessionCollaborator):
             owner_at_arrival_token = bridge._toolkit_call_arrival_owner.set(arrival_owner)
             entry_token = bridge._toolkit_call_outcome_entry.set(toolkit_entry)
             offline_only_token = bridge._toolkit_include_offline_only.set(include_offline_only)
+            action_token = tool_action.set(action) if action is not None else None
             try:
                 result = await host.tool_registry.execute(call)
             finally:
+                if action_token is not None:
+                    tool_action.reset(action_token)
                 if toolkit_entry is not None and toolkit_entry[1] == bridge.PENDING:
                     if not builtin_toolkit:
                         # Another source ran the call after all: not a toolkit call of the turn.

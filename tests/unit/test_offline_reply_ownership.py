@@ -23,6 +23,7 @@ import main_logic.core as core_module
 import main_logic.omni_offline_client._streaming as offline_streaming
 from main_logic.core._shared import _ReplyTurn
 from main_logic.omni_offline_client._lifecycle import InterruptedReply
+from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY
 from main_logic.tool_calling import ToolResult
 from tests.unit.test_core_game_route_memory_contract import (
     _FakeConnectedWebSocket,
@@ -2100,9 +2101,12 @@ def _callback_mgr(client):
     mgr.is_preparing_new_session = False
     mgr.pending_session_warmed_up_event = None
     mgr.current_speech_id = "user-sid"
-    mgr.pending_agent_callbacks = [{"status": "completed", "summary": "任务完成"}]
+    ack = asyncio.get_running_loop().create_future()
+    mgr.pending_agent_callbacks = [
+        {"status": "completed", "summary": "任务完成", DELIVERY_ACK_FUTURE_KEY: ack},
+    ]
     client.on_proactive_done = AsyncMock()
-    return mgr
+    return mgr, ack
 
 
 async def _settle_bg(mgr):
@@ -2124,7 +2128,7 @@ async def test_a_callback_during_a_guard_retry_leaves_the_reply_its_speech_id():
     client.enable_response_guard = True
     client._prefix_buffer_size = 3
     client.max_response_rerolls = 1
-    mgr = _callback_mgr(client)
+    mgr, ack = _callback_mgr(client)
     seen = {}
 
     async def discarded(reason, attempt, max_attempts, will_retry, message):
@@ -2158,6 +2162,7 @@ async def test_a_callback_during_a_guard_retry_leaves_the_reply_its_speech_id():
     assert len(client.requests) == 3  # the callback went out after the reply
     assert speech_ids[-1][0] == "任务做完啦。"
     assert speech_ids[-1][1] != "user-sid"
+    assert ack.result() is True
     assert mgr.pending_agent_callbacks == []
 
 
@@ -2172,7 +2177,7 @@ async def test_a_callback_during_the_too_long_recovery_leaves_it_spoken():
     client.enable_response_guard = True
     client.max_response_length = 8
     client.max_response_rerolls = 0
-    mgr = _callback_mgr(client)
+    mgr, ack = _callback_mgr(client)
     mgr.use_tts = True
     client.on_response_discarded = mgr.handle_response_discarded
     seen = {}
@@ -2199,6 +2204,7 @@ async def test_a_callback_during_the_too_long_recovery_leaves_it_spoken():
     [recovery] = mgr.sent_responses
     assert mgr.tts_pending_chunks == [(recovery["turn_id"], recovery["text"])]
     assert len(client.requests) == 2  # the callback went out after the reply
+    assert ack.result() is True
     assert mgr.pending_agent_callbacks == []
 
 
@@ -2254,7 +2260,7 @@ async def test_a_callback_queued_during_a_reply_goes_out_right_after_it(other):
     queued, and nothing owed would re-trigger it when that task ended."""
     handler, entered, release = _parked_tool()
     client = _client(handler=handler)
-    mgr = _callback_mgr(client)
+    mgr, ack = _callback_mgr(client)
     at_claim = []
     real_claim = mgr.state.try_start_proactive
 
@@ -2278,12 +2284,18 @@ async def test_a_callback_queued_during_a_reply_goes_out_right_after_it(other):
     # One claim, made by that reply's wrap-up; with the cancelled reply still
     # in its handler the session is not idle there, which is the window.
     assert at_claim == ([False] if cancelled is not None else [at_claim[0]])
+    assert ack.result() is True
     assert mgr.pending_agent_callbacks == []
     client.on_proactive_done.assert_awaited_once()
     release.set()
     if cancelled is not None:
         await cancelled
     await _settle_bg(mgr)
+    # A late idle settle cannot send the already acknowledged callback again.
+    assert len(client.requests) == len(client.script)
+    assert [call.args[0] for call in client.on_text_delta.await_args_list][-2:] == [
+        "用户回复。", "任务做完啦。",
+    ]
 
 
 def test_the_reply_check_reads_only_what_a_session_has():

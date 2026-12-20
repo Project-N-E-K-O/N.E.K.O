@@ -350,6 +350,14 @@ describe('what a NekoPower commission asks, as a card of the chat', () => {
     expect(at('[data-choice="once"]')).toBeTruthy();
   });
 
+  it.each(['card', 'bubble'] as const)('limits a role action to the two explicit buttons (%s)', presentation => {
+    const { given, at } = show(ask(confirmation, {}, 'role-action:q2'), presentation);
+    expect(at('[data-ask-input]')).toBeNull();
+    fireEvent.click(at('[data-confirm="yes"]'));
+    fireEvent.click(at('[data-confirm="no"]'));
+    expect(given.map(each => each?.choice)).toEqual(['yes', 'no']);
+  });
+
   it('answers a plugin that wants confirmation with yes or no, or in words', () => {
     const { given, at } = show(ask(confirmation));
     fireEvent.click(at('[data-confirm="yes"]'));

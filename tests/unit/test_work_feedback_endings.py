@@ -20,6 +20,22 @@ def test_reply_length_feedback_is_temporary(line):
     assert feedback.current(PACE_WINDOW_SECONDS) == (None, None)
 
 
+def test_pause_and_quiet_feedback_keep_independent_start_times():
+    tick = 8102.2
+    feedback = Feedback()
+    assert feedback.accept("please stay quiet for now", tick)
+    assert feedback.current(tick) == ("quiet", None)
+    assert feedback.quiet_until(tick) == tick + PACE_WINDOW_SECONDS
+    assert feedback.quiet_until(tick - 1) is None
+
+    feedback.apply((None, "quiet", None), tick + 10)
+    # A later correction cannot mask a still-active pause if the clock moves back.
+    assert feedback.quiet_until(tick + 5) == tick + PACE_WINDOW_SECONDS
+    assert feedback.quiet_until(tick + 10) == tick + 10 + PACE_WINDOW_SECONDS
+    assert feedback.quiet_until(tick + PACE_WINDOW_SECONDS) == tick + 10 + PACE_WINDOW_SECONDS
+    assert feedback.quiet_until(tick + 10 + PACE_WINDOW_SECONDS) is None
+
+
 def test_feedback_counts_on_the_tick_it_was_given():
     tick = 8102.2
     assert (tick + PACE_WINDOW_SECONDS) - PACE_WINDOW_SECONDS > tick

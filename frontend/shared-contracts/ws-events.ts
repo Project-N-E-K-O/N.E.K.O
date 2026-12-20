@@ -44,6 +44,7 @@ export const WS_EVENTS = {
   request_screenshot: ['request_id'],
   response_discarded: ['will_retry'],
   reviewed_input_activity: ['lanlan_name', 'timestamp'],
+  role_action_state: ['lanlan_name', 'quiet'],
   screen_share_error: [],
   session_ended_by_server: ['input_mode'],
   session_failed: ['input_mode'],

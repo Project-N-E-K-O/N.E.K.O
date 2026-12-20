@@ -43,6 +43,7 @@ from config.prompts.prompts_self_settings import (
     setting_human_label,
 )
 from config.ws_events import WsEventType
+from main_logic.role_runtime.actions import Ticket
 from main_logic.self_settings.registry import value_matches
 from utils.logger_config import get_module_logger
 
@@ -98,6 +99,7 @@ class PendingSettingCard:
     expiry_task: asyncio.Task[None] | None = field(default=None, repr=False)
     question: dict[str, Any] = field(default_factory=dict)
     superseded_question_ids: list[str] = field(default_factory=list, repr=False)
+    approval: Ticket | None = field(default=None, repr=False)
 
 
 _cards: dict[str, PendingSettingCard] = {}
@@ -111,7 +113,7 @@ def _now(now: float | None) -> float:
 
 
 def _is_expired(card: PendingSettingCard, current_time: float) -> bool:
-    return card.expires_at <= current_time
+    return card.expires_at <= current_time or (card.approval is not None and not card.approval.current())
 
 
 def make_task_id(lanlan_name: str, question_id: str) -> str:
@@ -199,6 +201,7 @@ def create_card(
     character_uid: str | None = None,
     rollback_change_id: str | None = None,
     ledger: Any = None,
+    approval: Ticket | None = None,
     now: float | None = None,
 ) -> tuple[str, PendingSettingCard]:
     """Create and store a pending confirmation card, superseding any different pending target for the same key."""
@@ -262,6 +265,7 @@ def create_card(
         character_uid=character_uid,
         rollback_change_id=rollback_change_id,
         ledger=ledger,
+        approval=approval,
         created_at=current_time,
         expires_at=current_time + CARD_SECONDS,
         question=question,
@@ -484,6 +488,8 @@ def schedule_expiry(
         live_ws = getattr(mgr, "websocket", None) if mgr is not None else None
         ws = live_ws if live_ws is not None else websocket
         await _send_ws_frame(ws, closed_frame(card.lanlan_name, card.question_id))
+        if card.approval is not None and not card.approval.current():
+            return
         label = setting_human_label(card.setting_key, card.lang)
         msg = loc_self_settings(CARD_REPORT_EXPIRED, card.lang).format(label=label)
         _deliver_callback(
@@ -623,6 +629,14 @@ async def _settle_accepted_card(
             "status_code": 200,
             "outcome": FAILED,
             "error": reason,
+        }
+    if apply_res.get("stale"):
+        await _finish_close_frame_best_effort()
+        return {
+            "success": False,
+            "status_code": 409,
+            "outcome": STALE,
+            "detail": {"code": "not_taken"},
         }
     if apply_res.get("drifted"):
         msg = loc_self_settings(CONFLICT_DRIFT, claimed.lang)

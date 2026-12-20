@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from uuid import uuid4
+
+from . import action_confirm, actions
+from .expression import Turn
 
 _LIFETIME = 8 * 3600
 _COOLDOWN = 60
 _MAX_LENGTH = 400
 
-# Commands are whole utterances. A save requires an explicit separator;
-# the fragment is never case-folded or interpreted as another command.
+# Conversational shortcuts can propose a change, never authorize it.
+# A proposed clipping stays local and never becomes part of a question.
 _SAVE = (
     "帮我记住现在卡在哪", "帮我夹一下", "记个思路书签",
     "幫我記住現在卡在哪", "幫我夾一下", "記個思路書籤",
@@ -90,8 +94,9 @@ _CANCEL_REMINDER = frozenset({
     "não precisa me lembrar do marcador",
     "no me recuerdes el marcador",
 })
-# Requests for space and task updates. They never become private commands,
-# authorize reading the bookmark or change future hint preferences.
+
+# The existing task updates and requests for space remain ordinary chat.
+# They can suggest cancelling a reservation, never authorize a change.
 _PAUSE = frozenset({
     "先别帮忙", "先別幫忙", "don't help me for now", "今は手伝わないで", "지금은 도와주지 마",
     "пока не помогай", "não me ajude por enquanto", "por ahora no me ayudes",
@@ -117,7 +122,7 @@ _PAUSE = frozenset({
 })
 
 
-def pauses_reminder(text) -> bool:
+def _suggest_cancel(text) -> bool:
     return type(text) is str and len(text) <= 80 and text.strip().lower().rstrip("。.!！") in _PAUSE
 
 
@@ -198,24 +203,32 @@ class Command:
 def parse(text, *, working: bool, bookmarked: bool = False) -> Command | None:
     if type(text) is not str:
         return None
-    text = text.strip()
-    head = text[:80].lower()
+    text = text.lstrip()
     prefix = "/neko bookmark"
-    if head.startswith(prefix):
-        tail = text[len(prefix):].strip()
-        if tail.lower() in ("read", "hint", "clear", "dismiss", "remind", "cancel", "on-stuck", "cancel-stuck"):
-            return Command(tail.lower(), explicit=True)
-        if tail.lower().startswith("save "):
-            return Command("save", tail[5:].strip(), explicit=True)
-        return Command("invalid", explicit=True)
+    if text[:len(prefix)].lower() == prefix:
+        # Require a same-line separator. Only scan the gap before the verb,
+        # never whitespace in the saved text.
+        start = len(prefix)
+        while start < len(text) and (text[start] == "\t" or unicodedata.category(text[start]) == "Zs"):
+            start += 1
+        if start == len(prefix):
+            return Command("invalid", explicit=True)
+        tail = text[start:]
+        if tail[:5].lower() == "save ":
+            return Command("save", tail[5:], explicit=True)
+        op = tail.rstrip().lower()
+        return Command(op if op in _COMMANDS else "invalid", explicit=True)
+    head = text[:80].lower()
     if working:
         for start in _SAVE:
             if head.startswith(start):
                 tail = text[len(start):].lstrip()
                 if tail and tail[0] in ":：,，":
-                    return Command("save", tail[1:].strip())
+                    return Command("save", tail[1:])
                 return Command("invalid")
+    text = text.rstrip()
     if len(text) <= 80:
+        head = text.lower()
         if head.rstrip("。.!！") in _CANCEL_REMINDER:
             return Command("cancel")
         phrase = head.rstrip("。.!！?？")
@@ -285,6 +298,9 @@ class Bookmark:
         return (bool(self.body) and desk.mode == "work" and self._expires > desk.clock()
                 and getattr(desk.owner.manager, "session", None) is self.session)
 
+    def has_reminders(self):
+        return self.on_stuck or self.reminder is not None
+
     def answer(self, desk, op):
         if op == "read":
             return "savedText", self.body
@@ -327,7 +343,11 @@ class Bookmark:
 def _reply(manager, key, detail=""):
     from utils.locale_text import get_locale_text
 
-    line = get_locale_text(getattr(manager, "user_language", None), "workNote." + key, "")
+    language = getattr(manager, "user_language", None)
+    line = get_locale_text(language, "workNote." + key, "")
+    if key == "manual":
+        detail = (get_locale_text(language, "workNote.invalid", "/neko bookmark save …")
+                  if detail == "save" else "/neko bookmark " + detail)
     return line + ("\n" + detail if detail else "")
 
 
@@ -347,54 +367,132 @@ def reminder(desk, interval):
     return None
 
 
+_QUESTIONS = {
+    "save": "confirmSave", "clear": "confirmClear", "dismiss": "confirmDismiss",
+    "remind": "confirmRemind", "cancel": "confirmCancel",
+    "on-stuck": "confirmStuck", "cancel-stuck": "confirmCancelStuck",
+}
+
+
+async def _show(desk, key, detail=""):
+    """Local translation may yield to a different draft, mode or session."""
+    owner = desk.owner
+    turn = Turn(owner, "", "text", owner.input_revision)
+    target, revision = desk.timer.bookmark, desk.revision
+    controller = getattr(owner.manager, "websocket", None)
+    line = await asyncio.to_thread(_reply, owner.manager, key, detail)
+    if (line and turn.current() and getattr(owner.manager, "websocket", None) is controller
+            and desk.revision == revision and desk.timer.bookmark is target
+            and (target is None or target.current(desk))):
+        await owner.manager.render_chat_blocks(
+            [{"type": "text", "plain_text": True, "text": line}],
+            request_id="work-note:" + uuid4().hex, source="system", source_name="N.E.K.O.",
+        )
+
+
+def _commit(desk, item, command, ticket):
+    """Only a protocol command, an accepted change or a reserved hint reaches here."""
+    if not ticket.claim():
+        return None
+    done = False
+    try:
+        if command.op == "clear":
+            desk.timer.clear_bookmark()
+            key, detail = "cleared", ""
+        elif command.op == "save":
+            desk.timer.replace_bookmark(Bookmark(desk, command.body))
+            key, detail = "saved", ""
+        else:
+            key, detail = item.answer(desk, command.op)
+        done = key not in ("needNext", "needFocus") and (key != "dismissed" or command.op == "dismiss")
+        return key, detail, done
+    finally:
+        ticket.finish("done" if done else "failed")
+
+
 async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
     owner = desk.owner
-    manager = owner.manager
-    working = desk.mode == "work"
     item = _active(desk)
-    command = parse(text, working=working, bookmarked=item is not None)
-    if command is None:
-        if item is not None and pauses_reminder(text):
-            item.on_stuck = False
-            item.reminder = None
-        if item is None or not item.on_stuck or not states_difficulty(text):
-            return False
+    command = parse(text, working=desk.mode == "work", bookmarked=item is not None)
+    if command is None and item is not None and item.on_stuck and states_difficulty(text):
         command = Command("stuck")
-    if not command.explicit and (
-        command.op == "invalid" or (not item and command.op in ("read", "hint", "dismiss"))
-    ):
+    task_update = command is None
+    if task_update:
+        if item is None or not item.has_reminders() or not _suggest_cancel(text):
+            return False
+        command = Command("cancel")
+    op = command.op
+    if not command.explicit and (op == "invalid" or (item is None and op != "save")):
         return False
-    session, revision = getattr(manager, "session", None), owner.input_revision
+
+    ticket = actions.capture(owner.manager, "work.bookmark")
+    controller = action_confirm.Controller(owner.manager)
+    revision = desk.revision
 
     def current():
-        return (owner.current() and owner.input_revision == revision
-                and getattr(manager, "session", None) is session)
+        return (ticket.owner is owner and ticket.current()
+                and getattr(owner.manager, "websocket", None) is controller.socket
+                and owner.component("work") is desk and desk.revision == revision
+                and desk.timer.bookmark is item and (item is None or item.current(desk))
+                and (not task_update or item.has_reminders()))
+
+    async def commit():
+        result = _commit(desk, item, command, ticket)
+        if result is None:
+            return False
+        key, detail, done = result
+        await _show(desk, key, detail)
+        return done
+
+    async def unavailable():
+        if current():
+            await _show(desk, "manual", op)
+
+    async def confirmed():
+        # The same socket can lose and regain control while we read settings.
+        # Only a card needs its original grant. Direct commands stay local.
+        local = await enabled("focus")
+        if not controller.current(owner.manager) or not current():
+            return False
+        if not local:
+            await _show(desk, "unavailable")
+            return False
+        return await commit()
+
+    async def propose(on_unavailable):
+        key = "confirmReplace" if op == "save" and item is not None else _QUESTIONS[op]
+        question = await asyncio.to_thread(_reply, owner.manager, key)
+        if not current():
+            return
+        offered = action_confirm.offer(
+            owner, question, confirmed, current=current, on_unavailable=on_unavailable, controller=controller,
+        )
+        if not offered and on_unavailable:
+            await on_unavailable()
 
     local = await enabled("focus")
-    # From here the command is consumed synchronously. Cancellation while
-    # localizing its result must not put the command back into the input queue.
+    if task_update:
+        # Chat still owns delivery and retries. An unavailable card stays silent.
+        if local and current():
+            await propose(None)
+        return False
+    # The local path owns this input even if the receipt or question is interrupted.
     if callable(on_dispatch_attempted):
         on_dispatch_attempted()
     if not current():
         return True
-    item = _active(desk)
-    key, detail = "empty", ""
-    if command.op == "clear":
-        desk.timer.clear_bookmark()
-        key = "cleared"
+    if command.explicit and op == "clear" and item is not None:
+        await commit()
     elif not local or desk.mode != "work":
-        key = "unavailable"
-    elif command.op == "save" and valid_text(command.body):
-        desk.timer.replace_bookmark(Bookmark(desk, command.body))
-        key = "saved"
-    elif command.op in ("save", "invalid"):
-        key = "invalid"
-    elif item is not None:
-        key, detail = item.answer(desk, command.op)
-    line = await asyncio.to_thread(_reply, manager, key, detail)
-    if current() and line:
-        await manager.render_chat_blocks(
-            [{"type": "text", "plain_text": True, "text": line}],
-            request_id="work-note:" + uuid4().hex, source="system", source_name="N.E.K.O.",
-        )
+        await _show(desk, "unavailable")
+    elif op == "invalid" or (op == "save" and not valid_text(command.body)):
+        await _show(desk, "invalid")
+    elif item is None and op != "save":
+        await _show(desk, "empty")
+    elif op in ("read", "hint", "next_step"):
+        await _show(desk, *item.answer(desk, op))
+    elif command.explicit or op == "stuck":
+        await commit()
+    else:
+        await propose(unavailable)
     return True

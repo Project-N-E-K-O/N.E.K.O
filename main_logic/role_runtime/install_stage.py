@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import json
 
-from . import expression, goal_pair, stage_budget_intent, stage_goal
+from utils.locale_text import get_locale_text
+
+from . import action_confirm, actions, expression, goal_pair, stage_budget_intent, stage_goal
 
 
 def _facts(work) -> dict:
@@ -41,6 +43,16 @@ def _allowed(work, action):
         work.goal.pending and work.budget is not None
         and (action == "set" or (action == "clear" and work.budget.minutes is not None))
     )
+
+
+def _question(language, work, action, minutes):
+    # Describe the exact edit without exposing the draft, user message or notes.
+    field = "album.story" if work.kind == "journal" else "album.cover"
+    label = get_locale_text(language, "companionSession." + field, "")
+    name = {"adopt": "stageAdopt", "cancel": "stageCancel", "clear": "budgetClear", "set": "budgetSet"}[action]
+    pattern = get_locale_text(language, "companionSession.intentConfirm." + name, "")
+    target = work.goal.stage + 1 if action == "adopt" else work.goal.target
+    return pattern.format(work=label, stage=target, minutes=minutes) if label else ""
 
 
 class _Stage:
@@ -100,30 +112,69 @@ class _Stage:
         def current():
             return turn.current() and desk.mode == "work"
 
-        def update(ledger, active):
-            if not current() or not _allowed(active, action):
-                return False
-            if action in ("adopt", "cancel"):
-                return ledger.change_stage_goal(active.goal, cancel=action == "cancel", authorized=current)
-            return ledger.change_stage_budget(active.budget, minutes=minutes, authorized=current)
-
-        result = "pending"
-
-        async def commit():
-            nonlocal result
-            result = "not_executed"
-            if current() and await life.update_stage(work, update):
-                result = "applied"
+        result = "not_executed"
 
         if edit:
-            task = asyncio.get_running_loop().create_task(commit(), name="role-stage")
-            self._pending.add(task)
-            task.add_done_callback(self._pending.discard)
+            controller = action_confirm.Controller(turn.owner.manager)
+            ticket = actions.capture(turn.owner.manager, "studio.stage")
+            desk_revision = desk.revision
+            language = getattr(turn.owner.manager, "user_language", None)
+            question = _question(language, work, action, minutes)
+
+            def same_draft():
+                # Elapsed time may advance while the card is visible. Only a
+                # changed target or budget invalidates the specific proposal.
+                latest = life.work
+                return (current() and desk.revision == desk_revision
+                        and latest is not None and latest.id == work.id
+                        and latest.selection == work.selection and latest.goal == work.goal
+                        and getattr(latest.budget, "revision", None) == getattr(work.budget, "revision", None)
+                        and _allowed(latest, action))
+
+            def authorized():
+                # The ledger calls this after acquiring its write lock.
+                return current() and controller.current(turn.owner.manager)
+
+            def update(ledger, active):
+                if not authorized() or not _allowed(active, action):
+                    return False
+                if action in ("adopt", "cancel"):
+                    return ledger.change_stage_goal(active.goal, cancel=action == "cancel", authorized=authorized)
+                return ledger.change_stage_budget(active.budget, minutes=minutes, authorized=authorized)
+
+            async def write():
+                # The studio, not the HTTP request, owns the accepted edit and
+                # its receipt. Closing the page cannot make a committed edit fail.
+                nonlocal result
+                try:
+                    applied = await life.update_stage(work, update)
+                    result = "applied" if applied else "not_executed"
+                    return applied
+                finally:
+                    if result == "pending":
+                        result = "unverified"
+                    ticket.finish("done" if result == "applied" else "failed")
+
+            async def commit():
+                nonlocal result
+                if not same_draft() or not ticket.claim():
+                    return False
+                result = "pending"
+                task = asyncio.create_task(write(), name="role-stage")
+                self._pending.add(task)
+                task.add_done_callback(self._pending.discard)
+                return await asyncio.shield(task)
+
+            if action_confirm.offer(turn.owner, question, commit, current=same_draft, controller=controller):
+                result = "offered"
 
         def read():
             if not current():
                 return None
-            if edit and not task.done():
+            if result == "offered":
+                pending = action_confirm.pending(turn.owner)
+                return _line({"project_request": "pending" if pending else "not_executed"})
+            if result == "pending":
                 return _line({"project_request": "pending"})
             active = life.work
             if (not active or not active.goal or active.id != work.id

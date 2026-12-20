@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {
   bindAvatarCallbacks, readAvatarPartSource,
-  extractFunctionSource,
+  extractAvatarFunctions,
 } = require('./_avatar_base_vm_helper.cjs');
 
 const dragPath = 'idle-drag-and-subactions.js';
@@ -232,7 +232,7 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
     },
   };
   const context = {
-    window: {},
+    window: new EventTarget(),
     Date: { now: () => 1000 },
     _NEKO_IDLE_TIER_CAT1: 'cat1',
     _NEKO_IDLE_CAT1_STRETCH_FINAL_HOLD_MS: 700,
@@ -310,7 +310,10 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
     'function _setNekoIdleCat1StretchActionClass',
     'function _setNekoIdleCat1PlayActionClass'
   ), context);
-  vm.runInContext(extractFunctionSource(readAvatarPartSource(actionsPath), 'initIdleActionsAndAudio'), context);
+  vm.runInContext(extractAvatarFunctions(readAvatarPartSource(actionsPath), [
+    'quietAmbientAudio',
+    'initIdleActionsAndAudio',
+  ]), context);
   context.initIdleActionsAndAudio();
 
   assert.equal(typeof context.window.NekoCatIdlePresentation.requestCat1HissStretch, 'function');
@@ -376,6 +379,16 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
   assert.equal(hissSounds[0].state, button.__nekoIdleCat1StretchActionState);
   assert.equal(hissSounds[0].src, 'hiss.mp3');
   assert.equal(hissSounds[0].volume, 0.12);
+  const ambientStops = [];
+  context.window.nekoActions = { capture: () => ({ allowed: () => false }) };
+  context._nekoIdleCat1AmbientSoundState = { catMindActionId: 'ambient' };
+  context._nekoIdleSleepSoundState = {};
+  context._stopNekoIdleCat1AmbientSoundAudio = ({ reason }) => ambientStops.push(reason);
+  context._forEachNekoIdleReturnButton = (visit) => visit(button);
+  context.window.dispatchEvent(new Event('neko-assistant-speech-start'));
+  assert.deepEqual(ambientStops, ['action-invalidated']);
+  assert.equal(soundStops.length, 1, 'speech does not cancel manual hiss feedback');
+  assert.equal(button.__nekoIdleCat1StretchActionState.active, true);
   await Promise.resolve();
   scheduled.callback();
   assert.equal(button.__nekoIdleCat1StretchActionState.active, false);

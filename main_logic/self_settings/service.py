@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack, nullcontext
+from contextvars import ContextVar
 import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -63,6 +64,8 @@ from config.prompts.prompts_self_settings import (
 )
 from config.ws_events import WsEventType
 from main_logic.activity.system_signals import is_remote_backend_deployment
+from main_logic.role_runtime import actions
+from main_logic.role_runtime.execution import tool_action
 from main_logic.self_settings import cards
 from main_logic.self_settings.conflicts import ConflictChecker
 from main_logic.self_settings.extractor import extract_self_settings_intent
@@ -150,6 +153,15 @@ _settings_noop_turn_watermarks: dict[tuple[str, str], tuple[int, tuple[float, in
 
 # Late-binding L3 host hooks installed by main_routers/self_settings_router.py.
 _HOST_HOOKS: dict[str, Any] = {}
+
+
+@dataclass
+class _WriteReceipt:
+    # The shielded ledger task and its caller share just this operation's outcome.
+    outcome: str = "failed"
+
+
+_write_receipt: ContextVar[_WriteReceipt | None] = ContextVar("self_settings_receipt", default=None)
 
 
 async def _run_cancellation_shielded(coro: Any) -> Any:
@@ -311,6 +323,12 @@ async def _finalize_ledger_change_shielded(
     write generation still advances (the disk did change), the row stays ``in_progress``,
     and startup reconciliation promotes it from what the disk holds.
     """
+    # The setting has already changed. Until the ledger confirms it, suppress
+    # replay of both the undo request and its nested rollback without claiming
+    # success. A new lookup could otherwise select a later change to this key.
+    receipt = _write_receipt.get()
+    if receipt is not None:
+        receipt.outcome = "unknown"
     try:
         change = await _run_cancellation_shielded(active_ledger.finalize_change(change_id, **kwargs))
     except RuntimeError as exc:
@@ -342,6 +360,10 @@ async def _finalize_ledger_change_shielded(
         )
     else:
         bump_settings_write_generation(lanlan_name, scope=target_scope)
+    # A cancelled caller still waits for the shielded commit, then receives
+    # CancelledError instead of the result. Never let it undo another row on retry.
+    if receipt is not None:
+        receipt.outcome = "done"
     return change, None
 
 
@@ -1349,6 +1371,30 @@ async def _apply_setting_mutation(
     sm = resolve_session_manager(session_manager)
     active_ledger = ledger or get_default_ledger()
 
+    async def _begin_current_change(**values: Any) -> tuple[str | None, dict[str, Any] | None]:
+        """All storage types recheck the same request after SQLite yields, before writing."""
+        pending, error = await _begin_ledger_change_shielded(
+            active_ledger,
+            lanlan_name=lanlan_name,
+            setting_key=spec.key,
+            risk=spec.risk.value,
+            via=via,
+            reverts_change_id=rollback_change_id,
+            **values,
+        )
+        if error or pending is None:
+            return None, {"success": False, "error": error or "ledger_write_failed"}
+        change_id = str(pending["change_id"])
+        try:
+            stale = callable(abort_if_stale) and abort_if_stale()
+        except BaseException:
+            await _abort_ledger_change_shielded(active_ledger, change_id)
+            raise
+        if stale:
+            await _abort_ledger_change_shielded(active_ledger, change_id)
+            return None, {"success": False, "stale": True, "error": "stale"}
+        return change_id, None
+
     # 1. Conversation settings (and proactive.mode presets).
     if spec.storage in ("conversation", "proactive_mode"):
         if spec.storage == "proactive_mode":
@@ -1433,28 +1479,15 @@ async def _apply_setting_mutation(
                     return {"success": False, "drifted": True}
                 pre_settings = dict(pre_snap.settings)
                 begin_old, begin_new = _conversation_values(pre_settings, {**pre_settings, **fields_payload})
-                pending, ledger_err = await _begin_ledger_change_shielded(
-                    active_ledger,
-                    lanlan_name=lanlan_name,
-                    setting_key=spec.key,
+                pending_cid, begin_failure = await _begin_current_change(
                     target_scope="global",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=begin_old,
                     new_value=begin_new,
                     restarts_session=spec.restarts_session,
                     clears_recent_history=spec.clears_recent_history,
-                    reverts_change_id=rollback_change_id,
                 )
-                if ledger_err or pending is None:
-                    return {"success": False, "error": ledger_err or "ledger_write_failed"}
-                pending_cid = str(pending["change_id"])
-                # Re-check staleness on the event loop after awaiting SQLite, right before
-                # dispatching the settings write to the worker thread.
-                if callable(abort_if_stale) and abort_if_stale():
-                    return await _abort_and_return(
-                        active_ledger, pending_cid, {"success": False, "stale": True, "error": "stale"}
-                    )
+                if begin_failure is not None:
+                    return begin_failure
 
                 with suppress_preferences_write_generation_bump():
                     write_result = await asyncio.to_thread(
@@ -1648,24 +1681,13 @@ async def _apply_setting_mutation(
                         return {"success": False, "drifted": True}
                 if callable(abort_if_stale) and abort_if_stale():
                     return {"success": False, "stale": True, "error": "stale"}
-                pending, ledger_err = await _begin_ledger_change_shielded(
-                    active_ledger,
-                    lanlan_name=lanlan_name,
-                    setting_key=spec.key,
+                pending_cid, begin_failure = await _begin_current_change(
                     target_scope="global",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=current_enabled,
                     new_value=new_bool,
-                    reverts_change_id=rollback_change_id,
                 )
-                if ledger_err or pending is None:
-                    return {"success": False, "error": ledger_err or "ledger_write_failed"}
-                pending_cid = str(pending["change_id"])
-                if callable(abort_if_stale) and abort_if_stale():
-                    return await _abort_and_return(
-                        active_ledger, pending_cid, {"success": False, "stale": True, "error": "stale"}
-                    )
+                if begin_failure is not None:
+                    return begin_failure
                 try:
                     with suppress_screenshot_write_generation_bump():
                         await asyncio.to_thread(set_local_save_enabled, new_bool)
@@ -1708,24 +1730,15 @@ async def _apply_setting_mutation(
             ) -> dict[str, Any] | None:
                 """Record the in-progress row before the first write; an error payload if it fails."""
                 nonlocal pending_cid
-                pending, begin_err = await _begin_ledger_change_shielded(
-                    active_ledger,
-                    lanlan_name=lanlan_name,
-                    setting_key=spec.key,
+                pending_cid, begin_failure = await _begin_current_change(
                     target_scope="global",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=prev_value,
                     new_value=target_value,
                     restarts_session=True,
                     clears_recent_history=True,
-                    reverts_change_id=rollback_change_id,
                     metadata=planned_meta,
                 )
-                if begin_err or pending is None:
-                    return {"success": False, "error": begin_err or "ledger_write_failed"}
-                pending_cid = str(pending["change_id"])
-                return None
+                return begin_failure
 
             async with lock:
                 rollback_record: dict[str, Any] | None = None
@@ -2232,27 +2245,16 @@ async def _apply_setting_mutation(
                 begin_meta: dict[str, Any] = {"previous_explicit_durable": previous_explicit_durable}
                 if current_uid is not None:
                     begin_meta["character_uid"] = current_uid
-                pending, begin_err = await _begin_ledger_change_shielded(
-                    active_ledger,
-                    lanlan_name=lanlan_name,
-                    setting_key=spec.key,
+                pending_cid, begin_failure = await _begin_current_change(
                     target_scope=f"character:{lanlan_name}",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=old_lang,
                     new_value=effective_target,
                     restarts_session=True,
                     clears_recent_history=True,
-                    reverts_change_id=rollback_change_id,
                     metadata=begin_meta,
                 )
-                if begin_err or pending is None:
-                    return {"success": False, "error": begin_err or "ledger_write_failed"}
-                pending_cid = str(pending["change_id"])
-                if callable(abort_if_stale) and abort_if_stale():
-                    return await _abort_and_return(
-                        active_ledger, pending_cid, {"success": False, "stale": True, "error": "stale"}
-                    )
+                if begin_failure is not None:
+                    return begin_failure
                 if callable(apply_hook):
                     apply_kwargs: dict[str, Any] = {}
                     if cas_hash is not None and _hook_accepts_kwarg(apply_hook, "expected_language"):
@@ -2399,27 +2401,16 @@ async def _apply_setting_mutation(
                     )
                 )
                 voice_metadata = {"character_uid": current_uid} if current_uid is not None else None
-                pending, begin_err = await _begin_ledger_change_shielded(
-                    active_ledger,
-                    lanlan_name=lanlan_name,
-                    setting_key=spec.key,
+                pending_cid, begin_failure = await _begin_current_change(
                     target_scope=f"character:{lanlan_name}",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=old_voice,
                     new_value=voice_str,
                     restarts_session=True,
                     clears_recent_history=False,
-                    reverts_change_id=rollback_change_id,
                     metadata=voice_metadata,
                 )
-                if begin_err or pending is None:
-                    return {"success": False, "error": begin_err or "ledger_write_failed"}
-                pending_cid = str(pending["change_id"])
-                if callable(abort_if_stale) and abort_if_stale():
-                    return await _abort_and_return(
-                        active_ledger, pending_cid, {"success": False, "stale": True, "error": "stale"}
-                    )
+                if begin_failure is not None:
+                    return begin_failure
                 set_reserved(catgirls[lanlan_name], "voice_id", storage_val)
                 try:
                     await cm.asave_characters(characters)
@@ -2508,20 +2499,13 @@ async def _apply_setting_mutation(
                     else:
                         merged[field_name] = field_val
                         new_subset[field_name] = field_val
-                pending, begin_err = await _begin_ledger_change_shielded(
-                    active_ledger,
-                    lanlan_name=lanlan_name,
-                    setting_key=spec.key,
+                pending_cid, begin_failure = await _begin_current_change(
                     target_scope="user",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=old_subset,
                     new_value=new_subset,
-                    reverts_change_id=rollback_change_id,
                 )
-                if begin_err or pending is None:
-                    return {"success": False, "error": begin_err or "ledger_write_failed"}
-                pending_cid = str(pending["change_id"])
+                if begin_failure is not None:
+                    return begin_failure
                 characters[_CHARACTER_USER_KEY] = merged
                 try:
                     await cm.asave_characters(characters)
@@ -2589,20 +2573,13 @@ async def _apply_setting_mutation(
                 old_name = str(profile.get(_PROFILE_NAME_KEY) or "").strip()
                 if cas_hash is not None and _json_hash(old_name) != cas_hash:
                     return {"success": False, "drifted": True}
-                pending, begin_err = await _begin_ledger_change_shielded(
-                    active_ledger,
-                    lanlan_name=lanlan_name,
-                    setting_key=spec.key,
+                pending_cid, begin_failure = await _begin_current_change(
                     target_scope="user",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=old_name,
                     new_value=new_name,
-                    reverts_change_id=rollback_change_id,
                 )
-                if begin_err or pending is None:
-                    return {"success": False, "error": begin_err or "ledger_write_failed"}
-                pending_cid = str(pending["change_id"])
+                if begin_failure is not None:
+                    return begin_failure
                 profile[_PROFILE_NAME_KEY] = new_name
                 rename_event_hook = _HOST_HOOKS.get("append_profile_rename_event")
                 if callable(rename_event_hook):
@@ -2848,29 +2825,18 @@ async def _apply_setting_mutation(
                     # until it is done, so a crash after the write is made good at startup.
                     # ``recent_baseline_sha256`` binds recovery to the pre-change history so a
                     # later conversation is never mistaken for it across restarts.
-                    pending, begin_err = await _begin_ledger_change_shielded(
-                        active_ledger,
-                        lanlan_name=lanlan_name,
-                        setting_key=spec.key,
+                    pending_cid, begin_failure = await _begin_current_change(
                         target_scope=f"character:{lanlan_name}",
-                        risk=spec.risk.value,
-                        via=via,
                         old_value=old_preset_id,
                         new_value=target_value,
                         restarts_session=True,
                         clears_recent_history=True,
-                        reverts_change_id=rollback_change_id,
                         metadata=persona_metadata,
                         pending_recent_clear=True,
                         recent_baseline_sha256=initial_recent_sha,
                     )
-                    if begin_err or pending is None:
-                        return {"success": False, "error": begin_err or "ledger_write_failed"}
-                    pending_cid = str(pending["change_id"])
-                    if callable(abort_if_stale) and abort_if_stale():
-                        return await _abort_and_return(
-                            active_ledger, pending_cid, {"success": False, "stale": True, "error": "stale"}
-                        )
+                    if begin_failure is not None:
+                        return begin_failure
                     try:
                         await cm.asave_characters(characters)
                     except Exception as exc:
@@ -3386,7 +3352,12 @@ async def apply_approved_card(
     if spec is None or not spec.is_writable:
         return {"success": False, "error": "unsupported_setting"}
     bound_ledger = ledger if ledger is not None else card.ledger
-    res = await _apply_setting_mutation(
+    return await _admit_write(
+        card.approval or actions.capture(
+            resolve_session_manager(session_manager).get(card.lanlan_name), "self_settings.confirm", scope="session",
+        ),
+        card.question_id,
+        _apply_setting_mutation,
         spec,
         card.target_value,
         lanlan_name=card.lanlan_name,
@@ -3399,7 +3370,6 @@ async def apply_approved_card(
         ledger=bound_ledger,
         rollback_change_id=card.rollback_change_id,
     )
-    return res
 
 
 async def _withdraw_pending_cards_for_slot(
@@ -3509,6 +3479,7 @@ async def _emit_confirmation_card(
             character_uid=state.get("character_uid"),
             rollback_change_id=rollback_change_id,
             ledger=ledger,
+            approval=actions.capture(sm.get(lanlan_name), "self_settings.confirm", scope="session"),
         )
 
     gen_scope = str(state.get("target_scope") or spec.scope)
@@ -3598,7 +3569,13 @@ async def _emit_confirmation_card(
                     try:
                         async with asyncio.timeout(_CARD_FRAME_SEND_TIMEOUT_SECONDS):
                             await ws.send_json(cards.card_frame(card))
-                        sent = True
+                        # The socket write yields. An old card can already be visible
+                        # when its owner changes; close just that question immediately.
+                        if has_stale_guard and abort_if_stale():
+                            cards.withdraw(lanlan_name, card.question_id)
+                            await cards._send_closed_frame_bounded(ws, cards.closed_frame(lanlan_name, card.question_id))
+                        else:
+                            sent = True
                     except TimeoutError:
                         logger.warning(
                             "[%s] self_settings card send timed out after %.1fs (question_id=%s)",
@@ -3759,7 +3736,14 @@ async def rollback_change(
     if callable(abort_if_stale) and abort_if_stale():
         return {"success": False, "status_code": 409, "code": "stale"}
 
-    apply_res = await _apply_setting_mutation(
+    # REST rollback is independent of a chat turn. A tool undo has already
+    # claimed its own request, but both paths target this precise change.
+    apply_res = await _admit_write(
+        actions.capture(
+            resolve_session_manager(session_manager).get(lanlan_name), "self_settings.rollback", scope="role",
+        ),
+        change_id,
+        _apply_setting_mutation,
         spec,
         record.get("old_value"),
         lanlan_name=lanlan_name,
@@ -3938,6 +3922,68 @@ def inspect_non_writable_block(spec: SettingSpec, *, lang: str) -> str:
     norm_lang = normalize_self_settings_lang(lang)
     report = _conflict_checker.check(spec, None, lang=norm_lang)
     return report.blocks[0].summary_for_character if report.blocks else ""
+
+
+async def _admit_write(
+    ticket: actions.Ticket,
+    request_id: str | None,
+    operation: Callable[..., Any],
+    *args: Any,
+    abort_if_stale: Callable[[], bool] | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """One receipt for a request, separate from its eventual card answer.
+
+    Use the existing storage checks inside locks too. In particular, claim an
+    undo before looking up the latest entry: a retry would select another row.
+    """
+    if not ticket.claim(request_id):
+        return {"status": "stale", "stale": True, "text": "", "acted": False, "success": False}
+
+    def stale() -> bool:
+        return not ticket.current() or (abort_if_stale is not None and abort_if_stale())
+
+    receipt = _write_receipt.get() or _WriteReceipt()
+    token = _write_receipt.set(receipt)
+    try:
+        result = await operation(*args, abort_if_stale=stale, **kwargs)
+        if result.get("status") == "card_sent":
+            receipt.outcome = "accepted"
+        elif result.get("success") or result.get("status") in ("applied", "rolled_back", "unchanged"):
+            receipt.outcome = "done"
+        return result
+    finally:
+        _write_receipt.reset(token)
+        ticket.finish(receipt.outcome)
+
+
+async def dispatch_settings_action(
+    *,
+    action: str,
+    lanlan_name: str,
+    session_manager: dict | None,
+    via: str,
+    source_id: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Share admission between tool calls and structured sidecar decisions."""
+    options = dict(action=action, lanlan_name=lanlan_name, session_manager=session_manager, via=via, **kwargs)
+    if action not in ("set", "undo"):
+        return await handle_self_settings_action(**options)
+
+    pending = tool_action.get() if via == "tool" else None
+    if pending is None:
+        manager = resolve_session_manager(session_manager).get(lanlan_name)
+        scope = "session" if via == "turn_check" else "turn"
+        capability = f"self_settings.{action}"
+        if via == "turn_check":
+            # A single user message can concern several independent settings.
+            # Only the registered capability, never its value, selects the slot.
+            spec = resolve_setting_spec(getattr(kwargs.get("pre_extracted"), "key", None))
+            if spec is not None:
+                capability = f"{capability}.{spec.key}"
+        pending = actions.capture(manager, capability, scope=scope), source_id
+    return await _admit_write(*pending, handle_self_settings_action, **options)
 
 
 async def handle_self_settings_action(
@@ -4558,7 +4604,7 @@ async def execute_tool_call(
     action = str(args.get("action") or "").strip().lower()
     request = str(args.get("request") or "").strip()
 
-    res = await handle_self_settings_action(
+    res = await dispatch_settings_action(
         lanlan_name=lanlan_name,
         lang=lang,
         action=action,

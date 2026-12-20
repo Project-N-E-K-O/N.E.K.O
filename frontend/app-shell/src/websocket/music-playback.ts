@@ -400,7 +400,8 @@ export function createMusicPlayback(
         try {
             dispatchResult = await window.dispatchMusicPlay(track, {
                 source: playOptions.source || 'music_play_url',
-                reason: reason || 'websocket'
+                reason: reason || 'websocket',
+                getCancellationReason: () => playOptions?.isCurrent && !playOptions.isCurrent() ? 'superseded' : ''
             });
         } catch (error) {
             console.warn('[Music] music_play_url 播放派发失败，未发布跨窗口 claim:', error, {
@@ -508,6 +509,7 @@ export function createMusicPlayback(
         }
         if (response.op === 'stop') {
             _musicCommandStopGeneration++;
+            window.dispatchEvent?.(new CustomEvent('neko:music-stop'));
             if (typeof window.cancelQueuedMusicDispatch === 'function') window.cancelQueuedMusicDispatch();
             // A play already inside the player's start pipeline (URL check,
             // library load, init) has no player instance yet: void its token.

@@ -435,6 +435,25 @@ async def _game_route_start_impl(game_type: str, request: Request):
     return {"ok": True, "state": _rt._public_route_state(state)}
 
 
+def _game_speech_ticket(manager, game_type, data):
+    """Only the built-in games have a known direct-reply event contract."""
+    if game_type not in ("soccer", "badminton", "air-basketball", "drawing-guess"):
+        return None
+    from main_logic.role_runtime import actions
+    from ._runtime_external import _game_route_event_has_user_input
+
+    event = data.get("event")
+    if not isinstance(event, dict):
+        event = {}
+    direct = (
+        event.get("isUserReply") is True
+        or event.get("kind") == "user_reply"
+        or event.get("source") == "user_reply"
+        or (isinstance(event.get("kind", ""), str) and _game_route_event_has_user_input(event))
+    )
+    return actions.capture(manager, f"game.speak.{game_type}", source="user" if direct else "activity")
+
+
 async def _game_project_speak_impl(game_type: str, request: Request):
     """Formal B-layer output: speak A.line through the existing project TTS pipeline."""
     from . import runtime as _rt
@@ -561,12 +580,30 @@ async def _game_project_speak_impl(game_type: str, request: Request):
             "lanlan_name": lanlan_name,
             "method": "project_tts",
         }
+    # Capture before waiting. A subsequent user turn retires this queued line.
+    ticket = _game_speech_ticket(mgr, game_type, data)
+    request_id = str(data.get("request_id") or "")
+    # Built-in request IDs (e.g. badminton's sequence) can restart each match.
+    key = repr((session_id, request_id)) if request_id else None
+    skipped = {"ok": False, "reason": "speech_suppressed", "audio_sent": False, "audio_queued": False}
+    outcome = "skipped"
+
+    async def speak_if_current(*args, **kwargs):
+        # Creating the worker yields once more after taking the speech lock.
+        if ticket is not None and not ticket.can_speak():
+            return skipped
+        if ticket is not None and ticket.owner is not None:
+            kwargs["speech_guard"] = ticket.can_speak
+        return await _rt._speak_game_line_via_project_tts(*args, **kwargs)
+
     speech_lock = getattr(mgr, "_sdk_game_speech_output_lock", None)
     if not isinstance(speech_lock, _rt.asyncio.Lock):
         speech_lock = _rt.asyncio.Lock()
         mgr._sdk_game_speech_output_lock = speech_lock
     mgr._sdk_game_speech_pending_count = pending_speech + 1
     try:
+        if ticket is not None and not ticket.can_speak():
+            return {**skipped, "lanlan_name": lanlan_name, "method": "project_tts"}
         async with speech_lock:
             # A request may have waited behind another TTS worker while the game
             # route ended or was replaced. Recheck the authoritative route before
@@ -606,6 +643,8 @@ async def _game_project_speak_impl(game_type: str, request: Request):
                 )
                 if stale_response:
                     result = stale_response
+                elif ticket is not None and (not ticket.can_speak() or not ticket.claim(key)):
+                    result = skipped
                 else:
                     # This request now owns the speech slot, so its locale can
                     # no longer be read by another request's synthesis.
@@ -615,10 +654,10 @@ async def _game_project_speak_impl(game_type: str, request: Request):
                         data.get("sdk_speech_correlation_id") or ""
                     ).strip()[:128]
                     speech_task = _rt.asyncio.create_task(
-                        _rt._speak_game_line_via_project_tts(
+                        speak_if_current(
                             mgr,
                             line,
-                            request_id=str(data.get("request_id") or "") or None,
+                            request_id=request_id or None,
                             game_type=game_type,
                             session_id=session_id,
                             mirror_text=data.get("mirror_text", True) is not False,
@@ -713,6 +752,8 @@ async def _game_project_speak_impl(game_type: str, request: Request):
                             }
                         else:
                             result = await speech_task
+                            if result.get("ok") and (result.get("audio_sent") or result.get("audio_queued")):
+                                outcome = "accepted" if result.get("audio_queued") else "done"
                     finally:
                         if not speech_task.done():
                             speech_task.cancel()
@@ -726,6 +767,8 @@ async def _game_project_speak_impl(game_type: str, request: Request):
                         ):
                             state.pop("_sdk_active_speech_task", None)
     finally:
+        if ticket is not None:
+            ticket.finish(outcome)
         remaining = max(0, int(getattr(mgr, "_sdk_game_speech_pending_count", 1) or 1) - 1)
         if remaining:
             mgr._sdk_game_speech_pending_count = remaining

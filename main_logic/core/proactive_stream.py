@@ -21,11 +21,43 @@ import asyncio
 from typing import Any, Callable
 
 from config.ws_events import WsEventType
+from main_logic.proactive_delivery import CALLBACK_ACTION_KEY, limit_callback_freshness
 
 from ._collaborator import SessionCollaborator
 from ._shared import logger
 from .callback_delivery import CallbackDelivery
 from .proactive_context import ProactiveContextAssembler
+
+
+def _callback_source(callback: dict) -> str:
+    """Classify by the producer's routing contract, independently of wording."""
+    channel = callback.get("channel")
+    metadata = callback.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    if (
+        channel == "plugin:memo_reminder" and metadata.get("event_type") == "reminder_fired"
+        and metadata.get("reminder_id")
+    ):
+        return "reminder"
+    if callback.get("origin") == "task_result":
+        return "result"
+    if callback.get("plugin_push"):
+        return "ambient"
+    if channel == "nekopower" and metadata.get("nekopower_kind") in ("question", "receipt", "correction"):
+        return "result"
+    if callback.get("task_id"):
+        # character_runtime may choose neutral event wording for a plugin task.
+        # It still distinguishes that receipt from a plugin-initiated push.
+        if channel == "user_plugin" and callback.get("plugin_push") is False:
+            return "result"
+        if callback.get("context_type") == channel:
+            if channel in ("self_settings", "nekopower_enable"):
+                return "result"
+            if channel == "toolkit" and metadata.get("toolkit_turn_check_reason"):
+                # The session filter also enforces the original turn serial and deadline.
+                return "result"
+    return "ambient"
 
 
 class ProactiveDeliveryCoordinator(SessionCollaborator):
@@ -45,6 +77,45 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         """Release only this host's existing binding, including on partial or copied managers."""
         if host is self._host and hasattr(self, "_callbacks"):
             self._callbacks.resume_after_takeover()
+
+    def bind_callback_action(self, callback: dict) -> None:
+        """Bind before pacing. Only host routing fields distinguish an owed reply."""
+        if CALLBACK_ACTION_KEY in callback or callback.get("delivery_mode") == "passive":
+            return
+        from main_logic.role_runtime import settings
+
+        if not settings.enabled():
+            return
+        from main_logic.role_runtime.actions import capture
+
+        source = _callback_source(callback)
+        if source == "ambient":
+            limit_callback_freshness(callback)
+        callback[CALLBACK_ACTION_KEY] = capture(
+            self._host, "callback", source=source, scope="turn" if source == "ambient" else "role",
+        )
+
+    def callback_input_busy(self, callbacks) -> bool:
+        """Only observe speech here. The release filter already checked each ticket."""
+        if not any(CALLBACK_ACTION_KEY in cb for cb in callbacks):
+            return False
+        from main_logic.role_runtime.actions import user_input_idle
+
+        return not user_input_idle(self._host)
+
+    def callback_attempt(self, callbacks):
+        """One rendered batch owns one speech attempt. The queue owns coalescing.
+
+        Even when a fact survives the next turn, its current rendering does not.
+        A mixed prompt must still satisfy its most restrictive member.
+        """
+        sources = {cb[CALLBACK_ACTION_KEY].source for cb in callbacks if CALLBACK_ACTION_KEY in cb}
+        if not sources:
+            return None
+        from main_logic.role_runtime.actions import capture
+
+        source = "ambient" if "ambient" in sources else "reminder" if "reminder" in sources else "result"
+        return capture(self._host, "callback_speech", source=source, scope="turn")
 
     def _proactive_round_owned(self, round_id: str | None) -> bool:
         """Whether ``round_id`` still owns the proactive round; ``None`` opts out.

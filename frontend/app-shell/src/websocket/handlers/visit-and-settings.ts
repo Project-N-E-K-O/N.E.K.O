@@ -32,7 +32,7 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
             window.nekoBrowserPairing?.receive(response);
         },
 
-        // Multi-terminal input control; never sent to a single terminal.
+        // Input control plus the active connection's optional role-action scope.
         terminal_control(response) {
             if (window.nekoTerminalControl) window.nekoTerminalControl.receive(response);
             if (window.nekoTerminalControl?.isReadonly() || response.event === 'handover_pending') {
@@ -48,6 +48,10 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
         },
 
         // UI activity is independent of assistant turns, voice and tutorial state.
+        role_action_state(response) {
+            window.nekoActions?.receive(response.lanlan_name, response.quiet);
+        },
+
         reviewed_input_activity(response) {
             window.appProactive?.receiveReviewedInputActivity?.(response);
         },

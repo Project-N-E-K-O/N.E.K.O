@@ -44,6 +44,7 @@ from main_logic.proactive_delivery import (
     PASSIVE_MEDIA_MAX_RETRIES,
     PASSIVE_MEDIA_RETRY_KEY,
     PASSIVE_MEDIA_TRANSIENT_KEY,
+    CALLBACK_ACTION_KEY,
     CALLBACK_EXPIRES_AT_KEY,
     DELIVERY_ACK_FUTURE_KEY,
     DELIVERY_RETRACTED_KEY,
@@ -798,7 +799,13 @@ class ProactiveMixin:
             if not isinstance(callback, dict):
                 deliverable.append(callback)
                 continue
-            if callback_is_expired(callback):
+            action = callback.get(CALLBACK_ACTION_KEY)
+            if callback_is_expired(callback) or (
+                action is not None and (
+                    (action.owner is not None and action.owner.manager is not self)
+                    or not action.allowed()
+                )
+            ):
                 callback[DELIVERY_RETRACTED_KEY] = True
             elif callback.get("context_type") == "toolkit":
                 # A builtin follow-up notice is stale once the user spoke
@@ -876,6 +883,11 @@ class ProactiveMixin:
             and not extra.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
         ]
         self.filter_deliverable_callbacks(extras)
+        # A reconnect moves outstanding cues straight from pacing to pending,
+        # bypassing _deliver_proactive_batch. Apply the same terminal-result
+        # rule after stale cues are gone and before either transport claims.
+        if any(CALLBACK_ACTION_KEY in cb and cb.get("channel") == "user_plugin" for cb in callbacks):
+            self._drop_receipts_shadowed_by_terminal_result([])
 
     async def trigger_agent_callbacks(self) -> bool:
         """Deliver the pending proactive callbacks on the current session."""
@@ -2010,6 +2022,7 @@ class ProactiveMixin:
                         self, callback, mode="auto"
                     )
                     return
+            ProactiveDeliveryCoordinator.for_manager(self).bind_callback_action(callback)
             self.pending_agent_callbacks.append(callback)
             if not is_passive:
                 extra_entry = {
@@ -2029,6 +2042,8 @@ class ProactiveMixin:
                     "source_name": source_name,
                     "error_message": error_message,
                 }
+                if CALLBACK_ACTION_KEY in callback:
+                    extra_entry[CALLBACK_ACTION_KEY] = callback[CALLBACK_ACTION_KEY]
                 if callback.get("channel") == "task_agent":
                     extra_entry["channel"] = "task_agent"
                 if callback.get("context_type") == "toolkit":
