@@ -68,6 +68,13 @@ it('leaves code blocks and tables to the open chat', async () => {
   expect(show(table)).toBe("It's in the chat");
   // What she says may differ from what the bubble in the chat shows; the same goes for it.
   expect(show('正文', { spokenStreamText: '念的。\n```js\nx\n```\n摘要。' })).toBe('念的。\n\n摘要。');
+  // A turn may be several messages: the sentence is for one without any words, and comes once.
+  const turn = (...texts: string[]) => {
+    ui.rerender(<MinimizedChatMessageReport messages={texts.map((text, i) => reply(`t${i}`, `turn-${texts.join()}`, text))} onChange={onChange} />);
+    return last();
+  };
+  expect(turn('我查一下。', table)).toBe('我查一下。');
+  expect(turn(table, table)).toBe("It's in the chat");
   // While it is still arriving, a row that may become a table is not shown yet.
   expect(show('两个都行。\n| 甲 | 乙 |', { status: 'streaming' })).toBe('两个都行。');
   expect(show('两个都行。\n| 甲 | 乙 | ')).toBe('两个都行。\n| 甲 | 乙 |');

@@ -4027,12 +4027,13 @@ test('what could still have become a table is decided when that part of the repl
 });
 
 test('a long reply that switches to a spoken summary inside a code block or a table: the summary is her words', () => {
-    for (const [body, block] of [['```js\nconst a = 1;', 'code'], ['| 甲 | 乙 |\n|---|---|\n| 1 | 2，', 'table'], ['| 甲 | 乙，', '']]) {
+    for (const [body, block] of [['```js\nconst a = 1;', 'code'], ['| 甲 | 乙 |\n|---|---|\n| 1 | 2，', 'table'], ['| 甲 | 乙，', ''],
+        ['````md\n```js\nx\n```', 'code'], ['~~~\nconst a = 1;', 'code']]) {
         const h = createPipelineHarness();
         const pipeline = h.window.AssistantTurnPipeline;
         pipeline.beginTurn({ turnId: 'turn-cut' });
         h.window.appendMessage(`写好了。\n${body}`, 'gemini', true, { turn_id: 'turn-cut' });
-        h.window.appendMessage('\nconst b = 2;\n```\n', 'gemini', false, { turn_id: 'turn-cut', tts_enabled: false });
+        h.window.appendMessage('\nconst b = 2;\n', 'gemini', false, { turn_id: 'turn-cut', tts_enabled: false });
         h.window.appendMessage('它先算 a，', 'gemini', false, { turn_id: 'turn-cut', ui_enabled: false, tts_enabled: true, tts_cutover: true });
         h.window.appendMessage('再算 b。', 'gemini', false, { turn_id: 'turn-cut', ui_enabled: false, tts_enabled: true });
         const cut = block ? '' : ` ${body}`;

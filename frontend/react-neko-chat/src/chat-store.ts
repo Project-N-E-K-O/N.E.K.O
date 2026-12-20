@@ -87,7 +87,7 @@ export function applyChatCaptionUpdate(
       const segText = seg.text ? normalizeCompactCaptionText(String(seg.text)) : '';
       if (!segText) continue;
       const segId = seg.segmentId ? String(seg.segmentId) : `legacy-segment-${normalizedSegments.length}`;
-      normalizedSegments.push(Object.freeze({ segmentId: segId, text: segText, pauses: seg.pauses }));
+      normalizedSegments.push(Object.freeze({ segmentId: segId, text: segText, pauses: freezePauses(seg.pauses) }));
     }
     if (normalizedSegments.length === 0) {
       return null;
@@ -140,10 +140,11 @@ export function applyChatCaptionUpdate(
   if (!text) {
     return null;
   }
+  const pauses = freezePauses(update.pauses);
 
   if (!current || current.turnId !== turnId) {
     const segmentId = explicitSegmentId || 'legacy-segment-0';
-    const initialSegments = Object.freeze([Object.freeze({ segmentId, text, pauses: update.pauses })]);
+    const initialSegments = Object.freeze([Object.freeze({ segmentId, text, pauses })]);
     return Object.freeze({
       turnId,
       segmentId,
@@ -177,10 +178,10 @@ export function applyChatCaptionUpdate(
     existingSegmentIndex >= 0
       ? currentSegments.map((segment, index) => (
         index === existingSegmentIndex
-          ? Object.freeze({ segmentId, text, pauses: update.pauses })
+          ? Object.freeze({ segmentId, text, pauses })
           : segment
       ))
-      : currentSegments.concat(Object.freeze({ segmentId, text, pauses: update.pauses })),
+      : currentSegments.concat(Object.freeze({ segmentId, text, pauses })),
   );
   const nextText = normalizeCompactCaptionText(nextSegments.map(segment => segment.text).join(' '));
   const isTurnEnded = isEnded ? Boolean(update.isTurnEnded || current.isTurnEnded) : false;
@@ -203,6 +204,10 @@ export function captionPauses(segments: readonly ChatCaptionSegment[] | undefine
     before += text.length + 1;
     return (pauses ?? []).map(({ at, spoken }) => ({ at: start + at, spoken }));
   });
+}
+
+function freezePauses(pauses: readonly CaptionPause[] | undefined): readonly CaptionPause[] | undefined {
+  return pauses && Object.freeze(pauses.map(({ at, spoken }) => Object.freeze({ at, spoken })));
 }
 
 export interface ChatSurfaceSlice {

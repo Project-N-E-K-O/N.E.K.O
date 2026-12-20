@@ -398,18 +398,6 @@ class MirrorSpeechStream:
         await mgr._interrupt_mirror_stream(self._speech_id)
 
 
-def _end_code_block_before_summary(mgr, speech_id: str | None, summary: str) -> str:
-    """The summary as the TTS should get it: after a closing fence if the reply was cut inside a code block.
-
-    Code is not spoken, so without the fence the summary would be dropped as
-    more of the code. The fence is part of the chunk because buffered and
-    replayed chunks go through the stripper again. Read under ``tts_cache_lock``.
-    """
-    chunks = [*getattr(mgr, "_tts_replay_chunks", ()), *getattr(mgr, "tts_pending_chunks", ())]
-    said = "".join(text for sid, text in chunks if sid == speech_id)
-    return f"\n```\n{summary}" if said.count("```") % 2 else summary
-
-
 class TurnMixin:
     """Conversation turn pipeline methods (see module docstring)."""
 
@@ -453,6 +441,17 @@ class TurnMixin:
         self._tts_retry_waiting_for_text = None
         reset_manager_tts_done(self)
         self._tts_replay_done = False
+
+    def _end_code_block_before_summary(self, speech_id: str | None, summary: str) -> str:
+        """The summary as the TTS should get it: after a closing fence if the reply was cut inside a code block.
+
+        Code is not spoken, so without the fence the summary would be dropped as
+        more of the code. The fence is part of the chunk because buffered and
+        replayed chunks go through the stripper again. Read under ``tts_cache_lock``.
+        """
+        chunks = [*getattr(self, "_tts_replay_chunks", ()), *getattr(self, "tts_pending_chunks", ())]
+        said = "".join(text for sid, text in chunks if sid == speech_id)
+        return f"\n```\n{summary}" if said.count("```") % 2 else summary
 
     async def handle_new_message(
         self, *, still_owned: Callable[[], bool] | None = None, asr_turn: _CoreMultimodalTurnRecord | None = None,
@@ -794,7 +793,7 @@ class TurnMixin:
                 spoken_turn_id = input_sid
                 TurnMixin._begin_retry_audio_locked(self, input_sid, text)
                 tts_text = (
-                    _end_code_block_before_summary(self, input_sid, text)
+                    TurnMixin._end_code_block_before_summary(self, input_sid, text)
                     if tts_cutover
                     else text
                 )

@@ -8,6 +8,7 @@ interface ChatTextUtils {
     normalizeGeminiText(s?: string | null): string;
     looksLikeStructuredRichText(text?: string | null): boolean;
     splitCaptionParts(text?: string | null): CaptionPart[];
+    endOpenBlock(text?: string | null): string;
     captionLine(parts: CaptionPart[], note: string): { text: string; pauses: CaptionPause[] };
 }
 
@@ -76,8 +77,14 @@ export function init(): void {
      * 后面再来字，没有标 held 的几截只会往后长，不会变。
      */
     function splitCaptionParts(text?: string | null): CaptionPart[] {
+        return scanBlocks(text).parts;
+    }
+
+    // openFence：全文停在一个还没收尾的代码块里时，它的开头用的是哪几个记号
+    function scanBlocks(text?: string | null): { parts: CaptionPart[]; openFence: string } {
         const s = normalizeGeminiText(text);
         const parts: CaptionPart[] = [];
+        let openFence = '';
         const lines = s.split('\n');
         const starts: number[] = [];
         lines.reduce((at, line) => (starts.push(at), at + line.length + 1), 0);
@@ -110,6 +117,7 @@ export function init(): void {
                 let end = i + 1;
                 while (end <= lastLine && !close.test(lines[end])) end += 1;
                 const last = Math.min(end, lastLine);
+                if (end > lastLine) openFence = mark;
                 pushBlock('code', fence ? starts[i] : inside, lineEnd(last), 0);      // 代码她不念
                 i = last;
                 continue;
@@ -139,7 +147,20 @@ export function init(): void {
             if (i === lastLine && line.trim() && FENCE_MAYBE.test(line)) sure = Math.min(sure, starts[i]);
         }
         pushText(s.length);
-        return parts;
+        return { parts, openFence };
+    }
+
+    /**
+     * 长回复说到一半换成念摘要：前面可能断在代码块或表格中间，先收尾，后面接的话才不会被当成它的一部分。
+     * 收尾要用和开头一样的记号，四个反引号开的头三个关不上。
+     */
+    function endOpenBlock(text?: string | null): string {
+        const s = normalizeGeminiText(text);
+        const { parts, openFence } = scanBlocks(s);
+        const last = parts[parts.length - 1];
+        if (openFence) return `${s}\n${openFence}\n`;
+        if (last && (last.block || last.held)) return `${s}\n\n`;
+        return s && !/\s$/.test(s) ? `${s} ` : s;
     }
 
     /**
@@ -166,5 +187,6 @@ export function init(): void {
     host.appChatTextUtils.normalizeGeminiText = normalizeGeminiText;
     host.appChatTextUtils.looksLikeStructuredRichText = looksLikeStructuredRichText;
     host.appChatTextUtils.splitCaptionParts = splitCaptionParts;
+    host.appChatTextUtils.endOpenBlock = endOpenBlock;
     host.appChatTextUtils.captionLine = captionLine;
 }

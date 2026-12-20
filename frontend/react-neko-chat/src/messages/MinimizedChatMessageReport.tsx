@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useChatScreenVisibility } from './ChatScreenVisibility';
-import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, spokenWords } from './messagePreview';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, joinTurn, spokenWords } from './messagePreview';
 import type { ChatMessage } from '../message-schema';
 
 type PreviewMessage = { key: string; text: string };
@@ -48,7 +48,7 @@ function getLatestReply(messages: ChatMessage[], isMessageHidden: (message: Chat
     parts.push(text);
     if (!turnId) break;
   }
-  return key ? { key, text: parts.reverse().join('\n') } : null;
+  return key ? { key, text: joinTurn(parts.reverse(), '\n') } : null;
 }
 
 export function MinimizedChatMessageReport({ messages, onChange }: {

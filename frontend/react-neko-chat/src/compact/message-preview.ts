@@ -1,4 +1,4 @@
-import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, spokenWords } from '../messages/messagePreview';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, joinTurn, spokenWords } from '../messages/messagePreview';
 import { type CaptionPause, normalizeCompactCaptionText } from '../chat-store';
 import type { ChatMessage } from '../message-schema';
 
@@ -129,7 +129,7 @@ export function getCompactMessagePreview(messages: ChatMessage[]): CompactMessag
       turnTexts.push(text);
       turnAuthor = message.author || turnAuthor;
     }
-    const turnText = normalizeCompactPreviewText(turnTexts.join(' '));
+    const turnText = normalizeCompactPreviewText(joinTurn(turnTexts, ' '));
     if (turnText) {
       return {
         messageId: turnMessageId || 'assistant-streaming',

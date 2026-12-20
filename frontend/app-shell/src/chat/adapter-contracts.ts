@@ -491,6 +491,7 @@ export interface AdapterWindow extends MasterNames, Partial<LegacyTurnFields>,
     appChatTextUtils: {
         looksLikeStructuredRichText(text: string): boolean;
         splitCaptionParts?(text: string): CaptionPart[];
+        endOpenBlock?(text: string): string;
         captionLine?(parts: CaptionPart[], note: string): { text: string; pauses: CaptionPause[] };
     };
     appMutedLipSync?: { appendText(text: string, turnId: string, newSegment: boolean): void };

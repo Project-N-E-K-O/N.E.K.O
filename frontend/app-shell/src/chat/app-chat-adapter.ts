@@ -1239,13 +1239,10 @@ export function init(): void {
         return line(parts, spokeBefore ? '' : (window.t && window.t('chat.writtenInChat')) || '');
     }
 
-    // 长回复说到一半换成念摘要：前面可能断在代码块或表格中间，先收尾，摘要才不会被当成它的一部分
+    // 长回复说到一半换成念摘要：摘要接在前面的话后面
     function _endSpokenPrefix(spoken: string) {
-        var last = _splitCaption(spoken).pop();
-        if (last && (last.block || last.held)) {
-            var after = _splitCaption(spoken + '\n\n.').pop();
-            return spoken + (after && after.block ? '\n```\n' : '\n\n');
-        }
+        var endOpenBlock = window.appChatTextUtils && window.appChatTextUtils.endOpenBlock;
+        if (typeof endOpenBlock === 'function') return endOpenBlock(spoken);
         return spoken && !/\s$/.test(spoken) ? spoken + ' ' : spoken;
     }
 
