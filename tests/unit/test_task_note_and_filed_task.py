@@ -288,6 +288,22 @@ async def test_only_the_last_few_turns_stay_nameable_but_records_stay():
     assert sum(bool(calls) for _role, _said, calls in shown) == 2
 
 
+@pytest.mark.parametrize("ending", ["repetition", "close"])
+async def test_a_history_that_is_gone_is_not_kept_alive_by_its_turns(ending):
+    manager = _manager(_session("好，这就调。", "好，这就调。", "好，这就调。"))
+    session = manager.session
+    if ending == "repetition":
+        for _ in range(3):
+            await _say(manager, "音量调小点")
+    else:
+        await _say(manager, "音量调小点")
+        assert session._spoken_turns()
+        session.llm = None
+        await session.close()
+    assert not any(isinstance(message, HumanMessage) for message in session._conversation_history)
+    assert session._spoken_turns() == []
+
+
 # ---- Gemini wants its calls signed -------------------------------------------
 
 

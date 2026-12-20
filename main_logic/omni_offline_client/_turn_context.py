@@ -711,7 +711,9 @@ class _TurnContextMixin:
                 turn.anchor = new
 
     def _clear_turn_context_memory_state(self) -> None:
-        """Drop session memory cooldowns and active recall exclusions."""
+        """Drop session memory cooldowns, active recall exclusions and the
+        turns kept for ``record_filed_task``: the history they refer to is gone."""
+        self._spoken_turns().clear()
         self._memory_cooldown_entries().clear()
         self._recalled_memory_entries().clear()
         self._turn_context_settled_turns = 0

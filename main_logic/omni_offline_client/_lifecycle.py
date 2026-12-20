@@ -1892,6 +1892,7 @@ class _LifecycleMixin:
         # client.
         self._cancel_response_generation()
         self._conversation_history = []
+        self._spoken_turns().clear()
         self._pending_images.clear()
         self.set_proactive_screenshot(None)
         if self.llm:
