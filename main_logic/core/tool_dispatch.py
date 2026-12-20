@@ -792,8 +792,8 @@ class ToolDispatchCoordinator(SessionCollaborator):
                             host._make_tool_call_handler(sess)
                         )
                     if getattr(sess, "_is_openai_live", False) is True:
-                        if defs and raise_on_failure:
-                            errors.append(f"{role}: registered locally, GPT-Live supports read-only delegation only")
+                        # No remote tool surface. A local removal or built-in
+                        # refresh has nothing to publish to this transport.
                         continue
                     if isinstance(sess, bridge.OmniRealtimeClient) and sess.ws is not None:
                         await sess.apply_tools_to_session()

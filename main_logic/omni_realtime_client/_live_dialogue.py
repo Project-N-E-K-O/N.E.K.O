@@ -234,13 +234,13 @@ class LiveDialogue:
         ):
             self.client._close_realtime_conversation_observation(status)
 
-    async def audio(self, pcm: bytes):
+    async def audio(self, pcm: bytes) -> bool:
         if self.muted or not pcm or len(pcm) % 2 or not self.current():
-            return
+            return False
         if not any(pcm):
-            return
+            return False
         if not await self._open_reply():
-            return
+            return False
         self.has_audio = True
         self.play_until = max(self.clock(), self.play_until) + len(pcm) / 48000
         self._touch()
@@ -248,6 +248,7 @@ class LiveDialogue:
         if self.client.on_audio_delta:
             sent = await self.client.on_audio_delta(pcm)
             return self.client._native_audio and sent is True
+        return False
 
     def delegation_ready(self, offset):
         """A later request may precede its own transcript. Never clear

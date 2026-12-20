@@ -1021,15 +1021,15 @@ class TtsPipelineCoordinator(SessionCollaborator):
                 # Any intervening marker breaks the association. Never infer
                 # receipt from the host's mutable current_speech_id.
                 if raw_delivery is not None and isinstance(data, tuple):
-                    owner, expected_sid = raw_delivery
+                    owner, receipt = raw_delivery
                     raw_delivery = None
                     if (
                         owner is getattr(host, "session", None)
                         and ((len(data) == 3 and data[0] == "__tts_sentence_done__")
                              or (len(data) == 2 and data[0] == "__audio_done__"))
-                        and data[1] == expected_sid
+                        and data[1] == receipt[0]
                     ):
-                        owner.confirm_tts_audio(expected_sid)
+                        owner.confirm_tts_audio(receipt)
 
                 # Handle the sentinel pushed on cancellation to wake leaked threads. The same handler
                 # never continues after cancel (CancelledError re-raised); this only lets
@@ -1447,16 +1447,16 @@ class TtsPipelineCoordinator(SessionCollaborator):
                 logger.debug(f"🎧 handler dequeued audio: {size}, qsize≈{q.qsize()}")
                 implicit_speech_id = str(getattr(host, "current_speech_id", "") or "")
                 owner = getattr(host, "session", None)
-                expected_sid = getattr(owner, "pending_tts_speech_id", None)
+                receipt = getattr(owner, "pending_tts_receipt", None)
                 sent = await host.send_speech(data)
                 if not host._tts_runtime_is_current(runtime):
                     return
                 if sent:
                     if (sent is True and isinstance(data, (bytes, bytearray)) and data
-                            and isinstance(expected_sid, str) and expected_sid
+                            and isinstance(receipt, tuple)
                             and owner is getattr(host, "session", None)
-                            and expected_sid == owner.pending_tts_speech_id):
-                        raw_delivery = (owner, expected_sid)
+                            and receipt == owner.pending_tts_receipt):
+                        raw_delivery = (owner, receipt)
                     bridge.GAME_SPEECH_AUDIO_CACHE.append_unscoped_capture(
                         host, implicit_speech_id, data
                     )

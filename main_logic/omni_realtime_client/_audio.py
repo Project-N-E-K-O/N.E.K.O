@@ -27,16 +27,18 @@ from ._transport_contract import resolve_realtime_transport_adapter
 
 class _AudioMixin:
     @property
-    def pending_tts_speech_id(self) -> str | None:
-        """The notice already awaiting TTS, independent of the host's current turn."""
+    def pending_tts_receipt(self) -> tuple[str, object] | None:
+        """Snapshot the notice before writing. A continuous turn can reuse its speech id."""
         if getattr(self, "_is_openai_live", False) is True and self.ws is not None:
-            return self.ws.updates.tts_sid
+            updates = self.ws.updates
+            if updates.tts_sid and updates.notice is not None and not updates.notice.done():
+                return updates.tts_sid, updates.notice
         return None
 
-    def confirm_tts_audio(self, speech_id: str) -> None:
-        """Called after the host sends a synthesized frame for a known turn."""
+    def confirm_tts_audio(self, receipt: tuple[str, object]) -> None:
+        """Only the notice that owned this frame can accept its receipt."""
         if getattr(self, "_is_openai_live", False) is True and self.ws is not None:
-            self.ws.updates.confirm_tts_audio(speech_id)
+            self.ws.updates.confirm_tts_audio(*receipt)
 
     def note_pcm16_ingress_activity(self, pcm16: bytes) -> bool:
         """Publish loud validated PCM16 activity for proactive arbitration.

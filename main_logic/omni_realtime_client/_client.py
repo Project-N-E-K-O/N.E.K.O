@@ -518,6 +518,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Live can submit silent context only once the socket exists. Gemini
         # SDKs without passive updates cannot promise this on the next wake.
         self.supports_deferred_context = self._is_openai_live
+        self.pending_wake_summary = None
+        self.last_wake_summary_id = None
         self.supports_callback_media = not self._is_openai_live
         self.waiting_for_voice_activation = False
         self.on_live_delegation = None

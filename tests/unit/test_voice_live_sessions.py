@@ -668,7 +668,7 @@ async def test_live_reliable_callbacks_and_images_handoff_before_sending(monkeyp
         sent = list(sock.sent)
         with pytest.raises(NotImplementedError, match="per-response completion"):
             await client.inject_text_and_request_response(
-                "task done", on_completed=lambda: pytest.fail()
+                "task done", on_completed=pytest.fail
             )
         with pytest.raises(RuntimeError, match="VLM handoff"):
             await client.submit_multimodal_turn("image", "AQI=", turn_id="t")

@@ -88,6 +88,7 @@ class LiveUpdates:
         # Serialize that handover with the temporary control-frame reader.
         self.prime_lock = asyncio.Lock()
         self._context_ids = set()
+        self._disconnected = False
         self._context_done = None
         self.typed_id = None
         self.notice = None
@@ -107,16 +108,19 @@ class LiveUpdates:
         async with asyncio.timeout(_CONTEXT_TIMEOUT), self.prime_lock:
             self._context_done = asyncio.get_running_loop().create_future()
             try:
-                if not await self.submit(text, confirm=True):
-                    return False
-                if live.receiver is None:
+                submitted = await self.submit(text, confirm=True)
+                if submitted and live.receiver is None:
                     await live.read_prime_receipts(self._context_done)
-                return await self._context_done and live.current()
+                accepted = submitted and await self._context_done
+                if self._disconnected or not live.current():
+                    raise ConnectionError("Live disconnected during context delivery")
+                return accepted
             finally:
                 self._context_ids.clear()
                 self._context_done = None
 
     def disconnected(self):
+        self._disconnected = True
         self.finish()
         if self._context_done is not None and not self._context_done.done():
             self._context_done.set_result(False)
@@ -144,8 +148,13 @@ class LiveUpdates:
             if self._audio_turn == self._caption_turn:
                 self.finish(True)
 
-    def confirm_tts_audio(self, speech_id):
-        if speech_id and speech_id == self.tts_sid and self.live.current():
+    def confirm_tts_audio(self, speech_id, notice):
+        if (
+            notice is self.notice
+            and speech_id
+            and speech_id == self.tts_sid
+            and self.live.current()
+        ):
             self.finish(True)
 
     def finish(self, delivered=False):

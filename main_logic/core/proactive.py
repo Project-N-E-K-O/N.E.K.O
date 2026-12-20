@@ -1613,6 +1613,9 @@ class ProactiveMixin:
                     }
                     if events_before_text:
                         inject_kwargs["events_before_text"] = events_before_text
+                    if getattr(voice_sess, "_is_openai_live", False) is True:
+                        # Session teardown unbinds the manager before closing its socket.
+                        inject_kwargs["admission_check"] = lambda: self.session is voice_sess
                     await voice_sess.inject_text_and_request_response(
                         instruction,
                         **inject_kwargs,

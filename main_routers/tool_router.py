@@ -698,7 +698,9 @@ class _LedgerEntry:
 _remote_tool_ledger: Dict[Tuple[Optional[str], str], _LedgerEntry] = {}
 
 
-def _ledger_record(tool: ToolDefinition, role: Optional[str]) -> None:
+def _ledger_record(
+    tool: ToolDefinition, role: Optional[str], *, excluded: set[str] | None = None,
+) -> None:
     """Record an accepted registration, applying the registries' overwrite rules.
 
     A registry holds one definition per name, so a global registration
@@ -706,16 +708,26 @@ def _ledger_record(tool: ToolDefinition, role: Optional[str]) -> None:
     are gone), and a scoped registration replaces the global copy in that
     one role's registry.
     """
+    excluded = excluded or set()
     if role is None:
-        for key in [k for k in _remote_tool_ledger if k[0] is not None and k[1] == tool.name]:
-            del _remote_tool_ledger[key]
+        # A partial replacement must not erase a refused role's *previous*
+        # registration on rebuild. Split its former global copy out first.
+        previous = _remote_tool_ledger.get((None, tool.name))
+        if previous is not None:
+            for name in excluded - previous.excluded_roles:
+                _remote_tool_ledger.setdefault(
+                    (name, tool.name), _LedgerEntry(tool=previous.tool, role=name),
+                )
+        for key in list(_remote_tool_ledger):
+            if key[0] is not None and key[0] not in excluded and key[1] == tool.name:
+                del _remote_tool_ledger[key]
     else:
         shadowed_global = _remote_tool_ledger.get((None, tool.name))
         if shadowed_global is not None:
             shadowed_global.excluded_roles.add(role)
     key = (role, tool.name)
     _remote_tool_ledger.pop(key, None)
-    _remote_tool_ledger[key] = _LedgerEntry(tool=tool, role=role)
+    _remote_tool_ledger[key] = _LedgerEntry(tool=tool, role=role, excluded_roles=excluded)
 
 
 def _ledger_withdraw_refused(
@@ -865,13 +877,22 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
             "affected_roles": [], "failed_roles": conflicts,
         }
 
-    # Record ledger before registering targets: registry.register takes effect before wire sync, even if
-    # sync fails. Managers rebuilt mid-loop are outside targets and rely on
-    # ledger replay. With no managers, no registry changed, so record nothing.
+    # Decide the recipients before the first await and before touching either
+    # registry. The local built-in tool path never enters this endpoint.
+    refused_live = {
+        mgr.lanlan_name for mgr in targets
+        if getattr(getattr(mgr, "session", None), "_is_openai_live", False) is True
+    }
+    if refused_live:
+        targets = [mgr for mgr in targets if mgr.lanlan_name not in refused_live]
+    failed: List[Dict[str, str]] = [
+        {"role": name, "error": "GPT-Live cannot call plugin tools. Register again after switching sessions."}
+        for name in sorted(refused_live)
+    ]
+    # Reserve accepted registrations for managers rebuilt during wire sync.
     if targets:
-        _ledger_record(tool, req.role)
+        _ledger_record(tool, req.role, excluded=refused_live)
     affected: List[str] = []
-    failed: List[Dict[str, str]] = []
     ownership_refused: List[str] = []
     attempted = 0
     for mgr in targets:

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 
 from main_logic.voice_input.activation import ActivationState
 from ._shared import logger
@@ -39,6 +40,36 @@ def defer_live_start(host, session, instructions, *, native_audio):
     session._native_audio = native_audio
     session.waiting_for_voice_activation = True
     return True
+
+
+async def _connect_on_wake(session, current):
+    """Attach a valid Gemini summary to just this handshake, never to reconnects."""
+    original = session.instructions
+    summary = getattr(session, "pending_wake_summary", None)
+    async with AsyncExitStack() as stack:
+        instructions = original
+        if summary is not None:
+            key, text, guard = summary
+            try:
+                async with asyncio.timeout(0.25):
+                    allowed = await stack.enter_async_context(guard())
+            except TimeoutError:
+                allowed = False
+            if not current():
+                return False
+            if session.pending_wake_summary is summary:
+                session.pending_wake_summary = None
+                if allowed:
+                    # Never replay a billable setup when a handshake is ambiguous.
+                    session.last_wake_summary_id = key
+                    instructions = f"{original}\n{text}"
+        try:
+            await session.connect(instructions, native_audio=session._native_audio)
+        finally:
+            if instructions is not original:
+                # The SDK adapter normally saves its prompt on the client.
+                session.instructions = original
+        return current()
 
 
 async def resume_live(host, session, token):
@@ -72,20 +103,23 @@ async def resume_live(host, session, token):
             return False
         success = False
         try:
-            async with asyncio.timeout(host._native_activation_reconnect_timeout_s):
-                await session.connect(
-                    session.instructions, native_audio=session._native_audio
-                )
-                if not current():
+            async with asyncio.timeout(
+                host._native_activation_reconnect_timeout_s
+            ) as wake:
+                if not await _connect_on_wake(session, current):
                     return False
-                if not await host._restart_message_handler_after_session_reconnect(session):
+                if not await host._restart_message_handler_after_session_reconnect(
+                    session
+                ):
                     return False
                 if not current():
                     return False
                 if (
                     getattr(session, "supports_deferred_context", False) is True
                     and getattr(host, "pending_context_appends", None)
-                    and not await host._flush_context_at_voice_activation(current)
+                    and not await host._flush_context_at_voice_activation(
+                        current, deadline=wake.when()
+                    )
                 ):
                     return False
             session.waiting_for_voice_activation = False

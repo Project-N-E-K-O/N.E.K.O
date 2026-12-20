@@ -69,6 +69,10 @@ _LIVE_SHARE_FRAME_FIELD = "live_share"
 _CONTEXT_APPEND_DEDUP_TTL_SECONDS = 120.0
 _CONTEXT_APPEND_DEDUP_MAX_ENTRIES = 256
 _CONTEXT_APPEND_READY_FLUSH_MAX_PASSES = 8
+# Game observations are optional. Never let a game's receipt backlog consume
+# the time reserved for admitting the speaker's first PCM frame.
+_WAKE_GAME_SOURCES = frozenset({"game.realtime_context", "game.postgame"})
+_WAKE_GAME_SECONDS = 0.5
 _CONTEXT_APPEND_DEFAULT_MAX_TOKENS = 1000
 _CONTEXT_APPEND_SOURCE_MAX_TOKENS = {
     "game.icebreaker": 500,

@@ -9883,3 +9883,101 @@ async def test_live_standby_game_context_queued_without_voice_nudge(monkeypatch,
     for result in (context, summary):
         assert result["ok"] and result["context_queued"] and not result["context_injected"]
     assert not summary["nudge_scheduled"] and not mgr.voice_nudge_calls
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["realtime", "postgame"])
+@pytest.mark.parametrize("superseded", [False, True])
+async def test_waking_live_rechecks_queued_game_owner(monkeypatch, _fake_realtime, source, superseded):
+    from main_logic.core.context_append import ContextAppendMixin
+
+    class Manager(ContextAppendMixin, _FakeRealtimeManager):
+        pass
+
+    session = _fake_realtime(model_lower="gpt-live-1.2")
+    session.supports_deferred_context = True
+    session.waiting_for_voice_activation = True
+    mgr = Manager(session)
+    mgr.session_ready = True
+    mgr.lanlan_name = "Lan"
+    _gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
+    with reset_game_route_state():
+        state = gr_runtime._activate_game_route("example-game", "same-id", "Lan")
+        state["_sdk_route_instance_id"] = "first"
+        if source == "realtime":
+            result = await gr_runtime.game_realtime_context(
+                "example-game",
+                _FakeRequest({
+                    "lanlan_name": "Lan", "session_id": "same-id",
+                    "sdk_route_instance_id": "first", "source": "game_event",
+                    "currentState": {"phase": "active"},
+                    "pendingItems": [{"type": "game_event", "kind": "phase-changed"}],
+                }),
+            )
+        else:
+            state["game_route_active"] = False
+            result = await gr_runtime._deliver_postgame_to_realtime(
+                mgr,
+                {"game_type": "example-game", "session_id": "same-id", "lanlan_name": "Lan", "ended_at": "100"},
+                {"trigger_voice": True}, source_state=state,
+            )
+        assert result["context_queued"]
+        assert not session.prime_context_calls
+        if superseded:
+            replacement = gr_runtime._activate_game_route("example-game", "same-id", "Lan")
+            replacement["_sdk_route_instance_id"] = "second"
+        flushed = await mgr._flush_context_at_voice_activation(lambda: True)
+        assert flushed
+        assert len(session.prime_context_calls) == (0 if superseded else 1)
+        assert not mgr.pending_context_appends and not mgr.voice_nudge_calls
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("superseded", [True, False])
+async def test_gemini_standby_attaches_only_latest_summary_once(monkeypatch, _fake_realtime, superseded):
+    from unittest.mock import AsyncMock
+    from main_logic.core.live_activation import defer_live_start, resume_live
+    from tests.support.asr_fakes import _Runtime
+
+    host = _Runtime()
+    host.is_active = host.session_ready = host._voice_session_activation_required = True
+    host._asr_route_mode = "native"
+    host._restart_message_handler_after_session_reconnect = AsyncMock(return_value=True)
+    host.session = session = _fake_realtime(model_lower="gemini-live-1")
+    session._connection_generation = 1
+    session.supports_activation_standby = True
+    session.ws = None
+    starts = []
+
+    async def connect(instructions, native_audio):
+        starts.append(instructions)
+        session.instructions = instructions
+        session.ws = object()
+
+    session.connect = connect
+    session.close = AsyncMock()
+    deferred = defer_live_start(host, session, "persona", native_audio=True)
+    assert deferred
+    with reset_game_route_state():
+        source = {"lanlan_name": "Lan", "game_route_active": False}
+        for match in ["old-match", "new-match"]:
+            result = await gr_runtime._deliver_postgame_to_realtime(
+                host,
+                {"game_type": "soccer", "session_id": match, "lanlan_name": "Lan",
+                 "ended_at": "100", "summary": match},
+                {"trigger_voice": True}, source_state=source,
+            )
+            assert result["context_queued"] and not result["context_injected"]
+        assert not session.create_response_calls and not starts
+        source["_sdk_route_superseded"] = superseded
+        resumed = await resume_live(host, session, None)
+        assert resumed
+        assert ("new-match" in starts[0]) == (not superseded)
+        assert "old-match" not in starts[0] and session.instructions == "persona"
+        session.ws = None
+        session.waiting_for_voice_activation = True
+        resumed = await resume_live(host, session, None)
+        assert resumed
+        assert starts[1] == "persona" and not session.create_response_calls
