@@ -728,45 +728,103 @@ describe('compact speech and captions', () => {
     }
   });
 
+  const sendCaption = (turnId: string, text: string) => window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+    detail: { turnId, segmentId: `${turnId}:segment:1`, text },
+  }));
+  const sendPlayback = (turnId: string, active: boolean) => window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
+    detail: {
+      active,
+      turnId,
+      playbackTurnId: turnId,
+      audioContextTime: active ? 0 : 1,
+      playbackStartAudioTime: 0,
+      playbackEndAudioTime: 1,
+      updatedAt: Date.now(),
+    },
+  }));
+
   it('paces text that arrives after the voice has stopped instead of jumping over the pause', async () => {
     vi.useFakeTimers();
     const turnId = 'compact-caption-after-voice';
     const firstPart = '前半句已经念完了。';
     const fullText = `${firstPart}停了好一会儿，后半句才接着来，应该照样一个字一个字地露出来。`;
-    const sendCaption = (text: string) => window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-      detail: { turnId, segmentId: `${turnId}:segment:1`, text },
-    }));
-    const sendPlayback = (active: boolean) => window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-      detail: {
-        active,
-        turnId,
-        playbackTurnId: turnId,
-        audioContextTime: active ? 0 : 1,
-        playbackStartAudioTime: 0,
-        playbackEndAudioTime: 1,
-        updatedAt: Date.now(),
-      },
-    }));
     try {
       const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
       const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
       act(() => {
         window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
-        sendCaption(firstPart);
-        sendPlayback(true);
+        sendCaption(turnId, firstPart);
+        sendPlayback(turnId, true);
       });
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       expect(visible().length).toBeLessThan(firstPart.length);
       // 声音停了：已经到的字一次露完
-      act(() => sendPlayback(false));
+      act(() => { sendPlayback(turnId, false); });
       await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
       expect(visible()).toBe(firstPart);
 
-      act(() => sendCaption(fullText));
+      act(() => { sendCaption(turnId, fullText); });
       await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
       const revealed = visible().length - firstPart.length;
       expect(revealed).toBeGreaterThanOrEqual(7);
       expect(revealed).toBeLessThanOrEqual(8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows everything at once when the voice stops while the chat is folded, even if it had started by itself', async () => {
+    vi.useFakeTimers();
+    const turnId = 'compact-folded-voice';
+    try {
+      const { container, rerender } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        sendCaption(turnId, DENSE_CAPTION);
+      });
+      rerender(<App chatSurfaceMode="minimized" composerHidden messages={[]} />);
+      // 声音来得晚，过了 700 毫秒先自己走；声音来了以后改由声音带着
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      act(() => { sendPlayback(turnId, true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      act(() => { sendPlayback(turnId, false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      rerender(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      expect(container.querySelector('.compact-chat-capsule-text')?.textContent).toBe(DENSE_CAPTION);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows what had arrived when the voice stops, even if more text or the settlement lands before the next frame', async () => {
+    vi.useFakeTimers();
+    const before = DENSE_CAPTION.slice(0, 60);
+    try {
+      for (const next of ['text', 'settled'] as const) {
+        const turnId = `compact-stop-then-${next}`;
+        const { container, unmount } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+        const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+        act(() => {
+          window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+          sendCaption(turnId, before);
+          sendPlayback(turnId, true);
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(visible().length).toBeLessThanOrEqual(8);
+        act(() => {
+          sendPlayback(turnId, false);
+          if (next === 'text') sendCaption(turnId, DENSE_CAPTION.slice(0, 120));
+          else window.dispatchEvent(new CustomEvent('neko-assistant-turn-ending', { detail: { turnId, source: 'test' } }));
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+        expect(visible()).toBe(before);
+        // 停了以后才来的字照样一个一个露
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        const after = visible().length - before.length;
+        expect(after).toBeGreaterThanOrEqual(next === 'text' ? 7 : 0);
+        expect(after).toBeLessThanOrEqual(next === 'text' ? 8 : 0);
+        unmount();
+      }
     } finally {
       vi.useRealTimers();
     }

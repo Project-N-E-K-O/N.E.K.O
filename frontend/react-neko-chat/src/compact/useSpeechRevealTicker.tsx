@@ -164,11 +164,6 @@ export function useSpeechRevealTicker({
   }, [compactSpeechVisibleLength]);
 
   useEffect(() => {
-    compactMessagePreviewRef.current = compactMessagePreview;
-    compactPreviewTextLengthRef.current = compactPreviewText.length;
-  }, [compactMessagePreview, compactPreviewText.length]);
-
-  useEffect(() => {
     if (!compactMessagePreview && compactPreservedSpeechActive) {
       return;
     }
@@ -194,14 +189,26 @@ export function useSpeechRevealTicker({
       // dozen milliseconds while one character takes 125ms, so anything reset
       // here would never get far enough to show a character: keep the pace, the
       // partial character and the pending fallback timer as they are.
-      const visibleLength = compactSpeechVisibleLengthRef.current;
-      if (visibleLength > compactPreviewText.length) {
-        compactSpeechVisibleLengthRef.current = compactPreviewText.length;
-        setCompactSpeechVisibleLength(compactPreviewText.length);
-      }
       const playbackState = speechPlaybackStateRef.current;
       const playbackActive = !!playbackState?.active
         && isSpeechPlaybackStateForCompactPreview(playbackState, compactMessagePreview);
+      // The voice may have stopped without a frame in between: what had arrived
+      // by then is still shown at once, only the text after it is paced.
+      const voiceJustFinished = !playbackActive
+        && compactSpeechPlaybackStartedRef.current
+        && !compactSpeechFallbackRevealRef.current;
+      const visibleLength = Math.min(compactPreviewText.length, Math.max(
+        compactSpeechVisibleLengthRef.current,
+        voiceJustFinished ? compactPreviewTextLengthRef.current : 0,
+      ));
+      if (visibleLength !== compactSpeechVisibleLengthRef.current) {
+        compactSpeechVisibleLengthRef.current = visibleLength;
+        setCompactSpeechVisibleLength(visibleLength);
+      }
+      if (voiceJustFinished) {
+        compactSpeechRevealCarryRef.current = 0;
+        compactSpeechLastFrameTimeRef.current = 0;
+      }
       // Text that arrives after the voice has stopped walks on by itself; the
       // finished playback must not snap it to full. Before anything has been
       // shown, the bubble is still waiting for its voice or the fallback timer.
@@ -246,6 +253,12 @@ export function useSpeechRevealTicker({
     compactPreservedSpeechActive,
     compactPreviewIsStreaming,
   ]);
+
+  // After the effect above: it still needs the length from before this update.
+  useEffect(() => {
+    compactMessagePreviewRef.current = compactMessagePreview;
+    compactPreviewTextLengthRef.current = compactPreviewText.length;
+  }, [compactMessagePreview, compactPreviewText.length]);
 
   useEffect(() => {
     if (!compactPreviewIsStreaming) {
@@ -429,6 +442,12 @@ export function useSpeechRevealTicker({
       }
       if (speechHasStarted) {
         compactSpeechPlaybackStartedRef.current = true;
+        // The voice leads from here, so its end finishes the caption. While the
+        // chat is folded this is the only place that notices it has started.
+        if (fallbackReveal) {
+          compactSpeechFallbackRevealRef.current = false;
+          setCompactSpeechFallbackRevealActive(false);
+        }
       }
 
       if (compactSpeechLastFrameTimeRef.current <= 0) {
