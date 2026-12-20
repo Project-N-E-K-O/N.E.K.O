@@ -224,7 +224,7 @@
   outline-offset: 2px;
 }
 
-/* ── 紧凑工具栏插件贴纸（与插件管理 PluginCardMotif 共用 30 款目录，纯变量双态切换） ── */
+/* ── 紧凑工具栏插件贴纸（与插件管理 PluginCardMotif 共用同一份目录，纯变量双态切换） ── */
 .compact-chat-surface-shell > .compact-tool-hang .compact-tool-custom-art {
   display: grid;
   place-items: center;

@@ -11,6 +11,7 @@ import {
   BUILTIN_PLUGIN_MOTIFS,
   PLUGIN_CARD_MOTIFS,
   PLUGIN_CARD_PAPERCUT_MOTIFS,
+  STAR_MAP_MOTIFS,
   resolvePluginCardMotif,
 } from '../../../../shared/plugin-motifs'
 
@@ -21,7 +22,7 @@ type StickersApi = {
   ids: string[]
   has: (id: string) => boolean
   resolve: (key: string) => string
-  data: { line: unknown[]; cut: Record<string, unknown>; builtin: Record<string, string> }
+  data: { line: unknown[]; starMap: unknown[]; cut: Record<string, unknown>; builtin: Record<string, string> }
 }
 
 function loadStickers(): StickersApi {
@@ -43,7 +44,8 @@ describe('static/neko-stickers.js 和共享贴纸数据同步', () => {
     PLUGIN_CARD_MOTIFS.forEach((spec, i) => {
       expect(data.line[i], `${HINT}（细线版第 ${i} 款 ${spec.id}）`).toStrictEqual(plain(spec))
     })
-    expect(plain(api.ids), HINT).toStrictEqual(PLUGIN_CARD_MOTIFS.map((s) => s.id))
+    expect(data.starMap, `${HINT}（星图专用的几款）`).toStrictEqual(plain(STAR_MAP_MOTIFS))
+    expect(plain(api.ids), HINT).toStrictEqual([...PLUGIN_CARD_MOTIFS, ...STAR_MAP_MOTIFS].map((s) => s.id))
   })
 
   it('剪纸版逐款一致', () => {
@@ -67,6 +69,14 @@ describe('static/neko-stickers.js 和共享贴纸数据同步', () => {
     }
     for (const key of ['neko_live', 'catgirl_games', 'rvc_voice', 'settings', 'memory-browser', '声音克隆', '', 'x']) {
       expect(api.resolve(key), `「${key}」`).toBe(resolvePluginCardMotif(key).id)
+    }
+    for (let i = 0; i < 400; i += 1) {
+      const key = `community_plugin_${i}`
+      expect(api.resolve(key), key).toBe(resolvePluginCardMotif(key).id)
+    }
+    for (const { id } of STAR_MAP_MOTIFS) {
+      expect(api.has(id)).toBe(true)
+      expect(api.resolve(id)).toBe(id)
     }
     expect(api.has('not-a-sticker')).toBe(false)
   })
