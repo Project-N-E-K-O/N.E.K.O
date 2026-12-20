@@ -387,6 +387,13 @@ def test_markdown_a_fresh_stripper_goes_on_where_another_stopped(text):
         assert all("x" not in out and "y" not in out for out in rest), text[:cut]
 
 
+def test_markdown_held_fence_does_not_repeat_the_list_number_that_went_out_before_it():
+    s = TtsMarkdownStripper()
+    assert s.feed("好了。\n1") == "好了。\n1"
+    assert s.feed(". ~~~py") == ""
+    assert s.held == "\n~~~py"
+
+
 def test_markdown_code_block_that_never_closes_is_not_spoken():
     s = TtsMarkdownStripper()
     assert _feed_chunks(s, ["写好了。\n```js\n", "const a = 1;"]).strip() == "写好了。"
