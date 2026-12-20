@@ -68,7 +68,9 @@ def _parse(raw: bytes) -> dict:
             raise ValueError("invalid image encoding")
         normalize_png(_png_bytes(data_url))
     image_id = record.get("image_id")
-    if (image_id is None) != (data_url is None) or (image_id and not _REVISION_RE.fullmatch(image_id)):
+    if data_url is None:
+        image_id = None
+    elif not isinstance(image_id, str) or not _REVISION_RE.fullmatch(image_id):
         raise ValueError("invalid image id")
     choice = record.get("choice")
     # A preset retired by a later version, or a custom choice without its picture, falls back to the default look.

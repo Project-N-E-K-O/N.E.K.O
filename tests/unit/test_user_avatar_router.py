@@ -187,6 +187,17 @@ def test_damaged_record_reads_as_unset_and_can_be_replaced(backend, raw):
     assert backend.client.get(URL).json()["choice"] == "cartoon-girl"
 
 
+@pytest.mark.parametrize("image_id", [[], "", 0, None, "../x"])
+def test_picture_without_a_usable_id_reads_as_unset(backend, image_id):
+    """Such a picture could be shown but never deleted."""
+    upload(backend)
+    record = json.loads(record_file(backend).read_text(encoding="utf-8"))
+    record_file(backend).write_text(json.dumps({**record, "image_id": image_id}), encoding="utf-8")
+    body = backend.client.get(URL).json()
+    assert body["choice"] == "default" and body["custom_url"] == ""
+    assert upload(backend).json()["choice"] == "custom"
+
+
 def test_retired_preset_falls_back_but_keeps_the_uploaded_picture(tmp_path):
     record = store.write_record(tmp_path, data_url=chat_avatar_store.normalize_png(png()))
     record["choice"] = "retired-look"

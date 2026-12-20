@@ -118,6 +118,8 @@ function createMyAvatarOption(id, url) {
 }
 
 function createMyAvatarCustomOption() {
+    // 记住这一格画的是哪张：删的就是它。别处已经换了新图时，后端会拒绝，不会误删新的
+    const picture = new URL(_myAvatar.custom_url, window.location.origin);
     const wrapper = document.createElement('span');
     wrapper.className = 'master-avatar-custom';
     const edit = document.createElement('button');
@@ -127,8 +129,6 @@ function createMyAvatarCustomOption() {
     edit.append(NekoIcons.create('edit', { className: 'nk-icon--xs' }));
     labelMyAvatarControl(edit, 'character.avatarEdit', '换掉或删掉这张图');
     edit.addEventListener('click', async () => {
-        // 问的是现在看到的这张；问的时候别的页面换了新图，后端会拒绝，不会误删新的
-        const picture = new URL(_myAvatar.custom_url, window.location.origin);
         const choice = await showDecisionPrompt({
             title: myAvatarText('character.avatarCustom', '我自己的图'),
             message: myAvatarText('character.avatarEditPrompt', '要换一张，还是删掉？删掉后找不回来。'),
