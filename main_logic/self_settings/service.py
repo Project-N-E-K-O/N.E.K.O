@@ -323,6 +323,12 @@ async def _finalize_ledger_change_shielded(
     write generation still advances (the disk did change), the row stays ``in_progress``,
     and startup reconciliation promotes it from what the disk holds.
     """
+    # The setting has already changed. Until the ledger confirms it, suppress
+    # replay of both the undo request and its nested rollback without claiming
+    # success. A new lookup could otherwise select a later change to this key.
+    receipt = _write_receipt.get()
+    if receipt is not None:
+        receipt.outcome = "unknown"
     try:
         change = await _run_cancellation_shielded(active_ledger.finalize_change(change_id, **kwargs))
     except RuntimeError as exc:
@@ -356,7 +362,7 @@ async def _finalize_ledger_change_shielded(
         bump_settings_write_generation(lanlan_name, scope=target_scope)
     # A cancelled caller still waits for the shielded commit, then receives
     # CancelledError instead of the result. Never let it undo another row on retry.
-    if (receipt := _write_receipt.get()) is not None:
+    if receipt is not None:
         receipt.outcome = "done"
     return change, None
 
