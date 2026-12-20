@@ -582,7 +582,7 @@ export function init(): void {
     const LOOKUP_RETRY_MS = 10000;
     type PetPage = { name: string; socket?: WebSocket | null } & (
         | { state: 'bound'; scope: string }
-        | { state: 'pending' | 'late' | 'retry'; ready: Promise<void>; dispose(): void }
+        | { state: 'pending' | 'late' | 'retry' | 'await-ready'; ready: Promise<void>; dispose(): void }
     );
     let petPage: PetPage | null = null;
     let waitingForScope = false;
@@ -609,8 +609,8 @@ export function init(): void {
         if (!page) return;
         // An explicit restore supersedes even a lookup with no result yet.
         // In backoff, reserve one retry at the existing deadline instead.
-        if (page.state === 'pending' || page.state === 'bound') replacePetPage();
-        else page.state = 'retry';
+        if (page.state === 'late' || page.state === 'retry') page.state = 'retry';
+        else replacePetPage();
     }
 
     function desktopFollower() {
@@ -643,7 +643,15 @@ export function init(): void {
             });
             pending.clear();
         }
-        window.addEventListener('neko:action-scope-changed', replyWhenReady);
+        function announceReady() {
+            const name = character();
+            if (!name || !localScope()) return;
+            replyWhenReady();
+            // A chat may have asked before this pet existed. Signal readiness
+            // only. A matching follower still has to request the current scope.
+            bus?.publish(TERMINAL_TOPIC, { ready: true, lanlan_name: name }, { targetScope: 'chat' });
+        }
+        window.addEventListener('neko:action-scope-changed', announceReady);
         bus.subscribe(TERMINAL_TOPIC, ({ senderRole, targetScope, payload }) => {
             if (targetScope !== 'pet' || (senderRole !== 'compact-chat' && senderRole !== 'full-chat')) return;
             const request = payload as { request?: string; lanlan_name?: string } | null;
@@ -652,13 +660,14 @@ export function init(): void {
             pending.set(senderRole, { name, request: text(request.request), until: Date.now() + LOOKUP_RETRY_MS });
             replyWhenReady();
         });
+        announceReady();
     }
 
     // The pet initializes asks before the bus, the chat in the reverse order.
     if (window.nekoCrossWindowBus) listenForFollowers();
     else if (window.__NEKO_MULTI_WINDOW__ === true) window.addEventListener('DOMContentLoaded', listenForFollowers);
 
-    function findPetPage() {
+    function findPetPage(recoverChat = false) {
         if (!desktopFollower() || window.nekoTerminalControl?.isReadonly?.()) return;
         const current = currentPetPage();
         if (current) return current.state === 'pending' ? current.ready : undefined;
@@ -689,15 +698,27 @@ export function init(): void {
         const timer = setTimeout(backoff, 500);
         const expiry = setTimeout(() => {
             if (currentPetPage() !== page) return;
+            if (recoverChat && page.state === 'late') {
+                // Retain only the readiness listener, not a valid request.
+                // There is no timer, poll or retry until the pet becomes ready.
+                page.state = 'await-ready';
+                return;
+            }
             replacePetPage();
             if (page.state === 'retry') void sync(false);
         }, LOOKUP_RETRY_MS);
         const unsubscribe = bus.subscribe(TERMINAL_TOPIC, ({ senderRole, targetScope, payload }) => {
-            const reply = payload as { request?: string; lanlan_name?: string; action_scope?: string } | null;
-            if (senderRole !== 'pet' || targetScope !== 'chat'
-                    || reply?.request !== request || reply.lanlan_name !== name) return;
+            const reply = payload as { request?: string; lanlan_name?: string; action_scope?: string; ready?: boolean } | null;
+            if (senderRole !== 'pet' || targetScope !== 'chat' || reply?.lanlan_name !== name
+                    || currentPetPage() !== page || page.state === 'retry') return;
+            if (recoverChat && reply.ready === true) {
+                replacePetPage();
+                void sync(false); // One recovery, without arming another readiness wait.
+                return;
+            }
+            if (page.state === 'await-ready' || reply.request !== request) return;
             const scope = text(reply.action_scope);
-            if (!scope || currentPetPage() !== page || page.state === 'retry') return;
+            if (!scope) return;
             replacePetPage({ name, socket, state: 'bound', scope });
             if (page.state === 'late') void sync(false);
         });
@@ -862,7 +883,7 @@ export function init(): void {
     }
 
     /** Read waiting questions along with whether agent_server was unreadable (partial local-only response). */
-    async function readWaiting(): Promise<(WaitingSnapshot & { roleUnreadable: boolean }) | null> {
+    async function readWaiting(recoverChat = false): Promise<(WaitingSnapshot & { roleUnreadable: boolean }) | null> {
         var gate = typeof AbortController === 'function' ? new AbortController() : null;
         var timer: ReturnType<typeof setTimeout> | undefined;
         // Given up on after a while: not read, which is not the same as nothing waiting.
@@ -872,7 +893,7 @@ export function init(): void {
                 resolve(null);
             }, READ_MS);
         });
-        const pageReady = findPetPage();
+        const pageReady = findPetPage(recoverChat);
         if (pageReady) await pageReady;
         const page = rolePageHeaders();
         var fetchOpts: RequestInit = { cache: 'no-store', headers: page ?? {}, signal: gate?.signal };
@@ -1838,9 +1859,8 @@ export function init(): void {
         else said.whole = said.at;
         told.set(String(frame.task_id), said);
         if (closing) {
-            if (String(frame.task_id).startsWith('role-action:') && !ofAnother(character(), frame.lanlan_name)) {
-                replacePetPage();
-            }
+            // Only the question ends. Its close can arrive after another
+            // question has bound this view to the current connection.
             close(String(frame.task_id), text(frame.question_id));
             return;
         }
@@ -1939,7 +1959,7 @@ export function init(): void {
         // Every actual chat sync, including a coalesced read, can run before
         // the new socket's scope arrives. HUD list reads never opt into this.
         waitingForScope = !desktopFollower() && !localScope();
-        syncing = readWaiting().then(function (snapshot) {
+        syncing = readWaiting(refreshPet).then(function (snapshot) {
             syncing = null;
             const rerun = queuedSync || mine !== character();
             queuedSync = false;

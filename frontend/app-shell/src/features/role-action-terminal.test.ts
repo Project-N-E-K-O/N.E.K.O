@@ -212,9 +212,28 @@ describe('desktop role confirmation routing', () => {
       bus.deliver(request);
       expect(publish).not.toHaveBeenCalled();
       control.receive({ event: 'action_scope', action_scope: 'pet' });
-      expect(publish.mock.calls).toEqual([[
-        request.topic, { ...request.payload, action_scope: 'pet' }, { targetScope: 'chat' },
-      ]]);
+      expect(publish.mock.calls).toEqual([
+        [request.topic, { ...request.payload, action_scope: 'pet' }, { targetScope: 'chat' }],
+        [request.topic, { ready: true, lanlan_name: 'Lan' }, { targetScope: 'chat' }],
+      ]);
+    } finally {
+      bus.destroy();
+    }
+  });
+
+  it('announces readiness when the controller was granted before the desktop bus started', () => {
+    vi.stubGlobal('__NEKO_MULTI_WINDOW__', true);
+    vi.stubGlobal('nekoCrossWindowBus', undefined);
+    const { control } = terminal();
+    initAsk();
+    control.receive({ event: 'action_scope', action_scope: 'already-open' });
+    const publish = vi.fn(() => ({ ok: true }));
+    const bus = desktopBus(publish);
+    try {
+      window.dispatchEvent(new Event('DOMContentLoaded'));
+      expect(publish.mock.calls).toEqual([
+        ['role-action-terminal', { ready: true, lanlan_name: 'Lan' }, { targetScope: 'chat' }],
+      ]);
     } finally {
       bus.destroy();
     }
@@ -406,6 +425,72 @@ describe('desktop role confirmation routing', () => {
       expect(messages.map(m => m.blocks[0].state)).toEqual(['pending']);
       await vi.advanceTimersByTimeAsync(30000);
       expect(publish).toHaveBeenCalledTimes(2);
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it.each([true, false])('answers a newer card after a late close without another IPC lookup (pet online=%s)', async available => {
+    vi.useFakeTimers();
+    const previous = window.location.href;
+    window.history.replaceState(null, '', '/chat');
+    const publish = vi.fn<HostBus['publish']>((topic, value) => {
+      if (available) bus.deliver({
+        topic, senderRole: 'pet', targetScope: 'chat',
+        payload: { ...(value as object), action_scope: 'current' },
+      });
+      return { ok: true };
+    });
+    const bus = desktopBus(publish);
+    try {
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      const next = { ...card, task_id: 'role-action:new', question: { ...card.question, id: 'new' } };
+      asks.receive({ ...card, action_scope: 'old' });
+      asks.receive({ ...next, action_scope: 'current' });
+      asks.receive({ ...card, question: null, question_id: 'q2' });
+      expect(messages.map(m => m.blocks[0].state)).toEqual(['closed', 'pending']);
+      const answer = asks.answer(next.task_id, 'new', { choice: 'yes' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await answer).ok).toBe(true);
+      expect(publish).not.toHaveBeenCalled();
+      expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual(['current']);
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it.each(['restore', 'hud'])('uses one matching readiness notice after an unanswered %s lookup expires', async source => {
+    vi.useFakeTimers();
+    const previous = window.location.href;
+    window.history.replaceState(null, '', '/chat_full');
+    const publish = vi.fn<HostBus['publish']>((topic, value) => {
+      if (publish.mock.calls.length > 1) bus.deliver({
+        topic, senderRole: 'pet', targetScope: 'chat',
+        payload: { ...(value as object), action_scope: 'pet-Lan' },
+      });
+      return { ok: true };
+    });
+    const bus = desktopBus(publish);
+    try {
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      waiting = true;
+      const first = source === 'restore' ? asks.sync() : asks.waiting();
+      await vi.advanceTimersByTimeAsync(12000);
+      await first;
+      const ready = { topic: 'role-action-terminal', senderRole: 'pet', targetScope: 'chat',
+        payload: { ready: true, lanlan_name: 'Lan' } } as const;
+      bus.deliver({ ...ready, payload: { ready: true, lanlan_name: 'Else' } });
+      bus.deliver({ ...ready, senderRole: 'compact-chat' });
+      expect(publish).toHaveBeenCalledTimes(1);
+      bus.deliver(ready);
+      bus.deliver(ready);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(publish).toHaveBeenCalledTimes(source === 'restore' ? 2 : 1);
+      expect(messages.map(m => m.blocks[0].state)).toEqual(source === 'restore' ? ['pending'] : []);
     } finally {
       bus.destroy();
       window.history.replaceState(null, '', previous);
