@@ -40,7 +40,7 @@
       :srcdoc="hostedDocument"
       :title="surfaceTitle"
       class="hosted-surface-frame__iframe"
-      :sandbox="surface.mode === 'hosted-tsx' ? HOSTED_TSX_SANDBOX : 'allow-scripts'"
+      :sandbox="surface.mode === 'hosted-tsx' ? HOSTED_TSX_SANDBOX : HOSTED_MARKDOWN_SANDBOX"
       @load="handleLoad"
       @error="handleError"
     />
@@ -133,7 +133,7 @@ import { iconPanelEntry, iconSpinner, iconWarningEntry } from 'virtual:neko-icon
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { callPluginHostedSurfaceAction, getPluginHostedSurfaceContext, getPluginHostedSurfaceSource, parseHostedDocument } from '@/api/plugins'
 import { loadTsxRenderer, loadMarkdownRenderer } from '@/components/plugin/hosted/rendererModules'
-import { HOSTED_TSX_SANDBOX } from '@/components/plugin/hosted/hostedSandbox'
+import { HOSTED_MARKDOWN_SANDBOX, HOSTED_TSX_SANDBOX } from '@/components/plugin/hosted/hostedSandbox'
 import {
   MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE,
   PARSE_DOCUMENT_COLLECT_MS,

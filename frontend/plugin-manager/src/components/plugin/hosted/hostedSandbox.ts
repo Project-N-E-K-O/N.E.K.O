@@ -1,6 +1,7 @@
 /**
  * What the frame of a Hosted TSX panel may do. The browser test of the runtime builds its own frame,
- * so it takes these two from here as well (e2e/hosted-runtime.spec.ts).
+ * so it takes these from here as well (e2e/hosted-runtime.spec.ts), and
+ * tests/unit/test_frontend_web_security_contracts.py reads the sandbox values from this file.
  *
  * allow-forms: without it the browser drops a submit before it dispatches the event, and `onSubmit`
  * never runs. The panel gains its own handlers and nothing else: form-action 'none' keeps its forms,
@@ -12,3 +13,5 @@
  */
 export const HOSTED_TSX_SANDBOX = 'allow-scripts allow-forms'
 export const HOSTED_TSX_POLICY = `<meta http-equiv="Content-Security-Policy" content="form-action 'none'" />`
+/** A Markdown page has no handlers for a form to run. */
+export const HOSTED_MARKDOWN_SANDBOX = 'allow-scripts'
