@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { initCrossWindowBus } from './cross-window-bus';
 import { initActionControl } from './action-control';
 import { registerChatFeatures } from '../features';
 import { ensureAppShellRegistry } from '../runtime-registry';
@@ -16,11 +17,13 @@ import { _dryRunNekoCatMindActionProvider } from '../avatar/cat-playground/idle-
 
 const state = {
     socket: {}, proactiveChatEnabled: true, proactiveMusicEnabled: true, proactiveChatInterval: 30,
+    isRecording: false, userRecentSpeechTime: 0, gameRouteActive: false,
     isPlaying: false, isProactiveChatRunning: false, isSwitchingCatgirl: false,
 };
 const role = { lanlan_name: 'A' };
 const started = vi.fn();
 const stopped = vi.fn();
+let setting: (change: { key: string; value: boolean }) => void;
 let peer: (data: object) => void;
 
 const handlers = createVisitAndSettingsHandlers({ window, assistant: {}, visit: {} } as unknown as WebSocketServices);
@@ -42,6 +45,8 @@ beforeAll(() => {
         pause() { this.paused = true; stopped(); }
     });
     Object.assign(window, { appState: state, lanlan_config: role });
+    vi.stubGlobal('NekoSettingsStore', { subscribe(listener: typeof setting) { setting = listener; } });
+    initCrossWindowBus();
     initActionControl();
     expect(window.nekoActions).toBeUndefined();
     document.documentElement.setAttribute('data-neko-role-runtime', '1');
@@ -53,6 +58,13 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+    state.proactiveChatEnabled = state.proactiveMusicEnabled = true;
+    state.isRecording = state.gameRouteActive = false;
+    localStorage.removeItem('neko.idleCatAudio.enabled');
+    vi.stubGlobal('nekoMusicRecommendations', undefined);
+    vi.stubGlobal('isMusicOccupied', undefined);
+    vi.stubGlobal('nekoTerminalControl', undefined);
+    history.replaceState(null, '', '/');
     snapshot(false);
     vi.setSystemTime(Date.now() + 3000);
     vi.clearAllMocks();
@@ -145,4 +157,77 @@ it('does not reuse a ticket after a role switch and return, socket replacement o
     state.proactiveMusicEnabled = false;
     expect(window.nekoActions!.capture('music').allowed()).toBe(false);
     state.proactiveMusicEnabled = true;
+});
+
+it.each(['proactiveChatEnabled', 'proactiveMusicEnabled'] as const)(
+    'keeps pet effects independent when %s changes, while revoking automatic music', key => {
+        const music = window.nekoActions!.capture('music');
+        const sound = window.nekoActions!.capture('ambient');
+        cat.active = true;
+        expect(_playNekoIdleCat1AmbientSound(cat.token)).toBe(true);
+        state[key] = false;
+        setting({ key, value: false });
+        expect(window.nekoActions!.capture('music').allowed()).toBe(false);
+        expect(window.nekoActions!.capture('ambient').allowed()).toBe(true);
+        expect(sound.allowed()).toBe(true);
+        expect(stopped).not.toHaveBeenCalled();
+        cat.audio.dispatchEvent(new Event('ended'));
+
+        sleep.tier = 'cat2';
+        expect(_playNekoIdleSleepSound('cat2', sleep.token)).toBe(true);
+        sleep.audio.dispatchEvent(new Event('ended'));
+        state[key] = true;
+        expect(music.current()).toBe(false);
+    }
+);
+
+it('still honors the independent cat audio preference with proactive chat off', () => {
+    state.proactiveChatEnabled = false;
+    cat.active = true;
+    sleep.tier = 'cat3';
+    localStorage.setItem('neko.idleCatAudio.enabled', 'false');
+    expect(_playNekoIdleCat1AmbientSound(cat.token)).toBe(false);
+    expect(_playNekoIdleSleepSound('cat3', sleep.token)).toBe(false);
+    expect(started).not.toHaveBeenCalled();
+    localStorage.setItem('neko.idleCatAudio.enabled', 'true');
+    expect(_playNekoIdleCat1AmbientSound(cat.token)).toBe(true);
+    cat.audio.dispatchEvent(new Event('ended'));
+});
+
+it('lets the pet play an effect even when another window schedules chat', () => {
+    peer({ type: 'heartbeat', id: '!', rank: 0 });
+    const allowed = window.nekoActions!.capture('ambient').allowed();
+    peer({ type: 'goodbye', id: '!' });
+    expect(allowed).toBe(true);
+});
+
+it('yields to the music player while ignoring an unanswered recommendation card', () => {
+    vi.stubGlobal('nekoMusicRecommendations', { hasPending: () => true });
+    cat.active = true;
+    expect(_playNekoIdleCat1AmbientSound(cat.token)).toBe(true);
+    vi.stubGlobal('isMusicOccupied', () => true);
+    window.dispatchEvent(new Event('neko-music-playback-change'));
+    expect(cat.audio).toBeNull();
+    expect(_playNekoIdleCat1AmbientSound(cat.token)).toBe(false);
+});
+
+it.each(['/chat', '/chat_full'])('never plays pet effects in the separate %s window', path => {
+    history.replaceState(null, '', path);
+    expect(window.nekoActions!.capture('ambient').allowed()).toBe(false);
+    expect(window.nekoActions!.capture('music').allowed()).toBe(true);
+});
+
+it('still yields to recent voice input, a read-only terminal and active gameplay', () => {
+    const ticket = window.nekoActions!.capture('ambient');
+    state.isRecording = true;
+    state.userRecentSpeechTime = Date.now();
+    expect(ticket.allowed()).toBe(false);
+    state.isRecording = false;
+    vi.stubGlobal('nekoTerminalControl', { blocksProactive: () => true });
+    expect(ticket.allowed()).toBe(false);
+    vi.stubGlobal('nekoTerminalControl', undefined);
+    state.gameRouteActive = true;
+    expect(ticket.allowed()).toBe(false);
+    state.gameRouteActive = false;
+    expect(ticket.allowed()).toBe(true);
 });

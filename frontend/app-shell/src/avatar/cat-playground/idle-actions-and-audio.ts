@@ -2085,7 +2085,9 @@ function quietAmbientAudio() {
 
 export function initIdleActionsAndAudio(): void {
     if (typeof window !== 'undefined') {
-        window.addEventListener('neko:action-invalidated', quietAmbientAudio);
+        window.addEventListener('neko:action-invalidated', event => {
+            if ((event as CustomEvent).detail?.scope !== 'music') quietAmbientAudio();
+        });
         window.addEventListener('neko-assistant-speech-start', quietAmbientAudio);
         window.addEventListener('neko-assistant-turn-start', quietAmbientAudio);
         window.addEventListener('neko:volume-changed', event => {
