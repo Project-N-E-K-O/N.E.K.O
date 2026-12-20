@@ -849,3 +849,69 @@ async def test_live_late_handshake_cannot_survive_session_change(monkeypatch):
     assert await resume_live(host, client, None) is False
     assert sock.closed and client.ws is None
     assert [e["type"] for e in sock.sent] == ["session.start", "session.close"]
+
+
+@pytest.mark.asyncio
+async def test_external_voice_supplies_only_current_delegation_without_replaying_user(
+    monkeypatch,
+):
+    client, sock = await open_client(monkeypatch)
+    owner = SimpleNamespace(
+        current=lambda: True,
+        component=lambda _: SimpleNamespace(
+            read=lambda: {"mode": "work", "work": {"remaining_s": 45}}
+        ),
+    )
+    host = SimpleNamespace(session=client, _role_runtime=owner)
+    client.on_live_delegation = AsyncMock(side_effect=_live_delegate(host, client))
+    now = [300.0]
+    try:
+        live = client.ws
+        live.dialogue.clock = lambda: now[0]
+        await client.submit_external_voice_turn("还要几分钟？", turn_id="a")
+        await live.handle(delegation("lookup", offset=300000))
+        await asyncio.wait_for(asyncio.gather(*live.pending), 0.5)
+        assert client.on_live_delegation.await_args.args[0].transcript == "还要几分钟？"
+        assert sock.sent[-1]["delegation_id"] == "lookup"
+        assert json.loads(sock.sent[-1]["content"])["timer"] == {"remaining_s": 45}
+        client.on_input_transcript.assert_not_awaited()
+        now[0] += 16
+        await live.handle(delegation("expired", offset=316000))
+        await asyncio.wait_for(asyncio.gather(*live.pending), 0.5)
+        client.on_live_delegation.assert_awaited_once()
+        await client.submit_external_voice_turn("第一问", turn_id="b")
+        await live.handle(delegation("old", offset=317000))
+        await client.submit_external_voice_turn("第二问", turn_id="c")
+        await asyncio.wait_for(asyncio.gather(*live.pending), 0.5)
+        client.on_live_delegation.assert_awaited_once()
+        client.on_input_transcript.assert_not_awaited()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["en", "zh"])
+async def test_live_default_proactive_uses_localized_prompt_and_obeys_guards(
+    monkeypatch, language
+):
+    from main_logic.omni_realtime_client._responses import _proactive_text_instruction
+
+    client, sock = await open_client(monkeypatch)
+    try:
+        assert not await client.prompt_ephemeral(
+            language=language, session_owned=lambda: False
+        )
+        assert not await client.prompt_ephemeral(
+            language=language, user_turn_active=lambda: True
+        )
+        assert len(sock.sent) == 1
+        assert await client.prompt_ephemeral(language=language)
+        assert sock.sent[-1]["type"] == "session.commentary.append"
+        assert sock.sent[-1]["content"] == _proactive_text_instruction(
+            language, has_vision=False
+        )
+        assert await client.prompt_ephemeral(" 指定文字 ", language=language)
+        assert sock.sent[-1]["content"] == "指定文字"
+        client.on_response_done.assert_not_awaited()
+    finally:
+        await client.close()

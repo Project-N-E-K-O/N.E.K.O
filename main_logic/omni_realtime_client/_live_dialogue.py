@@ -67,6 +67,8 @@ class LiveDialogue:
         self.assistant = _Transcript()
         self.recent = _Transcript()
         self.input_ready = asyncio.Event()
+        self.input_epoch = 0
+        self.external_input = None
         self.advice = None
         self.input_deadline = None
         self.input_limit = 0.0
@@ -93,6 +95,9 @@ class LiveDialogue:
         ):
             return
         if user:
+            if self.external_input is not None:
+                self.input_epoch += 1
+                self.external_input = None
             # Every correction invalidates the earlier task's projection, even
             # if both fragments still belong to the same conversation bubble.
             self.revision += 1
@@ -177,7 +182,21 @@ class LiveDialogue:
         if self.client.on_audio_delta:
             await self.client.on_audio_delta(pcm)
 
+    def delegation_text(self, offset):
+        """External ASR has no provider audio timestamps. Use its local receipt time."""
+        if self.external_input is not None:
+            admitted, text = self.external_input
+            return text if self.clock() - admitted <= 15 else ""
+        parts = self.recent.parts
+        if not parts or max(end for _, end, _ in parts) < offset - 15000:
+            return ""
+        if any(start > offset for start, _, _ in parts):
+            return ""
+        return self.recent.text()
+
     def interrupt(self):
+        self.input_epoch += 1
+        self.external_input = None
         self.muted = True
         self.revision += 1
         self.assistant = _Transcript()

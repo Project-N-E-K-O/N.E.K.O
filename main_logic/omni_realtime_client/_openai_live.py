@@ -128,9 +128,15 @@ class LiveConnection:
         self.dialogue.interrupt()
         self.dialogue.muted = False
         self.client.note_user_turn_started()
-        return await self.append(content)
+        revision = self.dialogue.revision
+        if not await self.append(content):
+            return False
+        if revision == self.dialogue.revision:
+            self.dialogue.external_input = (self.dialogue.clock(), text)
+            self.dialogue.input_ready.set()
+        return True
 
-    async def _delegate(self, request_id, offset):
+    async def _delegate(self, request_id, offset, input_epoch):
         # A delegation has a timestamp, not a transcript. It can arrive before
         # the input does. Never call the backend on provisional/rejected speech.
         callback = self.client.on_live_delegation
@@ -139,19 +145,14 @@ class LiveConnection:
         async with asyncio.timeout(5):
             await self.dialogue.input_ready.wait()
             await asyncio.sleep(0)  # Deferred role providers can publish now.
-            user = self.dialogue.recent
             revision = self.dialogue.revision
             if (
                 not self.current()
                 or not self.dialogue.input_ready.is_set()
-                or not user.parts
+                or input_epoch != self.dialogue.input_epoch
             ):
                 return
-            if max(end for _, end, _ in user.parts) < offset - 15000 or any(
-                start > offset for start, _, _ in user.parts
-            ):
-                return
-            text = user.text()
+            text = self.dialogue.delegation_text(offset)
             if not text or len(text) > 500:
                 return
             request = LiveDelegation(request_id, offset, text)
@@ -216,7 +217,9 @@ class LiveConnection:
                 and request_id not in self.delegations
             ):
                 self.delegations.add(request_id)
-                task = asyncio.create_task(self._delegate(request_id, offset))
+                task = asyncio.create_task(
+                    self._delegate(request_id, offset, self.dialogue.input_epoch)
+                )
                 self.pending.add(task)
                 task.add_done_callback(self._submitted)
         elif kind == "error":
