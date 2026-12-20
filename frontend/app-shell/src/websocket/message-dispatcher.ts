@@ -33,7 +33,7 @@ export function createMessageDispatcher(
     ensureWebSocketOpen: (timeoutMs?: number) => Promise<void>,
 ) {
     const { window, S } = services;
-    const handlers: Record<HandledEvent, WsEventHandler> = createMessageHandlers(services, ensureWebSocketOpen);
+    const handlers = createMessageHandlers(services, ensureWebSocketOpen);
 
     // Keep delivery synchronous. The Electron relay observes the same frame
     // before this listener and relies on the turn being updated in this tick.
@@ -118,7 +118,9 @@ export function createMessageDispatcher(
                 } catch (_) { /* noop */ }
             }
             if (Object.prototype.hasOwnProperty.call(handlers, response.type)) {
-                handlers[response.type as HandledEvent](response, _thisSocket);
+                // The discriminator and payload come from the same frame. Keep the
+                // dynamic lookup here, after checking the concrete handler table.
+                (handlers[response.type as HandledEvent] as WsEventHandler)(response, _thisSocket);
             }
         } catch (parseError) {
             console.error(window.t('console.messageProcessingFailed'), parseError);
