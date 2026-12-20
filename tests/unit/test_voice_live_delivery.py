@@ -354,6 +354,7 @@ async def test_live_typed_turn_drops_previous_audio_until_matching_receipt(monke
         "discarded",
         "tts_closed",
         "tts_sent",
+        "untimed_disconnect",
     ],
 )
 async def test_live_callback_requires_output_before_dequeuing(monkeypatch, result):
@@ -404,6 +405,14 @@ async def test_live_callback_requires_output_before_dequeuing(monkeypatch, resul
             await client.ws.handle(_live_receipt(notice, 100))
             assert not task.done()
             if result == "closed":
+                await client.close()
+            elif result == "untimed_disconnect":
+                await client.ws.handle(
+                    {"type": "session.output_audio.delta", "delta": "AQI="}
+                )
+                client.on_audio_delta.assert_awaited_once()
+                await client.ws.handle(caption("old", 50, user=False))
+                assert not client.ws.updates.notice.done()
                 await client.close()
             elif result == "interrupted":
                 await client.handle_interruption()
@@ -893,4 +902,41 @@ async def test_live_notice_timeout_cannot_consume_a_later_receipt(monkeypatch):
         )
         assert await asyncio.wait_for(request, 1)
     finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["audio_first", "caption_first", "separate_replies"])
+async def test_live_untimed_primary_audio_needs_matching_caption(monkeypatch, order):
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    clock = [0.0]
+    live.dialogue.clock = lambda: clock[0]
+    request = asyncio.create_task(client.prompt_ephemeral("notice"))
+    frame = {"type": "session.output_audio.delta", "delta": "AQI="}
+    try:
+        await asyncio.sleep(0)
+        await live.handle(_live_receipt(sock.sent[-1], 100))
+        if order == "caption_first":
+            await live.handle(caption("ready", 125, user=False))
+            assert not live.updates.notice.done()
+            await live.handle(frame)
+        else:
+            await live.handle(frame)
+            client.on_audio_delta.assert_awaited_once()
+            assert not live.updates.notice.done()
+            await live.handle(caption("old", 50, user=False))
+            await live.handle(caption(" ", 105, user=False))
+            assert not live.updates.notice.done()
+            if order == "separate_replies":
+                clock[0] += 2
+                await live.dialogue.settle()
+            await live.handle(caption("ready", 2000, user=False))
+            if order == "separate_replies":
+                assert not live.updates.notice.done()
+                await live.handle(frame)
+        assert await asyncio.wait_for(request, 1)
+    finally:
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
         await client.close()

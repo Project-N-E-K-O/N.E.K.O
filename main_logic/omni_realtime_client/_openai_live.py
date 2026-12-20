@@ -64,7 +64,7 @@ class LiveConnection:
         self.socket = socket
         self.updates = LiveUpdates(self)
         self.dialogue = LiveDialogue(
-            client, self.current, expect_tts=self.updates.expect_tts
+            client, self.current, output_caption=self.updates.output_caption
         )
         self.closing = False
         self.closed = asyncio.Event()
@@ -195,15 +195,8 @@ class LiveConnection:
             delivered = await self.dialogue.audio(
                 base64.b64decode(event["delta"], validate=True)
             )
-            if (
-                delivered
-                and self.updates.notice_start is not None
-                and (
-                    start is None
-                    or (type(start) is int and start >= self.updates.notice_start)
-                )
-            ):
-                self.updates.finish(True)
+            if delivered:
+                self.updates.native_audio_sent(start)
         elif kind in (
             "session.input_transcript.delta",
             "session.output_transcript.delta",

@@ -89,10 +89,29 @@ class LiveUpdates:
         self.notice_start = None
         self.notice_guard = None
         self.tts_sid = None
+        self._audio_turn = self._caption_turn = None
 
-    def expect_tts(self, start, speech_id):
-        if self.notice_start is not None and start >= self.notice_start:
+    def output_caption(self, start, speech_id):
+        if self.notice_start is None or start < self.notice_start:
+            return
+        if not self.live.client._native_audio:
             self.tts_sid = speech_id
+            return
+        self._caption_turn = self.live.client._turn_epoch
+        if self._audio_turn == self._caption_turn:
+            self.finish(True)
+
+    def native_audio_sent(self, start):
+        if self.notice_start is None:
+            return
+        if type(start) is int and start >= self.notice_start:
+            self.finish(True)
+        elif start is None:
+            # Primary WebSocket audio lacks timestamps. Require a nonempty
+            # post-receipt caption from this reply, in either arrival order.
+            self._audio_turn = self.live.client._turn_epoch
+            if self._audio_turn == self._caption_turn:
+                self.finish(True)
 
     def confirm_tts_audio(self, speech_id):
         if speech_id and speech_id == self.tts_sid and self.live.current():
@@ -178,6 +197,7 @@ class LiveUpdates:
         finally:
             self.notice = self.notice_id = self.notice_start = None
             self.notice_guard = self.tts_sid = None
+            self._audio_turn = self._caption_turn = None
 
     def receipt(self, event):
         client_id = event.get("client_event_id")

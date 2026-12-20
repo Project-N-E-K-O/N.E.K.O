@@ -60,9 +60,9 @@ class LiveDialogue:
     QUIET_S = 0.8
     MAX_AUDIO_EXTENSION_S = 2.0
 
-    def __init__(self, client, current, *, expect_tts, clock=time.monotonic):
+    def __init__(self, client, current, *, output_caption, clock=time.monotonic):
         self.client = client
-        self.expect_tts = expect_tts
+        self.output_caption = output_caption
         self.output_floor = 0
         self.current = current
         self.clock = clock
@@ -190,8 +190,8 @@ class LiveDialogue:
             first = not self.has_text
             self.has_text = True
             self.client._ai_recent_activity_time = time.time()
-            if not self.client._native_audio and text.strip():
-                self.expect_tts(ordered[0][0], self.client._current_turn_host_id)
+            if text.strip():
+                self.output_caption(ordered[0][0], self.client._current_turn_host_id)
             await self.client._observed_text_callback(callback, text, first)
 
     async def _open_reply(self):
