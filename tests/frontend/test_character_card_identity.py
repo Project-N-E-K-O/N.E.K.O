@@ -260,6 +260,7 @@ def test_legacy_panel_delete_advances_only_on_its_own_save(page: Page, scenario,
         ("clear_rebuilt", "c"),
         ("idle", "c"),
         ("voice_and_idle", "d"),
+        ("stale_roster", "d"),
         ("broken_chain", "b"),
         ("rejected_voice", "b"),
     ],
@@ -270,7 +271,7 @@ def test_legacy_delete_follows_acknowledged_voice_and_motion_writes(page: Page, 
     name = "  Archive " if scenario == "voice_and_idle" else "Archive"
     role = {"档案名": name, "性格": "original", "voice_id": "voice-stellar-1",
             "_reserved": {"character_id": identity, "delete_revision": "a" * 64}}
-    motion = scenario in {"idle", "voice_and_idle", "broken_chain"}
+    motion = scenario in {"idle", "voice_and_idle", "broken_chain", "stale_roster"}
     if motion:
         role.update(model_type="live2d", live2d="Synthetic")
     profiles = {name: role}
@@ -307,6 +308,11 @@ def test_legacy_delete_follows_acknowledged_voice_and_motion_writes(page: Page, 
         }})
 
     page.route("**/api/characters/catgirl/**", change)
+    if scenario == "stale_roster":
+        # Both reads after an explicit save can lag behind the acknowledged writes.
+        stale = deepcopy(MOCK_CHARACTERS)
+        stale["猫娘"][name] = deepcopy(role)
+        page.route("**/api/characters", lambda route: route.fulfill(json=stale))
     if scenario == "clear_rebuilt":
         page.evaluate("""async () => {
             openNewCatgirlPanel();
@@ -334,6 +340,10 @@ def test_legacy_delete_follows_acknowledged_voice_and_motion_writes(page: Page, 
     panel.locator("#save-button").click(timeout=5000)
     page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=6000)
     assert mutations == expected
+    if scenario == "stale_roster":
+        panel.locator(".panel-close-btn").click()
+        expect(panel).to_have_count(0)
+        page.locator(".chara-card-item").filter(has_text=name).locator(".card-name").click()
     panel.locator(".card-panel-actions .delete-btn").click()
     page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
     assert writes == [("POST", CHECKED_DELETE, {
@@ -346,7 +356,7 @@ def test_legacy_delete_follows_acknowledged_voice_and_motion_writes(page: Page, 
         expect(panel).to_have_count(0)
 
 
-@pytest.mark.parametrize("action", ["blur", "save", "cancel", "invalid", "rejected"])
+@pytest.mark.parametrize("action", ["blur", "save", "cancel", "invalid", "rejected", "grid", "list", "reopened"])
 def test_legacy_profile_field_blur_respects_panel_action(page: Page, action):
     identity = "character_" + "1" * 32
     role = {"档案名": "Archive", "性格": "before",
@@ -387,7 +397,7 @@ def test_legacy_profile_field_blur_respects_panel_action(page: Page, action):
         page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=4000)
         form.evaluate("form => form.lastElementChild.remove()")
         expect(field).to_have_value("after")
-    if action in {"blur", "cancel", "invalid"}:
+    if action in {"blur", "cancel", "invalid", "grid", "list", "reopened"}:
         assert not updates
         field.fill("edited again")
         field.blur()
@@ -402,7 +412,21 @@ def test_legacy_profile_field_blur_respects_panel_action(page: Page, action):
             panel.locator("#save-button").click()
             page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=4000)
         expected = ["after", "after"] if action == "rejected" else ["after"]
-    panel.locator(".card-panel-actions .delete-btn").click()
+    delete = panel.locator(".card-panel-actions .delete-btn")
+    if action in {"grid", "list", "reopened"}:
+        panel.locator(".panel-close-btn").click()
+        expect(panel).to_have_count(0)
+        if action == "list":
+            page.locator("#chara-view-list-btn").click()
+            delete = page.locator(".chara-list-item").filter(has_text="Archive").locator(".delete-btn")
+        else:
+            card = page.locator(".chara-card-item").filter(has_text="Archive")
+            if action == "reopened":
+                card.locator(".card-name").click()
+                expect(field).to_have_value("edited again")
+            else:
+                delete = card.locator(".delete-btn")
+    delete.click()
     page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
     assert updates == expected
     assert writes == [("POST", CHECKED_DELETE, {
@@ -410,6 +434,82 @@ def test_legacy_profile_field_blur_respects_panel_action(page: Page, action):
         "expected_character_id": identity, "expected_character_revision": "b" * 64,
     })]
     expect(panel).to_have_count(0)
+
+
+@pytest.mark.parametrize("change", ["replacement", "same_id", "before_blur", "old_confirm", "overlap"])
+def test_late_autosave_cannot_retarget_a_new_or_pending_selection(page: Page, change):
+    identity = "character_" + "1" * 32
+    role = {"档案名": "Archive", "性格": "before",
+            "_reserved": {"character_id": identity, "delete_revision": "a" * 64}}
+    writes = _mount_cards(page, profiles={"Archive": role})
+
+    def save(route):
+        previous = role["_reserved"]["delete_revision"]
+        version = ("d" if previous.startswith("b") else "b") * 64
+        role["_reserved"]["delete_revision"] = version
+        route.fulfill(json={"success": True, "delete_snapshot": {
+            "character_id": identity, "previous_revision": previous, "delete_revision": version,
+        }})
+
+    page.route("**/api/characters/catgirl/Archive", save)
+    card = page.locator(".chara-card-item").filter(has_text="Archive")
+    card.locator(".card-name").click()
+    panel = page.locator("#catgirl-panel-wrapper")
+    field = panel.locator('textarea[name="性格"][data-auto-save-attached="true"]')
+    page.evaluate("""() => {
+        const send = window.fetch;
+        const autosave = panelAutoSaveCatgirlField;
+        window.pendingSaves = [];
+        window.replies = [];
+        window.panelAutoSaveCatgirlField = (...args) => window.pendingSaves.push(autosave(...args));
+        window.fetch = async (...args) => {
+            const response = await send(...args);
+            if (args[0] === '/api/characters/catgirl/Archive' && args[1]?.method === 'PUT') {
+                await new Promise(resolve => window.replies.push(resolve));
+            }
+            return response;
+        };
+    }""")
+
+    def replace_selection():
+        role["性格"] = "replacement"
+        role["_reserved"]["delete_revision"] = "c" * 64
+        if change == "replacement":
+            role["_reserved"]["character_id"] = "character_" + "2" * 32
+        page.evaluate("() => loadCharacterCards()")
+
+    if change == "before_blur":
+        replace_selection()
+    field.fill("edited")
+    field.blur()
+    page.wait_for_function("() => window.replies.length === 1", timeout=4000)
+    if change == "old_confirm":
+        panel.locator(".card-panel-actions .delete-btn").click()
+        expect(page.locator(".ccm-modal-dialog:visible .nk-btn--danger")).to_be_visible()
+    elif change == "overlap":
+        field.fill("second")
+        field.blur()
+        page.wait_for_function("() => window.replies.length === 2", timeout=4000)
+    elif change != "before_blur":
+        replace_selection()
+    page.evaluate("""async () => {
+        for (const [i, resume] of window.replies.entries()) {
+            resume();
+            await window.pendingSaves[i];
+        }
+    }""")
+    if change != "old_confirm":
+        panel.locator(".panel-close-btn").click()
+        expect(panel).to_have_count(0)
+        card.locator(".card-name").click()
+        expect(field).to_have_value("second" if change == "overlap" else "replacement", timeout=1500)
+        panel.locator(".card-panel-actions .delete-btn").click()
+    page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
+    assert writes == [("POST", CHECKED_DELETE, {
+        "name": "Archive", "purpose": "confirmed",
+        "expected_character_id": role["_reserved"]["character_id"],
+        "expected_character_revision": {"old_confirm": "a", "overlap": "d"}.get(change, "c") * 64,
+    })]
 
 
 def test_unidentified_card_cannot_delete_and_successful_delete_leaves_file(page: Page):

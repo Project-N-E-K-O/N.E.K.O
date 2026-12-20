@@ -323,6 +323,7 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
         return;
     }
     attachCharacterFieldOrderPayload(data, fieldOrder);
+    const panelSave = trackCatgirlPanelSave(form, catgirlName);
     try {
         const resp = await fetch('/api/characters/catgirl/' + encodeURIComponent(catgirlName), {
             method: 'PUT',
@@ -332,8 +333,8 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
         if (resp.ok) {
             const result = await resp.json().catch(() => null);
             if (result?.success === false) return;
-            acceptCatgirlPanelSave(form, catgirlName, result);
-            syncCharacterCardCache(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
+            panelSave.accept(result);
+            panelSave.publish(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
             storeOriginalValue(input);
             const allInputs = form.querySelectorAll('input, textarea');
             const sentFields = new Set(Object.keys(data));

@@ -1260,18 +1260,12 @@ function openNewCatgirlPanel() {
 window.openNewCatgirlPanel = openNewCatgirlPanel;
 
 function bindCatgirlPanelDelete(button, name, rawData) {
-    let expected = catgirlDeleteIdentity(rawData?._reserved);
-    button._acceptDeleteSnapshot = (savedName, snapshot) => {
-        // 同名甚至同 ID 都可能是另一份存档。只沿本次写入回执给出的版本链前进。
-        if (savedName !== name || !expected?.expected_character_id
-                || snapshot?.previous_revision !== expected.expected_character_revision) return;
-        const next = catgirlDeleteIdentity(snapshot);
-        if (next?.expected_character_id === expected.expected_character_id) expected = next;
-    };
+    const selection = { name, expected: catgirlDeleteIdentity(rawData?._reserved) };
+    button._deleteSelection = selection;
     button.onclick = async function (e) {
         e.stopPropagation();
         // 已打开的确认框仍持有点击时的身份对象，保存回执只影响下一次点击。
-        const deleted = await confirmCatgirlDeletion(name, expected);
+        const deleted = await confirmCatgirlDeletion(name, selection.expected);
         if (deleted && button.isConnected) closeCatgirlPanel();
     };
 }

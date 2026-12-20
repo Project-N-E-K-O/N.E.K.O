@@ -196,7 +196,7 @@ function buildLocalCatgirlRawData(catgirlName, submittedData, fieldOrder) {
     // 通用编辑接口会保留系统字段，但会用本次提交的普通字段整体替换旧普通字段。
     Object.keys(previousRawData).forEach(key => {
         if (allReservedFields.includes(key)) {
-            nextRawData[key] = previousRawData[key];
+            nextRawData[key] = key === '_reserved' ? { ...previousRawData[key] } : previousRawData[key];
         }
     });
     Object.entries(submittedData || {}).forEach(([key, value]) => {
