@@ -1701,8 +1701,13 @@ class LifecycleMixin:
         # current active session.
         self._bind_session_lifecycle_callbacks(new_session)
 
+        from .live_activation import defer_live_start
+
         try:
-            await self._connect_owned_session(new_session, initial_prompt, native_audio=not self.use_tts)
+            if defer_live_start(self, new_session, initial_prompt, native_audio=not self.use_tts):
+                self._register_connection(new_session)
+            else:
+                await self._connect_owned_session(new_session, initial_prompt, native_audio=not self.use_tts)
             self._check_start_operation()
         except BaseException:
             record = self._connection_record(new_session)
@@ -1830,8 +1835,11 @@ class LifecycleMixin:
         # Actual conversation start (not hot swap): passive recall excludes facts written during this conversation.
         self._turn_context_conversation_started_at = self.session_start_time
 
-        # Start the message handler task.
-        self.message_handler_task = asyncio.create_task(self.session.handle_messages())
+        # The activation writer starts the listener after the first authorized frame.
+        if getattr(self.session, "waiting_for_voice_activation", False) is True:
+            self.message_handler_task = None
+        else:
+            self.message_handler_task = asyncio.create_task(self.session.handle_messages())
 
         # Resolve the microphone route before session_started opens the frontend
         # input path. When independent ASR is required, failure is non-fatal to
@@ -1886,6 +1894,8 @@ class LifecycleMixin:
         """[Hot-swap related] Prewarm the pending session in the background"""
 
         live_session = self.session
+        if getattr(live_session, "waiting_for_voice_activation", False) is True:
+            return
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
 
         def still_current():
@@ -2108,6 +2118,9 @@ class LifecycleMixin:
                 # is judged as one run (see _convert_cache_to_str).
                 self._convert_cache_to_str(primed_context),
             )
+            if getattr(live_session, "waiting_for_voice_activation", False) is True:
+                await self._cleanup_pending_session_resources()
+                return
             self._bind_session_lifecycle_callbacks(self.pending_session)
             await self._connect_owned_session(self.pending_session, initial_prompt, native_audio=not self.pending_use_tts)
 

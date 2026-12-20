@@ -512,6 +512,11 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
             self._api_type.strip().lower() == "openai"
             and self._model_lower == "gpt-live-1.2" and not livestream_mode
         )
+        self.supports_activation_standby = self._is_openai_live or (
+            self._is_gemini and self._model_lower.removeprefix("models/") == "gemini-live-1"
+            and not livestream_mode
+        )
+        self.waiting_for_voice_activation = False
         self.on_live_delegation = None
         self.live_usage_seconds = 0.0
         self.live_usage_final = False

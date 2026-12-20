@@ -1264,6 +1264,12 @@ async def _route_microphone_audio_unfiltered(
     route_mode = self._asr_route_mode
     if not self._voice_input_accepts_pcm():
         return OutputCommit.NOT_SENT
+    session_ref = getattr(self, "session", None)
+    if getattr(session_ref, "waiting_for_voice_activation", False) is True:
+        from .live_activation import resume_live
+
+        if not await resume_live(self, session_ref, ingress_token):
+            return OutputCommit.NOT_SENT
     if route_mode == "native":
         if getattr(self, "session_closed_by_server", False):
             return OutputCommit.NOT_SENT

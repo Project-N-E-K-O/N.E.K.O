@@ -664,3 +664,188 @@ async def test_live_caption_pause_while_pcm_continues_keeps_one_user_input(monke
         assert client.on_input_transcript.await_count == 2
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider,model", [("openai", "gpt-live-1.2"), ("gemini", "gemini-live-1")]
+)
+async def test_live_activation_wakes_once_and_releases_paid_connection(
+    monkeypatch, provider, model
+):
+    from main_logic.core.live_activation import defer_live_start
+    from tests.support.asr_fakes import _CoreActivationFactory, _Runtime
+    from tests.unit.asr_runtime._scenarios import _wait_for_activation_output
+
+    host = _Runtime()
+    host.is_active = True
+    host._asr_route_mode = "native"
+    host.session = client = make_client(model, provider)
+    host._restart_message_handler_after_session_reconnect = AsyncMock(return_value=True)
+    assert not defer_live_start(host, client, "manual", native_audio=True)
+    factory = _CoreActivationFactory()
+    await host.set_voice_session_activation_factory(
+        factory, activation_generation="profile"
+    )
+    assert defer_live_start(host, client, "test", native_audio=True)
+    delivered = []
+    sockets = []
+
+    if provider == "openai":
+
+        async def dial(*args, **kwargs):
+            sock = Socket()
+            sockets.append(sock)
+            return sock
+
+        monkeypatch.setattr(_openai_live.websockets, "connect", dial)
+    else:
+        assert _gemini_support._ensure_gemini_sdk()
+        monkeypatch.setattr(_gemini_support.genai, "Client", Mock())
+
+        async def dial_sdk(config):
+            context = AsyncMock()
+            sockets.append(context)
+            client._gemini_context_manager = context
+            return await context.__aenter__()
+
+        monkeypatch.setattr(client, "_open_gemini_live_session", dial_sdk)
+    original_stream = client.stream_audio
+
+    async def stream(frame, **kwargs):
+        result = await original_stream(frame, **kwargs)
+        delivered.append(frame)
+        return result
+
+    monkeypatch.setattr(client, "connect", AsyncMock(wraps=client.connect))
+    monkeypatch.setattr(client, "stream_audio", stream)
+    frames = [
+        int(2000 + k).to_bytes(2, "little", signed=True) * 1600 for k in range(15)
+    ]
+    try:
+        await host._route_microphone_audio(frames[0], sample_rate_hz=16000)
+        await asyncio.sleep(0)
+        client.connect.assert_not_awaited()
+        assert client.ws is None and not delivered
+        for frame in frames[1:]:
+            await host._route_microphone_audio(frame, sample_rate_hz=16000)
+        await _wait_for_activation_output(
+            lambda: len(delivered), expected_count=len(frames)
+        )
+        assert delivered == frames
+        client.connect.assert_awaited_once()
+        host._restart_message_handler_after_session_reconnect.assert_awaited_once_with(
+            client
+        )
+        activation = factory.runtimes[0]
+        await activation.tick(now=activation.idle_deadline + 1)
+        async with asyncio.timeout(2):
+            while client.ws is not None or not client.waiting_for_voice_activation:
+                await asyncio.sleep(0.01)
+        assert len(sockets) == 1
+        await asyncio.shield(client._close_task)
+        if provider == "openai":
+            assert sockets[0].closed
+            assert sockets[0].sent[-1]["type"] == "session.close"
+            assert client.live_usage_final
+        else:
+            sockets[0].__aexit__.assert_awaited_once()
+            assert sockets[
+                0
+            ].__aenter__.return_value.send_realtime_input.await_count == len(frames)
+        for frame in frames:
+            await host._route_microphone_audio(frame, sample_rate_hz=16000)
+        await _wait_for_activation_output(
+            lambda: len(delivered), expected_count=2 * len(frames)
+        )
+        assert delivered == frames * 2
+        assert len(sockets) == 2
+    finally:
+        await host.set_voice_session_activation_factory(
+            None, activation_generation="off"
+        )
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_standby_does_not_affect_other_providers_or_shadow(monkeypatch):
+    from main_logic.core.live_activation import defer_live_start
+
+    host = SimpleNamespace(
+        _voice_session_activation_factory=SimpleNamespace(enforce=True)
+    )
+    for model, provider in [
+        ("gpt-realtime-2.1", "openai"),
+        ("gemini-3.8-live", "gemini"),
+        ("gpt-live-1.2", "local"),
+    ]:
+        client = make_client(model, provider)
+        assert not defer_live_start(host, client, "test", native_audio=True)
+        await client.close()
+    host._voice_session_activation_factory.enforce = False
+    client = make_client()
+    assert not defer_live_start(host, client, "test", native_audio=True)
+    await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider,flag,model",
+    [
+        ("openai", "NEKO_OPENAI_LIVE", "gpt-realtime-2.1"),
+        ("gemini", "NEKO_GEMINI_LIVE_1", "gemini-3.8-live"),
+    ],
+)
+async def test_live_start_does_not_dial_before_voice_activation(
+    monkeypatch, provider, flag, model
+):
+    from main_logic.core import lifecycle
+    from tests.unit.test_session_llm_start_paths import _make_manager, _new_dialog_task
+
+    host = _make_manager(monkeypatch, input_mode="audio")
+    monkeypatch.setattr(lifecycle, "OmniRealtimeClient", OmniRealtimeClient)
+    monkeypatch.setenv(flag, "1")
+    host.core_api_type = provider
+    host._config_manager._model_configs["realtime"].update(
+        model=model, api_type=provider, base_url="wss://example.invalid/v1/realtime"
+    )
+    host._voice_session_activation_factory = SimpleNamespace(enforce=True)
+    connect = AsyncMock()
+    monkeypatch.setattr(OmniRealtimeClient, "connect", connect)
+    await host._start_session_start_llm(
+        "audio",
+        await host._config_manager.aget_core_config(),
+        await host._config_manager.aget_model_api_config("realtime"),
+        asyncio.create_task(_new_dialog_task()),
+        0.0,
+    )
+    try:
+        assert host.session.waiting_for_voice_activation
+        assert "MEMORY" in host.session.instructions
+        assert host.session.ws is None
+        connect.assert_not_awaited()
+    finally:
+        await host._close_owned_session(host.session)
+
+
+@pytest.mark.asyncio
+async def test_live_late_handshake_cannot_survive_session_change(monkeypatch):
+    from main_logic.core.live_activation import defer_live_start, resume_live
+    from tests.support.asr_fakes import _Runtime
+
+    host = _Runtime()
+    host.is_active = True
+    host._asr_route_mode = "native"
+    host.session = client = make_client()
+    host._voice_session_activation_required = True
+    assert defer_live_start(host, client, "test", native_audio=True)
+    sock = Socket()
+
+    async def replace_session(*args, **kwargs):
+        host.session = object()
+        return sock
+
+    monkeypatch.setattr(_openai_live.websockets, "connect", replace_session)
+    assert await resume_live(host, client, None) is False
+    assert sock.closed and client.ws is None
+    assert [e["type"] for e in sock.sent] == ["session.start", "session.close"]
