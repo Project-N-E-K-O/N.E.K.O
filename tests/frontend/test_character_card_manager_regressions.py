@@ -2799,6 +2799,7 @@ class _HeldSaves(list):
 
     def __init__(self):
         self.card = {"性格": "安静", "爱好": "看书"}
+        self.other_cards = {}
         self.rereads = 0
         self.readable = True
 
@@ -2819,17 +2820,18 @@ class _HeldSaves(list):
             if not self.readable:
                 route.fulfill(status=500, json={})
                 return
-        route.fulfill(json={"主人": {}, "当前猫娘": "缓存猫娘", "猫娘": {"缓存猫娘": self.card}})
+        route.fulfill(json={"主人": {}, "当前猫娘": "缓存猫娘", "猫娘": {"缓存猫娘": self.card, **self.other_cards}})
 
 
-def _open_card(page: Page) -> None:
-    page.locator(".chara-card-item").filter(has_text="缓存猫娘").locator(".card-name").click()
+def _open_card(page: Page, name: str = "缓存猫娘") -> None:
+    page.locator(".chara-card-item").filter(has_text=name).locator(".card-name").click()
     page.wait_for_selector("#catgirl-panel-wrapper textarea[name='爱好'][data-auto-save-attached='true']")
 
 
-def _open_card_and_hold_its_saves(page: Page, running_server: str) -> _HeldSaves:
+def _open_card_and_hold_its_saves(page: Page, running_server: str, other_cards: dict | None = None) -> _HeldSaves:
     """Open one card. Every save of it waits in the returned list until the test answers."""
     held = _HeldSaves()
+    held.other_cards = other_cards or {}
     page.route(re.compile(r"/api/characters(\?.*)?$"), lambda route: held.read(route)
                if route.request.method == "GET" else route.continue_())
     page.route("**/api/characters/catgirl/*", lambda route: held.append(route)
@@ -2988,7 +2990,7 @@ def _pick_another_voice(panel) -> None:
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("answers", ["before", "after", "answers_swapped", "writes_swapped", "refused", "lost", "unreadable"])
+@pytest.mark.parametrize("answers", ["before", "after", "answers_swapped", "writes_swapped", "refused", "lost", "unreadable", "answers_swapped_and_unreadable"])
 def test_cancel_goes_back_to_what_the_card_really_stores(mock_page: Page, running_server: str, answers: str):
     held = _open_card_and_hold_its_saves(mock_page, running_server)
     panel = mock_page.locator("#catgirl-panel-wrapper")
@@ -3006,10 +3008,10 @@ def test_cancel_goes_back_to_what_the_card_really_stores(mock_page: Page, runnin
         with mock_page.expect_response(lambda response: _is_card_save(response.request)):
             held.store(held[0])
         mock_page.wait_for_timeout(200)
-    elif answers.endswith("swapped"):
+    elif "swapped" in answers:
         trait.fill("傲娇")
         _leave_field(mock_page, held, trait)
-        stored = "傲娇" if answers == "answers_swapped" else "活泼"
+        stored = "活泼" if answers == "writes_swapped" else "傲娇"
     elif answers == "refused":
         stored = "安静"
     hobby.fill("画画")
@@ -3022,14 +3024,14 @@ def test_cancel_goes_back_to_what_the_card_really_stores(mock_page: Page, runnin
     if answers != "before":
         mock_page.wait_for_timeout(100)
         assert old_form.evaluate("form => form.isConnected && form.inert")
-        held.readable = answers != "unreadable"
+        held.readable = "unreadable" not in answers
         if answers == "refused":
             held[0].fulfill(status=503, json={"success": False, "error": "disk full"})
         elif answers == "lost":
             # The card was stored, only the answer never arrived.
             held.write(held[0])
             held[0].abort()
-        elif answers == "answers_swapped":
+        elif answers.startswith("answers_swapped"):
             for route in list(held):
                 held.write(route)
             for route in reversed(held):
@@ -3141,8 +3143,11 @@ def test_a_card_reopened_before_its_save_is_answered_follows_what_was_stored(
 
 
 @pytest.mark.frontend
-def test_companion_edit_survives_a_button_save_that_takes_long(mock_page: Page, running_server: str):
-    held = _open_card_and_hold_its_saves(mock_page, running_server)
+@pytest.mark.parametrize("meanwhile", ["nothing", "chat_closed", "another_card_opened"])
+def test_companion_edit_survives_a_button_save_that_takes_long(mock_page: Page, running_server: str, meanwhile: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server, {"另一张卡": {"性格": "开朗", "爱好": "唱歌"}})
+    writes = []
+    mock_page.on("request", lambda request: writes.append(unquote(request.url)) if request.method == "PUT" else None)
     panel = mock_page.locator("#catgirl-panel-wrapper")
     trait = panel.locator("textarea[name='性格']")
     hobby = panel.locator("textarea[name='爱好']")
@@ -3157,17 +3162,31 @@ def test_companion_edit_survives_a_button_save_that_takes_long(mock_page: Page, 
         const state = window._cardCompanion;
         _companionApplyActions(state, [{ type: 'refine_field', field_key: '爱好', value: '画画' }]);
         _companionRefreshFormSnapshot(state);
-        window.companionSaving = _companionTryAutoSave(state);
+        _companionTryAutoSave(state).then(() => { window.companionSaved = true; });
     }""")
     expect(mock_page.locator(".card-companion-bubble-system").last).to_have_text(
         mock_page.evaluate("t('character.aiCompanionWaitingForSave')"))
-    held.store(held[0])
-    _wait_for_save(mock_page, held, 2)
-    assert held[1].request.post_data_json == {
-        "档案名": "缓存猫娘", "性格": "活泼", "爱好": "画画", "_field_order": ["性格", "爱好"],
-    }
-    held.store(held[1])
-    mock_page.evaluate("() => window.companionSaving")
+    if meanwhile == "chat_closed":
+        mock_page.evaluate("() => { _companionTeardown(_cardCompanion); _companionDestroy(_cardCompanion); }")
+    elif meanwhile == "another_card_opened":
+        panel.locator(".panel-close-btn").click()
+        panel.wait_for(state="detached")
+        _open_card(mock_page, "另一张卡")
+    # Writing into the field also moves the focus, so the field may save itself too.
+    stored = 0
+    for _ in range(100):
+        for route in held[stored:]:
+            held.store(route)
+            stored += 1
+        if mock_page.evaluate("window.companionSaved === true"):
+            break
+        mock_page.wait_for_timeout(50)
+    assert mock_page.evaluate("window.companionSaved === true")
+    if meanwhile == "another_card_opened":
+        assert (trait.input_value(), hobby.input_value()) == ("开朗", "唱歌")
+        assert not [url for url in writes if "另一张卡" in url]
+        return
+    assert (held.card["性格"], held.card["爱好"]) == ("活泼", "画画")
     assert (trait.input_value(), hobby.input_value()) == ("活泼", "画画")
 
 

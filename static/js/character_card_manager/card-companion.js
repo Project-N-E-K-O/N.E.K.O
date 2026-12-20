@@ -1139,6 +1139,7 @@ async function _companionTryAutoSave(state) {
         const expectedSnapshot = Object.assign({}, state.formWatchSnapshot || {});
         const lastApply = state._lastApplyResult || {};
         const expectedRemovals = (lastApply.removed || []).slice();
+        const panel = formBeforeWait.closest('.catgirl-panel-wrapper');
         const SLOW_SAVE_HINT_MS = 8000;
         const POLL_MS = 100;
         let waited = 0;
@@ -1152,9 +1153,12 @@ async function _companionTryAutoSave(state) {
         // 静默丢失（Codex #3328951294 P1）。saveCatgirlFromPanel 的 finally 清的是原始 form
         // 引用（== formBeforeWait）的 submitting，detach 之后该 dataset 仍可读，所以这里安全。
         // 不设上限：那次保存收尾时会用较旧的快照重建表单，等到一半放弃的话，companion 刚写进去的
-        // 改动会被盖掉。它一直没结果的时候，从别处也存不了；用户不想等可以关掉 companion。
+        // 改动会被盖掉。它一直没结果的时候，从别处也存不了。
         while (formBeforeWait.dataset.submitting === 'true') {
             await new Promise(function (r) { setTimeout(r, POLL_MS); });
+            // 面板关掉以后，再打开的可能是另一张卡，不能把这张的改动写过去。
+            // 只关掉 companion 不算：改动还在表单里看得见，照样要存
+            if (!panel?.isConnected) return;
             waited += POLL_MS;
             if (waited === SLOW_SAVE_HINT_MS) {
                 _companionAppendSystem(state,
