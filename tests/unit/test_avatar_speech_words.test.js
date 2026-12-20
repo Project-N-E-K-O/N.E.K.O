@@ -476,6 +476,161 @@ test('the writing script is fetched once the page is up, and the reply under way
     assert.equal(page.writing(), true);
 });
 
+test('words that are on screen stay where they are while the reply is still coming in, whatever the language', async (t) => {
+    const scripts = [
+        'Sure, I can help with that. Let me check the file first, it will not take long. Version 3.5 reads it.',
+        'She said "wait here." Then she left. 1. Wash the rice. 2. Boil the water, then add it. That is all!',
+        'Конечно, помогу. Сначала посмотрю файл, это недолго. Потом расскажу.',
+        LONG.slice(0, 62),
+        '嗯……让我想想，上次那家店好像是在车站旁边的小巷子里，门口有一只橘猫。对，就是那家！',
+    ];
+    for (const script of scripts) {
+        for (const [step, every] of [[5, 300], [2, 400]]) {
+            const page = await ready(t);
+            const where = `${step} characters every ${every} ms: `;
+            page.fire('neko-assistant-turn-start', { turnId: 't1' });
+            page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+            let el = null;
+            let rows = [];
+            let turned = '';      // what was on the pages before this one
+            let length = 4;
+            let ended = false;
+            for (let i = 0; i < 900 && !(ended && !page.writing()); i += 1) {
+                if (i % (every / 100) === 0 && !ended) {
+                    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: script.slice(0, length).trim() });
+                    ended = length >= script.length;
+                    if (ended) page.fire('neko-assistant-turn-end', { turnId: 't1' });
+                    length += step;
+                }
+                await page.clock.run(100);
+                if (!page.visible() || !page.current()) continue;
+                const read = (of) => [...of.children].map((line) => line.children[0].textContent + line.children[1].textContent);
+                const now = read(page.current());
+                if (page.current() === el) {
+                    rows.forEach((row, k) => assert.ok((now[k] || '').startsWith(row), `${where}row ${k} ${JSON.stringify(rows)} -> ${JSON.stringify(now)}`));
+                } else {
+                    if (el) turned += read(el).join('');
+                    el = page.current();
+                }
+                rows = now;
+                assert.ok(script.startsWith(turned + rows.join('')), `${where}${JSON.stringify(turned)} + ${JSON.stringify(rows)}`);
+                assert.ok(page.lines().length <= page.w.NekoSpeechWords.MAX_ROWS, page.lines().join('/'));
+            }
+            assert.equal((turned + rows.join('')).trim(), script, where);
+        }
+    }
+});
+
+test('a sentence ends at a full stop followed by a space, not inside a number or after the number of a list item', async (t) => {
+    const { w } = await ready(t);
+    const { paginate, MAX_ROWS, SHARED_ROWS } = w.NekoSpeechWords;
+    const pages = (text) => Array.from(paginate([text], (s) => s.trimEnd().length <= 22, MAX_ROWS, SHARED_ROWS), (page) => Array.from(page).join('').trim());
+    assert.deepEqual(pages('Sure, I can help with that. Let me look at the file first. It is version 3.5 of the reader.'),
+        ['Sure, I can help with that.', 'Let me look at the file first.', 'It is version 3.5 of the reader.']);
+    assert.deepEqual(pages('1. Wash the rice three times. 2. Add the water and wait.'), ['1. Wash the rice three times.', '2. Add the water and wait.']);
+    for (const text of ['她说：“好。”然后就走了，头也没回地走了很远很远。“等等！”我喊。', 'She said "wait here for me." Then she left the room. "Why?" I asked.']) {
+        for (const width of [8, 11, 14, 22]) {
+            const cut = Array.from(paginate([text], (s) => s.trimEnd().length <= width, MAX_ROWS, SHARED_ROWS), (page) => Array.from(page).join(''));
+            assert.equal(cut.join(''), text);
+            assert.ok(cut.every((page) => !/^[”"](\s|然|我)/.test(page)), JSON.stringify(cut));
+        }
+    }
+});
+
+test('a half-written English sentence waits as well', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    const first = 'Sure, I can help with that one.';
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: first + ' Oh' });
+    await page.clock.run(1000);
+    assert.equal(page.lines().join('').trim(), first);
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: first + ' Oh, and mind version 3.' });
+    await page.clock.run(1000);
+    assert.equal(page.lines().join('').trim(), first);
+});
+
+test('opening the chat right after she has spoken does not leave the mood bubble hanging', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: TWO });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    page.speak('t1', 2.5);      // the words are slower than that
+    await page.clock.run(2700);
+    assert.equal(page.writing(), true);
+    page.fold(false);
+    await page.clock.run(1200);
+    assert.equal(page.writing(), false);
+    assert.equal(page.visible(), false);
+});
+
+test('a voice that stopped reporting does not keep the bubble up for ever', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    page.fire('neko-speech-playback-state', { active: true, turnId: 't1', playbackTurnId: 't1', audioContextTime: 0, playbackStartAudioTime: 0, playbackEndAudioTime: 2, updatedAt: page.clock.now });
+    await page.clock.run(1800);
+    assert.equal(page.visible(), true);
+    await page.clock.run(4000);
+    assert.equal(page.visible(), false);
+});
+
+test('an old reply put back in the middle of a turn does not take its place', async (t) => {
+    const page = await ready(t, { folded: false, face: false });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: TWO });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 'old', segmentId: 's1', text: LONG, __replay: true, isTurnEnded: true });
+    await page.clock.run(500);
+    page.fold(true);
+    await page.clock.run(100);
+    assert.ok(page.writing() && TWO.startsWith(page.said()), page.said());
+});
+
+test('a voice that comes after the words have gone does not write them again', async (t) => {
+    for (const face of [true, false]) {
+        const page = await ready(t, { face });
+        page.fire('neko-assistant-turn-start', { turnId: 't1' });
+        page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });
+        page.fire('neko-assistant-turn-end', { turnId: 't1' });
+        await page.clock.run(4500);
+        assert.equal(page.visible(), false);
+        assert.deepEqual(page.announced.map(([phase]) => phase).at(-1), 'end');
+        const told = page.announced.length;
+        page.speak('t1', 2);
+        for (let i = 0; i < 30; i += 1) {
+            await page.clock.run(100);
+            assert.equal(page.writing(), false);
+        }
+        assert.equal(page.announced.length, told);
+        await page.clock.run(3000);
+        assert.equal(page.visible(), false);
+        // The next turn is written as usual.
+        page.fire('neko-assistant-turn-start', { turnId: 't2' });
+        page.fire('neko-compact-caption-update', { turnId: 't2', segmentId: 's1', text: '下一句。' });
+        assert.equal(page.writing(), true);
+    }
+});
+
+test('a pause in the middle of a turn does not end it; what comes after is written too', async (t) => {
+    for (const pause of [15000, 45000]) {
+        const page = await ready(t);
+        page.fire('neko-assistant-turn-start', { turnId: 't1' });
+        page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+        page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '让我查一下。' });
+        await page.clock.run(pause);
+        page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's2', text: '查到了，明天会下雨。' });
+        page.fire('neko-assistant-turn-end', { turnId: 't1' });
+        await page.clock.run(2500);
+        assert.equal(page.writing(), true, `after ${pause} ms`);
+        assert.ok(page.said().includes('查到了') && !page.said().includes('让我查'), page.said());
+        await page.clock.run(6000);
+        assert.equal(page.visible(), false);
+        assert.equal(page.announced.filter(([phase]) => phase === 'end').length, 1);
+    }
+});
+
 test('an old reply put back by switching characters does not reappear beside her head', async (t) => {
     const page = await ready(t, { folded: false, face: false });
     page.fire('neko-compact-caption-update', { turnId: 'old', segmentId: 's1', text: TWO, __replay: true, isEnded: true, isTurnEnded: true });

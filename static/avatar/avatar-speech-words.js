@@ -11,7 +11,8 @@
  * 节奏从哪来：neko-speech-playback-state（播放进度，和聊天条同一套换算）；没有声音时按固定速度走。
  *
  * 一页最多三行、每行最多 MAX_LINE 宽；短句两行以内才并成一页。一轮里气泡只长不缩：翻一页胀缩一次会晃眼。
- * 已经露出来的字不会因为后面的字到了就换行重排：翻到过的页锁住；没写完的那句先不排，等露到它时再排。
+ * 已经露出来的字不会因为后面的字到了就换行重排：翻到过的页锁住；没写完的那句先不排，等露到它时再排，
+ * 排了以后句子还在长，就从露到的地方往下接，前面的不动。
  */
 (function () {
     'use strict';
@@ -25,7 +26,8 @@
         noSpeechDelayMs: 1200,      // 字到了这么久还没声音，就先按固定速度走
         pageHoldMs: 520,            // 一页说完停一下再翻
         doneHoldMs: 1300,           // 全说完再停一会儿
-        stalledMs: 12000            // 字和声音都这么久没动静：当它说完了（收尾的事件没到也不会一直挂着）
+        stalledMs: 12000,           // 这一轮的字到齐以后，字和声音都这么久没动静：当它说完了
+        pausedMs: 60000             // 这一轮还没说完就没了动静，多半是在查东西，等着；这么久还没有，当收尾的事件丢了
     });
     const MAX_LINE = 248;
     const MAX_ROWS = 3;      // 一句话自己最多占几行
@@ -184,7 +186,13 @@
         return soft.length <= full.length ? soft : full;
     }
 
-    const SENTENCES = /[^。！？；!?;…]+[。！？；!?;…]*[”’」』）)]*\s*|[。！？；!?;…]+\s*/g;
+    // 一句话到哪里算完。中文标点见到就算；英文句点后面得是空白或者整段的末尾（3.5、a.com 不算），「1. 」这种编号也不算
+    const CLOSERS = '"\'”’」』）)\\]';
+    const SENTENCE_END = `(?:\\.+|[。！？；!?;…]+)[${CLOSERS}]*(?=\\s|$)|[。！？；!?;…]+[”’」』）)]*`;
+    const SENTENCES = new RegExp(`(?:\\d{3,}|\\d{1,2}\\.\\s|(?!${SENTENCE_END})[\\s\\S])+(?:${SENTENCE_END})?\\s*|(?:${SENTENCE_END})\\s*`, 'g');
+    // 字还没到齐时，末尾的英文句点先不算：后面可能接着数字。等到空白来了才算
+    const FINISHED = new RegExp(`(?:[。！？；!?;…][${CLOSERS}]*|\\.[${CLOSERS}]*\\s)\\s*$`);
+    const isFinished = (text) => FINISHED.test(text) && !/^\s*\d{1,2}\.\s*$/.test(text);
     const CLAUSES = /[^，、：,:]+[，、：,:]*\s*|[，、：,:]+\s*/g;
 
     /** 几段话分成几页，每页是几行字。一段一段地接，句子尽量不拆；一句就超过一页的，在逗号处分。 */
@@ -316,12 +324,74 @@
         function readyParagraphs() {
             const paragraphs = st.segments.map((segment) => segment.text);
             if (st.settled || !paragraphs.length) return paragraphs;
-            const last = paragraphs[paragraphs.length - 1];
-            const ends = Math.max(...['。', '！', '？', '；', '…', '!', '?', ';'].map((mark) => last.lastIndexOf(mark)));
+            const sentences = paragraphs[paragraphs.length - 1].match(SENTENCES) || [];
+            if (sentences.length && !isFinished(sentences[sentences.length - 1])) sentences.pop();
             const before = paragraphs.slice(0, -1).reduce((n, text) => n + text.length, 0);
-            const complete = last.slice(0, ends + 1);
+            const complete = sentences.join('');
             if (before + complete.length <= st.shown) return paragraphs;
             return paragraphs.slice(0, -1).concat(complete);
+        }
+
+        /**
+         * 正看着的那一页话还没说完：已经露出来的字留在原来的行、原来的位置，后到的字从那里往下接。
+         * rest：从这一页开头起的几段话。返回这一页的新几行和接在它后面的话；没法原地接的（一个字都还没露、字改了）返回 null。
+         */
+        function growLines(page, rest) {
+            const revealed = st.shown - page.start;
+            if (revealed <= 0) return null;
+            let row = 0;
+            let before = 0;
+            while (row < page.lines.length - 1 && before + page.lines[row].length < revealed) before += page.lines[row++].length;
+            const kept = page.lines.slice(0, row);
+            const later = rest.slice();
+            let skip = before;
+            let passed = '';
+            while (later.length && skip >= later[0].length) {
+                skip -= later[0].length;
+                passed += later.shift();
+            }
+            if (!later.length) return null;
+            const current = later.shift();
+            const old = page.lines[row];
+            const here = revealed - before;      // 这一行露了几个字
+            if (passed + current.slice(0, skip) !== kept.join('') || !current.startsWith(old.slice(0, here), skip)) return null;
+            const ahead = current.slice(skip);
+            const flow = (text) => {
+                let line = '';
+                if (row < page.lines.length - 1 && text.startsWith(old)) line = old;      // 这一行在哪儿断早就定了
+                else {
+                    for (const word of splitWords(text)) {
+                        if (fits(line + word)) {
+                            line += word;
+                            continue;
+                        }
+                        // 露了一半的词放不下了：能放几个字放几个字，露出来的不挪走
+                        if (line.length < here) {
+                            for (const ch of splitGraphemes(word)) {
+                                if (line.length >= here && !fits(line + ch)) break;
+                                line += ch;
+                            }
+                        }
+                        break;
+                    }
+                }
+                const more = text.slice(line.length);
+                return kept.concat(line, more ? wrapLines(more, fits) : []);
+            };
+            const sentences = ahead.match(SENTENCES) || [ahead];
+            let text = '';
+            let i = 0;
+            while (i < sentences.length && (i === 0 || text.length < old.length)) text += sentences[i++];
+            let lines = flow(text);
+            for (; i < sentences.length; i++) {
+                const next = flow(text + sentences[i]);
+                if (next.length > SHARED_ROWS) break;
+                text += sentences[i];
+                lines = next;
+            }
+            lines = lines.slice(0, MAX_ROWS);
+            const length = lines.reduce((n, line) => n + line.length, 0);
+            return { lines, rest: [ahead.slice(length - before)].concat(later) };
         }
 
         function layout() {
@@ -329,16 +399,24 @@
             const key = paragraphs.join('\n');
             if (key === st.laidOut) return;
             st.laidOut = key;
-            // 已经翻到的页不动，只排它后面的字。正看着的那一页是半句话时例外：句子接着往下长，得跟着重排
+            // 已经翻到的页不动，只排它后面的字。正看着的那一页排到了最后、话还没说完时例外：跟着往下长
             const seen = st.pages.slice(0, st.pageAt + 1);
-            if (seen.length && !/[。！？；!?;…”’」』）)\s]$/.test(seen[seen.length - 1].lines.join(''))) seen.pop();
+            const last = seen[seen.length - 1];
+            const growing = last && seen.length === st.pages.length && !isFinished(last.lines.join('')) ? seen.pop() : null;
             let at = seen.reduce((n, page) => n + page.length, 0);
             let skip = at;
-            const rest = paragraphs.map((text) => {
+            let rest = paragraphs.map((text) => {
                 const cut = Math.min(skip, text.length);
                 skip -= cut;
                 return text.slice(cut);
             });
+            const grown = growing && growLines(growing, rest);
+            if (grown) {
+                const length = grown.lines.reduce((n, line) => n + line.length, 0);
+                seen.push({ start: at, lines: grown.lines, length });
+                at += length;
+                rest = grown.rest;
+            }
             st.pages = seen.concat(paginate(rest, fits, MAX_ROWS, SHARED_ROWS).map((lines) => {
                 const page = { start: at, lines, length: lines.reduce((n, line) => n + line.length, 0) };
                 at += page.length;
@@ -380,26 +458,53 @@
                 setTimeout(() => old.remove(), 700);
             }
             const pageEl = el('div', 'avatar-speech-words-page', pagesEl);
-            pageEl._lines = page.lines.map((text) => {
-                const line = el('div', 'avatar-speech-words-line', pageEl);
-                let end = 0;
-                return {
-                    text, count: -1, ends: splitGraphemes(text).map((ch) => (end += ch.length)),
-                    said: el('span', '', line), fresh: el('span', 'avatar-speech-words-new', line), rest: el('span', 'avatar-speech-words-rest', line)
-                };
-            });
+            pageEl._lines = page.lines.map((text) => addLine(pageEl, text));
             st.pageEl = pageEl;
             st.pageAt = index;
             root.dataset.kind = 'words';
             renderPage(0);
-            // 一轮里只长不缩
-            const width = Math.max(st.textWidth, Math.min(MAX_LINE, Math.ceil(pageEl.scrollWidth)), 46);
-            const height = Math.max(st.textHeight, Math.round(pageEl.offsetHeight));
+            fitPage();
+        }
+
+        function addLine(pageEl, text) {
+            const node = el('div', 'avatar-speech-words-line', pageEl);
+            const line = {
+                node, count: -1,
+                said: el('span', '', node), fresh: el('span', 'avatar-speech-words-new', node), rest: el('span', 'avatar-speech-words-rest', node)
+            };
+            setLine(line, text);
+            return line;
+        }
+
+        function setLine(line, text) {
+            let end = 0;
+            line.text = text;
+            line.ends = splitGraphemes(text).map((ch) => (end += ch.length));
+            if (line.count >= 0) line.rest.textContent = text.slice(line.count);
+        }
+
+        // 一轮里只长不缩
+        function fitPage() {
+            const width = Math.max(st.textWidth, Math.min(MAX_LINE, Math.ceil(st.pageEl.scrollWidth)), 46);
+            const height = Math.max(st.textHeight, Math.round(st.pageEl.offsetHeight));
             if (width !== st.textWidth || height !== st.textHeight || !st.geometry) {
                 st.textWidth = width;
                 st.textHeight = height;
                 applyGeometry();
             }
+        }
+
+        // 正看着的那一页后面多了几个字：原地补上，不换一页重新淡入。露出来的字要是挪了地方就不行
+        function extendPage(page) {
+            const lines = st.pageEl._lines;
+            if (lines.some((line, i) => line.count > 0 && !(page.lines[i] || '').startsWith(line.text.slice(0, line.count)))) return false;
+            page.lines.forEach((text, i) => {
+                if (!lines[i]) lines.push(addLine(st.pageEl, text));
+                else if (lines[i].text !== text) setLine(lines[i], text);
+            });
+            while (lines.length > page.lines.length) lines.pop().node.remove();
+            fitPage();
+            return true;
         }
 
         function renderPage(count) {
@@ -431,7 +536,7 @@
             const page = st.pages[index];
             if (!page) return;
             const same = index === st.pageAt && st.pageEl && st.pageEl._lines.map((line) => line.text).join('\n') === page.lines.join('\n');
-            if (!same) showPage(index);
+            if (!same && !(index === st.pageAt && st.pageEl && extendPage(page))) showPage(index);
             renderPage(st.shown - page.start);
         }
 
@@ -441,7 +546,10 @@
             if (!state || !state.active) return null;
             const ids = [state.playbackTurnId, state.turnId].filter(Boolean).map(String);
             if (ids.length && ids.indexOf(st.turnId) < 0) return null;
-            const time = state.audioContextTime + Math.max(0, (Date.now() - state.updatedAt) / 1000);
+            const silentFor = Math.max(0, (Date.now() - state.updatedAt) / 1000);
+            const time = state.audioContextTime + silentFor;
+            // 进度一直在报（每 200 毫秒一次）。几秒没报、按最后那次算声音也早该放完了：当它停了，不然气泡会一直挂着
+            if (silentFor > 3 && time > state.playbackEndAudioTime) return null;
             return { time, start: state.playbackStartAudioTime, duration: state.playbackEndAudioTime - state.playbackStartAudioTime };
         }
 
@@ -493,7 +601,7 @@
                 }
             }
             const allShown = st.settled && st.shown >= fullText().replace(/\n/g, '').length;
-            const stalled = now - Math.max(st.textAt, st.movedAt) > TIMING.stalledMs;
+            const stalled = now - Math.max(st.textAt, st.movedAt) > (st.settled ? TIMING.stalledMs : TIMING.pausedMs);
             if ((allShown && !playbackNow()) || stalled) {
                 finish();
                 return;

@@ -669,10 +669,12 @@
         if (state.lastAnchorType === 'pngtuber') {
             resetPositionTracking();
         }
-        // 剩下的是平常的表情气泡，从现在起重新算它能待多久
+        // 剩下的是平常的表情气泡，从现在起重新算它能待多久；她已经说完了的，马上就收
         state.shownAt = now();
         scheduleMaxVisibleFallback(state.turnId);
-        if (state.turnEndedAt > 0 && state.speechStartedAt <= 0) {
+        if (state.speechEnded) {
+            beginHide(state.turnId, TIMING.speechEndHoldMs);
+        } else if (state.turnEndedAt > 0 && state.speechStartedAt <= 0) {
             beginHide(state.turnId, TIMING.textOnlyHoldMs);
         }
         applyVisualState();
@@ -711,6 +713,10 @@
             return;
         }
         if (spoken.turnId !== turnId) {
+            // 补发的旧话不顶掉正说到一半的这一轮
+            if (detail.__replay === true && spoken.turnId && !spoken.ended && !spoken.cancelled) {
+                return;
+            }
             Object.assign(spoken, {
                 turnId: turnId, segments: [], ended: false, silent: false, voiced: false, cancelled: false,
                 walked: 0, walkedAt: now() + (window.NekoSpeechWords ? window.NekoSpeechWords.TIMING.noSpeechDelayMs : 0)
@@ -727,6 +733,10 @@
             known.text = text;
         } else {
             spoken.segments.push({ id: id, text: text });
+        }
+        // 停顿太久先收了气泡，其实她还没说完：后面的话接着写
+        if (wordsDoneTurnId === turnId && !spoken.ended) {
+            wordsDoneTurnId = null;
         }
         if (isWriting()) {
             words.setText(turnId, id, text);
@@ -2929,6 +2939,7 @@
         state.shownAt = now();
         state.turnEndedAt = 0;
         state.speechStartedAt = fromMiddle ? now() : 0;
+        state.speechEnded = false;
 
         if (shouldWriteWords()) {
             startWords(turnId, fromMiddle);
@@ -3031,6 +3042,11 @@
             return;
         }
 
+        // 这几句已经在头边写完收好了，声音才来：不再从头写一遍
+        if (!state.visible && wordsDoneTurnId === turnId) {
+            return;
+        }
+
         clearTimer('hideTimerId');
         clearTimer('textFallbackTimerId');
         clearTimer('timeoutTimerId');
@@ -3043,6 +3059,7 @@
         }
 
         state.speechStartedAt = now();
+        state.speechEnded = false;
         if (state.theme === 'thinking') {
             scheduleEmotionFallback(
                 turnId,
@@ -3099,6 +3116,7 @@
             });
             return;
         }
+        state.speechEnded = true;
         beginHide(turnId, TIMING.speechEndHoldMs);
     }
 
