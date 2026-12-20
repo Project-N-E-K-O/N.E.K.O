@@ -403,6 +403,55 @@ async def test_failed_text_cannot_discard_a_successors_attachment_with_the_same_
     assert not chat._should_drop_magic_command_image("old")
 
 
+@pytest.mark.parametrize("boundary", [
+    "send_user_activity", "_inject_pending_user_directives", "_focus_inline_decision", "_push_focus_thinking",
+])
+async def test_cancelled_abandon_notice_replays_only_untouched_pending_text(monkeypatch, boundary):
+    from main_logic.session_state import rotate_manager_speech_id
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    session.script = [[_text("ok"), _text("", "stop")]]
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(return_value=_png_b64(16, 16)))
+    tail = {"input_type": "text", "data": "tail", "request_id": "next"}
+    manager.pending_input_data.extend([
+        {"input_type": "user_image", "request_id": "old", "data": "fixture"},
+        _message(manager, "text"), tail,
+    ])
+    waiting = asyncio.Event()
+    send = manager.websocket.send_json
+
+    async def block_notice(frame):
+        if frame.get("data") == "turn abandoned" and frame.get("request_id") == "old":
+            waiting.set()
+            await asyncio.Future()
+        await send(frame)
+
+    async def take_over(*args):
+        if not waiting.is_set():
+            rotate_manager_speech_id(manager, "another-speaker")
+        return False
+
+    manager.websocket.send_json = block_notice
+    manager._focus_inline_decision = AsyncMock(return_value=boundary == "_push_focus_thinking")
+    setattr(manager, boundary, take_over)
+    async with asyncio.TaskGroup() as tasks:
+        flush = tasks.create_task(manager._flush_pending_input_data())
+        await asyncio.wait_for(waiting.wait(), timeout=3)
+        assert manager._should_drop_magic_command_image("old")
+        assert not session._pending_images and not manager._request_staged_images
+        flush.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await flush
+
+    replay = list(manager.pending_input_data)
+    assert not session.requests
+    await asyncio.wait_for(manager._flush_pending_input_data(), timeout=3)
+    assert [request[-1].content for request in session.requests] == ["tail"]
+    assert replay == [tail] and not manager.pending_input_data
+
+
 async def test_cancelled_pending_text_replays_with_its_original_attachment(monkeypatch):
     from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
     from tests.unit.test_offline_provider_frame_publish import _attached_b64, _png_b64

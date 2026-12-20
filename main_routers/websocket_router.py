@@ -1826,6 +1826,14 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     session_manager[lanlan_name]._avatar_position = None
                 if input_type in _ORDERED_STREAM_INPUT_TYPES:
                     await stream_mgr.stream_data(message)
+                elif (
+                    input_type in {"screen", "camera"}
+                    and message.get("request_id")
+                    and stream_mgr.should_order_visual_attachment(message)
+                ):
+                    # The paired text must not overtake manual image validation.
+                    # Live sharing and voice capture stay on the tracked task path.
+                    await stream_mgr.stream_data(message)
                 else:
                     stream_task = _fire_task(stream_mgr.stream_data(message))
                     if input_type in {"screen", "camera"}:

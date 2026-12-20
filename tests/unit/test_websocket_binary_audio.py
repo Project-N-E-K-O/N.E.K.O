@@ -1057,6 +1057,100 @@ async def _drain_until(predicate, *, attempts: int = 500) -> None:
     raise AssertionError("condition not reached while draining event loop")
 
 
+@pytest.fixture
+def visual_manager():
+    from main_logic.core.streaming import StreamingMixin
+    from main_logic.omni_offline_client import OmniOfflineClient
+
+    class VisualManager(_ProtocolManager, StreamingMixin):
+        # Exercise the production attachment policy, without a running provider.
+        def note_stream_input_ingress(self, message):
+            return False
+
+    manager = VisualManager()
+    manager.session = object.__new__(OmniOfflineClient)
+    manager.input_mode = "text"
+    manager._asr_route_mode = "blocked"
+    return manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_manual_visual_attachments_finish_before_text(monkeypatch, visual_manager, standalone):
+    image = {"action": "stream_data", "request_id": "photos", "data": "synthetic"}
+    if standalone:
+        image["input_kind"] = "image_only"
+    text_id = "next" if standalone else "photos"
+    socket = _EventWebSocket([
+        {**image, "input_type": "screen"},
+        {**image, "input_type": "camera"},
+        {"action": "stream_data", "input_type": "text", "request_id": text_id, "data": "look"},
+    ])
+    _install_protocol_endpoint(monkeypatch, manager=visual_manager, websocket=socket)
+    completed = []
+
+    async def stream_data(message):
+        if message["input_type"] != "text":
+            # Let the socket offer both following frames while validation is busy.
+            # The fixture yields once per receive. No wall-clock delay is needed.
+            for _ in range(4):
+                await asyncio.sleep(0)
+        completed.append((message["input_type"], message["request_id"]))
+
+    visual_manager.stream_data = stream_data
+    await websocket_router.websocket_endpoint(socket, "Lan")
+    await _drain_until(lambda: len(completed) == 3)
+    assert completed == [("screen", "photos"), ("camera", "photos"), ("text", text_id)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("input_type", ["screen", "camera"])
+@pytest.mark.parametrize("source", ["live", "tagged-live", "independent"])
+async def test_background_visual_validation_does_not_hold_audio(
+    monkeypatch, visual_manager, input_type, source,
+):
+    image = {"action": "stream_data", "input_type": input_type, "data": "synthetic"}
+    if source == "independent":
+        # A screenshot can carry a request ID in an offline voice session too.
+        visual_manager.input_mode = "audio"
+        visual_manager._asr_route_mode = "independent"
+        image["request_id"] = "voice-shot"
+    else:
+        image["live_share"] = True
+        if source == "tagged-live":
+            # An explicit live_share marker wins over a correlation ID.
+            image["request_id"] = "frame"
+    socket = _TwoPhaseWebSocket([image, dict(_PCM_MESSAGE)], [])
+    _install_protocol_endpoint(monkeypatch, manager=visual_manager, websocket=socket)
+    release = asyncio.Event()
+    tracked, processing = [], []
+    audio_received = asyncio.Event()
+
+    def track(task, *, captured_at):
+        tracked.append((task, captured_at))
+        return source == "independent"
+
+    async def stream_data(message):
+        if message["input_type"] == "audio":
+            audio_received.set()
+            return
+        processing.append((asyncio.current_task(), message["_visual_input_ingress_time"]))
+        await release.wait()
+
+    visual_manager._track_independent_visual_validation_task = track
+    visual_manager.stream_data = stream_data
+    endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    try:
+        await _drain_until(audio_received.is_set)
+        assert len(tracked) == 1 and tracked == processing
+        assert not tracked[0][0].done()
+    finally:
+        release.set()
+        socket.release.set()
+        await endpoint
+        await asyncio.gather(*(task for task, _ in tracked))
+
+
 @pytest.mark.asyncio
 async def test_second_non_voice_socket_does_not_reset_voice_connection(
     monkeypatch,

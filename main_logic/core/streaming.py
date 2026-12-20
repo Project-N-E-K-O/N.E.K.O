@@ -595,6 +595,15 @@ class StreamingMixin:
             and getattr(self, "_asr_route_mode", "blocked") != "independent"
         )
 
+    def should_order_visual_attachment(self, message: dict) -> bool:
+        """Validate manual text attachments before the socket dispatches their caption."""
+        return (
+            message.get("input_type") in _LIVE_VISION_STREAM_INPUT_TYPES
+            and bool(message.get("request_id"))
+            and not _is_live_share_frame(message)
+            and self._live_share_frame_targets_text_session()
+        )
+
     def _is_stale_live_share_frame(self, message: dict) -> bool:
         """A live share frame that reached the server before the last ``screen_share_stopped``."""
         if not _is_live_share_frame(message):
@@ -1290,6 +1299,14 @@ class StreamingMixin:
                         text_order = coordinator.next_text_input()
 
                         async def abandon_text(reply=None):
+                            nonlocal replay_on_cancel
+                            # For a cached input this is a terminal decision, even
+                            # if cancellation interrupts the abandonment notice.
+                            if replay_on_cancel and any(
+                                item is message for item in getattr(self, "_pending_input_flush_batch", ())
+                            ):
+                                on_dispatch_attempted()
+                                replay_on_cancel = False
                             # Only the stickers are reusable. Discard this request's
                             # attachments, including any still being validated.
                             if absorbed:
