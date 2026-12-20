@@ -1,10 +1,41 @@
 # Architecture Overview
 
+## The cognitive architecture {#cognition}
+
+A Live model carries the conversation happening now. A relationship lasts longer. N.E.K.O. brings conversation, judgment, identity and action together in one character so she can stay with you while other work continues.
+
+![Brainstem connects Talker, Thinker, Worker and Persona around Yui, coordinating when she listens, speaks and acts.](/cognition.svg)
+
+| Role | Responsibility | Where it lives |
+|---|---|---|
+| **Talker** | Listen, handle interruptions and answer in the character’s voice. | Main conversation and expression layer |
+| **Thinker** | Weigh relevant facts and offer advice while it is still useful. | Independent reasoning and session branches |
+| **Persona** | Keep the character’s identity, preferences and memories. Recall what matters now. | Character profile, memory service and activity history |
+| **Worker** | Run tools, plugins or a familiar. Track the task and its actual outcome. | Timers, task host and plugins |
+
+**Brainstem** · The outer network represents local control shared by all four roles. It coordinates attention, input ownership, interruptions, expiry and resource budgets. It can respond to a change of plan even while a model is still thinking.
+
+### Why this fits Live models
+
+- **Keep listening.** A task can progress in its own session. The first voice reply does not have to wait for an independent reasoning call.
+- **Keep context focused.** A role session can use `fork` to start a branch. The branch can `publish` a compact result. The conversation can `read` it after checking the role, revision and expiry. Detailed work stays in the branch.
+- **Respect the moment.** Interrupting speech, cancelling a task and retiring stale advice have different effects. A finished task still needs a suitable opportunity to speak.
+
+These four roles describe work shared by code and models. The implementation uses three Python services. Live refers to real-time voice and vision models as a category. Interruption, tool use and context updates vary by provider.
+
+::: tip Source preview
+The new role runtime is off by default. Set `NEKO_ROLE_RUNTIME=1` and restart. Independent reasoning also needs `NEKO_DELIBERATION=1` and a configured decision source. Model calls may cost extra. [Setup and rollback](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-runtime-preview.zh-CN.md) · [Independent reasoning](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-deliberation.zh-CN.md) (Chinese)
+:::
+
+[About N.E.K.O.](/about)
+
+## Service deployment
+
 Project N.E.K.O. has three Python services. Main owns the UI and live sessions, Memory owns durable memory, and Agent records and carries out the character's tasks. The launcher can run them together or in separate processes.
 
-## System diagram
-
+::: details Show the service and module diagram
 ![Architecture](/framework.svg)
+:::
 
 ## Principal services
 
