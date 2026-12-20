@@ -1525,10 +1525,10 @@ class _ToolingMixin(_TurnContextMixin):
 
     @staticmethod
     def _has_tool_image_slots(slots) -> bool:
-        """Only delivered screen images relax the pipe guard.
+        """Whether a delivered screen image is among ``slots``.
 
-        Text receipts and other tools' images keep the pipe guard of main:
-        only screen reads routinely quote titles and code with literal pipes.
+        Text receipts and other tools' images do not count: only screen reads
+        earn the extra tool rounds (see ``_tool_rounds_spent``).
         """
         return any(
             slot[2].get("role") == "user" and _is_screen_image_message(slot[2])

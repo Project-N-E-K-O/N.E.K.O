@@ -47,6 +47,7 @@ from ._shared import (
     _is_safety_violation_signal,
 )
 from ._media import _FRAME_SOURCE_PROACTIVE
+from ._reply_lines import ReplyLineScreen
 
 # Callers that already record anti-repeat themselves using published-chunk text
 # (currently ``trigger_greeting``) set this task-local flag around
@@ -1109,6 +1110,8 @@ class _LifecycleMixin:
                 is_first_chunk = True
                 prefix_buffer = ""
                 prefix_checked = not bool(self._prefix_buffer_size)
+                # Nameless: only joins blank chunks (line breaks) to the text after them.
+                line_screen = ReplyLineScreen()
                 emitted_any = False  # Whether this attempt already emitted frontend text.
                 delivered_delta_chunks = []
                 _dropped_tool_calls.clear()
@@ -1211,13 +1214,15 @@ class _LifecycleMixin:
                             assistant_message = ""
                             segment_round = self._last_tool_round_of(_turn_tool_rounds)
                             # Next segment is a new semantic unit; detect name prefixes again.
+                            line_screen.reset()
                             prefix_buffer = ""
                             prefix_checked = not bool(self._prefix_buffer_size)
                             continue
                         if not self._response_generation_is_active(response_generation):
                             break
                         content = chunk.content if hasattr(chunk, "content") else str(chunk)
-                        if content and content.strip():
+                        # A blank before the first text would hide a name prefix.
+                        if content and (prefix_checked or prefix_buffer or content.strip()):
                             emit_content = content
 
                             # ── Prefix detection: buffer initial output and strip character-name prefixes ──
@@ -1235,10 +1240,12 @@ class _LifecycleMixin:
                                         emit_content = prefix_buffer[lanlan_match:]
                                     else:
                                         emit_content = prefix_buffer
-                                    if not (emit_content and emit_content.strip()):
-                                        continue
                                 else:
                                     continue  # Buffer not full; await more chunks.
+
+                            emit_content = line_screen.feed(emit_content)
+                            if not emit_content:
+                                continue
 
                             assistant_message += emit_content
                             assistant_message_total += emit_content
