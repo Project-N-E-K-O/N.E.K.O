@@ -841,12 +841,8 @@ async def test_leaving_work_while_retry_is_reading_settings_drops_the_open(desk,
         await owner.aclose()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["leave", "expire", "focus"])
-async def test_automatic_open_checks_the_intent_inside_the_transaction(desk, monkeypatch, action):
-    open_role, _, now, _ = desk
-    owner, studio = open_role()
-    ledger = HobbyLedger(*studio.identity)
+@contextmanager
+def _waiting_writer(ledger, monkeypatch):
     connect = sqlite3.connect
     waiting = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -860,12 +856,66 @@ async def test_automatic_open_checks_the_intent_inside_the_transaction(desk, mon
             db.set_trace_callback(notify)
         return db
 
+    with monkeypatch.context() as patch, closing(connect(ledger.path)) as lock:
+        patch.setattr(sqlite3, "connect", traced)
+        lock.execute("BEGIN IMMEDIATE")
+        yield waiting
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("boundary", ["session", "reload", "off", "new_input"])
+async def test_preference_rechecks_session_under_the_writer_lock(desk, monkeypatch, explicit, boundary):
+    open_role, _, _, day = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    answer = None
+    try:
+        assert ledger.prefer("palette", "blue")
+        draft = ledger.visit(day[0], choice="cover")
+        draft = ledger.advance(draft.id, seconds=900, event_id=draft.id, selection=draft.selection)
+        _say(owner, "/neko desk")  # Open the book before blocking the preference transaction.
+        await studio.settle()
+        if not explicit:
+            _say(owner, "以后的歌单封面用薄荷绿吧")
+            await studio.settle()
+        with _waiting_writer(ledger, monkeypatch) as waiting:
+            if explicit:
+                _say(owner, "/neko prefer palette mint")
+            else:
+                assert action_confirm.pending(owner)
+                answer = asyncio.create_task(_answer(owner))
+            await asyncio.wait_for(waiting.wait(), 2)
+            if boundary == "session":
+                owner.manager.session = object()
+            elif boundary == "reload":
+                owner.manager._reload_generation = owner.reload_generation + 1
+            elif boundary == "off":
+                monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+            else:
+                runtime.interrupt(owner.manager)
+        await studio.settle()
+        same_session = boundary == "new_input"
+        assert ledger.preferences() == {"palette": "mint" if same_session else "blue"}
+        assert (ledger.read().content != draft.content) is same_session
+        if answer is not None:
+            assert await answer == ("applied" if same_session else "not_taken")
+    finally:
+        if answer is not None:
+            await asyncio.gather(answer, return_exceptions=True)
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["leave", "expire", "focus"])
+async def test_automatic_open_checks_the_intent_inside_the_transaction(desk, monkeypatch, action):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
     try:
         _say(owner, "/neko desk")
         await studio.settle()
-        monkeypatch.setattr(sqlite3, "connect", traced)
-        with closing(connect(ledger.path)) as lock:
-            lock.execute("BEGIN IMMEDIATE")
+        with _waiting_writer(ledger, monkeypatch) as waiting:
             _say(owner, "/neko work")
             await asyncio.wait_for(waiting.wait(), 2)
             now[0] += 2
