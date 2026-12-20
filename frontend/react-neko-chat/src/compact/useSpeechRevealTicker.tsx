@@ -72,6 +72,13 @@ export function useSpeechRevealTicker({
   // — used to tell an appended bubble (same turn → keep revealing) from a
   // brand-new turn (rewind to the start) without text-prefix guessing.
   const compactSpeechRevealTurnIdRef = useRef('');
+  // Bubble the reveal is in. The preview object is rebuilt on every streamed
+  // chunk, so this is what tells "the same bubble got longer" from "a new
+  // bubble joined the turn".
+  const compactSpeechRevealMessageIdRef = useRef('');
+  // Latest values for the fallback timer, which outlives the chunk that armed it.
+  const compactMessagePreviewRef = useRef(compactMessagePreview);
+  const compactPreviewTextLengthRef = useRef(compactPreviewText.length);
   const compactSpeechFallbackRevealRef = useRef(false);
   const compactSpeechFallbackTimerRef = useRef<number | null>(null);
   const [compactSpeechVisibleLength, setCompactSpeechVisibleLength] = useState(0);
@@ -157,12 +164,13 @@ export function useSpeechRevealTicker({
   }, [compactSpeechVisibleLength]);
 
   useEffect(() => {
+    compactMessagePreviewRef.current = compactMessagePreview;
+    compactPreviewTextLengthRef.current = compactPreviewText.length;
+  }, [compactMessagePreview, compactPreviewText.length]);
+
+  useEffect(() => {
     if (!compactMessagePreview && compactPreservedSpeechActive) {
       return;
-    }
-    if (compactSpeechFallbackTimerRef.current !== null) {
-      window.clearTimeout(compactSpeechFallbackTimerRef.current);
-      compactSpeechFallbackTimerRef.current = null;
     }
     // Decouple the input-bar caption from per-bubble identity. The merged-turn
     // preview is re-keyed to the latest streaming bubble's id, so every new
@@ -176,6 +184,40 @@ export function useSpeechRevealTicker({
     const nextRevealTurnId = compactPreviewIsStreaming ? (compactMessagePreview?.turnStartId || '') : '';
     const continuesPreviousTurn = nextRevealTurnId.length > 0
       && nextRevealTurnId === previousRevealTurnId;
+    const nextRevealMessageId = compactPreviewIsStreaming ? (compactMessagePreview?.messageId || '') : '';
+    const continuesSameBubble = continuesPreviousTurn
+      && nextRevealMessageId === compactSpeechRevealMessageIdRef.current;
+    compactSpeechRevealMessageIdRef.current = nextRevealMessageId;
+
+    if (continuesSameBubble) {
+      // The bubble only got longer (or settled). Model output arrives every few
+      // dozen milliseconds while one character takes 125ms, so anything reset
+      // here would never get far enough to show a character: keep the pace, the
+      // partial character and the pending fallback timer as they are.
+      const visibleLength = compactSpeechVisibleLengthRef.current;
+      if (visibleLength > compactPreviewText.length) {
+        compactSpeechVisibleLengthRef.current = compactPreviewText.length;
+        setCompactSpeechVisibleLength(compactPreviewText.length);
+      }
+      const playbackState = speechPlaybackStateRef.current;
+      const playbackActive = !!playbackState?.active
+        && isSpeechPlaybackStateForCompactPreview(playbackState, compactMessagePreview);
+      // Text that arrives after the voice has stopped walks on by itself; the
+      // finished playback must not snap it to full. Before anything has been
+      // shown, the bubble is still waiting for its voice or the fallback timer.
+      if (
+        !playbackActive
+        && !compactSpeechFallbackRevealRef.current
+        && (compactSpeechPlaybackStartedRef.current || visibleLength > 0)
+        && visibleLength < compactPreviewText.length
+      ) {
+        compactSpeechPlaybackStartedRef.current = false;
+        compactSpeechFallbackRevealRef.current = true;
+        setCompactSpeechFallbackRevealActive(true);
+      }
+      return;
+    }
+
     const seedVisibleLength = continuesPreviousTurn
       ? Math.min(compactSpeechVisibleLengthRef.current, compactPreviewText.length)
       : 0;
@@ -198,7 +240,12 @@ export function useSpeechRevealTicker({
     compactSpeechLastFrameTimeRef.current = 0;
     setCompactSpeechVisibleLength(seedVisibleLength);
     setCompactSpeechFallbackRevealActive(keepFallbackReveal);
-  }, [compactMessagePreview, compactMessagePreview?.messageId, compactPreservedSpeechActive]);
+  }, [
+    compactMessagePreview,
+    compactMessagePreview?.messageId,
+    compactPreservedSpeechActive,
+    compactPreviewIsStreaming,
+  ]);
 
   useEffect(() => {
     if (!compactPreviewIsStreaming) {
@@ -233,28 +280,34 @@ export function useSpeechRevealTicker({
     }
   }, [compactMatchedSpeechPlaybackState, compactPreviewIsStreaming]);
 
+  const compactPreviewHasText = compactPreviewText.length > 0;
   useEffect(() => {
     if (compactSpeechFallbackTimerRef.current !== null) {
       window.clearTimeout(compactSpeechFallbackTimerRef.current);
       compactSpeechFallbackTimerRef.current = null;
     }
-    if (!compactPreviewIsStreaming || compactPreviewText.length <= 0) {
+    if (!compactPreviewIsStreaming || !compactPreviewHasText) {
       return undefined;
     }
 
+    // Counted from the bubble's first text: re-arming on every chunk would hold
+    // the caption back until the model has finished writing.
     compactSpeechFallbackTimerRef.current = window.setTimeout(() => {
       compactSpeechFallbackTimerRef.current = null;
       const playbackState = speechPlaybackStateRef.current;
       const playbackMatchesPreview = isSpeechPlaybackStateForCompactPreview(
         playbackState,
-        compactMessagePreview,
+        compactMessagePreviewRef.current,
       );
+      const textLength = compactPreviewTextLengthRef.current;
       const playbackHasStarted = !!playbackState?.active
         && playbackMatchesPreview
         && getEstimatedSpeechAudioTime(playbackState) >= playbackState.playbackStartAudioTime;
+      // Runs while the chat is folded into the yarn ball too: the timer fires
+      // once per bubble, and unfolding mid-sentence must find the caption where
+      // she is, not waiting at the start.
       if (
-        !isCompactSurfaceRef.current
-        || compactSpeechPlaybackStartedRef.current
+        compactSpeechPlaybackStartedRef.current
         || playbackHasStarted
         // Bail when the reveal is already being driven or has finished — NOT
         // merely when visibleLength > 0. A same-turn continuation seeds a
@@ -263,7 +316,7 @@ export function useSpeechRevealTicker({
         // signal); the old `> 0` guard left that frozen. Let the timer engage so
         // it reveals the appended text instead.
         || compactSpeechFallbackRevealRef.current
-        || compactSpeechVisibleLengthRef.current >= compactPreviewText.length
+        || compactSpeechVisibleLengthRef.current >= textLength
       ) {
         return;
       }
@@ -274,7 +327,7 @@ export function useSpeechRevealTicker({
       // to the first char; only an unseeded first bubble starts at 1.
       compactSpeechVisibleLengthRef.current = Math.max(
         compactSpeechVisibleLengthRef.current,
-        Math.min(1, compactPreviewText.length),
+        Math.min(1, textLength),
       );
       setCompactSpeechVisibleLength(compactSpeechVisibleLengthRef.current);
       setCompactSpeechFallbackRevealActive(true);
@@ -286,7 +339,12 @@ export function useSpeechRevealTicker({
         compactSpeechFallbackTimerRef.current = null;
       }
     };
-  }, [compactMessagePreview, compactPreviewIsStreaming, compactPreviewText.length]);
+  }, [
+    compactMessagePreview?.messageId,
+    compactMessagePreview?.turnStartId,
+    compactPreviewHasText,
+    compactPreviewIsStreaming,
+  ]);
 
   useEffect(() => {
     function handleAssistantSpeechUnavailable(event: Event) {
@@ -315,12 +373,18 @@ export function useSpeechRevealTicker({
       window.cancelAnimationFrame(compactSpeechAnimationFrameRef.current);
       compactSpeechAnimationFrameRef.current = null;
     }
-    compactSpeechRevealCarryRef.current = 0;
-    compactSpeechLastFrameTimeRef.current = 0;
 
     if (!compactPreviewIsStreaming) {
       return;
     }
+
+    // This effect restarts on every streamed chunk, so it must not touch the
+    // partial character or the last frame time. The clock is stopped instead
+    // whenever there is nothing to walk, so a pause is not counted as progress.
+    const stopRevealClock = () => {
+      compactSpeechRevealCarryRef.current = 0;
+      compactSpeechLastFrameTimeRef.current = 0;
+    };
 
     const tick = (frameTime: number) => {
       const playbackState = isSpeechPlaybackStateForCompactPreview(
@@ -335,11 +399,17 @@ export function useSpeechRevealTicker({
           compactSpeechVisibleLengthRef.current = compactPreviewText.length;
           setCompactSpeechVisibleLength(compactPreviewText.length);
         }
+        stopRevealClock();
         compactSpeechAnimationFrameRef.current = null;
         return;
       }
       if (!playbackState?.active && !shouldContinueAfterSpeech) {
-        compactSpeechAnimationFrameRef.current = null;
+        stopRevealClock();
+        // Text is still waiting for its voice or the fallback timer: keep
+        // looking, the voice may start without re-rendering (folded chat).
+        compactSpeechAnimationFrameRef.current = compactSpeechVisibleLengthRef.current < compactPreviewText.length
+          ? window.requestAnimationFrame(tick)
+          : null;
         return;
       }
       const audioDuration = playbackState
@@ -353,6 +423,7 @@ export function useSpeechRevealTicker({
       const speechHasStarted = !!playbackState?.active
         && estimatedAudioTime >= playbackState.playbackStartAudioTime;
       if (!speechHasStarted && !shouldContinueAfterSpeech) {
+        stopRevealClock();
         compactSpeechAnimationFrameRef.current = window.requestAnimationFrame(tick);
         return;
       }

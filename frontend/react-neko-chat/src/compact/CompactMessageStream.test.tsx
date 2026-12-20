@@ -630,6 +630,148 @@ describe('compact speech and captions', () => {
     }
   });
 
+  // 大模型的字是一小段一小段连着来的，间隔远小于露一个字要的 125 毫秒。
+  // 每来一段单独走一次 act：外层套一个大 act 的话，中间的更新会攒到最后才一起渲染，测不出来一段就打断一次的问题
+  const createDenseCaption = (turnId: string, text: string, everyMs: number) => {
+    let length = 0;
+    let elapsed = 0;
+    const push = () => act(() => {
+      length = Math.min(text.length, length + 2);
+      window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+        detail: { turnId, segmentId: `${turnId}:segment:1`, text: text.slice(0, length) },
+      }));
+    });
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+    });
+    push();
+    return async (untilMs: number) => {
+      while (elapsed < untilMs) {
+        const step = Math.min(everyMs - (elapsed % everyMs), untilMs - elapsed);
+        await act(async () => { await vi.advanceTimersByTimeAsync(step); });
+        elapsed += step;
+        if (elapsed % everyMs === 0) push();
+      }
+    };
+  };
+  const DENSE_CAPTION = '字一段接一段地来，中间隔得比露出一个字还短，聊天条也要一直往前走，不能停在原地等她把话全部写完。'.repeat(4);
+
+  it.each([50, 80, 100])('keeps revealing at the readable clock while caption text arrives every %d ms', async (everyMs) => {
+    vi.useFakeTimers();
+    const turnId = `compact-dense-voiced-${everyMs}`;
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      const streamUntil = createDenseCaption(turnId, DENSE_CAPTION, everyMs);
+
+      // 声音还没出来，字不抢在前面
+      await streamUntil(400);
+      expect(visible()).toBe('');
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
+          detail: {
+            active: true,
+            turnId,
+            playbackTurnId: turnId,
+            audioContextTime: 0,
+            playbackStartAudioTime: 0,
+            playbackEndAudioTime: 1,
+            updatedAt: Date.now(),
+          },
+        }));
+      });
+      for (let second = 1; second <= 3; second += 1) {
+        await streamUntil(400 + second * 1000);
+        expect(visible().length).toBeGreaterThanOrEqual(second * 8 - 1);
+        expect(visible().length).toBeLessThanOrEqual(second * 8);
+      }
+      expect(DENSE_CAPTION.startsWith(visible())).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts revealing 700 ms after the first text when no speech arrives, even if text keeps coming', async () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      const visibleLength = () => container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0;
+      const streamUntil = createDenseCaption('compact-dense-silent', DENSE_CAPTION, 80);
+
+      await streamUntil(680);
+      expect(visibleLength()).toBe(0);
+      // 到点先露一个字，之后每秒 8 个
+      await streamUntil(2700);
+      expect(visibleLength()).toBeGreaterThanOrEqual(16);
+      expect(visibleLength()).toBeLessThanOrEqual(17);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps walking while the chat is folded, so unfolding mid-sentence lands where she is', async () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      const streamUntil = createDenseCaption('compact-dense-folded', DENSE_CAPTION, 80);
+      await streamUntil(300);
+      rerender(<App chatSurfaceMode="minimized" composerHidden messages={[]} />);
+      await streamUntil(2700);
+      rerender(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(16); });
+      const visibleLength = container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0;
+      expect(visibleLength).toBeGreaterThanOrEqual(16);
+      expect(visibleLength).toBeLessThanOrEqual(17);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('paces text that arrives after the voice has stopped instead of jumping over the pause', async () => {
+    vi.useFakeTimers();
+    const turnId = 'compact-caption-after-voice';
+    const firstPart = '前半句已经念完了。';
+    const fullText = `${firstPart}停了好一会儿，后半句才接着来，应该照样一个字一个字地露出来。`;
+    const sendCaption = (text: string) => window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+      detail: { turnId, segmentId: `${turnId}:segment:1`, text },
+    }));
+    const sendPlayback = (active: boolean) => window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
+      detail: {
+        active,
+        turnId,
+        playbackTurnId: turnId,
+        audioContextTime: active ? 0 : 1,
+        playbackStartAudioTime: 0,
+        playbackEndAudioTime: 1,
+        updatedAt: Date.now(),
+      },
+    }));
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        sendCaption(firstPart);
+        sendPlayback(true);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(visible().length).toBeLessThan(firstPart.length);
+      // 声音停了：已经到的字一次露完
+      act(() => sendPlayback(false));
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(visible()).toBe(firstPart);
+
+      act(() => sendCaption(fullText));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      const revealed = visible().length - firstPart.length;
+      expect(revealed).toBeGreaterThanOrEqual(7);
+      expect(revealed).toBeLessThanOrEqual(8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('replaces compact caption updates for the same segment instead of repeating prefixes', async () => {
     vi.useFakeTimers();
     const firstCaption = '第一句。';
@@ -1176,7 +1318,11 @@ describe('compact speech and captions', () => {
         await vi.advanceTimersByTimeAsync(20);
       });
 
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe(visibleBeforeFirstSettle);
+      // 声音还在放，攒到一半的那个字可以接着露出来，但已经露出来的不能丢、也不能整句跳出来
+      const visibleAfterFirstSettle = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      expect(firstSentence.startsWith(visibleAfterFirstSettle)).toBe(true);
+      expect(visibleAfterFirstSettle.length - visibleBeforeFirstSettle.length).toBeGreaterThanOrEqual(0);
+      expect(visibleAfterFirstSettle.length - visibleBeforeFirstSettle.length).toBeLessThanOrEqual(1);
 
       act(() => {
         window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
