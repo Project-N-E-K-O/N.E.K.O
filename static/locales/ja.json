@@ -278,10 +278,7 @@
         "tagsPreview": "タグ",
         "notesPreview": "メモ",
         "selectCharaToPreview": "プレビューするキャラクターを選択してください",
-        "coverBgBottom": "背景下層",
         "characterCardCover": "キャラクターカードのカバー",
-        "coverBgTop": "背景上層",
-        "selectCharacterForCover": "キャラクターを選択してカバーを表示してください",
         "characterModelNotSet": "キャラクターモデルが設定されていません",
         "selectCharacterCard": "キャラクターカードを選択してください",
         "characterCardNotFound": "キャラクターカードのデータが見つかりません",
@@ -3937,6 +3934,21 @@
         "apiKeySettings": "APIキー",
         "masterProfile": "自分のプロフィール（一意）：プロフィール名は必須で、その他は任意です。",
         "masterProfileTitle": "自分のプロフィール",
+        "myAvatar": "自分のアイコン",
+        "avatarGirl": "女の子",
+        "avatarBoy": "男の子",
+        "avatarEdit": "この画像を変更または削除",
+        "avatarEditPrompt": "別の画像に変えますか、それとも削除しますか？削除すると元に戻せません。",
+        "avatarReplace": "変更する",
+        "avatarCustom": "自分の画像",
+        "avatarUpload": "自分の画像を使う",
+        "avatarCropTitle": "アイコンを調整",
+        "avatarCropStage": "画像をドラッグして顔を円の中に合わせます。矢印キーも使えます",
+        "avatarCropZoom": "画像の大きさ",
+        "avatarSaveFailed": "アイコンを変更できませんでした。もう一度お試しください",
+        "avatarUnreadable": "この画像は開けません。別の画像をお試しください",
+        "avatarTooLarge": "画像が大きすぎます。10 MB 以下で、サイズの小さい画像を選んでください",
+        "masterProfileNoName": "名前がまだありません",
         "profileName": "プロフィール名",
         "profileNameMaxHint": "最大60文字",
         "profileNameTooLong": "プロフィール名が長すぎます",
@@ -6340,7 +6352,7 @@
         "chara_manager": {
             "step1": {
                 "title": "自分のプロフィール",
-                "desc": "これはあなたのプロフィールです。プロフィール名は必須で、その他の情報は任意です。これらはNekoがあなたをどう呼ぶかに影響します。"
+                "desc": "これはあなたのプロフィールです。開くとアイコンの変更や情報の入力ができます。プロフィール名は必須で、その他の情報は任意です。これらはNekoがあなたをどう呼ぶかに影響します。"
             },
             "step2": {
                 "title": "プロフィール名を設定",

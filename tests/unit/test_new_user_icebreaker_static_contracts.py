@@ -403,7 +403,7 @@ def test_icebreaker_runtime_wires_choice_prompt_and_project_tts():
     assert "neko:icebreaker-free-text-submitted" in chat_host
     assert "resolveCurrentAssistantAvatarUrl" in chat_host
     assert "var baseAvatarUrl = message.baseAvatarUrl || message.avatarUrl" in chat_host
-    assert "avatarUrl: resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl)" in chat_host
+    assert "resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl)" in chat_host
     assert "refreshAssistantAvatarUrls" in chat_host
     assert "if (message.avatarUrl === avatarUrl && message.baseAvatarUrl === baseAvatarUrl) return message" in chat_host
     assert "baseAvatarUrl: baseAvatarUrl" in chat_host

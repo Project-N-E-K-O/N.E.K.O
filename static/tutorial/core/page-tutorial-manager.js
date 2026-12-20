@@ -643,8 +643,8 @@
                 {
                     element: '#master-profile-section',
                     popover: {
-                        title: this.t('tutorial.chara_manager.step1.title', '主人档案'),
-                        description: this.t('tutorial.chara_manager.step1.desc', '这是您的主人档案。档案名是必填项，其他信息都是可选的，这些信息会影响猫娘对您的称呼和态度。')
+                        title: this.t('tutorial.chara_manager.step1.title', '我的档案'),
+                        description: this.t('tutorial.chara_manager.step1.desc', '这是您的档案，点开就能换头像、填信息。档案名是必填项，其他信息都是可选的，这些信息会影响猫娘对您的称呼和态度。')
                     }
                 },
                 {

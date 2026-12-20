@@ -419,6 +419,7 @@ export interface ApiHost extends InstalledCore {
     renderWindow(): void;
     revealPendingCompactSurfaceOpen(): void;
     refreshAssistantAvatarUrls(): void;
+    refreshUserAvatarUrls(): void;
     ensureViewProps(): ViewProps;
     createBaseViewProps(): ViewProps;
     setViewProps(props?: ViewProps): void;

@@ -36,6 +36,11 @@ async def notify_chat_avatar_changed(character_uid: str, revision: str):
     await _broadcast_payload(payload)
 
 
+async def notify_user_avatar_changed(revision: str) -> None:
+    """Tell every chat page to read the user's own avatar again."""
+    await _broadcast_payload(json.dumps({"type": "user_avatar_changed", "revision": revision}))
+
+
 def diff_conversation_settings_keys(
     previous_settings: Mapping[str, Any] | None,
     current_settings: Mapping[str, Any] | None,

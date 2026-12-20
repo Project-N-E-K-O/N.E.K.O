@@ -188,6 +188,28 @@ function getCompactHistoryRoleGroup(message?: ChatMessage) {
   return 'system';
 }
 
+// Whose picture sits by the bubble. Theater lines and system notices have nobody to show.
+function hasCompactHistoryAvatar(message: ChatMessage, mode: 'chat' | 'theater') {
+  return mode === 'chat' && message.role !== 'system';
+}
+
+// One picture per run of lines from the same speaker, by the tail of the last bubble. During a visit the
+// user's own lines name whom they speak to, so their author changes while the speaker does not.
+function endsCompactHistorySpeakerRun(message: ChatMessage, nextMessage?: ChatMessage) {
+  if (nextMessage?.role !== message.role) return true;
+  return message.role !== 'user' && nextMessage.author !== message.author;
+}
+
+function CompactHistoryAvatar({ message }: { message: ChatMessage }) {
+  const label = message.avatarLabel || message.author.trim().slice(0, 1).toUpperCase() || '?';
+  return (
+    // It sits outside the bubble's box, so screen captures have to mask it on its own.
+    <span className="compact-export-history-avatar" data-neko-capture-mask="history" aria-hidden="true">
+      {message.avatarUrl ? <img src={message.avatarUrl} alt="" draggable={false} /> : label}
+    </span>
+  );
+}
+
 function getStableCompactHistoryHash(seed: string) {
   let hash = 0;
   for (let index = 0; index < seed.length; index += 1) {
@@ -1068,6 +1090,7 @@ export default function CompactExportHistoryPanel({
                   const failed = message.status === 'failed';
                   const streaming = message.status === 'streaming';
                   const tone = getCompactHistoryBubbleTone(message, index, displayMessages[index - 1]);
+                  const hasAvatar = hasCompactHistoryAvatar(message, mode);
                   const motionStyle: CSSProperties & Record<string, string> = {
                     '--compact-history-enter-delay': resolveCompactHistoryEnterDelay(message, index),
                     '--compact-history-exit-delay': computeCompactHistoryExitDelay(index),
@@ -1075,7 +1098,10 @@ export default function CompactExportHistoryPanel({
                   return (
                     <article
                       key={message.id}
-                      className={getCompactHistoryMessageClassName(message, selected, selectable, selectedCount > 0)}
+                      className={clsx(
+                        getCompactHistoryMessageClassName(message, selected, selectable, selectedCount > 0),
+                        { 'has-avatar': hasAvatar },
+                      )}
                       style={{
                         ...tone.style,
                         ...motionStyle,
@@ -1100,6 +1126,9 @@ export default function CompactExportHistoryPanel({
                         onClick={(event) => handleClick(event, message, selectable)}
                         onKeyDown={(event) => handleKeyDown(event, message, selectable)}
                       >
+                        {hasAvatar && endsCompactHistorySpeakerRun(message, displayMessages[index + 1])
+                          ? <CompactHistoryAvatar message={message} />
+                          : null}
                         <span className="compact-export-history-check" aria-hidden="true" />
                         <div className="compact-export-history-meta">
                           <span className="compact-export-history-author">{message.author}</span>
@@ -1131,7 +1160,9 @@ export default function CompactExportHistoryPanel({
                 })}
                 {thinking ? (
                   <article
-                    className="compact-export-history-message is-assistant focus-thinking-history-row"
+                    className={clsx('compact-export-history-message is-assistant focus-thinking-history-row', {
+                      'has-avatar': mode === 'chat',
+                    })}
                     style={{ '--compact-history-bubble-max-ratio': 'calc(100% - 48px)' } as CSSProperties}
                     role="listitem"
                     data-message-role="assistant"

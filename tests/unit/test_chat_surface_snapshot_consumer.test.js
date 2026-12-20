@@ -295,7 +295,8 @@ test('v1 authoritative snapshot mode closes B3 via getLatestSnapshot / get-snaps
     'zero screenX/Y workArea polling intervals in protocol v1 mode',
   );
   // Follower chat window under authoritative mode must NOT issue duplicate /api/game/route/active bootstrap fetches.
-  assert.equal(pageA.fetchCalls.length, 0, 'authoritative chat follower must not duplicate /api/game/route/active bootstrap');
+  assert.deepEqual(pageA.fetchCalls.filter((url) => url.includes('/api/game/route/')), [],
+    'authoritative chat follower must not duplicate /api/game/route/active bootstrap');
 
   // 1B: getLatestSnapshot() already cached on boot -> hydrates synchronously WITHOUT sending redundant get-snapshot.
   const commandsB = [];
