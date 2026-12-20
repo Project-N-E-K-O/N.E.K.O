@@ -71,9 +71,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         on_text_delta (Callable[[str, bool], Awaitable[None]]):
             Callback for text delta events.
             Takes in a string and returns an awaitable.
-        on_audio_delta (Callable[[bytes], Awaitable[None]]):
-            Callback for audio delta events.
-            Takes in bytes and returns an awaitable.
+        on_audio_delta (Callable[[bytes], Awaitable[bool | None]]):
+            Only explicit True confirms a native frame reached the frontend.
         on_audio_done (Callable[[], Awaitable[None]]):
             Callback for the provider closing this response's audio stream.
             Awaited strictly after the last audio delta of that response has
@@ -108,7 +107,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         voice: str = None,
         turn_detection_mode: TurnDetectionMode = TurnDetectionMode.SERVER_VAD,
         on_text_delta: Optional[Callable[[str, bool], Awaitable[None]]] = None,
-        on_audio_delta: Optional[Callable[[bytes], Awaitable[None]]] = None,
+        on_audio_delta: Optional[Callable[[bytes], Awaitable[bool | None]]] = None,
         on_audio_done: Optional[Callable[[], Awaitable[None]]] = None,
         on_new_message: Optional[Callable[[], Awaitable[Any]]] = None,
         on_sid_rotate: Optional[Callable[[], Awaitable[None]]] = None,
@@ -384,12 +383,6 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._visual_delivery_mode = VisualDeliveryMode.NATIVE
         self._raw_visual_delivery_blocked = False
         self._visual_delivery_epoch = 0
-        # Callback-owned native media and user turns share this boundary. Core
-        # passes its voice-proactive lock so the whole callback media+text
-        # transaction is mutually exclusive with both server-VAD and external
-        # ASR turn admission. Standalone clients keep an equivalent local lock.
-        self._turn_admission_lock = turn_admission_lock or asyncio.Lock()
-
         # Silence detection for auto-closing inactive sessions
         # Enable the 90-second silence timeout only for GLM/free APIs; exempt Qwen and Step
         self._last_speech_time = None
@@ -511,6 +504,12 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._is_openai_live = (
             self._api_type.strip().lower() == "openai"
             and self._model_lower == "gpt-live-1.2" and not livestream_mode
+        )
+        # Realtime serializes whole callback media+text transactions. For
+        # continuous Live, the host lock only serializes notices. Its local
+        # lock covers the actual writes, never the wait for speech evidence.
+        self._turn_admission_lock = (
+            asyncio.Lock() if self._is_openai_live else turn_admission_lock or asyncio.Lock()
         )
         self.supports_activation_standby = self._is_openai_live or (
             self._is_gemini and self._model_lower.removeprefix("models/") == "gemini-live-1"

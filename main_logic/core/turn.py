@@ -1873,11 +1873,11 @@ class TurnMixin:
             else:
                 await self._finalize_turn_after_emit()
 
-    async def handle_audio_data(self, audio_data: bytes):
-        """Qwen audio callback: push audio to the WebSocket frontend"""
+    async def handle_audio_data(self, audio_data: bytes) -> bool:
+        """Return True only for native audio sent to the WebSocket frontend."""
         if self._takeover_active:
             logger.info("[%s] session takeover active: dropping ordinary realtime audio bytes=%d", self.lanlan_name, len(audio_data or b""))
-            return
+            return False
         if not self.use_tts:
             if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
                 # Treat audio_data as PCM16 bytes and use streaming resampling.
@@ -1886,9 +1886,8 @@ class TurnMixin:
                 # Stateful streaming resampler avoids discontinuities at chunk boundaries.
                 resampled_float = self.audio_resampler.resample_chunk(audio_float)
                 audio = (resampled_float * 32767.0).clip(-32768, 32767).astype(np.int16)
-                await self.send_speech(audio.tobytes())
-            else:
-                pass  # Ignore disconnected WebSockets.
+                return bool(audio.size) and await self.send_speech(audio.tobytes()) is True
+        return False
 
     async def handle_audio_done(self):
         """Realtime provider closed the audio stream of the current response.

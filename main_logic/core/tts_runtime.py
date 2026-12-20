@@ -1814,6 +1814,12 @@ class TtsRuntimeMixin:
                 self._speech_output_total += 1
                 self._last_speech_output_time = time.time()
                 self._last_speech_output_bytes = len(tts_audio)
+                # Only a scoped TTS frame can acknowledge a pending announcement.
+                if speech_id and tts_audio:
+                    session = getattr(self, "session", None)
+                    confirm = getattr(session, "confirm_tts_audio", None)
+                    if callable(confirm):
+                        confirm(speech_id)
                 return True
             else:
                 ws_state = getattr(websocket, 'client_state', None) if websocket else None

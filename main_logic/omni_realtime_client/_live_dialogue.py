@@ -60,8 +60,10 @@ class LiveDialogue:
     QUIET_S = 0.8
     MAX_AUDIO_EXTENSION_S = 2.0
 
-    def __init__(self, client, current, *, clock=time.monotonic):
+    def __init__(self, client, current, *, expect_tts, clock=time.monotonic):
         self.client = client
+        self.expect_tts = expect_tts
+        self.output_floor = 0
         self.current = current
         self.clock = clock
         self.user = _Transcript()
@@ -71,6 +73,8 @@ class LiveDialogue:
         self.input_epoch = 0
         self.input_sequence = None
         self.committed_sequence = 0
+        self.committed_end_ms = 0
+        self.next_commit = asyncio.Event()
         self.observation = None
         self.external_input = None
         self.external_offset = None
@@ -135,6 +139,25 @@ class LiveDialogue:
         text = user.text()
         if not text:
             return
+        # A transcript may arrive before the final loud packet. Bind only
+        # already-sent audio within this utterance's quiet window, and take
+        # the snapshot before the host callback can admit newer speech.
+        end_ms = max(end for _, end, _ in user.parts)
+        sample = getattr(client, "_voice_handoff_loud_end_sample", None)
+        if (
+            sample is not None
+            and getattr(client, "_voice_handoff_audio_generation", None)
+            == client._connection_generation
+        ):
+            audio_end_ms = sample * 1000 // client._uplink_sample_rate
+            sent = client._voice_handoff_sent_input_sequence
+            if (
+                sent > sequence
+                and min(start for start, _, _ in user.parts) <= audio_end_ms
+                and audio_end_ms <= end_ms + self.QUIET_S * 1000
+            ):
+                sequence = sent
+                end_ms = max(end_ms, audio_end_ms)
         readers = []
         client._scoped_transcript_task = asyncio.current_task()
         try:
@@ -146,7 +169,10 @@ class LiveDialogue:
         if not self.current() or revision != self.revision:
             return
         client._note_voice_handoff_input_boundary(expected_sequence=sequence)
-        self.committed_sequence = sequence
+        self.input_sequence = self.committed_sequence = sequence
+        self.committed_end_ms = end_ms
+        self.next_commit.set()
+        self.next_commit = asyncio.Event()
         self.recent = user if accepted else _Transcript()
         self.advice = readers[-1] if accepted and readers else None
         self.input_ready.set()
@@ -157,14 +183,15 @@ class LiveDialogue:
         if self.user.parts or not self.assistant.parts or not self.current():
             return
         callback = self.client.on_output_transcript or self.client.on_text_delta
-        text = "".join(
-            part for _, _, part in sorted(self.assistant.parts, key=lambda row: row[0])
-        )
+        ordered = sorted(self.assistant.parts, key=lambda row: row[0])
+        text = "".join(part for _, _, part in ordered)
         self.assistant = _Transcript()
         if text and await self._open_reply() and callback:
             first = not self.has_text
             self.has_text = True
             self.client._ai_recent_activity_time = time.time()
+            if not self.client._native_audio and text.strip():
+                self.expect_tts(ordered[0][0], self.client._current_turn_host_id)
             await self.client._observed_text_callback(callback, text, first)
 
     async def _open_reply(self):
@@ -219,10 +246,25 @@ class LiveDialogue:
         self._touch()
         self.client._ai_recent_activity_time = time.time()
         if self.client.on_audio_delta:
-            return await self.client.on_audio_delta(pcm) is not False
+            sent = await self.client.on_audio_delta(pcm)
+            return self.client._native_audio and sent is True
+
+    def delegation_ready(self, offset):
+        """A later request may precede its own transcript. Never clear
+        another request's readiness merely because a loud packet arrived.
+        """
+        if (
+            self.external_input is None
+            and self.input_ready.is_set()
+            and offset > self.committed_end_ms
+            and getattr(self.client, "_voice_handoff_input_sequence", 0)
+            > self.committed_sequence
+        ):
+            return self.next_commit
+        return self.input_ready
 
     def delegation_text(self, offset):
-        """External ASR has no provider audio timestamps. Use its local receipt time."""
+        """Match the request to the accepted audio or typed-input interval."""
         if self.external_input is not None:
             admitted, text = self.external_input
             if (
@@ -232,7 +274,7 @@ class LiveDialogue:
                 return ""
             return text if self.clock() - admitted <= 15 else ""
         parts = self.recent.parts
-        if not parts or max(end for _, end, _ in parts) < offset - 1000:
+        if not parts or self.committed_end_ms < offset - 1000:
             return ""
         if any(start > offset for start, _, _ in parts):
             return ""
@@ -242,6 +284,8 @@ class LiveDialogue:
         self.close_observation("cancelled")
         self.input_sequence = None
         self.input_epoch += 1
+        self.next_commit.set()
+        self.next_commit = asyncio.Event()
         self.external_input = None
         self.external_offset = None
         self.muted = True

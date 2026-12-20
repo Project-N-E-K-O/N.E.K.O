@@ -58,7 +58,7 @@ def make_client(model="gpt-live-1.2", provider="openai"):
         model=model,
         api_type=provider,
         noise_reduction_enabled=False,
-        on_audio_delta=AsyncMock(),
+        on_audio_delta=AsyncMock(return_value=True),
         on_audio_done=AsyncMock(),
         on_response_done=AsyncMock(),
         on_new_message=AsyncMock(),
@@ -941,18 +941,28 @@ async def test_live_default_proactive_uses_localized_prompt_and_obeys_guards(
         )
         assert await asyncio.wait_for(request, 1)
         await client.handle_interruption()
-        client.ws.dialogue.muted = False
+        assert client.ws.dialogue.muted
         client._ai_recent_activity_time = 0
         explicit = asyncio.create_task(
             client.prompt_ephemeral(" 指定文字 ", language=language)
         )
         await asyncio.sleep(0)
         assert sock.sent[-1]["content"] == "指定文字"
+        tail = {"type": "session.output_audio.delta", "delta": "AQI=", "start_ms": 180}
+        await client.ws.handle(tail)
         await client.ws.handle(_live_receipt(sock.sent[-1], 200))
+        await client.ws.handle(tail)
+        await client.ws.handle(caption("old", 170, user=False))
+        assert client.on_audio_delta.await_count == 1
+        client.on_output_transcript.assert_not_awaited()
+        await client.ws.handle(caption("new", 205, user=False))
         await client.ws.handle(
             {"type": "session.output_audio.delta", "delta": "AQI=", "start_ms": 210}
         )
         assert await asyncio.wait_for(explicit, 1)
+        await client.ws.handle(tail)
+        assert client.on_audio_delta.await_count == 2
+        client.on_output_transcript.assert_awaited_once_with("new", True)
         client.on_response_done.assert_not_awaited()
     finally:
         await client.close()

@@ -334,7 +334,18 @@ async def test_live_typed_turn_drops_previous_audio_until_matching_receipt(monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("result", ["audio", "closed", "rejected", "interrupted"])
+@pytest.mark.parametrize(
+    "result",
+    [
+        "audio",
+        "closed",
+        "rejected",
+        "interrupted",
+        "discarded",
+        "tts_closed",
+        "tts_sent",
+    ],
+)
 async def test_live_callback_requires_output_before_dequeuing(monkeypatch, result):
     from main_logic.core import LLMSessionManager
     from tests.unit.test_proactive_sm_integration import _make_mgr
@@ -343,6 +354,14 @@ async def test_live_callback_requires_output_before_dequeuing(monkeypatch, resul
     client.on_sid_rotate = AsyncMock()
     manager = _make_mgr(session=client)
     manager._schedule_proactive_retry = Mock()
+    if result == "discarded":
+        client.on_audio_delta = AsyncMock(return_value=None)
+    if result.startswith("tts_"):
+        manager.use_tts = True
+        client._native_audio = False
+        client.on_audio_delta = manager.handle_audio_data
+        client.get_host_turn_id = manager.read_current_speech_id
+        manager.current_speech_id = "tts-notice"
     item = {
         "_callback_delivery_id": "proof",
         "status": "completed",
@@ -386,9 +405,31 @@ async def test_live_callback_requires_output_before_dequeuing(monkeypatch, resul
                         "start_ms": 130,
                     }
                 )
+                if result in ("discarded", "tts_closed", "tts_sent"):
+                    assert not client.ws.updates.notice.done()
+                    if result != "tts_sent":
+                        await client.close()
+                    else:
+                        await client.ws.handle(caption("完成了", 140, user=False))
+                        sid = manager.current_speech_id
+                        assert sid
+                        manager._tts_output_is_current = lambda: True
+                        assert not await manager.send_speech(b"abc", speech_id=sid)
+                        from starlette.websockets import WebSocketState
+
+                        manager.websocket = SimpleNamespace(
+                            client_state=WebSocketState.CONNECTED
+                        )
+                        manager._audio_chunk_header = Mock(return_value={})
+                        manager._write_audio_frame = AsyncMock()
+                        manager._speech_output_total = 0
+                        assert await manager.send_speech(b"abc", speech_id="stale")
+                        assert not client.ws.updates.notice.done()
+                        assert await manager.send_speech(b"abc", speech_id=sid)
         await asyncio.wait_for(task, 1)
-        assert bool(manager.pending_agent_callbacks) == (result != "audio")
-        assert bool(manager.pending_extra_replies) == (result != "audio")
+        delivered = result in ("audio", "tts_sent")
+        assert bool(manager.pending_agent_callbacks) != delivered
+        assert bool(manager.pending_extra_replies) != delivered
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -525,3 +566,115 @@ async def test_old_append_rejection_cannot_cancel_a_new_live_nudge(monkeypatch):
             )
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["nudge", "callback"])
+async def test_live_microphone_can_interrupt_while_waiting_for_speech_receipt(
+    monkeypatch, kind
+):
+    from main_logic.core import LLMSessionManager
+    from main_logic.omni_realtime_client import OmniRealtimeClient, _openai_live
+    from tests.unit.test_proactive_sm_integration import _make_mgr
+    from tests.unit.test_voice_live_sessions import Socket
+
+    host = _make_mgr()
+    socket = Socket()
+    monkeypatch.setattr(
+        _openai_live.websockets, "connect", AsyncMock(return_value=socket)
+    )
+    host.session = client = OmniRealtimeClient(
+        "wss://example.invalid/v1/realtime",
+        "test",
+        model="gpt-live-1.2",
+        api_type="openai",
+        turn_admission_lock=host._voice_proactive_inject_lock,
+        on_sid_rotate=AsyncMock(),
+        noise_reduction_enabled=False,
+    )
+    host.is_active = True
+    host.is_goodbye_silent = lambda: False
+    host._takeover_active = host.is_hot_swap_imminent = False
+    host._independent_asr_user_turn_active = lambda: False
+    host._schedule_proactive_retry = Mock()
+    await client.connect("test")
+    if kind == "nudge":
+        call = LLMSessionManager.trigger_voice_proactive_nudge(host)
+    else:
+        item = {
+            "_callback_delivery_id": "live",
+            "status": "completed",
+            "summary": "done",
+        }
+        host.pending_agent_callbacks = [item]
+        host.pending_extra_replies = [dict(item, origin="task_result")]
+        call = LLMSessionManager.trigger_agent_callbacks(host)
+    task = asyncio.create_task(call)
+    try:
+        async with asyncio.timeout(1):
+            while len(socket.sent) == 1 and not task.done():
+                await asyncio.sleep(0)
+        if task.done():
+            await task
+        assert socket.sent[-1]["type"] == "session.commentary.append"
+        assert not task.done()
+        await asyncio.wait_for(client.stream_audio(b"\x00\x10" * 2048), 0.5)
+        assert socket.sent[-1]["type"] == "session.input_audio.append"
+        assert not await asyncio.wait_for(task, 1)
+        if kind == "callback":
+            assert host.pending_agent_callbacks and host.pending_extra_replies
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_loud_tail_before_quiet_commit_does_not_lose_delegation(monkeypatch):
+    client, _ = await open_client(monkeypatch)
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("ready"))
+    live = client.ws
+    try:
+        await client.stream_audio(b"\x00\x10" * 1600)
+        await live.handle(caption("还有多久"))
+        await client.stream_audio(b"\x00\x10" * 1600)
+        await live.dialogue.commit_input()
+        await live.handle(delegation("tail", offset=230))
+        await asyncio.wait_for(asyncio.gather(*live.pending), 0.5)
+        assert client.on_live_delegation.await_args.args[0].transcript == "还有多久"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_cancelled_notice_cannot_unmute_on_late_receipt(monkeypatch):
+    client, sock = await open_client(monkeypatch)
+    try:
+        request = asyncio.create_task(client.prompt_ephemeral("notice"))
+        await asyncio.sleep(0)
+        notice = sock.sent[-1]
+        await client.handle_interruption()
+        await client.ws.handle(_live_receipt(notice, 100))
+        assert client.ws.dialogue.muted
+        assert not await asyncio.wait_for(request, 1)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_native_delivery_result_requires_a_successful_frame(monkeypatch):
+    from starlette.websockets import WebSocketState
+    from tests.unit.test_proactive_sm_integration import _make_mgr
+
+    manager = _make_mgr()
+    manager.use_tts = False
+    manager.audio_resampler = SimpleNamespace(resample_chunk=lambda chunk: chunk)
+    manager.send_speech = AsyncMock(return_value=False)
+    assert not await manager.handle_audio_data(b"ab")
+    manager.websocket = SimpleNamespace(client_state=WebSocketState.CONNECTED)
+    assert not await manager.handle_audio_data(b"ab")
+    manager.send_speech.return_value = True
+    assert await manager.handle_audio_data(b"ab") is True
+    manager._takeover_active = True
+    assert not await manager.handle_audio_data(b"ab")
+    assert manager.send_speech.await_count == 2

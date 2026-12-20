@@ -80,12 +80,23 @@ class LiveUpdates:
 
     def __init__(self, live):
         self.live = live
-        self.lock = asyncio.Lock()
+        # Shared with PCM only while submitting the ordered update batch.
+        self.lock = live.client._ensure_turn_admission_lock()
         self.commands = OrderedDict()
         self.typed_id = None
         self.notice = None
         self.notice_id = None
         self.notice_start = None
+        self.notice_guard = None
+        self.tts_sid = None
+
+    def expect_tts(self, start, speech_id):
+        if self.notice_start is not None and start >= self.notice_start:
+            self.tts_sid = speech_id
+
+    def confirm_tts_audio(self, speech_id):
+        if speech_id and speech_id == self.tts_sid and self.live.current():
+            self.finish(True)
 
     def finish(self, delivered=False):
         if self.notice is not None and not self.notice.done():
@@ -119,6 +130,7 @@ class LiveUpdates:
                 if (
                     not live.current()
                     or dialogue.revision != revision
+                    or (notice and self.notice.done())
                     or (guard is not None and not guard())
                 ):
                     return False
@@ -155,6 +167,7 @@ class LiveUpdates:
             return False
         self.notice = asyncio.get_running_loop().create_future()
         self.notice_id = self.notice_start = None
+        self.notice_guard = guard
         try:
             async with asyncio.timeout(_SPEECH_TIMEOUT):
                 if not await self.submit(text, announce=True, guard=guard, notice=True):
@@ -164,6 +177,7 @@ class LiveUpdates:
             return False
         finally:
             self.notice = self.notice_id = self.notice_start = None
+            self.notice_guard = self.tts_sid = None
 
     def receipt(self, event):
         client_id = event.get("client_event_id")
@@ -181,13 +195,20 @@ class LiveUpdates:
         ):
             self.typed_id = None
             dialogue.external_offset = end
+            dialogue.output_floor = max(dialogue.output_floor, end)
             dialogue.muted = False
             dialogue.input_ready.set()
         if (
             event["type"] == "session.commentary.appended"
             and client_id == self.notice_id
+            and self.notice is not None
+            and not self.notice.done()
+            and self.notice_guard()
         ):
             self.notice_start = end
+            # Keep the cutoff after the first confirmed frame clears the notice.
+            dialogue.output_floor = max(dialogue.output_floor, end)
+            dialogue.muted = False
 
     def reject(self, event):
         error = event.get("error")

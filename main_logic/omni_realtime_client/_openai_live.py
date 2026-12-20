@@ -62,8 +62,10 @@ class LiveConnection:
     def __init__(self, client, socket):
         self.client = client
         self.socket = socket
-        self.dialogue = LiveDialogue(client, self.current)
         self.updates = LiveUpdates(self)
+        self.dialogue = LiveDialogue(
+            client, self.current, expect_tts=self.updates.expect_tts
+        )
         self.closing = False
         self.closed = asyncio.Event()
         self.receiver = None
@@ -120,17 +122,8 @@ class LiveConnection:
         callback = self.client.on_live_delegation
         if callback is None or input_epoch != self.dialogue.input_epoch:
             return
-        # The local microphone can already be carrying the next question
-        # before the provider's first transcript fragment reaches us.
-        if (
-            self.dialogue.external_input is None
-            and self.dialogue.input_ready.is_set()
-            and getattr(self.client, "_voice_handoff_input_sequence", 0)
-            > self.dialogue.committed_sequence
-        ):
-            self.dialogue.input_ready.clear()
         async with asyncio.timeout(5):
-            await self.dialogue.input_ready.wait()
+            await self.dialogue.delegation_ready(offset).wait()
             await asyncio.sleep(0)  # Deferred role providers can publish now.
             revision = self.dialogue.revision
             if (
@@ -196,11 +189,7 @@ class LiveConnection:
             self.updates.finish()
         start = event.get("start_ms")
         if kind in ("session.output_audio.delta", "session.output_transcript.delta"):
-            if (
-                self.dialogue.external_offset is not None
-                and type(start) is int
-                and start < self.dialogue.external_offset
-            ):
+            if type(start) is int and start < self.dialogue.output_floor:
                 return
         if kind == "session.output_audio.delta":
             delivered = await self.dialogue.audio(
@@ -360,6 +349,11 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
         connection = client.ws
         if connection is None or not connection.current():
             return False if require_output_commit else None
+        if handoff_input_sequence > getattr(
+            client, "_voice_handoff_sent_input_sequence", 0
+        ):
+            # A live mic must not wait for (or get credited to) a nudge.
+            connection.updates.finish()
         audio = client._resample_uplink(audio_chunk)
         if not audio:
             client._rollback_voice_handoff_input_open(handoff_input_sequence)

@@ -26,6 +26,11 @@ from ._transport_contract import resolve_realtime_transport_adapter
 
 
 class _AudioMixin:
+    def confirm_tts_audio(self, speech_id: str) -> None:
+        """Called after the host sends a synthesized frame for a known turn."""
+        if getattr(self, "_is_openai_live", False) is True and self.ws is not None:
+            self.ws.updates.confirm_tts_audio(speech_id)
+
     def note_pcm16_ingress_activity(self, pcm16: bytes) -> bool:
         """Publish loud validated PCM16 activity for proactive arbitration.
 
