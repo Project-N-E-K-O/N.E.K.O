@@ -559,7 +559,11 @@ class LifecycleMixin:
                 if llm_result is _START_LLM_CONCURRENT_ABORTED:
                     return
                 if llm_result is _START_LLM_INCOMPATIBLE_ASR:
-                    await self.send_status(json.dumps({"code": "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"}))
+                    from .asr_pipeline import notify_duplex_asr_conflict
+
+                    await notify_duplex_asr_conflict(
+                        self, still_current=lambda: operation.valid and self._start_operation is operation,
+                    )
                     self._check_start_operation()
                     await LifecycleMixin._ensure_session_start_guard_coordinator(self).reject_start(
                         input_mode, request_id=request_id, also_notify=websocket,

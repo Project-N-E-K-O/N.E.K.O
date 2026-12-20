@@ -244,7 +244,9 @@ class DuplexConnection:
                 and self.client.on_tool_call is not None):
             call = ToolCall(name=name, arguments=args, call_id=call_id, may_run=allowed)
             reply = await self.client._execute_tool_call(call)
-            if not reply.images and allowed(name):
+            # Attached images are a separate channel. Their omission must
+            # not turn an executed action into an unavailable tool.
+            if allowed(name):
                 failed = reply.is_error
                 result = reply.output if isinstance(reply.output, dict) else {"value": reply.output}
                 # The executor can wrap a raw Python exception as its only
@@ -379,11 +381,12 @@ class DuplexConnection:
         self.queue.clear()
         self.gap_bytes = self.queued_bytes = 0
 
-    def interrupt(self):
-        # Duplex function calls do not carry the originating input ID. A
-        # new transcript or a new socket on this interaction proves nothing
-        # about a late call. A fresh interaction gets a fresh tool scope.
-        self.tools_paused = True
+    def interrupt(self, *, pause_tools=True):
+        # Only an explicit stop pauses tools until a fresh interaction.
+        # A temporary handoff still retires in-flight work, and must never
+        # unlock tools that were already paused.
+        if pause_tools:
+            self.tools_paused = True
         self._clear_playback()
         self.streams.clear()
         self.dialogue.interrupt()

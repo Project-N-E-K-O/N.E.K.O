@@ -51,6 +51,26 @@ def _independent_asr_required(slot_active, supports_independent, handshake, sett
     return bool(settings.get("independentAsrEnabled", False))
 
 
+async def notify_duplex_asr_conflict(host, *, still_current):
+    """Explain the rejection on both surfaces, never to a successor lease."""
+    operation = getattr(host, "_start_operation", None)
+    connection_id = host._voice_lease_connection_id
+    generation = host._voice_lease_generation
+
+    def same_lease():
+        return (
+            still_current() and getattr(host, "_start_operation", None) is operation
+            and (operation is None or operation.valid)
+            and host._voice_lease_connection_id == connection_id
+            and host._voice_lease_generation == generation
+        )
+
+    if same_lease():
+        await host._send_voice_control_status(
+            json.dumps({"code": "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"}), still_current=same_lease,
+        )
+
+
 async def duplex_asr_conflict(host, handshake, settings):
     """Check before a billable connect. Activation rechecks for late changes."""
     from . import asr_runtime as bridge
@@ -367,7 +387,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
         if enabled and getattr(start_session_ref, "_is_gemini_duplex", False) is True:
             # A configuration mismatch is an explicit rejection. Keep the
             # microphone closed; neither native fallback nor a retry can fix it.
-            await host.send_status(json.dumps({"code": "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"}))
+            await notify_duplex_asr_conflict(host, still_current=core_start_is_current)
             return False
         if not enabled:
             host._set_microphone_route("native")

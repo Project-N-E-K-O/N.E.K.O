@@ -725,3 +725,138 @@ async def test_duplex_pause_keeps_output_open_while_admitting_input(monkeypatch)
         client.on_response_done.assert_awaited_once()
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["mirror", "takeover", "after_stop"])
+async def test_duplex_temporary_audio_handoff_does_not_change_tool_policy(monkeypatch, mode):
+    from main_logic.core.turn import TurnMixin
+    from tests.unit.test_core_game_route_memory_contract import _make_manager
+    from tests.unit.test_interrupt_mirror_speech import _spy
+
+    socket = Socket()
+    client, _ = setup(monkeypatch, socket)
+    client.set_tools([ToolDefinition("timer", "time")])
+    client.on_tool_call = AsyncMock(return_value=ToolResult("call", "timer", {"remaining": 4}))
+    await client.connect("test")
+    manager = _make_manager()
+    _spy(manager, realtime=False)
+    manager.session = client
+    conn = client.ws
+    try:
+        if mode == "after_stop":
+            await client.cancel_response()
+        conn._buffer(base64.b64encode(b"\x01\x02" * 2400))
+        if mode == "takeover":
+            manager._takeover_active = True
+            await TurnMixin.interrupt_ordinary_speech_for_takeover(manager)
+        else:
+            await TurnMixin.interrupt_mirror_speech(manager)
+        assert not conn.queue
+        assert conn.dialogue.muted
+        conn.dialogue.transcript({"delta": "timer", "start_ms": 0, "end_ms": 10}, user=True)
+        await conn.dialogue.commit_input()
+        await conn._answer_tool(client._capture_tool_task_owner(conn), "call", "timer", {})
+        assert conn.tools_paused is (mode == "after_stop")
+        assert socket.sent[-1]["is_error"] is (mode == "after_stop")
+        assert client.on_tool_call.await_count == int(mode != "after_stop")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_duplex_structured_result_survives_unsupported_image(monkeypatch, failed):
+    from main_logic.tool_calling import ToolImage
+
+    socket = Socket()
+    client, _ = setup(monkeypatch, socket)
+    client.set_tools([ToolDefinition("save", "save a document")])
+    output = {"saved": not failed, "document": "draft"}
+    client.on_tool_call = AsyncMock(return_value=ToolResult(
+        "call", "save", output, is_error=failed, images=[ToolImage("omitted")],
+    ))
+    await client.connect("test")
+    conn = client.ws
+    try:
+        conn.dialogue.transcript({"delta": "save", "start_ms": 0, "end_ms": 10}, user=True)
+        await conn.dialogue.commit_input()
+        await conn._answer_tool(client._capture_tool_task_owner(conn), "call", "save", {})
+        assert socket.sent == [{
+            "event_type": "function_result", "name": "save", "call_id": "call",
+            "result": output, "is_error": failed,
+        }]
+        client.on_tool_call.assert_awaited_once()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late,takeover", [(False, False), (True, False), (False, True), (True, True)])
+async def test_duplex_asr_conflict_follows_original_voice_owner(monkeypatch, late, takeover):
+    from main_logic.core import lifecycle
+    from tests.unit.session_handoff_harness import ConnectedSocket, drain_manager, make_full_manager
+
+    manager, created, clients = await make_full_manager(monkeypatch)
+    monkeypatch.setattr(lifecycle.OmniRealtimeClient, "_is_gemini_duplex", True, raising=False)
+    manager._config_manager.core["CORE_API_TYPE"] = "gemini"
+    manager._config_manager.model.update(model=MODEL, api_type="gemini")
+    owner, display, replacement = manager.websocket, ConnectedSocket(), ConnectedSocket()
+    manager._voice_input_websocket = owner
+    manager._voice_lease_connection_id = "owner"
+    configs = iter([not late, True])
+    manager._read_asr_config = lambda: SimpleNamespace(slot_may_override=next(configs))
+    send_status = manager.send_status
+
+    async def switch_display(message, **kwargs):
+        if "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED" in message:
+            manager.websocket = display
+            sent = await send_status(message, **kwargs)
+            if takeover:
+                manager._voice_input_websocket = replacement
+                manager._voice_lease_connection_id = "replacement"
+                manager._voice_lease_generation += 1
+            return sent
+        return await send_status(message, **kwargs)
+
+    manager.send_status = switch_display
+    starting = asyncio.create_task(manager.start_session(
+        owner, input_mode="audio", request_id="duplex", handshake_override=False,
+    ))
+
+    def reasons(socket):
+        return [m for m in socket.messages if "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED" in m.get("message", "")]
+
+    try:
+        client = await asyncio.wait_for(created.get(), 3)
+        client.allow_connect.set()
+        await asyncio.wait_for(starting, 3)
+        assert client.connect_entered.is_set() is late
+        assert len(reasons(display)) == 1
+        assert len(reasons(owner)) == int(not takeover)
+        assert not reasons(replacement)
+        assert any(m.get("type") == "session_failed" for m in owner.messages)
+        assert not any(m.get("type") == "session_started" for m in owner.messages)
+    finally:
+        await drain_manager(manager, clients, starting)
+
+
+@pytest.mark.asyncio
+async def test_duplex_stale_start_does_not_forward_config_status_to_recorder():
+    from main_logic.core.asr_pipeline import notify_duplex_asr_conflict
+    from main_logic.core.asr_audio_ingress import _send_voice_control_status
+
+    operation = SimpleNamespace(valid=True)
+    host = SimpleNamespace(
+        _start_operation=operation, _voice_lease_connection_id="owner", _voice_lease_generation=1,
+        _voice_owner_socket=Mock(return_value=object()), _send_to_voice_owner=AsyncMock(),
+    )
+
+    async def display(message):
+        operation.valid = False
+        return True
+
+    host.send_status = display
+    host._send_voice_control_status = _send_voice_control_status.__get__(host)
+    await notify_duplex_asr_conflict(host, still_current=lambda: True)
+    host._send_to_voice_owner.assert_not_awaited()

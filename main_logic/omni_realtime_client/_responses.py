@@ -501,6 +501,14 @@ class _ResponseMixin(
             for task in getattr(self, "_tool_tasks", ())
         )
 
+    async def cancel_for_audio_takeover(self) -> None:
+        """Yield the current playback without treating it as a user stop."""
+        if getattr(self, "_is_gemini_duplex", False) is True:
+            if self.ws is not None:
+                self.ws.interrupt(pause_tools=False)
+            return
+        await self.cancel_response()
+
     async def cancel_response(
         self,
         *,
