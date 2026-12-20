@@ -3191,6 +3191,49 @@ def test_companion_edit_survives_a_button_save_that_takes_long(mock_page: Page, 
 
 
 @pytest.mark.frontend
+def test_companion_keeps_what_the_user_changed_while_it_waited(mock_page: Page, running_server: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格'][data-auto-save-attached='true']")
+    hobby = panel.locator("textarea[name='爱好']")
+    trait.fill("活泼")
+    panel.locator("#save-button").click()
+    _wait_for_save(mock_page, held, 1)
+    # The button save ends with a refresh of the list. By then the new form can already be edited.
+    mock_page.evaluate("""() => {
+        const load = window.loadCharacterCards;
+        window.loadCharacterCards = async () => { await new Promise(go => { window.refreshList = go; }); return load(); };
+    }""")
+    panel.locator("#panel-ai-assist-catgirl-btn").evaluate("button => button.click()")
+    mock_page.evaluate("""() => {
+        const state = window._cardCompanion;
+        _companionApplyActions(state, [{ type: 'refine_field', field_key: '爱好', value: '画画' }]);
+        _companionRefreshFormSnapshot(state);
+        _companionTryAutoSave(state).then(() => { window.companionSaved = true; });
+    }""")
+    old_form = panel.locator("form").element_handle()
+    held.store(held[0])
+    mock_page.wait_for_function("form => !form.isConnected && !!window.refreshList", arg=old_form)
+    trait.fill("傲娇")
+    stored = 1
+    trait.evaluate("node => { node.focus(); node.blur(); }")
+    mock_page.wait_for_timeout(100)
+    mock_page.evaluate("() => window.refreshList()")
+    for _ in range(100):
+        for route in held[stored:]:
+            held.store(route)
+            stored += 1
+        # Saving the companion's edit refreshes the list once more.
+        mock_page.evaluate("() => window.refreshList()")
+        if mock_page.evaluate("window.companionSaved === true"):
+            break
+        mock_page.wait_for_timeout(50)
+    assert mock_page.evaluate("window.companionSaved === true")
+    assert (held.card["性格"], held.card["爱好"]) == ("傲娇", "画画")
+    assert (trait.input_value(), hobby.input_value()) == ("傲娇", "画画")
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("changed", ["motion", "motion_and_voice", "nothing"])
 def test_save_button_says_when_the_idle_motion_was_not_saved(mock_page: Page, running_server: str, changed: str):
     held = _open_card_and_hold_its_saves(mock_page, running_server)

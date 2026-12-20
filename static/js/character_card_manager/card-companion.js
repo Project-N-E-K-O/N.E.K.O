@@ -1176,6 +1176,11 @@ async function _companionTryAutoSave(state) {
         //      DOM 删除。snapshot 自己不携带"我删过它"的信息，所以必须靠
         //      expectedRemovals 显式记下。
         if (state.form !== formBeforeWait) {
+            // 新 form 换好以后用户就能改了，列表还在刷新时 companion 仍在等。和那次保存交出去的
+            // 不一样，就是用户后来自己改过（或删掉）的字段，以用户的为准，不 replay。
+            const submitted = formBeforeWait._submittedFields || {};
+            const currentValue = k => ((_findFieldTextareaByName(state.form, k) || {}).value || '').trim();
+            const editedSince = k => currentValue(k) !== String(submitted[k] || '').trim();
             const removalSet = expectedRemovals.length
                 ? new Set(expectedRemovals) : null;
             if (Object.keys(expectedSnapshot).length) {
@@ -1183,10 +1188,8 @@ async function _companionTryAutoSave(state) {
                 const replayKeys = [];
                 Object.keys(expectedSnapshot).forEach(function (k) {
                     if (removalSet && removalSet.has(k)) return;
-                    const ta = _findFieldTextareaByName(state.form, k);
-                    const cur = ((ta && ta.value) || '').trim();
                     const want = (expectedSnapshot[k] || '').trim();
-                    if (want && cur !== want) {
+                    if (want && currentValue(k) !== want && !editedSince(k)) {
                         replayValues[k] = expectedSnapshot[k];
                         replayKeys.push(k);
                     }
@@ -1198,7 +1201,7 @@ async function _companionTryAutoSave(state) {
             }
             expectedRemovals.forEach(function (k) {
                 const ta = _findFieldTextareaByName(state.form, k);
-                if (!ta) return;
+                if (!ta || editedSince(k)) return;
                 const wrapper = ta.closest('.field-row-wrapper');
                 if (wrapper) wrapper.remove();
             });

@@ -2907,6 +2907,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew, options = {}) {
             url += '/' + encodeURIComponent(originalName);
         }
         const body = JSON.stringify(data);
+        form._submittedFields = { ...data };
         const panelSave = trackCatgirlPanelSave(form, isNew || temporary ? null : originalName);
         // The backend persists the profile before refreshing its runtime.
         // A lost response or a failed refresh cannot authorize deleting it.
