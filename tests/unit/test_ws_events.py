@@ -138,6 +138,198 @@ def test_voice_owner_notice_and_visit_replay_detect_wire_name_drift(name, source
     assert "WS_UNKNOWN_TYPE WsEventType.new_wire_value" in validate_event(REGISTRY, SOURCE, event)
 
 
+@pytest.mark.parametrize("source", [
+    'for frame in [{"type": "new_wire_value"}]: await ws.send_json(frame)',
+    'frames = (dict(type="new_wire_value"),); await ws.send_text(json.dumps(frames[0]))',
+    'frames = [{"type": "new_wire_value"}]; index = -1; await ws.send_json(frames[index])',
+    """
+    frames = []
+    alias = frames
+    alias.append({"type": "new_wire_value"})
+    for frame in frames:
+        await ws.send_json(frame.copy())
+    """,
+    """
+    def emit(payload):
+        ws.send_json(payload)
+    batch = [{"type": "new_wire_value"}]
+    for item in batch:
+        emit(item)
+    """,
+])
+def test_batch_discriminator_reaches_the_existing_wire_guard(source):
+    assert may_send(source.encode())
+    (event,) = _events(source)
+    assert "WS_UNKNOWN_TYPE WsEventType.new_wire_value" in validate_event(REGISTRY, SOURCE, event)
+
+
+@pytest.mark.parametrize("send", [
+    "for frame in batch: await ws.send_json(frame)",
+    "await ws.send_text(json.dumps(batch[1]))",
+])
+def test_batch_members_have_independent_required_keys(send):
+    events = _events(
+        'batch = [{"type": "audio_chunk", "speech_id": "ok"},\n'
+        '         {"type": "audio_chunk"}]\n' + send
+    )
+    issues = [error for event in events if (error := validate_event(REGISTRY, SOURCE, event))]
+    assert issues == ["services/example.py:2 WS_FIELDS audio_chunk missing speech_id"]
+
+
+def test_batch_selection_does_not_promote_unsent_or_nested_records():
+    events = _events("""
+        batch = [{"type": "not_selected"}, {"type": "chat_blocks", "blocks": [{"type": "text"}]}]
+        await ws.send_json(batch[1])
+        await ws.send_json([{"type": "not_an_envelope"}])
+        elsewhere = []
+        elsewhere.append({"type": "not_sent"})
+        payload = {"type": "shadowed"}
+        for payload in [{"type": "audio_done"}]:
+            payload["speech_id"] = current_id
+            await ws.send_json(payload)
+        for payload in opaque_stream:
+            await ws.send_json(payload)
+        batch.append({"type": "after_send"})
+    """)
+    assert {e.name for e in events} == {"chat_blocks", "audio_done"}
+    assert all(validate_event(REGISTRY, SOURCE, e) is None for e in events)
+
+
+@pytest.mark.parametrize("patch", [
+    'frames[0]["speech_id"] = current_id',
+    'frames[0].update(speech_id=current_id)',
+    'element = frames[0]; element["speech_id"] = current_id',
+])
+def test_batch_updates_to_a_selected_mapping_count_before_delivery(patch):
+    source = 'frames = [{"type": "audio_chunk"}]\n' + patch + '\nws.send_json(frames[0])'
+    (event,) = _events(source)
+    assert validate_event(REGISTRY, SOURCE, event) is None
+    (missing,) = _events(source.replace("speech_id", "wrong_key"))
+    assert "WS_FIELDS audio_chunk missing speech_id" in validate_event(REGISTRY, SOURCE, missing)
+
+
+def test_batch_membership_follows_edits_and_stops_at_the_selection():
+    events = _events("""
+        batch = [{"type": "removed"}]
+        batch.pop()
+        batch.extend([{"type": "old"}, {"type": "not_selected"}])
+        batch[0] = {"type": "pong"}
+        selected = batch[0]
+        batch[0] = {"type": "too_late"}
+        await ws.send_json(selected)
+        batch.clear()
+        batch.append({"type": "audio_done", "speech_id": "ok"})
+        for _, item in enumerate(batch):
+            await ws.send_json(item)
+    """)
+    assert {e.name for e in events} == {"pong", "audio_done"}
+    assert all(validate_event(REGISTRY, SOURCE, e) is None for e in events)
+
+
+def test_batch_uses_only_the_selected_row_and_discriminator_at_send_time():
+    events = _events("""
+        kinds = ("unsent", "pong")
+        frames = [{"type": "removed"}, {"type": "not_selected"}, {"type": kinds[-1]}]
+        del frames[0]
+        frames.reverse()
+        chosen = frames[0]; frames[0] = {"type": "after_selection"}
+        await ws.send_json(chosen)
+        for name in ["new_wire_value"]:
+            await ws.send_json({"type": name})
+    """)
+    assert {e.name for e in events} == {"pong", "new_wire_value"}
+
+
+def test_batch_does_not_read_earlier_or_later_members_of_an_extended_list():
+    events = _events("""
+        frames = []
+        extra = [{"type": "removed"}]
+        extra.clear()
+        extra.append({"type": "new_wire_value"})
+        frames.extend(extra)
+        extra.append({"type": "not_copied"})
+        for frame in frames:
+            await websocket.send_text(json.dumps(frame))
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize("delivery", [
+    "for frame in batch: ws.send_json(frame)",
+    "ws.send_json(batch[0])",
+])
+def test_batch_helper_sees_each_call_site_without_later_edits(delivery):
+    events = _events(f"""
+        def emit(batch):
+            {delivery}
+
+        def publish():
+            batch = [{{"type": "cleared"}}]
+            batch.clear()
+            batch.append({{"type": "new_wire_value"}})
+            emit(batch)
+            batch[0] = {{"type": "audio_chunk"}}
+            emit(batch=batch)
+            batch.append({{"type": "not_sent"}})
+            batch[0] = {{"type": "also_not_sent"}}
+
+        def unrelated():
+            batch = [{{"type": "other_scope"}}]
+    """)
+    assert {e.name for e in events} == {"new_wire_value", "audio_chunk"}
+    assert {validate_event(REGISTRY, SOURCE, e).split()[1] for e in events} == {"WS_UNKNOWN_TYPE", "WS_FIELDS"}
+
+
+def test_forwarded_batch_uses_the_outer_call_time_for_both_members_and_fields():
+    events = _events("""
+        def emit(batch):
+            for row in batch:
+                ws.send_json(row)
+
+        def forward(items):
+            emit(items)
+
+        rows = []
+        item = {"type": "audio_chunk"}
+        rows.append(item)
+        item["speech_id"] = current_id
+        forward(rows)
+        item["type"] = "not_sent"
+        rows.append({"type": "not_sent_either"})
+    """)
+    (event,) = events
+    assert event.name == "audio_chunk"
+    assert validate_event(REGISTRY, SOURCE, event) is None
+
+
+def test_recursive_batch_forwarding_terminates_and_ignores_post_call_append():
+    events = _events("""
+        def emit(rows, depth):
+            if depth:
+                return emit(rows, depth - 1)
+            for row in rows:
+                ws.send_json(row)
+
+        frames = [{"type": "pong"}]
+        frames.extend(frames)
+        emit(frames, 2); frames.append({"type": "not_sent"})
+    """)
+    assert {event.name for event in events} == {"pong"}
+
+
+def test_batch_loop_exit_keeps_only_last_or_previous_binding():
+    events = _events("""
+        for frame in [{"type": "not_sent"}, {"type": "pong"}]:
+            pass
+        ws.send_json(frame)
+        frame = {"type": "new_wire_value"}
+        for frame in []:
+            pass
+        ws.send_json(frame)
+    """)
+    assert {event.name for event in events} == {"pong", "new_wire_value"}
+
+
 def test_conditional_origins_and_discriminator_aliases_survive_the_branch_merge():
     events = _events("""
         if full:

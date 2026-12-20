@@ -122,6 +122,8 @@ class _Flow(ast.NodeVisitor):
         self.env: dict[str, list[ast.AST]] = {}
         self.sources: dict[ast.AST, list[ast.AST]] = {}
         self.updates: dict[ast.AST, list[ast.expr]] = defaultdict(list)
+        self.list_edits: dict[ast.List, list[ast.Call | ast.Dict | ast.Subscript]] = defaultdict(list)
+        self.iterables: dict[ast.For, ast.expr] = {}
         self.functions: dict[str, list[_Function]] = defaultdict(list)
         self.returns: dict[_Function | ast.Lambda, list[ast.expr]] = defaultdict(list)
         self.arguments: dict[ast.Call, dict[ast.arg, ast.expr]] = defaultdict(dict)
@@ -159,6 +161,33 @@ class _Flow(ast.NodeVisitor):
         if self.function and node.value:
             self.returns[self.function].append(node.value)
             self.visit(node.value)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.visit(node.iter)
+        target, sequence = node.target, node.iter
+        if (isinstance(target, (ast.List, ast.Tuple)) and len(target.elts) == 2
+                and isinstance(sequence, ast.Call) and _name(sequence.func) == "enumerate" and sequence.args):
+            target, sequence = target.elts[1], sequence.args[0]
+        name = _binding(target)
+        # A direct empty loop never assigns its target. After a simple non-empty
+        # loop only the final member remains bound, not every member sent inside.
+        sources = list(self.origins(sequence)) if name else []
+        known = None
+        if len(sources) == 1 and isinstance(sources[0], (ast.List, ast.Tuple)):
+            items, fixed = self._list_snapshot(sources[0], node, None)
+            if fixed:
+                known = items
+        if known != []:
+            if name:
+                self.env[name] = [node]
+                self.iterables[node] = sequence
+            for stmt in node.body:
+                self.visit(stmt)
+            if name and self.env.get(name) == [node]:
+                simple = known and not any(isinstance(n, ast.Break) for n in ast.walk(node))
+                self.env[name] = [known[-1] if simple else target]
+        for stmt in node.orelse:
+            self.visit(stmt)
 
     def visit_If(self, node: ast.If) -> None:
         self.visit(node.test)
@@ -248,12 +277,23 @@ class _Flow(ast.NodeVisitor):
         elif isinstance(target, ast.Subscript):
             self.visit(target.value)
             self.visit(target.slice)
-            patch = ast.Dict(keys=[target.slice], values=[value], lineno=target.lineno)
-            for origin in self.origins(target.value):
-                self.updates[origin].append(patch)
+            patch = ast.copy_location(ast.Dict(keys=[target.slice], values=[value]), target)
+            for origin in self._selected_origins(target.value):
+                if isinstance(origin, ast.List):
+                    self.list_edits[origin].append(patch)
+                else:
+                    self.updates[origin].append(patch)
         elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
             for part, source in zip(target.elts, value.elts):
                 self._bind(part, source)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        self.generic_visit(node)
+        for target in node.targets:
+            if isinstance(target, ast.Subscript):
+                for origin in self.origins(target.value):
+                    if isinstance(origin, ast.List):
+                        self.list_edits[origin].append(target)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.visit(node.value)
@@ -281,13 +321,10 @@ class _Flow(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         self.generic_visit(node)
         self.calls.append(node)
-        # Visit replays send each item of the returned list to the display.
-        # Keep the append tied to its list so unrelated business data stays out.
-        if (self.function and self.function.name == "bind_replay_frames"
-                and isinstance(node.func, ast.Attribute) and node.func.attr == "append"):
+        if isinstance(node.func, ast.Attribute) and node.func.attr in {"append", "extend", "clear", "pop", "reverse"}:
             for origin in self.origins(node.func.value):
                 if isinstance(origin, ast.List):
-                    self.updates[origin].extend(node.args)
+                    self.list_edits[origin].append(node)
         if isinstance(node.func, ast.Attribute) and node.func.attr in {"update", "setdefault"}:
             patches = list(node.args)
             if node.func.attr == "setdefault":
@@ -296,7 +333,7 @@ class _Flow(ast.NodeVisitor):
                 patches = [ast.Dict(keys=[node.args[0]], values=[node.args[1]], lineno=node.lineno)]
             elif node.keywords:
                 patches.append(_keyword_dict(node))
-            for origin in self.origins(node.func.value):
+            for origin in self._selected_origins(node.func.value):
                 self.updates[origin].extend(patches)
 
     def link_calls(self) -> None:
@@ -322,38 +359,45 @@ class _Flow(ast.NodeVisitor):
 
     def origins(self, node: ast.AST, *, at: int | None = None,
                 bindings: dict[ast.arg, ast.expr] | None = None) -> Iterator[ast.AST]:
-        pending = [(node, at)]
+        for item, _ in self._origin_sites(node, at=at, bindings=bindings):
+            yield item
+
+    def _origin_sites(self, node: ast.AST, *, at: int | None = None,
+                      bindings=None, batch=False) -> Iterator[tuple[ast.AST, ast.expr | None]]:
+        """Keep each caller's argument as the cutoff when crossing a local parameter."""
+        pending = [(node, None)]
         seen = set()
         while pending:
-            item, limit = pending.pop()
-            if (item, limit) in seen:
+            item, site = pending.pop()
+            if (item, site) in seen:
                 continue
-            seen.add((item, limit))
-            if limit is not None:
-                pending.extend((v, limit) for v in self.updates.get(item, ()) if v.lineno <= limit)
+            seen.add((item, site))
+            if at is not None:
+                limit = site.lineno if site else at
+                pending.extend((v, site) for v in self.updates.get(item, ()) if v.lineno <= limit)
             if isinstance(item, ast.arg) and item in self.sources:
-                # A sender defined above its caller must see mutations up to
-                # the call site, not just up to the sender's definition.
                 supplied = [bindings[item]] if bindings and item in bindings else self.sources[item]
-                pending.extend((v, v.lineno if limit is not None else None) for v in supplied)
-            elif item in self.sources and not (limit is not None and isinstance(item, ast.Call)):
-                pending.extend((v, limit) for v in self.sources[item])
+                # A forwarding helper can itself be called from several sites.
+                # Only track distinct cutoffs where mutations affect the result.
+                pending.extend((v, v if batch or at is not None else None) for v in supplied)
+            elif item in self.sources and not (at is not None and isinstance(item, ast.Call)):
+                pending.extend((v, site) for v in self.sources[item])
             elif isinstance(item, ast.IfExp):
-                pending.extend(((item.body, limit), (item.orelse, limit)))
+                pending.extend(((item.body, site), (item.orelse, site)))
             elif isinstance(item, ast.Await):
-                pending.append((item.value, limit))
+                pending.append((item.value, site))
             elif isinstance(item, ast.NamedExpr):
-                pending.append((item.value, limit))
+                pending.append((item.value, site))
             elif isinstance(item, ast.BinOp) and isinstance(item.op, ast.BitOr):
-                pending.extend(((item.left, limit), (item.right, limit)))
+                pending.extend(((item.left, site), (item.right, site)))
             else:
-                yield item
+                yield item, site
 
     def _names(self, node: ast.AST) -> set[str]:
         return {_name(target) for target in self.origins(node)}
 
     def _tags(self, expr: ast.AST, bindings=None) -> Iterator[str | None]:
-        for source in self.origins(expr, bindings=bindings):
+        for source in self._selected_origins(expr, bindings):
             if isinstance(source, ast.Attribute):
                 member = source.value if source.attr == "value" else source
                 if isinstance(member, ast.Attribute) and "WsEventType" in self._names(member.value):
@@ -421,15 +465,109 @@ class _Flow(ast.NodeVisitor):
             if payload is not None:
                 yield protocol, payload
 
+    def _selected_origins(self, target: ast.AST, bindings=None) -> Iterator[ast.AST]:
+        # A selected mapping owns its patches. A selected string can be the tag.
+        for origin in self.origins(target, bindings=bindings):
+            if isinstance(origin, (ast.For, ast.Subscript)):
+                members = list(self._selected_items(origin, bindings))
+                if members:
+                    for member, _ in members:
+                        yield from self.origins(member, bindings=bindings)
+                    continue
+            yield origin
+
+    def _selected_items(self, selection: ast.For | ast.Subscript,
+                        bindings=None) -> Iterator[tuple[ast.expr, ast.expr | None]]:
+        if isinstance(selection, ast.For):
+            yield from self._batch_items(self.iterables[selection], selection, bindings=bindings)
+        else:
+            index = self._index(selection.slice, bindings)
+            if index is not None:
+                yield from self._batch_items(selection.value, selection, index=index, bindings=bindings)
+
+    def _index(self, expr: ast.expr, bindings) -> int | None:
+        choices = list(self.origins(expr, bindings=bindings))
+        if len(choices) != 1:
+            return None
+        item = choices[0]
+        if isinstance(item, ast.UnaryOp) and isinstance(item.op, (ast.USub, ast.UAdd)):
+            operand = item.operand
+            if isinstance(operand, ast.Constant) and type(operand.value) is int:
+                return -operand.value if isinstance(item.op, ast.USub) else operand.value
+        if isinstance(item, ast.Constant) and type(item.value) is int:
+            return item.value
+        return None
+
+    def _batch_items(self, sequence: ast.expr, at: ast.AST, *, index: int | None = None,
+                     bindings=None) -> Iterator[tuple[ast.expr, ast.expr | None]]:
+        """Select one level of a literal batch, never walk a frame's nested data."""
+        for batch, site in self._origin_sites(sequence, bindings=bindings, batch=True):
+            if not isinstance(batch, (ast.List, ast.Tuple)):
+                continue
+            items, fixed = self._list_snapshot(batch, site or at, bindings)
+            if index is None:
+                for item in items:
+                    yield item, site
+            elif fixed and -len(items) <= index < len(items):
+                yield items[index], site
+
+    def _list_snapshot(self, batch: ast.List | ast.Tuple, at: ast.AST, bindings,
+                       ancestors: frozenset[ast.AST] = frozenset()) -> tuple[list[ast.expr], bool]:
+        """Apply edits before selection. A dynamic length makes later offsets unknown."""
+        if batch in ancestors:
+            # Repeated self-extensions can grow exponentially. The existing
+            # elements still reach a loop, but don't infer their new offsets.
+            return [], False
+        items = list(batch.elts)
+        fixed = not any(isinstance(item, ast.Starred) for item in items)
+        if isinstance(batch, ast.Tuple):
+            return items, fixed
+        for edit in self.list_edits[batch]:
+            if (edit.lineno, edit.col_offset) >= (at.lineno, at.col_offset):
+                continue
+            if isinstance(edit, ast.Call):
+                operation = _name(edit.func)
+                if operation == "clear":
+                    items.clear()
+                    fixed = True
+                    continue
+                if operation == "reverse":
+                    items.reverse()
+                    continue
+                if operation == "append":
+                    items.extend(edit.args)
+                    continue
+                if operation == "extend":
+                    sources = list(self.origins(edit.args[0], bindings=bindings)) if edit.args else []
+                    if len(sources) == 1 and isinstance(sources[0], (ast.List, ast.Tuple)):
+                        # Snapshot the source at the earlier extend call, not at send.
+                        copied, known = self._list_snapshot(sources[0], edit, bindings, ancestors | {batch})
+                        items.extend(copied)
+                        fixed = fixed and known
+                    else:
+                        fixed = False
+                    continue
+                slot = self._index(edit.args[0], bindings) if edit.args else -1  # pop
+            else:
+                slot = self._index(edit.slice if isinstance(edit, ast.Subscript) else edit.keys[0], bindings)
+            if not fixed or slot is None or not -len(items) <= slot < len(items):
+                items.clear()
+                fixed = False
+            elif isinstance(edit, ast.Dict):
+                items[slot] = edit.values[0]
+            else:
+                items.pop(slot)
+        return items, fixed
+
     def _frames(self, protocol: str, value: ast.expr, at: int, *,
                 bindings=None, calls=frozenset(), whole=True) -> Iterator[Event]:
         """Follow only whole-envelope expressions. Nested data is never a frame."""
-        todo = [(value, whole)]
+        todo = [(value, whole, at)]
         seen = set()
         tag = "kind" if protocol == "BrowserViewingEventKind" else "type"
         while todo:
-            expr, complete = todo.pop()
-            origins = list(self.origins(expr, at=at, bindings=bindings))
+            expr, complete, cutoff = todo.pop()
+            origins = list(self.origins(expr, at=cutoff, bindings=bindings))
             # Literal patches may add required keys before the send. Only flag
             # keys missing from every possible mapping; arbitrary spreads and
             # computed keys leave the envelope open.
@@ -440,17 +578,24 @@ class _Flow(ast.NodeVisitor):
                     fields = frozenset(keys)
             complete = complete and len(origins) == 1
             for node in origins:
-                if node in seen:
+                if (node, cutoff) in seen:
                     continue
-                seen.add(node)
+                seen.add((node, cutoff))
+                # Each selected item is a separate envelope. Combining their keys
+                # would let a valid sibling conceal another event's missing fields.
+                if isinstance(node, (ast.For, ast.Subscript)):
+                    for member, site in self._selected_items(node, bindings):
+                        todo.append((member, complete, site.lineno if site else cutoff))
+                    continue
                 if isinstance(node, ast.Dict):
                     for key, item in zip(node.keys, node.values):
                         if key is None:
-                            todo.append((item, False))
+                            todo.append((item, False, cutoff))
                         elif any(_string(origin) == tag for origin in self.origins(key)):
                             for name in self._tags(item, bindings):
                                 if name == "websocket.send":
-                                    todo.extend((v, True) for k, v in zip(node.keys, node.values) if _string(k) == "text")
+                                    todo.extend((v, True, cutoff) for k, v in zip(node.keys, node.values)
+                                                if _string(k) == "text")
                                 else:
                                     yield Event(protocol, name, item.lineno, fields)
                     continue
@@ -478,11 +623,11 @@ class _Flow(ast.NodeVisitor):
                 if names.intersection({"dict", "dumps", "_dumps", "copy", "deepcopy", "serialize"}):
                     wrapped = _arg(node, 0) if "dict" in names else _arg(node, 0, "obj", "value")
                     if wrapped is not None:
-                        todo.append((wrapped, complete and not ("dict" in names and node.keywords)))
+                        todo.append((wrapped, complete and not ("dict" in names and node.keywords), cutoff))
                     if "dict" in names and node.keywords:
-                        todo.append((_keyword_dict(node), complete and wrapped is None))
+                        todo.append((_keyword_dict(node), complete and wrapped is None, cutoff))
                     if "copy" in names and isinstance(node.func, ast.Attribute):
-                        todo.append((node.func.value, complete))
+                        todo.append((node.func.value, complete, cutoff))
                 for target in self.origins(node.func):
                     if not isinstance(target, ast.Attribute) or target.attr != "frame":
                         continue
@@ -547,7 +692,10 @@ class _Flow(ast.NodeVisitor):
         for fn, expressions in self.returns.items():
             if not isinstance(fn, ast.Lambda) and fn.name in _FACTORIES:
                 for expr in expressions:
-                    events.update(self._frames(self._protocol("", ""), expr, expr.lineno))
+                    # A visit replay returns a batch for a consumer in another module.
+                    frames = self._batch_items(expr, expr) if fn.name == "bind_replay_frames" else ((expr, None),)
+                    for frame, site in frames:
+                        events.update(self._frames(self._protocol("", ""), frame, (site or expr).lineno))
         return events
 
 
