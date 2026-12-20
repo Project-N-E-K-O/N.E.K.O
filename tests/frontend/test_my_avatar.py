@@ -250,9 +250,14 @@ def test_deleting_the_picture_on_screen_never_takes_a_newer_one(mock_page: Page,
     mock_page.locator(".master-avatar-edit").click()
     mock_page.evaluate("() => { _myAvatarPendingSaves -= 1; }")
     mock_page.locator(".modal-overlay .modal-btn-danger").click()
-    # Refused, said so, and the picker now shows the newer picture.
+    # Refused, and the picker now shows the newer picture.
     mock_page.wait_for_function(
         "url => document.querySelector('.master-avatar-custom img')?.getAttribute('src') === url", arg=newer)
+    # The user is told that nothing changed: an alert with one button, not the question they just answered.
+    notice = mock_page.locator(".modal-overlay", has=mock_page.locator(".modal-btn")).filter(
+        has_text=mock_page.evaluate("() => t('character.avatarSaveFailed')"))
+    notice.wait_for(state="visible")
+    assert notice.locator(".modal-btn").count() == 1
     assert mock_page.evaluate("async () => (await (await fetch('/api/characters/master/avatar')).json()).custom_url") == newer
 
 
