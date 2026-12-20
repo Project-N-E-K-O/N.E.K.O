@@ -6096,6 +6096,87 @@ def test_numeric_receipt_rebuild_adopts_a_written_receipt_after_the_pointer_is_l
     assert store.has_pending_public_archive(store.create_or_get(session)) is False
 
 
+def test_numeric_receipt_rebuild_replaces_an_unreadable_detached_receipt(tmp_path):
+    """A corrupt receipt must not fail every read of an ended Session whose pointer was lost."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_rebuild_corrupt",
+        session_id="rebuild_corrupt_session",
+        revision=1,
+        catgirl_binding={
+            "character_id": "character_rebuild_corrupt",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    receipt_id = str(receipt["receipt_id"])
+    receipt_path = store._receipt_path(receipt_id)
+    # Half a receipt (manual edit, or a copy made outside the atomic writer) and no pointer:
+    # adoption cannot read it, and raising here would keep /session/active broken until the
+    # file is removed by hand. It must fall back to the pre-adoption behaviour instead.
+    receipt_path.write_text("{", encoding="utf-8")
+    next(store.root.glob("session-*.json")).unlink()
+
+    rebuilt = store.create_or_get(session)
+
+    assert rebuilt["receipt_id"] == receipt_id
+    assert rebuilt["status"] == "pending"
+    assert json.loads(receipt_path.read_text(encoding="utf-8"))["status"] == "pending"
+    assert store._read(store._session_path(session.session_id)) == {
+        "receipt_id": receipt_id,
+        "archived_through_revision": -1,
+    }
+    # The rewritten receipt is readable again, so the Session stays readable afterwards.
+    assert store.create_or_get(session)["status"] == "pending"
+
+
+def test_numeric_receipt_rebuild_keeps_an_unreadable_detached_receipt_when_io_fails(
+    tmp_path,
+    monkeypatch,
+):
+    """A temporarily unreadable receipt still aborts the rebuild instead of being overwritten."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_rebuild_locked",
+        session_id="rebuild_locked_session",
+        revision=1,
+        catgirl_binding={
+            "character_id": "character_rebuild_locked",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    receipt_path = store._receipt_path(str(receipt["receipt_id"]))
+    receipt_path.write_text('{"schema": "locked"}', encoding="utf-8")
+    next(store.root.glob("session-*.json")).unlink()
+    path_type = type(receipt_path)
+    original_read_text = path_type.read_text
+
+    def transient_read(path, *args, **kwargs):
+        if path == receipt_path:
+            raise PermissionError("temporary receipt failure")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(path_type, "read_text", transient_read)
+
+    # A locked file may still hold a valid written receipt and its staged archive, so the
+    # rebuild must not replace it with a fresh pending one.
+    with pytest.raises(NumericV2ArchiveError, match="numeric_end_receipt_read_failed"):
+        store.create_or_get(session)
+
+    # Checked through bytes: the patched reader refuses this path on purpose.
+    assert receipt_path.read_bytes() == b'{"schema": "locked"}'
+    assert not store._session_path(session.session_id).exists()
+
+
 def test_numeric_receipt_rebuild_keeps_a_published_written_receipt_written(tmp_path):
     """A written receipt whose archive already published stays written when only the pointer is lost."""  # noqa: DOCSTRING_CJK
 

@@ -754,7 +754,7 @@ class NumericV2ArchiveStore:
                 # archive) survives. The deterministic receipt ID still resolves that receipt: adopt
                 # it instead of rewriting it as pending, or the page offers save/skip again and skip
                 # retracts the remembered performance and deletes the only unpublished copy.
-                detached = self.load(receipt["receipt_id"])
+                detached = self._load_adoptable_receipt(receipt["receipt_id"])
                 if detached is not None and self._same_ended_session(detached, session, session_id):
                     if detached.get("status") == "written":
                         completed_revision = detached.get(
@@ -829,6 +829,29 @@ class NumericV2ArchiveStore:
 
     def load(self, receipt_id: str) -> dict[str, Any] | None:
         return self._read(self._receipt_path(receipt_id))
+
+    def _load_adoptable_receipt(self, receipt_id: str) -> dict[str, Any] | None:
+        """Read a receipt a rebuilt Session may adopt, treating unreadable content as absent.
+
+        A corrupt receipt cannot be adopted, and letting it raise would fail every read of that
+        ended Session until the file is removed by hand. Treating it as missing reproduces the
+        pre-adoption behaviour: the rebuild overwrites it with a fresh pending receipt, so the
+        page offers save/skip again instead of the Session staying unreadable. Transient I/O
+        failures still propagate, because overwriting a temporarily unreadable receipt would
+        discard a possibly valid written receipt and its staged cold archive.
+        """
+
+        try:
+            return self.load(receipt_id)
+        except NumericV2ArchiveError as exc:
+            if isinstance(exc.__cause__, OSError):
+                raise
+            logger.warning(
+                "Numeric v2 replaces an unreadable end receipt while rebuilding a lost Session pointer: %s",
+                receipt_id,
+                exc_info=True,
+            )
+            return None
 
     def load_for_session(self, session_id: str) -> dict[str, Any] | None:
         pointer = self._read(self._session_path(str(session_id)))
