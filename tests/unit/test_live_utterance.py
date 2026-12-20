@@ -720,3 +720,134 @@ async def test_sustained_continuation_while_admitting_or_reading_never_sends_a_s
         assert not client.live_reply_pending()
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_later_delegation_waits_across_an_intermediate_commit(monkeypatch):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="chat")
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("second fact"))
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("first", 300))
+        await live.handle(delegation("second-id", 2600))
+        await asyncio.sleep(0)
+        await live.handle(caption("second", 2500))
+        for _ in range(4):
+            await asyncio.sleep(0)
+        client.on_live_delegation.assert_not_called()
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(asyncio.gather(*live.pending), 1)
+        client.on_live_delegation.assert_awaited_once()
+        assert client.on_live_delegation.await_args.args[0].transcript == "second"
+        assert sock.sent[-1]["delegation_id"] == "second-id"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_delegation_rechecks_after_transient_microphone_write(monkeypatch):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("answer"))
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        async with live.updates.lock:
+            sending = asyncio.create_task(_pcm(client, 1, loud=True))
+            await asyncio.sleep(0)
+            await live.handle(delegation("later", 250))
+            await asyncio.sleep(0)
+            client.on_live_delegation.assert_not_called()
+        await sending
+        await asyncio.wait_for(asyncio.gather(*live.pending), 1)
+        client.on_live_delegation.assert_awaited_once()
+        assert sock.sent[-1]["delegation_id"] == "later"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected", [False, True])
+async def test_written_fact_is_deduplicated_unless_explicitly_rejected(monkeypatch, rejected):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("first fact"))
+    sent, release = asyncio.Event(), asyncio.Event()
+    send = live.send
+
+    async def pause_write(kind, **kwargs):
+        await send(kind, **kwargs)
+        if kind == "session.thinking.append":
+            sent.set()
+            await release.wait()
+
+    monkeypatch.setattr(live, "send", pause_write)
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(sent.wait(), 1)
+        event_id = sock.sent[-1]["event_id"]
+        if not rejected:
+            sending = asyncio.create_task(_pcm(client, 1, loud=True))
+            await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(*live.pending)
+        if rejected:
+            await live.handle({"type": "error", "error": {
+                "type": "invalid_request_error", "client_event_id": event_id,
+            }})
+        else:
+            await sending
+        client.on_live_delegation.return_value = LiveResult("refreshed")
+        await live.handle(delegation("lookup"))
+        await asyncio.wait_for(asyncio.gather(*live.pending), 1)
+        writes = [e for e in sock.sent if e["type"] == "session.thinking.append"]
+        assert len(writes) == client.on_live_delegation.await_count == 1 + int(rejected)
+        if rejected:
+            assert writes[-1]["delegation_id"] == "lookup"
+            assert writes[-1]["content"] == "refreshed"
+        client.on_live_intent.assert_awaited_once()
+    finally:
+        release.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, ("game", "1", "a")])
+async def test_shifted_caption_cannot_relabel_prior_audio_for_another_game(monkeypatch, first):
+    client, _ = await open_client(monkeypatch)
+    route = first
+    client.get_input_route_identity = lambda: route
+    delivered = []
+
+    async def admit(text, *, source_game_route_identity, **_):
+        if source_game_route_identity != route:
+            return False
+        delivered.append(text)
+        return True
+
+    client.on_input_transcript_with_route = admit
+    client.on_live_intent = AsyncMock(return_value="chat")
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = ("game", "2", "b")
+        await _pcm(client, 8, loud=True)
+        await client.ws.handle(caption("delayed first", 2500))
+        await client.ws.dialogue.commit_input()
+        await asyncio.gather(*client.ws.pending)
+        assert not delivered
+        client.on_live_intent.assert_not_called()
+    finally:
+        await client.close()

@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 
 from ._live_dialogue import LiveDelegation, LiveResult
+
+
+@dataclass(slots=True)
+class _FactWrite:
+    # Each batch has its own marker. A late error cannot undo a newer write.
+    rejected: bool = False
 
 
 class LiveJudgment:
@@ -17,7 +24,11 @@ class LiveJudgment:
         self.epoch = live.dialogue.input_epoch
         self.request = None
         self.read_lock = asyncio.Lock()
-        self.facts_submitted = False
+        self._last_fact = None
+
+    @property
+    def facts_submitted(self):
+        return self._last_fact is not None and not self._last_fact.rejected
 
     def current(self):
         dialogue = self.live.dialogue
@@ -51,18 +62,24 @@ class LiveJudgment:
                 return
             # A local submission deduplicates this fact, not proof of playback.
             # Empty/failed reads leave a later provider request free to retry.
-            self.facts_submitted = await self._submit(
+            write = _FactWrite()
+            if await self._submit(
                 result.content,
+                fact_write=write,
                 delegation_id=self.request.request_id if self.request else None,
                 announce=request is not None and result.announce,
-            )
+            ):
+                self._last_fact = write
 
-    async def _submit(self, content, **kwargs):
-        submitted = await self.live.updates.submit(content, guard=self.current, **kwargs)
-        if submitted and self.current():
+    async def _submit(self, content, *, fact_write=None, **kwargs):
+        submitted = await self.live.updates.submit(
+            content, guard=self.current, fact_write=fact_write, **kwargs
+        )
+        # A pending microphone write can temporarily block reply tracking
+        # but does not undo the completed socket write.
+        if submitted and self.current() and not (fact_write and fact_write.rejected):
             self.live.client._note_live_result_sent()
-            return True
-        return False
+        return submitted
 
     async def run(self, judge):
         await asyncio.sleep(0)

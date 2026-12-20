@@ -145,7 +145,9 @@ class LiveConnection:
         callback = self.client.on_live_delegation
         if callback is None or input_epoch != self.dialogue.input_epoch:
             return
-        deadline = await self.dialogue.wait_for_delegation_input(offset)
+        deadline = await self.dialogue.wait_for_delegation_input(offset, input_epoch)
+        if deadline is None:
+            return
         revision = self.dialogue.revision
 
         def current():
@@ -157,7 +159,6 @@ class LiveConnection:
             )
 
         async with asyncio.timeout_at(deadline):
-            await asyncio.sleep(0)  # Deferred role providers can publish now.
             if not current():
                 return
             text = self.dialogue.delegation_text(offset)
@@ -429,6 +430,8 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
             connection.dialogue.timeline.sent(
                 (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity
             )
+            if connection.dialogue.input_ready.is_set():
+                connection.dialogue.notify_input_change()
         return True if require_output_commit else None
 
     async def clear_audio_buffer(self, client):

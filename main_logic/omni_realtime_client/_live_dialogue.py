@@ -79,7 +79,7 @@ class LiveDialogue:
         self.committed_sequence = 0
         self.input_voiced_ms = self.committed_voiced_ms = 0
         self.committed_end_ms = 0
-        self.next_commit = asyncio.Event()
+        self._input_change = None
         self.observation = None
         self.external_input = None
         self.external_offset = None
@@ -220,8 +220,7 @@ class LiveDialogue:
         self.input_sequence = self.committed_sequence = sequence
         self.committed_voiced_ms = voiced_ms
         self.committed_end_ms = end_ms
-        self.next_commit.set()
-        self.next_commit = asyncio.Event()
+        self.notify_input_change()
         self.recent = user if accepted else _Transcript()
         self.advice = readers[-1] if accepted and readers else None
         self.input_ready.set()
@@ -311,6 +310,11 @@ class LiveDialogue:
             return self.client._native_audio and sent is True
         return False
 
+    def _new_pcm_pending(self):
+        observed = getattr(self.client, "_voice_handoff_input_sequence", 0)
+        sent = getattr(self.client, "_voice_handoff_sent_input_sequence", 0)
+        return observed > max(self.committed_sequence, sent)
+
     def committed_input_current(self):
         """New microphone speech supersedes a delayed caption even before the next transcript."""
         observed = getattr(self.client, "_voice_handoff_input_sequence", 0)
@@ -318,42 +322,51 @@ class LiveDialogue:
             return True
         # Respect the existing pre-send barrier while the next PCM write is
         # blocked. Once sent, judge the burst, not a raw per-frame counter.
-        if observed > getattr(self.client, "_voice_handoff_sent_input_sequence", 0):
+        if self._new_pcm_pending():
             return False
         return not self.timeline.newer_speech(
             self.committed_sequence, self.committed_voiced_ms, self.client._speech_sustain_threshold
         )
 
-    async def wait_for_delegation_input(self, offset):
-        """Keep the original lookup deadline unless a partial utterance is still settling."""
-        ready = self.delegation_ready(offset)
-        deadline = asyncio.get_running_loop().time() + 5
-        try:
-            async with asyncio.timeout_at(deadline):
-                await ready.wait()
-        except TimeoutError:
-            # No extra time for silence or a later question. A partial transcript
-            # can still be waiting on the bounded PCM and media extensions.
-            if not self.user.parts or any(start > offset for start, _, _ in self.user.parts):
-                raise
-            deadline += 2 * self.MAX_AUDIO_EXTENSION_S
-            async with asyncio.timeout_at(deadline):
-                await ready.wait()
-        return deadline
+    def notify_input_change(self):
+        # A wake-up is not an admission. Create an event only while waiting.
+        if self._input_change is not None:
+            self._input_change.set()
+            self._input_change = None
 
-    def delegation_ready(self, offset):
-        """A later request may precede its own transcript. Never clear
-        another request's readiness merely because a loud packet arrived.
-        """
-        if self.external_input is None:
-            # A native waiter must also wake on interruption. An external
-            # transcript instead becomes ready on its matching receipt.
-            if not self.input_ready.is_set() or (
-                offset > self.committed_end_ms
-                and not self.committed_input_current()
-            ):
-                return self.next_commit
-        return self.input_ready
+    def _delegation_ready(self, offset):
+        if not self.input_ready.is_set():
+            return False
+        if self.committed_input_current():
+            return True
+        # A newer PCM write can still settle as noise. Only discard an old
+        # request once the speech evidence is stable.
+        return offset <= self.committed_end_ms and not self._new_pcm_pending()
+
+    async def wait_for_delegation_input(self, offset, epoch):
+        """Recheck the matching turn on every signal without restarting the clock."""
+        deadline = asyncio.get_running_loop().time() + 5
+        for extension in (0, 2 * self.MAX_AUDIO_EXTENSION_S):
+            deadline += extension
+            try:
+                async with asyncio.timeout_at(deadline):
+                    while self.current() and epoch == self.input_epoch:
+                        if self._delegation_ready(offset):
+                            # Allow deferred role observers to publish, then
+                            # recheck in case a split caption replaced the input.
+                            await asyncio.sleep(0)
+                            if epoch == self.input_epoch and self._delegation_ready(offset):
+                                return deadline
+                            continue
+                        if self._input_change is None:
+                            self._input_change = asyncio.Event()
+                        await self._input_change.wait()
+                    return None
+            except TimeoutError:
+                # Only a matching partial utterance may use the media extension.
+                if not self.user.parts or any(start > offset for start, _, _ in self.user.parts):
+                    return None
+        return None
 
     def delegation_text(self, offset):
         """Match the request to the accepted audio or typed-input interval."""
@@ -376,8 +389,7 @@ class LiveDialogue:
         self.close_observation("cancelled")
         self.input_sequence = None
         self.input_epoch += 1
-        self.next_commit.set()
-        self.next_commit = asyncio.Event()
+        self.notify_input_change()
         self.external_input = None
         self.external_offset = None
         self.client._live_result_grace = None
