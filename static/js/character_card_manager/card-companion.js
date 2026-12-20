@@ -836,6 +836,7 @@ async function _companionRunGenerate(state) {
             target_field_keys: _cardAssistCollectFieldKeys(state.form),
             locale: _cardAssistCurrentLocale(),
         });
+        await _companionWaitForCancel(state);
         // closed-companion guard：用户在 in-flight 期间关掉了 companion → 绝
         // 不静默地往 form 写字段并 autoSave，关闭即取消。
         if (state.closed) return;
@@ -950,6 +951,7 @@ async function _companionRunChat(state) {
             advice_only: adviceOnly,
             full_rewrite: fullRewrite,
         });
+        await _companionWaitForCancel(state);
         // closed-companion guard：同 clarify/generate，关掉 companion 之后
         // 迟到的 reply + actions 都丢弃，不再静默改 form。
         if (state.closed) return;
@@ -1357,6 +1359,11 @@ function _companionEnsureLiveForm(state) {
     state.formWatchHandlers = [];
     _companionAttachFormWatchers(state);
     return true;
+}
+
+/** 点了取消的表单锁着等自动保存的结果，马上会换成新的；模型的结果要等换好再写，不然跟着旧表单丢掉 */
+async function _companionWaitForCancel(state) {
+    if (!state.closed && _companionEnsureLiveForm(state) && state.form.inert) await state.form._autoSaving;
 }
 
 function _companionTruncate(s, n) {

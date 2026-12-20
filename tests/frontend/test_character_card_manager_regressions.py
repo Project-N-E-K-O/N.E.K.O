@@ -3132,3 +3132,40 @@ def test_companion_says_a_failed_save_in_the_chat_instead_of_a_notice(mock_page:
         "() => [t('character.saveFailedWithError', { error: 'disk full' }), t('character.aiCompanionAutoSaveFailed')]")
     assert mock_page.locator(".modal-overlay").count() == 0
     assert panel.locator("textarea[name='性格']").input_value() == "活泼"
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("step", ["generate", "chat"])
+def test_companion_answer_during_a_cancel_goes_into_the_new_form(mock_page: Page, running_server: str, step: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    asked = []
+    mock_page.route(f"**/api/card-assist/{step}", lambda route: asked.append(route))
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    hobby = panel.locator("textarea[name='爱好']")
+    panel.locator("#panel-ai-assist-catgirl-btn").click()
+    mock_page.evaluate("""step => {
+        const run = step === 'generate' ? _companionRunGenerate : _companionRunChat;
+        window.companionAnswering = run(window._cardCompanion);
+        // The open chat covers the cancel button at this size.
+        _companionSetMinimized(window._cardCompanion, true);
+    }""", step)
+    _wait_for_save(mock_page, asked, 1)
+
+    trait.fill("活泼")
+    _leave_field(mock_page, held, trait)
+    hobby.fill("没保存的爱好")
+    panel.locator("#cancel-button").click()
+    asked[0].fulfill(json={"fields": {"爱好": "画画"}, "reply": "好",
+                           "actions": [{"type": "refine_field", "field_key": "爱好", "value": "画画"}]})
+    mock_page.wait_for_timeout(300)
+    assert len(held) == 1
+    held[0].fulfill(json={"success": True})
+
+    _wait_for_save(mock_page, held, 2)
+    assert held[1].request.post_data_json == {
+        "档案名": "缓存猫娘", "性格": "活泼", "爱好": "画画", "_field_order": ["性格", "爱好"],
+    }
+    held[1].fulfill(json={"success": True})
+    mock_page.evaluate("() => window.companionAnswering")
+    assert (trait.input_value(), hobby.input_value()) == ("活泼", "画画")

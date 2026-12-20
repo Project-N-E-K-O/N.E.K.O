@@ -1572,7 +1572,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             closeCatgirlPanel();
             return;
         }
-        // 自动保存还没回来，就锁住表单等它有了结果，这样退回去的才是真正存着的内容
+        // 自动保存还没回来，就锁住表单等它有了结果，这样退回去的才是真正存着的内容。
+        // _companionWaitForCancel 也等同一个 _autoSaving，它比这里晚开始等，所以醒来时新表单已经换好
         form.inert = true;
         await form._autoSaving;
         if (form._cardPanelClosed) return;
