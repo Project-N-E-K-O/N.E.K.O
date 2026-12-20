@@ -18,6 +18,8 @@
 | `POST /api/characters/reload` | ストレージから設定を再読み込み。 |
 | `POST /api/characters/master` | マスタープロファイルを更新。 |
 | `POST /api/characters/master/{old_name}/rename` | マスタープロファイルを改名。 |
+| `GET`、`PUT /api/characters/master/avatar` | ユーザー自身のアイコンを取得、または `{ "choice": "<プリセット id>" \| "custom" \| "default" }` で選択。応答の `url` が表示する画像で、未選択かつプロフィールの性別から既定のアイコンを決められない場合は `""`。このマシンでの表示専用で、プロフィール、モデルのプロンプト、クラウドセーブには含まれない。 |
+| `GET`、`PUT`、`DELETE /api/characters/master/avatar/image` | アップロードしたアイコン画像を取得、置換、削除。`PUT` の本文は 320 × 320、1 MiB 以下の PNG。`DELETE` には画像アドレスの `v` クエリを付け、画像がすでに差し替えられている場合は `409` を返す。 |
 | `POST`、`GET /api/characters/set_microphone`、`/get_microphone` | マイクを保存または取得。POST は `microphone_id`、任意で `microphone_name`。 |
 
 名前にはパス安全性と長さの検証があります。多くの書き込み API は `{ "success": true }` 形式のアプリケーション envelope を返し、不正 JSON、名前、未存在、競合、書き込みフェンスは操作に応じて `400`、`404`、`409`、`503` になります。
@@ -107,6 +109,11 @@ POST   /api/characters/current_catgirl
 POST   /api/characters/reload
 POST   /api/characters/master
 POST   /api/characters/master/{old_name}/rename
+GET    /api/characters/master/avatar
+PUT    /api/characters/master/avatar
+GET    /api/characters/master/avatar/image
+PUT    /api/characters/master/avatar/image
+DELETE /api/characters/master/avatar/image
 POST   /api/characters/catgirl
 PUT    /api/characters/catgirl/{name}
 POST   /api/characters/catgirl/delete

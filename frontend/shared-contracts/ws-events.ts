@@ -58,6 +58,7 @@ export const WS_EVENTS = {
   terminal_control: ['event'],
   topic_hint: ['turn_id'],
   user_activity: ['interrupted_speech_id'],
+  user_avatar_changed: ['revision'],
   user_transcript: ['text'],
   user_transcript_preview: ['text', 'turn_id'],
   visit_cat_pose: ['visit_id', 'actor'],

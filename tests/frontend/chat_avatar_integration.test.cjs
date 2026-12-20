@@ -819,6 +819,49 @@ test('restore leaves no custom image behind as an assistant message fallback', (
     assert.equal(I.state.messages[0].avatarUrl, model);
 });
 
+test('every line of the user shows the avatar from My Profile and follows its changes', () => {
+    let current = null; let renders = 0;
+    const I = { _sortKeySeq: 0, state: { messages: [] }, renderWindow() { renders += 1; } };
+    const window = { appState: {}, appUserAvatar: { getUrl: () => current } };
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    const sandbox = vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} });
+    chatHostContext(sandbox, I);
+    runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', sandbox, { repoRoot: root })
+        .initGeometryAndMessages();
+    const add = (id, role, avatarUrl) => I.state.messages.push(I.normalizeMessage({ id, role, avatarUrl }, I.state.messages.length));
+
+    // Before the avatar is known a line keeps what it came with.
+    add('mirrored', 'user', '/from-another-window.webp');
+    add('mine', 'user');
+    add('hers', 'assistant', '/her.png');
+    add('guest', 'tool', '/guest.png');
+    const shown = () => I.state.messages.map(message => message.avatarUrl);
+    assert.deepEqual(shown(), ['/from-another-window.webp', undefined, '/her.png', '/guest.png']);
+
+    current = '/static/assets/user-avatars/cartoon-boy.webp';
+    I.refreshUserAvatarUrls();
+    assert.deepEqual(shown(), [current, current, '/her.png', '/guest.png']);
+    assert.equal(renders, 1);
+    I.refreshUserAvatarUrls();
+    assert.equal(renders, 1, 'nothing changed, nothing is drawn again');
+
+    // The local cat chat keeps its lines elsewhere; a render rebuilds them with the new picture.
+    const lines = I.state.messages;
+    I.state.messages = [];
+    I.refreshUserAvatarUrls();
+    assert.equal(renders, 1, 'an empty chat has nothing to draw');
+    I.getCatLocalDisplayMessages = () => [{ id: 'cat-local-1', role: 'user' }];
+    I.refreshUserAvatarUrls();
+    assert.equal(renders, 2);
+    I.getCatLocalDisplayMessages = () => [];
+    I.state.messages = lines;
+
+    // Unset and unknowable: every line goes back to the letter, the mirrored one included.
+    current = '';
+    I.refreshUserAvatarUrls();
+    assert.deepEqual(shown(), [undefined, undefined, '/her.png', '/guest.png']);
+});
+
 test('direct model capture fallback broadcasts only model preview cache', () => {
     const h = harness(); const events = [];
     h.window.__NEKO_MULTI_WINDOW__ = true;

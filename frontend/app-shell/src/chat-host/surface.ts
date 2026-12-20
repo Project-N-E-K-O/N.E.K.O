@@ -3,7 +3,7 @@
  * Domain orchestrator & registry wiring for `chat-host-surface`
  * (geometry-and-messages, message-bundle-actions-and-prompts,
  * minimize-and-idle-dock, minimized-yarn-ball, minimized-message-preview,
- * same-window-host, legacy-desktop-shim).
+ * same-window-host, legacy-desktop-shim, user-avatar).
  *
  * Strictly zero top-level side effects: all runtime installation runs only when
  * `initChatHostSurfaceDomain()` executes via
@@ -23,6 +23,7 @@ import {
     type LegacyDesktopShimApi,
     type LegacyDesktopShimConfig,
 } from './legacy-desktop-shim';
+import { initUserAvatar } from './user-avatar';
 
 export const CHAT_HOST_SURFACE_DOMAIN = 'chat-host-surface' as const;
 export const CHAT_HOST_SURFACE_REQUIRED_GLOBALS: readonly string[] = Object.freeze([]);
@@ -38,6 +39,7 @@ export function initChatHostSurfaceDomain(
     initMinimizedMessagePreview(targetWindow, targetDocument);
     initSameWindowHost(targetWindow, targetDocument);
     initLegacyDesktopShim(targetWindow, targetDocument);
+    initUserAvatar(targetWindow);
 }
 
 export function registerChatHostSurfaceDomain(registry: AppShellRegistry): void {
@@ -58,6 +60,7 @@ export {
     initMinimizedMessagePreview,
     initMinimizedYarnBall,
     initSameWindowHost,
+    initUserAvatar,
     type LegacyDesktopShimApi,
     type LegacyDesktopShimConfig,
 };
