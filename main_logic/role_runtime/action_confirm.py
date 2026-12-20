@@ -8,6 +8,7 @@ from contextlib import suppress
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from config.ws_events import WsEventType
 from main_logic.activity.system_signals import is_remote_backend_deployment
 
 from .actions import capture
@@ -72,14 +73,16 @@ class _Question:
             return False
 
     def frame(self, *, closed=False):
-        return {
-            "type": "nekopower_question", "task_id": self.task_id, "question_id": self.id,
-            "title": self.name, "lanlan_name": self.name,
-            "question": None if closed else {
+        return WsEventType.NEKOPOWER_QUESTION.frame(
+            task_id=self.task_id,
+            question_id=self.id,
+            title=self.name,
+            lanlan_name=self.name,
+            question=None if closed else {
                 "id": self.id, "kind": "confirmation", "title_key": "common.confirm",
                 "question": self.question,
             },
-        }
+        )
 
     def close(self):
         _open.pop(self.task_id, None)

@@ -4,7 +4,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from config.prompts.prompts_nekopower_enable import ENABLE_REPORT_FAILED, ENABLE_FAILURE_REASONS
