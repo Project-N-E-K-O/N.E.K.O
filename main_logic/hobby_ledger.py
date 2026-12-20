@@ -1040,6 +1040,7 @@ class HobbyLedger:
     def prefer(
         self, key: str, value: str | None, *, cover_target: str | CoverSample | None = None,
         proposed_for: Work | None = None, expected: PreferenceTarget | None = None,
+        authorized: Callable[[], bool] | None = None,
     ) -> bool:
         """Check proposal or one-use colour preconditions under the same writer lock."""
         if not valid_preference(key, value):
@@ -1066,17 +1067,21 @@ class HobbyLedger:
                 if (latest != proposed_for or latest.goal != proposed_for.goal
                         or latest.budget != proposed_for.budget):
                     return False
-            if key == "cover_title":
-                hobby_titles.prefer(db, value)
-                return True
             if isinstance(cover_target, CoverSample):
                 if not cover_target.current(db):
                     return False
-                if cover_target.requested_title is not None:
-                    # Both edits refer to the same original. Commit or roll back together.
-                    hobby_titles.prefer(db, cover_target.requested_title)
             elif cover_target is not None and _cover_draft(db) != cover_target:
                 return False
+            # The writer may have waited for a different transaction. Check the
+            # original session after all reads and before either part of an edit.
+            if authorized is not None and authorized() is not True:
+                return False
+            if key == "cover_title":
+                hobby_titles.prefer(db, value)
+                return True
+            if isinstance(cover_target, CoverSample) and cover_target.requested_title is not None:
+                # Both edits refer to the same original. Commit or roll back together.
+                hobby_titles.prefer(db, cover_target.requested_title)
             if key == "next_palette":
                 self._reuse = self.palette_echo = None
             if value is None:

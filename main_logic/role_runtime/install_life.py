@@ -521,6 +521,7 @@ class Studio:
         elif preference is not None:
             preference.committed = ledger.prefer(
                 preference.field, preference.value, cover_target=preference.target, expected=preference.expected,
+                authorized=lambda: not self._closed and preference.ticket.current(),
             ) is True
             if not preference.committed:
                 outcome = "not_applied"
