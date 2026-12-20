@@ -168,6 +168,7 @@ from services.chat_sync import host as _chat_sync_host
 _catgirl_switch_revision = 0
 _catgirl_switch_revision_target = ''
 _delete_commit_observer = ContextVar('_delete_commit_observer', default=None)
+_in_synced_character_delete = ContextVar('_in_synced_character_delete', default=False)
 
 
 def _observe_character_delete_commit():
@@ -2910,9 +2911,11 @@ async def _delete_synced_character(uid: str, before_delete):
                 await force_disable_agent_for_character_switch(fallback, name)
             await before_delete()
             observer_token = _delete_commit_observer.set(mark_delete_committed if switched else None)
+            synced_delete_token = _in_synced_character_delete.set(True)
             try:
                 result = await _delete_catgirl_by_name_serialized(name)
             finally:
+                _in_synced_character_delete.reset(synced_delete_token)
                 _delete_commit_observer.reset(observer_token)
             success = isinstance(result, dict) and result.get('success') is True
             if success and switched and not committed_switch_revision:
@@ -3030,6 +3033,30 @@ async def _cleanup_deleted_chat_avatar(directory, uid):
     except ChatAvatarError as exc:
         logger.warning("Deleted character chat avatar cleanup failed: %s", exc.code)
         return False
+
+
+async def _notify_local_character_deleted(_config_manager, uid):
+    """Tombstone any existing chat sync binding after a local character delete commits."""
+    if not uid or _in_synced_character_delete.get():
+        return
+    try:
+        if not _chat_sync_host.has_local_character_deleted_hook():
+            if not (Path(_config_manager.app_docs_dir) / "chat_sync" / "state.sqlite3").exists():
+                return
+            import services.chat_sync.runtime  # noqa: F401
+        await await_retirement(_chat_sync_host.on_character_deleted(_config_manager, uid))
+    except Exception as exc:
+        logger.warning("Deleted character chat sync tombstone update failed: %s", type(exc).__name__)
+
+
+async def _run_post_delete_commit_cleanups(_config_manager, avatar_directory, uid) -> bool:
+    """Run both avatar cleanup and sync tombstoning even if caller cancellation arrives mid-way."""
+    avatar_cleanup_ok = True
+    try:
+        avatar_cleanup_ok = await _cleanup_deleted_chat_avatar(avatar_directory, uid)
+    finally:
+        await _notify_local_character_deleted(_config_manager, uid)
+    return avatar_cleanup_ok
 
 
 async def _delete_catgirl_by_name_serialized(name: str):
@@ -3176,7 +3203,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                 # on cancellation. Retire only its UID-owned display resource.
                 if unsafe_config_deleted:
                     _observe_character_delete_commit()
-                    await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
+                    await _run_post_delete_commit_cleanups(_config_manager, deleted_avatar_directory, deleted_character_uid)
                 else:
                     # Cancelled before the entry was removed, while her theater
                     # data was being purged. Leaving this block drops the
@@ -3247,7 +3274,9 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
         # characters.json retired and silently drop every later write.
         retire_character_runtime_caches(name)
 
-        avatar_cleanup_ok = await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
+        avatar_cleanup_ok = await _run_post_delete_commit_cleanups(
+            _config_manager, deleted_avatar_directory, deleted_character_uid
+        )
         return {
             "success": True,
             "unsafe_name_rescue": True,
@@ -3617,7 +3646,9 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
         finally:
             release_character_recent_transaction(recent_transaction)
             if delete_committed:
-                avatar_cleanup_ok = await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
+                avatar_cleanup_ok = await _run_post_delete_commit_cleanups(
+                    _config_manager, deleted_avatar_directory, deleted_character_uid
+                )
 
         # Still inside the journal: a process that dies here leaves the marker,
         # and the launch that completes the delete drops the greeting state.
