@@ -39,6 +39,11 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             self._callbacks = CallbackDelivery(self._host)
         return self._callbacks
 
+    def resume_after_takeover(self, host: Any) -> None:
+        """Release only this host's existing binding, including on partial or copied managers."""
+        if host is self._host and hasattr(self, "_callbacks"):
+            self._callbacks.resume_after_takeover()
+
     def _proactive_round_owned(self, round_id: str | None) -> bool:
         """Whether ``round_id`` still owns the proactive round; ``None`` opts out.
 

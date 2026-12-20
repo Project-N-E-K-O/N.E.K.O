@@ -13,6 +13,7 @@
 # limitations under the License.
 """Paced callback submission, release and text turn ownership."""
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Optional
@@ -24,10 +25,11 @@ from .callback_voice import VoiceCallbackAttempt
 class CallbackDelivery:
     """Share the manager's live queues across voice, text and passive delivery."""
 
-    __slots__ = ("_host",)
+    __slots__ = ("_host", "_takeover_wait")
 
     def __init__(self, host: Any) -> None:
         self._host = host
+        self._takeover_wait: tuple[asyncio.AbstractEventLoop, set[str]] | None = None
 
     def submit_proactive_callback(
         self,
@@ -350,16 +352,49 @@ class CallbackDelivery:
                 host.lanlan_name, len(host.pending_agent_callbacks),
             )
             return True
-        # Mirror handle_text_data /handle_response_complete: normal chat LLM output is muted
-        # during takeover, so dispatch would swallow callbacks and lose their contents.
-        # Gate entry, retaining callbacks until takeover releases.
-        if host._takeover_active:
+        if host._takeover_active or (
+            self._takeover_wait is not None and getattr(host, "_callback_hold_token", None) is not None
+        ):
+            # These cues already left the pacing manager before takeover.
+            # The controller's inbox handoff cannot re-submit them.
+            # Retain only stable enqueue IDs, never callback image payloads.
+            waiting = self._delivery_ids(self._active_proactive_callbacks())
+            if waiting:
+                self._takeover_wait = (asyncio.get_running_loop(), waiting)
             logger.info(
                 "[%s] trigger_agent_callbacks deferred: session takeover active, keeping %d callback(s) for next attempt",
                 host.lanlan_name, len(host.pending_agent_callbacks),
             )
             return True
         return False
+
+    def resume_after_takeover(self) -> None:
+        """Post a single wake to the loop where delivery was interrupted."""
+        if self._takeover_wait is None:
+            return
+        loop, _ = self._takeover_wait
+        try:
+            loop.call_soon_threadsafe(self._resume_if_released)
+        except RuntimeError:
+            # The delivery loop was closed during session teardown.
+            self._takeover_wait = None
+
+    def _resume_if_released(self) -> None:
+        host = self._host
+        if (
+            self._takeover_wait is None
+            or host._takeover_active
+            or getattr(host, "_callback_hold_token", None) is not None
+        ):
+            return
+        _, waiting = self._takeover_wait
+        self._takeover_wait = None
+        if host.is_goodbye_silent():
+            return
+        if not waiting.isdisjoint(self._delivery_ids(self._active_proactive_callbacks())):
+            # The normal trigger rechecks expiry, ownership and playback after
+            # the gap. No timer runs while a controller holds the session.
+            host._schedule_proactive_retry(host.proactive_manager.min_gap_s)
 
     async def _deliver_voice_callbacks(self) -> bool:
         """Re-read the session and queue after waiting, then hold the lock through pruning."""

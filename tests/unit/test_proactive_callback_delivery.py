@@ -395,3 +395,108 @@ async def test_rejection_plus_transport_error_retires_and_retries_only_once(monk
     assert not ack.done()
     assert manager.pending_agent_callbacks == [callback]
     assert manager.pending_extra_replies == [extra]
+
+
+async def test_empty_game_inbox_release_resumes_a_callback_deferred_during_image_analysis():
+    from functools import partial
+
+    from services.game.runtime import lifecycle
+
+    session = _make_voice_sess()
+    manager = _make_mgr(session)
+    callback, _, _ = _queue(manager, "already-pending")
+    callback["media_images"] = ["A"]
+    inbox = Mock()
+    inbox.close.return_value = []
+    state = {lifecycle._TAKEOVER_CALLBACK_INBOX_KEY: inbox}
+    injected = asyncio.Event()
+    manager._fire_task = asyncio.create_task
+
+    async def analyze(*args, **kwargs):
+        if lifecycle._TAKEOVER_TOKEN_KEY not in state and not inbox.close.called:
+            state[lifecycle._TAKEOVER_TOKEN_KEY] = manager.acquire_takeover("game", None, callback_sink=inbox.accept)
+        return SimpleNamespace(accepted=True, mode="external_description", description="test image")
+
+    async def inject(*args, **kwargs):
+        injected.set()
+
+    session._inject_rejection_handlers = {}
+    session._fire_task = lambda coro: coro.close()
+    session.stream_image = AsyncMock(side_effect=analyze)
+    session.inject_text_and_request_response = AsyncMock(side_effect=inject)
+    assert not await manager.trigger_agent_callbacks()
+    assert not session._inject_rejection_handlers
+    assert manager.pending_agent_callbacks == [callback]
+    session.inject_text_and_request_response.assert_not_awaited()
+    assert lifecycle._release_route_takeover(
+        state, manager,
+        close_inbox_fn=partial(lifecycle._close_takeover_callback_inbox, log=Mock(), resolve_ack_fn=Mock()),
+    )
+    inbox.close.assert_called_once()
+    inbox.accept.assert_not_called()
+    # No user input, playback event, or manual second trigger.
+    await asyncio.wait_for(injected.wait(), 2)
+    assert session.stream_image.await_count == 2
+    session.inject_text_and_request_response.assert_awaited_once()
+    assert len(session.inject_text_and_request_response.await_args.kwargs["events_before_text"]) == 1
+    assert not manager.pending_agent_callbacks and not manager.pending_extra_replies
+
+
+async def test_takeover_wake_waits_for_current_owner_and_callback_hold():
+    session = _make_voice_sess()
+    manager = _make_mgr(session)
+    manager._schedule_proactive_retry = Mock()
+    callback, _, _ = _queue(manager, "held")
+    first = manager.acquire_takeover("game", None)
+    assert not await manager.trigger_agent_callbacks()
+    assert not await manager.trigger_agent_callbacks()
+    second = manager.acquire_takeover("game", None)
+    assert not manager.release_takeover(first)
+    hold = manager.hold_callbacks(lambda cb: True)
+    assert manager.release_takeover(second)
+    await asyncio.sleep(0)
+    manager._schedule_proactive_retry.assert_not_called()
+    assert manager.release_callback_hold(hold)
+    assert not manager.release_callback_hold(hold)
+    # A new controller can acquire the session before the loop handles the wake.
+    replacement = manager.acquire_takeover("visit", None)
+    await asyncio.sleep(0)
+    manager._schedule_proactive_retry.assert_not_called()
+    # A handed-back copy has the same stable delivery ID.
+    manager.pending_agent_callbacks[:] = [dict(callback)]
+    assert manager.release_takeover(replacement)
+    await asyncio.sleep(0)
+    manager._schedule_proactive_retry.assert_called_once_with(manager.proactive_manager.min_gap_s)
+
+
+@pytest.mark.parametrize("case", ["silent", "withdrawn", "passive", "never_attempted", "replaced"])
+async def test_takeover_release_does_not_start_unsolicited_delivery(case):
+    manager = _make_mgr(_make_voice_sess())
+    manager._schedule_proactive_retry = Mock()
+    callback, _, _ = _queue(manager, "pending")
+    token = manager.acquire_takeover("game", None)
+    if case == "passive":
+        callback["delivery_mode"] = "passive"
+    if case != "never_attempted":
+        assert not await manager.trigger_agent_callbacks()
+    if case == "silent":
+        manager.goodbye_silent = True
+    if case in {"withdrawn", "replaced"}:
+        callback[proactive.DELIVERY_RETRACTED_KEY] = True
+    if case == "replaced":
+        _queue(manager, "new")
+    assert manager.release_takeover(token)
+    await asyncio.sleep(0)
+    manager._schedule_proactive_retry.assert_not_called()
+    assert not manager.session.inject_calls
+
+
+async def test_release_without_waiting_callbacks_keeps_delivery_lazy():
+    manager = _make_mgr()
+    assert "_proactive_delivery" not in vars(manager)
+    assert manager.release_takeover(manager.acquire_takeover("game", None))
+    assert "_proactive_delivery" not in vars(manager)
+    owner = manager.proactive_delivery_coordinator
+    assert manager.release_takeover(manager.acquire_takeover("game", None))
+    assert manager.release_callback_hold(manager.hold_callbacks(lambda cb: True))
+    assert not hasattr(owner, "_callbacks")
