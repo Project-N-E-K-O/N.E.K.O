@@ -795,6 +795,20 @@ class NumericV2ArchiveStore:
                             return self._restore_session_pointer(unpublished)
                         if getattr(commit_result, "status", "complete") not in {"complete", "superseded"}:
                             return self._restore_session_pointer(unpublished)
+                        # That confirmed version is now in the cold archive, therefore in memory. Carry its
+                        # watermark into the successor receipt, or a later save declares the same range again
+                        # and the capsule re-archives revisions the player already recorded.
+                        published_through = unpublished.get(
+                            "archive_through_revision",
+                            unpublished.get("revision"),
+                        )
+                        if isinstance(published_through, int) and not isinstance(published_through, bool):
+                            archived_through_revision = max(archived_through_revision, published_through)
+            # The staged publication above may have advanced the watermark; the successor must be written
+            # with the range that is still unarchived, not the one computed from the lost pointer alone.
+            receipt["status"] = "skipped" if archived_through_revision >= int(session.revision) else "pending"
+            receipt["archive_from_revision"] = max(1, archived_through_revision + 1)
+            receipt["include_opening"] = archived_through_revision < 0
             if previous_receipt_id and previous_receipt_id != receipt["receipt_id"]:
                 # Written before the old receipt and its staged copy are deleted, so
                 # a crash in between never loses a pending retraction.

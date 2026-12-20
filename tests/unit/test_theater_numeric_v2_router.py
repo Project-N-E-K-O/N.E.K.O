@@ -6255,7 +6255,14 @@ def test_numeric_successor_receipt_publishes_a_staged_written_version_after_poin
     assert not store.has_staged_public_archive(second_id)
     assert store.has_pending_public_archive(second) is False
     # The successor still owns the pointer, and the now-redundant older receipt is collected.
-    assert store._read(store._session_path("successor_chain_session"))["receipt_id"] == third["receipt_id"]
+    pointer = store._read(store._session_path("successor_chain_session"))
+    assert pointer["receipt_id"] == third["receipt_id"]
+    # Revision 2 reached memory when it was published just now: the lost pointer must not make the
+    # successor claim that range again, or the next save re-archives an already recorded performance.
+    assert pointer["archived_through_revision"] == 2
+    assert third["archive_from_revision"] == 3
+    assert third["archive_through_revision"] == 3
+    assert third["include_opening"] is False
     assert store.cleanup_receipts({"successor_chain_session"})["receipts_removed"] == 1
     assert store.load(second_id) is None
     assert store._read(public_path)["revision"] == 2
