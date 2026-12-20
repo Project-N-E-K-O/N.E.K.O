@@ -782,7 +782,7 @@ class GreetingMixin:
             ).strip()
             # prompt_ephemeral can still build a local assistant_message after a
             # user turn has stolen the speech id; the transport drops those deltas.
-            # A prefix recorded at send_lanlan_response's sync-queue boundary is
+            # A prefix recorded at send_character_response's sync-queue boundary is
             # irrevocable commit evidence even if the final sid was preempted.
             if (
                 greeting_reservation_token is None

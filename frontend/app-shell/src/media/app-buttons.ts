@@ -927,7 +927,7 @@ export function init(): void {
     mod.handleProxyScreenshotResult = function handleProxyScreenshotResult(event) {
         var body = typeof document !== 'undefined' ? document.body : null;
         var isElectronChatPage = !!(body && body.classList && body.classList.contains('electron-chat-window'));
-        if (window.__LANLAN_IS_ELECTRON_PET__ === true && !isElectronChatPage) {
+        if (window.__NEKO_IS_ELECTRON_PET__ === true && !isElectronChatPage) {
             return;
         }
         if (
@@ -1698,10 +1698,10 @@ export function init(): void {
         return !!(theaterRuntime && typeof theaterRuntime.isActive === 'function' && theaterRuntime.isActive());
     }
 
-    // 带 expectedLanlanName 的提交（语音消息）在角色切换后再也不可能发出：
+    // 带 expectedCharacterName 的提交（语音消息）在角色切换后再也不可能发出：
     // 视为永久取消，不能放回队列重试（否则会立即重刷，形成不让出主线程的死循环）
     function isDeferredSubmissionForStaleTarget(options: B.SendOptions) {
-        var expected = options && options.expectedLanlanName;
+        var expected = options && options.expectedCharacterName;
         if (typeof expected !== 'string' || !expected) return false;
         if (!(window.lanlan_config && window.lanlan_config.lanlan_name === expected)) return true;
         // 排队期间开始了小剧场的语音消息同样作废（发送链路也会拒绝它）；串门的交给发送链路改道
@@ -2433,7 +2433,7 @@ export function init(): void {
             // 语音消息只发转写文本，不带走输入框里待发送的图片
             ignoreComposerAttachments: true,
             // 发送链路在开会话之后、真正发出前再核对一次角色
-            expectedLanlanName: payload.target,
+            expectedCharacterName: payload.target,
             // 标明是语音消息：小剧场期间不会被当作演绎输入
             audioMessage: true,
             // 头像互动进行中时文字会先排队：等真正发出（或因换角色被放弃）的结果再决定草稿去留
@@ -2461,14 +2461,14 @@ export function init(): void {
 
     // 作为串门台词发出（visit-chat.js 等到回显或拒收才结算）：被拒以 busy 拒绝，草稿保留。
     // 转写只属于录音时的角色：排队期间换了角色再开始串门，不能发进新角色的串门；
-    // 发送链路等开会话之后也按 expectedLanlanName 再核对一次
+    // 发送链路等开会话之后也按 expectedCharacterName 再核对一次
     async function sendAudioTranscriptAsVisitLine(text: string, payload: B.AudioMessage) {
         if (payload.target !== currentAudioMessageTarget()) {
             refreshAudioMessageAvailability();
             throw audioMessageRejection('stale_target');
         }
         var outcome = await window.nekoVisitChat.submitAudioTranscript({
-            text: text, requestId: payload.requestId, expectedLanlanName: payload.target
+            text: text, requestId: payload.requestId, expectedCharacterName: payload.target
         });
         if (outcome === 'empty') {
             showAudioMessageNoSpeech();
@@ -4145,7 +4145,7 @@ export function init(): void {
             }
 
             // 语音消息转写出的文本只属于录音时的角色：开会话、连 WebSocket 的等待期间若切换了角色，
-            // 就不发进新角色的会话。其他调用方不传 expectedLanlanName，不受影响
+            // 就不发进新角色的会话。其他调用方不传 expectedCharacterName，不受影响
             // 下面两种拒绝都发生在已记下「回复在途」之后：这句没发出，撤掉它自己的记录
             // （只撤本次请求的，别的请求的记录不动），否则会被当成还在等回复
             function forgetRefusedSubmission() {
@@ -4157,8 +4157,8 @@ export function init(): void {
                     } catch (_) { /* noop */ }
                 }
             }
-            if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
-                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+            if (typeof options.expectedCharacterName === 'string' && options.expectedCharacterName
+                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedCharacterName)) {
                 forgetRefusedSubmission();
                 updateReactOptimisticMessageStatus('failed');
                 return false;
@@ -4287,8 +4287,8 @@ export function init(): void {
                     // Then send text (if any) or sticker batch through the single stream_data sender
                     if (text || isStickerPayload) {
                         if (isStickerPayload
-                                && typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
-                                && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+                                && typeof options.expectedCharacterName === 'string' && options.expectedCharacterName
+                                && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedCharacterName)) {
                             if (reactOptimisticMessageId && window.reactChatWindowHost
                                     && typeof window.reactChatWindowHost.removeMessage === 'function') {
                                 window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
@@ -4304,8 +4304,8 @@ export function init(): void {
                                 console.warn('[Chat] preload user display name failed:', nameError);
                             }
                             // 等用户名期间切换了角色（串门句会走到这里）：录音时角色的转写不再发出
-                            if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
-                                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+                            if (typeof options.expectedCharacterName === 'string' && options.expectedCharacterName
+                                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedCharacterName)) {
                                 updateReactOptimisticMessageStatus('failed');
                                 return false;
                             }
@@ -4556,13 +4556,13 @@ export function init(): void {
                 discardEarlyOptimistic();
                 return false;
             }
-            var expectedLanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name)
+            var expectedCharacterName = (window.lanlan_config && window.lanlan_config.lanlan_name)
                 ? String(window.lanlan_config.lanlan_name) : '';
             return sendTextPayloadInternal('', {
                 source: 'react-chat-window',
                 requestId: detail.requestId ? String(detail.requestId) : undefined,
                 optimisticMessageId: optimisticMessageId || undefined,
-                expectedLanlanName: expectedLanlanName || undefined,
+                expectedCharacterName: expectedCharacterName || undefined,
                 stickerItems: normalized,
                 ignoreComposerAttachments: true,
                 skipAvatarInteractionDeferral: true,

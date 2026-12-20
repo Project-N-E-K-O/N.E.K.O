@@ -144,7 +144,7 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
         const payload = Object.assign({
             action: 'idle_chat_minimized_state',
             source: 'chat-window',
-            lanlan_name: rt.getCurrentLanlanName(),
+            lanlan_name: rt.getCurrentCharacterName(),
             timestamp: Date.now()
         }, detail);
         if (!rt.postInterpageMessage(payload)) return;
@@ -192,7 +192,7 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
         let goodbyeComposerRequestTimer = 0;
         const postAvatarRequest = function () {
             rt.postYuiGuideMessageToPet('request_avatar', {
-                lanlan_name: rt.getCurrentLanlanName()
+                lanlan_name: rt.getCurrentCharacterName()
             });
         };
         const scheduleGoodbyeComposerRequest = function (delayMs?: number) {
@@ -357,9 +357,9 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
 
     window.addEventListener('neko:config-injected', function (event: any) {
         const detail = (event && event.detail) || {};
-        const lanlanName = rt.getCurrentLanlanName() || detail.lanlan_name || '';
-        rt.consumePendingVoiceChatComposerHiddenMessage(lanlanName);
-        rt.consumePendingGoodbyeChatComposerHiddenMessage(lanlanName);
+        const characterName = rt.getCurrentCharacterName() || detail.lanlan_name || '';
+        rt.consumePendingVoiceChatComposerHiddenMessage(characterName);
+        rt.consumePendingGoodbyeChatComposerHiddenMessage(characterName);
     });
 
     window.addEventListener('message', function (event) {
@@ -374,7 +374,7 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
         if (rt.isDuplicateMessage('idle_activity', data.timestamp)) {
             return;
         }
-        const idleCurrentName = rt.getCurrentLanlanName();
+        const idleCurrentName = rt.getCurrentCharacterName();
         if (data.lanlan_name && (!idleCurrentName || data.lanlan_name !== idleCurrentName)) {
             return;
         }
@@ -409,14 +409,14 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
         }
         _resetToDefaultModelInFlight = true;
 
-        const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+        const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
         try {
             // Fail-fast when there is no character context. This happens if the
             // tray IPC fires before `neko:config-injected`, or on a sub-window
             // that never received the injection. Without lanlan_name we cannot
             // PUT the persistence change, and handleModelReload('') would
             // simply re-fetch the unchanged config — masking a no-op as success.
-            if (!lanlanName) {
+            if (!characterName) {
                 console.warn('[Model] resetToDefaultModel: 当前没有 lanlan_name，无法持久化默认模型设置');
                 throw new Error('missing_lanlan_name');
             }
@@ -458,7 +458,7 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
             await ensureReturnedFromGoodbye();
 
             // Persist the change so that future reloads keep the default avatar.
-            const putUrl = '/api/characters/catgirl/l2d/' + encodeURIComponent(lanlanName);
+            const putUrl = '/api/characters/catgirl/l2d/' + encodeURIComponent(characterName);
             const putResp = await fetch(putUrl, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
@@ -483,9 +483,9 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
             // failed hot-swap.
             const reloadOpts = { suppressToast: true, throwOnError: true };
             if (typeof rt.handleModelReload === 'function') {
-                await rt.handleModelReload(lanlanName, reloadOpts);
+                await rt.handleModelReload(characterName, reloadOpts);
             } else if (typeof window.handleModelReload === 'function') {
-                await window.handleModelReload(lanlanName, reloadOpts);
+                await window.handleModelReload(characterName, reloadOpts);
             } else {
                 console.warn('[Model] handleModelReload 不可用，跳过热切换');
             }

@@ -433,7 +433,7 @@ class _MediaMixin:
             return
         # __new__-built instances (tests, legacy callers) never ran __init__,
         # read it the same defensive way the media queues are read.
-        lanlan_name = str(getattr(self, "lanlan_name", "") or "") or None
+        character_name = str(getattr(self, "lanlan_name", "") or "") or None
         for index, image in enumerate(images):
             if not image:
                 continue
@@ -449,7 +449,7 @@ class _MediaMixin:
                 extra["metadata"] = dict(metadatas[index])
             try:
                 await publish_provider_frame_observed_best_effort(
-                    lanlan_name,
+                    character_name,
                     image_base64=image,
                     source=source,
                     turn_id=turn_id,

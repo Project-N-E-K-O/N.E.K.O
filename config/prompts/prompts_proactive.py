@@ -3046,7 +3046,7 @@ def build_unified_phase1_prompt(
     recent_chats_section: str = "",
     music_ctx: dict | None = None,
     meme_enabled: bool = False,
-    lanlan_name: str = "",
+    character_name: str = "",
     master_name: str = "",
 ) -> str:
     """
@@ -3091,7 +3091,7 @@ def build_unified_phase1_prompt(
 
     # music section
     if music_ctx:
-        ln = music_ctx.get("lanlan_name", lanlan_name) or lanlan_name
+        ln = music_ctx.get("lanlan_name", character_name) or character_name
         mn = music_ctx.get("master_name", master_name) or master_name
         parts.append(
             _get(_UNIFIED_P1_MUSIC_SECTION).format(lanlan_name=ln, master_name=mn)
@@ -6151,7 +6151,7 @@ WEEKEND_HINT: dict[str, str] = {
 # song played, content shared, and source. Next-round memory_context then contains
 # those facts, avoiding an AI unable to recall the song it just played.
 #
-# Annotations enter _conversation_history/memory_context only, never send_lanlan_response
+# Annotations enter _conversation_history/memory_context only, never send_character_response
 # or TTS; invisible to users, serving as the AI's own action log.
 
 PROACTIVE_ACTION_NOTE_MUSIC: dict[str, str] = {

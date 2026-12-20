@@ -46,7 +46,7 @@ class CharacterContext:
     """Snapshot of the local characters as the visit code sees them.
 
     ``cards`` maps every character name to its raw prompt card
-    (``lanlan_prompt_map``); ``family_names`` are the names the family member
+    (``character_prompt_map``); ``family_names`` are the names the family member
     goes by (profile name plus nicknames), replaced by the neutral family term
     in everything that leaves this machine.
     """

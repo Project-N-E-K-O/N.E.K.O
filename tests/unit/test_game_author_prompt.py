@@ -112,7 +112,7 @@ async def test_author_prompt_runner_prepends_host_boundary_and_keeps_author_orde
     monkeypatch.setattr(author_prompt, "_get_character_info", lambda _name: {
         "lanlan_name": "Test Neko",
         "master_name": "Player",
-        "lanlan_prompt": "curious and kind",
+        "character_prompt": "curious and kind",
         "model": "test-model",
         "base_url": "http://127.0.0.1:9999/v1",
         "api_key": "secret",
@@ -314,7 +314,7 @@ async def test_game_chat_endpoint_forwards_normalized_author_prompt(monkeypatch)
         })
         return {"line": "ok", "control": {}, "metrics": {"total_ms": 1}}
 
-    monkeypatch.setattr(runtime, "_resolve_lanlan_name", lambda value=None: str(value or "Test Neko"))
+    monkeypatch.setattr(runtime, "_resolve_character_name", lambda value=None: str(value or "Test Neko"))
     monkeypatch.setattr(runtime, "_get_active_game_route_state", lambda *_args: state)
     monkeypatch.setattr(runtime, "_update_game_memory_enabled_from_payload", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runtime, "_attach_game_memory_flag_to_event", lambda event, *_args, **_kwargs: event)
@@ -357,7 +357,7 @@ async def test_game_chat_endpoint_accepts_author_prompt_without_game_event(monke
         })
         return {"line": "ok", "control": {}, "metrics": {"total_ms": 1}}
 
-    monkeypatch.setattr(runtime, "_resolve_lanlan_name", lambda value=None: str(value or "Test Neko"))
+    monkeypatch.setattr(runtime, "_resolve_character_name", lambda value=None: str(value or "Test Neko"))
     monkeypatch.setattr(runtime, "_get_active_game_route_state", lambda *_args: state)
     monkeypatch.setattr(runtime, "_update_game_memory_enabled_from_payload", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runtime, "_attach_game_memory_flag_to_event", lambda event, *_args, **_kwargs: event)
@@ -394,7 +394,7 @@ async def test_legacy_game_specific_chat_still_requires_a_registered_event(monke
                 "event": None,
             }
 
-    monkeypatch.setattr(runtime, "_resolve_lanlan_name", lambda value=None: str(value or "Test Neko"))
+    monkeypatch.setattr(runtime, "_resolve_character_name", lambda value=None: str(value or "Test Neko"))
     monkeypatch.setattr(runtime, "_get_active_game_route_state", lambda *_args: state)
     monkeypatch.setattr(runtime, "_update_game_memory_enabled_from_payload", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runtime, "_check_badminton_chat_rate", lambda *_args: True)
@@ -423,7 +423,7 @@ async def test_game_chat_endpoint_does_not_persist_skipped_result(monkeypatch):
         state["game_route_active"] = False
         return {"line": "", "control": {}, "skipped": "route_inactive"}
 
-    monkeypatch.setattr(runtime, "_resolve_lanlan_name", lambda value=None: str(value or "Test Neko"))
+    monkeypatch.setattr(runtime, "_resolve_character_name", lambda value=None: str(value or "Test Neko"))
     monkeypatch.setattr(runtime, "_get_active_game_route_state", lambda *_args: state)
     monkeypatch.setattr(runtime, "_update_game_memory_enabled_from_payload", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runtime, "_attach_game_memory_flag_to_event", lambda event, *_args, **_kwargs: event)

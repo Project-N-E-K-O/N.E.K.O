@@ -888,7 +888,7 @@ def test_icebreaker_handoff_waits_for_context_append_before_route_end():
         "function endIcebreakerRouteOnPageExit",
         1,
     )[0]
-    assert "loadIcebreakerRouteStateForRestore(resolveSessionLanlanName(session))" in completion_end
+    assert "loadIcebreakerRouteStateForRestore(resolveSessionCharacterName(session))" in completion_end
     assert "state && state.icebreaker_active !== true" in completion_end
     assert "if (!stillActive || !canRetry) return false;" in completion_end
     assert "ended || reconcileIcebreakerRouteEnd(session, reason, false)" in completion_end
@@ -1061,15 +1061,15 @@ def test_icebreaker_bootstrap_restores_only_an_incomplete_session_and_rebinds_it
     assert "restoreSessionPromise = Promise.resolve(startupBarrier)" in restore
     assert "return waitForStorageStartupDecisionForRestore();" in restore
     assert "return waitForPageConfigForRestore().then(function (configReady)" in restore
-    assert "!hasIncompleteStoredSession(configuredLanlanName)" in restore
-    assert "loadIcebreakerRouteStateForRestore(configuredLanlanName)" in restore
+    assert "!hasIncompleteStoredSession(configuredCharacterName)" in restore
+    assert "loadIcebreakerRouteStateForRestore(configuredCharacterName)" in restore
     assert "loadScriptsForRestore()" in restore
     assert "loadLocaleForRestore(currentLocale())" in restore
-    assert "Promise.resolve(configuredLanlanName)" in restore
+    assert "Promise.resolve(configuredCharacterName)" in restore
     assert "ICEBREAKER_API_BASE + '/route/state'" in runtime
-    assert "findRestorableDaySnapshot(routeResult.state, scripts, restoreLanlanName)" in restore
+    assert "findRestorableDaySnapshot(routeResult.state, scripts, restoreCharacterName)" in restore
     assert "if (!routeResult.loaded || !scripts || !localeData) return false;" in restore
-    assert "resolveLanlanName() !== configuredLanlanName" in restore
+    assert "resolveCharacterName() !== configuredCharacterName" in restore
     assert "icebreaker_restore_missing_locale" in restore
     assert "sessionId: makeIcebreakerSessionId(snapshot.day)" in restore
     assert "return startIcebreakerRouteForRestore(session).then(function (started)" in restore
@@ -1086,9 +1086,9 @@ def test_icebreaker_bootstrap_restores_only_an_incomplete_session_and_rebinds_it
         "function hasIncompleteStoredSession",
         1,
     )[0]
-    assert "if (!currentLanlanName) return null;" in snapshot_matcher
-    assert "if (entryLanlanName && entryLanlanName !== currentLanlanName) return;" in snapshot_matcher
-    assert "if (!entryLanlanName && !matchesActiveRoute) return;" in snapshot_matcher
+    assert "if (!currentCharacterName) return null;" in snapshot_matcher
+    assert "if (entryCharacterName && entryCharacterName !== currentCharacterName) return;" in snapshot_matcher
+    assert "if (!entryCharacterName && !matchesActiveRoute) return;" in snapshot_matcher
     assert "if (routeActive && !matchesActiveRoute) return;" in snapshot_matcher
     assert "Date.now() - updatedAt > MAX_INTERRUPTED_SESSION_AGE_MS" in snapshot_matcher
 
@@ -1112,7 +1112,7 @@ def test_icebreaker_restore_waits_are_bounded_without_timing_out_the_storage_cho
         1,
     )[0]
     assert "return startIcebreakerRoute(session).then(function (started)" in restore_start
-    assert "loadIcebreakerRouteStateForRestore(resolveSessionLanlanName(session))" in restore_start
+    assert "loadIcebreakerRouteStateForRestore(resolveSessionCharacterName(session))" in restore_start
     assert "String(state.session_id || '') === String(session.sessionId || '')" in restore_start
     assert "function loadScriptsForRestore()" in runtime
     assert "waitForRestoreRead(fetchJson(SCRIPT_URL), null, 'scripts')" in runtime
@@ -1151,7 +1151,7 @@ def test_icebreaker_restore_preserves_session_identity_and_waits_for_choice_writ
     )[0]
 
     assert "function conversationLanguagePayload(session)" in runtime
-    assert "getExplicitConversationLanguagePreference(resolveSessionLanlanName(session))" in runtime
+    assert "getExplicitConversationLanguagePreference(resolveSessionCharacterName(session))" in runtime
     assert "pendingNodeId: option.next" not in runtime
     assert "return Promise.resolve(choiceWritePromise).then(function (recorded)" in advance
     assert "if (recorded !== true || activeSession !== session) return false;" in advance
@@ -1257,11 +1257,11 @@ def test_icebreaker_uses_broadcast_channel_for_desktop_chat_window():
     assert "action: 'icebreaker_set_choice_prompt'" in runtime
     assert "action: 'icebreaker_clear_choice_prompt'" in runtime
     assert "action: 'icebreaker_galgame_handoff'" in runtime
-    assert "lanlan_name: resolveSessionLanlanName(activeSession)" in runtime
+    assert "lanlan_name: resolveSessionCharacterName(activeSession)" in runtime
 
     assert "handleIcebreakerBridgeData" in interpage
-    assert "function isIcebreakerBridgeForCurrentLanlan(data" in interpage
-    assert "if (!isIcebreakerBridgeForCurrentLanlan(data)) return false;" in interpage
+    assert "function isIcebreakerBridgeForCurrentCharacter(data" in interpage
+    assert "if (!isIcebreakerBridgeForCurrentCharacter(data)) return false;" in interpage
     assert "case 'icebreaker_append_chat_message'" in interpage
     assert "case 'icebreaker_set_choice_prompt'" in interpage
     assert "case 'icebreaker_clear_choice_prompt'" in interpage
@@ -1735,7 +1735,7 @@ def test_icebreaker_electron_messages_wait_for_async_chat_identity():
     assert "ICEBREAKER_IDENTITY_QUEUE_MAX = 80" in interpage
     assert "function queueIcebreakerBridgeMessageUntilIdentity(data" in interpage
     assert "flushPendingIcebreakerIdentityMessages" in interpage
-    assert "if (!rt.getCurrentLanlanName())" in interpage
+    assert "if (!rt.getCurrentCharacterName())" in interpage
     assert "queueIcebreakerBridgeMessageUntilIdentity(data);" in interpage
     assert "'neko:config-injected',\n            schedulePendingIcebreakerIdentityFlush" in interpage
     assert "window.pageConfigReady.then(schedulePendingIcebreakerIdentityFlush)" in interpage

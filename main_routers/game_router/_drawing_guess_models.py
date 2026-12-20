@@ -68,18 +68,18 @@ def _build_drawing_guess_plan_prompts(
     *,
     word: DrawingGuessWord,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
 ) -> tuple[str, str]:
     from . import drawing_guess as _dg
 
     return _plans._build_drawing_guess_plan_prompts(
         word=word,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         word_aliases_fn=_dg._word_aliases,
         system_prompt_fn=_dg.build_drawing_guess_plan_system_prompt,
     )
@@ -89,9 +89,9 @@ def _build_drawing_guess_plan_revision_prompts(
     *,
     word: DrawingGuessWord,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     original_plan: dict[str, Any],
     review: dict[str, Any],
 ) -> tuple[str, str]:
@@ -100,9 +100,9 @@ def _build_drawing_guess_plan_revision_prompts(
     return _plans._build_drawing_guess_plan_revision_prompts(
         word=word,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         original_plan=original_plan,
         review=review,
         word_aliases_fn=_dg._word_aliases,
@@ -114,18 +114,18 @@ def _build_drawing_guess_svg_prompts(
     *,
     word: DrawingGuessWord,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
 ) -> tuple[str, str]:
     from . import drawing_guess as _dg
 
     return _plans._build_drawing_guess_svg_prompts(
         word=word,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         word_aliases_fn=_dg._word_aliases,
         system_prompt_fn=_dg.build_drawing_guess_svg_system_prompt,
     )
@@ -181,7 +181,7 @@ async def _run_drawing_plan_attempts(
     *,
     word: DrawingGuessWord,
     char_info: dict[str, Any],
-    lanlan_name: str,
+    character_name: str,
     system_prompt: str,
     user_prompt: str,
     revision: bool = False,
@@ -191,7 +191,7 @@ async def _run_drawing_plan_attempts(
     return await _plans._run_drawing_plan_attempts(
         word=word,
         char_info=char_info,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         revision=revision,
@@ -203,7 +203,7 @@ async def _run_drawing_plan_attempts(
 
 
 async def _generate_model_drawing(
-    word: DrawingGuessWord, locale: str, lanlan_name: str
+    word: DrawingGuessWord, locale: str, character_name: str
 ) -> dict[str, Any] | None:
     from . import _get_character_info
     from . import drawing_guess as _dg
@@ -211,7 +211,7 @@ async def _generate_model_drawing(
     return await _plans._generate_model_drawing(
         word,
         locale,
-        lanlan_name,
+        character_name,
         build_prompts_fn=_dg._build_drawing_guess_plan_prompts,
         get_character_info_fn=_get_character_info,
         run_attempts_fn=_dg._run_drawing_plan_attempts,
@@ -223,7 +223,7 @@ async def _generate_model_drawing_revision(
     *,
     word: DrawingGuessWord,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     original_plan: dict[str, Any],
     review: dict[str, Any],
 ) -> dict[str, Any] | None:
@@ -233,7 +233,7 @@ async def _generate_model_drawing_revision(
     return await _plans._generate_model_drawing_revision(
         word=word,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         original_plan=original_plan,
         review=review,
         build_prompts_fn=_dg._build_drawing_guess_plan_revision_prompts,
@@ -247,9 +247,9 @@ def _build_drawing_guess_chat_prompts(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     user_text: str,
     event: str,
     character_profile_prompt: str = "",
@@ -259,9 +259,9 @@ def _build_drawing_guess_chat_prompts(
     return _persona._build_drawing_guess_chat_prompts(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         user_text=user_text,
         event=event,
         character_profile_prompt=character_profile_prompt,
@@ -356,7 +356,7 @@ async def _generate_persona_chat_line(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     user_text: str,
     event: str,
 ) -> str | None:
@@ -366,7 +366,7 @@ async def _generate_persona_chat_line(
     return await _persona._generate_persona_chat_line(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         user_text=user_text,
         event=event,
         timeout_seconds=_dg.GAME_CHAT_TIMEOUT_SECONDS,
@@ -383,9 +383,9 @@ def _build_drawing_guess_game_line_prompts(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     event: str,
     details: dict[str, Any] | None,
     character_profile_prompt: str = "",
@@ -395,9 +395,9 @@ def _build_drawing_guess_game_line_prompts(
     return _persona._build_drawing_guess_game_line_prompts(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         event=event,
         details=details,
         character_profile_prompt=character_profile_prompt,
@@ -410,18 +410,18 @@ def _render_live_audience_messages(
     callbacks: list[dict[str, Any]],
     *,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
 ) -> str:
     from main_logic.core.callback_render import _build_callback_instruction
 
     from . import _get_character_info
 
-    char_info = _get_character_info(lanlan_name)
+    char_info = _get_character_info(character_name)
     # The game-line system prompt already controls how to answer the live audience.
     return _build_callback_instruction(
         callbacks,
         lang=locale,
-        lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
+        character_name=str(char_info.get("lanlan_name") or character_name or ""),
         master_name=str(char_info.get("master_name") or "player"),
         include_plugin_guidance=False,
     )
@@ -432,8 +432,8 @@ def _drawing_guess_live_inbox(
 ) -> tuple[dict[str, Any] | None, Any]:
     from . import drawing_guess as _dg
 
-    lanlan_name = str(session.get("lanlan_name") or "")
-    state = _dg._get_active_game_route_state(lanlan_name, "drawing_guess") if lanlan_name else None
+    character_name = str(session.get("lanlan_name") or "")
+    state = _dg._get_active_game_route_state(character_name, "drawing_guess") if character_name else None
     if not isinstance(state, dict):
         return None, None
     if _dg.game_route_identity_mismatch_reason(
@@ -450,7 +450,7 @@ async def _generate_persona_game_line(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     event: str,
     fallback: str,
     details: dict[str, Any] | None = None,
@@ -461,7 +461,7 @@ async def _generate_persona_game_line(
     return await _persona._generate_persona_game_line(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         event=event,
         fallback=fallback,
         details=details,
@@ -481,7 +481,7 @@ async def _generate_summary_evaluation(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     correct: bool,
     answer: DrawingGuessWord,
     guessed_word: DrawingGuessWord | None,
@@ -492,7 +492,7 @@ async def _generate_summary_evaluation(
     return await _persona._generate_summary_evaluation(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         correct=correct,
         answer=answer,
         guessed_word=guessed_word,
@@ -505,7 +505,7 @@ async def _classify_game_input_intent(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     user_text: str,
     phase: str,
 ) -> dict[str, Any] | None:
@@ -515,7 +515,7 @@ async def _classify_game_input_intent(
     return await _vision._classify_game_input_intent(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         user_text=user_text,
         phase=phase,
         timeout_seconds=_dg.INPUT_INTENT_TIMEOUT_SECONDS,
@@ -540,7 +540,7 @@ async def _generate_text_context_guess(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     user_hint: str,
 ) -> dict[str, Any] | None:
     from . import _get_character_info
@@ -549,7 +549,7 @@ async def _generate_text_context_guess(
     return await _vision._generate_text_context_guess(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         user_hint=user_hint,
         timeout_seconds=_dg.TEXT_GUESS_TIMEOUT_SECONDS,
         get_character_info_fn=_get_character_info,
@@ -589,7 +589,7 @@ async def _generate_vision_guess(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     image_data_url: str,
     user_hint: str,
     is_current=None,
@@ -600,7 +600,7 @@ async def _generate_vision_guess(
     return await _vision._generate_vision_guess(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         image_data_url=image_data_url,
         user_hint=user_hint,
         is_current=is_current,
@@ -636,7 +636,7 @@ async def _review_ai_drawing(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     image_data_url: str,
 ) -> dict[str, Any]:
     from . import drawing_guess as _dg
@@ -644,7 +644,7 @@ async def _review_ai_drawing(
     return await _vision._review_ai_drawing(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         image_data_url=image_data_url,
         max_completion_tokens=_dg.DRAWING_REVIEW_MAX_COMPLETION_TOKENS,
         timeout_seconds=_dg.DRAWING_REVIEW_TIMEOUT_SECONDS,

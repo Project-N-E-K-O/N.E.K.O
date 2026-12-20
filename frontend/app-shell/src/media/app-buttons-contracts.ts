@@ -69,7 +69,7 @@ export interface SendOptions {
     skipAvatarInteractionDeferral?: boolean;
     compactHistoryDragSessionId?: string;
     ignoreComposerAttachments?: boolean;
-    expectedLanlanName?: string;
+    expectedCharacterName?: string;
     audioMessage?: boolean;
     awaitDeferredSend?: boolean;
     rerouteToVisit?: boolean;
@@ -456,7 +456,7 @@ export interface ButtonWindow extends NativeWindowApi, LegacyExports, Partial<Re
     };
     nekoVisitChat: {
         isActive(): boolean;
-        submitAudioTranscript(detail: { text: string; requestId: string; expectedLanlanName: string }):
+        submitAudioTranscript(detail: { text: string; requestId: string; expectedCharacterName: string }):
             Promise<'sent' | 'empty' | 'refused'>;
     };
     nekoReadonlyLock?: { isLocked(): boolean };
@@ -464,7 +464,7 @@ export interface ButtonWindow extends NativeWindowApi, LegacyExports, Partial<Re
     nekoDesktopHost?: { chatSurface?: object };
     nekoChatWindow?: { requestAutoCollapseAfterEnter(options: { requestId?: string }): void };
     reactChatWindowHost?: ChatHost;
-    __LANLAN_IS_ELECTRON_PET__?: boolean;
+    __NEKO_IS_ELECTRON_PET__?: boolean;
     __NEKO_MULTI_WINDOW__?: boolean;
     __NEKO_SCREENSHOT_CAPTURE_READY__?: boolean;
 

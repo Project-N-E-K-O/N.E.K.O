@@ -116,7 +116,7 @@ def _executor(entries, metadata, *, persisted=None):
         context=SimpleNamespace(
             _handler_scope=lambda _: nullcontext(),
             _run_scope=lambda _: nullcontext(),
-            _lanlan_scope=lambda _: nullcontext(),
+            _character_scope=lambda _: nullcontext(),
         ),
         instance=SimpleNamespace(),
         entries=entries,

@@ -34,7 +34,7 @@ async def topic_role(monkeypatch):
     manager = _make_callback_media_manager(session)
     manager.user_language = "zh-CN"
     profile = {"_reserved": {"character_uid": "a" * 32}}
-    manager.lanlan_basic_config = {manager.lanlan_name: profile}
+    manager.character_basic_config = {manager.lanlan_name: profile}
     manager._start_turn_context = lambda *args, **kwargs: SimpleNamespace(session=session)
     manager._focus_inline_decision = AsyncMock(return_value=False)
     base = TurnContext(ephemeral=HumanMessage(content="recall"), memory_ids=("original",))

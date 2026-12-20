@@ -235,7 +235,7 @@ async def list_self_settings_changes(
     safe_limit = max(1, min(int(limit), 500))
     changes = await get_default_ledger().list_changes(
         limit=safe_limit,
-        lanlan_name=(lanlan_name or "").strip() or None,
+        character_name=(lanlan_name or "").strip() or None,
         status=(status or "").strip() or None,
     )
     for change in changes:

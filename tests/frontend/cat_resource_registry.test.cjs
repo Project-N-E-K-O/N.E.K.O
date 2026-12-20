@@ -407,7 +407,7 @@ function createCompactMirrorProducer(registry, idleUrl) {
     _normalizeNekoIdleScreenRect: (rect) => rect,
     _getNekoDesktopVirtualViewportOrigin: () => ({ x: 0, y: 0 }),
     _getNekoDesktopVirtualElementRect: () => ({ width: 80, height: 80 }),
-    _getNekoIdleCurrentLanlanName: () => '',
+    _getNekoIdleCurrentCharacterName: () => '',
     clearTimeout: () => {},
     setTimeout: () => 1,
     CustomEvent: function CustomEvent(type, init) {

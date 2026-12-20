@@ -25,7 +25,7 @@ export type WatchLaunch = { mode: 'open' | 'prepare' | 'discover'; url?: string;
 export type LaunchIntent = Pick<WatchLaunch, 'mode'> & {
     sessionId: string; lanlanName: string; prepareUrl: string; topic: string;
 };
-export type PreparePopup = (params: URLSearchParams, sessionId: string, lanlanName: string) => (() => void) | null;
+export type PreparePopup = (params: URLSearchParams, sessionId: string, characterName: string) => (() => void) | null;
 export type GalgameHandoff = { icebreakerHandoffMessageId?: string };
 export type HistoryRow = { role: 'assistant' | 'user'; text: string };
 export type GalgamePayload = { messages: HistoryRow[]; language: string; lanlan_name?: string; master_name?: string };

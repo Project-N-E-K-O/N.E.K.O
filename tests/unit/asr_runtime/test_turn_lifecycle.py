@@ -437,7 +437,7 @@ async def test_final_transcript_projects_ready_role_advice_into_existing_turn(mo
     monkeypatch.setattr(composition, "install", lambda owner: None)
     manager = _Runtime()
     _install_ready_lifecycle(manager, "qwen")
-    manager.lanlan_basic_config = {manager.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {manager.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
     owner = runtime.get_runtime(manager)
     read = MagicMock(return_value="ready-plan")
     prepare = MagicMock(return_value=read)

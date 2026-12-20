@@ -19,9 +19,9 @@ from copy import deepcopy
 from types import MappingProxyType
 
 from .prompts.prompts_chara import (
-    get_lanlan_prompt,
+    get_character_prompt,
     is_default_prompt as is_default_prompt,
-    lanlan_prompt,
+    character_prompt,
 )
 from .application import logger
 
@@ -40,7 +40,7 @@ DEFAULT_MASTER_TEMPLATE = {
 }
 
 # Default Live2D model name (directory/file stem without extension).
-# DEFAULT_LANLAN_TEMPLATE.live2d.model_path and the 'no Live2D model configured' fallback in main_routers/characters_router.py
+# DEFAULT_CHARACTER_TEMPLATE.live2d.model_path and the 'no Live2D model configured' fallback in main_routers/characters_router.py
 # share this constant to prevent drift. Adding/replacing the default
 # model requires changing only this location.
 DEFAULT_LIVE2D_MODEL_NAME = "yui-lolita"
@@ -50,14 +50,14 @@ DEFAULT_LIVE2D_MODEL_PATH = f"{DEFAULT_LIVE2D_MODEL_NAME}/{DEFAULT_LIVE2D_MODEL_
 # Workshop uploads use this set to recognize models that are not user imports and need not be packaged.
 BUILTIN_LIVE2D_MODEL_NAMES = ("yui-lolita", "yui-origin", "yui-sister")
 
-DEFAULT_LANLAN_TEMPLATE = {
+DEFAULT_CHARACTER_TEMPLATE = {
     "test": {
         "性别": "女",
         "年龄": 15,
         "昵称": "T酱, 小T",
         "_reserved": {
             "voice_id": "",
-            "system_prompt": lanlan_prompt,
+            "system_prompt": character_prompt,
             "avatar": {
                 "model_type": "live2d",
                 "asset_source": "local",
@@ -182,8 +182,8 @@ def get_default_mmd_settings() -> dict:
 
 DEFAULT_CHARACTERS_CONFIG = {
     "主人": deepcopy(DEFAULT_MASTER_TEMPLATE),
-    "猫娘": deepcopy(DEFAULT_LANLAN_TEMPLATE),
-    "当前猫娘": next(iter(DEFAULT_LANLAN_TEMPLATE.keys()), "")
+    "猫娘": deepcopy(DEFAULT_CHARACTER_TEMPLATE),
+    "当前猫娘": next(iter(DEFAULT_CHARACTER_TEMPLATE.keys()), "")
 }
 
 
@@ -378,7 +378,7 @@ def get_localized_default_characters(language: str | None = None) -> dict:
         for char_config in result.get('猫娘', {}).values():
             reserved = char_config.get('_reserved')
             if isinstance(reserved, dict) and 'system_prompt' in reserved:
-                reserved['system_prompt'] = get_lanlan_prompt(language)
+                reserved['system_prompt'] = get_character_prompt(language)
         return result
 
     def translate_value(val):
@@ -398,7 +398,7 @@ def get_localized_default_characters(language: str | None = None) -> dict:
     result['主人'] = localized_master
 
     # Localize the neko template
-    catgirl_data = deepcopy(DEFAULT_LANLAN_TEMPLATE)
+    catgirl_data = deepcopy(DEFAULT_CHARACTER_TEMPLATE)
     localized_catgirl = {}
     for char_name, char_config in catgirl_data.items():
         localized_config = {}
@@ -406,7 +406,7 @@ def get_localized_default_characters(language: str | None = None) -> dict:
             localized_config[key] = translate_value(value)
         reserved = localized_config.get('_reserved')
         if isinstance(reserved, dict) and 'system_prompt' in reserved:
-            reserved['system_prompt'] = get_lanlan_prompt(language)
+            reserved['system_prompt'] = get_character_prompt(language)
         localized_catgirl[char_name] = localized_config
     result['猫娘'] = localized_catgirl
 

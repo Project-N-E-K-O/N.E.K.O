@@ -213,13 +213,13 @@ class _FakeMemoryBridge:
         self.results = results if results is not None else [{"content": "User loves oolong tea.", "date": "2026-12-01"}]
         self.calls: list[dict[str, Any]] = []
 
-    async def get_persona(self, lanlan_name: str, *, policy: MemoryAccessPolicy) -> dict[str, Any] | None:
-        self.calls.append({"op": "get_persona", "lanlan_name": lanlan_name, "policy": policy})
-        return {"name": lanlan_name}
+    async def get_persona(self, character_name: str, *, policy: MemoryAccessPolicy) -> dict[str, Any] | None:
+        self.calls.append({"op": "get_persona", "lanlan_name": character_name, "policy": policy})
+        return {"name": character_name}
 
     async def query_memory(
         self,
-        lanlan_name: str,
+        character_name: str,
         query: str,
         *,
         time_spec: str = "",
@@ -230,7 +230,7 @@ class _FakeMemoryBridge:
         self.calls.append(
             {
                 "op": "query_memory",
-                "lanlan_name": lanlan_name,
+                "lanlan_name": character_name,
                 "query": query,
                 "time_spec": time_spec,
                 "budget_ms": budget_ms,
@@ -242,7 +242,7 @@ class _FakeMemoryBridge:
 
     async def get_turn_context(
         self,
-        lanlan_name: str,
+        character_name: str,
         text: str,
         *,
         budget_ms: int = 800,
@@ -250,21 +250,21 @@ class _FakeMemoryBridge:
         session_started_at: float | None = None,
         policy: MemoryAccessPolicy,
     ) -> dict[str, Any]:
-        self.calls.append({"op": "get_turn_context", "lanlan_name": lanlan_name, "policy": policy})
+        self.calls.append({"op": "get_turn_context", "lanlan_name": character_name, "policy": policy})
         return {"result": "ok", "context": "", "memory_ids": [], "tokens": 0}
 
     async def get_scoped_context(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         language: str | None = None,
         policy: MemoryAccessPolicy,
     ) -> str:
-        self.calls.append({"op": "get_scoped_context", "lanlan_name": lanlan_name, "policy": policy})
+        self.calls.append({"op": "get_scoped_context", "lanlan_name": character_name, "policy": policy})
         return ""
 
-    async def get_followup_topics(self, lanlan_name: str, *, policy: MemoryAccessPolicy) -> dict[str, Any]:
-        self.calls.append({"op": "get_followup_topics", "lanlan_name": lanlan_name, "policy": policy})
+    async def get_followup_topics(self, character_name: str, *, policy: MemoryAccessPolicy) -> dict[str, Any]:
+        self.calls.append({"op": "get_followup_topics", "lanlan_name": character_name, "policy": policy})
         return {"topics": [], "commitment": None}
 
 
@@ -928,7 +928,7 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
             output_format_section="",
         )
         payload1 = build_messenger_turn_payload(
-            lanlan_name="Xiao8",
+            character_name="Xiao8",
             master_name="User",
             proactive_lang="en",
             full_locale="en-US",

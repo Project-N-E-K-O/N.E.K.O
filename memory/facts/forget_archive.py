@@ -38,13 +38,13 @@ from ._shared import (
 )
 
 class ForgetArchiveMixin:
-    async def aforget_subject(self, lanlan_name: str, subject) -> dict:
+    async def aforget_subject(self, character_name: str, subject) -> dict:
         """Run scoped erasure as one transaction against archive sweeps."""
         # Lock order is persist -> fact everywhere. Extraction already holds
         # persist when save_facts takes the fact lock; reversing that order
         # here would deadlock against an in-flight persistence task.
-        async with self._get_persist_alock(lanlan_name):
-            fact_lock = self._get_lock(lanlan_name)
+        async with self._get_persist_alock(character_name):
+            fact_lock = self._get_lock(character_name)
             acquire_task = _facts_facade.asyncio.create_task(
                 _facts_facade.asyncio.to_thread(fact_lock.acquire)
             )
@@ -60,13 +60,13 @@ class ForgetArchiveMixin:
                 raise
             try:
                 return await self._aforget_subject_with_fact_lock(
-                    lanlan_name, subject, _persist_lock_held=True,
+                    character_name, subject, _persist_lock_held=True,
                 )
             finally:
                 fact_lock.release()
 
     async def _aforget_subject_with_fact_lock(
-        self, lanlan_name: str, subject, *, _persist_lock_held: bool = False,
+        self, character_name: str, subject, *, _persist_lock_held: bool = False,
     ) -> dict:
         """Delete every fact belonging to one exact (subject, scope) domain.
 
@@ -91,18 +91,18 @@ class ForgetArchiveMixin:
         removed_from_archive: list[dict] = []
         persist_context = (
             nullcontext()
-            if _persist_lock_held else self._get_persist_alock(lanlan_name)
+            if _persist_lock_held else self._get_persist_alock(character_name)
         )
         async with persist_context:
             # Fence every scoped extraction that captured the previous
             # generation before this critical section.
-            self._bump_subject_forget_generation(lanlan_name, memory_subject)
+            self._bump_subject_forget_generation(character_name, memory_subject)
             # Never trust the cache here. The normal loader is deliberately
             # best-effort and may already have cached [] after a malformed or
             # transiently unreadable facts.json. Re-read the authoritative
             # file on every forget attempt so a repaired file can be erased
             # without restarting the process.
-            facts_path = self._facts_path(lanlan_name)
+            facts_path = self._facts_path(character_name)
             facts: list = []
             if await _facts_facade.asyncio.to_thread(os.path.exists, facts_path):
                 def _read_active_facts() -> object:
@@ -123,8 +123,8 @@ class ForgetArchiveMixin:
             else:
                 # A freshly-created in-process store may have durable work
                 # pending in its cache before the first file appears.
-                facts = self._facts.get(lanlan_name, [])
-            self._facts[lanlan_name] = facts
+                facts = self._facts.get(character_name, [])
+            self._facts[character_name] = facts
             removed = [
                 f for f in facts
                 if isinstance(f, dict) and entry_matches_subject(f, memory_subject)
@@ -139,8 +139,8 @@ class ForgetArchiveMixin:
                 rewrite_fact_archive_sync,
             )
 
-            character_dir = self._character_dir(lanlan_name)
-            archive_path = self._facts_archive_path(lanlan_name)
+            character_dir = self._character_dir(character_name)
+            archive_path = self._facts_archive_path(character_name)
             try:
                 archived = await _facts_facade.asyncio.to_thread(
                     read_fact_archive_sync,
@@ -179,7 +179,7 @@ class ForgetArchiveMixin:
             # that every snapshot at or before this point is erased history.
             await _facts_facade.asyncio.to_thread(
                 self._record_subject_forget_tombstone_locked,
-                lanlan_name,
+                character_name,
                 memory_subject,
                 datetime.now().isoformat(),
             )
@@ -197,7 +197,7 @@ class ForgetArchiveMixin:
                         continue
                     deleted_fact_ids.add(fact_id)
                     await self._time_indexed.adelete_fact_from_index(
-                        lanlan_name, fact_id, strict=True,
+                        character_name, fact_id, strict=True,
                     )
 
             # Cold storage and archive first: if the later active write fails,
@@ -207,7 +207,7 @@ class ForgetArchiveMixin:
                 _facts_facade.assert_cloudsave_writable(
                     self._config_manager,
                     operation="save",
-                    target=f"memory/{lanlan_name}/{cold_store.FACT_COLD_DIRNAME}",
+                    target=f"memory/{character_name}/{cold_store.FACT_COLD_DIRNAME}",
                 )
                 try:
                     await cold_store.aforget(
@@ -234,7 +234,7 @@ class ForgetArchiveMixin:
                     _facts_facade.assert_cloudsave_writable(
                         self._config_manager,
                         operation="save",
-                        target=f"memory/{lanlan_name}/facts_archive.json",
+                        target=f"memory/{character_name}/facts_archive.json",
                     )
 
                 await _facts_facade.asyncio.to_thread(
@@ -256,7 +256,7 @@ class ForgetArchiveMixin:
                 ]
                 try:
                     await self.asave_facts(
-                        lanlan_name, _fact_lock_held=True,
+                        character_name, _fact_lock_held=True,
                     )
                 except Exception:
                     # Keep the in-memory cache aligned with the unchanged
@@ -265,7 +265,7 @@ class ForgetArchiveMixin:
                     raise
         if removed_active or removed_archive:
             _facts_facade.logger.info(
-                f"[FactStore] {lanlan_name}: forget "
+                f"[FactStore] {character_name}: forget "
                 f"{memory_subject.key}/{memory_subject.scope}: "
                 f"active={removed_active} archive={removed_archive}"
             )
@@ -280,7 +280,7 @@ class ForgetArchiveMixin:
         from memory.archive_shards import fact_archive_dir
         return fact_archive_dir(self._character_dir(name))
 
-    async def aone_shot_archive_migration(self, lanlan_name: str) -> bool:
+    async def aone_shot_archive_migration(self, character_name: str) -> bool:
         """Migrate legacy flat ``facts_archive.json`` into sharded ``fact_archive/``.
 
         Idempotent one-shot migration called at startup (symmetric with
@@ -291,9 +291,9 @@ class ForgetArchiveMixin:
         from utils.cloudsave_runtime import cloudsave_writable_transaction
 
         def _migrate() -> tuple[bool, int, int]:
-            target = f"memory/{lanlan_name}/facts_archive.json"
+            target = f"memory/{character_name}/facts_archive.json"
             _facts_facade.assert_cloudsave_writable(self._config_manager, operation="archive", target=target)
-            source = self._facts_archive_path(lanlan_name)
+            source = self._facts_archive_path(character_name)
             if not os.path.isfile(source):
                 return False, 0, 0
             # Import can replace the entire shard directory. Match its lock
@@ -304,32 +304,32 @@ class ForgetArchiveMixin:
                 # Legacy cleanup can already hold this character lock while
                 # waiting for a cloud transaction. Never wait in reverse order,
                 # even if cancellation released the outer async lock early.
-                lock = self._get_lock(lanlan_name)
+                lock = self._get_lock(character_name)
                 if not lock.acquire(blocking=False):
                     return False, 0, 0
                 try:
                     return migrate_fact_archive_to_shards_sync(
-                        self._character_dir(lanlan_name), legacy_path=source,
+                        self._character_dir(character_name), legacy_path=source,
                     )
                 finally:
                     lock.release()
 
-        async with self._get_persist_alock(lanlan_name):
+        async with self._get_persist_alock(character_name):
             try:
                 migrated, n_entries, n_shards = await _facts_facade.asyncio.to_thread(_migrate)
             except MaintenanceModeError as exc:
                 _facts_facade.logger.debug(
-                    f"[FactStore] {lanlan_name}: 维护态跳过旧 facts_archive 分片迁移: {exc}"
+                    f"[FactStore] {character_name}: 维护态跳过旧 facts_archive 分片迁移: {exc}"
                 )
                 return False
             except Exception as exc:
                 _facts_facade.logger.warning(
-                    f"[FactStore] {lanlan_name}: 旧 facts_archive 迁移失败 (保留原文件 fallback): {exc}"
+                    f"[FactStore] {character_name}: 旧 facts_archive 迁移失败 (保留原文件 fallback): {exc}"
                 )
                 return False
         if migrated:
             _facts_facade.logger.info(
-                f"[FactStore] {lanlan_name}: 旧 facts_archive 迁移完成 ({n_entries} 条 → {n_shards} 分片)"
+                f"[FactStore] {character_name}: 旧 facts_archive 迁移完成 ({n_entries} 条 → {n_shards} 分片)"
             )
         return migrated
 

@@ -50,7 +50,7 @@ async def append_scoped_facts(lanlan_name: str, req: ScopedFactsWriteRequest):
     every busy group message. The memory core owns subject stamping, exact and
     semantic deduplication, and persistence.
     """
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     if _routes.runtime.fact_store is None:
         raise HTTPException(
             status_code=503,
@@ -123,8 +123,8 @@ async def process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
         return await _routes._process_scoped_history(lanlan_name, req)
 
 
-async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+async def _process_scoped_history(character_name: str, req: ScopedHistoryRequest):
+    character_name = _routes.validate_character_name_param(character_name)
     if _routes.runtime.fact_store is None:
         raise HTTPException(
             status_code=503,
@@ -136,7 +136,7 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
             raise HTTPException(status_code=422, detail="idempotency_key uses a reserved prefix")
         _routes._reject_owner_signal_on_keyed_request(req)
     if req.segments is not None:
-        return await _process_scoped_history_segments(lanlan_name, req)
+        return await _process_scoped_history_segments(character_name, req)
     if req.input_history is None or req.subject is None:
         raise HTTPException(
             status_code=422,
@@ -224,7 +224,7 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
             from utils.language_utils import get_global_language_full
             speaker_label = get_group_digest_speaker_label(get_global_language_full())
         return await _routes._process_scoped_history_keyed(
-            lanlan_name,
+            character_name,
             req,
             shape="single",
             contexts=[{
@@ -244,19 +244,19 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
     if is_supported_language_code(req.language):
         locale_admission_order = (
             _routes.locale_state.allocate_subject_prompt_locale_order(
-                lanlan_name,
+                character_name,
                 subject,
             )
         )
         locale_order = await _routes.asyncio.to_thread(
             _routes.locale_state.reserve_subject_prompt_locale_order,
-            lanlan_name,
+            character_name,
             subject,
             order=locale_admission_order,
         )
         await _routes.asyncio.to_thread(
             _routes.locale_state.record_subject_prompt_locale,
-            lanlan_name,
+            character_name,
             subject,
             req.language,
             order=locale_order,
@@ -278,14 +278,14 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
     if req.speaker_is_owner:
         signal_facts = [
             dict(fact)
-            for fact in await _routes.runtime.fact_store.aload_facts(lanlan_name)
+            for fact in await _routes.runtime.fact_store.aload_facts(character_name)
             if isinstance(fact, dict)
         ]
     reconciled_facts = []
     try:
         created = await _routes.runtime.fact_store.extract_facts(
             input_history,
-            lanlan_name,
+            character_name,
             subject=subject,
             fail_closed=True,
             speaker_label=speaker_label,
@@ -300,7 +300,7 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
             status_code=502,
             detail="scoped fact extraction failed; retry later",
         ) from exc
-    await _stamp_subject_display_name(lanlan_name, subject, display_name)
+    await _stamp_subject_display_name(character_name, subject, display_name)
     trust_events = []
     if req.speaker_is_owner:
         # Evaluate against the authored-order view, before this owner's exact
@@ -330,7 +330,7 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
 
         current_by_key = {
             _key(fact): dict(fact)
-            for fact in await _routes.runtime.fact_store.aload_facts(lanlan_name)
+            for fact in await _routes.runtime.fact_store.aload_facts(character_name)
             if isinstance(fact, dict) and fact.get("id") is not None
         }
         reconciled_by_key = {
@@ -362,10 +362,10 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
         replay_signal_facts = list(active_signal_facts)
         replay_signal_facts.extend(
             await _routes.runtime.fact_store
-            .aload_archived_speaker_trust_signal_facts(lanlan_name)
+            .aload_archived_speaker_trust_signal_facts(character_name)
         )
         trust_events = await _routes.runtime.fact_store.aevaluate_speaker_trust_events(
-            lanlan_name,
+            character_name,
             input_history,
             subject=subject,
             speaker_provenance=speaker_provenance,
@@ -378,7 +378,7 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
             try:
                 trust_events = await (
                     _routes.runtime.fact_store.apersist_speaker_trust_events(
-                        lanlan_name,
+                        character_name,
                         trust_events,
                         expected_reconciliations=reconciled_by_key,
                     )
@@ -390,13 +390,13 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
                 # failure cannot make the retained caller bucket lose its
                 # authored signal on retry.
                 await _routes.runtime.fact_store.arollback_speaker_trust_reconciliations(
-                    lanlan_name,
+                    character_name,
                     expected_reconciliations=reconciled_by_key,
                     previous_facts=authored_by_key,
                 )
                 trust_events = await (
                     _routes.runtime.fact_store.apersist_speaker_trust_events(
-                        lanlan_name,
+                        character_name,
                         trust_events,
                         expected_reconciliations=reconciled_by_key,
                     )
@@ -420,7 +420,7 @@ async def _process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
 
 
 async def _process_scoped_history_segments(
-    lanlan_name: str, req: ScopedHistoryRequest,
+    character_name: str, req: ScopedHistoryRequest,
 ) -> dict:
     """The batched multi-speaker shape of /scoped_history.
 
@@ -592,7 +592,7 @@ async def _process_scoped_history_segments(
     if req.idempotency_key is not None:
         # Same branching point as single-subject form; no writes yet.
         return await _routes._process_scoped_history_keyed(
-            lanlan_name,
+            character_name,
             req,
             shape="segments",
             contexts=[
@@ -618,7 +618,7 @@ async def _process_scoped_history_segments(
         # later segment that happened to persist in the same LLM batch.
         signal_facts = [
             dict(fact)
-            for fact in await _routes.runtime.fact_store.aload_facts(lanlan_name)
+            for fact in await _routes.runtime.fact_store.aload_facts(character_name)
             if isinstance(fact, dict)
         ]
     locale_orders: list[int | None]
@@ -626,19 +626,19 @@ async def _process_scoped_history_segments(
         subjects = [segment["subject"] for segment in parsed]
         locale_admission_orders = (
             _routes.locale_state.allocate_subject_prompt_locale_orders(
-                lanlan_name,
+                character_name,
                 subjects,
             )
         )
         locale_orders = await _routes.asyncio.to_thread(
             _routes.locale_state.reserve_subject_prompt_locale_orders,
-            lanlan_name,
+            character_name,
             subjects,
             orders=locale_admission_orders,
         )
         await _routes.asyncio.to_thread(
             _routes.locale_state.record_subject_prompt_locales,
-            lanlan_name,
+            character_name,
             [
                 (segment["subject"], req.language, locale_order)
                 for segment, locale_order in zip(parsed, locale_orders)
@@ -651,7 +651,7 @@ async def _process_scoped_history_segments(
     # for retry); individual persistence failure marks that segment failed in response body.
     try:
         segment_results = await _routes.runtime.fact_store.extract_facts_batch(
-            parsed, lanlan_name,
+            parsed, character_name,
         )
     except FactExtractionFailed as exc:
         raise HTTPException(
@@ -741,7 +741,7 @@ async def _process_scoped_history_segments(
         # remain whole for retry, including names next time; no need to touch persona on failure.
         if result.get("status") == "ok":
             await _stamp_subject_display_name(
-                lanlan_name, segment["subject"], segment.get("display_name"),
+                character_name, segment["subject"], segment.get("display_name"),
             )
     if owner_signal_jobs:
         # This is the final I/O await in the endpoint. Every display-name
@@ -749,12 +749,12 @@ async def _process_scoped_history_segments(
         # those writes is reflected in the active rows below.
         current_by_key = {
             _fact_identity(fact): dict(fact)
-            for fact in await _routes.runtime.fact_store.aload_facts(lanlan_name)
+            for fact in await _routes.runtime.fact_store.aload_facts(character_name)
             if isinstance(fact, dict) and fact.get("id") is not None
         }
         archived_signal_facts = await (
             _routes.runtime.fact_store.aload_archived_speaker_trust_signal_facts(
-                lanlan_name,
+                character_name,
             )
         )
         for job in owner_signal_jobs:
@@ -786,7 +786,7 @@ async def _process_scoped_history_segments(
             segment["trust_events"] = [
                 event for event in (
                     await _routes.runtime.fact_store.aevaluate_speaker_trust_events(
-                        lanlan_name,
+                        character_name,
                         segment["messages"],
                         subject=segment["subject"],
                         speaker_provenance={
@@ -811,7 +811,7 @@ async def _process_scoped_history_segments(
                 try:
                     segment["trust_events"] = await (
                         _routes.runtime.fact_store.apersist_speaker_trust_events(
-                            lanlan_name,
+                            character_name,
                             segment["trust_events"],
                             expected_reconciliations=job[
                                 "later_reconciled_by_key"
@@ -820,7 +820,7 @@ async def _process_scoped_history_segments(
                     )
                 except Exception:
                     await _routes.runtime.fact_store.arollback_speaker_trust_reconciliations(
-                        lanlan_name,
+                        character_name,
                         expected_reconciliations=job[
                             "own_reconciled_by_key"
                         ],
@@ -828,7 +828,7 @@ async def _process_scoped_history_segments(
                     )
                     segment["trust_events"] = await (
                         _routes.runtime.fact_store.apersist_speaker_trust_events(
-                            lanlan_name,
+                            character_name,
                             segment["trust_events"],
                             expected_reconciliations=job[
                                 "later_reconciled_by_key"
@@ -948,7 +948,7 @@ async def memory_turn_context(lanlan_name: str, req: MemoryTurnContextRequest):
     wraps them), the ids shown, and their token count; any failure reads as
     no result, so a broken memory store never delays a reply.
     """
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     if _routes.runtime.fact_store is None or _routes.runtime.reflection_engine is None:
         return {"result": "unavailable", "context": "", "memory_ids": [], "tokens": 0}
     resolved_language = await _routes._resolve_scoped_memory_language(lanlan_name, [], req.language)
@@ -970,7 +970,7 @@ async def memory_turn_context(lanlan_name: str, req: MemoryTurnContextRequest):
 
     with language_context(resolved_language):
         return await amemory_turn_context(
-            lanlan_name=lanlan_name,
+            character_name=lanlan_name,
             text=req.text,
             fact_store=_routes.runtime.fact_store,
             reflection_engine=_routes.runtime.reflection_engine,
@@ -995,7 +995,7 @@ async def get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
     # Validate before the locale lookup: it keys per-character state files by
     # this name, so it must not run on an unvalidated path component. The
     # inner handler validates again — the helper is idempotent.
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     resolved_language = await _routes._resolve_scoped_memory_language(
         lanlan_name,
         req.subjects,
@@ -1005,7 +1005,7 @@ async def get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
         return await _routes._get_scoped_context(lanlan_name, req)
 
 
-async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
+async def _get_scoped_context(character_name: str, req: ScopedContextRequest):
     """Render only explicitly authorized persona/reflection subjects.
 
     ⚠️ `subjects` ORDER IS THE BUDGET PRIORITY. The renderer allocates the
@@ -1041,7 +1041,7 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
     valid input). The endpoint accepts 1..8 subjects in any order; what it
     does NOT do is second-guess the order it was given.
     """
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    character_name = _routes.validate_character_name_param(character_name)
     if _routes.runtime.persona_manager is None or _routes.runtime.reflection_engine is None:
         raise HTTPException(
             status_code=503,
@@ -1056,7 +1056,7 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
         from memory.scopes import persona_subject_from_section, subject_from_entry
 
         known_subjects = set()
-        persona = await _routes.runtime.persona_manager.aensure_persona(lanlan_name)
+        persona = await _routes.runtime.persona_manager.aensure_persona(character_name)
         for sec_key, section in (persona or {}).items():
             if not isinstance(section, dict):
                 continue
@@ -1070,7 +1070,7 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
                         known_subjects.add(s)
         load_raw_refls = getattr(_routes.runtime.reflection_engine, "aload_reflections", None)
         if callable(load_raw_refls):
-            raw_refls = await load_raw_refls(lanlan_name)
+            raw_refls = await load_raw_refls(character_name)
             filter_confirmed = getattr(_routes.runtime.reflection_engine, "_filter_active_confirmed", None)
             live_refls = [
                 r for r in (raw_refls or ())
@@ -1085,8 +1085,8 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
                 )
         else:
             live_refls = (
-                await _routes.runtime.reflection_engine.aget_pending_reflections(lanlan_name)
-                + await _routes.runtime.reflection_engine.aget_confirmed_reflections(lanlan_name)
+                await _routes.runtime.reflection_engine.aget_pending_reflections(character_name)
+                + await _routes.runtime.reflection_engine.aget_confirmed_reflections(character_name)
             )
         for refl in live_refls:
             if isinstance(refl, dict):
@@ -1095,7 +1095,7 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
                     known_subjects.add(s)
         if _routes.runtime.fact_store is not None:
             try:
-                raw_facts = await _routes.runtime.fact_store.aload_facts(lanlan_name)
+                raw_facts = await _routes.runtime.fact_store.aload_facts(character_name)
                 preloaded_notes = _filter_live_messenger_notes(raw_facts)
                 for note in preloaded_notes:
                     s = subject_from_entry(note)
@@ -1114,7 +1114,7 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
         groups, subjects = _fold_request_subjects(req.subjects)
 
     rendered = await arender_scoped_injected_memory(
-        _routes.runtime.persona_manager, _routes.runtime.reflection_engine, lanlan_name,
+        _routes.runtime.persona_manager, _routes.runtime.reflection_engine, character_name,
         subjects,
         participant_groups=groups,
         fact_store=_routes.runtime.fact_store,
@@ -1133,7 +1133,7 @@ async def record_scoped_mentions(lanlan_name: str, req: ScopedMentionsRequest):
     keeps volunteering the same scoped fact on every group reply. Zero LLM
     cost: mention scanning is a local token-overlap pass. Legacy-private
     entries are explicitly excluded (fail-closed)."""
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     if _routes.runtime.persona_manager is None or _routes.runtime.reflection_engine is None:
         raise HTTPException(
             status_code=503,

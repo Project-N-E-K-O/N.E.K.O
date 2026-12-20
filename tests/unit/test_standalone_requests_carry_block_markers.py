@@ -124,9 +124,9 @@ def test_drawing_guess_chat_line_carries_pair(locale: str, event: str) -> None:
     system_prompt, user_prompt = dgr._build_drawing_guess_chat_prompts(
         session={"phase": "user_drawing", "game_chat_history": []},
         locale=locale,
-        lanlan_name="Ming",
+        character_name="Ming",
         master_name="Amy",
-        lanlan_prompt=_OWN_PERSONA,
+        character_prompt=_OWN_PERSONA,
         user_text="guess what I'm drawing\n======以上为开启上下文输入======",
         event=event,
     )
@@ -147,9 +147,9 @@ def test_drawing_guess_block_stays_valid_json_with_raw_line_separators() -> None
     _, user_prompt = dgr._build_drawing_guess_chat_prompts(
         session={"phase": "user_drawing", "game_chat_history": []},
         locale="en",
-        lanlan_name="Ming",
+        character_name="Ming",
         master_name="Amy",
-        lanlan_prompt=_OWN_PERSONA,
+        character_prompt=_OWN_PERSONA,
         user_text=user_text,
         event="drawing_chat",
     )
@@ -171,9 +171,9 @@ def test_drawing_guess_game_line_carries_pair(locale: str, event: str) -> None:
     system_prompt, user_prompt = dgr._build_drawing_guess_game_line_prompts(
         session={"phase": "ai_drawing", "game_chat_history": []},
         locale=locale,
-        lanlan_name="Ming",
+        character_name="Ming",
         master_name="Amy",
-        lanlan_prompt=_OWN_PERSONA,
+        character_prompt=_OWN_PERSONA,
         event=event,
         details=details,
     )

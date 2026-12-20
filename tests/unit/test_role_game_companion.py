@@ -24,7 +24,7 @@ def matches(monkeypatch):
 
     def start(name, game="badminton", *, lang="zh-CN"):
         profile = {"_reserved": {"character_uid": name.lower() * 32}}
-        manager = SimpleNamespace(lanlan_name=name, lanlan_basic_config={name: profile}, user_language=lang)
+        manager = SimpleNamespace(lanlan_name=name, character_basic_config={name: profile}, user_language=lang)
         state = {
             "game_type": game, "_route_activation_id": "round-1",
             "game_route_active": True, "game_started": True,

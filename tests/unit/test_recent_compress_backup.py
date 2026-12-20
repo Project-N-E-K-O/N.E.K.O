@@ -344,17 +344,17 @@ async def test_admission_lease_survives_a_hold_flip_through_the_real_middleware(
     probe.middleware("http")(memory_server.runtime.character_publication_guard)
 
     @probe.post("/process/{lanlan_name}")
-    async def _probe_endpoint(lanlan_name: str):
+    async def _probe_endpoint(character_name: str):
         observed["active"] = memory_server.runtime._active_character_requests.get(
-            lanlan_name, 0
+            character_name, 0
         )
         observed["admitted"] = memory_server.runtime._is_character_engine_admitted(
-            lanlan_name
+            character_name
         )
         # release sets hold only after this request enters: admitted writes must finish.
-        memory_server.review._publication_held_derived_task_names.add(lanlan_name)
+        memory_server.review._publication_held_derived_task_names.add(character_name)
         observed["admitted_after_hold"] = (
-            memory_server.runtime._is_character_engine_admitted(lanlan_name)
+            memory_server.runtime._is_character_engine_admitted(character_name)
         )
         return {"status": "processed"}
 
@@ -1833,7 +1833,7 @@ def deferred_history(tmp_path, monkeypatch):
     monkeypatch.setattr(gates, "_persist_maint_state_locked", MagicMock())
     monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
     settle = partial(
-        manager.update_history, lanlan_name=name, defer_summary=True,
+        manager.update_history, character_name=name, defer_summary=True,
         on_compress_done=review._on_compress_done,
     )
     return name, manager, settle
@@ -3020,9 +3020,9 @@ async def test_stale_deadletter_callback_does_not_trim_new_identity(tmp_path):
     }
     real_amutate = memory_server.gates._amutate_maint_state
 
-    async def _switch_identity_before_locked_mutation(lanlan_name, mutator):
+    async def _switch_identity_before_locked_mutation(character_name, mutator):
         recent_file.activate_recent_paths([recent_path])
-        return await real_amutate(lanlan_name, mutator)
+        return await real_amutate(character_name, mutator)
 
     fake_mgr = MagicMock()
     fake_mgr.enforce_hard_cap = AsyncMock()
@@ -3064,13 +3064,13 @@ async def test_stale_failure_cannot_overwrite_new_generation_backoff(tmp_path):
     real_amutate = memory_server.gates._amutate_maint_state
     calls = 0
 
-    async def _delay_first_write(lanlan_name, mutator):
+    async def _delay_first_write(character_name, mutator):
         nonlocal calls
         calls += 1
         if calls == 1:
             old_reached_write.set()
             await release_old_write.wait()
-        return await real_amutate(lanlan_name, mutator)
+        return await real_amutate(character_name, mutator)
 
     with patch.object(
         memory_server.gates, "_amutate_maint_state", side_effect=_delay_first_write,

@@ -298,7 +298,7 @@
         return true;
     }
 
-    function getCurrentLanlanName() {
+    function getCurrentCharacterName() {
         const fromConfig = window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string'
             ? window.lanlan_config.lanlan_name
             : '';
@@ -402,7 +402,7 @@
                 return { status: 'invalid', payload: null };
             }
             const snapshotOwner = typeof payload.lanlanName === 'string' ? payload.lanlanName.trim() : '';
-            const currentOwner = getCurrentLanlanName();
+            const currentOwner = getCurrentCharacterName();
             if (snapshotOwner) {
                 if (!currentOwner) {
                     return { status: 'owner_pending', payload: payload };
@@ -433,7 +433,7 @@
                 token: token,
                 createdAt: Date.now(),
                 reason: reason || 'home-tutorial-suppression',
-                lanlanName: typeof owner === 'string' ? owner : getCurrentLanlanName(),
+                lanlanName: typeof owner === 'string' ? owner : getCurrentCharacterName(),
                 agentFlags: flags,
             }));
         } catch (error) {
@@ -462,7 +462,7 @@
     function resolveAgentRestoreTarget(currentFlags, intentFlags) {
         const inspected = inspectPersistedAgentRestoreSnapshot();
         if (inspected.status === 'owner_mismatch') {
-            return { flags: currentFlags, owner: getCurrentLanlanName(), persist: hasAnyEnabledAgentFlag(currentFlags) };
+            return { flags: currentFlags, owner: getCurrentCharacterName(), persist: hasAnyEnabledAgentFlag(currentFlags) };
         }
         if (
             (inspected.status === 'valid' || inspected.status === 'owner_pending')
@@ -486,7 +486,7 @@
                 persist: true,
             };
         }
-        return { flags: currentFlags, owner: getCurrentLanlanName(), persist: true };
+        return { flags: currentFlags, owner: getCurrentCharacterName(), persist: true };
     }
 
     function clearPersistedAgentRestoreSnapshot(token) {
@@ -566,7 +566,7 @@
         if (!normalizedOwner) {
             return true;
         }
-        const currentOwner = getCurrentLanlanName();
+        const currentOwner = getCurrentCharacterName();
         return !!currentOwner && currentOwner === normalizedOwner;
     }
 

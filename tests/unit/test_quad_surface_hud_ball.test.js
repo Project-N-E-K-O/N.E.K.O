@@ -1419,11 +1419,11 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
         setTimeout: () => 1,
         clearTimeout() {},
         encodeURIComponent,
-        getWebSocketLanlanName: () => 'Neko',
+        getWebSocketCharacterName: () => 'Neko',
         hydrateConversationLanguage: () => Promise.resolve(),
         attachStartSessionHandshake: () => {},
-        _lanlanNameWaitAttempts: 0,
-        _lanlanNameWaitLastLogAt: 0,
+        _characterNameWaitAttempts: 0,
+        _characterNameWaitLastLogAt: 0,
         cancelPendingMusicCommand() {},
     });
     vm.runInContext(textUtilsSource, ctx, { filename: 'app-chat-text-utils.js' });

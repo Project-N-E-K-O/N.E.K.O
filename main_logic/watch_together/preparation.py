@@ -238,7 +238,7 @@ async def prepare(url, manager, character, *, automatic=False, confirmed_duratio
         raise ValueError("A video is already being prepared")
     language = session_language(manager, render_language)
     voice_signature = manager.game_speech_audio_cache_identity("", render_language=language)[1]
-    persona = str(getattr(manager, "lanlan_prompt", "") or "")
+    persona = str(getattr(manager, "character_prompt", "") or "")
     job = {"id": uuid.uuid4().hex, "status": "working", "stage": "Preparing", "stage_key": "checking", "events": [],
            "persistence_complete": False}
     jobs[job["id"]] = job

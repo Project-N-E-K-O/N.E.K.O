@@ -58,7 +58,7 @@ def desk(monkeypatch, request, tmp_path):
         controller = HTTPConnection(scope(path=f"/ws/{name}", origin="http://127.0.0.1:48911"))
         manager = managers[name] = SimpleNamespace(
             lanlan_name=name, websocket=controller, session=SimpleNamespace(),
-            lanlan_basic_config={name: {"_reserved": {"character_uid": uuid.uuid4().hex}}},
+            character_basic_config={name: {"_reserved": {"character_uid": uuid.uuid4().hex}}},
             _can_release_proactive=lambda: True, user_language="zh-CN", _user_language_explicit=True,
             _config_manager=SimpleNamespace(aget_model_api_config=AsyncMock(return_value={"model": "stub"})),
         )
@@ -820,7 +820,7 @@ async def test_natural_watch_invitation_releases_its_window_without_another_fram
     manager, _, first, first_task, second, second_task = await _two_terminals(monkeypatch)
     manager.lanlan_name = "Lan"
     manager.session = SimpleNamespace(_is_responding=False)
-    manager.lanlan_basic_config = {"Lan": {"_reserved": {"character_uid": uuid.uuid4().hex}}}
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": uuid.uuid4().hex}}}
     manager._config_manager = SimpleNamespace(aget_model_api_config=AsyncMock(return_value={"model": "stub"}))
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Lan": manager})
     connection = HTTPConnection(scope(path="/ws/Lan", origin="http://127.0.0.1:48911"))

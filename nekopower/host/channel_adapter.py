@@ -293,7 +293,7 @@ class _PreparedOutbound:
     external_chat_id: str
     clean_type: str
     effective_peer: str
-    expected_lanlan: str
+    expected_character: str
     reply_to_message_id: str
     semantic_key: str
     owner_only: bool
@@ -702,7 +702,7 @@ _ASK_PARTICIPANT_DM_TOOL_DEF: dict[str, Any] = {
 
 DownlinkPusher = Callable[[str, dict[str, Any]], Awaitable[bool | None]]
 PrefilterFn = Callable[[str, Sequence[dict[str, Any]]], Awaitable[bool]]
-DefaultLanlanProvider = Callable[[], str | None | Awaitable[str | None]]
+DefaultCharacterProvider = Callable[[], str | None | Awaitable[str | None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -965,7 +965,7 @@ class ExternalChannelAdapter:
         retry_base_delay: float = 0.25,
         pending_retry_delay: float = 15.0,
         clock: Callable[[], float] = time.time,
-        default_lanlan_provider: DefaultLanlanProvider | None = None,
+        default_character_provider: DefaultCharacterProvider | None = None,
         governance: Any = None,
         shared_artifacts: Any = None,
     ) -> None:
@@ -982,7 +982,7 @@ class ExternalChannelAdapter:
         self._retry_base_delay = max(0.0, float(retry_base_delay))
         self._pending_retry_delay = max(0.0, float(pending_retry_delay))
         self._clock = clock
-        self._default_lanlan_provider = default_lanlan_provider
+        self._default_character_provider = default_character_provider
         self._governance = governance
         self._shared_artifacts = shared_artifacts
         self._last_trust_unavailable_warn_at: float = 0.0
@@ -1371,9 +1371,9 @@ class ExternalChannelAdapter:
         clean_platform = _normalize_platform(platform)
         clean_chat = _normalize_safe_id(external_chat_id)
         clean_type = str(chat_type or "").strip().lower()
-        clean_lanlan = str(lanlan_name or "").strip()
+        clean_character = str(lanlan_name or "").strip()
         clean_mode = str(respond_mode or "mention_only").strip().lower()
-        if not clean_platform or not clean_chat or clean_type not in _CHAT_TYPES or not clean_lanlan:
+        if not clean_platform or not clean_chat or clean_type not in _CHAT_TYPES or not clean_character:
             raise ValueError("invalid channel policy fields")
         if clean_mode not in _RESPOND_MODES:
             raise ValueError("invalid respond_mode")
@@ -1386,7 +1386,7 @@ class ExternalChannelAdapter:
                 "SELECT lanlan_name FROM channel_policies WHERE platform = ? AND external_chat_id = ?",
                 (clean_platform, clean_chat),
             ).fetchone()
-            prev_lanlan = str(prev_row["lanlan_name"] or "") if prev_row is not None else ""
+            prev_character = str(prev_row["lanlan_name"] or "") if prev_row is not None else ""
             conn.execute(
                 "INSERT INTO channel_policies "
                 "(platform, external_chat_id, chat_type, lanlan_name, authorized, respond_mode, "
@@ -1401,7 +1401,7 @@ class ExternalChannelAdapter:
                     clean_platform,
                     clean_chat,
                     clean_type,
-                    clean_lanlan,
+                    clean_character,
                     1 if authorized else 0,
                     clean_mode,
                     clean_display,
@@ -1426,18 +1426,18 @@ class ExternalChannelAdapter:
                 )
                 # Reassigning a channel to another character invalidates pending outbox replies
                 # from the prior character. On the first explicit policy for a previously
-                # default-character DM (prev_lanlan == ""), expire only replies whose stored
+                # default-character DM (prev_character == ""), expire only replies whose stored
                 # channel_slug does not belong to the newly bound character.
-                if clean_lanlan and prev_lanlan and prev_lanlan != clean_lanlan:
+                if clean_character and prev_character and prev_character != clean_character:
                     conn.execute(
                         "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
                         "last_error = 'channel_character_changed', lease_token = '' "
                         "WHERE platform = ? AND external_chat_id = ? AND status IN ('pending', 'unknown_delivery')",
                         (clean_platform, clean_chat),
                     )
-                elif clean_lanlan and not prev_lanlan:
+                elif clean_character and not prev_character:
                     expected_slug = _channel_storage_key(
-                        clean_lanlan, f"ext_{clean_platform}_{clean_type}", clean_chat
+                        clean_character, f"ext_{clean_platform}_{clean_type}", clean_chat
                     )
                     conn.execute(
                         "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
@@ -1450,7 +1450,7 @@ class ExternalChannelAdapter:
                 "platform": clean_platform,
                 "external_chat_id": clean_chat,
                 "chat_type": clean_type,
-                "lanlan_name": clean_lanlan,
+                "lanlan_name": clean_character,
                 "authorized": bool(authorized),
                 "respond_mode": clean_mode,
                 "display_name": clean_display,
@@ -2135,21 +2135,21 @@ class ExternalChannelAdapter:
 
         # Never trust plugin-supplied lanlan_name: use Console policy or host default character only.
         lanlan_name = ""
-        awaited_default_lanlan = False
+        awaited_default_character = False
         if policy_row is not None and policy_row["lanlan_name"]:
             lanlan_name = policy_row["lanlan_name"]
-        elif self._default_lanlan_provider is not None:
-            raw_default = self._default_lanlan_provider()
+        elif self._default_character_provider is not None:
+            raw_default = self._default_character_provider()
             if inspect.isawaitable(raw_default):
                 raw_default = await raw_default
-                awaited_default_lanlan = True
+                awaited_default_character = True
             lanlan_name = str(raw_default or "").strip()
         if not lanlan_name:
             return {"accepted": False, "reason": "no_character_bound"}
 
         # Re-confirm live owner status right before the write transaction if awaiting the
         # default character provider could have interleaved with an owner unbind.
-        if chat_type == "dm" and awaited_default_lanlan:
+        if chat_type == "dm" and awaited_default_character:
             is_owner = await self._is_live_owner(platform, sender_id)
         trust_tier = "T1" if (chat_type == "dm" and is_owner) else "T2"
 
@@ -5179,7 +5179,7 @@ class ExternalChannelAdapter:
                     text=result.text,
                     reply_to_message_id=str(plan.last.get("external_message_id") or ""),
                     semantic_key=f"reply:{plan.channel_slug}:{plan.last['event_id']}",
-                    expected_lanlan_name=plan.lanlan_name,
+                    expected_character_name=plan.lanlan_name,
                     owner_only=used_owner_private_context,
                 )
                 if isinstance(prep_or_reason, str):
@@ -5245,7 +5245,7 @@ class ExternalChannelAdapter:
         semantic_key: str,
         chat_type: str = "group",
         peer_sender_id: str = "",
-        expected_lanlan_name: str = "",
+        expected_character_name: str = "",
         owner_only: bool = False,
     ) -> _PreparedOutbound | str:
         """Run ``OutboundGuard`` and the live owner lookup; returns the guard's reason when it refuses."""
@@ -5277,7 +5277,7 @@ class ExternalChannelAdapter:
             external_chat_id=external_chat_id,
             clean_type=clean_type,
             effective_peer=effective_peer,
-            expected_lanlan=str(expected_lanlan_name or "").strip(),
+            expected_character=str(expected_character_name or "").strip(),
             reply_to_message_id=str(reply_to_message_id or ""),
             semantic_key=semantic_key,
             owner_only=bool(owner_only),
@@ -5337,7 +5337,7 @@ class ExternalChannelAdapter:
         if prow is not None:
             if str(prow["chat_type"]) != prep.clean_type or int(prow["authorized"]) != 1:
                 return 0, False, "channel_revoked", False
-            if prep.expected_lanlan and prow["lanlan_name"] and str(prow["lanlan_name"]) != prep.expected_lanlan:
+            if prep.expected_character and prow["lanlan_name"] and str(prow["lanlan_name"]) != prep.expected_character:
                 return 0, False, "channel_revoked", False
         elif prep.clean_type == "group":
             return 0, False, "channel_revoked", False
@@ -5382,7 +5382,7 @@ class ExternalChannelAdapter:
         # Also record normal outbound turns in channel_messages for channel history continuity;
         # skip owner-only governance notices so unbound former owners cannot read them via history search.
         if not prep.owner_only:
-            out_lanlan = prep.expected_lanlan or (
+            out_character = prep.expected_character or (
                 str(prow["lanlan_name"]) if prow is not None and prow["lanlan_name"] else ""
             )
             conn.execute(
@@ -5397,7 +5397,7 @@ class ExternalChannelAdapter:
                     prep.platform,
                     prep.external_chat_id,
                     prep.clean_type,
-                    out_lanlan,
+                    out_character,
                     f"out:{prep.semantic_key}",
                     prep.guard_text,
                     prep.now,
@@ -5511,7 +5511,7 @@ class ExternalChannelAdapter:
         semantic_key: str,
         chat_type: str = "group",
         peer_sender_id: str = "",
-        expected_lanlan_name: str = "",
+        expected_character_name: str = "",
         owner_only: bool = False,
     ) -> dict[str, Any]:
         """Validate via ``OutboundGuard``, atomically check auth, lease & store in ``channel_outbox``, and push."""
@@ -5525,7 +5525,7 @@ class ExternalChannelAdapter:
             semantic_key=semantic_key,
             chat_type=chat_type,
             peer_sender_id=peer_sender_id,
-            expected_lanlan_name=expected_lanlan_name,
+            expected_character_name=expected_character_name,
             owner_only=owner_only,
         )
         if isinstance(prep, str):
@@ -6147,7 +6147,7 @@ class ExternalChannelAdapter:
         def _lookup_dm_target(conn: sqlite3.Connection, platform: str, actor: str) -> tuple[str, str, str]:
             row = conn.execute(
                 "SELECT m.external_chat_id, m.channel_slug, m.lanlan_name, "
-                "       p.lanlan_name AS policy_lanlan_name "
+                "       p.lanlan_name AS policy_character_name "
                 "FROM channel_messages m "
                 "LEFT JOIN channel_policies p "
                 "  ON p.platform = m.platform AND p.external_chat_id = m.external_chat_id "
@@ -6158,11 +6158,11 @@ class ExternalChannelAdapter:
             ).fetchone()
             if row is not None:
                 ext_cid = str(row["external_chat_id"])
-                policy_lanlan = str(row["policy_lanlan_name"] or "").strip()
-                hist_lanlan = str(row["lanlan_name"] or "").strip()
-                if policy_lanlan:
-                    return ext_cid, _channel_storage_key(policy_lanlan, f"ext_{platform}_dm", ext_cid), policy_lanlan
-                return ext_cid, str(row["channel_slug"]), hist_lanlan
+                policy_character = str(row["policy_character_name"] or "").strip()
+                hist_character = str(row["lanlan_name"] or "").strip()
+                if policy_character:
+                    return ext_cid, _channel_storage_key(policy_character, f"ext_{platform}_dm", ext_cid), policy_character
+                return ext_cid, str(row["channel_slug"]), hist_character
             prow = conn.execute(
                 "SELECT external_chat_id, lanlan_name FROM channel_policies "
                 "WHERE platform = ? AND chat_type = 'dm' AND external_chat_id = ? AND authorized = 1",
@@ -6207,7 +6207,7 @@ class ExternalChannelAdapter:
                     peer_sender_id=actor,
                     text=notice_text,
                     semantic_key=f"{sem_prefix}:{plat}:{target_chat_id}",
-                    expected_lanlan_name=target_lanlan,
+                    expected_character_name=target_lanlan,
                     owner_only=True,
                 )
             except Exception as exc:  # noqa: BLE001 - isolate per-recipient failures so remaining owners are notified
@@ -6276,7 +6276,7 @@ class ExternalChannelAdapter:
                 # the held-back messages through ``on_budget_changed``.
                 return
             now = self._clock()
-            fallback_lanlan = str(approval.get("lanlan_name") or "")
+            fallback_character = str(approval.get("lanlan_name") or "")
 
             def _insert_wake(conn: sqlite3.Connection) -> bool:
                 # Route the wake like the channel's latest inbound message.
@@ -6293,7 +6293,7 @@ class ExternalChannelAdapter:
                 chat_type = str(prev["chat_type"]) if prev is not None else "system"
                 has_real_dm_sender = prev is not None and chat_type == "dm" and bool(str(prev["sender_id"] or ""))
                 peer_sender = str(prev["sender_id"]) if has_real_dm_sender else ""
-                lanlan = (str(prev["lanlan_name"]) if prev is not None and prev["lanlan_name"] else "") or fallback_lanlan
+                lanlan = (str(prev["lanlan_name"]) if prev is not None and prev["lanlan_name"] else "") or fallback_character
                 trust_tier = str(prev["trust_tier"]) if prev is not None else "T0"
                 is_owner = int(prev["is_owner"]) if prev is not None else 0
                 # One wake per card (unique external id). A wake that cannot be routed is still

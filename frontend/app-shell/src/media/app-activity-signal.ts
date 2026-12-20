@@ -48,7 +48,7 @@ declare const window: Window & {
     nekoActivitySignalClient: {
         start(): void;
         stop(): void;
-        _resolveLanlanName(): string;
+        _resolveCharacterName(): string;
         _hasBridge(): boolean;
     };
 };
@@ -86,7 +86,7 @@ export function init(): void {
     var heartbeatStoppedDueToCsrf = false; // sticky flag: once we give up, don't auto-restart on visibilitychange
     var hasLoggedBridgeMissing = false;
 
-    function resolveLanlanName() {
+    function resolveCharacterName() {
         // Order matters: ``window.appState.lanlan_name`` first, then
         // ``window.lanlan_config.lanlan_name`` as fallback. During a
         // character switch the renderer updates ``appState`` ahead of
@@ -229,7 +229,7 @@ export function init(): void {
         }
     }
 
-    async function pushOnce(lanlanName: string) {
+    async function pushOnce(characterName: string) {
         let resp: Response | undefined;
         // Set the in-flight latch BEFORE the bridge read so two ticks
         // can't both clear the ``if (inFlight)`` check while one is
@@ -268,7 +268,7 @@ export function init(): void {
             if (Object.keys(payload).length === 0) {
                 return;
             }
-            payload.lanlan_name = lanlanName;
+            payload.lanlan_name = characterName;
             var body = JSON.stringify(payload);
 
             async function sendOnce() {
@@ -443,10 +443,10 @@ export function init(): void {
             }
             return;
         }
-        var lanlanName = resolveLanlanName();
-        if (!lanlanName) {
+        var characterName = resolveCharacterName();
+        if (!characterName) {
             // No character yet — happens during very early boot. Retry
-            // every tick; resolveLanlanName is cheap.
+            // every tick; resolveCharacterName is cheap.
             console.debug(
                 '[activity-signal] lanlan_name not resolved yet; '
                 + 'will retry each heartbeat.',
@@ -457,7 +457,7 @@ export function init(): void {
             // Resolve lanlan_name on every tick rather than caching once
             // at start — character switches mid-session would otherwise
             // keep pushing into the old tracker.
-            var current = resolveLanlanName();
+            var current = resolveCharacterName();
             if (current) {
                 await pushOnce(current);
             }
@@ -483,7 +483,7 @@ export function init(): void {
         start: start,
         stop: stop,
         // Exposed for unit-test hooks; not for production callers.
-        _resolveLanlanName: resolveLanlanName,
+        _resolveCharacterName: resolveCharacterName,
         _hasBridge: hasBridge,
     };
 

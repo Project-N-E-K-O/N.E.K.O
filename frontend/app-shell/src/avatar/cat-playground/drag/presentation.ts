@@ -32,7 +32,7 @@ import {
     _getNekoIdleCat1PairMoveActivityFacts,
     _getNekoIdleChatCompactSurfaceRect,
     _getNekoIdleChatMinimizedRect,
-    _getNekoIdleCurrentLanlanName,
+    _getNekoIdleCurrentCharacterName,
     _normalizeNekoIdleScreenRect,
     _usesNekoIdleCat1NativeYarnVisualAnchor,
 } from '../idle-journey-and-presentation';
@@ -173,7 +173,7 @@ export function _postNekoIdleCat1CompactMirrorState(payload?: any) {
     const message = Object.assign({
         action: 'idle_cat1_compact_mirror_state',
         source: 'pet-window',
-        lanlan_name: _getNekoIdleCurrentLanlanName(),
+        lanlan_name: _getNekoIdleCurrentCharacterName(),
         timestamp: Date.now()
     }, payload || {});
     let dispatchedLocal = false;

@@ -24,7 +24,7 @@ def player(monkeypatch):
     )
     p.manager = SimpleNamespace(
         session=SimpleNamespace(), _can_release_proactive=lambda: True, lanlan_name="K",
-        lanlan_basic_config={"K": {"_reserved": {"character_uid": "a" * 32}}},
+        character_basic_config={"K": {"_reserved": {"character_uid": "a" * 32}}},
     )
     owner = runtime.get_runtime(p.manager)
     owner.component("work").select("game", invited=True)

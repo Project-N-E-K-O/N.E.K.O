@@ -289,7 +289,7 @@ export function init(): void {
         let cachedToken = '';
         let refreshPromise: Promise<string> | null = null;
 
-        function resolveLanlanNameParam() {
+        function resolveCharacterNameParam() {
             try {
                 const urlParams = new URLSearchParams(window.location.search);
                 const name = urlParams.get('lanlan_name') || '';
@@ -323,7 +323,7 @@ export function init(): void {
             });
             const request = (async () => {
                 try {
-                    const response = await fetch(PAGE_CONFIG_URL + resolveLanlanNameParam(), {
+                    const response = await fetch(PAGE_CONFIG_URL + resolveCharacterNameParam(), {
                         cache: 'no-store',
                         signal: controller?.signal,
                     });

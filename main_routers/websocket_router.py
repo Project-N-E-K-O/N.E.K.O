@@ -101,24 +101,24 @@ def _is_unpatched_helper(fn, expected_module: str, expected_qualname: str) -> bo
     )
 
 
-def _is_theater_blocking(lanlan_name: str) -> bool:
+def _is_theater_blocking(character_name: str) -> bool:
     """Query theater activity via TakeoverLeaseRegistry while honoring module-level patches."""
     if _is_unpatched_helper(is_theater_active, "utils.theater_activity", "is_theater_active"):
-        return get_takeover_lease_registry().is_theater_active(lanlan_name)
-    return bool(is_theater_active(lanlan_name))
+        return get_takeover_lease_registry().is_theater_active(character_name)
+    return bool(is_theater_active(character_name))
 
 
-def _has_active_external_route(lanlan_name: str) -> bool:
+def _has_active_external_route(character_name: str) -> bool:
     """Return True only when a registered external route actually accepts input.
 
     Theater input guards must not be bypassed by a RESERVED lease (such as a
     visit awaiting local-account resolution) or a CHARACTER_MUTATION barrier
     where no external route dispatcher will consume text or PCM frames.
     """
-    return bool(is_external_route_active(lanlan_name))
+    return bool(is_external_route_active(character_name))
 
 
-async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previous):
+async def _flush_reviewed_input_activity(websocket, manager, character_name, previous):
     """Keep only the newest trailing activity, without blocking the receive loop."""
     try:
         while previous.get("pending") is not None:
@@ -138,7 +138,7 @@ async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previo
                 if timestamp <= previous.get("timestamp", 0):
                     continue
                 await websocket.send_json(WsEventType.REVIEWED_INPUT_ACTIVITY.frame(
-                    lanlan_name=lanlan_name, timestamp=timestamp,
+                    lanlan_name=character_name, timestamp=timestamp,
                 ))
                 previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
     except asyncio.CancelledError:
@@ -148,11 +148,11 @@ async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previo
         logger.debug("Input activity relay ended before its trailing notification")
 
 
-async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_name, previous):
+async def _relay_reviewed_input_activity(websocket, manager, message, character_name, previous):
     """Echo bounded UI activity on the existing display socket, never into AI input."""
     timestamp = message.get("timestamp")
     now = time.time() * 1000
-    if (message.get("lanlan_name") != lanlan_name
+    if (message.get("lanlan_name") != character_name
             or type(timestamp) not in (int, float)
             or not now - 5000 <= timestamp <= now
             or timestamp <= max(previous.get("timestamp", 0), previous.get("pending", 0))):
@@ -168,11 +168,11 @@ async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_nam
             previous["pending"] = timestamp
             task = previous.get("task")
             if task is None or task.done():
-                previous["task"] = asyncio.create_task(_flush_reviewed_input_activity(websocket, manager, lanlan_name, previous))
+                previous["task"] = asyncio.create_task(_flush_reviewed_input_activity(websocket, manager, character_name, previous))
             return
         previous.pop("pending", None)
         await websocket.send_json(WsEventType.REVIEWED_INPUT_ACTIVITY.frame(
-            lanlan_name=lanlan_name, timestamp=timestamp,
+            lanlan_name=character_name, timestamp=timestamp,
         ))
         previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
 
@@ -234,19 +234,19 @@ router = APIRouter(tags=["websocket"])
 logger = get_module_logger(__name__, "Main")
 
 
-async def _show_waiting_enable_card(websocket, lanlan_name: str) -> None:
+async def _show_waiting_enable_card(websocket, character_name: str) -> None:
     """Show again the enable_nekopower card that waits, on a page that has just (re)connected.
 
     The card lives in this process, not the agent process: the page gets it whether
     or not the agent process's question list (/api/agent/questions) can be read.
     """
-    enable_card = nekopower_enable.card_frame(lanlan_name)
+    enable_card = nekopower_enable.card_frame(character_name)
     if enable_card is None:
         return
     try:
         await websocket.send_json(enable_card)
     except Exception as e:
-        logger.debug("[%s] enable_nekopower card not sent on connect: %s", lanlan_name, type(e).__name__)
+        logger.debug("[%s] enable_nekopower card not sent on connect: %s", character_name, type(e).__name__)
 
 # Lock for session management
 _lock = asyncio.Lock()
@@ -276,9 +276,9 @@ def _fire_task(coro):
     return task
 
 
-def _visit_owns_input(lanlan_name: str) -> bool:
+def _visit_owns_input(character_name: str) -> bool:
     """The visit route currently owns the character's input (registry lookup; no visit import)."""
-    spec = get_active_external_route(lanlan_name)
+    spec = get_active_external_route(character_name)
     return spec is not None and spec.kind == VISIT_ROUTE_KIND
 
 
@@ -418,7 +418,7 @@ def _apply_session_language_message(manager, message: dict) -> str | None:
     return render_language
 
 
-async def _decline_ordinary_input_for_theater(websocket, lanlan_name: str, input_type: str) -> None:
+async def _decline_ordinary_input_for_theater(websocket, character_name: str, input_type: str) -> None:
     """Tell the client an ordinary text/image/avatar turn was dropped because a theater is running.
 
     Server-side backstop for the frontend guards: another window (the Electron
@@ -427,7 +427,7 @@ async def _decline_ordinary_input_for_theater(websocket, lanlan_name: str, input
     its TTS with the theater dialogue and writing to the hidden ordinary
     history. Theater requests use their own HTTP routes and never reach here.
     """
-    logger.info("[%s] theater session active: declining ordinary %s input", lanlan_name, input_type)
+    logger.info("[%s] theater session active: declining ordinary %s input", character_name, input_type)
     try:
         await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
             message=json.dumps({
@@ -436,7 +436,7 @@ async def _decline_ordinary_input_for_theater(websocket, lanlan_name: str, input
             }),
         )))
     except Exception as exc:
-        logger.debug("[%s] theater input decline notice failed: %s", lanlan_name, exc)
+        logger.debug("[%s] theater input decline notice failed: %s", character_name, exc)
 
 
 # lanlan_name -> in-flight task ending an ordinary voice session because PCM
@@ -445,7 +445,7 @@ async def _decline_ordinary_input_for_theater(websocket, lanlan_name: str, input
 _theater_voice_end_tasks: dict[str, asyncio.Task] = {}
 
 
-def _drop_ordinary_audio_for_theater(websocket, manager, lanlan_name: str) -> None:
+def _drop_ordinary_audio_for_theater(websocket, manager, character_name: str) -> None:
     """Drop one ordinary PCM frame while a theater runs, ending a live voice session once.
 
     Server-side backstop for the frontend theater voice guard: a microphone
@@ -458,12 +458,12 @@ def _drop_ordinary_audio_for_theater(websocket, manager, lanlan_name: str) -> No
     the microphone tears it down and the user sees the theater voice notice.
     The theater never sends PCM over this socket, so its own path is untouched.
     """
-    pending = _theater_voice_end_tasks.get(lanlan_name)
+    pending = _theater_voice_end_tasks.get(character_name)
     if pending is not None and not pending.done():
         return
     if getattr(manager, "is_active", False) is not True or getattr(manager, "input_mode", None) != "audio":
         return
-    logger.info("[%s] theater session active: ending ordinary voice session still streaming audio", lanlan_name)
+    logger.info("[%s] theater session active: ending ordinary voice session still streaming audio", character_name)
     expected_session = getattr(manager, "session", None)
 
     async def _end() -> None:
@@ -478,7 +478,7 @@ def _drop_ordinary_audio_for_theater(websocket, manager, lanlan_name: str) -> No
                 or getattr(manager, "is_active", False) is not True
                 or getattr(manager, "input_mode", None) != "audio"
             ):
-                logger.info("[%s] ordinary voice session changed before the theater teardown; leaving it", lanlan_name)
+                logger.info("[%s] ordinary voice session changed before the theater teardown; leaving it", character_name)
             else:
                 notify_session_ended = getattr(manager, "send_session_ended_by_server", None)
                 if callable(notify_session_ended):
@@ -488,15 +488,15 @@ def _drop_ordinary_audio_for_theater(websocket, manager, lanlan_name: str) -> No
                 else:
                     await manager.end_session(by_server=True, expected_session=expected_session)
         except Exception as exc:
-            logger.warning("[%s] ending ordinary voice for theater failed: %s", lanlan_name, exc)
-        await _decline_ordinary_input_for_theater(websocket, lanlan_name, "audio")
+            logger.warning("[%s] ending ordinary voice for theater failed: %s", character_name, exc)
+        await _decline_ordinary_input_for_theater(websocket, character_name, "audio")
 
     task = _fire_task(_end())
-    _theater_voice_end_tasks[lanlan_name] = task
+    _theater_voice_end_tasks[character_name] = task
 
     def _forget(done: asyncio.Task) -> None:
-        if _theater_voice_end_tasks.get(lanlan_name) is done:
-            _theater_voice_end_tasks.pop(lanlan_name, None)
+        if _theater_voice_end_tasks.get(character_name) is done:
+            _theater_voice_end_tasks.pop(character_name, None)
 
     task.add_done_callback(_forget)
 
@@ -505,7 +505,7 @@ def _reserve_avatar_interaction_ingress(
     manager,
     message: dict,
     *,
-    lanlan_name: str,
+    character_name: str,
 ) -> bool:
     """Keep defensive ingress failures inside the current WS message."""
     try:
@@ -513,7 +513,7 @@ def _reserve_avatar_interaction_ingress(
     except Exception as exc:
         logger.warning(
             "[%s] note_avatar_interaction_ingress failed: %s",
-            lanlan_name,
+            character_name,
             exc,
         )
         return False
@@ -523,7 +523,7 @@ def _record_stream_engagement_ingress(
     manager,
     message: dict,
     *,
-    lanlan_name: str,
+    character_name: str,
 ) -> bool:
     """Expose genuine one-shot text/image engagement before stream routing."""
     if message.get("input_type") not in _TEXT_SESSION_INPUT_TYPES:
@@ -533,13 +533,13 @@ def _record_stream_engagement_ingress(
     except Exception as exc:
         logger.warning(
             "[%s] text/image ingress engagement failed: %s",
-            lanlan_name,
+            character_name,
             exc,
         )
         return False
 
 
-def _schedule_greeting_task(lanlan_name: str, kind: str, coro_factory) -> bool:
+def _schedule_greeting_task(character_name: str, kind: str, coro_factory) -> bool:
     """Start at most one greeting-like task per character at a time.
 
     All greeting sources share this gate: ordinary reconnect/switch greetings,
@@ -547,11 +547,11 @@ def _schedule_greeting_task(lanlan_name: str, kind: str, coro_factory) -> bool:
     rather than a ready coroutine is important: a coalesced request must not
     construct an unawaited coroutine merely to discard it.
     """
-    existing = _greeting_tasks.get(lanlan_name)
+    existing = _greeting_tasks.get(character_name)
     if existing is not None and not existing.done():
         logger.info(
             "[%s] %s greeting request coalesced: another greeting task is in flight",
-            lanlan_name,
+            character_name,
             kind,
         )
         return False
@@ -562,11 +562,11 @@ def _schedule_greeting_task(lanlan_name: str, kind: str, coro_factory) -> bool:
     if task is None:
         return True
 
-    _greeting_tasks[lanlan_name] = task
+    _greeting_tasks[character_name] = task
 
     def _clear_if_current(completed_task):
-        if _greeting_tasks.get(lanlan_name) is completed_task:
-            _greeting_tasks.pop(lanlan_name, None)
+        if _greeting_tasks.get(character_name) is completed_task:
+            _greeting_tasks.pop(character_name, None)
 
     task.add_done_callback(_clear_if_current)
     return True
@@ -618,7 +618,7 @@ def _normalize_cat_greeting_check(message: dict) -> tuple[float, str, bool, dict
     return duration, tier, was_auto, episode
 
 
-async def _publish_agent_intent_restore_signal(lanlan_name: str, *, new_session: bool = False) -> None:
+async def _publish_agent_intent_restore_signal(character_name: str, *, new_session: bool = False) -> None:
     """Tell agent_server (via ZMQ) that a real client session is alive,
     so it can restore persisted agent runtime intent (analyzer_enabled +
     5 sub flags). Agent-side once-flag means duplicate signals are cheap.
@@ -634,7 +634,7 @@ async def _publish_agent_intent_restore_signal(lanlan_name: str, *, new_session:
         from main_logic.agent_event_bus import publish_session_event
         await publish_session_event({
             "event_type": "agent_intent_restore_signal",
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "new_session": bool(new_session),
         })
     except Exception as exc:
@@ -698,7 +698,7 @@ def _sanitize_dims(d, value_max: int) -> dict:
     return out
 
 
-def _handle_ws_telemetry(message: dict, *, lanlan_name: str) -> None:
+def _handle_ws_telemetry(message: dict, *, character_name: str) -> None:
     """Forward frontend WS telemetry messages to utils.instrument.
 
     The ``lanlan_name`` parameter is kept only for logging / context and is **not**
@@ -1257,7 +1257,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 if readonly_action == "ping":
                     await websocket.send_text(json.dumps(WsEventType.PONG.frame()))
                 elif readonly_action == "telemetry":
-                    _handle_ws_telemetry(message, lanlan_name=lanlan_name)
+                    _handle_ws_telemetry(message, character_name=lanlan_name)
                 elif readonly_action == "reply_tail_capabilities":
                     try:
                         websocket.state.reply_tail_version = 1 if message.get("version") == 1 else 0
@@ -1406,7 +1406,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             # forward to utils.instrument through the same reporting channel as Python metrics.
             # Return early without polluting business dispatch below; session_manager state is unnecessary.
             if action == "telemetry":
-                _handle_ws_telemetry(message, lanlan_name=lanlan_name)
+                _handle_ws_telemetry(message, character_name=lanlan_name)
                 continue
 
             if action == "proactive_vision_consent":
@@ -1724,7 +1724,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 _record_stream_engagement_ingress(
                     stream_mgr,
                     message,
-                    lanlan_name=lanlan_name,
+                    character_name=lanlan_name,
                 )
                 if (
                     input_type != "audio"
@@ -1866,7 +1866,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 reserved = _reserve_avatar_interaction_ingress(
                     avatar_mgr,
                     message,
-                    lanlan_name=lanlan_name,
+                    character_name=lanlan_name,
                 )
                 message = {
                     **message,

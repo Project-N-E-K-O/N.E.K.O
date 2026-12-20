@@ -45,7 +45,7 @@ async def waiting_batch(monkeypatch):
     monkeypatch.setattr(composition, "install", install)
     mgr = _make_mgr(_Session())
     mgr.proactive_manager = ProactiveDeliveryManager(deliver=mgr._deliver_proactive_batch)
-    mgr.lanlan_basic_config = {"Test": {"_reserved": {"character_uid": "a" * 32}}}
+    mgr.character_basic_config = {"Test": {"_reserved": {"character_uid": "a" * 32}}}
     owner = runtime.get_runtime(mgr)
 
     try:

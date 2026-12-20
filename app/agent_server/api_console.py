@@ -1086,14 +1086,14 @@ def build_console_router(
         workdir = payload.get("workdir")
         if workdir is not None and not isinstance(workdir, str):
             raise _refuse(400, "bad_text", field="workdir")
-        lanlan_name = payload.get("lanlan_name")
-        if not isinstance(lanlan_name, str) or not lanlan_name.strip():
-            lanlan_name = await character() if character is not None else None
+        character_name = payload.get("lanlan_name")
+        if not isinstance(character_name, str) or not character_name.strip():
+            character_name = await character() if character is not None else None
         host = await get_host()
         try:
             # With no preset named, one that does the work: a boss only hands work on to the others.
             made = await host.open_session(
-                lanlan_name or "", fields["name"], preset=fields["preset"] or "general", title=fields["title"],
+                character_name or "", fields["name"], preset=fields["preset"] or "general", title=fields["title"],
                 duty=fields["duty"], description=fields["description"], workdir=workdir or None, rules=fields["rules"],
             )
         except ValueError as exc:
@@ -1580,9 +1580,9 @@ def build_console_router(
 
     async def whose(payload: dict[str, Any]) -> str:
         """Return the character a task agent is for: the one the page names, else the one the user is with now."""
-        lanlan_name = payload.get("lanlan_name")
-        if isinstance(lanlan_name, str) and lanlan_name.strip():
-            return lanlan_name
+        character_name = payload.get("lanlan_name")
+        if isinstance(character_name, str) and character_name.strip():
+            return character_name
         return (await character() if character is not None else None) or ""
 
     @router.post("/familiars/member")
@@ -2342,9 +2342,9 @@ def build_console_router(
         project_raw = body.get("project")
         project = scope(project_raw)[0] if project_raw is not None else None
         session_id = text_of(body, "session_id")
-        lanlan_name = body.get("lanlan_name")
-        if not isinstance(lanlan_name, str) or not lanlan_name.strip():
-            lanlan_name = (await character() if character is not None else None) or ""
+        character_name = body.get("lanlan_name")
+        if not isinstance(character_name, str) or not character_name.strip():
+            character_name = (await character() if character is not None else None) or ""
         expires_at = parse_finite_float(body.get("expires_at"), "expires_at")
         jitter_seconds = parse_finite_float(body.get("jitter_seconds"), "jitter_seconds")
 
@@ -2354,7 +2354,7 @@ def build_console_router(
                 name=name,
                 schedule=schedule,
                 prompt=prompt,
-                lanlan_name=lanlan_name,
+                lanlan_name=character_name,
                 recurring=recurring,
                 project=project,
                 session_id=session_id or None,

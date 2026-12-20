@@ -292,10 +292,10 @@ class _LifecycleMixin:
             return False
         # __new__-built instances (tests, legacy callers) never ran __init__,
         # read the name the same defensive way the media helpers read it.
-        lanlan_name = str(getattr(self, "lanlan_name", "") or "") or None
+        character_name = str(getattr(self, "lanlan_name", "") or "") or None
         try:
             published = bool(await publish_conversation_turn_observed_best_effort(
-                lanlan_name,
+                character_name,
                 content=text,
                 turn_type=turn_type,
                 conversation_id=conversation_id,
@@ -1091,13 +1091,13 @@ class _LifecycleMixin:
                 return
             prefix_checked = True
             master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-            lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+            character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
             if master_match:
                 logger.info("OmniOfflineClient.prompt_ephemeral: 段末剥离主人名前缀")
                 flush_text = prefix_buffer[master_match:]
-            elif lanlan_match:
+            elif character_match:
                 logger.info("OmniOfflineClient.prompt_ephemeral: 段末剥离角色名前缀")
-                flush_text = prefix_buffer[lanlan_match:]
+                flush_text = prefix_buffer[character_match:]
             else:
                 flush_text = prefix_buffer
             if flush_text and flush_text.strip():
@@ -1251,13 +1251,13 @@ class _LifecycleMixin:
                                 if len(prefix_buffer) >= self._prefix_buffer_size:
                                     prefix_checked = True
                                     master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-                                    lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+                                    character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
                                     if master_match:
                                         logger.info(f"OmniOfflineClient.prompt_ephemeral: 剥离主人名前缀 '{prefix_buffer[:master_match]}'")
                                         emit_content = prefix_buffer[master_match:]
-                                    elif lanlan_match:
-                                        logger.info(f"OmniOfflineClient.prompt_ephemeral: 剥离角色名前缀 '{prefix_buffer[:lanlan_match]}'")
-                                        emit_content = prefix_buffer[lanlan_match:]
+                                    elif character_match:
+                                        logger.info(f"OmniOfflineClient.prompt_ephemeral: 剥离角色名前缀 '{prefix_buffer[:character_match]}'")
+                                        emit_content = prefix_buffer[character_match:]
                                     else:
                                         emit_content = prefix_buffer
                                 else:

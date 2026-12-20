@@ -727,7 +727,7 @@
             try {
               const controller = await extendedHost.mount({
                 ...config, slot: 'ai', model, viewport: { mode: 'fixed', ...state.viewport }, fit: state.fit,
-                characterName: config.characterName || window.__SoccerResolvedLanlanName,
+                characterName: config.characterName || window.__SoccerResolvedCharacterName,
               });
               assertLive(() => controller.dispose());
               extendedController = controller;

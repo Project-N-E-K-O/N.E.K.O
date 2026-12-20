@@ -1025,7 +1025,7 @@ test('app interpage routes non-guide broadcasts through a shared interpage sende
     const voiceChatBlock = sliceBetween(
         source,
         'function syncVoiceChatComposerHidden(hidden) {',
-        'getCurrentLanlanName = getCurrentLanlanName;'
+        'getCurrentCharacterName = getCurrentCharacterName;'
     );
     const handoffForwardBlock = sliceBetween(
         source,
@@ -1507,11 +1507,11 @@ test('interaction takeover delegates external chat commands to the command bus b
     assert.doesNotMatch(source, /interactionGuardHandler/);
     assert.doesNotMatch(source, /onInteractionGuard/);
     assert.match(source, /createExternalChatCommandBus\(\) \{[\s\S]*this\.window\.YuiGuideCommon[\s\S]*createTutorialBridgeCommandBus/);
-    assert.match(source, /resolveLanlanName\(\) \{/);
-    assert.doesNotMatch(source, /message\.lanlan_name = this\.resolveLanlanName\(\);/);
+    assert.match(source, /resolveCharacterName\(\) \{/);
+    assert.doesNotMatch(source, /message\.lanlan_name = this\.resolveCharacterName\(\);/);
     assert.match(source, /postExternalChatCommand\(action,\s*payload,\s*options\) \{[\s\S]*this\.externalChatCommandBus\.post\(message,\s*normalizedOptions\)/);
-    assert.match(source, /resolveLanlanName\(\) \{[\s\S]*this\.window\.appState[\s\S]*this\.window\.lanlan_config/);
-    assert.match(source, /if \(!message\.lanlan_name\) \{[\s\S]*const lanlanName = this\.resolveLanlanName\(\);[\s\S]*message\.lanlan_name = lanlanName;/);
+    assert.match(source, /resolveCharacterName\(\) \{[\s\S]*this\.window\.appState[\s\S]*this\.window\.lanlan_config/);
+    assert.match(source, /if \(!message\.lanlan_name\) \{[\s\S]*const lanlanName = this\.resolveCharacterName\(\);[\s\S]*message\.lanlan_name = lanlanName;/);
     assert.match(source, /getExternalizedChatTutorialRunId\(\) \{/);
     assert.match(source, /getItem\('yuiGuidePcOverlayRunId'\)/);
     assert.match(source, /const tutorialRunId = this\.getExternalizedChatTutorialRunId\(\);/);

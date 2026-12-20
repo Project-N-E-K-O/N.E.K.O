@@ -82,7 +82,7 @@ def test_spoken_cleanup_covers_event_origin_and_enforces_single_250_token_task_a
         "delivery_mode": "proactive",
     }
     rendered_event = _build_callback_instruction(
-        [event_cb], lang="en", lanlan_name="Neko", master_name="Master", spoken=True
+        [event_cb], lang="en", character_name="Neko", master_name="Master", spoken=True
     )
     assert "auth.py" in rendered_event
     assert "C:\\Users\\alice" not in rendered_event
@@ -93,7 +93,7 @@ def test_spoken_cleanup_covers_event_origin_and_enforces_single_250_token_task_a
     assert "Need user confirmation" in rendered_event
 
     # Voice hot-swap renderer must also clean origin=event entries.
-    swap_event = _format_voice_swap_item(event_cb, "en", lanlan_name="Neko", master_name="Master")
+    swap_event = _format_voice_swap_item(event_cb, "en", character_name="Neko", master_name="Master")
     assert "auth.py" in swap_event
     assert "C:\\Users\\alice" not in swap_event
     assert "Traceback" not in swap_event
@@ -115,7 +115,7 @@ def test_spoken_cleanup_covers_event_origin_and_enforces_single_250_token_task_a
     }
     for spoken_flag in (False, True):
         rendered = _build_callback_instruction(
-            [long_cb], lang="en", lanlan_name="Neko", master_name="Master", spoken=spoken_flag
+            [long_cb], lang="en", character_name="Neko", master_name="Master", spoken=spoken_flag
         )
         assert "Finished auth refactor and passed all 12 tests." in rendered
         assert "A task outcome card with details has been placed in the chat." in rendered
@@ -134,7 +134,7 @@ def test_spoken_cleanup_covers_event_origin_and_enforces_single_250_token_task_a
         "delivery_mode": "proactive",
     }
     rendered_legacy = _build_callback_instruction(
-        [legacy_ta_cb], lang="en", lanlan_name="Neko", master_name="Master", spoken=False
+        [legacy_ta_cb], lang="en", character_name="Neko", master_name="Master", spoken=False
     )
     assert "LEGACY_DETAIL_TAIL" not in rendered_legacy
     # Body line (after header) stays bounded near 250 tokens.
@@ -260,7 +260,7 @@ async def test_watch_together_live_compose_passes_spoken_true(monkeypatch: pytes
     monkeypatch.setattr(watch_engine, "vision_model_choice", AsyncMock(return_value="choice"))
     monkeypatch.setattr(watch_engine, "image_json_completion", AsyncMock(return_value={"line": "ok"}))
 
-    mgr = SimpleNamespace(lanlan_name="Neko", master_name="Master", lanlan_prompt="cheerful")
+    mgr = SimpleNamespace(lanlan_name="Neko", master_name="Master", character_prompt="cheerful")
     cb = {
         "origin": "event",
         "status": "completed",
@@ -704,7 +704,7 @@ def test_select_callbacks_within_token_budget_expands_role_placeholders() -> Non
     sel_exp, def_exp = _select_callbacks_within_token_budget(
         [cb1, cb2],
         total_budget=260,
-        lanlan_name="Neko",
+        character_name="Neko",
         master_name=long_master,
     )
     assert len(sel_exp) == 1
@@ -781,7 +781,7 @@ def test_render_pending_extra_replies_by_origin_respects_spoken_flag() -> None:
     rendered_text_only = _render_pending_extra_replies_by_origin(
         [event_entry],
         lang="en",
-        lanlan_name="Neko",
+        character_name="Neko",
         master_name="Master",
         spoken=False,
     )
@@ -791,7 +791,7 @@ def test_render_pending_extra_replies_by_origin_respects_spoken_flag() -> None:
     rendered_spoken = _render_pending_extra_replies_by_origin(
         [event_entry],
         lang="en",
-        lanlan_name="Neko",
+        character_name="Neko",
         master_name="Master",
         spoken=True,
     )
@@ -810,7 +810,7 @@ def test_render_pending_extra_replies_by_origin_respects_spoken_flag() -> None:
     item_text_only = _format_voice_swap_item(
         long_task_entry,
         "en",
-        lanlan_name="Neko",
+        character_name="Neko",
         master_name="Master",
         spoken=False,
     )
@@ -862,7 +862,7 @@ async def test_send_spoken_only_delta_frame_drops_stale_turn_under_ws_lock() -> 
 
 @pytest.mark.asyncio
 async def test_send_lanlan_response_checks_spoken_delta_cap_under_ws_lock_and_keeps_sync_queue_clean() -> None:
-    """send_lanlan_response checks spoken_delta cap under websocket_lock and never pollutes sync_message_queue."""
+    """send_character_response checks spoken_delta cap under websocket_lock and never pollutes sync_message_queue."""
     import re
     from queue import Queue
 
@@ -899,7 +899,7 @@ async def test_send_lanlan_response_checks_spoken_delta_cap_under_ws_lock_and_ke
     mgr_to_legacy = _SwapWsHarness(ws_capable)
     async with mgr_to_legacy.websocket_lock:
         task_a = asyncio.create_task(
-            mgr_to_legacy.send_lanlan_response(
+            mgr_to_legacy.send_character_response(
                 "Tail text A", False, ui_enabled=True, tts_enabled=False
             )
         )
@@ -920,7 +920,7 @@ async def test_send_lanlan_response_checks_spoken_delta_cap_under_ws_lock_and_ke
     mgr_to_capable = _SwapWsHarness(ws_legacy)
     async with mgr_to_capable.websocket_lock:
         task_b = asyncio.create_task(
-            mgr_to_capable.send_lanlan_response(
+            mgr_to_capable.send_character_response(
                 "Tail text B", False, ui_enabled=True, tts_enabled=False
             )
         )
@@ -948,13 +948,13 @@ def test_callback_render_preserves_full_paths_in_text_mode_when_spoken_brief_mis
         "delivery_mode": "proactive",
     }
     rendered_text = _build_callback_instruction(
-        [cb], lang="en", lanlan_name="Neko", master_name="Master", spoken=False
+        [cb], lang="en", character_name="Neko", master_name="Master", spoken=False
     )
     assert "/home/alice/old/config.toml" in rendered_text
     assert "/home/alice/new/config.toml" in rendered_text
 
     rendered_spoken = _build_callback_instruction(
-        [cb], lang="en", lanlan_name="Neko", master_name="Master", spoken=True
+        [cb], lang="en", character_name="Neko", master_name="Master", spoken=True
     )
     assert "/home/alice/old" not in rendered_spoken
     assert "/home/alice/new" not in rendered_spoken
@@ -965,7 +965,7 @@ def test_callback_render_preserves_full_paths_in_text_mode_when_spoken_brief_mis
         "summary": " ".join(f"item{i}" for i in range(420)),
     }
     rendered_long = _build_callback_instruction(
-        [long_cb], lang="en", lanlan_name="Neko", master_name="Master", spoken=False
+        [long_cb], lang="en", character_name="Neko", master_name="Master", spoken=False
     )
     assert count_tokens(rendered_long) <= TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS + 90
 
@@ -1173,7 +1173,7 @@ def test_call_select_callbacks_within_token_budget_supports_legacy_two_arg_stubs
         _select_callbacks_within_token_budget,
         [cb_a, cb_b],
         1000,
-        lanlan_name="Neko",
+        character_name="Neko",
         master_name="Master",
     )
     assert sel_native == [cb_a, cb_b] and def_native == []
@@ -1183,7 +1183,7 @@ def test_call_select_callbacks_within_token_budget_supports_legacy_two_arg_stubs
         lambda callbacks, budget: (callbacks[:1], list(callbacks[1:])),
         [cb_a, cb_b],
         1000,
-        lanlan_name="Neko",
+        character_name="Neko",
         master_name="Master",
     )
     assert sel_legacy == [cb_a] and def_legacy == [cb_b]
@@ -1191,15 +1191,15 @@ def test_call_select_callbacks_within_token_budget_supports_legacy_two_arg_stubs
     # 3. Partial-kw and **kwargs stubs receive only the keyword arguments they accept.
     seen_partial: dict[str, Any] = {}
 
-    def _partial_stub(callbacks, budget, *, lanlan_name=""):
-        seen_partial["lanlan_name"] = lanlan_name
+    def _partial_stub(callbacks, budget, *, character_name=""):
+        seen_partial["lanlan_name"] = character_name
         return callbacks, []
 
     call_select_callbacks_within_token_budget(
         _partial_stub,
         [cb_a],
         500,
-        lanlan_name="Neko",
+        character_name="Neko",
         master_name="Master",
     )
     assert seen_partial == {"lanlan_name": "Neko"}
@@ -1214,7 +1214,7 @@ def test_call_select_callbacks_within_token_budget_supports_legacy_two_arg_stubs
         _varkw_stub,
         [cb_a],
         500,
-        lanlan_name="Neko",
+        character_name="Neko",
         master_name="Master",
     )
     assert seen_varkw == {"lanlan_name": "Neko", "master_name": "Master"}

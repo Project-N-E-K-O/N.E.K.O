@@ -2253,7 +2253,7 @@
         }
         lastMusicPlayedThroughKey = trackKey;
         lastMusicPlayedThroughAt = now;
-        const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+        const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
         // fire-and-forget：用 async IIFE 包一层，让 getMutationHeaders 能 await
         // 但不阻塞外层调用方（aplayer 'ended' 回调本身不关心后端是否成功）。
         (async () => {
@@ -2267,7 +2267,7 @@
                     method: 'POST',
                     headers: playedHeaders,
                     body: JSON.stringify({
-                        lanlan_name: lanlanName,
+                        lanlan_name: characterName,
                         track: track ? { name: track.name, artist: track.artist, url: track.url } : null
                     })
                 });

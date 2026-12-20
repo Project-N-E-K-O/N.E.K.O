@@ -17,7 +17,7 @@ pytestmark = pytest.mark.unit
 def memory_client(monkeypatch):
     from app.memory_server import locale_state, post_turn, review, routes, runtime
 
-    monkeypatch.setattr(routes, "validate_lanlan_name", lambda n: n)
+    monkeypatch.setattr(routes, "validate_character_name_param", lambda n: n)
     monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda *_a, **_kw: None)
     monkeypatch.setattr(runtime, "_spawn_background_task", lambda coro: coro.close() if hasattr(coro, "close") else None)
     monkeypatch.setattr(

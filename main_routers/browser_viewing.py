@@ -275,7 +275,7 @@ class Viewing:
             return
         self.player = VisiblePlayer(
             self.manager, branch=self.branch, current=self.current, budget=self.budget,
-            cfg=dict(cfg), persona=str(getattr(self.manager, "lanlan_prompt", "") or ""),
+            cfg=dict(cfg), persona=str(getattr(self.manager, "character_prompt", "") or ""),
             character=self.manager.lanlan_name, language=session_language(self.manager),
         )
         await self.send({"kind": "ready"})

@@ -223,7 +223,7 @@ async def test_passive_recall_reads_reflections_once(tmp_path):
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         await mtc.amemory_turn_context(
-            lanlan_name="小天", text="周末又去吃海底捞了", fact_store=fact_store,
+            character_name="小天", text="周末又去吃海底捞了", fact_store=fact_store,
             reflection_engine=reflection_engine, persona_manager=persona_manager,
             config_manager=MagicMock(), budget_ms=1000, language="zh",
         )
@@ -731,7 +731,7 @@ async def test_a_request_left_without_budget_after_waiting_does_not_start(tmp_pa
     loop.call_later(0.18, mtc._release, "小天", running)
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())):
         result = await mtc.amemory_turn_context(
-            lanlan_name="小天", text="海底捞", fact_store=fact_store,
+            character_name="小天", text="海底捞", fact_store=fact_store,
             reflection_engine=reflection_engine, persona_manager=persona_manager,
             config_manager=MagicMock(), budget_ms=300, language="zh",
         )

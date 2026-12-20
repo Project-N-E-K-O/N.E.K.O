@@ -430,7 +430,7 @@ class ToolCallingMixin:
             return str(getattr(self, "current_speech_id", "") or "") != origin_turn_id
 
         raw_result = await self_settings_service.execute_tool_call(
-            lanlan_name=self.lanlan_name,
+            character_name=self.lanlan_name,
             lang=_lang,
             arguments=args_dict,
             raw_user_text=user_text or "",

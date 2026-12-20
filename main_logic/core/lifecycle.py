@@ -779,15 +779,15 @@ class LifecycleMixin:
             logger.warning(f"⚠️ start_session 绑定默认 YUI 音色失败，继续启动会话: {e}")
 
         # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-        master, _, _, self.lanlan_basic_config, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
+        master, _, _, self.character_basic_config, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
         self._check_start_operation()
         # Snapshot the selected role rules at session start, including any authored prompt.
         from utils.config_manager import get_reserved
         name = self.lanlan_name
-        # Prewarming refreshes lanlan_basic_config, but this choice belongs to the entire call.
-        self._session_prompt_version = get_reserved(self.lanlan_basic_config.get(name, {}), "default_prompt_version")
+        # Prewarming refreshes character_basic_config, but this choice belongs to the entire call.
+        self._session_prompt_version = get_reserved(self.character_basic_config.get(name, {}), "default_prompt_version")
         if name in (prompts or {}) and self._session_prompt_version in ("v1", "v2"):
-            self.lanlan_prompt = prompts[name].replace("{LANLAN_NAME}", name).replace("{MASTER_NAME}", master)
+            self.character_prompt = prompts[name].replace("{LANLAN_NAME}", name).replace("{MASTER_NAME}", master)
         settings_voice_id = await self.asettings_voice_over_default(
             self._get_voice_id(), core_config_snapshot,
         )
@@ -980,16 +980,16 @@ class LifecycleMixin:
         """Only retire the exact preparation rejected by the memory server."""
         return SessionRenewalCoordinator.summary_boundary_lost(response, boundary_id)
 
-    async def _wait_queued_memory_writes(self, lanlan_name) -> bool:
+    async def _wait_queued_memory_writes(self, character_name) -> bool:
         """Wait briefly for the connector to drain its queued memory writes."""
         return await LifecycleMixin._ensure_session_renewal_coordinator(self).wait_queued_memory_writes(
-            lanlan_name,
+            character_name,
         )
 
-    async def _start_session_fetch_new_dialog(self, lanlan_name, port):
+    async def _start_session_fetch_new_dialog(self, character_name, port):
         """Independent task: fetch the /new_dialog response."""
         return await LifecycleMixin._ensure_session_renewal_coordinator(self).fetch_new_dialog(
-            lanlan_name,
+            character_name,
             port,
         )
 
@@ -1980,7 +1980,7 @@ class LifecycleMixin:
                 logger.warning(f"⚠️ 热切换准备: 绑定默认 YUI 音色失败，继续准备会话: {e}")
 
             # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-            _, _, _, self.lanlan_basic_config, _, _, _, _, _ = await self._config_manager.aget_character_data()
+            _, _, _, self.character_basic_config, _, _, _, _, _ = await self._config_manager.aget_character_data()
             settings_voice_id = await self.asettings_voice_over_default(
                 self._get_voice_id(), core_config_snapshot,
             )
@@ -2464,7 +2464,7 @@ class LifecycleMixin:
                 _select_callbacks_within_token_budget,
                 _extras + candidates,
                 AGENT_CALLBACK_TOTAL_MAX_TOKENS,
-                lanlan_name=getattr(self, "lanlan_name", "") or "",
+                character_name=getattr(self, "lanlan_name", "") or "",
                 master_name=getattr(self, "master_name", "") or "",
                 # The announcement and passive context are separate provider writes.
                 plugin_guidance_split_at=len(_extras),
@@ -2483,7 +2483,7 @@ class LifecycleMixin:
                 rendered = _build_callback_instruction(
                     selected,
                     lang=_lang,
-                    lanlan_name=getattr(self, "lanlan_name", "") or "",
+                    character_name=getattr(self, "lanlan_name", "") or "",
                     master_name=getattr(self, "master_name", "") or "",
                     passive=True,
                     spoken=self._swap_prime_spoken_delivery(),
@@ -2558,7 +2558,7 @@ class LifecycleMixin:
             return _build_callback_instruction(
                 views,
                 lang=_lang,
-                lanlan_name=getattr(self, "lanlan_name", "") or "",
+                character_name=getattr(self, "lanlan_name", "") or "",
                 master_name=getattr(self, "master_name", "") or "",
                 passive=True,
                 spoken=waking_session is not None or self._swap_prime_spoken_delivery(),
@@ -2909,7 +2909,7 @@ class LifecycleMixin:
                     _select_callbacks_within_token_budget,
                     list(self.pending_extra_replies),
                     AGENT_CALLBACK_TOTAL_MAX_TOKENS,
-                    lanlan_name=getattr(self, "lanlan_name", "") or "",
+                    character_name=getattr(self, "lanlan_name", "") or "",
                     master_name=getattr(self, "master_name", "") or "",
                 )
                 # Pull-model staleness guard (same contract as the voice/text
@@ -2952,7 +2952,7 @@ class LifecycleMixin:
                 final_prime_text += _render_pending_extra_replies_by_origin(
                     _selected,
                     lang=_lang,
-                    lanlan_name=self.lanlan_name,
+                    character_name=self.lanlan_name,
                     master_name=self.master_name,
                     spoken=self._swap_prime_spoken_delivery(),
                 )

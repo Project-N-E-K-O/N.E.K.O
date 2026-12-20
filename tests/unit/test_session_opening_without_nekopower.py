@@ -49,7 +49,7 @@ class _Session(NotifyMixin):
     def __init__(self, flags, user_language="zh-CN"):
         self.user_language = user_language
         self.lanlan_name = NAME
-        self.lanlan_prompt = PERSONA
+        self.character_prompt = PERSONA
         self.agent_flags = dict(flags)
 
 

@@ -34,7 +34,7 @@ from utils.language_utils import normalize_language_code, get_global_language_fu
 from utils.logger_config import get_module_logger
 
 
-# Sentinel for `send_lanlan_response(request_id=...)` so we can tell apart
+# Sentinel for `send_character_response(request_id=...)` so we can tell apart
 # "caller didn't pass it (use shared field as fallback)" from "caller
 # explicitly passed None to mean 'no request id'". A normal default of
 # None collapses both into the same code path and would let recovery /
@@ -222,7 +222,7 @@ _proactive_turn_end_kind: contextvars.ContextVar[str | None] = contextvars.Conte
 # current proactive task.  ``prompt_ephemeral`` accumulates model output before
 # awaiting its delta callback, so its final committed text can contain a suffix
 # that was dropped after user preemption.  The per-task list lets the greeting
-# flow persist only chunks that ``send_lanlan_response`` actually published.
+# flow persist only chunks that ``send_character_response`` actually published.
 _proactive_published_text_chunks: contextvars.ContextVar[list[str] | None] = (
     contextvars.ContextVar('_proactive_published_text_chunks', default=None)
 )

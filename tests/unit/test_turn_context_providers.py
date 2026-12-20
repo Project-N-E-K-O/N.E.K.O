@@ -109,7 +109,7 @@ async def test_a_provider_past_the_budget_is_dropped_without_delaying_the_turn(m
     monkeypatch.setattr(tc, "_post_json", fake_post)
     started = time.monotonic()
     job = tc.start_turn_context(
-        port=1, lanlan_name="L", text="芙宁娜是谁", language="zh",
+        port=1, character_name="L", text="芙宁娜是谁", language="zh",
         exclude_card_ids=["pack/old"], knowledge_available=True,
         session_started_at=None, settings_loader=_settings(),
     )
@@ -133,7 +133,7 @@ async def test_switched_off_memory_and_absent_knowledge_send_nothing(monkeypatch
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
     job = tc.start_turn_context(
-        port=1, lanlan_name="L", text="你好", language="zh",
+        port=1, character_name="L", text="你好", language="zh",
         knowledge_available=False, session_started_at=None, settings_loader=_settings(False),
     )
     assert set(job.tasks) == {"memory"}
@@ -150,7 +150,7 @@ def test_long_text_is_cut_and_empty_text_starts_nothing(monkeypatch):
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
     assert tc.start_turn_context(
-        port=1, lanlan_name="L", text="   ", language="zh",
+        port=1, character_name="L", text="   ", language="zh",
         knowledge_available=True, session_started_at=None, settings_loader=_settings(),
     ) is None
 
@@ -219,14 +219,14 @@ async def test_a_superseded_turn_drops_what_came_back(monkeypatch):
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
     job = tc.start_turn_context(
-        port=1, lanlan_name="L", text="海底捞", language="zh",
+        port=1, character_name="L", text="海底捞", language="zh",
         knowledge_available=True, session_started_at=None, settings_loader=_settings(),
     )
     manager = _Manager(session=None)
     assert await manager._collect_turn_context(job, still_current=lambda: False) is None
 
     job = tc.start_turn_context(
-        port=1, lanlan_name="L", text="海底捞", language="zh",
+        port=1, character_name="L", text="海底捞", language="zh",
         knowledge_available=True, session_started_at=None, settings_loader=_settings(),
     )
     context = await manager._collect_turn_context(job, still_current=lambda: True)

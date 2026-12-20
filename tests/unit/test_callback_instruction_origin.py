@@ -68,7 +68,7 @@ def _build(callbacks, *, passive: bool = False):
     return _build_callback_instruction(
         callbacks,
         lang="zh",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         master_name="主人",
         passive=passive,
     )
@@ -393,7 +393,7 @@ def _render_swap(entries):
     return _render_pending_extra_replies_by_origin(
         entries,
         lang="zh",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         master_name="主人",
     )
 

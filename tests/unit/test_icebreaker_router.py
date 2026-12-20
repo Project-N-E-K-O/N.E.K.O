@@ -658,7 +658,7 @@ async def test_icebreaker_context_memory_cache_uses_existing_cache_endpoint(monk
 
     async def fake_post_memory_server(
         endpoint,
-        lanlan_name,
+        character_name,
         payload,
         *,
         timeout_s,
@@ -667,7 +667,7 @@ async def test_icebreaker_context_memory_cache_uses_existing_cache_endpoint(monk
     ):
         calls.append({
             "endpoint": endpoint,
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "payload": payload,
             "timeout_s": timeout_s,
             "language": language,
@@ -680,7 +680,7 @@ async def test_icebreaker_context_memory_cache_uses_existing_cache_endpoint(monk
     monkeypatch.setattr(cross_server, "_post_memory_server", fake_post_memory_server)
 
     ok, err = await icebreaker_router._cache_icebreaker_context_memory(
-        lanlan_name="Lan",
+        character_name="Lan",
         role="user",
         text="可以，多陪一会儿",
         language="zh-TW",

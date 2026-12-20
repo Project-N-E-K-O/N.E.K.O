@@ -225,17 +225,17 @@ function ensureReservedFieldsLoaded() {
     return _reservedFieldsReady || Promise.resolve();
 }
 
-function createVoiceConfigSwitchOpId(lanlanName) {
-    return 'voice-config-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '-' + (lanlanName || 'current');
+function createVoiceConfigSwitchOpId(characterName) {
+    return 'voice-config-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '-' + (characterName || 'current');
 }
 
-function notifyVoiceConfigSwitching(lanlanName, active, opId) {
+function notifyVoiceConfigSwitching(characterName, active, opId) {
     const payload = {
         action: 'voice_config_switching',
         type: 'voice_config_switching',
         active: !!active,
         op_id: opId || '',
-        lanlan_name: lanlanName || '',
+        lanlan_name: characterName || '',
         timestamp: Date.now()
     };
 

@@ -442,7 +442,7 @@ async def test_delivery_forwards_the_round_epoch_to_staging():
     )
 
     await delivery._commit_proactive_delivery(
-        mgr=mgr, proactive_sid="s", lanlan_name="test", response_text="你这屏幕上的图好好看～",
+        mgr=mgr, proactive_sid="s", character_name="test", response_text="你这屏幕上的图好好看～",
         source_tag="CHAT", active_channels=["vision"], selected_web_link=None,
         selected_music_link=None, selected_meme_link=None, music_content=None,
         is_music_used=False, is_playing_music=False, music_cooldown=False,

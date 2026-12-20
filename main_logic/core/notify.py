@@ -243,7 +243,7 @@ class NotifyMixin:
                         "role": roles.get(i['role'], "system"),
                         "content": i['text'],
                         # Proactive deliveries are cached as their own
-                        # entries (send_lanlan_response); keep them apart.
+                        # entries (send_character_response); keep them apart.
                         "additional_kwargs": {"dialog_source": i['source']}
                         if i.get('source') else {},
                     }
@@ -337,7 +337,7 @@ class NotifyMixin:
             # the task tools' receipts.
             head = (
                 _loc(SESSION_INIT_PROMPT_AGENT, _lang).format(name=self.lanlan_name)
-                + self.lanlan_prompt
+                + self.character_prompt
             )
         else:
             # With the NekoPower master switch off there is no task tool and no
@@ -347,7 +347,7 @@ class NotifyMixin:
             head = (
                 _loc(SESSION_INIT_PROMPT, _lang).format(name=self.lanlan_name)
                 + _loc(SESSION_INIT_NO_NEKOPOWER, _lang)
-                + self.lanlan_prompt
+                + self.character_prompt
             )
         # Running tasks, bans and recent topics: the tasks come back empty
         # when the agent server does not answer in time, bans are listed by
@@ -358,7 +358,7 @@ class NotifyMixin:
             volatile += active_tasks_prompt
 
         # Record/query key: empty lanlan_name uses default, matching sinks
-        # that write directives to default buckets for empty/default lanlan;
+        # that write directives to default buckets for empty/default character;
         # readers need the same key or user bans never arrive.
         # system prompt，codex P2）。
         _directives_key = self.lanlan_name or "default"
@@ -502,7 +502,7 @@ class NotifyMixin:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] manager unavailable: %s", exc)
             return
-        # Match _build_initial_prompt keys: sinks map empty/default lanlan
+        # Match _build_initial_prompt keys: sinks map empty/default character
         # to default buckets.
         key = self.lanlan_name or "default"
         try:

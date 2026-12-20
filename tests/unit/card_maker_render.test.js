@@ -254,13 +254,13 @@ test('does not clear a newer model context when an older save completes', async 
             }
         };
     })()`;
-    const window = { _modelManagerLanlanName: 'A' };
+    const window = { _modelManagerCharacterName: 'A' };
     const api = vm.runInNewContext(source, { window });
     const oldSave = api.capture();
-    window._modelManagerLanlanName = 'B';
+    window._modelManagerCharacterName = 'B';
     assert.equal(oldSave.characterName, 'A', 'a pending save keeps the role that initiated it');
     assert.equal(api.capture().characterName, 'B');
-    window._modelManagerLanlanName = 'A';
+    window._modelManagerCharacterName = 'A';
     let unsaved = true;
     const oldSaveCompletion = Promise.resolve().then(() => {
         if (api.isCurrent(oldSave)) unsaved = false;

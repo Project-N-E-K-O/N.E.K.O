@@ -183,7 +183,7 @@ def _device_bound_to_other_account() -> bool:
     )
 
 
-def _enumerate_lanlan_dirs(memory_dir: Path) -> list[Path]:
+def _enumerate_character_dirs(memory_dir: Path) -> list[Path]:
     """Return character directories under ``memory/``."""
     if not memory_dir.exists():
         return []
@@ -263,7 +263,7 @@ async def _ensure_client_registered(
 async def _post_facts_batch(
     base_url: str,
     client_id: str,
-    lanlan_name: str,
+    character_name: str,
     batch: list[dict],
 ) -> tuple[bool, dict | None]:
     url = f"{base_url}/api/facts/sync"
@@ -272,7 +272,7 @@ async def _post_facts_batch(
         "Content-Type": "application/json",
         # Add Authorization here when M3+ passes the NEKO-PC JWT over IPC.
     }
-    payload = {"lanlan_name": lanlan_name, "facts": batch}
+    payload = {"lanlan_name": character_name, "facts": batch}
     try:
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC) as client:
             r = await client.post(url, headers=headers, json=payload)
@@ -295,14 +295,14 @@ async def _post_facts_batch(
     return True, response_payload if isinstance(response_payload, dict) else None
 
 
-async def _sync_one_lanlan(
+async def _sync_one_character(
     memory_dir: Path,
-    lanlan_dir: Path,
+    character_dir: Path,
     client_id: str,
     base_url: str,
 ) -> None:
     """Sync one character directory."""
-    facts_path = lanlan_dir / "facts.json"
+    facts_path = character_dir / "facts.json"
     if not facts_path.exists():
         return
 
@@ -313,7 +313,7 @@ async def _sync_one_lanlan(
         logger.warning("facts_sync: %s is not a list, skipping", facts_path)
         return
 
-    state_path = lanlan_dir / "facts_sync_state.json"
+    state_path = character_dir / "facts_sync_state.json"
     state = await asyncio.to_thread(
         _read_json, state_path, {"synced": [], "failed_counts": {}},
     )
@@ -326,13 +326,13 @@ async def _sync_one_lanlan(
     if not candidates:
         return
 
-    lanlan_name = lanlan_dir.name
+    character_name = character_dir.name
     logger.info(
         "facts_sync: %s — %d facts to push (already synced %d)",
-        lanlan_name, len(candidates), len(synced_set),
+        character_name, len(candidates), len(synced_set),
     )
 
-    pending_path = lanlan_dir / "facts_sync_pending.jsonl"
+    pending_path = character_dir / "facts_sync_pending.jsonl"
 
     # Split into batches.
     for i in range(0, len(candidates), BATCH_SIZE):
@@ -343,7 +343,7 @@ async def _sync_one_lanlan(
             if await asyncio.to_thread(_device_bound_to_other_account):
                 logger.info("facts_sync: device bound to another account; holding remaining facts")
                 break
-            ok, _resp = await _post_facts_batch(base_url, client_id, lanlan_name, batch)
+            ok, _resp = await _post_facts_batch(base_url, client_id, character_name, batch)
         if ok:
             for f in batch:
                 synced_set.add(f["fact_hash"])
@@ -411,11 +411,11 @@ async def _sweep_once() -> None:
         logger.warning("facts_sync: get memory_dir failed: %s", exc)
         return
 
-    for lanlan_dir in _enumerate_lanlan_dirs(memory_dir):
+    for character_dir in _enumerate_character_dirs(memory_dir):
         try:
-            await _sync_one_lanlan(memory_dir, lanlan_dir, client_id, base_url)
+            await _sync_one_character(memory_dir, character_dir, client_id, base_url)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("facts_sync: sweep %s failed: %s", lanlan_dir, exc)
+            logger.warning("facts_sync: sweep %s failed: %s", character_dir, exc)
 
 
 async def start_facts_sync_worker() -> None:

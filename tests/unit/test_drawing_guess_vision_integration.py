@@ -49,7 +49,7 @@ def shared_service(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "utils.game_vision", SimpleNamespace(analyze_game_vision=analyze))
     monkeypatch.setattr(game_router, "_get_character_info", lambda name: {
-        "lanlan_name": name, "master_name": "player", "lanlan_prompt": "A warm companion.",
+        "lanlan_name": name, "master_name": "player", "character_prompt": "A warm companion.",
     })
     return calls
 
@@ -127,7 +127,7 @@ async def test_guess_snapshot_keeps_original_round_fence(monkeypatch, shared_ser
     sys.modules["utils.game_vision"].analyze_game_vision = retire
     monkeypatch.setattr(game, "_generate_text_context_guess", forbid_fallback)
     with pytest.raises(asyncio.CancelledError):
-        await game._run_drawing_guess_vision_turn(session=session, locale="en", lanlan_name="YUI",
+        await game._run_drawing_guess_vision_turn(session=session, locale="en", character_name="YUI",
                                                  image_data_url=canvas_image(), user_hint="")
     assert "ai_score" not in session and "ai_guess_attempts" not in session
 

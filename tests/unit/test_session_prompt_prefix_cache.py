@@ -119,7 +119,7 @@ class _Owner(NotifyMixin):
     def __init__(self) -> None:
         self.user_language = "en"
         self.lanlan_name = NAME
-        self.lanlan_prompt = CARD
+        self.character_prompt = CARD
 
     def _is_agent_enabled(self) -> bool:
         return True

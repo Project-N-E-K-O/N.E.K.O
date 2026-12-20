@@ -786,7 +786,7 @@ class TurnMixin:
             if tts_cutover:
                 extra_send_kwargs["tts_cutover"] = True
 
-            publish_result = await self.send_lanlan_response(
+            publish_result = await self.send_character_response(
                 text,
                 is_first_chunk,
                 turn_id=input_sid,
@@ -808,7 +808,7 @@ class TurnMixin:
         tts_accepted = False
         if self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
-                # ``send_lanlan_response`` may await the WebSocket after its
+                # ``send_character_response`` may await the WebSocket after its
                 # synchronous UI publish.  Recheck before the TTS write so an
                 # intervening turn cannot inherit another reply's audio.
                 if self.current_speech_id != input_sid or (publish_if is not None and not publish_if()):
@@ -1119,7 +1119,7 @@ class TurnMixin:
             return
         # Activity tracker flush: proactive speech counts too. Mirror _emit_turn_end
         # so seconds_since_ai_msg treats active/passive replies equally. Proactive text
-        # passed send_lanlan_response via finish_proactive_delivery,
+        # passed send_character_response via finish_proactive_delivery,
         # already accumulating _current_ai_turn_text.
         self._flush_ai_turn_text_to_tracker(turn_type="proactive_reply")
         if self.use_tts and self.tts_thread and self.tts_thread.is_alive():
@@ -1762,7 +1762,7 @@ class TurnMixin:
                     )
 
                 # Freeze this recovery's turn/speech-id snapshot; all later
-                # send_lanlan_response /feed_tts_chunk use local values,
+                # send_character_response /feed_tts_chunk use local values,
                 # never reread shared fields. Users submitting immediately after response_discarded
                 # rotate current_speech_id; otherwise recovered text/audio would
                 # carry new-round turn_ids, mixing recovery with new turns
@@ -1778,13 +1778,13 @@ class TurnMixin:
                     recovery_turn_id = self.current_speech_id
 
                 async def _track_recovery_ai_turn_text() -> None:
-                    # send_lanlan_response tracks AI text synchronously before any internal await.
+                    # send_character_response tracks AI text synchronously before any internal await.
                     # If A yields ownership to B during that await, text already entered shared
                     # buffers, but A breaks without _emit_turn_end flushing, leaving
                     # residue attributed to B. Recovery therefore disables send tracking,
                     # accounting here synchronously next to _emit_turn_end,
                     # without an await that can lose ownership.
-                    # Match send_lanlan_response text handling by stripping emotion tags.
+                    # Match send_character_response text handling by stripping emotion tags.
                     if not self._current_ai_turn_text:
                         self._current_ai_turn_started_at = time.time()
                         self._current_ai_turn_reply_owner = reply_turn
@@ -1818,9 +1818,9 @@ class TurnMixin:
                 # One omission leaks old text/audio/turn-end into new turns.
                 recovery_steps = [
                     # Display text with explicit active_request_id snapshot,
-                    # preventing send_lanlan_response shared-field rereads from retrieving new ids
+                    # preventing send_character_response shared-field rereads from retrieving new ids
                     # and mixing frontend rollback bindings.
-                    lambda: self.send_lanlan_response(
+                    lambda: self.send_character_response(
                         body_text,
                         is_first_chunk=True,
                         turn_id=recovery_turn_id,
@@ -2732,7 +2732,7 @@ class TurnMixin:
         """Output transcription callback: handles text display and TTS (for voice mode).
 
         The turn this chunk belongs to is read ONCE, before the first await,
-        and carried from there — never re-read afterwards. ``send_lanlan_response``
+        and carried from there — never re-read afterwards. ``send_character_response``
         suspends on the frontend WebSocket, and a user turn starting during that
         suspension takes ``current_speech_id`` with it (#2612): re-reading the
         field on the way out would queue a dead turn's tail under the successor's
@@ -2760,7 +2760,7 @@ class TurnMixin:
         # read both before the first await and reuse afterward.
         turn_sid = expected_sid if expected_sid is not None else self.current_speech_id
         # Always display text, with or without TTS.
-        publish_result = await self.send_lanlan_response(
+        publish_result = await self.send_character_response(
             text,
             is_first_chunk,
             turn_id=turn_sid,
@@ -2779,7 +2779,7 @@ class TurnMixin:
         # With configured TTS, send text to its queue/cache.
         if self.use_tts:
             async with self.tts_cache_lock:
-                # send_lanlan_response may block on frontend WebSockets. Recheck ownership
+                # send_character_response may block on frontend WebSockets. Recheck ownership
                 # before writing TTS: if users started new rounds, this text belongs to dead
                 # turns and must not enqueue under new sid as new speech.
                 if self.current_speech_id != turn_sid:
@@ -2809,7 +2809,7 @@ class TurnMixin:
                     ):
                         self._respawn_tts_worker()
 
-    async def send_lanlan_response(
+    async def send_character_response(
         self,
         text: str,
         is_first_chunk: bool = False,
@@ -2894,7 +2894,7 @@ class TurnMixin:
         # Always write sync_message_queue/message_cache regardless of WS success,
         # preserving assistant content in cross_server history after disconnects.
         if is_first_chunk:
-            logger.debug("[%s] send_lanlan_response: first chunk (len=%d)", self.lanlan_name, len(text_clean))
+            logger.debug("[%s] send_character_response: first chunk (len=%d)", self.lanlan_name, len(text_clean))
             # First visible content of the turn → the model has finished its
             # (hidden) Focused thinking, so drop the thinking-dots bubble. Idempotent,
             # so this is a no-op on regular / proactive turns that never lit it.
@@ -3032,7 +3032,7 @@ class TurnMixin:
         # [DIAG] Blank chat after character switching: log only first chunks, avoiding streaming spam.
         if is_first_chunk:
             logger.info(
-                "[%s] send_lanlan_response first=%s len=%d ws_state=%s",
+                "[%s] send_character_response first=%s len=%d ws_state=%s",
                 self.lanlan_name, is_first_chunk, len(text_clean),
                 getattr(self.websocket, 'client_state', None),
             )
@@ -3132,7 +3132,7 @@ class TurnMixin:
     ) -> dict:
         """Push an external-controller assistant line into the chat bubble.
 
-        Reuses the ordinary :meth:`send_lanlan_response` path with
+        Reuses the ordinary :meth:`send_character_response` path with
         ``track_ai_turn=False`` and ``cache_for_new_session=False`` so
         the line shows on frontend + sync stream as an AIMessage but
         doesn't pollute activity-tracker / hot-swap caches.
@@ -3142,7 +3142,7 @@ class TurnMixin:
             return {"ok": False, "reason": "missing_line", "mirrored": False}
 
         effective_turn_id = turn_id or request_id or str(uuid4())
-        await self.send_lanlan_response(
+        await self.send_character_response(
             clean,
             is_first_chunk=True,
             turn_id=effective_turn_id,
@@ -3564,7 +3564,7 @@ class TurnMixin:
         if guarded and not may_publish():
             return preempted()
         if mirror_text:
-            sent = await self.send_lanlan_response(
+            sent = await self.send_character_response(
                 clean,
                 is_first_chunk=True,
                 turn_id=turn_id,

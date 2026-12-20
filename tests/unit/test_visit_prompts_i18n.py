@@ -512,7 +512,7 @@ def test_build_visit_instructions_signature_takes_persona_not_card():
 
 def test_module_never_references_the_raw_character_card_map():
     source = _MODULE_PATH.read_text(encoding="utf-8")
-    assert "lanlan_prompt_map" not in source
+    assert "character_prompt_map" not in source
     assert "raw_card" not in source
     tree = ast.parse(source)
     imported = {
@@ -521,7 +521,7 @@ def test_module_never_references_the_raw_character_card_map():
         if isinstance(node, (ast.Import, ast.ImportFrom))
         for alias in node.names
     }
-    assert "lanlan_prompt_map" not in imported
+    assert "character_prompt_map" not in imported
 
 
 @pytest.mark.parametrize("lang", LOCALES)

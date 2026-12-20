@@ -421,7 +421,7 @@ async def test_topic_pool_passes_chat_language_to_delivery_prepare(monkeypatch):
     async def fake_derive(**kwargs):
         return "代步车 小改件"
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.set()
         return True
 
@@ -470,7 +470,7 @@ async def test_topic_pool_heartbeat_language_does_not_override_character_languag
     async def fake_derive(**kwargs):
         return "代步车 小改件"
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.set()
         return True
 
@@ -627,7 +627,7 @@ async def test_topic_pool_keeps_prepared_material_when_new_turn_arrives_during_p
             out.append(item)
         return out
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["material_hint"]["summary"])
         return True
 
@@ -673,7 +673,7 @@ async def test_topic_pool_does_not_wait_for_new_turn_before_delivery_prepare(mon
     async def fake_deepen(self, name, material, lang):
         deep_calls.append(material["interest"])
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -707,7 +707,7 @@ async def test_topic_pool_preserves_post_candidate_signals_after_delivery():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -768,7 +768,7 @@ async def test_topic_pool_waits_for_delivery_gate_before_deep_prepare(monkeypatc
         deep_calls.append(material["interest"])
         material["material_hint"] = {"summary": "prepared"}
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -805,7 +805,7 @@ async def test_topic_pool_release_predicate_ignores_new_turns_during_delivery():
     async def fake_analyzer(*, lang, **kwargs):
         return [{"interest": "排队投递时不再受 quiet gate 影响", "relevance": 90}]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         release_available = material["_topic_release_available"]
         release_checks.append(release_available())
         pool.note_user_message("妮可", "trigger 已交给投递队列后又来了新 turn", lang="zh-CN")
@@ -843,7 +843,7 @@ async def test_topic_pool_release_predicate_skips_manager_release_after_claim():
         calls.append(include_manager_release)
         return True
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         release_checks.append(material["_topic_release_available"]())
         return False
 
@@ -877,7 +877,7 @@ async def test_topic_pool_release_predicate_reruns_legacy_delivery_gate():
         calls.append(name)
         return gate["open"]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         gate["open"] = False
         release_checks.append(material["_topic_release_available"]())
         return False
@@ -990,7 +990,7 @@ async def test_topic_pool_restored_signals_respect_persisted_used_history(tmp_pa
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -1077,7 +1077,7 @@ async def test_topic_pool_clears_durable_signals_after_successful_delivery(tmp_p
     async def fake_analyzer(*, lang, global_signals):
         return [{"interest": "投递后应清理的话题", "relevance": 90}]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.set()
         return True
 
@@ -1137,8 +1137,8 @@ async def test_topic_pool_process_ready_scopes_to_requested_character():
     pool.note_user_message("兰兰", "兰兰自己的可分析话题")
     now = time.time() + 120
 
-    await pool.process_ready_topics(lanlan_name="妮可", now=now, lang="zh-CN")
-    await pool.process_ready_topics(lanlan_name="妮可", now=now + 20, lang="zh-CN")
+    await pool.process_ready_topics(character_name="妮可", now=now, lang="zh-CN")
+    await pool.process_ready_topics(character_name="妮可", now=now + 20, lang="zh-CN")
 
     assert len(calls) == 1
     assert "妮可自己的可分析话题" in calls[0]
@@ -1163,7 +1163,7 @@ async def test_topic_pool_under_ready_signals_do_not_drop_pending_material():
     assert pool.get_ready_materials("妮可")[0]["interest"] == "已经准备好的旧话题"
 
     pool.note_ai_message("妮可", "我先帮你把这个问题放在一边")
-    await pool.process_ready_topics(lanlan_name="妮可", now=time.time() + 60, lang="zh-CN")
+    await pool.process_ready_topics(character_name="妮可", now=time.time() + 60, lang="zh-CN")
 
     assert pool.get_ready_materials("妮可")[0]["interest"] == "已经准备好的旧话题"
 
@@ -1187,7 +1187,7 @@ async def test_topic_pool_processes_requested_character_while_privacy_is_enabled
     assert last_turn_at is not None
 
     await pool.process_ready_topics(
-        lanlan_name="妮可",
+        character_name="妮可",
         now=last_turn_at + 61,
         lang="zh-CN",
     )
@@ -1206,8 +1206,8 @@ async def test_activity_tracker_privacy_purge_noops_for_topic_pool(monkeypatch):
         def purge_all_accumulated_signals(self):
             calls.append("all")
 
-        def purge_accumulated_signals(self, lanlan_name):
-            calls.append(lanlan_name)
+        def purge_accumulated_signals(self, character_name):
+            calls.append(character_name)
 
     monkeypatch.setattr(
         "main_logic.topic.pipeline.get_topic_hook_pool",
@@ -1230,8 +1230,8 @@ async def test_activity_tracker_private_tick_purge_noops_for_topic_pool(monkeypa
         def purge_all_accumulated_signals(self):
             calls.append("all")
 
-        def purge_accumulated_signals(self, lanlan_name):
-            calls.append(lanlan_name)
+        def purge_accumulated_signals(self, character_name):
+            calls.append(character_name)
 
     monkeypatch.setattr(
         "main_logic.topic.pipeline.get_topic_hook_pool",
@@ -1446,8 +1446,8 @@ async def test_topic_pool_triggers_ready_hook_without_quiet_window():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
-        delivered.append((lanlan_name, material["interest"], lang))
+    async def fake_trigger(*, character_name, material, lang):
+        delivered.append((character_name, material["interest"], lang))
         return True
 
     pool = TopicHookPool(
@@ -1481,8 +1481,8 @@ async def test_topic_pool_delivers_existing_pending_material_when_gate_opens():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
-        delivered.append((lanlan_name, material["interest"], lang))
+    async def fake_trigger(*, character_name, material, lang):
+        delivered.append((character_name, material["interest"], lang))
         return True
 
     pool = TopicHookPool(
@@ -1520,7 +1520,7 @@ async def test_topic_pool_redacted_turn_timestamp_does_not_quiet_pending_deliver
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -1559,7 +1559,7 @@ async def test_topic_pool_triggers_highest_relevance_material_first():
             },
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -1595,8 +1595,8 @@ async def test_topic_pool_keeps_material_pending_when_delivery_defers():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
-        attempts.append((lanlan_name, material["interest"], lang))
+    async def fake_trigger(*, character_name, material, lang):
+        attempts.append((character_name, material["interest"], lang))
         first_attempt.set()
         return False
 
@@ -1632,8 +1632,8 @@ async def test_topic_pool_retries_pending_material_after_delivery_defers():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
-        attempts.append((lanlan_name, material["interest"], lang))
+    async def fake_trigger(*, character_name, material, lang):
+        attempts.append((character_name, material["interest"], lang))
         if len(attempts) >= 2:
             retried.set()
             return True
@@ -1679,7 +1679,7 @@ async def test_topic_pool_backoff_when_delivery_defers_with_open_window():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         attempts.append(time.time())
         if len(attempts) == 1:
             first_attempt.set()
@@ -1722,8 +1722,8 @@ async def test_topic_pool_retries_pending_material_after_trigger_exception():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
-        attempts.append((lanlan_name, material["interest"], lang))
+    async def fake_trigger(*, character_name, material, lang):
+        attempts.append((character_name, material["interest"], lang))
         if len(attempts) == 1:
             raise RuntimeError("delivery temporarily unavailable")
         retried.set()
@@ -1769,8 +1769,8 @@ async def test_topic_pool_does_not_cancel_current_trigger_when_ai_turn_is_record
 
     pool = None
 
-    async def fake_trigger(*, lanlan_name, material, lang):
-        pool.note_ai_message(lanlan_name, "我刚刚把这个话题自然说出来了", lang=lang)
+    async def fake_trigger(*, character_name, material, lang):
+        pool.note_ai_message(character_name, "我刚刚把这个话题自然说出来了", lang=lang)
         await asyncio.sleep(0)
         triggered.set()
         return True
@@ -1811,7 +1811,7 @@ async def test_topic_pool_keeps_pending_delivery_when_chat_continues():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -1857,7 +1857,7 @@ async def test_topic_pool_limits_daily_topic_triggers_to_two():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -2128,7 +2128,7 @@ async def test_topic_pool_does_not_trigger_second_topic_immediately_after_first(
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -2205,7 +2205,7 @@ async def test_topic_pool_suppresses_same_topic_after_it_was_used_recently():
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -2257,7 +2257,7 @@ async def test_topic_pool_suppresses_same_topic_across_calendar_day_within_48h(m
             }
         ]
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -2340,7 +2340,7 @@ async def test_trigger_keeps_prepared_material_when_privacy_toggles_on_during_de
         privacy["on"] = True
         material["material_hint"] = {"summary": "prepared during privacy"}
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         delivered.append(material["interest"])
         return True
 
@@ -3336,7 +3336,7 @@ async def test_run_trigger_rechecks_usage_gates_after_deepen_when_clock_catches_
     retry_calls = []
     delay_calls = []
 
-    async def fake_trigger(*, lanlan_name, material, lang):
+    async def fake_trigger(*, character_name, material, lang):
         triggered.append(material["interest"])
         return True
 

@@ -843,7 +843,7 @@ def test_idle_cat1_compact_mirror_ignores_pet_window_local_events():
         ignore_block,
         maxsplit=1,
     )[1]
-    assert re.search(r"(?:window|win)\.__LANLAN_IS_ELECTRON_PET__", ignore_block)
+    assert re.search(r"(?:window|win)\.__NEKO_IS_ELECTRON_PET__", ignore_block)
     assert "detail.via === 'local'" in ignore_block
     assert "detail.source === 'pet-window'" in ignore_block
 
@@ -1047,13 +1047,13 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
 
     mobile_compact_block = css_block(
         styles,
-        'body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {',
-        'body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell #react-chat-window-root',
+        'body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {',
+        'body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell #react-chat-window-root',
     )
     mobile_compact_overflow_block = css_block(
         styles,
-        'body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root,',
-        'body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell .app-shell',
+        'body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root,',
+        'body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell .app-shell',
     )
     metrics_block = script.split("function getCompactSurfaceMetrics()", 1)[1].split(
         "function clampCompactSurfacePosition(left, top, metrics)",
@@ -1078,8 +1078,8 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     assert "getCompactSurfaceResizeViewportGutter" in resize_source
     assert "maxAvailableWidth - viewportGutter" in resize_source
     assert "window.innerWidth <= 768" in resize_source
-    assert "lanlan-pet-mode" in resize_source
-    assert "__LANLAN_IS_ELECTRON_PET__" in resize_source
+    assert "neko-pet-mode" in resize_source
+    assert "__NEKO_IS_ELECTRON_PET__" in resize_source
     assert "COMPACT_SURFACE_MOBILE_MIN_WIDTH = 180" in script
     assert "COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER" in script
     assert "COMPACT_SURFACE_RESIZE_MAX_WIDTH" in mobile_width_bounds_block
@@ -2362,7 +2362,7 @@ def test_compact_minimize_does_not_replay_full_shell_collapse_animation():
     assert "(transitionOptions.skipShellCollapseAnimation === true || isSameWindowHost())" in set_mode_block
     assert "&& previousMode === 'compact'" in set_mode_block
     # 小球由本页画的只有网页和同窗的桌面聊天页；桌面 Pet 页不画
-    assert "var pageMinimizedBall = usesPageBall() && !window.__LANLAN_IS_ELECTRON_PET__;" in set_mode_block
+    assert "var pageMinimizedBall = usesPageBall() && !window.__NEKO_IS_ELECTRON_PET__;" in set_mode_block
     assert "&& pageMinimizedBall" in set_mode_block
     assert "setMinimized(nextMinimized, { skipShellCollapseAnimation: true });" in set_mode_block
     assert "setMinimized(nextMinimized);" in set_mode_block
@@ -2391,7 +2391,7 @@ def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     assert "previousMinimized" in set_mode_block
     assert "normalized === 'compact'" in set_mode_block
     assert "!isElectronChatWindow()" in set_mode_block
-    assert "!window.__LANLAN_IS_ELECTRON_PET__" in set_mode_block
+    assert "!window.__NEKO_IS_ELECTRON_PET__" in set_mode_block
     assert "setMinimized(nextMinimized, { skipShellExpandAnimation: true });" in set_mode_block
     assert "setMinimized(nextMinimized);" in set_mode_block
 

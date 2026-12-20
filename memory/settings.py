@@ -50,24 +50,24 @@ class ImportantSettingsManager:
 
     def load_settings(self):
         # It is important to update the settings with the latest character on-disk files
-        _, _, master_basic_config, lanlan_basic_config, name_mapping, _, _, setting_store, _ = self._config_manager.get_character_data()
+        _, _, master_basic_config, character_basic_config, name_mapping, _, _, setting_store, _ = self._config_manager.get_character_data()
         self.settings_file = setting_store
         self.master_basic_config = master_basic_config
-        self.lanlan_basic_config = lanlan_basic_config
+        self.character_basic_config = character_basic_config
         self.name_mapping = name_mapping
 
         for i in self.settings_file:
             try:
                 # Reserved character-profile fields are excluded from memory extraction
                 for reserved_field in self._excluded_profile_fields:
-                    self.lanlan_basic_config[i].pop(reserved_field, None)
+                    self.character_basic_config[i].pop(reserved_field, None)
                 with open(self.settings_file[i], 'r', encoding='utf-8') as f:
                     self.settings[i] = json.load(f)
             except (FileNotFoundError, json.JSONDecodeError):
                 self.settings[i] = {i: {}, self.name_mapping['human']: {}}
 
-    def get_settings(self, lanlan_name):
+    def get_settings(self, character_name):
         self.load_settings()
-        self.settings[lanlan_name][lanlan_name].update(self.lanlan_basic_config[lanlan_name])
-        self.settings[lanlan_name][self.name_mapping['human']].update(self.master_basic_config)
-        return self.settings[lanlan_name]
+        self.settings[character_name][character_name].update(self.character_basic_config[character_name])
+        self.settings[character_name][self.name_mapping['human']].update(self.master_basic_config)
+        return self.settings[character_name]

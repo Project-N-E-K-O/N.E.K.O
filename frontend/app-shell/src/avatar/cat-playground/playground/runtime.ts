@@ -53,7 +53,7 @@ import {
 } from '../idle-drag-and-subactions';
 import {
     _getNekoIdleCat1PairMoveChatTarget,
-    _getNekoIdleCurrentLanlanName,
+    _getNekoIdleCurrentCharacterName,
     _syncNekoIdleCat1PlaygroundPointerMovementPause,
 } from '../idle-journey-and-presentation';
 import {
@@ -554,7 +554,7 @@ export function _requestNekoIdleCat1PlaygroundYarnTarget(detail?: any) {
         try {
             channel.postMessage(Object.assign({
                 action: 'idle_cat1_playground_yarn_request',
-                lanlan_name: _getNekoIdleCurrentLanlanName()
+                lanlan_name: _getNekoIdleCurrentCharacterName()
             }, requestDetail));
             dispatched = true;
         } catch (error: any) {
@@ -587,7 +587,7 @@ export function _dispatchNekoIdleCat1PlaygroundYarnActivate(detail?: any) {
         try {
             channel.postMessage(Object.assign({
                 action: 'idle_cat1_playground_yarn_activate',
-                lanlan_name: _getNekoIdleCurrentLanlanName()
+                lanlan_name: _getNekoIdleCurrentCharacterName()
             }, activateDetail));
             dispatched = true;
         } catch (error: any) {

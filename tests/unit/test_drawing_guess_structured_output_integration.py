@@ -34,7 +34,7 @@ async def generate(revision):
 def install_model(monkeypatch, outcomes, provider="openai"):
     clients, sdk_calls = [], []
     monkeypatch.setattr(game_router, "_get_character_info", lambda name: {
-        "lanlan_name": name, "master_name": "Player", "lanlan_prompt": "A playful companion.",
+        "lanlan_name": name, "master_name": "Player", "character_prompt": "A playful companion.",
         "model": "test-drawing", "base_url": "https://example.invalid/v1",
         "api_key": "test-key", "provider_type": provider,
     })

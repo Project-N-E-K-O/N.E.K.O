@@ -86,13 +86,13 @@ async def test_process_requests_keep_language_task_local_across_awaits(monkeypat
     entered_count = 0
     observed: dict[str, str] = {}
 
-    async def update_history(_history, lanlan_name, **_kwargs):
+    async def update_history(_history, character_name, **_kwargs):
         nonlocal entered_count
         entered_count += 1
         if entered_count == 2:
             both_requests_entered.set()
         await both_requests_entered.wait()
-        observed[lanlan_name] = get_global_language_full()
+        observed[character_name] = get_global_language_full()
 
     monkeypatch.setattr(
         routes.runtime,

@@ -47,5 +47,5 @@
 
 - 两段异步流程有先后依赖时，给「我马上要占屏 / 马上要写」单独发一个早期信号，不要让对方只能观察「已经开始」。早期信号的清除挂在已有的、所有出口必经的收口函数上。
 - 超时安全阀触发后要再判断一次「对方是不是正在进行中」，是就继续等。
-- 页面里的全局是分脚本陆续注入的。读一个可能还没注入的全局时，区分「还没注入」和「注入了空值」（例子：`static/app/app-websocket.js` 的 `getWebSocketLanlanName()`，前者继续等，后者直接连）。
+- 页面里的全局是分脚本陆续注入的。读一个可能还没注入的全局时，区分「还没注入」和「注入了空值」（例子：`static/app/app-websocket.js` 的 `getWebSocketCharacterName()`，前者继续等，后者直接连）。
 - 不要用固定的 `setTimeout` 时长假设某个资源一定加载完了（另见 `.agent/skills/vanilla-js-ui-race-conditions/SKILL.md`）。

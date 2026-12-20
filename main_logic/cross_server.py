@@ -196,17 +196,17 @@ def _line_before_turn(messages: list[dict]) -> str:
     return str(before.get("content") or "").strip()
 
 
-def _snapshot_settings_write_generation(lanlan_name: str | None = None) -> int | None:
+def _snapshot_settings_write_generation(character_name: str | None = None) -> int | None:
     """Snapshot the monotonic self-settings write generation for staleness fencing."""
     try:
         from main_logic.self_settings.service import get_settings_write_generation
 
-        return int(get_settings_write_generation(lanlan_name))
+        return int(get_settings_write_generation(character_name))
     except Exception:
         return None
 
 
-def _builtin_toolkit_available(lanlan_name: str) -> bool:
+def _builtin_toolkit_available(character_name: str) -> bool:
     """Whether her toolkit is the built-in one (not disabled, no plugin holding the name).
 
     Unknown (no live session manager, or a lookup failure) counts as available.
@@ -215,7 +215,7 @@ def _builtin_toolkit_available(lanlan_name: str) -> bool:
         from main_logic.self_settings.service import resolve_session_manager
 
         mapping = resolve_session_manager(None)
-        mgr = mapping.get(lanlan_name) if mapping is not None else None
+        mgr = mapping.get(character_name) if mapping is not None else None
         is_builtin = getattr(mgr, "_toolkit_is_builtin", None) if mgr is not None else None
         return bool(is_builtin()) if callable(is_builtin) else True
     except Exception:
@@ -223,7 +223,7 @@ def _builtin_toolkit_available(lanlan_name: str) -> bool:
 
 
 async def _publish_turn_check_with_fallback(
-    lanlan_name: str,
+    character_name: str,
     trigger: str,
     messages: list[dict],
     *,
@@ -268,17 +268,17 @@ async def _publish_turn_check_with_fallback(
         if not has_attachments:
             try:
                 from main_logic.activity.master_emotion import gate_signal_for
-                external_intent = gate_signal_for(lanlan_name, user_text)
+                external_intent = gate_signal_for(character_name, user_text)
             except Exception:
                 external_intent = None
-        builtin_toolkit = _builtin_toolkit_available(lanlan_name)
+        builtin_toolkit = _builtin_toolkit_available(character_name)
         resolved_write_gen = (
             settings_write_generation
             if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
-            else _snapshot_settings_write_generation(lanlan_name)
+            else _snapshot_settings_write_generation(character_name)
         )
         sent = await publish_turn_check_reliably(
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             user_text=user_text,
             reply_text=reply_text,
             ack_timeout_s=0.8,
@@ -293,12 +293,12 @@ async def _publish_turn_check_with_fallback(
             **({"user_turn_serial": user_turn_serial} if _is_plain_int(user_turn_serial) else {}),
         )
         if sent:
-            logger.debug("[%s] turn check forwarded with ack: trigger=%s", lanlan_name, trigger)
+            logger.debug("[%s] turn check forwarded with ack: trigger=%s", character_name, trigger)
             return True
     except Exception as e:
         logger.info(
             "[%s] turn check forwarding exception: trigger=%s error=%s",
-            lanlan_name,
+            character_name,
             trigger,
             e,
         )
@@ -311,7 +311,7 @@ def _is_plain_int(value) -> bool:
 
 
 async def _run_local_self_settings_turn_check(
-    lanlan_name: str,
+    character_name: str,
     *,
     user_text: str,
     reply_text: str,
@@ -326,7 +326,7 @@ async def _run_local_self_settings_turn_check(
     from main_logic.self_settings.turn_check import run_local_self_settings_turn_check
 
     return await run_local_self_settings_turn_check(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         user_text=user_text,
         reply_text=reply_text,
         lang=language or "en",
@@ -916,10 +916,10 @@ class _WSSlot:
     __slots__ = ("name", "url", "lanlan_name", "ws_kwargs",
                  "ws", "session", "reader", "maintainer", "dead_event")
 
-    def __init__(self, name: str, url: str, lanlan_name: str, *, ws_kwargs=None):
+    def __init__(self, name: str, url: str, character_name: str, *, ws_kwargs=None):
         self.name = name
         self.url = url
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.ws_kwargs = ws_kwargs or {}
         self.ws: aiohttp.ClientWebSocketResponse | None = None
         self.session: aiohttp.ClientSession | None = None
@@ -1049,7 +1049,7 @@ async def _try_send_bytes(slot: _WSSlot | None, payload: bytes) -> bool:
 
 async def _post_memory_server(
     endpoint: str,
-    lanlan_name: str,
+    character_name: str,
     payload: list[dict],
     *,
     timeout_s: float,
@@ -1061,7 +1061,7 @@ async def _post_memory_server(
     recent_context: str | None = None,
 ) -> tuple[bool, str, dict]:
     """Post history payload to memory_server and treat only 2xx+valid JSON as success."""
-    encoded_name = quote(lanlan_name, safe="")
+    encoded_name = quote(character_name, safe="")
     url = f"http://127.0.0.1:{MEMORY_SERVER_PORT}/{endpoint}/{encoded_name}"
 
     client = memory_history_transport(endpoint, MEMORY_SERVER_PORT, get_internal_http_client)
@@ -1159,14 +1159,14 @@ def _memory_write_failure_code(result: dict | Exception) -> str:
     return "MEMORY_WRITE_UNKNOWN"
 
 
-def _mark_memory_cache_success(lanlan_name: str, scope: str, health_state: dict[str, bool]) -> None:
+def _mark_memory_cache_success(character_name: str, scope: str, health_state: dict[str, bool]) -> None:
     if health_state.get(scope, False):
-        logger.info(f"[{lanlan_name}] {scope} 已恢复")
+        logger.info(f"[{character_name}] {scope} 已恢复")
     health_state[scope] = False
 
 
 def _mark_memory_cache_business_failure(
-    lanlan_name: str,
+    character_name: str,
     scope: str,
     detail: str,
     health_state: dict[str, bool],
@@ -1174,13 +1174,13 @@ def _mark_memory_cache_business_failure(
     was_unhealthy = health_state.get(scope, False)
     health_state[scope] = True
     if was_unhealthy:
-        logger.debug(f"[{lanlan_name}] {scope} 失败（持续）: {detail}")
+        logger.debug(f"[{character_name}] {scope} 失败（持续）: {detail}")
     else:
-        logger.debug(f"[{lanlan_name}] {scope} 失败（进入失败状态）: {detail}")
+        logger.debug(f"[{character_name}] {scope} 失败（进入失败状态）: {detail}")
 
 
 def _mark_memory_cache_exception(
-    lanlan_name: str,
+    character_name: str,
     scope: str,
     exc: Exception,
     health_state: dict[str, bool],
@@ -1188,7 +1188,7 @@ def _mark_memory_cache_exception(
     was_unhealthy = health_state.get(scope, False)
     health_state[scope] = True
     reason = "网络层" if _is_expected_memory_write_exception(exc) else "未知类型"
-    msg = f"[{lanlan_name}] {scope} 异常（{reason}{'，持续' if was_unhealthy else '，进入异常状态'}）: {type(exc).__name__}: {exc}"
+    msg = f"[{character_name}] {scope} 异常（{reason}{'，持续' if was_unhealthy else '，进入异常状态'}）: {type(exc).__name__}: {exc}"
     if was_unhealthy:
         logger.debug(msg)
     elif reason == "未知类型":
@@ -1197,7 +1197,7 @@ def _mark_memory_cache_exception(
         logger.warning(msg)
 
 
-async def _complete_session_end_memory_barrier(message: dict, lanlan_name: str) -> None:
+async def _complete_session_end_memory_barrier(message: dict, character_name: str) -> None:
     """Run an optional post-settlement callback and resolve its in-process ack.
 
     Language-preference changes attach this private control data to the ordinary
@@ -1219,7 +1219,7 @@ async def _complete_session_end_memory_barrier(message: dict, lanlan_name: str) 
     except Exception as exc:
         logger.warning(
             "[%s] session-end post-settlement callback failed: %s: %s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
             exc,
             exc_info=True,
@@ -1242,7 +1242,7 @@ MEMORY_LANE_BACKLOG_WARN = 50
 
 async def run_sync_connector(
     message_queue: asyncio.Queue,
-    lanlan_name,
+    character_name,
     config=None,
     status_callback=None,
     user_language_provider=None,
@@ -1292,7 +1292,7 @@ async def run_sync_connector(
         try:
             selected = user_language_provider()
         except Exception as exc:
-            logger.debug("[%s] session language provider failed: %s", lanlan_name, exc)
+            logger.debug("[%s] session language provider failed: %s", character_name, exc)
             return None
         return selected if is_supported_language_code(selected) else None
 
@@ -1302,7 +1302,7 @@ async def run_sync_connector(
         try:
             selected = render_language_provider()
         except Exception as exc:
-            logger.debug("[%s] render language provider failed: %s", lanlan_name, exc)
+            logger.debug("[%s] render language provider failed: %s", character_name, exc)
             return None
         return selected if is_supported_language_code(selected) else None
 
@@ -1313,7 +1313,7 @@ async def run_sync_connector(
         try:
             return bool(agent_enabled_provider())
         except Exception as exc:
-            logger.debug("[%s] agent_enabled provider failed: %s", lanlan_name, exc)
+            logger.debug("[%s] agent_enabled provider failed: %s", character_name, exc)
             return False
 
     def _current_conversation_id() -> str | None:
@@ -1322,7 +1322,7 @@ async def run_sync_connector(
         try:
             cid = conversation_id_provider()
         except Exception as exc:
-            logger.debug("[%s] conversation_id provider failed: %s", lanlan_name, exc)
+            logger.debug("[%s] conversation_id provider failed: %s", character_name, exc)
             return None
         return cid.strip() if isinstance(cid, str) and cid.strip() else None
 
@@ -1364,7 +1364,7 @@ async def run_sync_connector(
             if _is_plain_int(user_turn_serial)
             and not toolkit_called
             and looks_like_builtin_request(user_text, reply_text)
-            and _builtin_toolkit_available(lanlan_name)
+            and _builtin_toolkit_available(character_name)
             else None
         )
         settings_candidate = looks_like_settings_request(user_text, reply_text)
@@ -1388,13 +1388,13 @@ async def run_sync_connector(
         resolved_write_gen = (
             settings_write_generation
             if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
-            else _snapshot_settings_write_generation(lanlan_name)
+            else _snapshot_settings_write_generation(character_name)
         )
 
         async def _runner() -> None:
             try:
                 await _run_local_self_settings_turn_check(
-                    lanlan_name,
+                    character_name,
                     user_text=user_text,
                     reply_text=reply_text,
                     conversation_id=conversation_id,
@@ -1408,9 +1408,9 @@ async def run_sync_connector(
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.debug("[%s] local self_settings turn check failed: %s", lanlan_name, type(exc).__name__)
+                logger.debug("[%s] local self_settings turn check failed: %s", character_name, type(exc).__name__)
 
-        task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{lanlan_name}")
+        task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{character_name}")
         local_turn_check_task = task
         local_turn_check_is_settings = settings_candidate
 
@@ -1423,7 +1423,7 @@ async def run_sync_connector(
                 return
             exc = done_task.exception()
             if exc is not None:
-                logger.debug("[%s] local self_settings turn check raised: %s", lanlan_name, type(exc).__name__)
+                logger.debug("[%s] local self_settings turn check raised: %s", character_name, type(exc).__name__)
 
         task.add_done_callback(_clear_slot)
         return True
@@ -1434,7 +1434,7 @@ async def run_sync_connector(
             try:
                 tool_names = tool_names_provider()
             except Exception as exc:
-                logger.debug("[%s] tool names provider failed: %s", lanlan_name, exc)
+                logger.debug("[%s] tool names provider failed: %s", character_name, exc)
         return normalize_assistant_text(text, tool_names)
 
     def _current_memory_languages() -> tuple[str | None, str | None]:
@@ -1465,21 +1465,21 @@ async def run_sync_connector(
     if config['bullet']:
         bullet_slot = _WSSlot(
             'bullet',
-            f"wss://127.0.0.1:{COMMENTER_SERVER_PORT}/sync/{lanlan_name}",
-            lanlan_name,
+            f"wss://127.0.0.1:{COMMENTER_SERVER_PORT}/sync/{character_name}",
+            character_name,
             ws_kwargs={'ssl': ssl._create_unverified_context()},
         )
     slots: list[_WSSlot] = [s for s in (bullet_slot,) if s is not None]
     for s in slots:
         s.maintainer = asyncio.create_task(
             _slot_maintainer(s),
-            name=f"WSMaint-{s.name}-{lanlan_name}",
+            name=f"WSMaint-{s.name}-{character_name}",
         )
 
     user_input_cache = ''
     user_input_proof = None
     user_input_sources: set[str] = set()
-    text_output_cache = ''  # lanlan's current message.
+    text_output_cache = ''  # character's current message.
     text_output_request_id = None
     text_output_proof = None
     # Raw originals use server-created identities and never normalized memory text.
@@ -1529,7 +1529,7 @@ async def run_sync_connector(
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.error(f"[{lanlan_name}] 记忆写入任务异常: {type(e).__name__}: {e}", exc_info=True)
+                logger.error(f"[{character_name}] 记忆写入任务异常: {type(e).__name__}: {e}", exc_info=True)
             finally:
                 memory_lane_running.clear()
                 memory_lane.task_done()
@@ -1539,7 +1539,7 @@ async def run_sync_connector(
         # The loop no longer slows down when the memory server does; say so once the backlog grows.
         backlog = memory_lane.qsize()
         if backlog >= MEMORY_LANE_BACKLOG_WARN and backlog % MEMORY_LANE_BACKLOG_WARN == 0:
-            logger.warning(f"[{lanlan_name}] 记忆写入积压 {backlog} 个，记忆服务可能响应缓慢")
+            logger.warning(f"[{character_name}] 记忆写入积压 {backlog} 个，记忆服务可能响应缓慢")
 
     async def _resolve_memory_flush(done) -> None:
         await _drain_memory_writes()
@@ -1764,7 +1764,7 @@ async def run_sync_connector(
             # context across a reset. Retry old requests only before this job.
             _discard_unsent_writes()
             recent_context = successor
-        await _complete_session_end_memory_barrier(message, lanlan_name)
+        await _complete_session_end_memory_barrier(message, character_name)
 
     def _take_memory_carry(messages, language, render_language) -> list:
         # Only a compatible trailing cache can join this write. Older turns
@@ -1803,7 +1803,7 @@ async def run_sync_connector(
                 continue
             try:
                 ok, detail, result = await _post_memory_server(
-                    endpoint, lanlan_name, payload, recent_context=recent_context, **options,
+                    endpoint, character_name, payload, recent_context=recent_context, **options,
                 )
             except _MEMORY_PRE_SEND_ERRORS:
                 return  # No request reached the server.
@@ -1824,14 +1824,14 @@ async def run_sync_connector(
             if ok:
                 await _forward_summary_alert(result)
             else:
-                logger.warning(f"[{lanlan_name}] 记忆结算重试失败 ({endpoint}): {detail}")
+                logger.warning(f"[{character_name}] 记忆结算重试失败 ({endpoint}): {detail}")
                 if on_failure:
                     on_failure(_memory_write_failure_code(result))
 
     async def _send_initial_settlement(endpoint, payload, options, on_failure):
         try:
             return await _post_memory_server(
-                endpoint, lanlan_name, payload, recent_context=recent_context, **options,
+                endpoint, character_name, payload, recent_context=recent_context, **options,
             )
         except asyncio.CancelledError:
             # Even a terminal /cache may have reached the server before shutdown.
@@ -1880,7 +1880,7 @@ async def run_sync_connector(
         try:
             ok, err_detail, result = await _post_memory_server(
                 "cache",
-                lanlan_name,
+                character_name,
                 write.messages,
                 recent_context=recent_context,
                 timeout_s=10.0,
@@ -1889,13 +1889,13 @@ async def run_sync_connector(
             )
             if ok:
                 _mark_memory_cache_success(
-                    lanlan_name,
+                    character_name,
                     MEMORY_CACHE_SCOPE_AVATAR,
                     memory_cache_health_state,
                 )
             else:
                 _mark_memory_cache_business_failure(
-                    lanlan_name,
+                    character_name,
                     MEMORY_CACHE_SCOPE_AVATAR,
                     err_detail,
                     memory_cache_health_state,
@@ -1904,7 +1904,7 @@ async def run_sync_connector(
                 retry = defer_context_refusal and result.get("error_code") == "recent_context_unavailable"
         except Exception as e:
             _mark_memory_cache_exception(
-                lanlan_name,
+                character_name,
                 MEMORY_CACHE_SCOPE_AVATAR,
                 e,
                 memory_cache_health_state,
@@ -1956,7 +1956,7 @@ async def run_sync_connector(
         try:
             ok, err_detail, result = await _post_memory_server(
                 "cache",
-                lanlan_name,
+                character_name,
                 payload,
                 recent_context=recent_context,
                 timeout_s=10.0,
@@ -1965,7 +1965,7 @@ async def run_sync_connector(
             )
         except Exception as e:
             _mark_memory_cache_exception(
-                lanlan_name,
+                character_name,
                 MEMORY_CACHE_SCOPE_TURN_END,
                 e,
                 memory_cache_health_state,
@@ -1975,13 +1975,13 @@ async def run_sync_connector(
             return isinstance(e, _MEMORY_PRE_SEND_ERRORS)
         if ok:
             _mark_memory_cache_success(
-                lanlan_name,
+                character_name,
                 MEMORY_CACHE_SCOPE_TURN_END,
                 memory_cache_health_state,
             )
             return False
         _mark_memory_cache_business_failure(
-            lanlan_name,
+            character_name,
             MEMORY_CACHE_SCOPE_TURN_END,
             err_detail,
             memory_cache_health_state,
@@ -2007,18 +2007,18 @@ async def run_sync_connector(
                 boundary_id=boundary_id,
             )
             if not ok:
-                logger.error(f"[{lanlan_name}] 热重置记忆处理失败 ({endpoint}): {err_detail}")
+                logger.error(f"[{character_name}] 热重置记忆处理失败 ({endpoint}): {err_detail}")
             elif result.get("status") == "pending":
-                logger.warning(f"[{lanlan_name}] 热重置记忆等待补写 ({endpoint})")
+                logger.warning(f"[{character_name}] 热重置记忆等待补写 ({endpoint})")
             else:
-                logger.info(f"[{lanlan_name}] 热重置记忆已成功上传到 memory_server ({endpoint})")
+                logger.info(f"[{character_name}] 热重置记忆已成功上传到 memory_server ({endpoint})")
         except RuntimeError as e:
             if "shutdown" in str(e).lower() or "closed" in str(e).lower():
-                logger.info(f"[{lanlan_name}] 进程正在关闭，{endpoint}请求已取消")
+                logger.info(f"[{character_name}] 进程正在关闭，{endpoint}请求已取消")
             else:
-                logger.exception(f"[{lanlan_name}] 调用 /{endpoint} API 失败: {type(e).__name__}: {e}")
+                logger.exception(f"[{character_name}] 调用 /{endpoint} API 失败: {type(e).__name__}: {e}")
         except Exception as e:
-            logger.exception(f"[{lanlan_name}] 调用 /{endpoint} API 失败: {type(e).__name__}: {e}")
+            logger.exception(f"[{character_name}] 调用 /{endpoint} API 失败: {type(e).__name__}: {e}")
 
     async def _settle_session_end(messages, is_context_reset_barrier, language, render_language):
         payload = _take_memory_carry(messages, language, render_language)
@@ -2079,21 +2079,21 @@ async def run_sync_connector(
         except Exception as e:
             ok, err_detail, result = False, f"{type(e).__name__}: {e}", e
         if not ok:
-            logger.warning(f"[{lanlan_name}] session end 记忆写入失败 ({endpoint}): {err_detail}")
+            logger.warning(f"[{character_name}] session end 记忆写入失败 ({endpoint}): {err_detail}")
             if on_failure:
                 on_failure(_memory_write_failure_code(result))
         elif result.get("status") == "pending":
             steps = result.get("pending_steps")
-            logger.warning(f"[{lanlan_name}] session end 记忆等待补写 ({endpoint}): {steps}")
+            logger.warning(f"[{character_name}] session end 记忆等待补写 ({endpoint}): {steps}")
             # An earlier turn may still be pending even on an empty settlement.
             if isinstance(steps, list) and "recent" in steps:
                 _notify_session_write("MEMORY_WRITE_PENDING")
         else:
-            logger.info(f"[{lanlan_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
+            logger.info(f"[{character_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
 
     memory_lane_task = asyncio.create_task(
         _run_memory_lane(),
-        name=f"MemoryLane-{lanlan_name}",
+        name=f"MemoryLane-{character_name}",
     )
 
     try:
@@ -2110,7 +2110,7 @@ async def run_sync_connector(
                             if is_mirror_assistant_message(message["data"]):
                                 logger.debug(
                                     "[%s] mirror assistant line skipped for ordinary memory: source=%s",
-                                    lanlan_name,
+                                    character_name,
                                     (message["data"].get("metadata") or {}).get("source"),
                                 )
                                 continue
@@ -2153,7 +2153,7 @@ async def run_sync_connector(
                                         binary_message = pickle.dumps(message_data)
                                         await _try_send_bytes(bullet_slot, binary_message)
                                     except Exception as e:
-                                        logger.error(f"[{lanlan_name}] Error when sending to commenter: {e}")
+                                        logger.error(f"[{character_name}] Error when sending to commenter: {e}")
 
                             # Append assistant streaming text
                             try:
@@ -2221,7 +2221,7 @@ async def run_sync_connector(
                             
                             elif message["data"] == "response_discarded_clear":
                                 original_output.discard()
-                                logger.debug(f"[{lanlan_name}] 收到 response_discarded_clear，清空当前输出缓存")
+                                logger.debug(f"[{character_name}] 收到 response_discarded_clear，清空当前输出缓存")
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
@@ -2236,10 +2236,10 @@ async def run_sync_connector(
                             if message["data"] == "renew session":
                                 # Check shutdown state.
                                 if shutdown_event.is_set():
-                                    logger.info(f"[{lanlan_name}] 进程正在关闭，跳过renew session处理")
+                                    logger.info(f"[{character_name}] 进程正在关闭，跳过renew session处理")
                                     break
                                 # The existing reset persists completed/partial output at this boundary.
-                                await original_output.finish(lanlan_name)
+                                await original_output.finish(character_name)
                                 
                                 # First process unfinished user-input buffers, if any.
                                 if user_input_cache:
@@ -2267,14 +2267,14 @@ async def run_sync_connector(
 
                                 # Recheck shutdown state.
                                 if shutdown_event.is_set():
-                                    logger.info(f"[{lanlan_name}] 进程正在关闭，跳过memory_server请求")
+                                    logger.info(f"[{character_name}] 进程正在关闭，跳过memory_server请求")
                                     chat_history.clear()
                                     turn_checked_history_len = 0
                                     break
                                 
                                 # Settle only remaining messages, handing any summary off to the memory server.
                                 remaining = chat_history[last_synced_index:]
-                                logger.info(f"[{lanlan_name}] 热重置：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
+                                logger.info(f"[{character_name}] 热重置：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
                                 _enqueue_memory_write(functools.partial(
                                     _settle_hot_reset, remaining, *_current_memory_languages(),
                                     boundary_id=message.get("boundary_id"),
@@ -2283,7 +2283,7 @@ async def run_sync_connector(
                                 turn_checked_history_len = 0
                                 last_synced_index = 0
 
-                            if message["data"] in ('turn end', 'turn end agent_callback'): # lanlan's message ended.
+                            if message["data"] in ('turn end', 'turn end agent_callback'): # character's message ended.
                                 is_agent_callback_turn_end = (message["data"] == 'turn end agent_callback')
                                 # Backend labeling atomically binds meta to turn-end events, removing reliance on separate-channel
                                 # pending_* state. Truncate game-only soccer dialogue here before
@@ -2326,15 +2326,15 @@ async def run_sync_connector(
                                         current_turn = 'user'
                                         current_turn_start_index = len(chat_history)
                                         had_user_input_this_turn = False
-                                    logger.debug("[%s] mirror turn end skipped for ordinary memory/analyzer", lanlan_name)
+                                    logger.debug("[%s] mirror turn end skipped for ordinary memory/analyzer", character_name)
                                     continue
                                 # Snapshot write generation and conversation_id BEFORE awaiting original_output.finish()
                                 # so concurrent writes or session switches during finish() never misbind the turn.
-                                turn_settings_write_generation = _snapshot_settings_write_generation(lanlan_name)
+                                turn_settings_write_generation = _snapshot_settings_write_generation(character_name)
                                 turn_conversation_id = _current_conversation_id()
                                 # Terminal metadata excludes avatar/tool output before raw persistence.
                                 await original_output.finish(
-                                    lanlan_name, message.get('chat_original_id'),
+                                    character_name, message.get('chat_original_id'),
                                     excluded=bool(turn_end_meta and turn_end_meta.get('kind') == 'avatar_interaction'),
                                 )
                                 current_turn = 'user'
@@ -2452,14 +2452,14 @@ async def run_sync_connector(
                                             AVATAR_DROP_SOURCE,
                                         )
                                         logger.info(
-                                            f"[{lanlan_name}] turn_end analyze check: "
+                                            f"[{character_name}] turn_end analyze check: "
                                             f"history={len(chat_history)} recent={len(recent)} "
                                             f"has_user={has_user} had_input={had_user_input_this_turn} "
                                             f"agent_callback_turn={is_agent_callback_turn_end} "
                                             f"avatar_drop_turn={latest_user_is_avatar_drop}"
                                         )
                                         if recent and has_user and latest_user_is_avatar_drop:
-                                            logger.info(f"[{lanlan_name}] turn check skipped (avatar_drop turn_end), messages={len(recent)}")
+                                            logger.info(f"[{character_name}] turn check skipped (avatar_drop turn_end), messages={len(recent)}")
                                         elif (
                                             recent
                                             and has_user
@@ -2470,7 +2470,7 @@ async def run_sync_connector(
                                             if _is_agent_enabled():
                                                 _cancel_local_turn_check()
                                                 sent = await _publish_turn_check_with_fallback(
-                                                    lanlan_name=lanlan_name,
+                                                    character_name=character_name,
                                                     trigger="turn_end",
                                                     messages=recent,
                                                     conversation_id=turn_conversation_id or uuid.uuid4().hex,
@@ -2481,7 +2481,7 @@ async def run_sync_connector(
                                                     user_turn_serial=None if turn_toolkit_called else turn_user_serial,
                                                 )
                                                 if sent:
-                                                    logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
+                                                    logger.debug(f"[{character_name}] turn check sent (turn_end), messages={len(recent)}")
                                             else:
                                                 _start_local_self_settings_turn_check(
                                                     recent,
@@ -2494,14 +2494,14 @@ async def run_sync_connector(
                                         elif acted_through_tools:
                                             _cancel_local_turn_check()
                                     except asyncio.TimeoutError:
-                                        logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时")
+                                        logger.debug(f"[{character_name}] 发送轮次核对请求超时")
                                     except RuntimeError as e:
                                         if "shutdown" in str(e).lower() or "closed" in str(e).lower():
-                                            logger.info(f"[{lanlan_name}] 进程正在关闭，跳过轮次核对请求")
+                                            logger.info(f"[{character_name}] 进程正在关闭，跳过轮次核对请求")
                                         else:
-                                            logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e}")
+                                            logger.debug(f"[{character_name}] 发送轮次核对请求失败: {e}")
                                     except Exception as e:
-                                        logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e}")
+                                        logger.debug(f"[{character_name}] 发送轮次核对请求失败: {e}")
                                     finally:
                                         pending_user_images = remaining_pending_user_images
                                 turn_checked_history_len = len(chat_history)
@@ -2522,11 +2522,11 @@ async def run_sync_connector(
                                 )
                                 # Skip network operations during shutdown.
                                 if shutdown_event.is_set():
-                                    logger.info(f"[{lanlan_name}] 进程正在关闭，跳过session end处理")
+                                    logger.info(f"[{character_name}] 进程正在关闭，跳过session end处理")
                                     break
-                                session_settings_write_generation = _snapshot_settings_write_generation(lanlan_name)
+                                session_settings_write_generation = _snapshot_settings_write_generation(character_name)
                                 session_conversation_id = _current_conversation_id()
-                                await original_output.finish(lanlan_name)
+                                await original_output.finish(character_name)
                                 
                                 # First process any unfinished user-input buffers.
                                 if user_input_cache:
@@ -2579,18 +2579,18 @@ async def run_sync_connector(
                                             AVATAR_DROP_SOURCE,
                                         )
                                         if recent and has_user and latest_user_is_avatar_drop:
-                                            logger.info(f"[{lanlan_name}] turn check skipped (avatar_drop session_end), messages={len(recent)}")
+                                            logger.info(f"[{character_name}] turn check skipped (avatar_drop session_end), messages={len(recent)}")
                                         elif message.get("acted_through_tools"):
                                             # She called a tool that acts in the turn that was cut
                                             # off. Its result was the judgement of that turn; checking
                                             # her words now could dispatch the same task again.
                                             _cancel_local_turn_check()
-                                            logger.debug(f"[{lanlan_name}] turn check skipped (acted through a tool before session end)")
+                                            logger.debug(f"[{character_name}] turn check skipped (acted through a tool before session end)")
                                         elif recent and has_user and cut_off_mid_turn:
                                             if _is_agent_enabled():
                                                 _cancel_local_turn_check()
                                                 sent = await _publish_turn_check_with_fallback(
-                                                    lanlan_name=lanlan_name,
+                                                    character_name=character_name,
                                                     trigger="session_end",
                                                     messages=recent,
                                                     conversation_id=session_conversation_id or uuid.uuid4().hex,
@@ -2601,7 +2601,7 @@ async def run_sync_connector(
                                                     ),
                                                 )
                                                 if sent:
-                                                    logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
+                                                    logger.debug(f"[{character_name}] turn check sent (session_end), messages={len(recent)}")
                                             else:
                                                 _start_local_self_settings_turn_check(
                                                     recent,
@@ -2612,27 +2612,27 @@ async def run_sync_connector(
                                                     toolkit_called=bool(message.get("toolkit_called")),
                                                 )
                                     except asyncio.TimeoutError:
-                                        logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时 (session end)")
+                                        logger.debug(f"[{character_name}] 发送轮次核对请求超时 (session end)")
                                     except RuntimeError as e:
                                         if "shutdown" in str(e).lower() or "closed" in str(e).lower():
-                                            logger.info(f"[{lanlan_name}] 进程正在关闭，跳过轮次核对请求")
+                                            logger.info(f"[{character_name}] 进程正在关闭，跳过轮次核对请求")
                                         else:
-                                            logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e} (session end)")
+                                            logger.debug(f"[{character_name}] 发送轮次核对请求失败: {e} (session end)")
                                     except Exception as e:
-                                        logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e} (session end)")
+                                        logger.debug(f"[{character_name}] 发送轮次核对请求失败: {e} (session end)")
                                     finally:
                                         pending_user_images = []
                                 
                                 # Recheck shutdown state.
                                 if shutdown_event.is_set():
-                                    logger.info(f"[{lanlan_name}] 进程正在关闭，跳过 session end 收尾")
+                                    logger.info(f"[{character_name}] 进程正在关闭，跳过 session end 收尾")
                                     chat_history.clear()
                                     turn_checked_history_len = 0
                                     last_synced_index = 0
                                     break
                                 
                                 remaining = chat_history[last_synced_index:]
-                                logger.info(f"[{lanlan_name}] 会话结束：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
+                                logger.info(f"[{character_name}] 会话结束：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
                                 _enqueue_memory_write(functools.partial(
                                     _settle_session_end,
                                     remaining,
@@ -2643,9 +2643,9 @@ async def run_sync_connector(
                                 turn_checked_history_len = 0
                                 last_synced_index = 0
                         except Exception as e:
-                            logger.error(f"[{lanlan_name}] System message error: {e}", exc_info=True)
+                            logger.error(f"[{character_name}] System message error: {e}", exc_info=True)
                 except Exception as e:
-                    logger.error(f"[{lanlan_name}] Message processing error: {e}", exc_info=True)
+                    logger.error(f"[{character_name}] Message processing error: {e}", exc_info=True)
                 finally:
                     is_memory_barrier = (
                         isinstance(message, dict)
@@ -2704,7 +2704,7 @@ async def run_sync_connector(
             if still_pending_local:
                 logger.debug(
                     "[%s] %d local self_settings turn check task(s) did not finish within %.2fs drain budget",
-                    lanlan_name,
+                    character_name,
                     len(still_pending_local),
                     LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S,
                 )
@@ -2720,7 +2720,7 @@ async def run_sync_connector(
                 await _drain_memory_writes()
         except asyncio.TimeoutError:
             logger.warning(
-                f"[{lanlan_name}] 连接器退出时记忆写入未完成，已放弃："
+                f"[{character_name}] 连接器退出时记忆写入未完成，已放弃："
                 f"执行中 {len(memory_lane_running)} 个，排队中 {memory_lane.qsize()} 个，"
                 f"待补写 {len(deferred_writes)} 批"
             )

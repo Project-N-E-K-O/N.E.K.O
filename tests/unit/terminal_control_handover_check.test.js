@@ -507,7 +507,7 @@ function promotionHandshake(pendingClear) {
       window: win,
       S,
       WebSocket: { OPEN: 1 },
-      getWebSocketLanlanName: () => 'Lan',
+      getWebSocketCharacterName: () => 'Lan',
       getConversationLanguageForCurrentCharacter: () => 'en',
       _syncRenderLanguageToBackend: (lng) => sent.push({ render_language: lng }),
       _syncClearedLanguageToBackend: (lng, name) => {

@@ -10,7 +10,7 @@
  *
  * Contract:
  * - Role selection:
- *   - Electron Pet (`window.__LANLAN_IS_ELECTRON_PET__ === true`): unique
+ *   - Electron Pet (`window.__NEKO_IS_ELECTRON_PET__ === true`): unique
  *     authoritative uploader of `reconcile-game-state` commands to main process.
  *   - Electron Chat follower under authoritative snapshot protocol
  *     (`supportsSurfaceSnapshot === true`): NEVER uploads `reconcile-game-state`
@@ -77,7 +77,7 @@ export function initGameRouteSync(): void {
 
         var destroyed = false;
         var started = false;
-        var waitingForLanlan = false;
+        var waitingForCharacter = false;
         var readyListenersAttached = false;
         var attachedPageConfigPromise: Promise<unknown> | null = null;
         var waitTimeoutId = 0;
@@ -149,14 +149,14 @@ export function initGameRouteSync(): void {
 
         function isElectronPetWindow() {
             try {
-                if (targetWindow && targetWindow.__LANLAN_IS_ELECTRON_PET__ === true) {
+                if (targetWindow && targetWindow.__NEKO_IS_ELECTRON_PET__ === true) {
                     return true;
                 }
                 var html = targetDocument && targetDocument.documentElement;
                 var body = targetDocument && targetDocument.body;
                 if (
-                    (html && html.classList && html.classList.contains('lanlan-pet-mode'))
-                    || (body && body.classList && body.classList.contains('lanlan-pet-mode'))
+                    (html && html.classList && html.classList.contains('neko-pet-mode'))
+                    || (body && body.classList && body.classList.contains('neko-pet-mode'))
                 ) {
                     return true;
                 }
@@ -205,7 +205,7 @@ export function initGameRouteSync(): void {
             return !supportsAuthoritativeSurfaceSnapshot();
         }
 
-        function readLanlanName() {
+        function readCharacterName() {
             var lan = '';
             try {
                 if (targetWindow && targetWindow.appState && typeof targetWindow.appState.lanlan_name === 'string') {
@@ -278,23 +278,23 @@ export function initGameRouteSync(): void {
             return appliedSharedGen > 0;
         }
 
-        function readSharedQueryGenerationLanlanName() {
+        function readSharedQueryGenerationCharacterName() {
             try {
                 if (
                     targetWindow
                     && targetWindow.appState
-                    && typeof targetWindow.appState.gameRouteQueryGenerationLanlanName === 'string'
+                    && typeof targetWindow.appState.gameRouteQueryGenerationCharacterName === 'string'
                 ) {
-                    return targetWindow.appState.gameRouteQueryGenerationLanlanName.trim();
+                    return targetWindow.appState.gameRouteQueryGenerationCharacterName.trim();
                 }
             } catch (_) {}
             return '';
         }
 
-        function setSharedQueryGenerationLanlanName(lan: string) {
+        function setSharedQueryGenerationCharacterName(lan: string) {
             try {
                 if (targetWindow && targetWindow.appState) {
-                    targetWindow.appState.gameRouteQueryGenerationLanlanName = typeof lan === 'string' ? lan.trim() : '';
+                    targetWindow.appState.gameRouteQueryGenerationCharacterName = typeof lan === 'string' ? lan.trim() : '';
                 }
             } catch (_) {}
         }
@@ -311,7 +311,7 @@ export function initGameRouteSync(): void {
             var normalizedTarget = typeof targetLan === 'string' ? targetLan.trim() : '';
             if (!normalizedTarget) return false;
             if (!hasNewerSharedQueryStarted(generationAtRequest)) return false;
-            return readSharedQueryGenerationLanlanName() === normalizedTarget;
+            return readSharedQueryGenerationCharacterName() === normalizedTarget;
         }
 
         function repairAppStateFromSnapshot(data: G.RouteSnapshot, lan: string, queryGenAtRequest: number) {
@@ -365,7 +365,7 @@ export function initGameRouteSync(): void {
             var queuedRouteRev = pendingDomBootstrapRouteRev;
             clearPendingDomBootstrapEvent();
             if (destroyed || !queued) return;
-            var currentLan = readLanlanName();
+            var currentLan = readCharacterName();
             if (queuedLan && currentLan && currentLan !== queuedLan) {
                 lastActiveRouteDetail = null;
                 return;
@@ -534,25 +534,25 @@ export function initGameRouteSync(): void {
             }
         }
 
-        function clearLanlanWaitTimer() {
-            waitingForLanlan = false;
+        function clearCharacterWaitTimer() {
+            waitingForCharacter = false;
             if (waitTimeoutId) {
                 try { targetWindow.clearTimeout(waitTimeoutId); } catch (_) {}
                 waitTimeoutId = 0;
             }
         }
 
-        function cleanupLanlanWaiters() {
-            clearLanlanWaitTimer();
+        function cleanupCharacterWaiters() {
+            clearCharacterWaitTimer();
             if (!readyListenersAttached) return;
             readyListenersAttached = false;
             if (targetWindow && typeof targetWindow.removeEventListener === 'function') {
                 for (var i = 0; i < READY_EVENT_NAMES.length; i += 1) {
-                    targetWindow.removeEventListener(READY_EVENT_NAMES[i], onLanlanMaybeReady);
+                    targetWindow.removeEventListener(READY_EVENT_NAMES[i], onCharacterMaybeReady);
                 }
             }
             if (targetDocument && typeof targetDocument.removeEventListener === 'function') {
-                targetDocument.removeEventListener('DOMContentLoaded', onLanlanMaybeReady);
+                targetDocument.removeEventListener('DOMContentLoaded', onCharacterMaybeReady);
             }
         }
 
@@ -561,7 +561,7 @@ export function initGameRouteSync(): void {
             if (!shouldRunBootstrapFetch()) {
                 return Promise.resolve({ skipped: true, reason: 'authoritative-snapshot-follower' });
             }
-            var lan = readLanlanName();
+            var lan = readCharacterName();
             if (!lan) {
                 return Promise.resolve(null);
             }
@@ -572,7 +572,7 @@ export function initGameRouteSync(): void {
             activeReconcileGeneration = (activeReconcileGeneration + 1) >>> 0;
             var generationAtRequest = activeReconcileGeneration;
             var sharedQueryGenerationAtRequest = advanceSharedQueryGeneration();
-            setSharedQueryGenerationLanlanName(lan);
+            setSharedQueryGenerationCharacterName(lan);
             activeReconcileQueryGen = sharedQueryGenerationAtRequest;
             var routeRevisionAtBootstrap = readGameRouteStateRevision();
 
@@ -586,7 +586,7 @@ export function initGameRouteSync(): void {
                     if (destroyed || generationAtRequest !== activeReconcileGeneration) {
                         return null;
                     }
-                    var currentLan = readLanlanName();
+                    var currentLan = readCharacterName();
                     if (currentLan !== lan) {
                         if (currentLan && !hasNewerSharedQueryStartedForLan(sharedQueryGenerationAtRequest, currentLan)) {
                             reconcileNow('character-switch');
@@ -712,19 +712,19 @@ export function initGameRouteSync(): void {
                     && readyPromise !== attachedPageConfigPromise
                 ) {
                     attachedPageConfigPromise = readyPromise;
-                    readyPromise.then(onLanlanMaybeReady, onLanlanMaybeReady);
+                    readyPromise.then(onCharacterMaybeReady, onCharacterMaybeReady);
                 }
             } catch (_) {}
         }
 
-        function onLanlanMaybeReady() {
+        function onCharacterMaybeReady() {
             if (destroyed || bootstrapCompleted) return;
-            if (!readLanlanName()) {
+            if (!readCharacterName()) {
                 attachPageConfigReady();
                 return;
             }
             bootstrapCompleted = true;
-            cleanupLanlanWaiters();
+            cleanupCharacterWaiters();
             reconcileNow('init');
         }
 
@@ -748,18 +748,18 @@ export function initGameRouteSync(): void {
                 return true;
             }
 
-            if (readLanlanName()) {
+            if (readCharacterName()) {
                 bootstrapCompleted = true;
                 reconcileNow('init');
                 return true;
             }
 
             // Event-driven wait with hard 15s timer ceiling (eliminates unbounded 100ms recursion).
-            waitingForLanlan = true;
+            waitingForCharacter = true;
             readyListenersAttached = true;
             if (targetWindow && typeof targetWindow.addEventListener === 'function') {
                 for (var i = 0; i < READY_EVENT_NAMES.length; i += 1) {
-                    targetWindow.addEventListener(READY_EVENT_NAMES[i], onLanlanMaybeReady);
+                    targetWindow.addEventListener(READY_EVENT_NAMES[i], onCharacterMaybeReady);
                 }
             }
             if (
@@ -767,21 +767,21 @@ export function initGameRouteSync(): void {
                 && targetDocument.readyState === 'loading'
                 && typeof targetDocument.addEventListener === 'function'
             ) {
-                targetDocument.addEventListener('DOMContentLoaded', onLanlanMaybeReady);
+                targetDocument.addEventListener('DOMContentLoaded', onCharacterMaybeReady);
             }
             attachPageConfigReady();
             if (targetWindow && typeof targetWindow.setTimeout === 'function') {
                 waitTimeoutId = targetWindow.setTimeout(function () {
                     waitTimeoutId = 0;
-                    clearLanlanWaitTimer();
+                    clearCharacterWaitTimer();
                     if (destroyed || bootstrapCompleted) {
-                        cleanupLanlanWaiters();
+                        cleanupCharacterWaiters();
                         return;
                     }
-                    var lanAtDeadline = readLanlanName();
+                    var lanAtDeadline = readCharacterName();
                     if (lanAtDeadline) {
                         bootstrapCompleted = true;
-                        cleanupLanlanWaiters();
+                        cleanupCharacterWaiters();
                         reconcileNow('init-timeout-fallback');
                         return;
                     }
@@ -798,7 +798,7 @@ export function initGameRouteSync(): void {
         function destroy() {
             if (destroyed) return;
             destroyed = true;
-            cleanupLanlanWaiters();
+            cleanupCharacterWaiters();
             clearPendingDomBootstrapEvent();
             if (targetWindow && typeof targetWindow.removeEventListener === 'function') {
                 targetWindow.removeEventListener('neko-game-window-state-change', handleGameWindowStateChange);
@@ -825,7 +825,7 @@ export function initGameRouteSync(): void {
                     authoritativeUploader: isAuthoritativeUploader(),
                     started: started,
                     destroyed: destroyed,
-                    waitingForLanlan: waitingForLanlan,
+                    waitingForCharacter: waitingForCharacter,
                     bootstrapCompleted: bootstrapCompleted,
                     upstreamSendCount: upstreamSendCount,
                     lastReconciled: lastReconciled ? Object.assign({}, lastReconciled) : null

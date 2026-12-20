@@ -20,7 +20,7 @@ from tests.support.websocket_source_harness import read_websocket_source
 
 # Patch fake clocks on **the module actually reading time.time()**, not core_module
 # (main_logic.core is a facade reading no clock). Tested methods here live in:
-#   - main_logic.core.turn: transcription / send_lanlan_response / voice echo cache.
+#   - main_logic.core.turn: transcription / send_character_response / voice echo cache.
 #   - main_logic.core.streaming: input ingress timestamps (_stream_data_now, etc.).
 #   - main_logic.core.tts_runtime: TTS response handling and pipeline cleanup.
 # The old `setattr(core_module.time, "time", ...)` actually replaced the entire stdlib time
@@ -200,7 +200,7 @@ def _make_manager():
     async def send_user_activity(interrupted_speech_id):
         mgr.user_activity.append(interrupted_speech_id)
 
-    async def send_lanlan_response(text, is_first_chunk=False, turn_id=None, metadata=None, **_kwargs):
+    async def send_character_response(text, is_first_chunk=False, turn_id=None, metadata=None, **_kwargs):
         # Real implementation rechecks publish_if at publishing and synchronously calls on_published afterward.
         publish_if = _kwargs.get("publish_if")
         if publish_if is not None and not publish_if():
@@ -227,7 +227,7 @@ def _make_manager():
         return None
 
     mgr.send_user_activity = send_user_activity
-    mgr.send_lanlan_response = send_lanlan_response
+    mgr.send_character_response = send_character_response
     mgr.ensure_tts_pipeline_alive = ensure_tts_pipeline_alive
     return mgr
 
@@ -1397,7 +1397,7 @@ async def test_route_ownership_mismatch_drop_is_logged(monkeypatch):
     monkeypatch.setattr(
         turn_module,
         "get_active_game_route_generation_identity",
-        lambda _lanlan_name: ("example-game", "session-b", "route-B"),
+        lambda _character_name: ("example-game", "session-b", "route-B"),
     )
     logged = []
     monkeypatch.setattr(
@@ -1433,7 +1433,7 @@ async def test_route_ownership_match_is_not_logged_as_a_drop(monkeypatch):
     monkeypatch.setattr(
         turn_module,
         "get_active_game_route_generation_identity",
-        lambda _lanlan_name: ("example-game", "session-a", "route-A"),
+        lambda _character_name: ("example-game", "session-a", "route-A"),
     )
     logged = []
     monkeypatch.setattr(
@@ -1465,7 +1465,7 @@ async def test_omni_realtime_transcript_freezes_source_route_identity_before_awa
     monkeypatch.setattr(
         turn_module,
         "get_active_game_route_generation_identity",
-        lambda _lanlan_name: tuple(route_identity),
+        lambda _character_name: tuple(route_identity),
     )
 
     async def replace_route_during_takeover_probe(*_args, **_kwargs):
@@ -1493,8 +1493,8 @@ async def test_takeover_dispatcher_handles_voice_transcript_and_skips_ordinary_u
     mgr = _make_transcript_manager()
     routed = []
 
-    async def fake_dispatcher(lanlan_name, text, *, request_id):
-        routed.append((lanlan_name, text, request_id))
+    async def fake_dispatcher(character_name, text, *, request_id):
+        routed.append((character_name, text, request_id))
         return True
 
     mgr._takeover_active = True
@@ -1523,8 +1523,8 @@ async def test_takeover_dispatcher_receives_voice_echo_match_before_suppression(
     mgr._recent_ai_voice_echo_at = FIXED_TS
     routed = []
 
-    async def fake_dispatcher(lanlan_name, text, *, request_id):
-        routed.append((lanlan_name, text, request_id))
+    async def fake_dispatcher(character_name, text, *, request_id):
+        routed.append((character_name, text, request_id))
         return True
 
     mgr._takeover_active = True
@@ -2807,7 +2807,7 @@ async def test_truncated_recovery_stops_when_new_request_starts_during_ui_send()
         mgr._pending_turn_meta = {"kind": "text", "request_id": "req-B"}
         mgr.session._conversation_history.append("request-B-history")
 
-    mgr.send_lanlan_response = send_recovery_then_start_request_b
+    mgr.send_character_response = send_recovery_then_start_request_b
 
     await core_module.LLMSessionManager.handle_response_discarded(
         mgr,
@@ -2890,7 +2890,7 @@ async def test_owned_recovery_clears_discarded_output_before_recovery_body(
     """
     mgr = _make_manager()
     # Drop the stub so the real publisher writes to the sync queue.
-    del mgr.send_lanlan_response
+    del mgr.send_character_response
     mgr.session = MagicMock()
     mgr.session._conversation_history = []
     mgr._activity_tracker = Mock()
@@ -2902,7 +2902,7 @@ async def test_owned_recovery_clears_discarded_output_before_recovery_body(
         turn_module, "_get_chat_locale_text", lambda *_args: "too long notice",
     )
 
-    await core_module.LLMSessionManager.send_lanlan_response(
+    await core_module.LLMSessionManager.send_character_response(
         mgr, "discarded gibberish", is_first_chunk=True, request_id="req-A",
     )
     await core_module.LLMSessionManager.handle_response_discarded(
@@ -3839,7 +3839,7 @@ async def test_send_lanlan_response_defaults_to_skip_display_echo_cache(monkeypa
     mgr.use_tts = True
     patch_module_clock(monkeypatch, turn_module, time=lambda: FIXED_TS)
 
-    await core_module.LLMSessionManager.send_lanlan_response(mgr, "显示文本（括号也显示）")
+    await core_module.LLMSessionManager.send_character_response(mgr, "显示文本（括号也显示）")
 
     assert mgr._current_ai_turn_text == "显示文本（括号也显示）"
     assert mgr._recent_ai_voice_echo_text == ""
@@ -3853,7 +3853,7 @@ async def test_send_lanlan_response_can_explicitly_remember_voice_echo_with_tts(
     patch_module_clock(monkeypatch, turn_module, time=lambda: FIXED_TS)
     mgr.use_tts = True
 
-    await core_module.LLMSessionManager.send_lanlan_response(
+    await core_module.LLMSessionManager.send_character_response(
         mgr,
         "确认已经播报的文本",
         remember_voice_echo=True,
@@ -3871,7 +3871,7 @@ async def test_send_lanlan_response_reports_sync_publication_time(monkeypatch):
     patch_module_clock(monkeypatch, turn_module, time=lambda: FIXED_TS)
     publication_times = []
 
-    await core_module.LLMSessionManager.send_lanlan_response(
+    await core_module.LLMSessionManager.send_character_response(
         mgr,
         "published before websocket await",
         on_published=publication_times.append,
@@ -3891,7 +3891,7 @@ async def test_send_lanlan_response_rejects_before_stale_focus_cleanup():
     mgr.last_user_engagement_time = FIXED_TS + 1.0
     mgr._push_focus_thinking = AsyncMock()
 
-    published = await core_module.LLMSessionManager.send_lanlan_response(
+    published = await core_module.LLMSessionManager.send_character_response(
         mgr,
         "stale proactive",
         is_first_chunk=True,
@@ -3919,7 +3919,7 @@ async def test_send_lanlan_response_guard_rechecks_after_focus_cleanup():
         side_effect=engage_during_focus_cleanup,
     )
 
-    published = await core_module.LLMSessionManager.send_lanlan_response(
+    published = await core_module.LLMSessionManager.send_character_response(
         mgr,
         "stale proactive",
         is_first_chunk=True,
@@ -4220,7 +4220,7 @@ async def test_takeover_dispatcher_does_not_intercept_non_voice_transcript_reuse
 async def test_takeover_dispatcher_falls_back_when_unhandled(dispatcher_outcome):
     mgr = _make_transcript_manager()
 
-    async def fake_dispatcher(_lanlan_name, _text, *, request_id):
+    async def fake_dispatcher(_character_name, _text, *, request_id):
         assert request_id.startswith("realtime-stt-")
         if dispatcher_outcome == "exception":
             raise RuntimeError("dispatcher failed")
@@ -4287,7 +4287,7 @@ async def test_handle_input_transcript_reports_acceptance_for_asr_bridge():
 async def test_discarded_retry_drops_stream_text_from_activity_buffer():
     """A discarded reply must not stay queued for the tracker across the retry."""
     mgr = _make_manager()
-    # Each streaming chunk uses send_lanlan_response with default track_ai_turn=True,
+    # Each streaming chunk uses send_character_response with default track_ai_turn=True,
     # leaving the discarded draft's body in the buffer for now.
     mgr._current_ai_turn_text = "discarded stream body"
 
@@ -4312,7 +4312,7 @@ async def test_truncated_recovery_flushes_only_recovery_body_to_tracker():
     mgr.session._conversation_history = []
     mgr._finalize_turn_after_emit = AsyncMock()
 
-    # Fixture send_lanlan_response mirrors real accumulation by track_ai_turn;
+    # Fixture send_character_response mirrors real accumulation by track_ai_turn;
     # recovery explicitly passes track_ai_turn=False, using _track_recovery_ai_turn_text
     # to account immediately before turn end instead.
     #

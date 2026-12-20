@@ -343,7 +343,7 @@ def test_collect_unflushed_live_tail_dedupes_and_respects_privacy():
         mgr,
         existing_context="Alice | already flushed message in new_dialog",
         master_name="Alice",
-        lanlan_name="小满",
+        character_name="小满",
         privacy_mode=True,
     )
     assert "already flushed message" not in tail
@@ -411,7 +411,7 @@ async def test_run_main_side_answer_silent_zero_side_effects(monkeypatch):
     )
 
     res = await run_main_side_answer(
-        lanlan_name="小满",
+        character_name="小满",
         question="When is the airport pickup?",
         caller_label="owner_dm:qq:u1",
         session_manager={"小满": mgr},
@@ -453,7 +453,7 @@ def test_for_owner_block_placed_between_rendered_and_trigger_and_survives_privac
         output_format_section="fmt",
     )
     payload = build_messenger_turn_payload(
-        lanlan_name="小满",
+        character_name="小满",
         master_name="Alice",
         proactive_lang="en",
         full_locale="en",
@@ -608,7 +608,7 @@ async def test_side_answer_privacy_fail_closed_and_recall_stripping(monkeypatch)
         ),
     )
     res = await run_main_side_answer(
-        lanlan_name="小满",
+        character_name="小满",
         question="What is on the calendar?",
         session_manager=MappingView({"小满": mgr}),
         config_manager=cm,

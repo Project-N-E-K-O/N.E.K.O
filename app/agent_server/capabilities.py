@@ -234,7 +234,7 @@ async def _refresh_tool_capabilities() -> None:
     _set_capability("headless_browser", headless_ready, headless_reason, started=started)
 
 
-async def _refresh_tool_capabilities_and_tell(lanlan_name: Optional[str] = None) -> None:
+async def _refresh_tool_capabilities_and_tell(character_name: Optional[str] = None) -> None:
     """``_refresh_tool_capabilities`` in the background, then the status is sent; never raises."""
     try:
         await _refresh_tool_capabilities()
@@ -242,7 +242,7 @@ async def _refresh_tool_capabilities_and_tell(lanlan_name: Optional[str] = None)
         logger.warning("[Agent] Working out whether the tools can be used failed: %s", exc)
         return
     _bump_state_revision()
-    await _emit_agent_status_update(lanlan_name=lanlan_name)
+    await _emit_agent_status_update(character_name=character_name)
 
 
 async def _model_images_status() -> Dict[str, Any]:
@@ -407,12 +407,12 @@ def _collect_agent_status_snapshot() -> Dict[str, Any]:
     }
 
 
-async def _emit_agent_status_update(lanlan_name: Optional[str] = None) -> None:
+async def _emit_agent_status_update(character_name: Optional[str] = None) -> None:
     try:
         snapshot = _collect_agent_status_snapshot()
         await _emit_main_event(
             "agent_status_update",
-            lanlan_name,
+            character_name,
             snapshot=snapshot,
         )
     except Exception:
