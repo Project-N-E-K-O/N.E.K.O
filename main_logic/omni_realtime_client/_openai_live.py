@@ -255,6 +255,7 @@ class LiveConnection:
         finally:
             self.receiver = None
         if self.client.ws is self and not self.closing:
+            self.dialogue.close_observation("unknown")
             await self.client._recover_receive_loop_disconnect(
                 self,
                 self.generation,
@@ -264,6 +265,7 @@ class LiveConnection:
 
     async def close(self):
         self.closing = True
+        self.dialogue.close_observation("unknown")
         for task in tuple(self.pending):
             task.cancel()
         try:

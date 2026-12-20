@@ -915,3 +915,78 @@ async def test_live_default_proactive_uses_localized_prompt_and_obeys_guards(
         client.on_response_done.assert_not_awaited()
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overlap", [False, True])
+async def test_live_handoff_only_consumes_the_exchange_input(monkeypatch, overlap):
+    client, _ = await open_client(monkeypatch)
+    try:
+        live = client.ws
+        now = [0.0]
+        live.dialogue.clock = lambda: now[0]
+        client._note_voice_handoff_input_open()
+        await live.handle(caption("hello"))
+        if overlap:
+            await live.dialogue.audio(b"\x01\x00" * 480)
+            client._note_voice_handoff_input_open()
+            await live.handle(caption("there", 120))
+        await live.dialogue.commit_input()
+        await live.handle(caption("hi", user=False))
+        now[0] += 1
+        await live.dialogue.settle()
+        assert client.can_handoff_voice_input()
+        client._note_voice_handoff_input_open()
+        await live.handle(caption("next", 1100))
+        await live.handle(caption("ok", 1200, user=False))
+        client._note_voice_handoff_input_open()
+        now[0] += 1
+        await live.dialogue.settle()
+        assert not client.can_handoff_voice_input()
+        assert client._voice_handoff_input_open
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["completed", "interrupted", "unknown"])
+async def test_live_plugin_observation_closes_only_visible_reply(monkeypatch, ending):
+    from main_logic.core import turn
+    from main_logic.omni_realtime_client import _transport
+    from tests.unit.test_offline_late_completion_turn_ownership import _core_manager
+
+    facts = []
+
+    def observe(name, *, fact, payload):
+        facts.append((fact, payload))
+
+    for module in (turn, _transport):
+        monkeypatch.setattr(
+            module, "schedule_conversation_fact_observed_best_effort", observe
+        )
+    client, _ = await open_client(monkeypatch)
+    manager = _core_manager()
+    del manager.send_lanlan_response
+    manager.session = client
+    client.lanlan_name = manager.lanlan_name
+    manager._fire_task = lambda coro: coro.close()
+    client.on_output_transcript = manager.handle_output_transcript
+    try:
+        live = client.ws
+        now = [0.0]
+        live.dialogue.clock = lambda: now[0]
+        await live.handle(caption("he", user=False))
+        await live.handle(caption("llo", 110, user=False))
+        assert [kind for kind, _ in facts] == ["reply.started"]
+        if ending == "interrupted":
+            await client.handle_interruption()
+        elif ending == "completed":
+            now[0] += 1
+            await live.dialogue.settle()
+        await client.close()
+        assert [kind for kind, _ in facts] == ["reply.started", "reply.closed"]
+        assert facts[0][1]["reply_id"] == facts[1][1]["reply_id"]
+        assert facts[1][1]["close_reason"] == ending
+        assert facts[0][1]["origin"] is None
+    finally:
+        await client.close()

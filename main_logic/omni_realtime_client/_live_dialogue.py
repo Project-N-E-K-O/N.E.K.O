@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import time
+from uuid import uuid4
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +69,8 @@ class LiveDialogue:
         self.recent = _Transcript()
         self.input_ready = asyncio.Event()
         self.input_epoch = 0
+        self.input_sequence = None
+        self.observation = None
         self.external_input = None
         self.advice = None
         self.input_deadline = None
@@ -101,6 +104,11 @@ class LiveDialogue:
             # Every correction invalidates the earlier task's projection, even
             # if both fragments still belong to the same conversation bubble.
             self.revision += 1
+            # Keep the sequence from the last fragment, not the most recent
+            # PCM by the time the quiet timer or the callback finally runs.
+            self.input_sequence = getattr(
+                self.client, "_voice_handoff_input_sequence", 0
+            )
             self.input_ready.clear()
             self.advice = None
             self.input_deadline = self.clock() + self.QUIET_S
@@ -120,7 +128,7 @@ class LiveDialogue:
         revision = self.revision
         user, self.user = self.user, _Transcript()
         self.input_deadline = None
-        sequence = getattr(client, "_voice_handoff_input_sequence", 0)
+        sequence = self.input_sequence
         text = user.text()
         if not text:
             return
@@ -162,11 +170,35 @@ class LiveDialogue:
             client._interrupted = False
             client._turn_epoch += 1
             client._current_turn_epoch = client._turn_epoch
-            if client.on_new_message and await client.on_new_message() is False:
+            epoch = self.input_epoch
+            admitted = (
+                not client.on_new_message or await client.on_new_message() is not False
+            )
+            if not self.current() or self.input_epoch != epoch:
+                return False
+            if not admitted:
                 self.muted = True
-            if self.current():
-                client._current_turn_host_id = client._read_host_turn_id()
+                return False
+            client._current_turn_host_id = client._read_host_turn_id()
+            client._close_realtime_conversation_observation("unknown")
+            # The host publishes reply.started only for a visible text chunk.
+            # A Live fragment has no trustworthy response origin.
+            self.observation = client._realtime_conversation_observation = {
+                "reply_id": uuid4().hex,
+                "origin": None,
+                "started": False,
+                "closed": False,
+                "lifecycle": "realtime",
+            }
         return self.current() and not self.muted
+
+    def close_observation(self, status):
+        observation, self.observation = self.observation, None
+        if (
+            observation is not None
+            and self.client._realtime_conversation_observation is observation
+        ):
+            self.client._close_realtime_conversation_observation(status)
 
     async def audio(self, pcm: bytes):
         if self.muted or not pcm or len(pcm) % 2 or not self.current():
@@ -195,6 +227,8 @@ class LiveDialogue:
         return self.recent.text()
 
     def interrupt(self):
+        self.close_observation("cancelled")
+        self.input_sequence = None
         self.input_epoch += 1
         self.external_input = None
         self.muted = True
@@ -239,6 +273,10 @@ class LiveDialogue:
         self.has_audio = self.has_text = False
         if not self.current() or revision != self.revision:
             return
+        self.close_observation("completed")
+        if self.input_sequence is not None and not self.muted:
+            client._voice_handoff_response_input_sequence = self.input_sequence
+        self.input_sequence = None
         client._clear_turn_response_state()
         if not self.muted and client.on_response_done:
             await client.on_response_done()
