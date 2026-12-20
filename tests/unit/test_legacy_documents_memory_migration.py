@@ -62,12 +62,29 @@ def machine(tmp_path, monkeypatch) -> Machine:
     monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda self: [user.appdata])
     for name in ("_get_legacy_storage_candidates", "_get_legacy_document_candidates"):
         monkeypatch.setattr(ConfigManager, name, lambda self: [user.documents_root.parent])
-    # The suite stubs this one out on ConfigManager itself (tests/real_root_isolation.py).
-    monkeypatch.setattr(
-        ConfigManager, "get_legacy_app_root_candidates", StorageRootsMixin.get_legacy_app_root_candidates
-    )
+    # The suite replaces these on ConfigManager itself: tests/real_root_isolation.py the first, and the
+    # session-scoped clean_user_data_dir both, for every test that runs after it on the same worker.
+    for name in ("get_legacy_app_root_candidates", "_get_documents_directory"):
+        monkeypatch.setattr(ConfigManager, name, getattr(StorageRootsMixin, name))
     monkeypatch.setattr(shutil, "rmtree", lambda path, *args, **kwargs: user.deleted.append(Path(path)))
     return user
+
+
+@pytest.fixture
+def session_wide_root(tmp_path, monkeypatch) -> Path:
+    """What clean_user_data_dir leaves on ConfigManager for the rest of the worker once any test used it."""
+    root = tmp_path / "session-wide"
+    root.mkdir()
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda self: root)
+    return root
+
+
+def test_the_made_up_machine_holds_on_a_worker_with_a_session_wide_root(session_wide_root, machine):
+    manager = machine.migrate()
+
+    assert manager.app_docs_dir == machine.standard_root
+    assert machine.deleted == [machine.memory]
+    assert list(session_wide_root.iterdir()) == []
 
 
 @pytest.mark.parametrize("with_anchor", [True, False], ids=["both-variables", "selected-root-only"])
