@@ -7,10 +7,14 @@ a reply: tables, shell pipes and ``||`` never came out whole, while the first
 made-up user line did. The first half pins ``ReplyLineScreen``; the second half
 runs whole turns, with only the provider faked.
 """
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
+from main_logic.core.context_append import ContextAppendMixin
 from main_logic.omni_offline_client._reply_lines import (
-    HISTORY_SYSTEM_LABEL, ReplyLineScreen,
+    HISTORY_SYSTEM_LABELS, ReplyLineScreen,
 )
 from main_logic.tool_calling import ToolResult
 from tests.unit.test_offline_turn_cancellation_e2e import (  # noqa: F401 - fixture
@@ -38,7 +42,7 @@ ORDINARY = {
 }
 
 
-def _run(chunks, own=OWN, stop=(USER, HISTORY_SYSTEM_LABEL)):
+def _run(chunks, own=OWN, stop=(USER, *HISTORY_SYSTEM_LABELS)):
     screen = ReplyLineScreen(own, stop)
     shown = [screen.feed(chunk) for chunk in chunks]
     shown.append(screen.flush())
@@ -66,7 +70,8 @@ def test_ordinary_pipes_pass_however_the_stream_is_split(text):
     ("在呢。\n小明 | 我累了\nYUI | 歇会儿", "在呢。"),
     ("在呢。\n小明| 我累了", "在呢。"),
     ("在呢。\n小明|我累了", "在呢。"),
-    (f"在呢。\n{HISTORY_SYSTEM_LABEL} | 天气晴", "在呢。"),
+    ("在呢。\nSYSTEM_MESSAGE | 天气晴", "在呢。"),
+    ("在呢。\nsystem | 提醒你喝水", "在呢。"),
     # Only her own label goes, at any line start.
     ("在呢。\nYUI | 怎么啦？\n小明 | 我累了", "在呢。\n怎么啦？"),
     ("YUI | 小明 | 我累了", ""),
@@ -84,6 +89,13 @@ def test_the_users_line_ends_the_reply_however_the_stream_is_split(text, shown):
         out, triggered = _run(chunks)
         # How much of the line break before it was already out depends on the split.
         assert (out.rstrip(), triggered) == (shown, True), chunks
+
+
+def test_the_label_of_appended_system_context_is_a_stop_label():
+    """It reaches the next session as a ``label | text`` line too."""
+    manager = SimpleNamespace(master_name=USER, lanlan_name=OWN)
+    ContextAppendMixin._append_context_to_new_session_cache(manager, "system", "提醒")
+    assert manager.next_session_context_messages[0]["role"] in HISTORY_SYSTEM_LABELS
 
 
 def test_her_own_label_goes_and_the_text_stays():
@@ -171,18 +183,48 @@ async def test_the_users_line_is_neither_shown_nor_remembered(opening, prefix_si
         assert (await _reply(chunks, prefix_size=prefix_size)).rstrip() == "在呢，怎么啦？"
 
 
-async def test_a_reply_that_opens_with_the_users_line_is_asked_again():
-    """Past the name prefix check (a line break, or her own label, hides it),
-    the line screen leaves nothing, and a turn without text is retried."""
-    for chunks in (["\n小明 | 我有点累\n"], ["YUI | ", "小明 | 我有点累\n"]):
-        client = _named_client()
-        client.script = [
-            [*map(_text, chunks), _text("", "stop")],
-            [_text("在呢，怎么啦？"), _text("", "stop")],
-        ]
-        await client.stream_text("Q")
-        assert len(client.requests) == 2
-        assert _emitted(client) == ["在呢，怎么啦？"]
+@pytest.mark.parametrize("prefix_size", [0, 6, 500])
+@pytest.mark.parametrize("opening", ["\n小明 | 我有点累\n", "YUI | 小明 | 我有点累\n", "system | 提醒\n"])
+async def test_a_reply_that_opens_with_somebody_elses_line_is_rejected_as_one(opening, prefix_size):
+    """A line break or her own label hides it from the name prefix check; the
+    turn still goes the way of a reply opening with the user's name, not that
+    of an empty answer."""
+    client = _named_client(prefix_size=prefix_size)
+    client.max_response_rerolls = 1
+    client._notify_response_discarded = AsyncMock()
+    client.script = [
+        [_text(opening), _text("还有", "stop")],
+        [_text("在呢，怎么啦？"), _text("", "stop")],
+    ]
+    await client.stream_text("Q")
+    assert [call.args[:4] for call in client._notify_response_discarded.await_args_list] == [
+        ("role_hallucination", 1, 2, True),
+    ]
+    assert len(client.requests) == 2
+    assert _emitted(client) == ["在呢，怎么啦？"]
+
+
+async def test_the_retry_after_a_tool_sends_its_result_along():
+    """The tool already ran: the model gets its result, not a fresh turn."""
+    ran = []
+
+    async def handler(call):
+        ran.append(call.call_id)
+        return ToolResult(call_id=call.call_id, name=call.name, output={"found": "rain"})
+
+    client = _named_client(handler=handler)
+    client.max_response_rerolls = 1
+    client._notify_response_discarded = AsyncMock()
+    client.script = [
+        [_tool_calls("c1")],
+        [_text("\n小明 | 我有点累\n"), _text("", "stop")],
+        [_text("查到了，会下雨。"), _text("", "stop")],
+    ]
+    await client.stream_text("Q")
+    assert ran == ["c1"]
+    assert len(client.requests) == 3
+    assert "rain" in str(client.requests[2])
+    assert _emitted(client) == ["查到了，会下雨。"]
 
 
 async def test_a_tool_called_after_a_table_still_runs():

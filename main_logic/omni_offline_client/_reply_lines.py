@@ -15,9 +15,10 @@
 
 """Line-level screening of a streamed reply."""
 
-# The label the rendered history puts on system lines
-# (``name_mapping`` in utils/config_manager/characters.py).
-HISTORY_SYSTEM_LABEL = "SYSTEM_MESSAGE"
+# The labels system lines carry in the context the model is shown:
+# ``name_mapping`` in utils/config_manager/characters.py, and
+# ``_append_context_to_new_session_cache`` in main_logic/core/context_append.py.
+HISTORY_SYSTEM_LABELS = ("SYSTEM_MESSAGE", "system")
 
 _TABLE_DELIMITER_CHARS = frozenset("|-: \t")
 
@@ -36,6 +37,10 @@ class ReplyLineScreen:
       label at the very start of a reply.
     * Nothing is checked inside a fenced code block, nor in the body of a table
       written without outer pipes, where ``Name | 92`` is a row.
+
+    Known limits of such tables, which models rarely write: a header opening
+    with a label is taken for one, since the delimiter row comes after it, and
+    a made-up line right below the last row passes as another row.
 
     Chunks may split anywhere: a line start that may still become a label is
     held until it is decided. Whitespace-only output is held as well and joins

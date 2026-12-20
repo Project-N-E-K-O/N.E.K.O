@@ -25,7 +25,7 @@ from main_logic.proactive_delivery import (
     fit_images_to_turn_budget,
 )
 
-from ._reply_lines import HISTORY_SYSTEM_LABEL, ReplyLineScreen
+from ._reply_lines import HISTORY_SYSTEM_LABELS, ReplyLineScreen
 from ._turn_context import TurnContext, _mark as _mark_turn_context
 from ._shared import (
     _cancelled_turn_end,
@@ -1706,7 +1706,7 @@ class _StreamingMixin:
                         # Ends the reply where it starts writing the user's line.
                         line_screen = ReplyLineScreen(
                             getattr(self, "lanlan_name", ""),
-                            (getattr(self, "master_name", ""), HISTORY_SYSTEM_LABEL),
+                            (getattr(self, "master_name", ""), *HISTORY_SYSTEM_LABELS),
                         )
                         guard_triggered = False
                         discard_reason = None
@@ -1808,6 +1808,11 @@ class _StreamingMixin:
                             # line screen + length guard
                             flush_text += line_screen.flush()
                             if not flush_text:
+                                if line_screen.triggered and not assistant_message_total:
+                                    # Nothing but somebody else's line: reject it like a
+                                    # reply opening with the user's name, not as empty.
+                                    guard_triggered = True
+                                    discard_reason = "role_hallucination"
                                 return
                             emit_flush_text = flush_text
                             if self.enable_response_guard:
