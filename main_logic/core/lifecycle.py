@@ -3857,12 +3857,14 @@ class LifecycleMixin:
             if restarted_listener is not None:
                 recovery_listener = restarted_listener
         finally:
-            # A reconnect replaces the listener but leaves Live cues queued behind
-            # the swap flag. Resume the writer without acknowledging the old prime.
+            # A reconnect can replace the listener after promotion. Only the
+            # mirrors this swap actually dequeued prove which announcements
+            # it committed. Never infer delivery from a missing queue entry
+            # across connections. The Live writer also resumes on this slot.
             shutdown.finish_hot_swap(
                 new_session if _owns_recovery_slot(allow_reconnect=True) else None, cancelled=_swap_cancelled,
-                selected_extras=_prime_selected_extras,
-                extra_callbacks=_prime_extra_callbacks if _owns_recovery_slot() else [],
+                selected_extras=_prime_selected_extras if _owns_recovery_slot() else _removed_extras,
+                extra_callbacks=_prime_extra_callbacks,
                 claimed_extras=_prime_extra_claimed, passive_selection=_passive_sel,
             )
 

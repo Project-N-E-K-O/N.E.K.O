@@ -495,6 +495,90 @@ async def test_cancel_during_recovery_cannot_strand_a_private_candidate(during):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_rejected_media_close_distinguishes_dead_client_from_native_reconnect(reconnect):
+    from tests.unit.test_hot_swap_cancellation import _drain_task, _make_fake_realtime_session, _make_swap_manager
+
+    host = _make_swap_manager()
+    host._init_asr_runtime_state()
+    host._init_session_lifecycle_state()
+    target = host.session = _make_fake_realtime_session("promoted")
+    target._connection_generation = 1
+    host.is_active = True
+    host._close_independent_asr = AsyncMock()
+    host.send_session_ended_by_server = AsyncMock()
+    host.send_status = AsyncMock()
+    host._reset_preparation_state = AsyncMock()
+    listener = host.message_handler_task = asyncio.create_task(asyncio.sleep(0))
+    await listener
+    close = target.close
+    closing = asyncio.Event()
+    attached = asyncio.Event()
+    finish_connect = asyncio.Event()
+    successor = object()
+
+    async def close_old():
+        await close()
+        if reconnect:
+            closing.set()
+            await attached.wait()
+        else:
+            target._connection_generation += 1
+
+    async def connect(_instructions, *, native_audio):
+        await closing.wait()
+        target.ws = successor
+        target.closed = False
+        target._connection_generation += 1
+        attached.set()
+        await finish_connect.wait()
+
+    target.close = close_old
+    target.connect = connect
+    output = target.on_text_delta = AsyncMock()
+    host._bind_owned_output_callbacks(target)
+    host._register_connection(target)
+    reconnecting = None
+    if reconnect:
+        host._asr_route_mode = "native"
+        host._voice_lease_owner = "core"
+        host._voice_input_accepts_pcm = Mock(return_value=True)
+        host._voice_session_activation_factory = object()
+        generation = host._capture_voice_session_activation_generation()
+        host._voice_session_activation_runtime = SimpleNamespace(generation=generation)
+        await host.handle_connection_error('{"code":"API_IDLE_TIMEOUT"}', expected_session=target)
+        reconnecting = asyncio.create_task(host._reconnect_native_voice_session_for_activation(generation, None))
+
+    try:
+        await host.session_shutdown_coordinator.retire_rejected_media(
+            target, listener, {}, handoff_ticket=None, start_timeout=2,
+        )
+        assert target._connection_generation == 2
+        if reconnect:
+            assert host.session is target and host.is_active and target.ws is successor
+            assert host.message_handler_task is listener
+            host._close_independent_asr.assert_not_awaited()
+            host.send_status.assert_not_awaited()
+            host.send_session_ended_by_server.assert_not_awaited()
+            host._reset_preparation_state.assert_not_awaited()
+            finish_connect.set()
+            assert await asyncio.wait_for(reconnecting, 2)
+            assert host.message_handler_task is not listener
+            await target.on_text_delta("ready")
+            output.assert_awaited_once_with("ready")
+            await host._close_owned_session(target)
+            assert target.ws is None and target.closed
+        else:
+            assert host.session is None and not host.is_active and host.message_handler_task is None
+            host._close_independent_asr.assert_awaited_once_with(next_route_mode="blocked")
+            host.send_session_ended_by_server.assert_awaited_once()
+    finally:
+        finish_connect.set()
+        await _drain_task(reconnecting)
+        await _drain_task(host.message_handler_task)
+
+
+@pytest.mark.asyncio
 async def test_rejected_media_cannot_close_a_reconnected_client_during_listener_stop():
     from tests.unit.test_hot_swap_cancellation import _FakeSession, _drain_task, _make_swap_manager
 
@@ -603,20 +687,35 @@ async def test_recovered_promoted_listener_still_schedules_live_delivery(monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["reconnect", "cancelled", "new_start", "new_generation", "new_pending"])
-async def test_live_delivery_after_promoted_listener_reconnect(monkeypatch, outcome):
+@pytest.mark.parametrize("delivery", ["openai_live", "primed", "removed_elsewhere"])
+async def test_live_delivery_after_promoted_listener_reconnect(monkeypatch, outcome, delivery):
     from main_logic.core import live_swap
-    from main_logic.proactive_delivery import SWAP_PRIME_DELIVERY_CLAIM_KEY
+    from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY, SWAP_PRIME_DELIVERY_CLAIM_KEY
     from tests.unit.test_hot_swap_cancellation import _drain_task, _passive_callback
 
     host, target, extra, _ = _swap_with_real_retirement()
-    paired = {"_callback_delivery_id": extra["_callback_delivery_id"]}
+    ack = asyncio.get_running_loop().create_future()
+    paired = {"_callback_delivery_id": extra["_callback_delivery_id"], DELIVERY_ACK_FUTURE_KEY: ack}
     host.pending_agent_callbacks = [paired]
     late = _passive_callback("late update")
     host._fire_task = asyncio.create_task
-    target.silent_context_token_limit = 1024
+    # Only OpenAI Live supports the silent writer. Its active notices
+    # stay queued, whereas other clients prime the selected announcement.
+    openai_live = delivery == "openai_live"
+    target._is_openai_live = openai_live
+    target.silent_context_token_limit = 1024 if openai_live else None
     target.waiting_for_voice_activation = target.pending_passive_wake = False
     stage = AsyncMock(return_value=[late])
     monkeypatch.setattr(live_swap, "stage_passive_context", stage)
+
+    if delivery == "removed_elsewhere":
+        prime = target.prime_context
+
+        async def drain_during_prime(*args, **kwargs):
+            await prime(*args, **kwargs)
+            host.pending_extra_replies.clear()
+
+        target.prime_context = drain_during_prime
 
     async def reconnect_during_flush():
         host.pending_agent_callbacks.append(late)
@@ -642,12 +741,21 @@ async def test_live_delivery_after_promoted_listener_reconnect(monkeypatch, outc
             await asyncio.wait_for(writer, 3)
         assert host.session is target and not host.message_handler_task.done()
         assert SWAP_PRIME_DELIVERY_CLAIM_KEY not in paired
-        if outcome == "reconnect":
+        if outcome == "reconnect" and openai_live:
             stage.assert_awaited_once()
+            assert host.pending_extra_replies == [extra]
             assert host.pending_agent_callbacks == [paired]
+            assert not ack.done()
+        elif outcome == "reconnect" and delivery == "primed":
+            stage.assert_not_awaited()
+            assert any(not skipped for _, skipped in target.prime_calls)
+            assert host.pending_extra_replies == []
+            assert host.pending_agent_callbacks == [late]
+            assert ack.result() is True
         else:
             stage.assert_not_awaited()
             assert host.pending_agent_callbacks == [paired, late]
+            assert not ack.done()
     finally:
         await _drain_task(host.message_handler_task)
 

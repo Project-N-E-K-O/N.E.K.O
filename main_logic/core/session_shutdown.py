@@ -707,16 +707,27 @@ class SessionShutdownCoordinator(SessionCollaborator):
         async with host.lock:
             if host.pending_session is session or (host.session is session and not (owned and owns_pair())):
                 return
+        closing = host._register_connection(session)
         await self.retire_replacement_session(
             session, close_tasks, stage="passive-media replacement",
             start_timeout=start_timeout, handoff_ticket=handoff_ticket,
         )
         # Cancellation and close both yield. Revalidate the pair under the lock.
         async with host.lock:
-            if (not owned or host.session is not session or host.message_handler_task is not listener
-                    or host._session_generation != owner.generation or host._start_operation is not operation
-                    or self.has_accepted_end(owner)):
+            if (not owned or host.session is not session or host._session_generation != owner.generation
+                    or host._start_operation is not operation or self.has_accepted_end(owner)):
                 logger.info("Final Swap Sequence: preserving concurrent session or retirement after media barrier")
+                return
+            # Native idle recovery can attach a socket before installing its
+            # listener. Close itself can advance the generation on a dead client.
+            if not owner.is_current(host) and not host._swap_session_is_dead(session):
+                # The old close owns its retired record. The new connection needs
+                # a live one for output callbacks and its eventual close.
+                if host._connection_record(session) is closing and closing.retired:
+                    host._connection_records.remove(closing)
+                    host._register_connection(session)
+                return
+            if host.message_handler_task is not listener:
                 return
             host.session = None
             host.message_handler_task = None
