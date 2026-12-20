@@ -15,7 +15,8 @@ from main_routers.system_router._shared import _validate_local_mutation_request
 
 # An entry without a timeout of its own may run for 300 s (``PLUGIN_EXECUTION_TIMEOUT`` of the
 # plugin server). Wait a little longer, so that its own answer arrives; the card waits 315 s.
-_CARD_ACTION_TIMEOUT = httpx.Timeout(310.0, connect=5.0)
+# Not for a free connection of the pool, though: until there is one, the entry is not running.
+_CARD_ACTION_TIMEOUT = httpx.Timeout(310.0, connect=5.0, pool=5.0)
 
 
 class _PluginCardMutationRoute(APIRoute):

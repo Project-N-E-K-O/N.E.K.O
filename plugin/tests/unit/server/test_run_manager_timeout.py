@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import runpy
 from types import SimpleNamespace
 
 import pytest
 
+from plugin import settings
 from plugin._types.errors import ErrorCode
 from plugin.core.responses import fail
 from plugin.runs import manager, trigger_service
@@ -14,6 +16,14 @@ def test_an_entry_without_a_timeout_has_the_same_limit_whoever_calls_it(monkeypa
     from main_routers import plugin_card_router
     from nekopower.host import plugin_runs
     from plugin.server.application.plugins import ui_query_service
+
+    # The limits as shipped, not as this machine's environment overrides them.
+    monkeypatch.delenv("NEKO_PLUGIN_EXECUTION_TIMEOUT", raising=False)
+    monkeypatch.delenv("NEKO_RUN_EXECUTION_TIMEOUT", raising=False)
+    shipped = runpy.run_path(settings.__file__)
+    for module in (trigger_service, ui_query_service):
+        monkeypatch.setattr(module, "PLUGIN_EXECUTION_TIMEOUT", shipped["PLUGIN_EXECUTION_TIMEOUT"])
+    monkeypatch.setattr(manager, "RUN_EXECUTION_TIMEOUT", shipped["RUN_EXECUTION_TIMEOUT"])
 
     handler = SimpleNamespace(
         meta=SimpleNamespace(event_type="plugin_entry", id="render", timeout=None, extra={}, metadata={})

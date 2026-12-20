@@ -190,7 +190,6 @@ def test_view_action_through_same_origin_proxy_survives_outer_disconnect(monkeyp
 
 def test_card_proxy_waits_longer_than_an_entry_without_a_timeout_may_run(monkeypatch):
     from main_routers import plugin_card_router as proxy
-    from plugin import settings
 
     waited = []
 
@@ -203,7 +202,8 @@ def test_card_proxy_waits_longer_than_an_entry_without_a_timeout_may_run(monkeyp
     monkeypatch.setattr(proxy, "get_internal_http_client", Client)
     request = proxy.CardActionRequest(card_id="one", target_lanlan="Alice")
     assert asyncio.run(proxy.card_action("demo", "finish", request)).status_code == 200
-    assert waited[0].read > settings.PLUGIN_EXECUTION_TIMEOUT
+    assert waited[0].read > 300.0  # PLUGIN_EXECUTION_TIMEOUT as shipped
+    assert waited[0].connect == waited[0].pool == 5.0
 
 
 def test_real_plugin_host_lists_actions_without_running_context(tmp_path):
