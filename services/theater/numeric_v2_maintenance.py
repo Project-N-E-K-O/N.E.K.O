@@ -587,7 +587,11 @@ def _prepare_delete_transaction(
             source = Path(summary["path"])
             shutil.copy2(source, public_archive_backup_root / source.name)
         receipt_backup_root = transaction_dir / "end_receipts"
-        for source in archive_store.receipt_paths_for_scope(story_id=story_id):
+        # A backup that silently reads an unlistable receipt directory as "no receipts" would let
+        # the destructive phase run without the copies a rollback needs, so this scan is strict.
+        for source in archive_store.receipt_paths_for_scope(
+            story_id=story_id, raise_on_io_error=True,
+        ):
             if not source.is_file():
                 continue
             receipt_backup_root.mkdir(parents=True, exist_ok=True)

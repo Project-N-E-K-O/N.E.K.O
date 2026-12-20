@@ -342,6 +342,46 @@ async def test_package_delete_erases_attributable_quarantined_sessions_recoverab
 
 
 @pytest.mark.asyncio
+async def test_package_delete_stops_when_receipts_cannot_be_backed_up(tmp_path, monkeypatch):
+    """An unlistable receipt root must abort the backup instead of deleting without copies."""
+
+    story = _branch_story()
+    story_id = story["meta"]["story_id"]
+    registry = NumericV2PackageRegistry(tmp_path / "numeric_v2" / "packages")
+    registry.import_package(story)
+    store = numeric_v2_archive.NumericV2ArchiveStore(tmp_path)
+    store.root.mkdir(parents=True, exist_ok=True)
+    receipt_id = "theater_end_" + "5" * 40
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.end-receipt",
+        "receipt_id": receipt_id,
+        "story_id": story_id,
+        "session_id": "receipt_backup_scan",
+        "revision": 0,
+        "character_id": _binding()["character_id"],
+        "status": "written",
+    })
+    real_scandir = os.scandir
+
+    def guarded_scandir(path="."):
+        if Path(path) == store.root:
+            raise OSError(5, "I/O error")
+        return real_scandir(path)
+
+    # Path.glob used to hide this failure, leaving the receipt out of the backup the rollback needs.
+    monkeypatch.setattr("services.theater.numeric_v2_archive.os.scandir", guarded_scandir)
+    with pytest.raises(numeric_v2_archive.NumericV2ArchiveError):
+        numeric_v2_maintenance._prepare_delete_transaction(tmp_path, registry, story_id)
+    with pytest.raises(numeric_v2_store.NumericV2StoreError) as excinfo:
+        await numeric_v2_maintenance.delete_numeric_v2_story_transactionally(tmp_path, registry, story_id)
+    assert str(excinfo.value) == "numeric_story_delete_backup_failed"
+    assert (tmp_path / "numeric_v2" / "packages" / f"{story_id}.json").is_file()
+    assert store._receipt_path(receipt_id).is_file()
+    leftover = tmp_path / "numeric_v2" / "delete_transactions"
+    assert not leftover.exists() or not list(leftover.iterdir())
+
+
+@pytest.mark.asyncio
 async def test_interrupted_package_delete_restores_quarantined_sessions(tmp_path):
     story_id, registry, _runtime, _stored, files = await _quarantine_fixture(tmp_path)
     contents = {name: path.read_bytes() for name, path in files.items()}
