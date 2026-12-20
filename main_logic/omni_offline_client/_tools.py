@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import json
+from dataclasses import replace
 
 from utils.llm_client.messages import message_metadata
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
@@ -200,10 +201,13 @@ class _ToolingMixin(_TurnContextMixin):
             tool_rounds = []
         instruction = overrides.pop("_instruction", None)
 
-        def request_view(messages, *, images_only=False):
+        def request_view(messages, *, images_only=False, with_tools=True):
             # Role advice is text-only. Image preflight needs the original instruction
             # but must not read live advice or consume a single-use proposal.
             current = instruction.ephemeral if images_only and isinstance(instruction, TurnContext) else instruction
+            if not with_tools and isinstance(current, TurnContext):
+                # Never ask for a call in a request that carries no tools.
+                current = replace(current, task_note=None)
             return self._dialog_messages_for_provider(
                 messages, instruction=current, own_rounds=tool_rounds,
             )
@@ -1957,7 +1961,8 @@ class _ToolingMixin(_TurnContextMixin):
                 # Rebuilt for the retry-after-tools-refusal too, after a fresh
                 # consent check: a screen capture released while the refused
                 # request was pending must not ride the retry.
-                lambda: request_view(messages),
+                # A refusal takes "tools" out of ``overrides`` before that.
+                lambda: request_view(messages, with_tools="tools" in overrides),
                 overrides,
                 response_generation=response_generation,
                 before_request=_before_request,
@@ -2223,7 +2228,7 @@ class _ToolingMixin(_TurnContextMixin):
             return
         # No tools here, so only the cache-retry guard of this helper applies.
         async for chunk in self._astream_declining_tools(
-            lambda: request_view(messages),
+            lambda: request_view(messages, with_tools=False),
             final_overrides,
             response_generation=response_generation,
             before_request=_before_request,

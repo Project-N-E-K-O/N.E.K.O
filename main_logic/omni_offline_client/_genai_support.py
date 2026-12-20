@@ -690,7 +690,7 @@ class _GenaiMixin:
             return
         final_cfg_kw = {k: v for k, v in gen_config_kw.items() if k != "tools"}
         final_system_instruction, final_contents = _genai_messages_to_contents(
-            _slop_reduced_for_genai(request_view(messages))
+            _slop_reduced_for_genai(request_view(messages, with_tools=False))
         )
         if final_system_instruction:
             final_cfg_kw["system_instruction"] = final_system_instruction

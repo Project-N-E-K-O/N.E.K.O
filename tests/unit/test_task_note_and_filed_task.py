@@ -181,6 +181,56 @@ def test_no_note_where_it_could_not_be_followed(case):
     assert with_task_note(manager, None, target, text) is None
 
 
+def _noted_requests(client, provider="openai"):
+    """Per request of the turn, whether it carried the note."""
+    def texts(item):
+        if provider == "gemini":
+            return [getattr(part, "text", None) or "" for part in item.parts or []]
+        return [item.get("content") if isinstance(item, dict) else item.content]
+    return [any(_NOTE in str(text) for item in request for text in texts(item)) for request in client.requests]
+
+
+@pytest.mark.parametrize("refusal", [
+    "400: tool use is not supported with images", "this model does not support tools",
+])
+async def test_a_request_resent_without_tools_goes_without_the_note(refusal):
+    manager = _manager(_session("好。", "好。"))
+    manager.session.script[0] = RuntimeError(refusal)
+    await _say(manager, "看看这张图，再把音量调小")
+
+    assert _noted_requests(manager.session) == [True, False]
+
+
+async def test_a_request_with_images_carries_no_note_once_they_rule_out_tools():
+    manager = _manager(_session("好。", "好。"))
+    session = manager.session
+    session._openai_tools_unsupported_with_images = True
+    await _say(manager, "音量调小点")
+    picture = HumanMessage(content=[
+        {"type": "text", "text": "看"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+    ])
+    session._conversation_history.append(picture)
+    await _say(manager, "再小一点")
+
+    assert _noted_requests(session) == [True, False]
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_the_closing_request_after_the_last_tool_round_carries_no_note(provider):
+    from tests.unit.test_offline_turn_cancellation_e2e import _gemini_calls
+    from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart
+
+    client = _client(provider, handler=_handler, cap=1)
+    client._tool_definitions = [_tool(), _tool("lookup")]
+    client.script = (
+        [[_tool_calls("call_1")], [_text("好。"), _text("", "stop")]] if provider == "openai"
+        else [[_gemini_calls("call_1")], [_GenaiChunk([_GenaiPart(text="好。")])]]
+    )
+    await _say(_manager(client), "音量调小点")
+
+    assert _noted_requests(client, provider) == [True, False]
+
+
 def test_the_note_is_in_the_language_of_the_session_and_in_every_language():
     assert set(TURN_CONTEXT_TASK_NOTE) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
     for language, note in TURN_CONTEXT_TASK_NOTE.items():
