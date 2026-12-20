@@ -72,6 +72,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
         'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
         'assistApiKeyNodecode': 'ASSIST_API_KEY_NODECODE',
+        'assistApiKeyHopscotch': 'ASSIST_API_KEY_HOPSCOTCH',
     }
 
     @pytest.mark.unit
@@ -124,6 +125,7 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_MARTLLM',
                        'ASSIST_API_KEY_WORLDROUTER',
                        'ASSIST_API_KEY_NODECODE',
+                       'ASSIST_API_KEY_HOPSCOTCH',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
                        'ASSIST_API_KEY_MIMO']:
@@ -654,6 +656,35 @@ class TestNodecodeResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+class TestHopscotchResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('hs_key', ['', 'sk-hs-dedicated-test'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, hs_key,
+    ):
+        """Resolve each Hopscotch task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'hopscotch',
+            'assistApiKeyHopscotch': hs_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_HOPSCOTCH'] == hs_key
+        assert cfg['OPENROUTER_API_KEY'] == hs_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == hs_key
+        for task in ('conversation', 'memory', 'recognition', 'decision', 'vision', 'agent'):
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == hs_key, task
+            assert resolved['base_url'] == 'https://api.hopscotchlabs.ai/v1', task
+            expected = 'z-ai/glm-5.3-flash' if task in ('conversation', 'vision', 'agent') else 'z-ai/glm-5.3'
+            assert resolved['model'] == expected, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
 class TestAssistOnlyKeyIsolation:
     """coreApiKey always belongs to another vendor when the assist provider is assist-only."""
 
@@ -661,7 +692,7 @@ class TestAssistOnlyKeyIsolation:
     def test_catalog_has_assist_only_providers(self):
         assert {
             'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
-            'martllm', 'worldrouter', 'nodecode',
+            'martllm', 'worldrouter', 'nodecode', 'hopscotch',
         } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
@@ -1304,6 +1335,7 @@ class TestProviderExclusion:
             'martllm',
             'worldrouter',
             'nodecode',
+            'hopscotch',
             'elevenlabs',
             'qwen_intl',
             'minimax_intl',

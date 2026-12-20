@@ -19,6 +19,7 @@ ATLASCLOUD = 'https://api.atlascloud.ai/v1'
 MARTLLM = 'https://api.martllm.com/v1'
 WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
 NODECODE = 'https://api.nodecode.ai/v1'
+HOPSCOTCH = 'https://api.hopscotchlabs.ai/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
 # Provider behaviour follows the provider the slot chose (its request dialect),
@@ -26,7 +27,7 @@ GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
 _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
     ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', NODECODE: 'nodecode',
-    STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
+    HOPSCOTCH: 'hopscotch', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
 }
 
 
@@ -591,3 +592,60 @@ def test_nodecode_focus_turn_keeps_low_effort_when_tools_are_sent():
     assert bodies[1]['reasoning_effort'] == 'low'
     assert bodies[1]['tools'] == tools
     assert focus == {'reasoning_effort': 'low'}
+
+
+@pytest.mark.unit
+def test_hopscotch_glm_sends_top_level_effort_both_ways():
+    """Hopscotch answers 400 to GLM's registered thinking:{type:disabled}, so z-ai/glm-5.3 gets
+    reasoning_effort=low regularly (0 reasoning tokens) and high on Focus (measured 2026-12-17)."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['hopscotch']
+    assert profile['OPENROUTER_URL'] == HOPSCOTCH
+    model = 'z-ai/glm-5.3'
+    assert P.resolve_router_model(model, _dialect(HOPSCOTCH)) == 'glm-5.3'
+    focus = focus_extra_body(model, _dialect(HOPSCOTCH))
+    tools = [{'type': 'function', 'function': {
+        'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
+    }}]
+    bodies, _ = _wire_bodies(model, HOPSCOTCH, (
+        {}, {'extra_body': focus}, {'tools': tools}, {'extra_body': focus, 'tools': tools},
+    ))
+    assert [body['reasoning_effort'] for body in bodies] == ['low', 'high', 'low', 'high']
+    # GLM behind Hopscotch ignores max_completion_tokens (measured 2026-12-17).
+    assert P.get_token_limit_field(_dialect(HOPSCOTCH)) == 'max_tokens'
+    for body in bodies:
+        assert 'thinking' not in body
+        assert 'enable_thinking' not in body
+
+
+@pytest.mark.unit
+def test_hopscotch_glm_flash_keeps_the_registered_low_effort():
+    """z-ai/glm-5.3-flash (conversation / vision / agent) maps onto glm-5.3-flash, whose low effort Hopscotch accepts."""
+    model = 'z-ai/glm-5.3-flash'
+    assert P.resolve_router_model(model, _dialect(HOPSCOTCH)) == 'glm-5.3-flash'
+    bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
+    assert bodies[0]['reasoning_effort'] == 'low'
+    assert 'thinking' not in bodies[0]
+
+
+@pytest.mark.unit
+def test_hopscotch_rules_stay_on_the_hopscotch_dialect():
+    """A custom slot or the native GLM provider keeps the registered thinking body."""
+    assert P.resolve_router_model('z-ai/glm-5.3', '') == 'z-ai/glm-5.3'
+    assert P.get_extra_body('glm-5.3', 'glm') == P.EXTRA_BODY_CLAUDE
+
+
+@pytest.mark.unit
+def test_hopscotch_maps_only_measured_glm_ids():
+    """z-ai/glm-5.1 and 5.2 keep the GLM forms Hopscotch accepts (measured 2026-12-20); other
+    z-ai/ ids stay unregistered, so no unmeasured thinking body is sent."""
+    for model, upstream in (('z-ai/glm-5.1', 'glm-5.1'), ('z-ai/glm-5.2', 'glm-5.2')):
+        assert P.resolve_router_model(model, _dialect(HOPSCOTCH)) == upstream
+        bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
+        assert bodies[0]['thinking'] == {'type': 'disabled'}
+    for model in ('z-ai/glm-5.4', 'z-ai/glm-4.7-flash', 'z-ai/glm-5-turbo'):
+        assert P.resolve_router_model(model, _dialect(HOPSCOTCH)) == model
+        bodies, _ = _wire_bodies(model, HOPSCOTCH, ({},))
+        assert 'thinking' not in bodies[0]
+        assert 'reasoning_effort' not in bodies[0]

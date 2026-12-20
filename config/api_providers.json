@@ -446,6 +446,19 @@
       "vision_model": "nodecode-cyber-v1",
       "agent_model": "nodecode-cyber-v1"
     },
+    "hopscotch": {
+      "key": "hopscotch",
+      "name": "Hopscotch",
+      "description": "加拿大 LLM 路由，OpenAI 兼容接口，一个 Key 调用 500 多种模型，按各厂商 API 价格计费，国内版不支持",
+      "openrouter_url": "https://api.hopscotchlabs.ai/v1",
+      "conversation_model": "z-ai/glm-5.3-flash",
+      "memory_model": "z-ai/glm-5.3",
+      "recognition_model": "z-ai/glm-5.3",
+      "decision_model": "z-ai/glm-5.3",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "z-ai/glm-5.3-flash",
+      "agent_model": "z-ai/glm-5.3-flash"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni",
@@ -532,6 +545,7 @@
     "martllm": "ASSIST_API_KEY_MARTLLM",
     "worldrouter": "ASSIST_API_KEY_WORLDROUTER",
     "nodecode": "ASSIST_API_KEY_NODECODE",
+    "hopscotch": "ASSIST_API_KEY_HOPSCOTCH",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -641,6 +655,10 @@
     },
     "nodecode": {
       "config_field": "assistApiKeyNodecode",
+      "restricted": true
+    },
+    "hopscotch": {
+      "config_field": "assistApiKeyHopscotch",
       "restricted": true
     },
     "vllm_omni": {
