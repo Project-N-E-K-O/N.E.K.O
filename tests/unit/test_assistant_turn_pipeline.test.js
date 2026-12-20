@@ -3966,3 +3966,156 @@ test('CodeRabbit Minor pc=4960427600: retired WS game_window_state_change closed
     });
     assert.equal(oldSock._nekoDroppedClosedGameSessionIds['sess-game-A'], undefined);
 });
+
+// Code blocks and tables are for the open chat. The chat bar gets her words only (`text`); the bubble beside
+// her head also needs to know where the blocks are (`parts`). Both can only be told while the line breaks are still there.
+const captionOutline = (event) => Array.from(event.parts || []).map((part) => (part.held ? '?' : '') + (part.block || part.text.trim()).replace(/\s+/g, ' ')).filter(Boolean);
+
+test('a caption leaves code blocks and tables out and says where they were, also when they are still arriving', () => {
+    const h = createPipelineHarness();
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-parts' });
+    const seen = [];
+    const chunks = ['先装依赖。\n``', '`bash\nnpm', ' i\n```\n改 `app.ts`。\n| 名字 ', '| 价格 |\n|--', '-|---|\n| 苹果 | 3 |\n\n', '完了。'];
+    chunks.forEach((text, i) => {
+        h.window.appendMessage(text, 'gemini', i === 0, { turn_id: 'turn-parts' });
+        const event = h.captionEvents.at(-1);
+        seen.push([event.text, ...captionOutline(event)]);
+    });
+    assert.deepEqual(seen, [
+        ['先装依赖。', '先装依赖。'],
+        ['先装依赖。', '先装依赖。', 'code'],
+        ['先装依赖。 改 app.ts。', '先装依赖。', 'code', '改 app.ts。', '?| 名字'],
+        ['先装依赖。 改 app.ts。', '先装依赖。', 'code', '改 app.ts。', '?| 名字 | 价格 | |--'],
+        ['先装依赖。 改 app.ts。', '先装依赖。', 'code', '改 app.ts。', 'table'],
+        ['先装依赖。 改 app.ts。 完了。', '先装依赖。', 'code', '改 app.ts。', 'table', '完了。'],
+    ]);
+    // She reads the cells out: the bar waits there for that many characters. Code is not read.
+    assert.deepEqual(JSON.parse(JSON.stringify(h.captionEvents.at(-1).pauses)), [{ at: '先装依赖。 改 app.ts。'.length, spoken: '名字 价格 苹果 3'.length }]);
+});
+
+test('a part of the reply that is only a table: the next one waits in the bar until she has read it, and only that one', () => {
+    const h = createPipelineHarness();
+    h.window.t = (key) => (key === 'chat.writtenInChat' ? '写在聊天里了' : key);
+    const pipeline = h.window.AssistantTurnPipeline;
+    const table = '| 甲 | 乙 |\n|---|---|\n一 | 二\n\n';      // 没写两头竖线的行也是表格
+    const spoken = '甲 乙 一 二'.length;
+    pipeline.beginTurn({ turnId: 'turn-table' });
+    ['我查了一下。', table, table, '就这些。', '还有吗？'].forEach((text) => h.window.appendMessage(text, 'gemini', true, { turn_id: 'turn-table' }));
+    const latest = new Map(h.captionEvents.map((event) => [event.segmentId, [event.text, JSON.parse(JSON.stringify(event.pauses))]]));
+    const waits = [...latest.values()];
+    assert.deepEqual(waits, [['我查了一下。', []], ['', []], ['', []], ['就这些。', [{ at: 0, spoken: spoken * 2 }]], ['还有吗？', []]]);
+    // Nothing but a table: the sentence comes first, the waiting after it.
+    pipeline.beginTurn({ turnId: 'turn-only-table' });
+    h.window.appendMessage(table, 'gemini', true, { turn_id: 'turn-only-table' });
+    pipeline.flushAndSealTurnEnd('turn-only-table');
+    const last = h.captionEvents.at(-1);
+    assert.deepEqual([last.text, JSON.parse(JSON.stringify(last.pauses))], ['写在聊天里了', [{ at: 6, spoken }]]);
+});
+
+test('the bar says where the code is only for a reply that turns out to have no words at all', () => {
+    const h = createPipelineHarness();
+    h.window.t = (key) => (key === 'chat.writtenInChat' ? '写在聊天里了' : key);
+    const pipeline = h.window.AssistantTurnPipeline;
+    const text = (part, isNew, turn) => { h.window.appendMessage(part, 'gemini', isNew, { turn_id: turn }); return h.captionEvents.at(-1).text; };
+    const code = '```js\nconst a = 1;\n```\n';
+    pipeline.beginTurn({ turnId: 'turn-code' });
+    assert.equal(text(code, true, 'turn-code'), '');
+    assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['code'], 'beside her head it is mentioned at once');
+    assert.equal(h.captionEvents.at(-1).__syncedToStore, false);
+    pipeline.flushAndSealTurnEnd('turn-code');
+    assert.equal(h.captionEvents.at(-1).text, '写在聊天里了');
+    // Nothing is written and then taken back when words follow the code.
+    pipeline.beginTurn({ turnId: 'turn-code-first' });
+    assert.equal(text(code, true, 'turn-code-first'), '');
+    assert.equal(text('好了。', false, 'turn-code-first'), '好了。');
+    let count = h.captionEvents.length;
+    pipeline.flushAndSealTurnEnd('turn-code-first');
+    assert.equal(h.captionEvents.length, count);
+    // Nor for a later part of the turn that is only code.
+    pipeline.beginTurn({ turnId: 'turn-words' });
+    assert.equal(text('我查一下。', true, 'turn-words'), '我查一下。');
+    assert.equal(text(code, true, 'turn-words'), '');
+    count = h.captionEvents.length;
+    pipeline.flushAndSealTurnEnd('turn-words');
+    assert.equal(h.captionEvents.slice(count).filter((event) => event.text).length, 0);
+});
+
+test('what could still have become a table is decided when that part of the reply is over', () => {
+    const h = createPipelineHarness();
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-bars' });
+    h.window.appendMessage('两个都行。\n| 甲 | 乙 |', 'gemini', true, { turn_id: 'turn-bars' });
+    assert.equal(h.captionEvents.at(-1).text, '两个都行。');
+    h.window.appendMessage('再说一句。\n| 丙 | 丁 |', 'gemini', true, { turn_id: 'turn-bars' });
+    assert.deepEqual(h.captionEvents.map((event) => event.text), ['两个都行。', '两个都行。 | 甲 | 乙 |', '再说一句。']);
+    assert.notEqual(h.captionEvents.at(-1).segmentId, h.captionEvents.at(-2).segmentId);
+    pipeline.flushAndSealTurnEnd('turn-bars');
+    assert.equal(h.captionEvents.at(-1).text, '再说一句。 | 丙 | 丁 |');
+    const count = h.captionEvents.length;
+    pipeline.sealTurnEnd('turn-bars');
+    assert.equal(h.captionEvents.length, count, 'once is enough');
+});
+
+test('a long reply that switches to a spoken summary inside a code block or a table: the summary is her words', () => {
+    for (const [body, block] of [['```js\nconst a = 1;', 'code'], ['| 甲 | 乙 |\n|---|---|\n| 1 | 2，', 'table'], ['| 甲 | 乙，', ''],
+        ['````md\n```js\nx\n```', 'code'], ['~~~\nconst a = 1;', 'code'], ['```js\nx\n```', 'code'], ['```js', 'code']]) {
+        const h = createPipelineHarness();
+        const pipeline = h.window.AssistantTurnPipeline;
+        pipeline.beginTurn({ turnId: 'turn-cut' });
+        h.window.appendMessage(`写好了。\n${body}`, 'gemini', true, { turn_id: 'turn-cut' });
+        h.window.appendMessage('\nconst b = 2;\n', 'gemini', false, { turn_id: 'turn-cut', tts_enabled: false });
+        h.window.appendMessage('它先算 a，', 'gemini', false, { turn_id: 'turn-cut', ui_enabled: false, tts_enabled: true, tts_cutover: true });
+        h.window.appendMessage('再算 b。', 'gemini', false, { turn_id: 'turn-cut', ui_enabled: false, tts_enabled: true });
+        const cut = block ? '' : ` ${body}`;
+        assert.deepEqual(captionOutline(h.captionEvents.at(-1)), block ? ['写好了。', block, '它先算 a，再算 b。'] : [`写好了。${cut} 它先算 a，再算 b。`]);
+        assert.equal(h.captionEvents.at(-1).text, `写好了。${cut} 它先算 a，再算 b。`);
+    }
+    // Cut on the very line that opens a block at the end of a sentence.
+    const h = createPipelineHarness();
+    h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cut-line' });
+    h.window.appendMessage('代码如下：```js', 'gemini', true, { turn_id: 'turn-cut-line' });
+    h.window.appendMessage('它先算 a。\n再算 b。', 'gemini', false, { turn_id: 'turn-cut-line', ui_enabled: false, tts_enabled: true, tts_cutover: true });
+    assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['代码如下：', 'code', '它先算 a。 再算 b。']);
+});
+
+test('putting a reply back after a failed character switch brings no code back with it', () => {
+    for (const withHost of [true, false]) {
+        const h = createPipelineHarness();
+        const pipeline = h.window.AssistantTurnPipeline;
+        if (withHost) {
+            let kept = null;
+            h.host.setCompactCaption = (cap) => { kept = cap && { ...cap, segments: [{ segmentId: cap.segmentId, text: cap.text, pauses: cap.pauses }] }; };
+            h.host.getCompactCaption = () => kept;
+        }
+        pipeline.beginTurn({ turnId: 'turn-back' });
+        h.window.appendMessage('写好了。\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n\n```js\nconst a = 1;\n```\n', 'gemini', true, { turn_id: 'turn-back' });
+        const before = h.captionEvents.at(-1);
+        const snapshot = pipeline.captureSwitchSnapshot();
+        pipeline.reset('character-switch');
+        assert.equal(pipeline.restoreSwitchSnapshot(snapshot), true);
+        assert.equal(h.captionEvents.at(-1).__replay, true);
+        assert.equal(h.captionEvents.at(-1).text, '写好了。');
+        assert.deepEqual(h.captionEvents.at(-1).pauses, before.pauses);
+        assert.equal(before.pauses.length, 1);
+        // A bare snapshot has only the reply's own text to go by.
+        pipeline.reset('character-switch');
+        assert.equal(pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null }), true);
+        assert.equal(h.captionEvents.at(-1).text, '写好了。');
+        // A reply that was over keeps its last line, also when that looks like the start of a table.
+        pipeline.reset('character-switch');
+        const bars = '两个都行。\n| 甲 | 乙 |';
+        assert.equal(pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null, endSealed: true, fullText: bars, spokenText: bars }), true);
+        assert.equal(h.captionEvents.at(-1).text, '两个都行。 | 甲 | 乙 |');
+        // One that was nothing but code says where it is, as it did when it ended; one still going does not yet.
+        h.window.t = (key) => (key === 'chat.writtenInChat' ? '写在聊天里了' : key);
+        const code = '```js\nconst a = 1;\n```';
+        for (const [extra, options, said] of [[{ endSealed: true }, undefined, true], [{ endSealed: true }, { captionOnly: true }, true], [{ endSealed: false }, undefined, false]]) {
+            pipeline.reset('character-switch');
+            h.window.appState.assistantTurnId = null;
+            const count = h.captionEvents.length;
+            pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null, fullText: code, spokenText: code, ...extra }, options);
+            assert.equal(h.captionEvents.slice(count).some((event) => event.text === '写在聊天里了'), said, JSON.stringify([extra, options]));
+        }
+    }
+});

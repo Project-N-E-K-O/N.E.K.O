@@ -495,8 +495,8 @@
     // 桌面端聊天在别的页面里，它有没有收成球、球在屏幕哪里，由那一页报过来；网页直接看本页的聊天窗
     const chatWindow = { known: false, available: true, minimized: false, screenRect: null };
     // 这一轮到目前为止的字，聊天条展开着时也记着：说到一半收成球，头边能从一半接着写
-    // walked、walkedAt：聊天条露到了第几个字、算到什么时候为止（字是一段一段到的，没到的字走不过去）；voice：这一轮最近一次的播放进度
-    const spoken = { turnId: null, segments: [], ended: false, silent: false, voiced: false, voice: null, voiceOver: false, cancelled: false, walked: 0, walkedAt: 0 };
+    // walked、walkedAt：聊天条露到了第几个字、算到什么时候为止（字是一段一段到的，没到的字走不过去）；voice：这一轮最近一次的播放进度；gap：声音断了一下、后面多半还有时，断的那一刻的进度
+    const spoken = { turnId: null, segments: [], ended: false, silent: false, voiced: false, voice: null, gap: null, voiceOver: false, cancelled: false, walked: 0, walkedAt: 0 };
 
     // 写字的那份脚本等页面起来以后再取，不占启动时的脚本名额（首页有上限，见 frontend/app-shell/scripts/check-entrypoints.mjs）。
     // 没取到之前、或者取不到时，头边就是平常的表情气泡
@@ -591,7 +591,7 @@
         words.setPlayback(window.NekoSpeechPlaybackState || null);
         if (spoken.turnId === turnId) {
             spoken.segments.forEach(function (segment) {
-                words.setText(turnId, segment.id, segment.text);
+                words.setText(turnId, segment.id, segment.text, segment.parts);
             });
             if (spoken.ended) {
                 words.settle(turnId);
@@ -713,7 +713,8 @@
         var turnId = normalizeTurnId(detail && detail.turnId);
         // 换行和连着的空白并成一个空格，和聊天条一样（app-chat-adapter.ts 的 _cleanCompactCaptionText）
         var text = detail && typeof detail.text === 'string' ? detail.text.replace(/\s+/g, ' ').trim() : '';
-        if (!turnId || !text) {
+        // 只来了代码、表格时聊天条里没有字（text 是空的），头边要说一声
+        if (!turnId || (!text && !(detail.parts || []).some(function (part) { return part.block; }))) {
             return;
         }
         if (spoken.turnId !== turnId) {
@@ -722,7 +723,7 @@
                 return;
             }
             Object.assign(spoken, {
-                turnId: turnId, segments: [], ended: false, silent: false, voiced: false, voice: null, voiceOver: false, cancelled: false,
+                turnId: turnId, segments: [], ended: false, silent: false, voiced: false, voice: null, gap: null, voiceOver: false, cancelled: false,
                 walked: 0, walkedAt: now() + (window.NekoSpeechWords ? window.NekoSpeechWords.TIMING.noSpeechDelayMs : 0)
             });
         }
@@ -733,11 +734,13 @@
         }
         var id = detail.segmentId === undefined || detail.segmentId === null ? '' : String(detail.segmentId);
         var known = spoken.segments.find(function (segment) { return segment.id === id; });
-        var more = !known || known.text !== text;
+        var more = !known || known.text !== text || JSON.stringify(known.parts) !== JSON.stringify(detail.parts);
         if (known) {
             known.text = text;
+            known.parts = detail.parts;
+            known.pauses = detail.pauses || [];
         } else {
-            spoken.segments.push({ id: id, text: text });
+            spoken.segments.push({ id: id, text: text, parts: detail.parts, pauses: detail.pauses || [] });
         }
         // 当她说完了、正要收，或者停顿太久已经收了，这一轮却又来了字：不收了，接着写
         if (more && wordsDoneTurnId === turnId && (isWriting() || !spoken.ended)) {
@@ -752,7 +755,7 @@
             }
         }
         if (isWriting()) {
-            words.setText(turnId, id, text);
+            words.setText(turnId, id, text, detail.parts);
         } else if (detail.__replay !== true) {
             resumeSilentWords();
         }
@@ -768,8 +771,44 @@
         return spoken.segments.reduce(function (sum, segment) { return sum + segment.text.length; }, 0);
     }
 
+    // 聊天条里没写、她要念出来的（表格）：每处在第几个字后面、要念几个字
+    function spokenPauses() {
+        var before = 0;
+        return spoken.segments.reduce(function (list, segment) {
+            var start = before;
+            before += segment.text.length;
+            return list.concat(segment.pauses.map(function (pause) { return { at: start + pause.at, spoken: pause.spoken }; }));
+        }, []);
+    }
+
+    // 表格她还没念完时，聊天条最多露到第几个字。音频是一段一段排上来的，断了也不算说完：至少等够按字数念完要的时间
+    function spokenLimit(at, length) {
+        var state = spoken.voice || spoken.gap;
+        if (!state) {
+            return length;
+        }
+        var pauses = spokenPauses();
+        var elapsed = state.audioContextTime + (at - state.updatedAt) / 1000 - state.playbackStartAudioTime;
+        var voiceAt = elapsed * window.NekoSpeechWords.TIMING.maxCharsPerSecond;
+        var seconds = state.playbackEndAudioTime - state.playbackStartAudioTime;
+        if (spoken.voice && seconds > 0.05) {
+            voiceAt = Math.min(voiceAt, saidLength(pauses, length) * elapsed / seconds);
+        }
+        for (var i = 0; i < pauses.length; i += 1) {
+            if (voiceAt < pauses[i].at + pauses[i].spoken) {
+                return pauses[i].at;
+            }
+            voiceAt -= pauses[i].spoken;
+        }
+        return length;
+    }
+
+    function saidLength(pauses, length) {
+        return pauses.reduce(function (sum, pause) { return sum + pause.spoken; }, length);
+    }
+
     // 把聊天条露到第几个字算到现在；返回是不是已经到的字都走完了。算法和聊天条一样（useSpeechRevealTicker.tsx）：
-    // 没有声音按固定速度走；有声音跟着声音走，声音念得再快也不超过那个速度。一段一段累加，后来的字多了不影响前面走过的
+    // 没有声音按固定速度走；有声音跟着声音走，声音念得再快也不超过那个速度，她念表格时停着等。一段一段累加，后来的字多了不影响前面走过的
     function walkSpoken() {
         var length = spokenLength();
         var at = now();
@@ -780,12 +819,12 @@
             if (voice) {
                 var seconds = voice.playbackEndAudioTime - voice.playbackStartAudioTime;
                 if (seconds > 0.05) {
-                    rate = Math.min(rate, length / seconds);
+                    rate = Math.min(rate, saidLength(spokenPauses(), length) / seconds);
                 }
                 // 排好了、还没念到的那一会儿不走
                 from = Math.max(from, voice.updatedAt + (voice.playbackStartAudioTime - voice.audioContextTime) * 1000 || 0);
             }
-            spoken.walked = Math.min(length, spoken.walked + Math.max(0, at - from) / 1000 * rate);
+            spoken.walked = Math.max(spoken.walked, Math.min(spokenLimit(at, length), spoken.walked + Math.max(0, at - from) / 1000 * rate));
             spoken.walkedAt = at;
         }
         return spoken.walked >= length;
@@ -811,14 +850,17 @@
             walkSpoken();
             spoken.voiced = true;
             spoken.voice = detail;
+            spoken.gap = null;
             spoken.voiceOver = false;
         } else if (ours && detail.ended !== true) {
             // 声音断了一下，后面多半还有：聊天条按固定速度接着走
             walkSpoken();
             spoken.voice = null;
+            spoken.gap = detail;
         } else if (spoken.voiced && !spoken.voiceOver) {
             // 说完了，聊天条把已经到的字一次露完。后来的字还是一个一个走
             spoken.voice = null;
+            spoken.gap = null;
             spoken.voiceOver = true;
             spoken.walked = spokenLength();
             spoken.walkedAt = now();

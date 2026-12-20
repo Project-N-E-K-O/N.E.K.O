@@ -376,8 +376,10 @@ export function initMinimizedMessageView(): void {
             if (copy.hidden || typeof document.createRange !== 'function') return;
             const range = document.createRange();
             range.selectNodeContents(textBlock);
-            // The open animation scales the cards; layout sizes are unscaled.
-            const scale = textBlock.offsetWidth ? textBlock.getBoundingClientRect().width / textBlock.offsetWidth : 0;
+            // The open animation scales the cards; layout sizes are unscaled. offsetWidth is rounded: half a
+            // pixel too narrow is enough to wrap the widest line once more.
+            const width = parseFloat(getComputedStyle(textBlock).width) || textBlock.offsetWidth;
+            const scale = width ? textBlock.getBoundingClientRect().width / width : 0;
             if (!(scale > 0)) return;
             let left = Infinity;
             let right = -Infinity;

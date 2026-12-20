@@ -243,6 +243,22 @@ describe('#4918 B5: store-isolated compact caption slice', () => {
     store.dispose();
   });
 
+  it('keeps its own copy of the pauses, whichever way they come in', () => {
+    const store = createChatStore();
+    const pauses = [{ at: 2, spoken: 10 }];
+    const kept = () => store.getSnapshot().caption?.segments?.map((segment) => segment.pauses);
+    store.setCaption({ turnId: 't', segmentId: 's1', text: 'one', pauses });
+    store.setCaption({ turnId: 't', segmentId: 's2', text: 'two', pauses });
+    pauses[0].spoken = 99;
+    pauses.push({ at: 3, spoken: 1 });
+    expect(kept()).toEqual([[{ at: 2, spoken: 10 }], [{ at: 2, spoken: 10 }]]);
+    store.setCaption({ turnId: 't', segments: [{ segmentId: 's1', text: 'one', pauses }] });
+    pauses.length = 0;
+    expect(kept()).toEqual([[{ at: 2, spoken: 99 }, { at: 3, spoken: 1 }]]);
+    const [first] = kept() ?? [];
+    expect(Object.isFrozen(first) && Object.isFrozen(first?.[0])).toBe(true);
+  });
+
   it('preserves accumulated multi-segment captions across compact -> full -> compact surface switches', async () => {
     vi.useFakeTimers();
     const container = createContainer();
