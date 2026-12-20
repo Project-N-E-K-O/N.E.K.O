@@ -368,7 +368,12 @@ async def test_retiring_swap_does_not_duplicate_entries_changed_during_promotion
 
 
 @pytest.mark.asyncio
-async def test_end_during_recovery_notification_returns_unspoken_entries_once():
+@pytest.mark.parametrize("stop", ["end", "reset"])
+async def test_end_during_recovery_notification_returns_unspoken_entries_once(stop, monkeypatch):
+    from main_logic.core import live_swap
+
+    delivery = Mock()
+    monkeypatch.setattr(live_swap, "schedule_passive_delivery", delivery)
     host, target, extra, passive = _swap_with_real_retirement()
     notifying = asyncio.Event()
 
@@ -381,8 +386,13 @@ async def test_end_during_recovery_notification_returns_unspoken_entries_once():
     swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
     try:
         await asyncio.wait_for(notifying.wait(), 3)
-        await asyncio.wait_for(host.end_session(by_server=True, expected_session=target), 3)
-        assert swap.cancelled() and target.closed and host.message_handler_task is None
+        if stop == "end":
+            await asyncio.wait_for(host.end_session(by_server=True, expected_session=target), 3)
+            assert target.closed
+        else:
+            await host._reset_preparation_state(clear_main_cache=True)
+        assert swap.cancelled() and host.message_handler_task is None
+        delivery.assert_not_called()
         assert host.pending_extra_replies == [extra]
         assert host.pending_agent_callbacks == [passive]
     finally:
@@ -625,7 +635,10 @@ def test_live_passive_delivery_runs_after_swap_claims_are_released(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_source_reconnect_during_final_prime_cannot_replay_the_same_candidate():
+@pytest.mark.parametrize("outcome", ["success", "provider_error", "unexpected_error", "cancel"])
+async def test_source_reconnect_during_final_prime_cannot_replay_the_same_candidate(outcome):
+    from datetime import datetime, timedelta
+
     from tests.unit.test_hot_swap_cancellation import (
         _FakeSession, _drain_task, _make_fake_realtime_session, _make_swap_manager,
     )
@@ -664,6 +677,10 @@ async def test_source_reconnect_during_final_prime_cannot_replay_the_same_candid
         target.prime_calls.append((text, skipped))
         priming.set()
         await release.wait()
+        if outcome == "provider_error":
+            raise RuntimeError("prime failed")
+        if outcome == "unexpected_error":
+            raise ValueError("invalid provider data")
 
     source._await_gemini_external_quarantine = reconnect
     target.prime_context = prime
@@ -676,9 +693,16 @@ async def test_source_reconnect_during_final_prime_cannot_replay_the_same_candid
         listener = host.message_handler_task
         assert old_listener.done() and listener is not old_listener
         cache.append({"role": "Master", "text": "late"})
+        if outcome == "cancel":
+            swap.cancel()
         release.set()
         await asyncio.wait_for(swap, 3)
+        host.summary_triggered_time = datetime.now() - timedelta(seconds=20)
+        host._background_prepare_pending_session = AsyncMock()
         await host._finalize_turn_after_emit()
+        if host.background_preparation_task is not None:
+            await host.background_preparation_task
+        host._background_prepare_pending_session.assert_awaited_once()
         if host.final_swap_task is not None:
             await asyncio.wait_for(host.final_swap_task, 3)
         assert len(target.prime_calls) == 1 and "delta" in target.prime_calls[0][0]

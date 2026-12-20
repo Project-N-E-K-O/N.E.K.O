@@ -3812,6 +3812,16 @@ class LifecycleMixin:
             else:
                 logger.error("Final Swap Sequence: Error: %s", type(error).__name__)
             set_manager_hot_swap_imminent(self, False)
+            # Cancellation and unexpected provider errors can bypass the
+            # targeted prime handlers, even after a source reconnect.
+            if (
+                new_session is None and primed and self.pending_session is not None
+                and await _abort_stale_prime()
+            ):
+                await shutdown.abort_voice_handoff(
+                    voice_handoff_ticket, reason="final_swap_cancelled" if _swap_cancelled else "final_swap_failed",
+                )
+                return
             if interrupted_listener_stop:
                 # Register the private candidate before another cancel can land.
                 candidate_close = None
@@ -3828,13 +3838,19 @@ class LifecycleMixin:
                     old_owner, old_main_message_handler_task, error, operation=listener_operation,
                 )
                 return
-            restarted_listener = await shutdown.recover_hot_swap(
-                error, new_session, replacement_closes, owner=recovery_owner, owns_slot=_owns_recovery_slot,
-                handoff_ticket=voice_handoff_ticket, start_timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS,
-                timed_out_audio_generation=timed_out_audio_generation,
-                removed_extras=_removed_extras, removed_cb_backed_ids=_removed_cb_backed_ids,
-                removed_passive_cbs=_removed_passive_cbs,
-            )
+            try:
+                restarted_listener = await shutdown.recover_hot_swap(
+                    error, new_session, replacement_closes, owner=recovery_owner, owns_slot=_owns_recovery_slot,
+                    handoff_ticket=voice_handoff_ticket, start_timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS,
+                    timed_out_audio_generation=timed_out_audio_generation,
+                    removed_extras=_removed_extras, removed_cb_backed_ids=_removed_cb_backed_ids,
+                    removed_passive_cbs=_removed_passive_cbs,
+                )
+            except asyncio.CancelledError:
+                # Reset cancelled recovery. Its returned entries must not be
+                # acknowledged or handed to Live as delivered.
+                _swap_cancelled = True
+                raise
             if restarted_listener is not None:
                 recovery_listener = restarted_listener
         finally:

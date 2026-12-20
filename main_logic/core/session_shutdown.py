@@ -791,6 +791,9 @@ class SessionShutdownCoordinator(SessionCollaborator):
                 host.message_handler_task = asyncio.create_task(host.session.handle_messages())
                 return host.message_handler_task
             return None
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
             # An accepted end captures this swap, detaches the client, then
             # cancels/joins the swap before admitting the next start. It owns
@@ -802,7 +805,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
                     and (host.session is None or owner.is_current(host))
                     and self.has_accepted_end(owner)
                 )
-                if dead or retiring or (cancelled and owns_slot()):
+                if dead or retiring or (owns_slot() and (cancelled or host._swap_session_is_dead(host.session))):
                     host._restore_undelivered_swap_extras(removed_extras, removed_cb_backed_ids)
                     host._restore_undelivered_swap_passive_cbs(removed_passive_cbs)
 

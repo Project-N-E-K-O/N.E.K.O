@@ -1485,14 +1485,15 @@ class StreamingMixin:
                         if not is_sticker_msg and not coordinator.can_submit_text(text_order, new_user_sid):
                             await abandon_text()
                             return
-                        self._active_text_request_id = text_request_id
-                        # Snapshot for this response: its discard / completion callback may run much later
-                        # (close()-truncated responses finalize only when a stalled tool or backoff returns),
-                        # Shared request id / metadata may belong to a newer turn by then.
-                        reply_turn = self._begin_reply_turn(
-                            speech_id=new_user_sid,
-                            request_id=text_request_id,
-                        )
+                        # Bind completion and transcript callbacks to this input even
+                        # when a later input is already preparing its own reply.
+                        if is_sticker_msg:
+                            self._active_text_request_id = text_request_id
+                            reply_turn = self._begin_reply_turn(
+                                speech_id=new_user_sid, request_id=text_request_id,
+                            )
+                        else:
+                            reply_turn = coordinator.prepare_text_reply(text_order, new_user_sid, text_request_id)
                         reply_turn.observation_input_id = message.get("_conversation_input_id")
                         reply_turn.user_input_text = record_data if is_chat_input_source(message_source) else ""
                         reply_turn.observation_audio_expected = bool(self.use_tts)
@@ -1706,12 +1707,21 @@ class StreamingMixin:
                                 return
                             # The thinking indicator can yield one last time. A stale
                             # input never advances the pending-input dispatch cursor.
-                            superseded = not is_sticker_msg and not coordinator.can_submit_text(
-                                text_order, new_user_sid,
-                            )
-                            if superseded:
-                                await abandon_text(reply_turn)
-                                return
+                            if not is_sticker_msg:
+                                async with self.lock:
+                                    superseded = not coordinator.can_submit_text(text_order, new_user_sid)
+                                    if not superseded:
+                                        # Preparing text inputs may claim in either order.
+                                        # Give the one actually submitting its own reserved
+                                        # speech id, never the pending input's id.
+                                        if coordinator.same_reply_speech(new_user_sid):
+                                            reply_turn.speech_id = self.current_speech_id
+                                        else:
+                                            rotate_manager_speech_id(self, reply_turn.speech_id)
+                                            coordinator.note_text_speech(reply_turn.speech_id)
+                                if superseded:
+                                    await abandon_text(reply_turn)
+                                    return
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,
@@ -1757,7 +1767,7 @@ class StreamingMixin:
                             listening_token = bind_listening_packet(message)
                             try:
                                 if not is_sticker_msg:
-                                    coordinator.note_text_submission(text_order)
+                                    coordinator.note_text_submission(text_order, reply_turn)
                                 await self.session.stream_text(data, **stream_text_kwargs)
                             finally:
                                 reset_listening_packet(listening_token)

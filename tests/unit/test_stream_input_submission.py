@@ -345,3 +345,82 @@ async def test_late_tts_clear_only_discards_interrupted_replay_and_echo(chat, ne
     assert chat._pending_ai_voice_echo_text == "keep"
     assert chat._confirmed_ai_voice_echo_audio_speech_ids == {"new"}
     assert chat._tts_replay_chunks == ([("new", "keep")] if new_replay else [])
+
+
+@pytest.mark.parametrize("pause_before_binding", [False, True])
+@pytest.mark.parametrize("submit_second", [False, True])
+async def test_interleaved_text_delivers_each_visible_reply_under_its_own_request(
+    monkeypatch, pause_before_binding, submit_second,
+):
+    from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    del manager.send_lanlan_response  # Use the production UI publisher and its speech guard.
+    session.on_text_delta = manager.handle_text_data
+    manager.use_tts = True
+    session.script = [
+        [_text("answer A"), _text("", "stop")],
+        [_text("answer B"), _text("", "stop")],
+    ]
+    manager.send_status = AsyncMock()
+    first_ready, second_ready = asyncio.Event(), asyncio.Event()
+    start_first, start_second = asyncio.Event(), asyncio.Event()
+
+    async def before_binding():
+        if pause_before_binding and not first_ready.is_set():
+            first_ready.set()
+            await start_first.wait()
+
+    async def decide(text):
+        if text == "A" and not pause_before_binding:
+            first_ready.set()
+            await start_first.wait()
+        if text == "B":
+            second_ready.set()
+            await start_second.wait()
+        return False
+
+    manager._inject_pending_user_directives = before_binding
+    manager._focus_inline_decision = decide
+    async with asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(manager.stream_data({"input_type": "text", "data": "A", "request_id": "req-A"}))
+        await asyncio.wait_for(first_ready.wait(), timeout=3)
+        first_sid = manager.current_speech_id
+        second = tasks.create_task(manager.stream_data({"input_type": "text", "data": "B", "request_id": "req-B"}))
+        await asyncio.wait_for(second_ready.wait(), timeout=3)
+        second_sid = manager.current_speech_id
+        assert first_sid != second_sid
+        start_first.set()
+        await asyncio.wait_for(first, timeout=3)
+        first_audio = list(manager.tts_pending_chunks)
+        pending_request = manager._active_text_request_id
+        pending_reply = manager._open_reply_turn
+        if submit_second:
+            start_second.set()
+        else:
+            second.cancel()
+
+    expected = ["A", "B"] if submit_second else ["A"]
+    manager.send_status.assert_not_awaited()
+    transcripts = [m["data"] for m in manager.sync_message_queue.messages if m["type"] == "user"]
+    assert [(m["data"], m.get("request_id")) for m in transcripts] == [(t, "req-" + t) for t in expected]
+    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    expected_ids = {"req-A": first_sid}
+    if submit_second:
+        expected_ids["req-B"] = second_sid
+    assert all(m["turn_id"] == expected_ids[m["request_id"]] for m in frames)
+    assert [m["request_id"] for m in frames if m["isNewMessage"]] == list(expected_ids)
+    for t in expected:
+        assert "".join(m["text"] for m in frames if m["request_id"] == "req-" + t) == "answer " + t
+    assert {sid for sid, _ in first_audio} == {first_sid}
+    assert "".join(text for _, text in first_audio) == "answer A"
+    if submit_second:
+        assert {sid for sid, _ in manager.tts_pending_chunks} == {second_sid}
+        assert "".join(text for _, text in manager.tts_pending_chunks) == "answer B"
+    assert _system(manager) == [
+        {"type": "system", "data": "turn end", "request_id": "req-" + t} for t in expected
+    ]
+    assert pending_request == "req-B"
+    assert pending_reply.request_id == "req-B"
+    assert manager._active_text_request_id is None
+    assert manager._open_reply_turn is None

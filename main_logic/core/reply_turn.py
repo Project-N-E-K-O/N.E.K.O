@@ -66,8 +66,23 @@ class ReplyTurnCoordinator(SessionCollaborator):
             or (self._text_speech_id is not None and self.same_reply_speech(self._text_speech_id))
         )
 
-    def note_text_submission(self, order: int) -> None:
+    def prepare_text_reply(self, order: int, speech_id: str, request_id: str | None) -> _ReplyTurn:
+        """A later text may already have bound its pending request during our setup."""
+        host = self._host
+        if order < self._text_arrivals and not self.same_reply_speech(speech_id):
+            return self._begin_reply_turn(speech_id=speech_id, request_id=request_id, bind=False)
+        host._active_text_request_id = request_id
+        return host._begin_reply_turn(speech_id=speech_id, request_id=request_id)
+
+    def note_text_submission(self, order: int, reply_turn: _ReplyTurn) -> None:
         self._submitted_text = order
+        host = self._host
+        # Keep the later request reserved while its preparation is suspended.
+        # On its own submission it reclaims both fields, even if an earlier
+        # completion has already retired the preceding snapshot.
+        if order == self._text_arrivals or getattr(host, "_open_reply_turn", None) is None:
+            host._open_reply_turn = reply_turn
+            host._active_text_request_id = reply_turn.request_id
 
     def input_can_replace_speech(self, speech_id: str | None) -> bool:
         """An assistant-initiated greeting or proactive turn yields to user input."""
@@ -569,6 +584,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         speech_id: str | None,
         request_id: str | None = None,
         meta: dict | None = None,
+        bind: bool = True,
     ) -> _ReplyTurn:
         """Open the snapshot for a reply Core is about to hand to the Offline client.
 
@@ -580,12 +596,16 @@ class ReplyTurnCoordinator(SessionCollaborator):
 
         host = self._host
         reply_turn = bridge._ReplyTurn(speech_id=speech_id, request_id=request_id, meta=meta)
-        host._open_reply_turn = reply_turn
+        if bind:
+            host._open_reply_turn = reply_turn
         return reply_turn
 
     def _end_reply_turn(self, reply_turn: _ReplyTurn) -> None:
         host = self._host
         if host._open_reply_turn is reply_turn:
+            if reply_turn.session is None and getattr(host, "_active_text_request_id", None) == reply_turn.request_id:
+                # Cancelled during preparation: no client completion can release it.
+                host._active_text_request_id = None
             host._open_reply_turn = None
             if getattr(host, "_pending_sticker_items", None):
                 is_speaking = getattr(host, "_is_speaking_for_sticker", None)

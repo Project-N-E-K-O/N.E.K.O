@@ -632,11 +632,15 @@ class TurnMixin:
         if not text_clean:
             return False
         effective_turn_id = turn_id or self.current_speech_id
+        reply_owner = _reply_observation_owner.get()
         payload: dict[str, Any] = WsEventType.GEMINI_RESPONSE.frame(
             text=text_clean,
             isNewMessage=False,
             turn_id=effective_turn_id,
-            request_id=getattr(self, "_active_text_request_id", None),
+            request_id=(
+                reply_owner.request_id if reply_owner is not None
+                else getattr(self, "_active_text_request_id", None)
+            ),
             ui_enabled=False,
             tts_enabled=True,
         )
@@ -767,6 +771,7 @@ class TurnMixin:
             extra_send_kwargs: dict[str, Any] = {}
             if reply_owner is not None:
                 extra_send_kwargs["reply_owner"] = reply_owner
+                extra_send_kwargs["request_id"] = reply_owner.request_id
             if expected_sid is None:
                 # expected_speech_id also marks proactive cache entries. Use
                 # the publication guard alone for ordinary chat replies.
@@ -2415,7 +2420,7 @@ class TurnMixin:
         metadata: dict | None = None,
         source_game_route_identity: Any = Ellipsis,
         chat_original_text: str | None = None,
-        chat_request_id: str | None = None,
+        chat_request_id: Any = _REQUEST_ID_UNSET,
         chat_input_source: str | None = None,
         on_role_advice: Callable[[Callable[[], str | None]], None] | None = None,
         role_speech_rotation: tuple[str | None, str] | None = None,
@@ -2638,7 +2643,12 @@ class TurnMixin:
             # Said while the screen or camera was shared: memory notes it on
             # the stored line (cross_server), nothing else reads it.
             user_message["live_vision"] = True
-        text_request_id = None if is_voice_source else getattr(self, "_active_text_request_id", None)
+        text_request_id = None
+        if not is_voice_source:
+            text_request_id = (
+                getattr(self, "_active_text_request_id", None)
+                if chat_request_id is _REQUEST_ID_UNSET else chat_request_id
+            )
         tracker = getattr(self, "_activity_tracker", None)
         if record_transcript_text and tracker is not None:
             playing_game = None
