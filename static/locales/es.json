@@ -3946,7 +3946,7 @@
         "avatarCropZoom": "Tamaño de la imagen",
         "avatarSaveFailed": "No se pudo cambiar el avatar. Inténtalo de nuevo",
         "avatarUnreadable": "No se puede abrir esta imagen. Prueba con otra",
-        "avatarTooLarge": "La imagen es demasiado grande. Elige una de menos de 10 MB",
+        "avatarTooLarge": "La imagen es demasiado grande. Elige una más pequeña, de menos de 10 MB",
         "masterProfileNoName": "Aún sin nombre",
         "profileName": "Nombre del perfil",
         "profileNameMaxHint": "Máximo 60 caracteres",

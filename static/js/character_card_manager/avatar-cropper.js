@@ -1,10 +1,11 @@
 // Part responsibility: the small dialog that crops a picture into the user's own square avatar.
 
 /**
- * 把一张图裁成方形头像。返回 PNG Blob；取消、按 Esc 返回 null；图打不开时抛错。
+ * 把一张图裁成方形头像。返回 PNG Blob；取消、按 Esc 返回 null；图打不开时抛错，
+ * 像素超过 maxPixels 时抛出的错误带 code 'too-many-pixels'。
  * 图永远盖满圆框：只能在盖得住的范围里拖，所以裁出来不会有空边。
  */
-async function openMyAvatarCropper(file, outputSize) {
+async function openMyAvatarCropper(file, outputSize, maxPixels = Infinity) {
     const STAGE = 240;
     const MAX_ZOOM = 4;
     const KEY_STEP = 8;
@@ -13,10 +14,18 @@ async function openMyAvatarCropper(file, outputSize) {
     const image = new Image();
     image.alt = '';
     image.draggable = false;
-    image.src = sourceUrl;
     try {
-        await image.decode();
+        // 载入时只读了宽高，还没解码。文件很小也可能声明几十亿像素，一解码就把页面撑崩，所以先看尺寸
+        await new Promise((resolve, reject) => {
+            image.onload = resolve;
+            image.onerror = () => reject(new Error('unreadable image'));
+            image.src = sourceUrl;
+        });
         if (!image.naturalWidth || !image.naturalHeight) throw new Error('empty image');
+        if (image.naturalWidth * image.naturalHeight > maxPixels) {
+            throw Object.assign(new Error('too many pixels'), { code: 'too-many-pixels' });
+        }
+        await image.decode();
     } catch (error) {
         URL.revokeObjectURL(sourceUrl);
         throw error;

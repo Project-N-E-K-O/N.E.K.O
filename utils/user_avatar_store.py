@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 
 RECORD_NAME = "user.json"
 INITIAL_REVISION = "0"
+# Photos straight from a phone reach 24 to 50 megapixels. The page decodes at most this many (256 MB of pixels);
+# a small file can declare far more and would take the page down.
+SOURCE_MAX_PIXELS = 64_000_000
 CHOICE_DEFAULT = "default"
 CHOICE_CUSTOM = "custom"
 # In the order the picker shows them.

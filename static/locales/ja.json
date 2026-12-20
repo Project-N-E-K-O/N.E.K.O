@@ -3946,7 +3946,7 @@
         "avatarCropZoom": "画像の大きさ",
         "avatarSaveFailed": "アイコンを変更できませんでした。もう一度お試しください",
         "avatarUnreadable": "この画像は開けません。別の画像をお試しください",
-        "avatarTooLarge": "画像が大きすぎます。10 MB 以下の画像を選んでください",
+        "avatarTooLarge": "画像が大きすぎます。10 MB 以下で、サイズの小さい画像を選んでください",
         "masterProfileNoName": "名前がまだありません",
         "profileName": "プロフィール名",
         "profileNameMaxHint": "最大60文字",

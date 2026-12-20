@@ -3946,7 +3946,7 @@
         "avatarCropZoom": "이미지 크기",
         "avatarSaveFailed": "아바타를 바꾸지 못했습니다. 다시 시도해 주세요",
         "avatarUnreadable": "이 이미지를 열 수 없습니다. 다른 이미지를 골라 주세요",
-        "avatarTooLarge": "이미지가 너무 큽니다. 10 MB 이하의 이미지를 골라 주세요",
+        "avatarTooLarge": "이미지가 너무 큽니다. 10 MB 이하의 더 작은 이미지를 골라 주세요",
         "masterProfileNoName": "아직 이름이 없습니다",
         "profileName": "프로필 이름",
         "profileNameMaxHint": "최대 60자",

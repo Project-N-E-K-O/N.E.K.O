@@ -20,7 +20,9 @@ from utils.chat_avatar_connections import notify_user_avatar_changed
 from utils.chat_avatar_store import NORMALIZED_MAX_BYTES, ChatAvatarError, limits, normalize_png
 from utils.cloudsave_runtime import MaintenanceModeError, cloudsave_writable_transaction
 from utils.config_manager.storage_roots import chat_avatar_directory
-from utils.user_avatar_store import PRESETS, read_record, read_uploaded_png, resolve_url, write_record
+from utils.user_avatar_store import (
+    PRESETS, SOURCE_MAX_PIXELS, read_record, read_uploaded_png, resolve_url, write_record,
+)
 
 from ._shared import _json_no_store_response, logger, router
 from .chat_avatar import _bounded_body, _check_root, _error_response
@@ -42,7 +44,7 @@ def _payload(record: dict, gender_kind: str) -> dict:
         "url": resolve_url(record, gender_kind, image_url),
         "custom_url": image_url,
         "presets": [{"id": key, "url": url} for key, url in PRESETS.items()],
-        "limits": limits(),
+        "limits": {**limits(), "source_max_pixels": SOURCE_MAX_PIXELS},
     }
 
 

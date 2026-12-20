@@ -265,6 +265,43 @@ def test_deleting_the_picture_on_screen_never_takes_a_newer_one(mock_page: Page,
 
 
 @pytest.mark.frontend
+def test_a_small_file_with_enormous_dimensions_is_refused_before_decoding(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    mock_page.evaluate(
+        """() => {
+            const real = HTMLImageElement.prototype.decode;
+            window.__decoded = [];
+            HTMLImageElement.prototype.decode = function () {
+                __decoded.push(this.naturalWidth);
+                return real.call(this);
+            };
+        }"""
+    )
+
+    def choose(width: int, height: int) -> None:
+        output = io.BytesIO()
+        Image.new("1", (width, height), 1).save(output, format="PNG")
+        assert len(output.getvalue()) < 100_000
+        with mock_page.expect_file_chooser() as chooser:
+            mock_page.locator(".master-avatar-upload").click()
+        chooser.value.set_files({"name": "me.png", "mimeType": "image/png", "buffer": output.getvalue()})
+
+    choose(10000, 8000)
+    notice = mock_page.locator(".modal-overlay").filter(
+        has_text=mock_page.evaluate("() => t('character.avatarTooLarge')"))
+    notice.wait_for(state="visible")
+    assert mock_page.evaluate("() => __decoded") == []
+    assert mock_page.locator(".avatar-cropper-stage").count() == 0
+    notice.locator(".modal-btn").click()
+    notice.wait_for(state="detached")
+
+    # A 24-megapixel phone photo is an ordinary picture.
+    choose(4284, 5712)
+    mock_page.locator(".avatar-cropper-stage").wait_for(state="visible")
+    assert mock_page.evaluate("() => __decoded") == [4284]
+
+
+@pytest.mark.frontend
 def test_a_failed_later_read_does_not_void_an_earlier_one(mock_page: Page, running_server: str):
     _open_unset(mock_page, running_server)
     _save_profile(mock_page, 性别="男")

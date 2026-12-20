@@ -3946,7 +3946,7 @@
         "avatarCropZoom": "图片大小",
         "avatarSaveFailed": "头像没换成，请再试一次",
         "avatarUnreadable": "这张图打不开，换一张试试",
-        "avatarTooLarge": "图片太大了，请换一张 10 MB 以内的",
+        "avatarTooLarge": "图片太大了，请换一张 10 MB 以内、尺寸小一点的",
         "masterProfileNoName": "还没有名字",
         "profileName": "档案名",
         "profileNameMaxHint": "最多60个字符",

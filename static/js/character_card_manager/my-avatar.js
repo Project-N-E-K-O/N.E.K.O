@@ -171,15 +171,17 @@ function pickMyAvatarFile() {
 
 async function uploadMyAvatar(file) {
     const limits = (_myAvatar && _myAvatar.limits) || {};
+    const tooLarge = () => tellMyAvatarProblem('character.avatarTooLarge', '图片太大了，请换一张 10 MB 以内、尺寸小一点的');
     if (limits.source_max_bytes && file.size > limits.source_max_bytes) {
-        tellMyAvatarProblem('character.avatarTooLarge', '图片太大了，请换一张 10 MB 以内的');
+        tooLarge();
         return;
     }
     let picture;
     try {
-        picture = await openMyAvatarCropper(file, limits.normalized_size || 320);
+        picture = await openMyAvatarCropper(file, limits.normalized_size || 320, limits.source_max_pixels);
     } catch (error) {
-        tellMyAvatarProblem('character.avatarUnreadable', '这张图打不开，换一张试试');
+        if (error && error.code === 'too-many-pixels') tooLarge();
+        else tellMyAvatarProblem('character.avatarUnreadable', '这张图打不开，换一张试试');
         return;
     }
     if (!picture) return;

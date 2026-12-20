@@ -84,6 +84,7 @@ def test_nobody_chose_shows_the_cartoon_that_matches_the_gender_field(backend, g
     body = backend.client.get(URL).json()
     assert body["choice"] == "default"
     assert body["url"] == store.PRESETS.get(expected, "")
+    assert body["limits"]["source_max_pixels"] == store.SOURCE_MAX_PIXELS
 
 
 def test_every_shipped_gender_value_is_recognized():
