@@ -940,3 +940,91 @@ async def test_live_untimed_primary_audio_needs_matching_caption(monkeypatch, or
         request.cancel()
         await asyncio.gather(request, return_exceptions=True)
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome", ["waiting", "reactivated", "unavailable", "park_first"]
+)
+async def test_live_reply_finishing_in_standby_parks_promoted_session(
+    monkeypatch, outcome
+):
+    from main_logic.core.live_activation import park_live
+    from main_logic.voice_input.activation import ActivationState
+    from tests.unit.test_hot_swap_cancellation import _make_swap_manager, _drain_task
+    from tests.unit.test_voice_activation_lifecycle_swap import (
+        _install_activation_handoff,
+    )
+
+    manager = _make_swap_manager()
+    source, old_socket = await open_client(monkeypatch)
+    target, new_socket = await open_client(monkeypatch)
+    manager.session, manager.pending_session = source, target
+    manager.pending_session_warmed_up_event = asyncio.Event()
+    manager.pending_session_warmed_up_event.set()
+    manager.is_preparing_new_session = manager.is_active = True
+    manager.pending_agent_callbacks = []
+    manager._core_voice_session_swap_lock = asyncio.Lock()
+    manager._capture_voice_session_activation_generation = lambda: 1
+    runtime = SimpleNamespace(
+        state=ActivationState.WAITING, output_inflight=False, pending_output_bytes=0
+    )
+    manager._voice_session_activation_runtime = runtime
+    manager._voice_session_activation_degraded = False
+    boundary = source.can_handoff_voice_input
+    _install_activation_handoff(manager, source, target, [])
+    source.can_handoff_voice_input = boundary
+    if outcome == "park_first":
+        # Let parking see the reserved final swap before preflight runs.
+        swap = manager._perform_final_swap_sequence
+
+        async def after_park():
+            await asyncio.shield(parking)
+            await swap()
+
+        manager._perform_final_swap_sequence = after_park
+    if outcome == "unavailable":
+        manager._begin_voice_activation_handoff = AsyncMock(return_value=None)
+
+    async def flush():
+        if outcome == "reactivated":
+            runtime.state = ActivationState.ACTIVE
+
+    manager._flush_hot_swap_audio_cache = flush
+    source.on_response_done = manager._finalize_turn_after_emit
+    clock = [1.0]
+    dialogue = source.ws.dialogue
+    dialogue.clock = lambda: clock[0]
+    await source.ws.handle(caption("finishing", user=False))
+    parking = asyncio.create_task(
+        park_live(manager, source, 1, runtime, source._connection_generation)
+    )
+    try:
+        await asyncio.sleep(0)
+        assert not parking.done() and source.is_active_response()
+        if outcome == "unavailable":
+            runtime.state = ActivationState.UNAVAILABLE
+        clock[0] += 2
+        await dialogue.settle()
+        assert manager.final_swap_task is not None
+        await asyncio.wait_for(manager.final_swap_task, 2)
+        await asyncio.wait_for(parking, 1)
+        await asyncio.wait_for(
+            asyncio.gather(*tuple(getattr(manager, "_core_asr_cleanup_tasks", ()))), 2
+        )
+        if outcome == "park_first":
+            assert old_socket.closed and new_socket.closed
+            assert manager.pending_session is None
+            assert manager.session is source and source.waiting_for_voice_activation
+            return
+        assert manager.session is target and old_socket.closed
+        should_park = outcome != "reactivated"
+        assert (manager.session.ws is None) == should_park
+        assert new_socket.closed == should_park
+        assert target.waiting_for_voice_activation == should_park
+    finally:
+        await _drain_task(parking)
+        await _drain_task(manager.final_swap_task)
+        await _drain_task(manager.message_handler_task)
+        await target.close()
+        await source.close()

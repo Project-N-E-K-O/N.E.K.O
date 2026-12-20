@@ -2656,6 +2656,16 @@ class LifecycleMixin:
                 set_manager_hot_swap_imminent(self, False)
                 return
 
+        # The idle close can win after the swap was reserved. It could not
+        # drop our warm socket, and a parked source cannot pass preflight.
+        if getattr(self.session, "waiting_for_voice_activation", False) is True:
+            try:
+                await self._cleanup_pending_session_resources()
+                await self._reset_preparation_state(from_final_swap=True)
+            finally:
+                set_manager_hot_swap_imminent(self, False)
+            return
+
         # A normal native swap may only start priming while the current input
         # connection is between utterances.  This is a read-only preflight; the
         # authoritative check is repeated by _begin_voice_activation_handoff
@@ -3696,6 +3706,11 @@ class LifecycleMixin:
             # pending_session was cleared immediately after swap; reset only other state here.
             await self._reset_preparation_state(
                 clear_main_cache=True, from_final_swap=True)  # This will clear pending_*, is_preparing_new_session, etc. and self.message_cache_for_new_session
+            # WAITING may predate this connection. The old standby task is
+            # fenced to its own socket, and the gate will not repeat the event.
+            from .live_activation import schedule_live_standby
+
+            schedule_live_standby(self, new_session)
             logger.info("✅ 热切换完成")
             
 

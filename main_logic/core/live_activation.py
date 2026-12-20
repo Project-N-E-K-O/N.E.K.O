@@ -109,6 +109,30 @@ async def resume_live(host, session, token):
                 await session.close()
 
 
+def _standby_required(host, runtime):
+    if runtime is None:
+        return getattr(host, "_voice_session_activation_degraded", False) is True
+    return runtime.state in (ActivationState.WAITING, ActivationState.UNAVAILABLE)
+
+
+def schedule_live_standby(host, session):
+    """Reconcile the current socket on either a gate change or a promotion."""
+    if (
+        getattr(session, "supports_activation_standby", False) is not True
+        or session.waiting_for_voice_activation
+        or host.session is not session
+    ):
+        return
+    runtime = getattr(host, "_voice_session_activation_runtime", None)
+    if not _standby_required(host, runtime):
+        return
+    generation = host._capture_voice_session_activation_generation()
+    host._schedule_core_asr_cleanup(
+        park_live(host, session, generation, runtime, session._connection_generation),
+        name="voice-session-live-standby",
+    )
+
+
 async def park_live(host, session, generation, runtime, connection):
     """Retire only the physical connection that actually became idle."""
 
@@ -117,11 +141,7 @@ async def park_live(host, session, generation, runtime, connection):
             host.session is session
             and host._voice_session_activation_runtime is runtime
             and host._capture_voice_session_activation_generation() == generation
-            and (
-                runtime.state in (ActivationState.WAITING, ActivationState.UNAVAILABLE)
-                if runtime is not None
-                else host._voice_session_activation_degraded
-            )
+            and _standby_required(host, runtime)
             and session._connection_generation == connection
             and not getattr(host, "session_closed_by_server", False)
         )

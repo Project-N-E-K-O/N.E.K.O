@@ -1018,20 +1018,10 @@ def _on_voice_session_activation_status(
             generation.route,
         )
     self._voice_session_activation_status = status
-    session = getattr(self, "session", None)
-    if (
-        decision.state in (ActivationState.WAITING, ActivationState.UNAVAILABLE)
-        and getattr(session, "supports_activation_standby", False) is True
-        and not session.waiting_for_voice_activation
-    ):
-        from .live_activation import park_live
+    if decision.state in (ActivationState.WAITING, ActivationState.UNAVAILABLE):
+        from .live_activation import schedule_live_standby
 
-        _asr_facade.AsrRuntimeMixin._schedule_core_asr_cleanup(
-            self,
-            park_live(self, session, generation, self._voice_session_activation_runtime,
-                      session._connection_generation),
-            name="voice-session-live-standby",
-        )
+        schedule_live_standby(self, getattr(self, "session", None))
     self._voice_session_activation_status_revision += 1
     status_revision = self._voice_session_activation_status_revision
     _asr_facade.AsrRuntimeMixin._schedule_core_asr_cleanup(
