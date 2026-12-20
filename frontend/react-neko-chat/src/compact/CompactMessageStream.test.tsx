@@ -830,6 +830,78 @@ describe('compact speech and captions', () => {
     }
   });
 
+  it('shows what had arrived when the voice stops, even if a new bubble joins the turn before the next frame', async () => {
+    vi.useFakeTimers();
+    const turnId = 'compact-stop-then-bubble';
+    const firstText = DENSE_CAPTION.slice(0, 60);
+    const bubble = (id: string, text: string, status: 'streaming' | 'sent') => parseChatMessage({
+      id, role: 'assistant', author: 'Neko', time: '10:01', createdAt: 2, turnId, blocks: [{ type: 'text', text }], status,
+    });
+    try {
+      const { container, rerender } = render(
+        <App chatSurfaceMode="compact" composerHidden messages={[bubble('stop-bubble-1', firstText, 'streaming')]} />,
+      );
+      act(() => { sendPlayback(turnId, true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      act(() => {
+        sendPlayback(turnId, false);
+        rerender(
+          <App
+            chatSurfaceMode="compact"
+            composerHidden
+            messages={[bubble('stop-bubble-1', firstText, 'sent'), bubble('stop-bubble-2', '后一个气泡接着来。', 'streaming')]}
+          />,
+        );
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(container.querySelector('.compact-chat-capsule-text')?.textContent).toBe(firstText);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not spend the time it sat fully shown on text that arrives later', async () => {
+    vi.useFakeTimers();
+    const turnId = 'compact-caught-up';
+    const firstPart = '先来一小句。';
+    const frames = new Map<number, FrameRequestCallback>();
+    let frameId = 0;
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        sendCaption(turnId, firstPart);
+        sendPlayback(turnId, true);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(visible()).toBe(firstPart);
+
+      // 声音还在放，窗口被挡住两秒没有新的一帧，这期间又来了字
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+        frameId += 1;
+        frames.set(frameId, callback);
+        return frameId;
+      });
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
+      const runFrame = () => act(() => {
+        const due = [...frames.values()];
+        frames.clear();
+        due.forEach(callback => callback(performance.now()));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      act(() => { sendCaption(turnId, `${firstPart}${DENSE_CAPTION}`); });
+      runFrame();
+      expect(visible()).toBe(firstPart);
+      await act(async () => { await vi.advanceTimersByTimeAsync(130); });
+      runFrame();
+      expect(visible().length).toBe(firstPart.length + 1);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
   it('replaces compact caption updates for the same segment instead of repeating prefixes', async () => {
     vi.useFakeTimers();
     const firstCaption = '第一句。';

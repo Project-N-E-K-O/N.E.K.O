@@ -184,26 +184,30 @@ export function useSpeechRevealTicker({
       && nextRevealMessageId === compactSpeechRevealMessageIdRef.current;
     compactSpeechRevealMessageIdRef.current = nextRevealMessageId;
 
+    const playbackState = speechPlaybackStateRef.current;
+    const playbackActive = !!playbackState?.active
+      && isSpeechPlaybackStateForCompactPreview(playbackState, compactMessagePreview);
+    // The voice may have stopped without a frame in between: what had arrived
+    // by then is still shown at once, only the text after it is paced.
+    const voiceJustFinished = continuesPreviousTurn
+      && !playbackActive
+      && compactSpeechPlaybackStartedRef.current
+      && !compactSpeechFallbackRevealRef.current;
+    const seedVisibleLength = continuesPreviousTurn
+      ? Math.min(compactPreviewText.length, Math.max(
+        compactSpeechVisibleLengthRef.current,
+        voiceJustFinished ? compactPreviewTextLengthRef.current : 0,
+      ))
+      : 0;
+
     if (continuesSameBubble) {
       // The bubble only got longer (or settled). Model output arrives every few
       // dozen milliseconds while one character takes 125ms, so anything reset
       // here would never get far enough to show a character: keep the pace, the
       // partial character and the pending fallback timer as they are.
-      const playbackState = speechPlaybackStateRef.current;
-      const playbackActive = !!playbackState?.active
-        && isSpeechPlaybackStateForCompactPreview(playbackState, compactMessagePreview);
-      // The voice may have stopped without a frame in between: what had arrived
-      // by then is still shown at once, only the text after it is paced.
-      const voiceJustFinished = !playbackActive
-        && compactSpeechPlaybackStartedRef.current
-        && !compactSpeechFallbackRevealRef.current;
-      const visibleLength = Math.min(compactPreviewText.length, Math.max(
-        compactSpeechVisibleLengthRef.current,
-        voiceJustFinished ? compactPreviewTextLengthRef.current : 0,
-      ));
-      if (visibleLength !== compactSpeechVisibleLengthRef.current) {
-        compactSpeechVisibleLengthRef.current = visibleLength;
-        setCompactSpeechVisibleLength(visibleLength);
+      if (seedVisibleLength !== compactSpeechVisibleLengthRef.current) {
+        compactSpeechVisibleLengthRef.current = seedVisibleLength;
+        setCompactSpeechVisibleLength(seedVisibleLength);
       }
       if (voiceJustFinished) {
         compactSpeechRevealCarryRef.current = 0;
@@ -215,8 +219,8 @@ export function useSpeechRevealTicker({
       if (
         !playbackActive
         && !compactSpeechFallbackRevealRef.current
-        && (compactSpeechPlaybackStartedRef.current || visibleLength > 0)
-        && visibleLength < compactPreviewText.length
+        && (compactSpeechPlaybackStartedRef.current || seedVisibleLength > 0)
+        && seedVisibleLength < compactPreviewText.length
       ) {
         compactSpeechPlaybackStartedRef.current = false;
         compactSpeechFallbackRevealRef.current = true;
@@ -225,9 +229,6 @@ export function useSpeechRevealTicker({
       return;
     }
 
-    const seedVisibleLength = continuesPreviousTurn
-      ? Math.min(compactSpeechVisibleLengthRef.current, compactPreviewText.length)
-      : 0;
     // When the same turn continues, keep or immediately start the fallback
     // reveal driver so appended text continues without a 700ms idle gap. The
     // playback state is still reset to false so a finished bubble's audio can't
@@ -468,6 +469,11 @@ export function useSpeechRevealTicker({
           compactSpeechVisibleLengthRef.current = nextLength;
           setCompactSpeechVisibleLength(nextLength);
         }
+      }
+      // Everything is shown while the voice goes on: later text starts its own
+      // count instead of spending the time spent waiting for it.
+      if (compactSpeechVisibleLengthRef.current >= compactPreviewText.length) {
+        stopRevealClock();
       }
 
       compactSpeechAnimationFrameRef.current = window.requestAnimationFrame(tick);
