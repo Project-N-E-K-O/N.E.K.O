@@ -416,6 +416,18 @@ class NumericV2ArchiveStore:
             "archived_through_revision": completed_revision,
         }
 
+    @staticmethod
+    def _same_ended_session(receipt: Mapping[str, Any], session: Any, session_id: str) -> bool:
+        """True when a receipt on disk describes exactly this ended Session revision."""  # noqa: DOCSTRING_CJK
+
+        if str(receipt.get("session_id") or "") != session_id:
+            return False
+        if receipt.get("revision") != int(session.revision):
+            return False
+        return str(receipt.get("character_id") or "") == str(
+            session.catgirl_binding.get("character_id") or ""
+        )
+
     def reconcile_written_receipt(self, receipt: Mapping[str, Any]) -> bool:
         """Repair interruption between receipt writing and Session watermark commit."""  # noqa: DOCSTRING_CJK
 
@@ -733,6 +745,25 @@ class NumericV2ArchiveStore:
                 "archive_through_revision": int(session.revision),
                 "include_opening": archived_through_revision < 0,
             }
+            if not previous_receipt_id:
+                # The Session pointer can be lost on its own while the receipt (and its staged cold
+                # archive) survives. The deterministic receipt ID still resolves that receipt: adopt
+                # it instead of rewriting it as pending, or the page offers save/skip again and skip
+                # retracts the remembered performance and deletes the only unpublished copy.
+                detached = self.load(receipt["receipt_id"])
+                if detached is not None and self._same_ended_session(detached, session, session_id):
+                    if detached.get("status") == "written":
+                        completed_revision = detached.get(
+                            "archive_through_revision",
+                            detached.get("revision"),
+                        )
+                        if not isinstance(completed_revision, int) or isinstance(completed_revision, bool):
+                            completed_revision = int(session.revision)
+                        self._write(session_path, {
+                            "receipt_id": receipt["receipt_id"],
+                            "archived_through_revision": max(archived_through_revision, completed_revision),
+                        })
+                        return detached
             if previous_receipt_id and previous_receipt_id != receipt["receipt_id"]:
                 # Written before the old receipt and its staged copy are deleted, so
                 # a crash in between never loses a pending retraction.

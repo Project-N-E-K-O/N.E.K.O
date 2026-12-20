@@ -3176,14 +3176,15 @@ def _theater_character_identity_fields(
     *,
     cast_authorized: bool,
 ) -> dict[str, str]:
-    """Carry the character id for cast admissions and renamed rebinding.
+    """Carry the character id for cast admissions, renamed rebinding and a switch mid-request.
 
     The current character's own archive, skip and forget paths already existed before
     casting; an unchanged current-character request must not gain a new
     authoritative-roster read as a completion condition. Cast targets keep the
     receiver-side ownership check, and so does a current-character request that was
-    re-resolved under a new name after admission: that name can be handed to a
-    successor before the receiver admits the by-name request.
+    re-resolved under a new name after admission, or whose round trip outlived a switch
+    of the current character: that name can be handed to a successor, or now belong to
+    the new current character, before the receiver admits the by-name request.
     """
 
     if not cast_authorized:
