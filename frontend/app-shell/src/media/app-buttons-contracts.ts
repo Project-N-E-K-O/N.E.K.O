@@ -353,7 +353,7 @@ export interface ButtonController {
     normalizeImageDataUrlForPendingList(dataUrl: string): Promise<string>;
     compressScreenshotDataUrlTo720p(dataUrl: string): Promise<string>;
     normalizePendingAttachmentItem(item: HTMLElement): Promise<string>;
-    normalizeAllPendingComposerAttachments(): Promise<string[]>;
+    normalizeAllPendingComposerAttachments(items?: readonly HTMLElement[]): Promise<string[]>;
     addScreenshotToList(dataUrl: string, avatarPosition?: AvatarPosition | null,
         options?: { source?: string; title?: string; alt?: string }): HTMLDivElement;
     removeScreenshotFromList(item: HTMLElement): void;

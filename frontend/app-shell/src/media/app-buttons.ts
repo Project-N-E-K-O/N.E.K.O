@@ -671,11 +671,7 @@ export function init(): void {
         });
     }
 
-    mod.normalizeAllPendingComposerAttachments = async function normalizeAllPendingComposerAttachments() {
-        var screenshotsList = S.dom.screenshotsList;
-        if (!screenshotsList) return [];
-
-        var items = getActiveScreenshotItems();
+    mod.normalizeAllPendingComposerAttachments = async function normalizeAllPendingComposerAttachments(items = getActiveScreenshotItems()) {
         var urls: string[] = [];
         var changed = false;
         for (var i = 0; i < items.length; i += 1) {
@@ -1046,8 +1042,8 @@ export function init(): void {
         }).filter(item => item !== null);
     };
 
-    function getPendingAttachmentInputType(item: HTMLElement) {
-        var source = item && item.dataset ? String(item.dataset.source || '') : '';
+    function getPendingAttachmentInputType(item: { source?: string }) {
+        const source = item.source;
         if (source === 'user-image' || source === 'clipboard-image' || source === 'compact-history') {
             return 'user_image';
         }
@@ -3862,7 +3858,9 @@ export function init(): void {
             var extraImageDataUrls = normalizeExternalImageDataUrls(options.extraImageDataUrls);
             var hasExtraImages = extraImageDataUrls.length > 0;
             var ignoreComposerAttachments = options.ignoreComposerAttachments === true || isStickerPayload;
-            var hasScreenshots = !ignoreComposerAttachments && getActiveScreenshotItems().length > 0;
+            // Snapshot before any await. Later imports and proxy captures belong to the next send.
+            const submittedItems = ignoreComposerAttachments ? [] : getActiveScreenshotItems();
+            const hasScreenshots = submittedItems.length > 0;
             if (!text && !hasScreenshots && !hasExtraImages && !isStickerPayload) return false;
             const checkImageTarget = !!text && options.source !== 'react-chat-window'
                 && !isStickerPayload && (hasScreenshots || hasExtraImages);
@@ -3898,10 +3896,10 @@ export function init(): void {
                 }
             }
 
+            let normalizedUrls: string[] = [];
             if (hasScreenshots) {
                 try {
-                    await mod.normalizeAllPendingComposerAttachments();
-                    hasScreenshots = getActiveScreenshotItems().length > 0;
+                    normalizedUrls = await mod.normalizeAllPendingComposerAttachments(submittedItems);
                 } catch (error) {
                     console.error('[Chat] 待发送图片处理失败:', error);
                     window.showStatusToast(
@@ -3910,8 +3908,17 @@ export function init(): void {
                     );
                     return false;
                 }
-                if (!text && !hasScreenshots && !hasExtraImages) return false;
             }
+
+            // Honor withdrawals during preparation or session startup, even on the detached /chat list.
+            const stillPending = ({ item, url }: { item: HTMLElement; url: string }) =>
+                item.parentNode === S.dom.screenshotsList && item.dataset.removing !== '1'
+                && item.querySelector<HTMLImageElement>('.screenshot-thumbnail')?.src === url;
+            const submittedScreenshots = submittedItems.map((item, index) => ({
+                item, url: normalizedUrls[index],
+                source: item.dataset.source, avatarPosition: item.dataset.avatarPosition
+            })).filter(stillPending);
+            if (!text && !submittedScreenshots.length && !hasExtraImages && !isStickerPayload) return false;
 
             var requestId = (typeof options.requestId === 'string' && options.requestId)
                 ? options.requestId
@@ -3923,10 +3930,7 @@ export function init(): void {
                 ? options.memoryText.trim()
                 : '';
             var forceReactOptimisticMessage = options.forceReactOptimisticMessage === true;
-            var pendingAttachmentUrls = ignoreComposerAttachments ? [] : mod.getPendingComposerAttachments().map(function (attachment) {
-                return attachment && attachment.url ? String(attachment.url) : '';
-            }).filter(Boolean);
-            var optimisticImageUrls = pendingAttachmentUrls.concat(extraImageDataUrls);
+            var optimisticImageUrls = submittedScreenshots.map(image => image.url).concat(extraImageDataUrls);
 
             // Store last submitted text for rollback on RESPONSE_TOO_LONG.
             // Clear stale text for pure-screenshot submissions.
@@ -4243,54 +4247,40 @@ export function init(): void {
                     }
 
                     // Send screenshots first
-                    if (hasScreenshots) {
-                        var screenshotItems = getActiveScreenshotItems();
-                        if (screenshotItems.length > 0) {
-                            var sentScreenshotCount = 0;
-                            for (var i = 0; i < screenshotItems.length; i++) {
-                                var img = screenshotItems[i].querySelector<HTMLImageElement>('.screenshot-thumbnail');
-                                if (img && img.src) {
-                                    sentImageUrls.push(img.src);
-                                    sentScreenshotCount += 1;
-                                    var msg: B.ScreenshotMessage = {
-                                        action: 'stream_data',
-                                        data: img.src,
-                                        input_type: getPendingAttachmentInputType(screenshotItems[i]),
-                                        request_id: requestId
-                                    };
-                                    // Keep the submission ID even when no text follows in this send.
-                                    if (!sendsTextFrame) msg.input_kind = 'image_only';
-                                    // Attach paired avatar position metadata (captured at screenshot time)
-                                    var storedPos = screenshotItems[i].dataset.avatarPosition;
-                                    if (storedPos) {
-                                        try { msg.avatar_position = JSON.parse(storedPos); } catch (e) { /* ignore */ }
-                                    }
-                                    sendSocket.send(JSON.stringify(msg));
-                                }
-                            }
-
-                            if (sentScreenshotCount > 0) {
-                                if (!isReactWindowSource) {
-                                    window.appendMessage('\uD83D\uDCF8 [\u5DF2\u53D1\u9001' + sentScreenshotCount + '\u5F20\u622A\u56FE]', 'user', true, {
-                                        skipReactSync: true
-                                    });
-                                }
-                                sentUserContent = true;
-
-                                // Achievement: send image
-                                if (window.unlockAchievement) {
-                                    window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err: unknown) {
-                                        console.error('\u89E3\u9501\u53D1\u9001\u56FE\u7247\u6210\u5C31\u5931\u8D25:', err);
-                                    });
-                                }
-                            }
-
-                            // Clear screenshot list
-                            if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
-                            if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
-                            mod.updateScreenshotCount();
-                            mod.syncPendingComposerAttachments();
+                    const screenshotItems = submittedScreenshots.filter(stillPending);
+                    for (let i = 0; i < screenshotItems.length; i++) {
+                        const { url, avatarPosition } = screenshotItems[i];
+                        sentImageUrls.push(url);
+                        const msg: B.ScreenshotMessage = {
+                            action: 'stream_data',
+                            data: url,
+                            input_type: getPendingAttachmentInputType(screenshotItems[i]),
+                            request_id: requestId
+                        };
+                        if (!sendsTextFrame) msg.input_kind = 'image_only';
+                        if (avatarPosition) {
+                            try { msg.avatar_position = JSON.parse(avatarPosition); } catch (e) { /* ignore */ }
                         }
+                        sendSocket.send(JSON.stringify(msg));
+                    }
+
+                    if (screenshotItems.length > 0) {
+                        if (!isReactWindowSource) {
+                            window.appendMessage('\uD83D\uDCF8 [\u5DF2\u53D1\u9001' + screenshotItems.length + '\u5F20\u622A\u56FE]', 'user', true, {
+                                skipReactSync: true
+                            });
+                        }
+                        sentUserContent = true;
+
+                        // Achievement: send image
+                        if (window.unlockAchievement) {
+                            window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err: unknown) {
+                                console.error('\u89E3\u9501\u53D1\u9001\u56FE\u7247\u6210\u5C31\u5931\u8D25:', err);
+                            });
+                        }
+
+                        screenshotItems.forEach(({ item }) => item.remove());
+                        refreshPendingComposerAttachmentList();
                     }
 
                     if (hasExtraImages) {

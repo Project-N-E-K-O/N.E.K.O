@@ -922,6 +922,47 @@ for (const [pathname, mobile] of [['/', false], ['/chat', false], ['/', true]]) 
     });
 }
 
+for (const [pathname, withdraw] of [['/', false], ['/', true], ['/chat', false]]) {
+    test(`composer snapshots submitted images and keeps later attachments (${pathname}, withdraw=${withdraw})`, async () => {
+        const { win, doc, sentFrames, syncedSnapshots } = createScreenshotComposer(pathname);
+        const { appButtons, reactChatWindowHost } = win;
+        const first = 'data:image/jpeg;base64,AAAA';
+        const later = 'data:image/jpeg;base64,BBBB';
+        const position = { x: 12, y: 34 };
+        const submitted = appButtons.addScreenshotToList(first, position, { source: 'screenshot' });
+        const optimistic = [];
+        let resume;
+        const gate = new Promise(resolve => { resume = resolve; });
+        win.appChat = {
+            appendReactUserMessage(payload) { optimistic.push(payload); return payload; },
+            ensureUserDisplayName: () => gate,
+        };
+        // Electron skips the name lookup, but its composer can change during image processing.
+        const react = pathname === '/chat';
+        if (react) win.appButtons.normalizeImageDataUrlForPendingList = async url => { await gate; return url; };
+        const sending = react
+            ? reactChatWindowHost.submit({ text: 'describe', requestId: 'pair' })
+            : appButtons.sendTextPayload('describe', {
+                source: 'legacy-text-button', requestId: 'pair', forceReactOptimisticMessage: true,
+            });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(optimistic.length, react ? 0 : 1);
+        assert.deepEqual(sentFrames, []);
+        if (withdraw) appButtons.removeScreenshotFromList(submitted);
+        const added = appButtons.addScreenshotToList(later, null, { source: 'user-image' });
+        resume();
+        assert.equal(await sending, true);
+        assert.deepEqual(Array.from(optimistic[0].imageUrls), [first]);
+        const expected = [['text', 'describe', 'pair']];
+        if (!withdraw) expected.unshift(['screen', first, 'pair']);
+        assert.deepEqual(sentFrames.map(f => [f.input_type, f.data, f.request_id]), expected);
+        if (!withdraw) assert.deepEqual(sentFrames[0].avatar_position, position);
+        assert.deepEqual(Array.from(syncedSnapshots.at(-1), image => image.id), [added.dataset.attachmentId]);
+        assert.equal(doc.getElementById('screenshot-count').textContent, '1');
+        assert.equal(doc.getElementById('screenshot-thumbnail-container').classList.contains('show'), true);
+    });
+}
+
 test('extra images keep their request and only a standalone send is image-only', async () => {
     const { win, sentFrames } = createScreenshotComposer();
     const dataUrl = 'data:image/jpeg;base64,AAAA';
