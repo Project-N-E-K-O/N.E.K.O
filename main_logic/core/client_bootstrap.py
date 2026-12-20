@@ -311,7 +311,9 @@ class ClientBootstrapCoordinator(SessionCollaborator):
         )
         if getattr(session, "_is_openai_live", False) is True:
             from main_logic.live_intent import bind_live_intent
+            from main_logic.live_lookup import bind_live_lookup
 
             session.on_live_intent = bind_live_intent(host, session)
+            session.on_live_lookup = bind_live_lookup(host, session)
             session.on_live_delegation = _live_delegate(host, session)
         return session
