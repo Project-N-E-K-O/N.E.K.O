@@ -52,7 +52,8 @@ async def test_cancelled_fit_skips_consumed_reservations_and_keeps_new_images(mo
     turn = asyncio.create_task(client.stream_text("look", reserved_image_ids=reserved))
     try:
         await asyncio.wait_for(fitting.wait(), timeout=2)
-        assert pending.pop(1) is second
+        removed = pending.pop(1)
+        assert removed is second
         pending.append("new")
     finally:
         turn.cancel()
