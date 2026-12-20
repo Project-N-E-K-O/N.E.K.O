@@ -189,6 +189,11 @@ export function createAgentTasksHandlers(services: WebSocketServices) {
             }
             if (notifMsg) {
                 if (typeof window.setFloatingAgentStatus === 'function') window.setFloatingAgentStatus(notifMsg, response.status || 'completed');
+                // Nowhere else to be seen (main_server decided that, _hud_notice_source): the task HUD says it too.
+                if (response.hud_notice && typeof response.hud_notice === 'object'
+                    && window.AgentHUD && typeof window.AgentHUD.showNotice === 'function') {
+                    window.AgentHUD.showNotice(response.hud_notice, notifMsg);
+                }
                 if (typeof window.maybeShowContentFilterModal === 'function') window.maybeShowContentFilterModal(notifMsg);
                 if (response.error_message && typeof window.maybeShowContentFilterModal === 'function') {
                     window.maybeShowContentFilterModal(response.error_message);

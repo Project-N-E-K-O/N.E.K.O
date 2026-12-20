@@ -775,6 +775,54 @@ async def test_visibility_absent_field_legacy_fires_hud(monkeypatch):
     assert _hud_send_count(fake_mgr) == 1
 
 
+def _sent_hud_notices(fake_mgr) -> list:
+    return [
+        c.args[0].get("hud_notice")
+        for c in fake_mgr.websocket.send_json.await_args_list
+        if c.args and isinstance(c.args[0], dict) and c.args[0].get("type") == "agent_notification"
+    ]
+
+
+_FROM_FOO = {"kind": "plugin", "id": "foo", "name": "Foo Plugin"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        # The HUD is the only place it can be seen.
+        ({}, [_FROM_FOO]),
+        ({"ai_behavior": "read", "delivery_mode": "passive"}, [_FROM_FOO]),
+        ({"source_label": ""}, [{**_FROM_FOO, "name": "foo"}]),
+        # In the chat as well, or about to be spoken about: the status line only.
+        ({"visibility": ["chat", "hud"]}, [None]),
+        ({"ai_behavior": "respond", "delivery_mode": "proactive"}, [None]),
+        # Never asked for the HUD: an event from before the visibility axis.
+        ({"visibility": None}, [None]),
+        # A task result has its own row in the task HUD.
+        ({"event_type": "task_result"}, [None]),
+        ({"visibility": ["chat"]}, []),
+        # What NekoPower says of itself, by topic.
+        (
+            {"source_kind": "system", "source_name": "", "channel": "nekopower", "ai_behavior": None,
+             "metadata": {"nekopower_kind": "receipt", "nekopower_reason": "low_disk"}},
+            [{"kind": "system", "id": "low_disk", "name": ""}],
+        ),
+    ],
+)
+async def test_hud_notice_marks_only_what_is_seen_nowhere_else(monkeypatch, changes, expected):
+    """The task HUD pops up for a text only when the user cannot get it any other way."""
+    from app import main_server
+
+    fake_mgr = _hud_fake_mgr()
+    _patch_main_server(monkeypatch, fake_mgr)
+    event = {**_hud_event(["hud"]), "source_label": "Foo Plugin", **changes}
+
+    await main_server._handle_agent_event(event)
+
+    assert _sent_hud_notices(fake_mgr) == expected
+
+
 # ──────────────────────────────────────────────────────────────────────
 # NO turn-end after a plugin chat render (was codex P2 — PR #1128)
 # ──────────────────────────────────────────────────────────────────────

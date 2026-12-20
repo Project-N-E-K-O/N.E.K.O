@@ -5798,6 +5798,7 @@
             "lineCancelled": "キャンセル済み",
             "levelReached": "Lv.{{level}} に上がった",
             "stepOf": "{{total}} 段階中 {{step}} 段階目",
+            "justNow": "たった今",
             "openPower": "にゃんパワーを開く",
             "stopAll": "すべて止める",
             "stopOne": "これを止める",

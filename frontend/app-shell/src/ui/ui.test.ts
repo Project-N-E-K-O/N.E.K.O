@@ -761,6 +761,26 @@ describe('ui app-shell domain contract (1B-C2)', () => {
     expect(env.win.__nekoGoodbyeIdleAppearance).toBe('ball');
   });
 
+  it.each([false, true])(
+    'lets the task HUD be shown again on return from goodbye, whether it was out before or not (%s)',
+    (agentHudWasVisible) => {
+      const env = createUiSandbox({ pathname: '/' });
+      vm.runInContext(petCode, env.context);
+      env.doc.currentScript = { dataset: { initDomain: 'ui' } };
+      vm.runInContext(initCode, env.context);
+
+      // No task at all: a later HUD-only notice still needs the HUD allowed.
+      let checks = 0;
+      env.win.checkAndToggleTaskHUD = () => { checks += 1; };
+      (env.win.appState as Record<string, unknown>).goodbyeResourceSuspendSnapshot = {
+        suspended: true,
+        agentHudWasVisible,
+      };
+      env.win.dispatchEvent({ type: 'neko:goodbye-state-cleared' });
+      expect(checks).toBe(1);
+    },
+  );
+
   it('resolves returnFromGoodbye immediately when idle and preserves transition active state contract', async () => {
     const env = createUiSandbox({ pathname: '/' });
     vm.runInContext(petCode, env.context);
