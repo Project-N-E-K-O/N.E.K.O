@@ -458,6 +458,8 @@ TSX panels and guides run in a closed frame without access to the N.E.K.O page.
 | In TSX: a form that sends itself (`action`, `form.submit()`) | `onSubmit` on the form, then `props.api` |
 | In TSX: links (`<a>`) and `window.open()` to a website | `FileDownload` with `href`. It opens the address in the user's browser |
 
+The form rule covers the panel's own forms. A website you embed in the panel is exempt: its forms still submit.
+
 Keep keys, secrets and network requests in Python.
 
 ## Check your panel

@@ -458,6 +458,8 @@ TSX 面板和使用说明在一个封闭的 iframe 里运行，访问不了 N.E.
 | TSX 里让表单自己提交（`action`、`form.submit()`） | 在表单上写 `onSubmit`，再用 `props.api` |
 | TSX 里的链接（`<a>`），以及用 `window.open()` 打开网站 | 带 `href` 的 `FileDownload`，它会在用户的浏览器里打开地址 |
 
+表单这条只管面板自己的表单。面板里嵌入的外部网页不受这条限制，它自己的表单照样能提交。
+
 密钥、其他保密内容和网络请求都放在 Python 里。
 
 ## 检查你的面板 {#check-your-panel}

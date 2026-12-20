@@ -156,7 +156,33 @@ def _profile(generation: str) -> SpeakerProfile:
         reference.close()
 
 
-async def _wait_until(predicate, *, timeout_seconds: float = 2.0) -> None:
+# Only ends a test that hangs. A runner can stall for over a second, so a deadline that a test is not
+# about has to lie far beyond that: the watchdog gives up without a retry once its deadline has passed.
+_HANG_SECONDS = 30.0
+
+
+class _LoopClock:
+    """The event loop's clock, moved by the test, so that a stalled runner cannot use up a deadline."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        loop = asyncio.get_running_loop()
+        self._now = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: self._now)
+
+    async def advance_until(self, predicate, *, within: float) -> None:
+        end = self._now + within
+        while True:
+            # Let everything that is due at this time run before looking.
+            for _ in range(20):
+                await asyncio.sleep(0)
+            if predicate():
+                return
+            if self._now >= end:
+                raise AssertionError(f"condition was not satisfied within {within} seconds")
+            self._now += 0.005
+
+
+async def _wait_until(predicate, *, timeout_seconds: float = _HANG_SECONDS) -> None:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
     while not predicate():
@@ -465,7 +491,7 @@ async def test_registration_attachment_failure_retries_current_activation() -> N
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     profile = _profile("profile")
     try:
@@ -495,7 +521,7 @@ async def test_reregistration_invalidates_stale_detach_before_attach_retry() -> 
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     profile = _profile("profile")
     try:
@@ -562,7 +588,7 @@ async def test_failed_activation_retries_prior_verifier_when_rollback_degrades()
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     managers = [_Manager(), _Manager()]
     for manager in managers:
@@ -624,7 +650,7 @@ async def test_failed_activation_hands_blocked_rollback_to_watchdog() -> None:
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     managers = [BlockingRollbackManager(), BlockingRollbackManager()]
     for manager in managers:
@@ -645,7 +671,7 @@ async def test_failed_activation_hands_blocked_rollback_to_watchdog() -> None:
         assert loop.time() - started_at < 0.5
         assert changed in registry._attach_pending  # type: ignore[attr-defined]
 
-        await asyncio.wait_for(changed.rollback_started.wait(), timeout=0.5)
+        await asyncio.wait_for(changed.rollback_started.wait(), _HANG_SECONDS)
         changed.rollback_release.set()
         await _wait_until(
             lambda: changed not in registry._attach_pending  # type: ignore[attr-defined]
@@ -711,7 +737,7 @@ async def test_attach_watchdog_propagates_inflight_cancellation() -> None:
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     profile = _profile("profile")
     try:
@@ -720,7 +746,7 @@ async def test_attach_watchdog_propagates_inflight_cancellation() -> None:
         profile.close()
     manager = BlockingRetryManager()
     assert not await registry.register_manager(manager)
-    await asyncio.wait_for(manager.retry_started.wait(), 1)
+    await asyncio.wait_for(manager.retry_started.wait(), _HANG_SECONDS)
 
     watchdog = registry._attach_retry_task  # type: ignore[attr-defined]
     assert watchdog is not None
@@ -1001,7 +1027,7 @@ async def test_dsp_reconcile_restores_ready_manager_and_keeps_mismatch_blocked()
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     ready = _Manager()
     failed = _Manager()
@@ -1199,7 +1225,7 @@ async def test_cancelled_activation_lock_wait_restores_only_owned_intent(success
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     manager = _Manager()
     await registry.register_manager(manager)
@@ -1242,7 +1268,7 @@ async def test_cancelled_optional_request_settles_inherited_required_intent(succ
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     manager = _Manager()
     await registry.register_manager(manager)
@@ -1295,10 +1321,14 @@ async def test_cancelled_optional_request_settles_inherited_required_intent(succ
 async def test_cancelled_optional_waiter_does_not_restore_while_activation_holds_lock(
     monkeypatch, successor, prior_authority
 ):
+    # A holds the lock inside one bounded call; that bound must not let go of it here.
+    monkeypatch.setattr(
+        runtime_module, "_WATCHDOG_MANAGER_CALL_TIMEOUT_SECONDS", _HANG_SECONDS
+    )
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     manager = _Manager()
     await registry.register_manager(manager)
@@ -1326,7 +1356,7 @@ async def test_cancelled_optional_waiter_does_not_restore_while_activation_holds
             registry.activate(new_profile, "required", activation_required=True)
         )
         tasks.append(required)
-        await asyncio.wait_for(entered.wait(), 1.0)
+        await asyncio.wait_for(entered.wait(), _HANG_SECONDS)
         calls_before_cancel = list(manager.verifier_calls)
         optional = asyncio.create_task(registry.activate(None, "optional"))
         tasks.append(optional)
@@ -1339,7 +1369,7 @@ async def test_cancelled_optional_waiter_does_not_restore_while_activation_holds
             await asyncio.sleep(0)
         optional.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(optional, 1.0)
+            await asyncio.wait_for(optional, _HANG_SECONDS)
         # Cancellation only settles intent and queues repair. Even after the
         # watchdog wakes, no factory can be installed while A holds the lock.
         await asyncio.sleep(0.03)
@@ -1383,7 +1413,7 @@ async def test_failed_required_activation_restores_unreached_managers():
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     managers = [_Manager(), _Manager(), _Manager()]
     for manager in managers:
@@ -1411,7 +1441,7 @@ async def test_attach_watchdog_cannot_restore_old_factory_over_new_intent() -> N
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     manager = _Manager()
     await registry.register_manager(manager)
@@ -1483,7 +1513,7 @@ async def test_cancelled_partial_reconcile_commits_authority_and_retries_pending
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     manager = BlockingManager()
     manager._voice_input_noise_reduction_enabled = False
@@ -1524,7 +1554,7 @@ async def test_failed_detach_never_restores_old_activation() -> None:
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=0.1,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     manager = _Manager()
     await registry.register_manager(manager)
@@ -1597,7 +1627,7 @@ async def test_cancelled_detach_defers_current_and_remaining_managers() -> None:
     detach_task = asyncio.create_task(
         registry.activate(None, "detach-generation")
     )
-    await asyncio.wait_for(ordered[0].detach_started.wait(), 1.0)
+    await asyncio.wait_for(ordered[0].detach_started.wait(), _HANG_SECONDS)
     detach_task.cancel()
 
     with pytest.raises(asyncio.CancelledError):
@@ -1659,7 +1689,7 @@ async def test_restore_watchdog_retries_pending_manager() -> None:
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=2.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     failing = _Manager()
     failing.restore_failures = 3
@@ -1903,7 +1933,7 @@ async def test_failed_suppression_rollback_gets_watchdog_retry() -> None:
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=2.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     changed = _Manager()
     failing = _Manager()
@@ -1983,11 +2013,8 @@ async def test_watchdog_bounds_never_returning_manager_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     watchdog_timeout = 0.05
-    # Generous slack for loaded CI runners; the proof comes from staying far
-    # below the per-call timeout, not from a tight wall-clock bound.
-    scheduling_margin = 5.0
     per_call_timeout = 30.0
-    assert watchdog_timeout + scheduling_margin < per_call_timeout
+    clock = _LoopClock(monkeypatch)
     # Only the watchdog's own deadline can end the blocked call in time.
     monkeypatch.setattr(
         runtime_module,
@@ -2069,12 +2096,10 @@ async def test_watchdog_bounds_never_returning_manager_call(
         watchdog = registry._detach_retry_task  # type: ignore[attr-defined]
 
     assert watchdog is not None
-    await asyncio.wait_for(manager.call_started.wait(), scheduling_margin)
-    loop = asyncio.get_running_loop()
-    started_at = loop.time()
-    await asyncio.wait_for(watchdog, watchdog_timeout + scheduling_margin)
-    assert loop.time() - started_at < watchdog_timeout + scheduling_margin
-    assert watchdog.done()
+    await clock.advance_until(manager.call_started.is_set, within=watchdog_timeout)
+    assert not watchdog.done()
+    await clock.advance_until(watchdog.done, within=2 * watchdog_timeout)
+    await watchdog
     assert manager.call_cancelled.is_set()
 
     manager.block_attach = False
@@ -2177,7 +2202,11 @@ async def test_unregister_timeout_transfers_to_detach_watchdog() -> None:
 @pytest.mark.parametrize("watchdog_kind", ["attach", "restore", "detach"])
 async def test_watchdog_retries_manager_originated_cancellation(
     watchdog_kind: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    watchdog_timeout = 0.05
+    clock = _LoopClock(monkeypatch)
+
     class CancellingManager(_Manager):
         def __init__(self) -> None:
             super().__init__()
@@ -2185,7 +2214,6 @@ async def test_watchdog_retries_manager_originated_cancellation(
             self.cancel_restore_watchdog = False
             self.cancel_detach = False
             self.cancelled_calls = 0
-            self.call_started = asyncio.Event()
 
         async def set_speaker_verifier_factory(
             self,
@@ -2197,7 +2225,6 @@ async def test_watchdog_retries_manager_originated_cancellation(
                 factory is None and self.cancel_detach
             ):
                 self.cancelled_calls += 1
-                self.call_started.set()
                 raise asyncio.CancelledError("manager-originated")
             return await super().set_speaker_verifier_factory(
                 factory,
@@ -2212,14 +2239,13 @@ async def test_watchdog_retries_manager_originated_cancellation(
         ) -> None:
             if not suppressed and self.cancel_restore_watchdog:
                 self.cancelled_calls += 1
-                self.call_started.set()
                 raise asyncio.CancelledError("manager-originated")
             await super().set_voice_input_suppressed(reason, suppressed=suppressed)
 
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=0.05,
+        restore_retry_timeout_seconds=watchdog_timeout,
     )
     manager = CancellingManager()
 
@@ -2248,10 +2274,9 @@ async def test_watchdog_retries_manager_originated_cancellation(
         watchdog = registry._detach_retry_task  # type: ignore[attr-defined]
 
     assert watchdog is not None
-    await asyncio.wait_for(manager.call_started.wait(), 0.5)
-    await asyncio.wait_for(watchdog, 0.5)
-    assert manager.cancelled_calls >= 2
-    assert watchdog.done()
+    await clock.advance_until(lambda: manager.cancelled_calls >= 2, within=watchdog_timeout)
+    await clock.advance_until(watchdog.done, within=2 * watchdog_timeout)
+    await watchdog
 
     manager.cancel_attach = False
     manager.cancel_restore_watchdog = False
@@ -2283,7 +2308,7 @@ async def test_registration_suppression_failure_keeps_manager_for_retry() -> Non
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=2.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     profile = _profile("profile")
     try:
@@ -2378,7 +2403,7 @@ async def test_cancelled_registration_keeps_attach_pending_for_retry(
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.05,
-        restore_retry_timeout_seconds=0.5,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     profile = _profile("profile")
     try:
@@ -2429,7 +2454,7 @@ async def test_cancelled_registration_keeps_attach_pending_for_retry(
         manager.block_attach = True
 
     task = asyncio.create_task(registry.register_manager(manager))
-    await asyncio.wait_for(manager.block_started.wait(), 1.0)
+    await asyncio.wait_for(manager.block_started.wait(), _HANG_SECONDS)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -2502,7 +2527,7 @@ async def test_cancelled_registration_keeps_active_suppression_gate(
 
     manager = BlockingAttachManager()
     task = asyncio.create_task(registry.register_manager(manager))
-    await asyncio.wait_for(manager.attach_started.wait(), 1.0)
+    await asyncio.wait_for(manager.attach_started.wait(), _HANG_SECONDS)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -2523,7 +2548,7 @@ async def test_cancelled_restore_queues_every_manager_before_retry() -> None:
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=2.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     first = _Manager()
     second = _Manager()
@@ -2636,7 +2661,7 @@ async def test_registry_close_propagates_external_cancellation_and_cleans() -> N
         profile.close()
     manager.set_speaker_verifier_factory = blocking_detach  # type: ignore[method-assign]
     close_task = asyncio.create_task(registry.close())
-    await asyncio.wait_for(detach_started.wait(), 1.0)
+    await asyncio.wait_for(detach_started.wait(), _HANG_SECONDS)
 
     close_task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -2671,7 +2696,7 @@ async def test_registry_close_cancellation_during_watchdog_join_still_cleans() -
     retry_task = asyncio.create_task(slow_retry_task())
     registry._restore_retry_task = retry_task  # type: ignore[attr-defined]
     close_task = asyncio.create_task(registry.close())
-    await asyncio.wait_for(retry_cancelled.wait(), 1.0)
+    await asyncio.wait_for(retry_cancelled.wait(), _HANG_SECONDS)
 
     close_task.cancel()
     await asyncio.sleep(0)
@@ -2876,7 +2901,7 @@ async def test_registry_close_cancels_watchdog_and_detaches_managers() -> None:
     registry = OwnerVoiceRuntimeRegistry(
         enforce=True,
         restore_retry_interval_seconds=0.01,
-        restore_retry_timeout_seconds=1.0,
+        restore_retry_timeout_seconds=_HANG_SECONDS,
     )
     manager = _Manager()
     manager.restore_failures = 100
