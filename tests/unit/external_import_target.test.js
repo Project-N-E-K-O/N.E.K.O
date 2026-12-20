@@ -68,7 +68,7 @@ for (const mode of ['create', 'existing', 'cancel']) {
                 if (url === '/api/characters/catgirl') {
                     return reply({ success: true, character_name: 'Synthetic(1)', character_uid: newUid });
                 }
-                if (url.startsWith('/api/characters?')) {
+                if (url === '/api/characters') {
                     return reply({ '猫娘': { Synthetic: { _reserved: { character_uid: oldUid } } } });
                 }
                 if (url.endsWith('/Synthetic') && init.method === 'PUT') {

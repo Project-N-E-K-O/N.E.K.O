@@ -89,7 +89,7 @@ WebSocket 切断は `cleanup(expected_websocket=...)` を呼びます。Server-d
 
 ## 翻訳は別サービス
 
-字幕・プロフィール翻訳は `utils/language_utils.py` にあり、`/translate` などの route から公開されます。`LLMSessionManager` の stage ではありません。
+字幕翻訳は `utils/language_utils.py` にあり、`/translate` などの route から公開されます。`LLMSessionManager` の stage ではありません。
 
 Fallback は地域依存です。
 

@@ -451,7 +451,7 @@ async function getCurrentCharacterVoiceId() {
     const lanlanName = (lanlanInput && lanlanInput.value ? lanlanInput.value : '').trim();
     if (!lanlanName) return '';
 
-    const resp = await fetchVoiceCloneLoaderResponse('/api/characters?language=zh-CN', { cache: 'no-store' });
+    const resp = await fetchVoiceCloneLoaderResponse('/api/characters', { cache: 'no-store' });
     const { data, nonJson, text } = await safeReadResponse(resp);
     if (!resp.ok) {
         if (data && (data.error || data.detail)) {

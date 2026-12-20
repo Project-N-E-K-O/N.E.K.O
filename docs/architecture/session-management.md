@@ -89,7 +89,7 @@ WebSocket disconnect calls `cleanup(expected_websocket=...)`. Server-driven sess
 
 ## Translation is a separate service
 
-Subtitle and profile translation is implemented in `utils/language_utils.py` and exposed through routes such as `/translate`; it is not an `LLMSessionManager` stage.
+Subtitle translation is implemented in `utils/language_utils.py` and exposed through routes such as `/translate`; it is not an `LLMSessionManager` stage.
 
 Fallback depends on region:
 

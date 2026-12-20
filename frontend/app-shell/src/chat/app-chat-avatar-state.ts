@@ -346,8 +346,7 @@ export function init(): void {
             const timer = window.setTimeout(function () { controller.abort(); }, REQUEST_TIMEOUT_MS);
             let config;
             try {
-                // Only the UID is read: skip persona translation, which may call an LLM.
-                const response = await fetch('/api/characters?language=zh-CN', {
+                const response = await fetch('/api/characters', {
                     credentials: 'same-origin', cache: 'no-store', signal: controller.signal
                 });
                 if (!response.ok) throw failure('chat_avatar_read_failed', response.status);
