@@ -222,6 +222,8 @@ class TaskAgentManager(
         # those of them that were stopped meanwhile (``abort``).
         self._settling_for_queue: set[str] = set()
         self._stopped_while_settling: set[str] = set()
+        # Submissions settling their filing order against a free session's queue.
+        self._ordering_for_queue: dict[str, int] = {}
         self.role_models = RoleModels(
             store=RoleModelStore(paths.role_models_json),
             slots=model_slots,
