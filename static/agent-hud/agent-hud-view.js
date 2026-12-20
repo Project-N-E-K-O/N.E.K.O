@@ -17,7 +17,7 @@
        hud.isSaying(id) / hud.isHeld() / hud.isContentMode()：那句话此刻正露着吗、鼠标停在悬浮窗上吗、列表是不是让位给了插件内容
        hud.answerStart(key, button, input) / hud.answerEnd(key, ok)：问话那一块点了回答、请求有了结果
    一件差事：
-     { id, kind: 'familiar' | 'plugin' | 'none', role, who, title, status, startTime, doing, note, noteTone,
+     { id, kind: 'familiar' | 'plugin' | 'none', role, who, title, status, startTime, endedAt (结束的时刻，毫秒), doing, note, noteTone,
        steps: [当前, 共几步], progress (0–1), level, detail (能不能去详文), ask: { qid, ... }, subs: [...], openSub }
      status：running / ask / queued / done / failed / blocked / cancelled
    还有一种不是差事：只给悬浮窗的一句话（插件推的、程序自己的提醒，调用方见 common-ui-hud.js 的 showNotice）：
@@ -491,8 +491,9 @@
                 const asks = us.filter((u) => u.rank === 0), notes = us.filter((u) => isNote(u.tasks[0]));
                 const others = us.filter((u) => u.rank !== 0 && !isNote(u.tasks[0]));
                 const left = Math.max(0, cap - 1 - asks.length - notes.length);
-                // 它占掉座位时，刚办完的先坐：那句结果只说一次，没有座位就说不出来了
-                const said = notes.length ? others.filter((u) => u.tasks.some((t) => t.status === 'done')) : [];
+                // 它占掉座位时，刚办完的先坐（越晚办完的越先，早办完的那句已经说过了）：结果只说一次，没有座位就说不出来了
+                const doneAt = (u) => Math.max(0, ...u.tasks.map((t) => (t.status === 'done' ? t.endedAt || 1 : 0)));
+                const said = notes.length ? others.filter(doneAt).sort((a, b) => doneAt(b) - doneAt(a)) : [];
                 const seated = new Set(said.concat(others.filter((u) => !said.includes(u))).slice(0, left));
                 shown = asks.concat(others.filter((u) => seated.has(u)), notes);
                 rest = others.filter((u) => !seated.has(u));

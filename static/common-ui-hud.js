@@ -1239,6 +1239,7 @@ window.AgentHUD._toHudTask = function (task) {
         whoFull: familiar ? this._familiarName(task) : who,
         status: viewStatus,
         startTime: status === 'running' || (status === 'waiting_user' && answered) ? (task.start_time || '') : '',
+        endedAt: (this._taskTerminalAt && this._taskTerminalAt[task.id]) || 0,
         doing,
         note, noteTone, noteTitle,
         detail: !!this._resolveCommissionRef(task),

@@ -935,10 +935,16 @@ def test_a_task_done_while_a_notice_is_said_tells_its_result_first_then_the_noti
 
 
 @pytest.mark.frontend
-def test_with_a_full_sill_a_task_done_while_a_notice_is_said_still_has_a_seat_to_tell_its_result(page: Page):
+@pytest.mark.parametrize("done_before", [0, 5])
+def test_with_a_full_sill_a_task_done_while_a_notice_is_said_still_has_a_seat_to_tell_its_result(page: Page, done_before):
     _open_harness(page)
     tasks = [_run_task(f"t{i}", "general", f"差事 {i}") for i in range(6)]
     _feed(page, tasks)
+    # Finished a while ago and still there (they brought something back): their results have been told.
+    tasks = [{**t, "status": "completed", "has_artifacts": True, "outcome_brief": "早就好了"} for t in tasks[:done_before]] + tasks[done_before:]
+    if done_before:
+        _feed(page, tasks)
+        page.wait_for_timeout(4200)
     assert page.evaluate("() => window.AgentHUD._view.debugSeats().length") == 6
     page.mouse.move(5, 5)
     _notify(page, LONG_NOTICE)
