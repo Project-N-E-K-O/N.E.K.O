@@ -825,6 +825,93 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_DECIDED_SAVE_TAKES_OVER_IN_FLIGHT_PIN_REFRESH_SCENARIO = r"""async function run() {
+  async function takeRequest(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const request = requests.find(item => !item.taken && pattern.test(item.url));
+      if (request) { request.taken = true; return request; }
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await tick();
+  }
+  function resolveRequest(request, data) {
+    request.settled = true;
+    request.resolve({ status: 200, ok: true, json: async () => data });
+  }
+  function findPin(sessionId) {
+    const nodes = [];
+    (function walk(node) {
+      for (const child of node.children || []) {
+        nodes.push(child);
+        walk(child);
+      }
+    })(element('#theater-memory-list'));
+    return nodes.find(child => child.dataset
+      && child.dataset.theaterPinSession
+      && child.dataset.theaterPinSession === sessionId);
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+  });
+  await respond(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/, '应当询问是否写入记忆');
+
+  const api = window.__theaterInternals;
+  assert.ok(api, '场景前提：测试应暴露选剧内部状态');
+  // 玩家刚点过收藏：收藏刷新还在途，服务端其实已经写入成功。
+  const pinPromise = api.loadMemoryArchives('story_a', undefined, 'pin');
+  const pinRefresh = await takeRequest(/\/memory\/archives\?story_id=story_a/);
+  const epochWithPin = api.memoryArchivesRequestEpoch;
+
+  // 玩家确认「记下本次演绎」：收尾的列表刷新必须等在途的收藏刷新，不能另发一次把它判废。
+  element('#theater-modal-confirm').listeners.click();
+  await respond(/\/session\/archive$/, { ok: true });
+  await settle();
+  assert.equal(api.memoryArchivesRequestEpoch, epochWithPin,
+    '收尾补读应先等在途的收藏刷新，而不是推进世代把它的成功响应作废');
+
+  resolveRequest(pinRefresh, { ok: true, archives: [
+    { session_id: 'session_a', revision: 6, episode_status: 'completed', pinned: true },
+  ] });
+  await Promise.all([pinPromise]);
+  await settle();
+  const pinButton = findPin('session_a');
+  assert.ok(pinButton, '采用在途收藏刷新的结果后应渲染该档案');
+  assert.match(pinButton.textContent, /取消收藏/, '收藏刷新的成功响应必须落到按钮上，不得被收尾补读判废');
+
+  // 采用结果后仍需补读一次，确认列表包含刚记下的档案。
+  const reread = await takeRequest(/\/memory\/archives\?story_id=story_a/);
+  resolveRequest(reread, { ok: true, archives: [
+    { session_id: 'session_a', revision: 6, episode_status: 'completed', pinned: true },
+  ] });
+  await settle();
+  assert.match(element('#theater-inline-feedback').textContent, /已记下/,
+    '补读成功后应提示本次演绎已记下');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_FORGET_CONFIRM_SCENARIO = r"""async function run() {
   docListeners.DOMContentLoaded();
   window.HTMLElement = FakeElement;
@@ -2550,7 +2637,7 @@ _CAST_SWITCH_DURING_SAVE_VERIFY_REREADS_NEW_EPOCH_SCENARIO = "async function run
   await settle();
 
   const reloadedList = await waitFor(/\/stories\?character_id=cast_c$/);
-  await resolveRequest(reloadedList, 200, { ok: true, character_id: 'cat_b', stories: [
+  await resolveRequest(reloadedList, 200, { ok: true, character_id: 'cast_c', stories: [
     { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
   ] });
   const active = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_c$/);
@@ -2558,11 +2645,22 @@ _CAST_SWITCH_DURING_SAVE_VERIFY_REREADS_NEW_EPOCH_SCENARIO = "async function run
   const archives = await waitFor(/\/memory\/archives\?story_id=story_a&character_id=cast_c$/);
   await resolveRequest(archives, 200, { ok: true, archives: [] });
   const memoryStories = await waitFor(/\/memory\/stories\?character_id=cast_c$/);
-  await resolveRequest(memoryStories, 200, { ok: true, character_id: 'cat_b', stories: [] });
+  await resolveRequest(memoryStories, 200, { ok: true, character_id: 'cast_c', stories: [] });
   await settle();
   assert.equal(element('#theater-modal').hidden, true, '新世代核对确认提交值后不应再显示核对重试框');
   assert.equal(select.value, 'cast_c', '新世代确认的登台角色应落到下拉框');
   assert.equal(element('#theater-cast-toggle').disabled, false, '新世代核对完成并重载后选角开关应解锁');
+
+  // 恢复的不只是控件显示：开演请求必须带已确认的登台绑定，而不是服务端回显的其他角色。
+  element('#theater-start-btn').listeners.click();
+  const startActive = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_c$/);
+  await resolveRequest(startActive, 200, { ok: true, session: null });
+  await settle();
+  const startRequest = await waitFor(request => /\/session\/start/.test(request.url));
+  assert.equal(JSON.parse(startRequest.options.body).character_id, 'cast_c',
+    '重新读取恢复的应是已确认的登台绑定，开演请求不得带别的角色');
+  await resolveRequest(startRequest, 200, { ok: false, reason: 'start_failed' });
+  await settle();
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -3654,6 +3752,10 @@ def test_selector_keeps_the_cast_controls_locked_while_a_session_runs():
 
 def test_selector_unlocks_the_cast_controls_after_the_end_receipt_is_handled():
     _run_node(_OPTIONS_HARNESS + _CAST_PENDING_RECEIPT_SCENARIO)
+
+
+def test_selector_decided_save_takes_over_an_in_flight_pin_refresh():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_DECIDED_SAVE_TAKES_OVER_IN_FLIGHT_PIN_REFRESH_SCENARIO)
 
 
 def test_selector_verifies_an_ambiguous_save_before_offering_save_or_skip():

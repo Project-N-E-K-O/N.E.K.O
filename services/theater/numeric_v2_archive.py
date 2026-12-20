@@ -1989,11 +1989,16 @@ class NumericV2ArchiveStore:
         # Favoriting must not change performance time, or unfavoriting an old playthrough makes it appear newest,
         # causing retention to evict genuinely newer performances.
         self._write(path, payload)
-        self._prune_public_archives_with_retry(
-            story_id=str(payload.get("story_id") or ""),
-            character_id=normalized_character_id,
-            legacy_catgirl_name=normalized_legacy_name,
-        )
+        try:
+            self._prune_public_archives_with_retry(
+                story_id=str(payload.get("story_id") or ""),
+                character_id=normalized_character_id,
+                legacy_catgirl_name=normalized_legacy_name,
+            )
+        except (NumericV2ArchiveError, OSError):
+            # 收藏值已经落盘并生效，清理只是这次操作的维护副作用；写不了重试标记时不得让已生效的收藏回“失败”，
+            # 否则玩家会被提示重试、却看不到自己刚改的状态。后续任意清理（下一次收藏、发布、重启保留清理）会补做。
+            logger.warning("Numeric v2 cannot finish retention after pinning", exc_info=True)
         return {"session_id": str(session_id), "pinned": payload["pinned"]}
 
     def update_character_binding(

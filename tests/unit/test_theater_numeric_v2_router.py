@@ -5732,6 +5732,43 @@ def test_retention_marker_keeps_stable_character_id_across_rename_and_name_reuse
     assert list(store.retention_pending_root.glob("*.json")) == []
 
 
+def test_pin_stays_effective_when_retention_marker_cannot_be_written(tmp_path, monkeypatch):
+    """A favorite is already durable; a retention marker failure must not report the pin as failed."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    story_id = "story_pin_marker_failure"
+    character_id = "character_pin_marker_failure"
+    session_id = "session_pin_marker_failure"
+    path = store._public_archive_path(session_id)
+    store._write(path, {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": character_id,
+        "catgirl_name": "小葵",
+        "pinned": False,
+    })
+    # 扫描不完整时清理只能挂重试标记；让这次标记写入失败，模拟磁盘或权限故障。
+    (store.public_archive_root / ("3" * 64 + ".json")).write_text("{", encoding="utf-8")
+
+    def _fail(*_args, **_kwargs):
+        raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(store, "_mark_retention_pending", _fail)
+
+    result = store.set_public_archive_pinned(
+        story_id=story_id,
+        session_id=session_id,
+        character_id=character_id,
+        legacy_catgirl_name="",
+        pinned=True,
+    )
+
+    # 收藏已经落盘生效，接口必须如实回成功；清理留给后续任意清理补做。
+    assert result["pinned"] is True
+    assert store._read(path)["pinned"] is True
+
+
 def test_retention_marker_write_failure_keeps_written_receipt_and_staged_archive(
     tmp_path,
     monkeypatch,

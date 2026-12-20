@@ -364,6 +364,10 @@ async def test_package_delete_stops_when_receipts_cannot_be_backed_up(tmp_path, 
     real_scandir = os.scandir
 
     def guarded_scandir(path="."):
+        # shutil.rmtree on POSIX lists through an integer directory descriptor; passing that to
+        # Path() would raise TypeError and mask the cleanup path this test is about.
+        if isinstance(path, int):
+            return real_scandir(path)
         if Path(path) == store.root:
             raise OSError(5, "I/O error")
         return real_scandir(path)

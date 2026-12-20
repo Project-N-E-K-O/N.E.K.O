@@ -2266,7 +2266,8 @@
                 if (promptScopeMatches() && !state.sessionStatusUnknown && feedbackEpoch === feedbackOwnerEpoch) {
                     showArchiveListLoadError();
                 }
-                return false;
+                // null 专指“补读真的失败了”；false 只表示请求已被更新世代取代，调用方不得把后者报成失败。
+                return null;
             }
         }
         function recoverPublishedArchivesAfterDecision() {
@@ -2316,19 +2317,19 @@
         }
         async function announceDecidedSaved(feedbackOwnerEpoch) {
             if (!promptScopeMatches()) return;
-            try {
-                var refreshed = await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
-                if (refreshed === false) return;
-            } catch (_) {
-                // The archive itself is already confirmed saved; a list refresh outage
-                // must not turn into a failed end/save prompt or discard that result.
+            // 收尾补读与已发布补发走同一口径：结束/保存确认和收藏刷新可能同时在读列表，先等在途的有效请求并采用其结果，
+            // 再按需补读。直接补读会推进请求世代，把仍会更新收藏状态的成功响应作废；随后补读失败时收藏按钮会停在旧状态。
+            publishedArchiveRequestEpoch = memoryArchivesRequestEpoch;
+            var loaded = await settlePublishedArchiveList(publishedArchiveRequestEpoch, feedbackOwnerEpoch);
+            if (loaded === true) {
                 if (promptScopeMatches() && feedbackEpoch === feedbackOwnerEpoch) {
-                    setFeedback(t('theater.memorySavedArchivesRefreshFailed', '本次演绎已记下，但档案列表刷新失败，请重试读取。'), true);
+                    setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
                 }
                 return;
             }
-            if (promptScopeMatches() && feedbackEpoch === feedbackOwnerEpoch) {
-                setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
+            // 被更新世代取代（false）时不报失败：列表已有新的负责方。只有真的补读失败（null）才提示。
+            if (loaded === null && promptScopeMatches() && feedbackEpoch === feedbackOwnerEpoch) {
+                setFeedback(t('theater.memorySavedArchivesRefreshFailed', '本次演绎已记下，但档案列表刷新失败，请重试读取。'), true);
             }
         }
         async function finishDecidedReceipt(showSaved) {
