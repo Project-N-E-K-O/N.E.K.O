@@ -326,10 +326,12 @@ async def test_sticker_limit_retires_only_fully_evicted_photos(chat, order):
     ("epoch_reset", ["c"], []),
     ("cancel_replay", ["a", "b"], ["sticker-photo", "text-photo"]),
     ("epoch_reset_replay", ["c"], ["text-photo"]),
+    ("cancel_inject_replay", ["a", "b"], ["sticker-photo", "text-photo"]),
+    ("epoch_reset_inject_replay", ["c"], ["text-photo"]),
 ])
-async def test_absorbed_stickers_keep_their_photos_when_text_resolution_stops(monkeypatch, stop, queued, kept):
+async def test_absorbed_stickers_keep_their_photos_when_text_setup_stops(monkeypatch, stop, queued, kept):
     from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
-    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _png_b64
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
 
     session, manager, _ = _wire_text_path(monkeypatch)
     manager._schedule_deferred_sticker_flush = Mock()
@@ -345,12 +347,20 @@ async def test_absorbed_stickers_keep_their_photos_when_text_resolution_stops(mo
 
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def resolve(items):
+    async def pause(*args):
         entered.set()
         await release.wait()
         raise RuntimeError("resolution failed")
 
-    manager._resolve_sticker_items_text = resolve
+    async def resolve(items):
+        prompt = ",".join(item["id"] for item in items)
+        return prompt, prompt, len(items)
+
+    if "inject" in stop:
+        manager._resolve_sticker_items_text = resolve
+        manager._inject_pending_user_directives = pause
+    else:
+        manager._resolve_sticker_items_text = pause
     replay = stop.endswith("_replay")
     if replay:
         manager.pending_input_data.append(text)
@@ -360,7 +370,7 @@ async def test_absorbed_stickers_keep_their_photos_when_text_resolution_stops(mo
         assert not manager._pending_sticker_items
         if stop.startswith("epoch_reset"):
             manager._clear_pending_stickers()
-        if stop in ("cancel", "epoch_reset", "epoch_reset_replay"):
+        if stop == "cancel" or stop.startswith("epoch_reset"):
             manager._enqueue_deferred_stickers({"request_id": "later", "sticker_items": ["c"]})
         if stop == "error":
             release.set()
@@ -379,10 +389,16 @@ async def test_absorbed_stickers_keep_their_photos_when_text_resolution_stops(mo
 
     if replay:
         assert manager.pending_input_data == [text]
-        manager._resolve_sticker_items_text = AsyncMock(return_value=("stickers", "stickers", len(queued)))
+        manager._inject_pending_user_directives = AsyncMock()
+        manager._resolve_sticker_items_text = resolve
         session.script = [[_text("ok"), _text("", "stop")]]
         await manager._flush_pending_input_data()
-        assert len(session.requests) == 1 and len(_attached_b64(session.requests)) == len(kept)
+        assert len(session.requests) == 1
+        content = session.requests[0][-1].content
+        assert [part["text"] for part in content if part["type"] == "text"] == [f"{','.join(queued)}\nhello"]
+        assert [_decode(image).size for image in _attached_b64(session.requests)] == [
+            _decode(photos[owner]).size for owner in kept
+        ]
         assert not manager.pending_input_data and not manager._pending_sticker_items
         assert not manager._request_staged_images and not session._pending_images
 
@@ -548,6 +564,9 @@ async def test_cancelled_abandon_notice_replays_only_untouched_pending_text(monk
     session, manager, _ = _wire_text_path(monkeypatch)
     session.script = [[_text("ok"), _text("", "stop")]]
     monkeypatch.setattr(core, "process_screen_data", AsyncMock(return_value=_png_b64(16, 16)))
+    manager._schedule_deferred_sticker_flush = Mock()
+    manager._enqueue_deferred_stickers({"request_id": "stickers", "sticker_items": ["a"]})
+    manager._resolve_sticker_items_text = AsyncMock(return_value=("sticker", "sticker", 1))
     tail = {"input_type": "text", "data": "tail", "request_id": "next"}
     manager.pending_input_data.extend([
         {"input_type": "user_image", "request_id": "old", "data": "fixture"},
@@ -581,9 +600,10 @@ async def test_cancelled_abandon_notice_replays_only_untouched_pending_text(monk
 
     replay = list(manager.pending_input_data)
     assert not session.requests
+    assert [item["id"] for item in manager._pending_sticker_items] == ["a"]
     await asyncio.wait_for(manager._flush_pending_input_data(), timeout=3)
-    assert [request[-1].content for request in session.requests] == ["tail"]
-    assert replay == [tail] and not manager.pending_input_data
+    assert [request[-1].content for request in session.requests] == ["sticker\ntail"]
+    assert replay == [tail] and not manager.pending_input_data and not manager._pending_sticker_items
 
 
 async def test_cancelled_pending_text_replays_with_its_original_attachment(monkeypatch):

@@ -291,23 +291,29 @@ class StreamingMixin:
         ):
             return
         self._pending_sticker_flush_scheduled = True
+        epoch = getattr(self, "_pending_sticker_epoch", 0)
         fire = getattr(self, "_fire_task", None)
         if callable(fire):
-            fire(self._flush_deferred_stickers())
+            fire(self._flush_deferred_stickers(epoch))
         else:
             bg = getattr(self, "_bg_tasks", None)
             if not isinstance(bg, set):
                 bg = set()
                 self._bg_tasks = bg
-            task = asyncio.create_task(self._flush_deferred_stickers())
+            task = asyncio.create_task(self._flush_deferred_stickers(epoch))
             bg.add(task)
             task.add_done_callback(bg.discard)
 
-    async def _flush_deferred_stickers(self) -> None:
+    async def _flush_deferred_stickers(self, epoch: int | None = None) -> None:
         """Flush all stickers queued during the previous reply as one merged turn."""
+        if epoch is None:
+            epoch = getattr(self, "_pending_sticker_epoch", 0)
+        merged_message = {}
         try:
             # Yield once so finalize/audio_done bookkeeping settles cleanly before starting.
             await asyncio.sleep(0)
+            if epoch != getattr(self, "_pending_sticker_epoch", 0):
+                return
             if not getattr(self, "is_active", False) or not isinstance(
                 getattr(self, "session", None), OmniOfflineClient
             ):
@@ -324,6 +330,7 @@ class StreamingMixin:
             pending = getattr(self, "_pending_sticker_items", None)
             if not pending:
                 return
+            self._pending_sticker_flush_scheduled = True
             batch = list(pending)
             meta = dict(getattr(self, "_pending_sticker_meta", None) or {})
             pending.clear()
@@ -349,11 +356,14 @@ class StreamingMixin:
                 type(exc).__name__,
             )
         finally:
-            self._pending_sticker_flush_scheduled = False
-            # If new stickers arrived while this flush was running and the offline
-            # session is still active & idle again, re-arm one more flush.
+            same_queue = epoch == getattr(self, "_pending_sticker_epoch", 0)
+            if same_queue:
+                self._pending_sticker_flush_scheduled = False
+            # A failed batch waits for the next input or idle signal. Retrying
+            # it in this finally block would spin on a persistent resolver error.
             if (
-                getattr(self, "_pending_sticker_items", None)
+                same_queue and not merged_message.get("_stickers_restored")
+                and getattr(self, "_pending_sticker_items", None)
                 and getattr(self, "is_active", False)
                 and isinstance(getattr(self, "session", None), OmniOfflineClient)
                 and not self._is_speaking_for_sticker()
@@ -1052,6 +1062,9 @@ class StreamingMixin:
         attachment_id = message.get("_attachment_request_id", message.get("request_id"))
         # Track the pictures still owed to this turn until dispatch or requeue.
         attachment_ids = set() if input_type == "text" else None
+        # The input cache owns its frame. Only the separate sticker queue
+        # needs rollback while the frame is being prepared.
+        borrowed_stickers = None
         stream_owner = SessionIdentity.capture(self) if input_type in _TEXT_SESSION_INPUT_TYPES else None
         try:
             validated_one_shot_image_b64 = None
@@ -1124,15 +1137,27 @@ class StreamingMixin:
                 if isinstance(data, str):
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     combined_items: list[dict] = []
-                    absorbed = []
-                    absorbed_meta = None
                     sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0)
 
                     def requeue_stickers(items, meta):
+                        nonlocal borrowed_stickers
+                        borrowed_stickers = None
                         count = self._requeue_deferred_stickers_front(items, meta, expected_epoch=sticker_epoch)
                         if count:
                             attachment_ids.difference_update(self._sticker_owners(items))
                         return count
+
+                    async def acknowledge_queued(count):
+                        nonlocal replay_on_cancel
+                        # The sticker queue already owns this input, even if
+                        # the acknowledgement is cancelled during startup.
+                        if replay_on_cancel:
+                            on_dispatch_attempted()
+                            replay_on_cancel = False
+                        await self._send_sticker_status_ack(
+                            "sticker_queued", reason="assistant_speaking",
+                            request_id=message.get("request_id"), queued_count=count,
+                        )
 
                     def _sticker_turn_invalidated() -> bool:
                         # Explicit session end / pause / new dialog bumps _pending_sticker_epoch;
@@ -1144,27 +1169,25 @@ class StreamingMixin:
                             or int(getattr(self, "_pending_sticker_epoch", 0) or 0) != sticker_epoch
                         )
 
+                    if is_sticker_msg and self._is_speaking_for_sticker(in_own_setup=True):
+                        await acknowledge_queued(self._enqueue_deferred_stickers(message))
+                        return
+
+                    pending_stickers = getattr(self, "_pending_sticker_items", None)
+                    absorbed = list(pending_stickers or ())
+                    if absorbed:
+                        borrowed_stickers = (absorbed, getattr(self, "_pending_sticker_meta", None) or {})
+                        pending_stickers.clear()
+                        self._pending_sticker_meta = None
+                        attachment_ids.update(self._sticker_owners(absorbed))
+
                     if is_sticker_msg:
-                        if self._is_speaking_for_sticker(in_own_setup=True):
-                            queued_count = self._enqueue_deferred_stickers(message)
-                            logger.debug(
-                                "[%s] Assistant busy; queued sticker without interrupting (queued=%d)",
-                                self.lanlan_name,
-                                queued_count,
-                            )
-                            await self._send_sticker_status_ack(
-                                "sticker_queued",
-                                reason="assistant_speaking",
-                                request_id=message.get("request_id"),
-                                queued_count=queued_count,
-                            )
-                            return
-                        pending_stickers = getattr(self, "_pending_sticker_items", None)
-                        if isinstance(pending_stickers, list) and pending_stickers:
-                            combined_items.extend(pending_stickers)
-                            pending_stickers.clear()
-                            self._pending_sticker_meta = None
-                        combined_items.extend(self._extract_sticker_items(message))
+                        combined_items = absorbed + self._extract_sticker_items(message)
+                        # An automatic flush already took this batch out of
+                        # the queue. A new client frame, by contrast, is not
+                        # part of the previously queued prefix.
+                        if message.get("_internal_sticker_batch") is _INTERNAL_STICKER_BATCH_TOKEN:
+                            borrowed_stickers = (combined_items, message)
                         self._limit_sticker_batch(combined_items)
                         attachment_ids.update(self._sticker_owners(combined_items))
                         if combined_items:
@@ -1179,44 +1202,23 @@ class StreamingMixin:
                                 )
                                 return
                             if self._is_speaking_for_sticker(in_own_setup=True):
-                                queued_count = requeue_stickers(combined_items, message)
-                                logger.debug(
-                                    "[%s] Assistant became busy during sticker resolution; re-queued (queued=%d)",
-                                    self.lanlan_name,
-                                    queued_count,
-                                )
-                                await self._send_sticker_status_ack(
-                                    "sticker_queued",
-                                    reason="assistant_speaking",
-                                    request_id=message.get("request_id"),
-                                    queued_count=queued_count,
-                                )
+                                await acknowledge_queued(requeue_stickers(combined_items, message))
                                 return
                             if resolved_count > 0 and resolved_prompt:
                                 data = resolved_prompt
                                 if resolved_memory:
                                     memory_text = self._clean_frontend_memory_text(resolved_memory)
                         if not data.strip():
+                            # Resolution completed, but no valid stickers remain.
+                            borrowed_stickers = None
                             return
                     else:
                         # Ordinary interrupting text absorbs any stickers queued while she spoke
                         # so chronological order is preserved inside one turn.
-                        pending_stickers = getattr(self, "_pending_sticker_items", None)
-                        if isinstance(pending_stickers, list) and pending_stickers:
-                            absorbed_meta = getattr(self, "_pending_sticker_meta", None)
-                            absorbed = list(pending_stickers)
-                            attachment_ids.update(self._sticker_owners(absorbed))
-                            pending_stickers.clear()
-                            self._pending_sticker_meta = None
-                            try:
-                                sticker_prompt, sticker_memory, sticker_count = (
-                                    await self._resolve_sticker_items_text(absorbed)
-                                )
-                            except (asyncio.CancelledError, Exception):
-                                # The interrupted text took these out of the queue.
-                                # Return them only to the same sticker epoch.
-                                requeue_stickers(absorbed, absorbed_meta or message)
-                                raise
+                        if absorbed:
+                            sticker_prompt, sticker_memory, sticker_count = (
+                                await self._resolve_sticker_items_text(absorbed)
+                            )
                             if _sticker_turn_invalidated():
                                 logger.debug(
                                     "[%s] Session ended or sticker queue reset while resolving absorbed stickers",
@@ -1345,8 +1347,8 @@ class StreamingMixin:
                                 replay_on_cancel = False
                             # Only the stickers are reusable. Discard this request's
                             # attachments, including any still being validated.
-                            if absorbed:
-                                requeue_stickers(absorbed, absorbed_meta or message)
+                            if borrowed_stickers:
+                                requeue_stickers(*borrowed_stickers)
                             request_id = message.get("request_id")
                             if stream_owner.is_current(self):
                                 self.discard_text_attachments(attachment_id)
@@ -1401,12 +1403,7 @@ class StreamingMixin:
                             self.lanlan_name,
                             queued_count,
                         )
-                        await self._send_sticker_status_ack(
-                            "sticker_queued",
-                            reason="assistant_speaking",
-                            request_id=message.get("request_id"),
-                            queued_count=queued_count,
-                        )
+                        await acknowledge_queued(queued_count)
                         return
                     # State machine: text-mode stream_text must emit USER_INPUT too.
                     # handle_new_message runs only in voice mode; this is its text-mode counterpart.
@@ -1769,6 +1766,7 @@ class StreamingMixin:
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
                                 replay_on_cancel = False
+                            borrowed_stickers = None
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,
                             # without further awaits, and omit context if session changed or this turn was superseded.
                             if "turn_context" in stream_text_kwargs and not (
@@ -2050,13 +2048,8 @@ class StreamingMixin:
                     return
 
         except asyncio.CancelledError:
-            if replay_on_cancel:
-                # The flush restores this frame, but not an invalidated batch
-                # of stickers it absorbed from a different queue.
-                if is_sticker_msg:
-                    attachment_ids = None
-                elif attachment_ids and attachment_id:
-                    attachment_ids.discard(str(attachment_id))
+            if replay_on_cancel and attachment_ids and attachment_id:
+                attachment_ids.discard(str(attachment_id))
             raise
         except web_exceptions.ConnectionClosedError as e:
             # A retired client may surface its close after the replacement has
@@ -2076,6 +2069,10 @@ class StreamingMixin:
             logger.error(f"💥 {error_message}")
             await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {"msg": error_message}}))
         finally:
+            if borrowed_stickers:
+                if message.get("_internal_sticker_batch") is _INTERNAL_STICKER_BATCH_TOKEN:
+                    message["_stickers_restored"] = True
+                requeue_stickers(*borrowed_stickers)
             if attachment_ids and stream_owner is not None and stream_owner.is_current(self):
                 for owner_id in attachment_ids:
                     self.discard_text_attachments(owner_id)

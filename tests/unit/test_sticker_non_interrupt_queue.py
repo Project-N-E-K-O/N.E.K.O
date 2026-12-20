@@ -243,6 +243,125 @@ async def test_deferred_sticker_photos_follow_their_websocket_turn(monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["cancel", "error", "cached_cancel"])
+async def test_failed_sticker_resolution_preserves_queued_photos_for_one_retry(monkeypatch, stop):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+    manager.send_status = AsyncMock()
+
+    def sticker(name, size):
+        owner = f"photo-{name}"
+        image = _png_b64(size, size)
+        session._pending_images.append(image)
+        manager._record_request_staged_image(owner, image)
+        return {
+            "input_type": "text", "input_kind": "sticker", "sticker_items": [name],
+            "request_id": name, "_attachment_request_id": owner,
+        }
+
+    session._is_responding = True
+    await manager.stream_data(sticker("old", 16))
+    session._is_responding = False
+    queued = list(manager._pending_sticker_items)
+    assert [item["id"] for item in queued] == ["old"]
+    cached = stop == "cached_cancel"
+    if cached:
+        manager.pending_input_data.append(sticker("new", 24))
+    pending = list(manager.pending_input_data)
+    photos = list(manager._request_staged_images)
+    flush = manager._flush_pending_input_data if cached else manager._flush_deferred_stickers
+    # Observe any immediate re-arm without letting a persistent failure spin.
+    manager._fire_task = Mock(side_effect=lambda coro: coro.close())
+    error = RuntimeError("resolution failed") if stop == "error" else asyncio.CancelledError()
+    manager._resolve_sticker_items_text = AsyncMock(side_effect=error)
+    if stop == "error":
+        await flush()
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await flush()
+
+    expected = ["old", "new"] if cached else ["old"]
+    manager._resolve_sticker_items_text.assert_awaited_once()
+    attempted = manager._resolve_sticker_items_text.await_args.args[0]
+    assert [item["id"] for item in attempted] == expected
+    assert not session.requests
+    assert manager._pending_sticker_items == queued
+    assert manager._pending_sticker_meta["request_id"] == "old"
+    assert manager.pending_input_data == pending
+    assert list(manager._request_staged_images) == photos
+    assert session._pending_images == [image for _, image in photos]
+    assert not getattr(manager, "_pending_sticker_flush_scheduled", False)
+    manager._fire_task.assert_not_called()
+
+    # Only the cache owns the new frame. The retry must resolve each sticker once.
+    manager._fire_task = asyncio.ensure_future
+    manager._resolve_sticker_items_text = AsyncMock(return_value=("stickers", "stickers", len(photos)))
+    session.script = [[_text("ok"), _text("", "stop")]]
+    await flush()
+    manager._resolve_sticker_items_text.assert_awaited_once()
+    items = manager._resolve_sticker_items_text.await_args.args[0]
+    assert [item["id"] for item in items] == expected
+    assert len(session.requests) == 1
+    assert [_decode(data).width for data in _attached_b64(session.requests)] == ([16, 24] if cached else [16])
+    assert not manager.pending_input_data and not manager._pending_sticker_items
+    assert not manager._request_staged_images and not session._pending_images
+
+
+@pytest.mark.asyncio
+async def test_an_empty_resolved_batch_is_terminal_and_a_retired_flush_cannot_consume_the_next_queue(monkeypatch):
+    from tests.unit.test_offline_reply_ownership import _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+    manager._resolve_sticker_items_text = AsyncMock(return_value=("", "", 0))
+    manager._fire_task = Mock()
+    manager._enqueue_deferred_stickers({"request_id": "obsolete", "sticker_items": ["old"]})
+    manager._schedule_deferred_sticker_flush()
+    old_flush = manager._fire_task.call_args.args[0]
+    manager._clear_pending_stickers()
+    manager._enqueue_deferred_stickers({"request_id": "current", "sticker_items": ["deleted"]})
+    manager._schedule_deferred_sticker_flush()
+    new_flush = manager._fire_task.call_args.args[0]
+
+    await old_flush
+    assert manager._pending_sticker_flush_scheduled
+    assert manager._pending_sticker_meta["request_id"] == "current"
+    manager._resolve_sticker_items_text.assert_not_called()
+    await new_flush
+    manager._resolve_sticker_items_text.assert_awaited_once()
+    assert not manager._pending_sticker_items and not manager._pending_sticker_flush_scheduled
+    assert not session.requests
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queue_ack_replays_only_the_remaining_cached_input(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = True
+    manager = _make_manager(tmp_path, session=offline, use_tts=False)
+    manager._ensure_offline_session_for_text_input = AsyncMock(return_value=True)
+    manager._send_sticker_status_ack = AsyncMock(side_effect=asyncio.CancelledError())
+    first = {"input_type": "text", "input_kind": "sticker", "sticker_items": ["first"], "request_id": "a"}
+    later = dict(first, sticker_items=["later"], request_id="b")
+    manager.pending_input_data.extend([first, later])
+
+    with pytest.raises(asyncio.CancelledError):
+        await manager._flush_pending_input_data()
+    manager._send_sticker_status_ack.assert_awaited_once()
+    assert manager.pending_input_data == [later]
+    assert manager._pending_sticker_items == manager._extract_sticker_items(first)
+
+    manager._send_sticker_status_ack = AsyncMock()
+    await manager._flush_pending_input_data()
+    assert [item["id"] for item in manager._pending_sticker_items] == ["first", "later"]
+    assert not manager.pending_input_data
+
+
+@pytest.mark.asyncio
 async def test_stickers_flush_immediately_at_turn_end_when_tts_disabled(tmp_path, monkeypatch):
     offline = OmniOfflineClient.__new__(OmniOfflineClient)
     offline._is_responding = False
