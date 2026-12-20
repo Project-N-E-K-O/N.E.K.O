@@ -11,6 +11,12 @@ from tests.frontend.test_stellar_chara_card import MOCK_CHARACTERS, TEMPLATES, _
 CHECKED_DELETE = "/api/characters/catgirl/delete-checked"
 
 
+def _close_save_failure(page):
+    notice = page.locator(".modal-overlay")
+    notice.locator(".modal-btn-primary").click()
+    expect(notice).to_have_count(0)
+
+
 def _discard(name, uid):
     return ("POST", CHECKED_DELETE, {"name": name, "purpose": "rollback", "expected_character_uid": uid})
 
@@ -234,6 +240,8 @@ def test_legacy_panel_delete_advances_only_on_its_own_save(page: Page, scenario,
             card.click()
         page.evaluate("window.finishProfileSave()")
     page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=6000)
+    if scenario == "unconfirmed":
+        _close_save_failure(page)
     if scenario != "confirm_pending":
         delete.click()
     page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
@@ -340,6 +348,8 @@ def test_legacy_delete_follows_acknowledged_voice_and_motion_writes(page: Page, 
     panel.locator("#save-button").click(timeout=5000)
     page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=6000)
     assert mutations == expected
+    if scenario == "rejected_voice":
+        _close_save_failure(page)
     if scenario == "stale_roster":
         panel.locator(".panel-close-btn").click()
         expect(panel).to_have_count(0)
@@ -396,6 +406,7 @@ def test_legacy_profile_field_blur_respects_panel_action(page: Page, action):
         panel.locator("#save-button").click()
         page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=4000)
         form.evaluate("form => form.lastElementChild.remove()")
+        _close_save_failure(page)
         expect(field).to_have_value("after")
     if action in {"blur", "cancel", "invalid", "grid", "list", "reopened"}:
         assert not updates
@@ -408,6 +419,7 @@ def test_legacy_profile_field_blur_respects_panel_action(page: Page, action):
         page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=4000)
         if action == "rejected":
             assert updates == ["after"]
+            _close_save_failure(page)
             expect(field).to_have_value("after")
             panel.locator("#save-button").click()
             page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=4000)

@@ -1,7 +1,7 @@
 from urllib.parse import unquote
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 
 def _open_character_card_manager(page: Page, running_server: str) -> None:
@@ -2945,3 +2945,271 @@ def test_a_card_that_could_not_be_saved_says_so_once_and_keeps_what_was_typed(
     panel.locator("#cancel-button" if status is None else ".panel-close-btn").click()
     refuse()
     notice_is("character.saveFailed")
+
+
+def _pick_another_voice(panel) -> None:
+    panel.locator("select[name='voice_id']").evaluate("""select => {
+        select.append(new Option('voice-b', 'voice-b'));
+        select.value = 'voice-b';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    }""")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("answers", ["before", "after", "out_of_order", "refused"])
+def test_cancel_goes_back_to_what_the_card_really_stores(mock_page: Page, running_server: str, answers: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    attached = "[data-auto-save-attached='true']"
+    trait = panel.locator(f"textarea[name='性格']{attached}")
+    hobby = panel.locator(f"textarea[name='爱好']{attached}")
+    voice = panel.locator("select[name='voice_id']")
+    sync = panel.locator("input[name='chat_sync_enabled']")
+    saved_voice = voice.input_value()
+
+    trait.fill("活泼")
+    _leave_field(mock_page, held, trait)
+    stored = "活泼"
+    if answers == "before":
+        with mock_page.expect_response(lambda response: _is_card_save(response.request)):
+            held[0].fulfill(json={"success": True})
+        mock_page.wait_for_timeout(200)
+    elif answers == "out_of_order":
+        trait.fill("傲娇")
+        _leave_field(mock_page, held, trait)
+        stored = "傲娇"
+    elif answers == "refused":
+        stored = "安静"
+    hobby.fill("画画")
+    _pick_another_voice(panel)
+    sync.evaluate("node => { node.checked = true; }")
+    old_form = panel.locator("form").element_handle()
+    panel.locator("#cancel-button").click()
+
+    # The answers that are still missing decide what the card stores, so the form waits for them.
+    if answers != "before":
+        mock_page.wait_for_timeout(100)
+        assert old_form.evaluate("form => form.isConnected && form.inert")
+        for route in reversed(held):
+            if answers == "refused":
+                route.fulfill(status=503, json={"success": False, "error": "disk full"})
+            else:
+                route.fulfill(json={"success": True})
+    mock_page.wait_for_function("form => !form.isConnected", arg=old_form)
+    if answers == "refused":
+        notice = mock_page.locator(".modal-overlay")
+        notice.wait_for(state="visible")
+        assert notice.locator(".modal-body").inner_text() == mock_page.evaluate("t('character.saveFailed')") + "\ndisk full"
+        notice.locator(".modal-btn-primary").click()
+        notice.wait_for(state="detached")
+
+    hobby.wait_for(state="visible")
+    assert (trait.input_value(), hobby.input_value()) == (stored, "看书")
+    assert voice.input_value() == saved_voice
+    assert not sync.is_checked()
+    assert panel.locator("#save-button").is_hidden()
+
+    # A later save sends the whole card, so it must not bring the replaced text back.
+    hobby.fill("唱歌")
+    _leave_field(mock_page, held, hobby)
+    assert held[-1].request.post_data_json == {
+        "档案名": "缓存猫娘", "性格": stored, "爱好": "唱歌", "_field_order": ["性格", "爱好"],
+    }
+
+
+@pytest.mark.frontend
+def test_an_earlier_autosave_that_fails_after_a_later_one_was_stored_says_nothing(mock_page: Page, running_server: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    save_button = panel.locator("#save-button")
+    for value in ("活泼", "傲娇"):
+        trait.fill(value)
+        _leave_field(mock_page, held, trait)
+    held[1].fulfill(json={"success": True})
+    save_button.wait_for(state="hidden")
+
+    with mock_page.expect_response(lambda response: _is_card_save(response.request)):
+        held[0].fulfill(status=503, json={"success": False, "error": "disk full"})
+    mock_page.wait_for_timeout(300)
+    assert mock_page.locator(".modal-overlay").count() == 0
+    assert save_button.is_hidden()
+    assert not trait.evaluate("node => hasInputChanged(node)")
+
+
+@pytest.mark.frontend
+def test_cancel_does_not_save_the_field_it_takes_the_focus_from(mock_page: Page, running_server: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    hobby = panel.locator("textarea[name='爱好']")
+    trait.fill("活泼")
+    _leave_field(mock_page, held, trait)
+    hobby.fill("画画")
+    old_form = panel.locator("form").element_handle()
+    # Not every press moves the focus to the button, and locking the form then blurs the field.
+    panel.locator("#cancel-button").evaluate("button => button.click()")
+    mock_page.wait_for_timeout(300)
+    assert len(held) == 1
+    held[0].fulfill(json={"success": True})
+    mock_page.wait_for_function("form => !form.isConnected", arg=old_form)
+    assert (trait.input_value(), hobby.input_value()) == ("活泼", "看书")
+
+
+@pytest.mark.frontend
+def test_cancel_leaves_a_save_made_by_the_button_to_finish(mock_page: Page, running_server: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    trait.fill("活泼")
+    panel.locator("#save-button").click()
+    _wait_for_save(mock_page, held, 1)
+    old_form = panel.locator("form").element_handle()
+    panel.locator("#cancel-button").click()
+    assert trait.input_value() == "活泼"
+    held[0].fulfill(json={"success": True})
+    mock_page.wait_for_function("form => form.dataset.submitting === 'false'", arg=old_form)
+    assert trait.input_value() == "活泼"
+    assert panel.locator("#save-button").is_hidden()
+    assert mock_page.locator(".modal-overlay").count() == 0
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("failure", ["refused", "unsuccessful", "unreachable", "voice"])
+def test_save_button_says_when_the_card_was_not_saved(mock_page: Page, running_server: str, failure: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    notices = mock_page.locator(".modal-overlay")
+    refusal = {"success": False, "error": "disk full"}
+    mock_page.route("**/api/characters/catgirl/voice_id/*", lambda route: route.fulfill(status=500, json=refusal))
+
+    trait.fill("活泼")
+    _pick_another_voice(panel)
+    panel.locator("#save-button").click()
+    _wait_for_save(mock_page, held, 1)
+    key, reason = "character.saveFailedWithError", "disk full"
+    if failure == "unreachable":
+        key, reason = "character.saveError", "Failed to fetch"
+        held[0].abort()
+    elif failure == "voice":
+        key = "character.partialSaveVoiceFailed"
+        held[0].fulfill(json={"success": True})
+    else:
+        held[0].fulfill(status=503 if failure == "refused" else 200, json=refusal)
+
+    notices.wait_for(state="visible")
+    assert notices.locator(".modal-title").inner_text() == "缓存猫娘"
+    assert notices.locator(".modal-body").inner_text() == mock_page.evaluate(
+        "([key, error]) => t(key, { error })", [key, reason])
+    notices.locator(".modal-btn-primary").click()
+    notices.wait_for(state="detached")
+    if failure != "voice":
+        # What was typed is still there, and the same button tries again.
+        assert trait.input_value() == "活泼"
+        panel.locator("#save-button").click()
+        _wait_for_save(mock_page, held, 2)
+
+
+@pytest.mark.frontend
+def test_a_failed_autosave_and_a_failed_button_save_show_one_notice(mock_page: Page, running_server: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    notices = mock_page.locator(".modal-overlay, .ccm-modal-overlay")
+    trait.fill("活泼")
+    _leave_field(mock_page, held, trait)
+    panel.locator("#save-button").click()
+    _wait_for_save(mock_page, held, 2)
+    for route in held:
+        route.fulfill(status=503, json={"success": False, "error": "disk full"})
+    mock_page.wait_for_function("form => form.dataset.submitting === 'false'",
+                                arg=panel.locator("form").element_handle())
+    notices.first.wait_for(state="visible")
+    mock_page.wait_for_timeout(300)
+    assert notices.count() == 1
+    notices.locator(".modal-btn-primary").click()
+    notices.wait_for(state="detached")
+
+
+@pytest.mark.frontend
+def test_each_card_that_was_not_saved_gets_its_own_notice_in_turn(mock_page: Page, running_server: str):
+    _open_character_card_manager(mock_page, running_server)
+    notices = mock_page.locator(".modal-overlay")
+    mock_page.evaluate("() => [['A', 'first'], ['B', 'second'], ['A', 'again']].forEach(([name, message]) => tellCardSaveProblem(name, message))")
+    for name, message in (("A", "first"), ("B", "second")):
+        expect(notices.locator(".modal-title")).to_have_text(name)
+        expect(notices.locator(".modal-body")).to_have_text(message)
+        expect(notices).to_have_count(1)
+        notices.locator(".modal-btn-primary").click()
+    expect(notices).to_have_count(0)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("chat", ["open", "minimized", "closed"])
+def test_companion_says_a_failed_save_in_the_chat_instead_of_a_notice(mock_page: Page, running_server: str, chat: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    panel.locator("#panel-ai-assist-catgirl-btn").click()
+    mock_page.evaluate("""() => {
+        const state = window._cardCompanion;
+        _companionApplyActions(state, [{ type: 'refine_field', field_key: '性格', value: '活泼' }]);
+        _companionRefreshFormSnapshot(state);
+        window.companionSaving = _companionTryAutoSave(state);
+    }""")
+    _wait_for_save(mock_page, held, 1)
+    if chat == "closed":
+        mock_page.evaluate("() => { _companionTeardown(_cardCompanion); _companionDestroy(_cardCompanion); }")
+    elif chat == "minimized":
+        mock_page.evaluate("() => _companionSetMinimized(_cardCompanion, true)")
+    held[0].fulfill(status=503, json={"success": False, "error": "disk full"})
+    mock_page.evaluate("() => window.companionSaving")
+    reason, retry = mock_page.evaluate(
+        "() => [t('character.saveFailedWithError', { error: 'disk full' }), t('character.aiCompanionAutoSaveFailed')]")
+    if chat != "open":
+        # Nobody can read the chat, so the notice takes over.
+        assert mock_page.locator(".modal-overlay .modal-body").inner_text() == reason
+    else:
+        assert mock_page.locator(".card-companion-bubble-system").all_inner_texts()[-2:] == [reason, retry]
+        assert mock_page.locator(".modal-overlay").count() == 0
+    assert panel.locator("textarea[name='性格']").input_value() == "活泼"
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("step", ["generate", "chat"])
+def test_companion_answer_during_a_cancel_goes_into_the_new_form(mock_page: Page, running_server: str, step: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    asked = []
+    mock_page.route(f"**/api/card-assist/{step}", lambda route: asked.append(route))
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    hobby = panel.locator("textarea[name='爱好']")
+    panel.locator("#panel-ai-assist-catgirl-btn").click()
+    mock_page.evaluate("""step => {
+        const run = step === 'generate' ? _companionRunGenerate : _companionRunChat;
+        window.companionAnswering = run(window._cardCompanion);
+        // The open chat covers the cancel button at this size.
+        _companionSetMinimized(window._cardCompanion, true);
+    }""", step)
+    _wait_for_save(mock_page, asked, 1)
+
+    trait.fill("活泼")
+    _leave_field(mock_page, held, trait)
+    hobby.fill("没保存的爱好")
+    panel.locator("#cancel-button").click()
+    asked[0].fulfill(json={"fields": {"爱好": "画画"}, "reply": "好",
+                           "actions": [{"type": "refine_field", "field_key": "爱好", "value": "画画"}]})
+    mock_page.wait_for_timeout(300)
+    assert len(held) == 1
+    if step == "chat":
+        # The reply itself does not need the form, so it is already there.
+        expect(mock_page.locator(".card-companion-bubble-assistant").last).to_have_text("好")
+    held[0].fulfill(json={"success": True})
+
+    _wait_for_save(mock_page, held, 2)
+    assert held[1].request.post_data_json == {
+        "档案名": "缓存猫娘", "性格": "活泼", "爱好": "画画", "_field_order": ["性格", "爱好"],
+    }
+    held[1].fulfill(json={"success": True})
+    mock_page.evaluate("() => window.companionAnswering")
+    assert (trait.input_value(), hobby.input_value()) == ("活泼", "画画")

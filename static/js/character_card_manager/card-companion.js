@@ -836,6 +836,7 @@ async function _companionRunGenerate(state) {
             target_field_keys: _cardAssistCollectFieldKeys(state.form),
             locale: _cardAssistCurrentLocale(),
         });
+        await _companionWaitForCancel(state);
         // closed-companion guard：用户在 in-flight 期间关掉了 companion → 绝
         // 不静默地往 form 写字段并 autoSave，关闭即取消。
         if (state.closed) return;
@@ -969,6 +970,9 @@ async function _companionRunChat(state) {
                 )
             );
         }
+        // 回复先给用户看；要改表单时才等，等的时候聊天窗可能又被关掉
+        if (actions.length) await _companionWaitForCancel(state);
+        if (state.closed) return;
         const summary = _companionApplyActions(state, actions);
         if (summary) {
             _companionAppendSystem(state, summary, summary === _companionFormGoneText() ? 'warning' : '');
@@ -1097,11 +1101,12 @@ async function _companionTryAutoSave(state) {
         return;
     }
     if (typeof saveCatgirlFromPanel === 'function') {
-        // saveCatgirlFromPanel 自己已经 toast 了错误（HTTP 非 2xx / success:false
-        // / 网络异常都会经 showMessage(... ,'error')），但它**不抛**而是 `return false`。
-        // 之前 catch{} 把 return value 丢了 —— 用户在 toast 之外看到 companion 的
-        // 系统气泡仍然显示「✎ 已应用」，体感是「字段改了 + 已保存」，实际上后端
-        // 拒绝了。这里读回 ok 值，false 时再补一条 system 错误气泡兜底。
+        // saveCatgirlFromPanel 没存上时**不抛**而是 `return false`，原因（HTTP 非 2xx /
+        // success:false / 网络异常，以及资料存上了但音色没存上）交给 tellProblem。
+        // 平时它弹窗，聊天窗开着时改成写进聊天，免得弹窗和气泡各说一遍。
+        // 之前 catch{} 把 return value 丢了 —— companion 的系统气泡仍然显示「✎ 已应用」，
+        // 体感是「字段改了 + 已保存」，实际上后端拒绝了。这里读回 ok 值，false 时再补
+        // 一条 system 错误气泡兜底。
         //
         // ⚠ saveCatgirlFromPanel 的 `return false` 有**两种**语义混用：
         //   (1) form.dataset.submitting === 'true' 的 debounce skip —— 表示有
@@ -1163,7 +1168,7 @@ async function _companionTryAutoSave(state) {
             if (tcb) tcb.style.display = '';
             _companionAppendSystem(state,
                 _cardAssistT('character.aiCompanionAutoSaveFailed',
-                    '自动保存失败了喵——表单里的字段已经写好，请看下弹出的错误提示再手动点 Save 重试。'), 'warning');
+                    '自动保存失败了喵——表单里的字段已经写好，请手动点 Save 重试。'), 'warning');
             return;
         }
         // 手动保存确认收尾后，再接上它可能 rebuild 出来的新 form（接不上 = 面板没了 → 放弃）
@@ -1239,7 +1244,11 @@ async function _companionTryAutoSave(state) {
         let ok = true;
         try {
             // 助手只更新已有目标，保存后原地重建表单；是否使用临时卡回执由表单决定。
-            const ret = await saveCatgirlFromPanel(state.form, state.originalName, false);
+            const ret = await saveCatgirlFromPanel(state.form, state.originalName, false, {
+                // 聊天窗关掉或收起来了，写在里面看不到，交回去弹窗
+                tellProblem: message => !state.closed && !state.minimized
+                    && _companionAppendSystem(state, message, 'warning'),
+            });
             if (ret === false) ok = false;
         } catch (e) {
             console.warn('[card-companion] auto-save after action failed:', e);
@@ -1248,7 +1257,7 @@ async function _companionTryAutoSave(state) {
         if (!ok) {
             _companionAppendSystem(state,
                 _cardAssistT('character.aiCompanionAutoSaveFailed',
-                    '自动保存失败了喵——表单里的字段已经写好，请看下弹出的错误提示再手动点 Save 重试。'), 'warning');
+                    '自动保存失败了喵——表单里的字段已经写好，请手动点 Save 重试。'), 'warning');
         }
     }
 }
@@ -1354,6 +1363,11 @@ function _companionEnsureLiveForm(state) {
     state.formWatchHandlers = [];
     _companionAttachFormWatchers(state);
     return true;
+}
+
+/** 点了取消的表单锁着等自动保存的结果，马上会换成新的；模型的结果要等换好再写，不然跟着旧表单丢掉 */
+async function _companionWaitForCancel(state) {
+    if (!state.closed && _companionEnsureLiveForm(state) && state.form.inert) await state.form._autoSaving;
 }
 
 function _companionTruncate(s, n) {
