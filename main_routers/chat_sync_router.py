@@ -243,14 +243,13 @@ async def cloud_characters(runtime: Runtime):
     roles = result.get("characters") if isinstance(result, dict) else None
     if not isinstance(roles, list):
         return result
-    local_uids = {item["characterSyncId"] for item in await _characters()}
-    bindings_by_uid = {}
-    state = getattr(runtime, "state", None)
-    if state is not None and callable(getattr(state, "bindings", None)):
-        try:
-            bindings_by_uid = {item["character_uid"]: item for item in await asyncio.to_thread(state.bindings)}
-        except (ValueError, OSError, sqlite3.Error):
-            bindings_by_uid = {}
+    if not roles:
+        return result
+    try:
+        local_uids = {item["characterSyncId"] for item in await _characters()}
+        bindings_by_uid = {item["character_uid"]: item for item in await asyncio.to_thread(runtime.state.bindings)}
+    except (ValueError, OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
     annotated = []
     for role in roles:
         if not isinstance(role, dict):

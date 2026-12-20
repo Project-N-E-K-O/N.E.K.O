@@ -53,7 +53,7 @@ _OFFICIAL_DOMAIN_MOVE = ("https://sync.nekotech.cn", "https://sync.project-neko.
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _LOCAL_CA_ENV = "NEKO_CHAT_SYNC_LOCAL_CA_FILE"
 _RECENT_FALLBACK_SECONDS = 30
-_CLOUD_CLEANUP_RETRY_MS = 5 * 60_000
+_RETIREMENT_RETRY_MS = 5 * 60_000
 # How long the sync panel says that the oldest evidence records were dropped.
 _EVIDENCE_TRIM_NOTICE_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -239,6 +239,12 @@ class DesktopSyncState:
             if "delete_cleanup_pending" not in binding_columns:
                 # Guard reactivation until interrupted local-delete queue/memory cleanup finishes.
                 conn.execute("ALTER TABLE sync_bindings ADD COLUMN delete_cleanup_pending INTEGER NOT NULL DEFAULT 0")
+            # A legacy desktop can reactivate a cleaned role without knowing
+            # about the tombstone column. Only repair a confirmed active grant.
+            conn.execute(
+                "UPDATE sync_bindings SET local_deleted_at=NULL WHERE local_deleted_at IS NOT NULL "
+                "AND enabled=1 AND activation_state='confirmed' AND binding_id IS NOT NULL AND delete_cleanup_pending=0"
+            )
             # Older desktop builds also check the activation UPDATE's row count.
             # Keep their activation fenced if they open a partially cleaned database.
             conn.execute("""
@@ -533,7 +539,7 @@ class DesktopSyncState:
                 return None
             if current.get("delete_cleanup_pending"):
                 conn.execute(
-                    "UPDATE sync_bindings SET delete_cleanup_pending=0 WHERE character_uid=?",
+                    "UPDATE sync_bindings SET delete_cleanup_pending=0, generation=generation+1 WHERE character_uid=?",
                     (character_uid,),
                 )
             updated = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
@@ -1329,7 +1335,7 @@ class DesktopChatSyncRuntime:
                 if await asyncio.to_thread(self.profiles.store.unfinished_import, domain) is None:
                     due.append(row)
             except (ValueError, OSError, sqlite3.Error):
-                self._cloud_cleanup_retry_at[key] = now + _CLOUD_CLEANUP_RETRY_MS
+                self._cloud_cleanup_retry_at[key] = now + _RETIREMENT_RETRY_MS
         return presence, due
 
     async def reconcile_deleted_characters(self):
@@ -1417,7 +1423,7 @@ class DesktopChatSyncRuntime:
                 epoch = await asyncio.to_thread(self.writer.epoch)
                 _, fingerprint, owner = await resolve_identity(presence)
             except (ValueError, OSError, sqlite3.Error):
-                retry_at = self.scheduler.clock() + _CLOUD_CLEANUP_RETRY_MS
+                retry_at = self.scheduler.clock() + _RETIREMENT_RETRY_MS
                 for intent in confirmed:
                     self._cloud_cleanup_retry_at[presence, intent["operation_id"]] = retry_at
                 confirmed = []
@@ -1439,7 +1445,7 @@ class DesktopChatSyncRuntime:
                         )
                 except (ValueError, OSError, sqlite3.Error):
                     self._cloud_cleanup_retry_at[fingerprint, intent["operation_id"]] = (
-                        self.scheduler.clock() + _CLOUD_CLEANUP_RETRY_MS
+                        self.scheduler.clock() + _RETIREMENT_RETRY_MS
                     )
 
         for binding, orphan_tombstone in reconciled_bindings:
@@ -1472,7 +1478,7 @@ class DesktopChatSyncRuntime:
                     if not orphan_tombstone:
                         raise
                     # Back off only this login. No owner's polling interval has been claimed.
-                    self._retirement_identity_retry = (presence, self.scheduler.clock() + ORPHAN_RETIREMENT_INTERVAL_MS)
+                    self._retirement_identity_retry = (presence, self.scheduler.clock() + _RETIREMENT_RETRY_MS)
                     continue
                 if session_owner != binding["owner_id"]:
                     if orphan_tombstone:

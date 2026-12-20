@@ -212,7 +212,11 @@ export function init(): void {
         try {
             var roles = await api<CloudRolesResponse>('/cloud/characters');
             state.textContent = roles.characters.length ? '' : text('cloudEmpty');
+            // An import can finish after this dialog has replaced its preview.
+            let refreshPreview: (uid: string) => void;
             roles.characters.forEach(function (role) {
+                let importing = false;
+                let imported = false;
                 var choose = document.createElement('button'); choose.type = 'button';
                 choose.textContent = role.locallyDeleted ? text('cloudRoleLocallyDeleted', {name: role.displayName}) : role.displayName;
                 choose.className = 'chat-sync-button nk-btn nk-btn--secondary';
@@ -248,34 +252,43 @@ export function init(): void {
                         del.textContent = text('cloudDeleteRole');
                         del.dataset.cloudAction = 'delete';
                         del.className = 'chat-sync-button nk-btn nk-btn--danger';
-                        del.disabled = Boolean(role.boundLocally);
+                        refreshPreview = uid => {
+                            if (uid !== role.characterSyncId) return;
+                            if (!role.locallyDeleted) localDeletedHint?.remove();
+                            del.disabled = importing || Boolean(role.boundLocally);
+                            if (create) create.disabled = importing || imported;
+                        };
                         if (head.profile) {
                             create = document.createElement('button'); create.type = 'button'; create.textContent = text('cloudCreate');
                             create.className = 'chat-sync-button nk-btn nk-btn--primary';
                             create.addEventListener('click', async function () {
-                                if (deleting || !create) return;
-                                create.disabled = true;
+                                if (deleting || importing || imported || !create) return;
+                                importing = true;
+                                refreshPreview(role.characterSyncId);
                                 try {
                                     var result = await api<{ existing: boolean; displayName: string }>('/cloud/characters/' + role.characterSyncId + '/import', {
                                         revision: head.revision, profileHash: head.profileHash});
                                     state.textContent = text(result.existing ? 'cloudExisting' : 'cloudCreated', {name: result.displayName});
                                     role.boundLocally = true;
                                     role.locallyDeleted = false;
-                                    localDeletedHint?.remove();
+                                    imported = true;
                                     choose.textContent = role.displayName;
-                                    del.disabled = true;
+                                    refreshPreview(role.characterSyncId);
                                     // Refresh the existing local card list without
                                     // selecting a role or invoking a conversation.
                                     if (typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
                                 } catch (error) {
                                     state.textContent = text((error as { message?: unknown } | null)?.message === 'character_profile_name_conflict' ? 'cloudNameConflict' : 'profileChanged');
-                                    create.disabled = false;
+                                } finally {
+                                    importing = false;
+                                    refreshPreview(role.characterSyncId);
                                 }
                             });
                             previewActions.appendChild(create);
                         }
+                        refreshPreview(role.characterSyncId);
                         del.addEventListener('click', async function () {
-                            if (deleting || role.boundLocally) return;
+                            if (deleting || importing || role.boundLocally) return;
                             deleting = true;
                             try {
                                 var confirmed = await promptProfile(

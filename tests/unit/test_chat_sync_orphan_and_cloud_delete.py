@@ -1116,7 +1116,7 @@ async def test_profile_approve_cannot_repopulate_outbox_after_local_delete_and_s
 
 @pytest.mark.asyncio
 async def test_orphan_reconcile_preserves_six_hour_due_on_read_timeout_and_session_unavailable(tmp_path, config, monkeypatch):
-    """Transport timeout and session_unavailable keep the 6h orphan due_at while normal channels still clear due_at."""
+    """Profile timeouts retain the 6h deadline while login failures back off per session."""
     service = CloudDeleteService()
     runtime, _, _session = setup_runtime(tmp_path, service)
     runtime.profiles.adapter = DesktopProfileAdapter(config)
@@ -1146,7 +1146,7 @@ async def test_orphan_reconcile_preserves_six_hour_due_on_read_timeout_and_sessi
         await runtime.reconcile_deleted_characters()
         assert timeout_calls["count"] == 2
 
-        # 2) chat_sync_session_unavailable also preserves the 6-hour due_at.
+        # 2) chat_sync_session_unavailable suppresses retries on the next scheduler tick.
         runtime.test_clock[0] += ORPHAN_RETIREMENT_INTERVAL_MS + 1_000
         service.on_request = None
         session_calls = {"count": 0}
@@ -1217,6 +1217,59 @@ async def test_corrupt_character_uid_and_before_send_require_epoch_session_switc
             await runtime.profiles.delete_cloud_role(target_uid)
         assert roster_reads == 2
         assert not any(r.method == "DELETE" and r.url.path.endswith("/" + target_uid) for r in service.requests)
+    finally:
+        await runtime.close()
+
+
+def test_pending_cleanup_invalidates_pre_delete_activation_of_paused_binding(tmp_path):
+    state = DesktopSyncState(tmp_path / "state.sqlite3")
+    state.activate(state.prepare_binding(DOMAIN), "b" * 32)
+    state.pause(UID)
+    stale = state.prepare_binding(DOMAIN)
+    pending = state.disable_for_local_delete(UID, expected_binding=stale)
+    cleaned = state.clear_delete_cleanup_pending(UID, expected_binding=pending)
+    assert state.clear_delete_cleanup_pending(UID) == cleaned
+    with pytest.raises(ValueError, match="chat_sync_binding_changed"):
+        state.activate(stale, "c" * 32)
+    assert state.activate(state.prepare_binding(DOMAIN), "d" * 32)["enabled"]
+
+
+def test_legacy_reactivation_clears_stale_tombstone_on_upgrade(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    state = DesktopSyncState(path)
+    state.activate(state.prepare_binding(DOMAIN), "b" * 32)
+    state.mark_local_deleted(UID, 1000)
+    assert DesktopSyncState(path).binding(UID)["local_deleted_at"] == 1000
+    with closing(state._connect()) as conn, conn:
+        conn.execute("UPDATE sync_bindings SET enabled=1, generation=generation+1, "
+                     "activation_state='confirmed', binding_id=? WHERE character_uid=?", ("c" * 32, UID))
+    upgraded = DesktopSyncState(path).binding(UID)
+    assert upgraded["enabled"] and upgraded["local_deleted_at"] is None
+    assert DesktopSyncState(path).binding(UID) == upgraded
+
+
+@pytest.mark.asyncio
+async def test_orphan_identity_failure_retries_same_login_after_five_minutes(tmp_path, config, monkeypatch):
+    runtime, service, _ = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        config.data["猫娘"].pop("Synthetic")
+        await runtime.on_character_deleted(UID)
+        identity = AsyncMock(side_effect=[ValueError("chat_sync_network_unavailable"), OWNER])
+        monkeypatch.setattr(runtime, "_identity", identity)
+        service.requests.clear()
+        await runtime.reconcile_deleted_characters()
+        runtime.test_clock[0] += 5 * 60_000 - 1
+        await runtime.reconcile_deleted_characters()
+        assert identity.await_count == 1
+        assert runtime.scheduler.due_at(DOMAIN.key(), "retirement") == 0
+        runtime.test_clock[0] += 1
+        await runtime.reconcile_deleted_characters()
+        assert identity.await_count == 2
+        assert len([r for r in service.requests if r.url.path.endswith("/profile")]) == 1
+        assert runtime.scheduler.due_at(DOMAIN.key(), "retirement") == runtime.test_clock[0] + ORPHAN_RETIREMENT_INTERVAL_MS
     finally:
         await runtime.close()
 

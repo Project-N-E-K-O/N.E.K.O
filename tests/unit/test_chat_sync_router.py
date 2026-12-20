@@ -25,7 +25,7 @@ class SyntheticRuntime:
         self.calls = []
         self.originals = [{"messageId": "b" * 32, "text": "synthetic"}]
         self.local_reply_records = []
-        self.state = SimpleNamespace(binding=lambda _uid: None)
+        self.state = SimpleNamespace(binding=lambda _uid: None, bindings=lambda: [])
 
     async def status(self):
         """Return a bound role and an unrelated stale role to check local projection."""
@@ -420,6 +420,22 @@ def test_retired_recent_display_does_not_read_chat_history(local_client):
     result = client.get(f'/api/chat-sync/characters/{UID}/recent-display')
     assert result.status_code == 404
     assert runtime.calls == []
+
+
+def test_cloud_characters_does_not_report_unknown_binding_as_unbound(local_client):
+    client, runtime = local_client
+    runtime.profiles = SimpleNamespace(cloud_roles=AsyncMock(return_value={
+        "characters": [{"characterSyncId": "f" * 32, "displayName": "Cloud"}],
+    }))
+
+    def fail_read():
+        raise sqlite3.OperationalError("locked state")
+
+    runtime.state.bindings = fail_read
+    response = client.get("/api/chat-sync/cloud/characters")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "chat_sync_unavailable"}
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 def test_cloud_characters_annotates_bound_and_locally_deleted_roles(local_client):
