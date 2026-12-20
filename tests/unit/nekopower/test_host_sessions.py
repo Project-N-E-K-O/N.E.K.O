@@ -607,7 +607,59 @@ async def test_a_commission_is_not_queued_before_one_whose_work_is_begun(hosts, 
     assert agents._queue_as_filed("unknown", None) == 3
 
     assert agents.queued == ["begun", "earlier", "later", "unknown"]
+    # Where the one filed later stands before the one begun, it comes before that later one all the same.
     agents._queue.clear()
+    agents._queue.extend(["later", "begun"])
+    assert agents._queue_as_filed("earlier", 1) == 0
+    assert agents.queued == ["earlier", "later", "begun"]
+    agents._queue.clear()
+
+
+async def test_one_queued_before_the_next_while_that_is_looked_at_is_started_first(hosts, tmp_path):
+    release, wait = _gate()
+    scripts = {
+        "add a CSV export": ScriptedLLM([[wait, *_report()]]),
+        "add a chart": ScriptedLLM([_report()]),
+        "translate the help pages": ScriptedLLM([_report()]),
+    }
+    seen: list[str] = []
+    host = _host(hosts, tmp_path, scripts_by_commission(scripts, seen))
+    await host.space.touch_project("Budget app")
+    first = await _dispatch(host, "add a CSV export to the budget app")
+    await wait_status(host, first.commission_id, "working")
+    agents = host.task_agents
+    ready = asyncio.Event()
+    give, note_writer = agents._give_session, agents._note_writer
+
+    async def second_late(commission: Any) -> Any:
+        if commission.id == second.commission_id:
+            await ready.wait()
+        return await give(commission)
+
+    agents._give_session = second_late
+    second = await _dispatch(host, "add a chart to the budget app")
+    third = await _dispatch(host, "translate the help pages of the budget app into French")
+    await wait_until(lambda: agents.queued == [third.commission_id], what="the later one being queued")
+    looked: list[list[str]] = []
+
+    async def meanwhile_queued(session_id: str | None, **kwargs: Any) -> None:
+        if session_id == first.commission_id and session_id not in agents._held_by and not looked:
+            # The third was picked to start next. The second is queued now, finding the session
+            # kept free for a moment, as while one that a copy hands back is put in its place.
+            looked.append(agents.queued)
+            agents._handing_back_to[session_id] = 1
+            ready.set()
+            await wait_until(lambda: second.commission_id in agents.queued, what="the earlier one being queued")
+            del agents._handing_back_to[session_id]
+            looked.append(agents.queued)
+        await note_writer(session_id, **kwargs)
+
+    agents._note_writer = meanwhile_queued
+    release.set()
+    await wait_status(host, third.commission_id, "done")
+
+    assert looked == [[third.commission_id], [second.commission_id, third.commission_id]]
+    assert seen == ["add a CSV export", "add a chart", "translate the help pages"]
 
 
 async def test_the_limit_counts_sessions_at_work_and_a_commission_behind_its_session_takes_no_place(hosts, tmp_path):

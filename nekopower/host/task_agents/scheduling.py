@@ -740,10 +740,12 @@ class SchedulingMixin:
         on what an earlier one changes: so it goes in front of the first
         that waits for the same session and was filed after it, else to
         the end. Commissions of other sessions stay in the order they came
-        in. It does not go in front of one that is to be taken up again
-        (``_resume``), whose work is begun, nor of one that is not known to
-        have been filed later. Nothing is awaited here: whoever starts the
-        next one finds it in its place.
+        in. One that is to be taken up again (``_resume``), whose work is
+        begun, is not one it goes in front of, nor is one that is not known
+        to have been filed later: it goes before those only where one filed
+        later, which it is to come before, stands before them already.
+        Nothing is awaited here: whoever starts the next one finds it in
+        its place.
         """
         at = len(self._queue)
         if filed is not None:
@@ -2676,6 +2678,17 @@ class SchedulingMixin:
                 continue
             if not self._session_free_for(commission_id):
                 waits.add(commission_id)
+                continue
+            session_id = self._session_of.get(commission_id)
+            if commission_id != next(
+                item
+                for item in self._queue
+                if self._session_of.get(item) == session_id
+                and item not in self._sessions
+                and item not in waits
+                and self._session_free_for(item)
+            ):
+                # One of its session was queued before it while that was read (``_queue_as_filed``): that one is next.
                 continue
             # (From the looks above to the place being taken below nothing is awaited.)
             queued_wanted = self._queued_wanted.get(commission_id)
