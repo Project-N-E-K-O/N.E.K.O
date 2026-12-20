@@ -96,14 +96,17 @@ def choice(owner, state, *, change: bool | None = None, current=None) -> _Choice
         try:
             if previous is not None:
                 await asyncio.shield(previous)
-            if change is None or not current():
-                # A superseded request never attempted a write. Recover the actual
-                # preference after prior writes, without acknowledging this request.
-                if games.choice is result:
-                    result.disabled = await asyncio.to_thread(game_hint_preferences.read, identity, game)
-            elif await asyncio.to_thread(game_hint_preferences.set, identity, game, change):
+            saved = None
+            if change is not None and current():
+                # A worker can spend time queued even after the preceding write finished.
+                saved = await asyncio.to_thread(game_hint_preferences.set, identity, game, change, authorized=current)
+            if saved is True:
                 result.disabled = change
                 result.saved = True
+            elif saved is None and games.choice is result:
+                # An initial read or a superseded request. A real write failure
+                # keeps the preference unknown rather than enabling a tutorial.
+                result.disabled = await asyncio.to_thread(game_hint_preferences.read, identity, game)
         except Exception:
             pass  # Unavailable storage cannot opt the player into a tutorial.
         finally:

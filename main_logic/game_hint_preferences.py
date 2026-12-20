@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 
@@ -40,14 +41,18 @@ def read(identity: tuple[Path, str] | None, game_id: str) -> bool | None:
         return None
 
 
-def set(identity: tuple[Path, str] | None, game_id: str, disabled: bool) -> bool:
-    """Called in user-command order. Restoring the default writes no setting."""
+def set(
+    identity: tuple[Path, str] | None, game_id: str, disabled: bool, *, authorized: Callable[[], bool] | None = None,
+) -> bool | None:
+    """Return True on commit, False on failure, None if superseded before file work."""
     if type(disabled) is not bool:
         return False
     try:
         path = _marker(identity, game_id)
         if path is None:
             return False
+        if authorized is not None and authorized() is not True:
+            return None
         if disabled:
             atomic_write_text(path, _DISABLED, encoding="ascii")
         else:

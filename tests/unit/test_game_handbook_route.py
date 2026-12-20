@@ -188,6 +188,62 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
         assert result["line"] == "注意蓄力"
 
 
+@pytest.mark.parametrize("restore", [False, True])
+@pytest.mark.parametrize("boundary", ["window", "renewed", "input", "round", "committed"])
+async def test_hint_worker_rechecks_before_mutating_the_marker(playing, chat, match, monkeypatch, boundary, restore):
+    from main_logic import game_hint_preferences
+    from main_logic.role_runtime import install_game, install_life
+
+    send, model = playing
+    identity = install_life.profile(chat)
+    manager = chat.manager
+    assert game_hint_preferences.set(identity, "badminton", restore)
+    save = game_hint_preferences.set
+    started, release = threading.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    live = install_game._live
+
+    def checked_route(name, game=None):
+        if game is None:
+            assert asyncio.get_running_loop() is loop
+        return live(name, game)
+
+    def worker(*args, **kwargs):
+        # The job has left the event loop. Pause before file work, or after the
+        # actual disk change to prove that a late handoff cannot undo a commit.
+        if boundary == "committed":
+            result = save(*args, **kwargs)
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError("hint worker not released")
+        return result if boundary == "committed" else save(*args, **kwargs)
+
+    store = Mock(side_effect=worker)
+    monkeypatch.setattr(install_game, "_live", checked_route)
+    monkeypatch.setattr(game_hint_preferences, "set", store)
+    await send("恢复这款游戏的默认提示" if restore else "这款游戏以后只陪我玩，不主动讲攻略")
+    confirmation = asyncio.create_task(answer(chat))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        if boundary == "renewed":
+            manager.websocket._neko_action_scope = "renewed"
+        elif boundary == "input":
+            await send("你刚才是不是在放水？")
+        elif boundary == "round":
+            match(activation="later")
+        else:
+            manager.websocket = Mock(send_json=AsyncMock(), _neko_action_scope="controller")
+    finally:
+        release.set()
+    result = await confirmation
+    expected = not restore if boundary == "committed" else restore
+    assert game_hint_preferences.read(identity, "badminton") is expected
+    assert chat.component("games").choice.disabled is expected
+    assert result == ("applied" if boundary == "committed" else "not_taken")
+    store.assert_called_once()
+    assert model.await_count == int(boundary == "input")
+
+
 @pytest.mark.parametrize("change", ["input", "opted_out", "unreadable", "paused", "renewed", "later", "round", "failed"])
 async def test_queued_hint_change_keeps_the_effective_preference(playing, chat, match, monkeypatch, change):
     from main_logic import game_hint_preferences
@@ -204,14 +260,14 @@ async def test_queued_hint_change_keeps_the_effective_preference(playing, chat, 
     saved = game_hint_preferences.set
     writes = []
 
-    def write(profile, game, value):
+    def write(profile, game, value, **kwargs):
         writes.append(value)
         if len(writes) == 1:
             # The previous command already reached disk. Its receipt is still in flight.
-            assert saved(profile, game, value)
+            assert saved(profile, game, value, **kwargs)
             started.set()
             return release.wait(5)
-        return change != "failed" and saved(profile, game, value)
+        return change != "failed" and saved(profile, game, value, **kwargs)
 
     monkeypatch.setattr(game_hint_preferences, "set", write)
     notices = asyncio.Queue()
@@ -296,7 +352,7 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
     state = match()
     started, release = threading.Event(), threading.Event()
 
-    def write(_identity, _game, disabled):
+    def write(_identity, _game, disabled, **kwargs):
         if not disabled:  # The later restore command succeeds.
             return True
         started.set()

@@ -25,8 +25,8 @@ def _language(manager):
     return normalize_language_code(getattr(manager, "user_language", None) or "en", format="full")
 
 
-def _live(name):
-    state = _get_active_game_route_state(name)
+def _live(name, game=None):
+    state = _get_active_game_route_state(name, game)
     if (not state or state.get("game_started") is not True or state.get("_exit_flow_started")
             or not valid_id(state.get("game_type")) or not valid_id(state.get("_route_activation_id"))):
         return None
@@ -244,7 +244,9 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
                 and getattr(manager, "session", None) is session)
 
     def same_match():
-        return (same_turn() and _live(manager.lanlan_name) is state and state.get("game_type") == game
+        # The hint writer also rechecks this synchronously. Look up the exact
+        # route slot without iterating the event loop's active game registry.
+        return (same_turn() and _live(manager.lanlan_name, game) is state and state.get("game_type") == game
                 and state.get("_route_activation_id") == activation and state.get("mode") == mode)
 
     def current():
