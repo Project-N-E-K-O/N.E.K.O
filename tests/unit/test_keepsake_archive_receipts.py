@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import zipfile
@@ -43,6 +44,63 @@ def _zip(tmp_path, mode="keepsake"):
 
 def _mark(flat, marker, source=OLD):
     atomic_write_json(marker, {"source": flat.name, "source_sha256": hashlib.sha256(source).hexdigest()})
+
+
+@pytest.mark.parametrize("move_during_overview", [False, True], ids=["stable", "temporarily-missing"])
+def test_keepsake_overview_counts_the_archived_rows_actually_in_the_zip(tmp_path, monkeypatch, move_during_overview):
+    from memory.analytics import export
+
+    directory = tmp_path / NAME
+    folder = directory / archive_shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir(parents=True)
+    shard = folder / "2026-01-01_12345678.json"
+    shard.write_bytes(SHARD)
+    (directory / "facts.json").write_bytes(NEW)
+    atomic_write_json(directory / "reflections.json", [
+        {"id": "ref", "text": "synthetic", "entity": "master", "status": "confirmed", "source_fact_ids": ["current"]},
+    ])
+    moved = tmp_path / "detached"
+    overview = export.build_memory_overview
+
+    def during_overview(*args, **kwargs):
+        if move_during_overview:
+            folder.rename(moved)
+        try:
+            return overview(*args, **kwargs)
+        finally:
+            if move_during_overview:
+                moved.rename(folder)
+
+    monkeypatch.setattr(export, "build_memory_overview", during_overview)
+    exported = _zip(tmp_path)
+    assert exported["raw/" + shard.relative_to(directory).as_posix()] == SHARD
+    assert exported["raw/facts.json"] == NEW
+    report = json.loads(exported["overview.json"])
+    assert report["imprint"]["stats"]["facts_total"] == 2
+    structure = next(dim for dim in report["health"]["dimensions"] if dim["key"] == "structure")
+    assert structure["metrics"]["dangling_fact_refs"] == 0
+    assert b"- Shared facts: 2\n" in exported["OUR_MEMORIES.md"]
+
+
+def test_mixed_archive_counts_match_live_overview_and_diagnostics(tmp_path):
+    from memory.analytics.imprint import build_memory_overview
+    from memory.scopes import MemorySubject
+
+    directory = tmp_path / NAME
+    folder = directory / archive_shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir(parents=True)
+    shared = {"id": "same", "entity": "master", "text": "synthetic"}
+    peer = MemorySubject.participant("qq", "1001")
+    atomic_write_json(directory / archive_shards.FACT_ARCHIVE_LEGACY_FILENAME, [shared, {"text": "anonymous"}])
+    atomic_write_json(folder / "2026-01-01_12345678.json", [
+        {**shared, "text": "updated"}, {**shared, "entity": peer.kind, **peer.as_entry_fields()},
+    ])
+    # Count the updated copy once, plus the other scope and the row without an ID.
+    normal = build_memory_overview(NAME, memory_dir=tmp_path)
+    assert normal["imprint"]["stats"]["facts_total"] == 3
+    for mode in ("keepsake", "diagnostics"):
+        exported = _zip(tmp_path, mode)
+        assert json.loads(exported["overview.json"])["imprint"]["stats"]["facts_total"] == 3
 
 
 def test_legacy_export_tracks_real_migration_and_replacement(archive, monkeypatch, tmp_path):
@@ -290,9 +348,7 @@ def test_pending_import_is_packed_from_the_bytes_compared_to_the_receipt(archive
             reads.append(path)
         return read_bytes(path)
 
-    # Count reads between raw export selection and writing the ZIP. The
-    # overview has an independent fact count and can also read the flat file.
-    monkeypatch.setattr("memory.analytics.export.build_memory_overview", lambda *a, **kw: {})
+    # Include the real overview in the count on a volume with reliable metadata.
     monkeypatch.setattr("memory.analytics.export.archive_source_stamp", lambda path: [path.stat().st_ino])
     monkeypatch.setattr(Path, "read_bytes", read)
     assert _zip(tmp_path)["raw/" + flat.name] == NEW

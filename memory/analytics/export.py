@@ -38,7 +38,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from memory.archive_shards import LEGACY_ARCHIVE_RECEIPTS, archive_read_paths
+from memory.archive_shards import (
+    FACT_ARCHIVE_LEGACY_FILENAME,
+    LEGACY_ARCHIVE_RECEIPTS,
+    archive_read_paths,
+    is_fact_archive_relative,
+)
 from utils.archive_layout import archive_source_stamp, read_flat_archive_for_export, read_flat_archive_receipt
 from utils.config_manager import get_config_manager
 from utils.file_utils import read_bytes_tolerating_replace
@@ -151,6 +156,15 @@ def _read_export_shard(path: Path, revision: _ArchiveRevision) -> bytes:
     if isinstance(revision, bytes) and hashlib.sha256(data).digest() != revision:
         raise OSError("Archive changed during keepsake export")
     return data
+
+
+def _fact_rows(data: bytes) -> list:
+    """Match the overview's best-effort JSON reads while preserving the raw backup."""
+    try:
+        rows = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return []
+    return rows if isinstance(rows, list) else []
 
 
 def _is_sensitive_dict_key(key: str) -> bool:
@@ -273,7 +287,6 @@ def build_memory_export_zip(
     # Compare revisions across the overview, the raw copies and the shard scan.
     # Migration may finish after a flat file has already gone into the ZIP.
     archives = _archive_view(char_dir) if norm_mode == "keepsake" else None
-    overview = build_memory_overview(character_name, memory_dir=base)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe_char = re.sub(r"[^A-Za-z0-9_\u4e00-\u9fff-]+", "_", str(character_name)).strip("_") or "memory"
 
@@ -281,27 +294,43 @@ def build_memory_export_zip(
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         if archives is not None:
             filename = f"{safe_char}_keepsake_{stamp}.zip"
-            md = _render_keepsake_markdown(character_name, overview)
-            zf.writestr("OUR_MEMORIES.md", md.encode("utf-8"))
-            zf.writestr(
-                "overview.json",
-                json.dumps(overview, ensure_ascii=False, indent=2).encode("utf-8"),
-            )
+            active_facts, archived_facts = [], []
+
+            def write_raw(relative: str, data: bytes) -> None:
+                # Use the exact bytes in the ZIP for counts and source references.
+                # An independent directory scan can see an intermediate restore.
+                zf.writestr(f"raw/{relative}", data)
+                if relative == "facts.json":
+                    active_facts.extend(_fact_rows(data))
+                elif relative == FACT_ARCHIVE_LEGACY_FILENAME or is_fact_archive_relative(relative):
+                    archived_facts.extend(_fact_rows(data))
+
             for fname in _KEEPSAKE_RAW_FILES:
                 fpath = char_dir / fname
                 if fpath.is_file():
-                    zf.writestr(f"raw/{fname}", fpath.read_bytes())
+                    write_raw(fname, fpath.read_bytes())
             for name, (revision, receipt) in archives.legacy.items():
                 data = read_flat_archive_for_export(
                     char_dir / name, receipt=receipt,
                     expected_digest=revision if isinstance(revision, bytes) else None,
                 )
                 if data is not None:
-                    zf.writestr(f"raw/{name}", data)
+                    write_raw(name, data)
                     del data  # Do not keep a large flat file alive through the shard scan.
             # Copy the exact manifest. Losing a listed shard is a failed export.
             for rel, revision in archives.shards.items():
-                zf.writestr(f"raw/{rel}", _read_export_shard(char_dir / rel, revision))
+                write_raw(rel, _read_export_shard(char_dir / rel, revision))
+            overview = build_memory_overview(
+                character_name, memory_dir=base, _packed_facts=(active_facts, archived_facts),
+            )
+            # Release decoded rows before copying the remaining cold storage.
+            del active_facts, archived_facts
+            md = _render_keepsake_markdown(character_name, overview)
+            zf.writestr("OUR_MEMORIES.md", md.encode("utf-8"))
+            zf.writestr(
+                "overview.json",
+                json.dumps(overview, ensure_ascii=False, indent=2).encode("utf-8"),
+            )
             # The other kinds of cold storage retain their normal export path.
             from memory import cold_store
             for rel in sorted(cold_store.shard_relatives(str(char_dir))):
@@ -316,6 +345,7 @@ def build_memory_export_zip(
                 if shard_path.is_file():
                     zf.writestr(f"raw/{rel}", shard_path.read_bytes())
         else:
+            overview = build_memory_overview(character_name, memory_dir=base)
             # Diagnostics filename uses a fixed non-PII prefix so raw character names
             # (which may contain sensitive identifiers) never leak into download headers.
             filename = f"neko_memory_diagnostics_redacted_{stamp}.zip"
