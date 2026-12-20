@@ -20,6 +20,7 @@ CHARACTER_CARD_MANAGER_PART_NAMES = (
     "subscriptions-and-scan.js",
     "character-data-and-transfer.js",
     "empty-photo.js",
+    "card-motion.js",
     "card-list-and-panel.js",
     "card-form-and-actions.js",
     "workshop-card-and-upload.js",

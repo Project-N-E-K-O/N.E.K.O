@@ -1,239 +1,79 @@
-# Best Practices
+# Best practices
 
-## Use Result types consistently
+Ten hard rules for every plugin, and a checklist for the day you publish. A plugin that breaks a rule may work on your computer and then fail, leak private data, or be refused for others.
 
-Always return `Ok`/`Err` instead of raising exceptions in entry points:
+`neko-plugin init` writes the same rules into the plugin's `AGENTS.md`, so your coding agent knows them too.
 
-```python
-from plugin.sdk.plugin import Ok, Err, SdkError
+## The ten hard rules
 
-@plugin_entry(id="process")
-async def process(self, data: str, **_):
-    if not data:
-        return Err(SdkError("data is required"))
+### 1. Do not change N.E.K.O itself
 
-    try:
-        result = self._do_work(data)
-        return Ok({"result": result})
-    except ValueError as e:
-        return Err(SdkError(f"Validation error: {e}"))
-    except Exception as e:
-        self.logger.exception(f"Unexpected error: {e}")
-        return Err(SdkError(f"Internal error"))
-```
+Edit only files in your plugin folder. Changes to N.E.K.O are not part of your package, so users never get them.
 
-## Code organization
+### 2. Import only the public SDK
 
-Separate initialization, helpers, and public entry points:
+Use `plugin.sdk.plugin`, and `plugin.sdk.adapter` for adapters. Other modules such as `utils`, `config`, `main_logic`, `memory`, `plugin.core` or `plugin.sdk.shared` can be imported too, but they change without notice. They also hide from the user what your plugin reads.
 
-```python
-@neko_plugin
-class WellOrganizedPlugin(NekoPluginBase):
-    def __init__(self, ctx):
-        super().__init__(ctx)
-        self._initialize()
+### 3. Do not call N.E.K.O's local servers from Python
 
-    # --- Lifecycle ---
-    @lifecycle(id="startup")
-    async def on_startup(self, **_):
-        return Ok({"status": "ready"})
+Ports differ between computers, the addresses change without notice, and the call goes around the [permissions](./permissions). Use `self.plugins`, `self.bus` and `self.push_message` instead. They are listed in the [SDK reference](./sdk-reference). A web page that your plugin ships is different: see [Your own HTML pages](./static-ui).
 
-    # --- Private helpers ---
-    def _initialize(self):
-        """Setup resources."""
-        pass
+### 4. Do not use `print`
 
-    def _validate(self, data):
-        """Internal validation."""
-        pass
+The output of `print` never reaches the plugin's log. Use `self.logger`.
 
-    # --- Public entry points ---
-    @plugin_entry(id="process")
-    async def process(self, data: str, **_):
-        self._validate(data)
-        return Ok({"result": self._do_work(data)})
-```
+### 5. Do not log conversations, secrets or tokens
 
-## Logging
-
-Use appropriate log levels:
-
-| Level | When to use |
-|-------|------------|
-| `debug` | Detailed diagnostic information |
-| `info` | Normal operation milestones |
-| `warning` | Unexpected but handled situations |
-| `error` | Errors that need attention |
-| `exception` | Errors with full stack trace |
-
-Keep raw conversations, user-entered secrets, and other privacy-sensitive payloads out of logs and process output. Prefer redacted lengths, IDs, and error types. If a diagnostic truly requires sensitive content, reproduce it with synthetic data instead of printing or logging the original payload.
+Log files are shared in bug reports. Log lengths, IDs and error types:
 
 ```python
-self.logger.debug(f"Processing item {item_id}")
-self.logger.info(f"Plugin started successfully")
-self.logger.warning(f"Retry attempt {attempt}/3")
-self.logger.error(f"Failed to connect: {err}")
-self.logger.exception(f"Unexpected error in process()")
+self.logger.info(f"Reply ready: {len(text)} characters")
+self.logger.warning(f"Request failed: {type(error).__name__}")
 ```
 
-## Status updates
+If you need real text to find a bug, use made-up text.
 
-Report progress during long-running operations:
+### 6. Do not hard-code paths
 
-```python
-@plugin_entry(id="batch_job")
-async def batch_job(self, items: list, **_):
-    total = len(items)
-    for i, item in enumerate(items):
-        self._process(item)
-        self.report_status({
-            "status": "processing",
-            "progress": (i + 1) / total * 100,
-            "message": f"Processing {i+1}/{total}"
-        })
+The folders differ on every computer. Write to `self.data_path()` or `self.cache_path()`. Read files you ship from `self.plugin_dir`, and never write there: an update replaces that folder. See [Files](./storage#files).
 
-    self.report_status({"status": "completed", "progress": 100})
-    return Ok({"processed": total})
-```
+### 7. Do not block the event loop
 
-## Input validation
+One slow call in an `async def` stops all entries of your plugin, and often other plugins too, because they can share one process. Use an async library, or `await asyncio.to_thread(...)`. See [Event loops and blocking calls](./runtime-model#event-loops-and-blocking-calls).
 
-Use a Pydantic model with `params=` when input must be validated: the plugin runtime validates the arguments with the model before your handler runs and rejects invalid input. This applies to calls dispatched through the runtime (from the host, other plugins, or UI); calling the method directly inside your plugin (`await self.fetch(...)`) skips validation. A bare `input_schema` mapping is only published (to the UI, the Agent, and other callers); it is **not** validated at runtime. `params` and `input_schema` are mutually exclusive: passing both raises `ValueError`.
+### 8. Do not use `requirements.txt`
 
-```python
-# Option A: Pydantic model (validated at call time, schema generated from the model)
-from pydantic import BaseModel, Field
+Declare packages in `pyproject.toml`. `check` and `build` refuse a `requirements.txt`. See [Python packages](./project-python-packages).
 
-class UserInput(BaseModel):
-    email: str = Field(..., description="User email")
-    age: int = Field(..., ge=0, le=150)
+### 9. Do not commit `vendor/`, programs or very large files
 
-@plugin_entry(id="validated", params=UserInput)
-async def validated(self, email: str, age: int, **_):
-    return Ok({"email": email, "age": age})
+`vendor/` is generated again for each release. Compiled programs and libraries work on one system only. The Market has [size and file limits](./cli#limits).
 
-# Option B: JSON Schema (published only, not validated: check the values yourself)
-@plugin_entry(
-    id="described",
-    input_schema={
-        "type": "object",
-        "properties": {
-            "email": {"type": "string", "format": "email"},
-            "age": {"type": "integer", "minimum": 0, "maximum": 150}
-        },
-        "required": ["email", "age"]
-    }
-)
-async def described(self, email: str = "", age: int = -1, **_):
-    if not isinstance(email, str) or "@" not in email:
-        return Err(SdkError("a valid email is required"))
-    if not isinstance(age, int) or isinstance(age, bool) or not 0 <= age <= 150:
-        return Err(SdkError("age must be an integer from 0 to 150"))
-    return Ok({"email": email, "age": age})
-```
+### 10. Do not use `eval`, `exec`, `pickle`, `shell=True` or `verify=False`
 
-## Working directory
+Your plugin has the same rights as the user. The first four can run code that came in with the data. `verify=False` lets others read and change the connection. Use `json`, pass command arguments as a list, and keep the TLS check on.
 
-Use `self.plugin_dir` only for packaged code and read-only resources. Runtime
-configuration is managed through `self.config`; persistent data and cache belong
-under the host-assigned state root:
+### What `check` finds
 
-```python
-# Executable directory (where plugin.toml and packaged assets live)
-manifest_path = self.plugin_dir / "plugin.toml"
+| Rule | `neko-plugin check` |
+| --- | --- |
+| 2, 4, 7, 10 | Prints an [advisory line](./cli-reference#advisory-and-runtime-hints), but does not fail. It finds only the plain spelling, for example `time.sleep(1)` directly in an `async def`. |
+| 8 | Fails |
+| 1, 3, 5, 6, 9 | Finds nothing. Look for these yourself. |
 
-# State directories, separate from executable code
-db_path = self.data_path("cache.db")       # → <plugin-state-root>/data/cache.db
-preview_path = self.cache_path("preview.png")  # → <plugin-state-root>/cache/preview.png
-```
+## Before you publish
 
-## Cross-plugin call error handling
+- [ ] `neko-plugin precheck` passes, and you have read every warning of `check`. See [Check levels](./cli-reference#check-levels).
+- [ ] `description` and `short_description` in `plugin.toml` say what the plugin does and when to use it. The Agent, the part of N.E.K.O that carries out tasks, chooses plugins by them. See [plugin.toml](./plugin-toml).
+- [ ] Every entry has a `description`, and returns `Ok(...)`, `Err(...)` or its declared model. See [Entries](./entries#output-contract).
+- [ ] Entries set `llm_result_fields`. Without it, the character usually learns only that the call is done. See [Controlling what the AI sees](./entries#controlling-what-the-ai-sees).
+- [ ] Entries that need valid input use a Pydantic model in `params=`. An `input_schema` is only shown to callers and not checked. See [Use a Pydantic model](./entries#many-parameters-use-a-pydantic-model).
+- [ ] Every permission is [declared with a reason](./permissions#declare-what-you-use), and the plugin [copes with a refusal](./permissions#handle-a-refusal).
+- [ ] Slow entries set `timeout=`. See [Timeouts](./runtime-model#timeouts).
+- [ ] `startup` returns fast, and no important data is saved only in `shutdown`. See [Starting, stopping and crashes](./runtime-model#starting-stopping-and-crashes).
+- [ ] Data the user would miss is in the store, the database or `self.data_path()`. Attributes of `self` are lost at every reload. See [Storage](./storage).
+- [ ] Calls to other plugins handle `Err`. See [Call another plugin](./sdk-reference#call-another-plugin).
+- [ ] Packages are pure Python, or the plugin ships a `uv.lock`. See [Packages with compiled code](./project-python-packages#packages-with-compiled-code).
+- [ ] The Git repository contains no keys, tokens or personal data. A package you build on your own computer also packs files that Git ignores: see [What goes into a package](./cli-reference#what-goes-into-a-package).
 
-Always handle `Err` when calling other plugins:
-
-```python
-@plugin_entry(id="orchestrate")
-async def orchestrate(self, **_):
-    # Check dependency first
-    dep = await self.plugins.require_enabled("dependency_plugin")
-    if isinstance(dep, Err):
-        return Err(SdkError("Required plugin 'dependency_plugin' is not available"))
-
-    # Make the call
-    result = await self.plugins.call_entry("dependency_plugin:do_work", {"key": "val"})
-    if isinstance(result, Err):
-        self.logger.error(f"Cross-plugin call failed: {result.error}")
-        return Err(SdkError("Dependency call failed"))
-
-    return Ok({"combined": result.value})
-```
-
-## Graceful shutdown
-
-Clean up resources in the shutdown lifecycle:
-
-```python
-@lifecycle(id="shutdown")
-async def on_shutdown(self, **_):
-    # Stop threads you started yourself (e.g. a threading.Event they watch).
-    # Do not close async HTTP clients/sessions here: shutdown runs in its own
-    # event loop, so create them per call inside the entry instead.
-    stop = getattr(self, "_worker_stop", None)
-    if stop is not None:
-        stop.set()
-
-    # No need to flush self.store: each set() commits synchronously.
-    # If you opened the store yourself, close it here (optional):
-    # await self.store.close()
-
-    # Cancel timers (handled automatically, but log it)
-    self.logger.info("Plugin shutting down gracefully")
-    return Ok({"status": "stopped"})
-```
-
-## Send the CSRF token from plugin pages
-
-If your plugin ships a static page (or other browser code) that sends `POST`, `PUT`, `PATCH` or `DELETE` requests to the plugin server, such as `/runs`, `/uploads/...`, `/plugin/<id>/ui-api/...` or `/plugin/<id>/config`, start sending the instance CSRF token with this SDK release:
-
-```js
-let tokenPromise = null
-
-async function csrfHeaders() {
-  tokenPromise ??= fetch('/security/csrf-token', { credentials: 'same-origin' })
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .then((data) => data.csrf_token)
-  try {
-    return { 'X-CSRF-Token': await tokenPromise }
-  } catch (error) {
-    // Tokenless page writes are accepted by default: keep working, retry later.
-    tokenPromise = null
-    return {}
-  }
-}
-
-await fetch('/runs', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json', ...(await csrfHeaders()) },
-  body: JSON.stringify({ plugin_id: 'my_plugin', entry_id: 'do_work', args: {} }),
-})
-```
-
-- Pages that do not send the token keep working by default: the host only checks that the request comes from a trusted origin. Published market plugins are not broken by this change.
-- The token is an option for public deployments. When a deployer sets `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN=1`, pages without it get `403` with `csrf_validation_failed`.
-- If fetching the token fails, send the request without it (as in the example) instead of blocking the action; the host accepts it by default.
-- A token you send must be valid. On a `403` whose `detail.csrf_failure` is `"token"`, clear the cached token, fetch it again and retry once.
-- Hosted TSX surfaces call actions through `props.api`, which already sends the token.
-
-## Plugin checklist
-
-Before shipping your plugin:
-
-- [ ] All entry points return `Ok`/`Err` (not raw dicts or exceptions)
-- [ ] Lifecycle hooks are added only for resources that actually need setup or cleanup
-- [ ] Entries that need validated input use a Pydantic `params` model (an explicit `input_schema` is only published, not validated)
-- [ ] Handler signatures declare what they consume; `**_` is used only when extra fields are intentional
-- [ ] Normal metadata uses the logger; raw privacy-sensitive content never does
-- [ ] Shared state is protected with locks if timers are used
-- [ ] Cross-plugin calls handle `Err` results
-- [ ] `plugin.toml` has a correct host-loading `[plugin].entry` path and SDK version constraints
-- [ ] Browser pages send `X-CSRF-Token` on write requests to the plugin server
+Then go on with [Publish and update a plugin](./cli).

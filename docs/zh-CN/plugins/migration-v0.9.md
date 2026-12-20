@@ -1,123 +1,114 @@
-# 插件 SDK v0.9 迁移指南
+# 迁移旧插件
 
-为保留旧链接，本页继续使用历史路径名。它现在是一份当前迁移清单：部分接口已经移除，`push_message` v1 兼容参数在当前源码中仍会转换并发出弃用警告。不要从文件名推断确切移除版本。
+如果你的插件是给旧版 N.E.K.O 写的，就看这一页。在表里找到旧写法，换成新的。要写新插件，请从[快速开始](./quick-start)看起。
 
-## 一览
+很多旧写法 `neko-plugin check` 都能找出来：
 
-| 旧接口 | 状态 | 替代方案 |
-|---|---|---|
-| `type = "script"` / script 插件 | 已移除，不提供兼容层 | 使用普通 `plugin` 包和 `NekoPluginBase` |
-| `plugin._types.result` | 已移除 | 从 `plugin.sdk.plugin` 导入 `Result`、`Ok`、`Err`、`SdkError` 等 |
-| Bus 的 `where_*` 与列表集合运算 | 已移除 | 组合 `get()`、`filter()` / `where()`、`sort()`、`limit()`、`watch()` |
-| `get_message_plane_all` | 已移除 | 使用有界的 `await self.bus.messages.get(...)` 查询 |
-| Bus 增量/本地 fast path | 已移除 | 使用标准的、有界且可重放的 read/watch 管线 |
-| 高层 `self.memory` / 旧 SDK `MemoryClient` 门面 | 已移除 | `self.bus.memory.get(...)` 仅用于读取近期的内存用户上下文记录；持久记忆召回请使用 `ctx.query_memory(...)`（返回渲染好的文本）或 `plugin.sdk.plugin` 中新的 `MemoryClient(self.ctx).search(...)`（返回结构化命中） |
-| Extension 插件类型、`[plugin.host]`、`plugin.sdk.extension` | 已移除，不提供兼容层 | 将 Router 合并进所属普通 Plugin，或把该包改造成独立 Plugin |
-| `push_message` v1 字段 | 已弃用，但当前源码仍会转换 | 使用 `parts`、`visibility`、`ai_behavior`；不要依赖确切移除版本 |
-
-## 包类型
-
-script 插件没有兼容垫片。请把 manifest 和入口类改为标准 Plugin：
-
-```toml
-[plugin]
-type = "plugin"
+```bash
+uv run neko-plugin check my_plugin
 ```
 
+然后启动插件，把每个入口都用一遍，再到日志里找 `Deprecated` 和 `must be 'async def'`。怎么打开日志，见[出了问题怎么办](./cli-reference#when-something-does-not-work)。
+
+## 已经不能用的 {#no-longer-works}
+
+先改这些。不改的话，插件会加载不了，或者相关的那部分不会运行。
+
+| 旧写法 | 新写法 |
+| --- | --- |
+| `type = "script"` | [普通插件](#package-types) |
+| `type = "extension"`、`[plugin.host]`、`plugin.sdk.extension` | [router 或普通插件](#package-types) |
+| `from plugin._types.result import ...` | `from plugin.sdk.plugin import Err, Ok, Result, SdkError` |
+| 用普通 `def` 写的入口 | `async def`。否则每次调用都会失败，报「Entry must be 'async def'」 |
+| 用普通 `def` 写的 `startup`、`freeze` 和 `unfreeze` 钩子 | `async def`。否则钩子不会运行 |
+| `@message(...)` | 它永远不会运行。改成监听[对话](./sdk-reference#conversations) |
+| `@hook`、`@before_entry`、`@after_entry`、`@around_entry`、`@replace_entry` | 它们永远不会运行。把代码写进入口里 |
+| `self.memory` 和旧的 `MemoryClient` | [记忆](#memory) |
+| `where_in`、`where_eq`、`where_contains` 等 `where_*` 方法，`get_message_plane_all` | [总线查询](#bus-queries-and-watchers) |
+| 自己向 `/api/tools/register` 发 HTTP 请求 | 会被拒绝，返回 403。改用 [`@llm_tool`](./tool-calling) |
+| `self.register_music_domains(...)` | 用 `push_message()` 发 [`media_allowlist_add`](./push-message#play-audio) 操作 |
+| `persist_mode = "always"` 或 `"disabled"` | `"auto"` 或 `"off"`。见[冻结后仍保留的状态](./storage#state-kept-across-a-freeze) |
+
+## 还能用，但该换了 {#still-works-but-change-it}
+
+以后的版本可能会去掉它们。
+
+| 旧写法 | 新写法 |
+| --- | --- |
+| 带 `message_type`、`content`、`delivery` 等参数的 `push_message()` | [`push_message` v2](#push-message-v2) |
+| `finish()` 里的 `reply=True`、`reply=False` | `delivery="proactive"`、`delivery="silent"` |
+| 没有装饰器、却被人按名字调用的方法 | 用 [`@plugin_entry`](./entries) 声明 |
+| 写在 `plugin.toml` 里的 `[plugin_runtime]` 和你自己的设置 | 搬到 [`config.example.toml`](./storage#settings) |
+| `[plugin_checkpoint] freeze_mode` | `[plugin_state] persist_mode` |
+| `call_chain.allows()` 里的 `memory.read`、`conversations.read`、`messages.push` | 完整的[权限 id](./permissions#permission-ids) |
+
+还有两件事，做一次就好：
+
+- 加上 [`[permissions]`](./permissions) 表。如果你的插件已经有一张同名的表放自己的设置，把你那张改个名。
+- 在 `plugin.toml` 里加上 [`[plugin.sdk]`](./plugin-toml#plugin-sdk)。
+
+## 包类型 {#package-types}
+
+**Script。** 改成普通插件：`plugin.toml` 里写 `type = "plugin"`，或者干脆不写 `type`，再写一个类：
+
 ```python
-from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry, Ok
+from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry
+
 
 @neko_plugin
 class MyPlugin(NekoPluginBase):
-    @plugin_entry(id="run")
+    @plugin_entry(id="run", description="完成原来那个脚本做的事。", llm_result_fields=["summary"])
     async def run(self, **_):
-        return Ok({"status": "done"})
+        return Ok({"summary": "脚本跑完了。"})
 ```
 
-Extension 没有兼容垫片。删除 `type = "extension"` 和 `[plugin.host]` 后，要么把 Router 模块移入原宿主，把 router 类列进宿主的 `__routers__`，并调用 `self.include_router(router)`，要么把它改造成普通 `NekoPluginBase` 包。从 `plugin.sdk.extension` 的导入应改为 `plugin.sdk.plugin` 中对应的公共符号。`PluginRouter` 只继续用于普通 Plugin 内部的代码组织。
+**Extension。** 删掉 `type = "extension"` 和 `[plugin.host]`，然后二选一：
 
-## Result 导入
+- 它扩展的那个插件也是你在维护：把代码搬过去，做成一个 [router](./router)。
+- 不是你在维护：把它改成独立的普通插件，需要时[调用那个插件](./sdk-reference#call-another-plugin)。
 
-现在只有一套公共 Result：
+以前用到的名字，都改成从 `plugin.sdk.plugin` 导入。
 
-```python
-# 旧代码
-from plugin._types.result import Result, Ok, Err
-
-# 新代码
-from plugin.sdk.plugin import Result, Ok, Err, SdkError
-```
-
-不要为已删除的模块另建兼容别名。
-
-## Bus 查询与监听
-
-Bus 是宿主状态的只读/监听门面，不是可发布消息的通用事件总线。应查询一个明确的命名空间，并限制结果数量：
+## `push_message` v2 {#push-message-v2}
 
 ```python
-events = await self.bus.events.get(plugin_id=self.plugin_id, max_count=50)
-events = (
-    events
-    .filter(priority_min=1)
-    .filter(type="TASK_FINISHED")
-    .sort(by="timestamp", reverse=True)
-    .limit(20)
-)
-
-watcher = events.watch(self.ctx)
-
-@watcher.subscribe(on="add")  # 仅支持 "add"、"del"、"change"
-def on_added(delta):
-    for event in delta.added:
-        self.logger.info(f"event: {event.type}")
-
-watcher.start()
-```
-
-可调用形式 `filter(predicate)`、`where(predicate)` 与 `sort(key=callable)` 仍可处理本地快照，但不能重放。不要在 `watch()` 前使用它们；watcher 链应使用结构化 `filter(field=value, ...)` 与 `sort(by=...)`。只有 `messages`、`events`、`lifecycle` 支持 `watch()`；`conversations` 与 `memory` 是只读快照。
-
-已删除的辅助方法包括 `where_in`、`where_eq`、`where_contains`、`where_regex`、`where_gt`、`where_ge`、`where_lt`、`where_le`，以及 BusList 的交集/差集运算。把条件改写为 `filter(...)` 或 `where(predicate)`；若必须合并两个快照，请按记录 key 使用普通 Python 显式处理。
-
-`get_message_plane_all` 原本按页读取 Message Plane 的 `messages` store，并受 `max_items` 上限约束。由于增量 `after_seq` 传输路径已经删除，它没有一对一替代接口。请改用有界的 `await self.bus.messages.get(max_count=..., ...)`，再按需使用结构化过滤、`sort(by=...)` 与 `limit()`。
-
-已删除的 Bus fast path 是加速分支，例如 BusList `fast_mode`、增量 reload 游标、本地消息缓存和 revision/delta 快捷路径。`watch()` 所需的 replay plan 与 trace 仍然保留；`get()` / 结构化 `filter(field=value)` / `sort(by=...)` / `limit()` 构成可重放链。它们与旧的 `push_message(fast_mode=...)` 参数不是同一条路径。后者属于已弃用的 v1 兼容接口；v2 改走标准的逐条宿主投递路径，因此真正移除旧批处理/背压优化时应重新压测高频生产者。
-
-## Memory
-
-旧 SDK `MemoryClient` 混淆了两种不同概念。近期用户上下文来自宿主的快照：
-
-```python
-# 读取一个 bucket 的最近记录
-records = await self.bus.memory.get(bucket_id="default", limit=20)
-```
-
-这些记录是有容量上限、只驻留内存且 TTL 为一小时的用户话语事件，并不是角色持久化的事实、反思或人格。通过 `self.bus.memory` 读取记录和使用其类型化记录的能力仍然保留；删除的是高层 `self.memory` 属性以及旧 SDK/runtime 的 `MemoryClient` 门面（现在从 `plugin.sdk.plugin` 导出的 `MemoryClient` 是另一个更新的检索客户端）。`ctx.query_memory(...)` 执行与内置 `recall_memory` 工具相同的混合召回，并以渲染好的文本返回命中结果（没有匹配时为空字符串）。需要结构化命中时，请使用 `MemoryClient(self.ctx).search(target=MemoryTarget.private(...), query=...)`，它返回 `Ok` / `Err`。`MemoryClient` 还有 `get_persona(target=...)`，只支持 `private` 目标，其他目标返回 `CAPABILITY_UNAVAILABLE`。宿主会把到达宿主的这些记忆调用按 `plugin_sdk.main_agent.memory:read` 权限（旧名 `memory.read`）的使用来判定，但只为策略会拒绝的调用、以及被标记为疑似转手调用的调用写 `decision` 审计记录（相同结果每分钟最多记一条）；其他获准的调用最多只在所属入口调用结束时写入的 `allow_summary` 汇总记录里计数。所以这份审计记录不是逐次访问记录。记忆内容是用户的隐私数据，不要写进日志。
-
-## `push_message` v2
-
-新代码只使用标准 schema：
-
-```python
+# 旧写法
 self.push_message(
-    source="my_plugin",
-    visibility=["chat"],
-    ai_behavior="blind",
-    parts=[{"type": "text", "text": "任务已完成"}],
+    message_type="proactive_notification",
+    content="下载完成了。",
+    delivery="passive",
+)
+
+# 新写法
+self.push_message(
+    ai_behavior="read",
+    parts=[{"type": "text", "text": "下载完成了。"}],
 )
 ```
 
-如果某个调用无法在同一改动中完成迁移，不要为了加标记而批量修改正在维护的插件源码，这很容易与插件维护者的改动冲突。优先用 issue 或 PR 跟踪 warning；在你自己维护的插件源码中，可以使用下面的局部注释：
+旧字段有 `message_type`、`description`、`content`、`binary_data`、`binary_url`、`mime`、`delivery`、`reply`、`unsafe` 和 `fast_mode`。用到任何一个都会出现 `DeprecationWarning`。每个字段换成什么，见 [`push_message`：从 v1 到 v2](/changelog/plugin-push-message-v2)。现在的用法见[消息推送](./push-message)。
 
-```python
-# TODO(plugin-api-v0.9): 在 v0.9 前替换 push_message v1 字段；跟踪项：<issue-or-PR>。
-```
+## 总线查询和监听器 {#bus-queries-and-watchers}
 
-v1 的 `message_type`、`description`、`content`、`binary_data`、`binary_url`、`mime`、`delivery`、`reply`、`unsafe`、`fast_mode` 仅用于兼容。静态检查和运行时 warning 会指出这些调用，请在 v0.9 前迁移。完整映射见 [`push_message` v2 说明](/changelog/plugin-push-message-v2)。
+| 旧写法 | 新写法 |
+| --- | --- |
+| `records.where_eq("type", "plugin_started")` | `records.filter(type="plugin_started")` |
+| `records.where_in("source", ["a", "b"])` | `records.where(lambda record: record.source in ("a", "b"))` |
+| `records.where_contains("content", "下雨")` | `records.where(lambda record: "下雨" in (record.content or ""))` |
+| `records.where_regex("content", "...")` | `records.filter(content_re="...")`。还有 `type_re`、`source_re`、`plugin_id_re` |
+| `records.where_gt(...)`、`where_ge`、`where_lt`、`where_le` | `records.filter(priority_min=5, since_ts=start, until_ts=end)`，或 `where(function)` |
+| 用 `+`、`&`、`-`、`merge()`、`intersection()` 或 `difference()` 合并两个列表 | 在自己的代码里按记录的 id 处理 |
+| `get_message_plane_all(...)` | `await self.bus.messages.get(max_count=...)`，最多 1000 条记录 |
+| 在 `async def` 里写 `watcher.start()` | `await asyncio.to_thread(watcher.start)` |
 
-## 验证
+用过 `where(...)` 的列表就不能监听了。完整规则见[消息总线](./sdk-reference#message-bus)。
 
-```bash
-uv run neko-plugin check <plugin_id-or-path> --strict
-```
+## 记忆 {#memory}
 
-所有旧 `push_message` warning 都应视为待迁移项，不要通过屏蔽 warning 解决。
+| 以前用旧客户端做什么 | 新写法 |
+| --- | --- |
+| 读用户最近说的话 | `await self.bus.memory.get(bucket_id=character)` |
+| 读她记得的事，得到文本 | `await self.ctx.query_memory(character, "话题")` |
+| 读她记得的事，得到列表 | `await MemoryClient(self.ctx).search(target=MemoryTarget.private(character), query="话题")` |
+
+`character` 是角色的名字，入口从 [`_ctx["lanlan_name"]`](./entries#what-your-entry-receives) 拿到它。新的 `MemoryClient` 从 `plugin.sdk.plugin` 导入，和旧的只是同名。这三种都要先声明权限。见[记忆](./sdk-reference#memory)。

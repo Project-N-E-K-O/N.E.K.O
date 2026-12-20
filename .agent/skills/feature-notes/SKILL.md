@@ -66,7 +66,7 @@ description: 各功能域里读代码不容易看出来的既定规则和踩过�
 ### 插件：页面守卫、依赖同步、入口元数据
 - 插件页面会直接调用的写路由用 `PluginPageMutationGuardedRoute`（可信来源即放行，token 可选）；市场里还有插件不带 token 时，不得改成默认必需。完整说明见 `docs/design/security/local-mutation-auth.md`。
 - `neko-plugin` 的依赖同步强制用 uv；只有找不到 uv 才回退到 pip 并打醒目警告。uv 失败不回退 pip。
-- 配置文件里的 `[[entries]]` 表只在服务端生效，插件子进程看不到。
+- 清单里的 `[[plugin.entries]]` 表只在服务端生效；插件子进程只拿到其中的入口 ID，用来判断哪些没加装饰器的方法能被调用。
 - 详见 `references/plugins-and-routing.md`；插件宿主的其它规则在 `.agent/skills/plugin-host-pitfalls/`。
 
 ### FastAPI 路由树、公共知识库

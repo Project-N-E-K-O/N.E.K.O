@@ -251,6 +251,8 @@ def _query_plugins_sync(filters: Mapping[str, object] | None) -> list[dict[str, 
             "version": plugin_meta.get("version"),
             "sdk_version": plugin_meta.get("sdk_version"),
             "status": status_value,
+            # Same reading as the plugin manager page: only an explicit False is off.
+            "enabled": plugin_meta.get("runtime_enabled") is not False,
         }
         if include_events:
             item["events"] = {

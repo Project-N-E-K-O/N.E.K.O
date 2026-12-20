@@ -6,13 +6,13 @@ N.E.K.O. 的主 FastAPI 服务器默认监听 `48911` 端口。这里记录的�
 
 | 接口面 | 预期调用方 | 兼容性预期 |
 |---|---|---|
-| [运行时工具 API](/zh-CN/api/rest/tools) | 本地插件和伴随进程 | 有文档的本地集成协议 |
+| [运行时工具 API](/zh-CN/api/rest/tools) | 只有插件服务器 | 仅限内部；其他调用方想改动工具时，一律收到 HTTP `403` |
 | [主 WebSocket 协议](/zh-CN/api/websocket/protocol) | N.E.K.O. 网页端、Electron 端和移动端 | 有文档的客户端协议；标记为内部的消息会随第一方 UI 演进 |
 | [云存档 API](/zh-CN/api/rest/cloudsave) | 本地数据管理客户端 | 有文档的破坏性数据操作协议，必须由用户明确触发 |
 | 其他主服务器 REST 路由 | N.E.K.O. 第一方页面和贡献者 | 面向实现，可能随 UI 演进，不是通用公共 Web API |
 | 记忆服务器和 Agent 服务器 | 主服务器与内部服务之间 | 仅限内部；除调试 N.E.K.O. 本身外，应通过主服务器调用 |
 
-N.E.K.O. 当前没有发布一套单独版本化、承诺整体向后兼容的 HTTP API。稳定的扩展入口是[插件系统](/zh-CN/plugins/)；只有插件需要向模型暴露可调用回调时，才使用运行时工具协议。
+N.E.K.O. 当前没有发布一套单独版本化、承诺整体向后兼容的 HTTP API。稳定的扩展入口是[插件系统](/zh-CN/plugins/)。想给聊天模型加一个工具，就用 `@llm_tool` 写一个插件，见[角色能调用的工具](/zh-CN/plugins/tool-calling)。
 
 ## 基础 URL 与安全边界
 
@@ -30,7 +30,7 @@ http://127.0.0.1:48911
 
 | 路由 | 前缀 | 边界 |
 |---|---|---|
-| [运行时工具](/zh-CN/api/rest/tools) | `/api/tools` | 仅回环访问的插件回调注册 |
+| [运行时工具](/zh-CN/api/rest/tools) | `/api/tools` | 仅回环访问；工具由插件服务器注册，不由插件自己注册 |
 | [云存档](/zh-CN/api/rest/cloudsave) | `/api/cloudsave` | 角色单元上传/下载，包含破坏性操作 |
 | [截图桥](/zh-CN/api/rest/capture) | `/api/capture` | 仅回环访问的第一方 Electron/GalGame 桥 |
 

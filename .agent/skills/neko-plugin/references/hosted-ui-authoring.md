@@ -1,73 +1,59 @@
 # Hosted UI Authoring
 
-Use this when adding or reviewing a N.E.K.O plugin UI surface.
+For adding or changing a panel, a guide, or a docs page of a plugin. Component
+signatures are in `hosted-ui-api.md`.
 
-Sources of truth, when this page is not enough:
-[ui_manifest.py](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/core/ui_manifest.py) (manifest, modes, permissions),
-[ui.py](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/sdk/plugin/ui.py) (`@ui.context`, `@ui.action`),
-[hostedTsxModule.mjs](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/frontend/plugin-manager/src/components/plugin/hosted/hostedTsxModule.mjs)
-(import/export rules), and the [Hosted UI guide](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/hosted-ui.md).
-Component API: `hosted-ui-api.md`.
+Full pages: [Hosted UI](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/hosted-ui.md),
+[Static pages and local web service](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/static-ui.md).
 
-## Mode Choice
+## Choose a Mode
 
-Use the smallest surface that satisfies the UI need:
+| Mode | Use |
+|---|---|
+| `hosted-tsx` | default for dashboards, tables, forms, buttons |
+| `markdown` | read-only text. Only `#` to `###`, paragraphs, bullet lists, block quotes, code blocks, inline code, and http(s) links; no bold, tables, or images |
+| `static` | an own HTML page under `static/`, with `static/index.html` |
+| `service` | a page served by the plugin's own web app; panels only, needs `[plugin.service] enabled = true` |
 
-- `hosted-tsx`: default for new interactive UI: settings panels, dashboards, tables, forms, action buttons, local state, i18n-aware views.
-- `markdown`: read-only guides or docs. It renders basic headings, paragraphs, lists, code blocks, links, and blockquotes. Do not use it for actions or scripts.
-- `static`: legacy standalone HTML in an iframe. Use only for existing custom HTML/CSS/JS pages or browser/runtime behavior Hosted TSX cannot support.
-
-Surface kind is placement; mode is rendering:
-
-- `[[plugin.ui.panel]]`: plugin management/dashboard surface.
-- `[[plugin.ui.guide]]`: quickstart or guide surface.
-- `[[plugin.ui.docs]]`: documentation surface.
+A few plain settings need no panel: the app draws a form for the tables in
+`config.example.toml` (`core-plugin-contract.md`, Manifest).
 
 ## plugin.toml
 
-Declare Hosted UI under `[plugin.ui]`. If `mode` is omitted, it is inferred from `entry`: `.tsx`/`.jsx` -> `hosted-tsx`, `.md`/`.mdx` -> `markdown`, `.html`/`.htm` -> `static`.
-
 ```toml
-[plugin]
-id = "my_plugin"
-name = "My Plugin"
-entry = "plugin.plugins.my_plugin:MyPlugin"
-
-[plugin.i18n]
-default_locale = "en"
-locales_dir = "i18n"
-
 [plugin.ui]
 enabled = true
 
 [[plugin.ui.panel]]
 id = "main"
-title = "My Plugin"
+title = { "$i18n" = "panel.title", default = "My Plugin" }
 entry = "ui/panel.tsx"
 context = "dashboard"
-permissions = ["state:read", "config:read", "action:call"]
+permissions = ["state:read", "action:call"]
 
 [[plugin.ui.guide]]
 id = "quickstart"
 title = "Quickstart"
 entry = "docs/quickstart.md"
-permissions = ["state:read"]
 ```
 
-Manifest rules:
+- The mode follows the suffix of `entry`. Only `service` must be written out.
+- `context` names the `@ui.context` that fills `props.state`. It defaults to the
+  surface id.
+- Without `permissions`, a panel gets `state:read`, `config:read`, and
+  `action:call`; a guide or docs page gets `state:read`. A written list replaces
+  the default. Leave `config:read` out unless you need it: it gives the page the
+  plugin's whole configuration, secrets included. `document:parse` allows
+  `props.api.parseDocument`.
+- `entry` must exist inside `<plugin_dir>`, or the surface is unavailable.
+- Translations of a `.md` or `.tsx` file sit next to it:
+  `quickstart.en.md`, `quickstart.ja.md`. The file **without** a language is the
+  Simplified Chinese one; `quickstart.zh-CN.md` does not replace it. Ship at
+  least the plain file and the `.en` file. Other languages fall back to `.en`.
 
-- `id` defaults from the entry stem; use explicit ids for stable links.
-- `context` defaults to the surface id for `panel` and `guide`; set it explicitly when the Python context id differs.
-- `permissions` defaults to `["state:read", "config:read", "action:call"]` for panels and `["state:read"]` for guide/docs.
-- Valid permissions are `state:read`, `config:read`, `config:write`, `action:call`, `file:download`, `document:parse`, `logs:read`, and `runs:read`.
-- Add only the permissions the surface needs. `action:call` is required for Hosted TSX action calls.
-- Entry paths are resolved inside `<plugin_dir>` (the folder holding `plugin.toml`); path traversal is rejected.
-- The entry file must exist or the surface is marked unavailable.
-- For `hosted-tsx` and `markdown` surfaces, locale-specific files sit next to the default file as `<stem>.<locale>.<ext>` (`static` surfaces always serve their one entry file). The unsuffixed file is the zh-CN version; ship at least `<stem>.en.<ext>` too. Other locales try their exact and primary tag, then (for other `zh-*` variants such as `zh-TW`) `zh-CN`, then `en`, then the unsuffixed file.
+A plugin with a Hosted UI panel is never put on standby.
 
-## Python Context And Actions
-
-Use the public SDK facade:
+## Python Side
 
 ```python
 from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry, tr, ui
@@ -77,138 +63,102 @@ from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry, tr,
 class MyPlugin(NekoPluginBase):
     @ui.context(id="dashboard")
     async def dashboard(self):
-        return {
-            "items": [{"id": "demo", "status": "ready"}],
-        }
+        return {"items": [{"id": "demo", "status": "ready"}]}
 
-    @ui.action(
-        label=tr("actions.refresh.label", default="Refresh"),
-        tone="primary",
-        refresh_context=True,
-    )
+    @ui.action(label=tr("actions.refresh.label", default="Refresh"), tone="primary")
     @plugin_entry(
         id="refresh_item",
-        name=tr("entries.refresh.name", default="Refresh Item"),
-        description=tr("entries.refresh.description", default="Refresh an item."),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "item_id": {"type": "string", "description": tr("fields.itemId", default="Item ID")},
-            },
-            "required": ["item_id"],
-        },
+        name=tr("entries.refresh.name", default="Refresh item"),
+        description=tr("entries.refresh.description", default="Refresh one item."),
+        timeout=20,
     )
     async def refresh_item(self, item_id: str, **_):
         return Ok({"message": f"Refreshed {item_id}"})
 ```
 
-Rules:
+- `@ui.context` returns a dict, a list, or a Pydantic model, within about 4 s.
+  If it fails, `props.state` is `{}`, the actions still work, and
+  `props.warnings` says `ui_context_failed`.
+- A panel can call only entries that have `@ui.action`. They are then callable
+  from every panel and card of the plugin.
+- `@ui.context` works only on the main class, `@ui.action` also on routers.
+- The Agent can use such an entry too. To keep it for the panel, add
+  `metadata={"agent_hidden": True}` to `@plugin_entry`.
+- The plugin must be running. While it is off, `props.state` is `{}` and
+  `props.actions` does not hold your entries: the panel must handle that.
 
-- `@ui.context(id=...)` provides `props.state` for surfaces whose `context` matches that id.
-- `@ui.action(...)` exposes an existing `@plugin_entry` to Hosted TSX. A surface cannot call arbitrary entries; it can call only exposed UI actions.
-- Hosted action calls require the plugin to be running and the surface to include `action:call`.
-- `refresh_context=True` lets `ActionButton` and `ActionForm` refresh `props.state` after success.
-- Use `tr(...)` for user-visible action labels, entry names, descriptions, and schema labels when the plugin has i18n.
-
-## Hosted TSX File
-
-Hosted TSX must export a default function component. Keep business logic in Python and use TSX for presentation, local UI state, filtering, forms, and calls to exposed actions.
+## TSX Side
 
 ```tsx
-import {
-  ActionButton,
-  Card,
-  DataTable,
-  Page,
-  Stack,
-  Text,
-} from "@neko/plugin-ui"
-import type { HostedAction, PluginSurfaceProps } from "@neko/plugin-ui"
+import { ActionButton, Card, DataTable, Page } from "@neko/plugin-ui"
+import type { PluginSurfaceProps } from "@neko/plugin-ui"
 
-type Item = { id: string; status: string }
-type State = { items?: Item[] }
+type State = { items?: { id: string; status: string }[] }
 
 export default function Panel(props: PluginSurfaceProps<State>) {
   const { actions, state, t } = props
-  const refresh = actions.find((action) => action.id === "refresh_item") as HostedAction | undefined
+  const refresh = actions.find((action) => action.id === "refresh_item")
 
   return (
-    <Page title={props.plugin.name} subtitle={t("panel.subtitle", { defaultValue: "Manage items." })}>
+    <Page title={t("panel.title", { defaultValue: "My Plugin" })}>
       <Card title={t("panel.items", { defaultValue: "Items" })}>
-        <Stack>
-          <DataTable
-            data={state.items || []}
-            rowKey="id"
-            columns={[
-              { key: "id", label: t("fields.itemId", { defaultValue: "Item ID" }) },
-              { key: "status", label: t("fields.status", { defaultValue: "Status" }) },
-            ]}
-          />
-          {refresh ? (
-            <ActionButton action={refresh} values={{ item_id: "demo" }} />
-          ) : (
-            <Text>{t("panel.noActions", { defaultValue: "No actions exposed." })}</Text>
-          )}
-        </Stack>
+        <DataTable
+          data={state.items || []}
+          rowKey="id"
+          columns={[
+            { key: "id", label: t("fields.itemId", { defaultValue: "Item" }) },
+            { key: "status", label: t("fields.status", { defaultValue: "Status" }) },
+          ]}
+        />
+        {refresh ? <ActionButton action={refresh} values={{ item_id: "demo" }} /> : null}
       </Card>
     </Page>
   )
 }
 ```
 
-TSX runtime rules:
+- Export one default function component. Keep logic and secrets in Python.
+- This is not React: use the hooks of `@neko/plugin-ui`. `onChange` of `Input`,
+  `Select`, and the other controls gets the value, not an event.
+- Prefer `ActionButton` and `ActionForm`. They ask when the action has
+  `confirm`, and they reload `props.state` afterwards. They wait at most 315 s.
+- `await props.api.call("<id>", args)` does neither. Ask first with
+  `useConfirm()`, then call `props.api.refresh()`. It resolves to
+  `{ plugin_id, action_id, result }`; the value from `Ok(...)` is in `result`.
+- For a slow action, return quickly and show progress through the context.
 
-- Import components, hooks, and types from `@neko/plugin-ui`.
-- Do not import npm packages or external bare modules; only `@neko/plugin-ui` (or `neko:ui`) and relative files.
-- Same-plugin relative imports are supported for `.tsx`, `.ts`, `.jsx`, and `.js` files.
-- Relative dependencies must stay inside the plugin root. The server sends at most 4 MiB of dependency source in total, and at most 512 dependency files. It collects dependencies generously (an existing file named after `from` / `import` in a comment is sent too and counts toward the limit); the panel only links modules that are really imported. Write imports plainly (`import x from './x'`, `import './setup'`; TypeScript `import x = require('./x')` is not supported); unusual spellings such as quotes inside a path are not collected and show up as a missing dependency.
-- A missing dependency, an import cycle, a syntax error, or an unsupported module form fails the panel with `file:line:column` in the message (for example `Missing hosted TSX dependency: ./helper (from ui/panel.tsx:3:22)`); `check-hosted-tsx` reports the same errors offline.
-- Dynamic `import()` is rejected.
-- Relative helper modules support standard TypeScript/ESM exports (`export const`, `export let`, `export function`, `export class`, `export enum`, `export { ... }` lists, and relative `export ... from "./helper"` re-exports). Three forms remain rejected because the runtime compiler cannot emit them safely in strict mode: `export namespace`, destructured exports (`export const { a } = obj`), and multi-declarator exports (`export const a = 1, b = 2`).
-- `require`, `exports` and `module` are reserved by the module linker: a top-level runtime binding with one of these names (variable, function, class, enum, import binding, or destructured name) is rejected with `file:line:column` both when the panel loads and by `check-hosted-tsx`. Rename it; the names stay usable inside functions, as object properties, and as type names.
-- Access the host bridge through `props.api` (for example `props.api.call(...)` or `const { api } = props`), not the unshadowed global `api` object.
-- Every module (entry and helpers, `.js` included) runs in strict mode, so sloppy-mode habits such as assigning to an undeclared variable throw. JSX is allowed in `.tsx`, `.jsx` and `.js`; `.ts` files cannot contain JSX.
-- The runtime uses a lightweight React-like renderer. Use the provided hooks; do not assume React is installed.
-- `useLayoutEffect` currently uses the same timing as `useEffect`; do not depend on React pre-paint semantics.
+### Several files
 
-## What The Sandbox Does Not Have
+Relative imports of `.tsx`, `.ts`, `.jsx`, and `.js` files inside the plugin
+work, up to 512 files and 4 MiB. Not allowed: npm packages, CSS or image
+imports, dynamic `import()`, import cycles (use `import type` for types), JSX in
+a `.ts` file, `export namespace`, `export const { a } = obj`,
+`export const a = 1, b = 2`, `import x = require(...)`, and top-level names
+`require`, `exports`, or `module`. The panel shows the mistake as
+`file:line:column`.
 
-Hosted TSX and Markdown run in an `allow-scripts` iframe with an opaque origin:
+## What the Sandbox Blocks
 
-- no `localStorage`/`sessionStorage` (they throw): use `useLocalState` for UI state and Python for anything durable;
-- no native browser `window.alert`/`window.confirm`/`window.prompt` or popups (the sandbox omits `allow-modals`): neither confirmation path calls `window.confirm`. `ActionButton`/`ActionForm` `confirm` (set directly or through the passed action's `@ui.action(confirm=...)`) asks the host page to show its confirmation dialog; `useConfirm()` renders a `ConfirmDialog` inside the surface iframe itself. Note that `confirm` on `@ui.action` is UI metadata rather than a backend security gate: a direct `props.api.call(...)` bypasses it, so ask with `useConfirm()` first when calling `props.api.call(...)` directly, followed by `props.api.refresh()` if the action changes `@ui.context` state (only `ActionButton`/`ActionForm` refresh on their own);
-- no reliable `fetch` to N.E.K.O (cross-origin from `null`) and no host page globals: everything goes through `props.api`;
-- plugin logic and secrets stay in Python; the panel only renders state and calls actions.
+TSX and Markdown run in an iframe without an origin:
 
-## Props And Bridge
-
-The default export receives `PluginSurfaceProps` (`state`, `actions`, `config`, `t`, `api`, ...); the full shape and `api.call` / `api.refresh` / `api.parseDocument` / `api.display` are in `hosted-ui-api.md`. Prefer `ActionButton` or `ActionForm` over raw `api.call` unless the UI needs custom control flow.
-
-## Markdown Surfaces
-
-Markdown mode uses a built-in renderer, not arbitrary HTML execution. It supports:
-
-- headings `#`, `##`, `###`
-- paragraphs
-- bullet lists
-- blockquotes
-- fenced code blocks
-- inline code
-- http/https links opened through the host
-
-Use Markdown only for read-only quickstarts, docs, and reference text.
+- `localStorage` and `sessionStorage` throw. Use `useLocalState` for the UI and
+  Python for everything that must last.
+- `window.alert`, `confirm`, `prompt`, and popups do nothing.
+- `fetch` to N.E.K.O fails. Use `props.api`.
 
 ## Validation
 
-`neko-plugin check` verifies the manifest and that UI entry files exist. It does not type-check Hosted TSX, render Markdown, or exercise the iframe. Without a checkout, ask the user to open the surface after Start/Reload and report the warnings it shows.
+`neko-plugin check` looks only at the manifest and whether the files exist. The
+panel reads TSX and Markdown from disk each time it opens, so after an edit it is
+enough to reopen it. Changes to Python need a reload of the plugin. Without a
+checkout, ask the user to open the panel and to report the warnings it shows.
 
-### Hosted TSX checks [checkout only]
+### Compile check [checkout only]
 
-These need a N.E.K.O source checkout with the frontend dependencies installed, and the plugin must sit inside that checkout: the script refuses paths outside the repository root.
+Needs a N.E.K.O source checkout with the frontend dependencies installed. The
+plugin must be inside that checkout.
 
 ```bash
 cd frontend/plugin-manager
 npm run check-hosted-tsx -- plugin/plugins/<plugin_id>
 ```
-
-Broader runtime checks (only when touching hosted runtime behaviour): `npm run test:hosted-script`, `npm run test:hosted`, `npm run test:hosted:e2e` in the same folder.
