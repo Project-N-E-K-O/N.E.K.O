@@ -522,6 +522,9 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self.pending_wake_summary = None
         self.last_wake_summary_id = None
         self.supports_callback_media = not self._is_openai_live
+        # Only this opt-in permits translating a passive image into a caption.
+        # Native media and active notifications retain their existing contracts.
+        self.requires_passive_image_description = self._is_openai_live
         self.waiting_for_voice_activation = False
         self.on_live_delegation = None
         self.live_usage_seconds = 0.0

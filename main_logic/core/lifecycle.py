@@ -2068,6 +2068,10 @@ class LifecycleMixin:
                 logger.info("🔄 热切换准备: 创建语音模式 OmniRealtimeClient")
             
             candidate.on_tool_call = self._make_tool_call_handler(candidate)
+            if getattr(candidate, "requires_passive_image_description", False) is True:
+                from .live_swap import prepare_passive_images
+
+                await prepare_passive_images(self, candidate, still_current)
             prompt_parts = await self._build_initial_prompt_parts()
             # Never use a later renewal's boundary or cache. No await between
             # checking this preparation and building the request parameters.
@@ -2353,6 +2357,7 @@ class LifecycleMixin:
         *,
         require_media_ready: bool = True,
         render: bool = True,
+        preview: bool = False,
     ) -> tuple:
         """[Hot-swap related] Pick queued passive callbacks to ride the swap prime.
 
@@ -2435,6 +2440,10 @@ class LifecycleMixin:
                 plugin_guidance_split_at=len(_extras),
             )
             selected = selected_all[len(_extras):]
+            if preview:
+                # An image description may take time. Leave the queue unclaimed
+                # and reselect from scratch when the new session can take over.
+                return selected, ""
             if not selected:
                 return [], ""
             rendered = ""
@@ -2465,9 +2474,18 @@ class LifecycleMixin:
         selected: list,
     ) -> tuple:
         """Render the media-ready subset of one pre-staging swap snapshot."""
-        ready = []
-        for callback in selected:
-            if callback.get(PASSIVE_MEDIA_BUDGET_DEFERRED_KEY):
+        pending = getattr(self, "pending_session", None)
+        annotate = getattr(pending, "requires_passive_image_description", False) is True
+        views = selected
+        if annotate and any(cb.get("media_images") for cb in selected):
+            from .live_swap import passive_text_views
+
+            views = passive_text_views(self, selected)
+        ready, rendered = [], []
+        # Live rechecks the image budget in passive_text_views. A marker left
+        # by a raw-media consumer must not defer a now-ready text view again.
+        for callback, view in zip(selected, views, strict=False):
+            if not annotate and callback.get(PASSIVE_MEDIA_BUDGET_DEFERRED_KEY):
                 # This pass's image budget did not reach this item. STOP, not skip or block only image entries:
                 # split_callbacks_by_image_budget is **strict FIFO**, marking the entire suffix
                 # after budget exhaustion, including text-only callbacks. Since
@@ -2479,10 +2497,7 @@ class LifecycleMixin:
                 break
             if callback.get(DELIVERY_RETRACTED_KEY):
                 continue
-            if not self._callback_media_ready_for_session(
-                callback,
-                getattr(self, "pending_session", None),
-            ):
+            if not self._callback_media_ready_for_session(view, pending):
                 # STOP whenever media is unready, **whether transient or terminal**. Skipping to render later items
                 # dequeues them after promotion while retaining this one, reversing model-visible
                 # order, the same FIFO argument as budget deferral.
@@ -2498,6 +2513,7 @@ class LifecycleMixin:
                 # so classification is unnecessary.
                 break
             ready.append(callback)
+            rendered.append(view)
         ready_obj_ids = {id(callback) for callback in ready}
         self._release_swap_prime_passive_claims(
             [callback for callback in selected if id(callback) not in ready_obj_ids]
@@ -2506,7 +2522,7 @@ class LifecycleMixin:
             return [], ""
         _lang = normalize_language_code(self.user_language, format='full')
         return ready, _build_callback_instruction(
-            ready,
+            rendered,
             lang=_lang,
             lanlan_name=getattr(self, "lanlan_name", "") or "",
             master_name=getattr(self, "master_name", "") or "",
