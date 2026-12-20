@@ -783,7 +783,7 @@ class TtsMarkdownStripper:
             if self._fence:
                 if not newline:
                     # Only a whole line can be the closing fence. Of a long one that is not, the end will do.
-                    code = line.strip(f"{self._fence[0]}> \t")
+                    code = line.strip(f"{self._fence[0]}> \t\r")
                     long = code and len(line) > self._MAX_PENDING
                     self._pending = f"x{line[-self._MAX_PENDING:]}" if long else line
                     return kept
@@ -827,7 +827,11 @@ class TtsMarkdownStripper:
         whole = line if start else self._line + line
         if self._OPENING_FENCE_RE.fullmatch(whole) or self._MAYBE_FENCE_RE.fullmatch(whole):
             return start
-        return start + line.rfind("```") if line.count("```") % 2 else len(buf)
+        if line.count("```") % 2:
+            return start + line.rfind("```")
+        # The first one or two backticks of a fence; a single one may also close inline code.
+        tail = len(line) - len(line.rstrip("`"))
+        return len(buf) - tail if tail == 2 or (tail == 1 and line.count("`") % 2) else len(buf)
 
     def _note_emitted(self, text: str) -> None:
         _, newline, line = text.rpartition("\n")
@@ -843,10 +847,6 @@ class TtsMarkdownStripper:
         """
         split = len(buf)
         work = list(buf)
-
-        # Two backticks at the end may be a code fence still missing its third.
-        if buf.endswith("``") and not buf.endswith("```"):
-            split = len(buf) - 2
 
         # Multicharacter markers: check parity and black out pairs to prevent recounting individual characters.
         for marker in cls._MULTI_MARKERS:

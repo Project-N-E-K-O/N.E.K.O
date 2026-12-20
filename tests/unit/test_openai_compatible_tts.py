@@ -21,6 +21,7 @@ from main_logic.tts_client.workers import vllm_omni as vllm_worker_module
 from main_routers.characters_router import voice_preview as voice_preview_module
 from main_routers.config_router.connectivity import _test_connectivity_candidates
 from utils.config_manager import ConfigManager
+from utils.frontend_utils import TtsMarkdownStripper
 from utils.openai_tts import (
     OPENAI_TTS_PCM_SAMPLE_RATE,
     OpenAITtsConfigError,
@@ -984,6 +985,41 @@ def test_fallback_skips_complete_replay_after_audio_reached_playback(monkeypatch
     assert LLMSessionManager._activate_configured_tts_fallback(mgr, "运行时") is True
     assert mgr.tts_pending_chunks == []
     assert mgr._tts_done_pending_until_ready is False
+
+
+@pytest.mark.parametrize("progress", [False, True])
+@pytest.mark.parametrize("over", [False, True])
+def test_fallback_inside_a_code_block_stays_inside_it(monkeypatch, progress, over):
+    """The replacement provider must not read the rest of the code, nor take its closing fence for a new one."""
+    mgr = LLMSessionManager.__new__(LLMSessionManager)
+    mgr._tts_active_provider_key = "custom"
+    mgr._tts_excluded_provider_keys = frozenset()
+    mgr.tts_request_queue = queue.Queue()
+    mgr.current_speech_id = "speech-1"
+    mgr.tts_pending_chunks = []
+    mgr._tts_replay_speech_id = "speech-1"
+    mgr._tts_replay_chunks = [("speech-1", "Here it is.\n~~~js\nx = 1")]
+    mgr._tts_replay_sent_chunks = [("speech-1", "Here it is.\n")]
+    mgr._tts_replay_done = over
+    mgr._tts_replay_audio_emitted = True
+    mgr._tts_replay_progress_supported = progress
+    mgr._tts_done_queued_for_turn = over
+    mgr._tts_done_pending_until_ready = False
+    mgr._tts_fallback_uses_default_voice = False
+    mgr._tts_markdown_stripper = TtsMarkdownStripper()
+    mgr._tts_markdown_stripper.feed("Here it is.\n~~~js\nx = 1")
+    mgr._reset_tts_stream_normalizer = mgr._tts_markdown_stripper.reset
+    mgr._start_tts_thread = lambda **_kwargs: setattr(mgr, "_tts_active_provider_key", "qwen")
+    monkeypatch.setattr(tts_runtime_module.logger, "warning", lambda *_args, **_kwargs: None)
+
+    assert LLMSessionManager._activate_configured_tts_fallback(mgr, "运行时") is True
+    replayed = [("speech-1", "Here it is.\n")] if progress else []
+    assert mgr.tts_pending_chunks == replayed + ([] if over else [("speech-1", "\n~~~\n")])
+    if not over:
+        stripper = TtsMarkdownStripper()
+        spoken = "".join(stripper.feed(text) for _, text in mgr.tts_pending_chunks)
+        spoken += stripper.feed("\ny = 2\n~~~\nRun it.")
+        assert "y = 2" not in spoken and spoken.endswith("Run it.")
 
 
 def test_http_fallback_replays_only_unconfirmed_sentence_suffix(monkeypatch):

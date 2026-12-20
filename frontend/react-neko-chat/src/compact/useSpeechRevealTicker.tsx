@@ -32,14 +32,9 @@ function getSpokenLength(text: string, pauses: readonly CaptionPause[]): number 
 }
 
 // How far the caption may go: while she reads out something it leaves out, the
-// words that follow wait for her. Only the audio that has arrived is scheduled:
-// early in a long reply its end makes her seem much further on than she is, so
-// what is left out takes at least the time its characters need.
-function getSpeechRevealLimit(text: string, pauses: readonly CaptionPause[], elapsed: number, duration: number): number {
-  let spokenAt = Math.min(
-    getSpokenLength(text, pauses) * elapsed / duration,
-    elapsed * COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND,
-  );
+// words that follow wait for her.
+function getSpeechRevealLimit(text: string, pauses: readonly CaptionPause[], spokenSoFar: number): number {
+  let spokenAt = spokenSoFar;
   for (const pause of pauses) {
     if (spokenAt < pause.at + pause.spoken) return pause.at;
     spokenAt -= pause.spoken;
@@ -509,14 +504,19 @@ export function useSpeechRevealTicker({
       const charsPerSecond = followsVoice
         ? compactSpokenLength / getCompactSpeechRevealDuration(compactSpokenLength, audioDuration)
         : COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND;
-      const revealLimit = followsVoice
-        ? getSpeechRevealLimit(
-          compactPreviewText,
-          compactPauses,
-          estimatedAudioTime - playbackState.playbackStartAudioTime,
-          audioDuration,
-        )
-        : compactPreviewText.length;
+      // Only the audio that has arrived is scheduled: early in a long reply its
+      // end makes her seem much further on than she is, and it may run dry in the
+      // middle of a table. What is left out takes at least the time its
+      // characters need, counted on through a gap so that a lost end cannot
+      // hold the caption for good.
+      let spokenSoFar = Infinity;
+      if (playbackState && compactSpeechPlaybackStartedRef.current && (followsVoice || playbackGap)) {
+        const elapsed = getEstimatedSpeechAudioTime({ ...playbackState, active: true })
+          - playbackState.playbackStartAudioTime;
+        spokenSoFar = elapsed * COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND;
+        if (followsVoice) spokenSoFar = Math.min(spokenSoFar, compactSpokenLength * elapsed / audioDuration);
+      }
+      const revealLimit = getSpeechRevealLimit(compactPreviewText, compactPauses, spokenSoFar);
       if (compactSpeechVisibleLengthRef.current >= revealLimit) {
         stopRevealClock();
         compactSpeechAnimationFrameRef.current = window.requestAnimationFrame(tick);

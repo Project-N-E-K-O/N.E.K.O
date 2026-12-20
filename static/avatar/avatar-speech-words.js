@@ -353,15 +353,19 @@
                         words = null;
                         continue;
                     }
-                    if (!words) runs.push(words = { block: false, text: '', spoken: 0, first: part === segment.parts[0] });
+                    if (!words) runs.push(words = { block: false, text: '', spoken: 0, segment });
                     words.text += part.text;
                 }
             }
             let at = 0;
+            let before = null;
             for (const run of runs) {
                 if (!run.block) {
                     run.text = run.text.replace(/\s+/g, ' ').trim();      // 一行就是一行：里面不留换行
                     run.spoken = run.text.length;
+                    // 同一段里隔着代码、表格的两段话，聊天条在中间留一个空格
+                    run.gap = run.text && before === run.segment ? 1 : 0;
+                    if (run.text) before = run.segment;
                 } else if (st.noteAt < 0) {
                     run.text = st.note;
                     st.noteAt = at;
@@ -608,6 +612,14 @@
             return { time, start: state.playbackStartAudioTime, duration: state.playbackEndAudioTime - state.playbackStartAudioTime };
         }
 
+        // 声音断了一下、后面多半还有：从她开口到现在多久。说完了、不是这一轮的返回 null（没带轮次的声音停了就是说完了）
+        function voicedFor() {
+            const state = st.playback;
+            if (!state || state.active || state.ended === true) return null;
+            if ([state.playbackTurnId, state.turnId].map(String).indexOf(st.turnId) < 0) return null;
+            return state.audioContextTime - state.playbackStartAudioTime + Math.max(0, (Date.now() - state.updatedAt) / 1000);
+        }
+
         // 声音念到第 spoken 个字时，头边该露到第几个字
         function reachedBy(spoken) {
             let shown = 0;
@@ -647,7 +659,11 @@
                 if (expected - st.shown > 6) return rate * TIMING.catchUpRatio;
                 return st.shown - expected > 8 ? rate * TIMING.aheadRatio : rate;
             }
-            if (st.speechStarted) return TIMING.afterSpeechCharsPerSecond;
+            if (st.speechStarted) {
+                const elapsed = voicedFor();
+                if (elapsed !== null) st.limit = limitBy(elapsed * TIMING.maxCharsPerSecond);
+                return TIMING.afterSpeechCharsPerSecond;
+            }
             if (st.silent || now - st.firstTextAt >= TIMING.noSpeechDelayMs) return TIMING.maxCharsPerSecond;
             return 0;
         }
@@ -778,7 +794,7 @@
                 let left = Number(walked) || 0;
                 let reached = 0;
                 for (const run of st.runs) {
-                    if (!run.block && !run.first) left = Math.max(0, left - 1);
+                    if (!run.block) left = Math.max(0, left - run.gap);
                     const passed = run.block ? run.text.length : Math.min(left, run.text.length);
                     reached += passed;
                     if (!run.block && passed < run.text.length) break;

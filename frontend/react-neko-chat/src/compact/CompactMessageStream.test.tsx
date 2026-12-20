@@ -671,6 +671,36 @@ describe('compact speech and captions', () => {
     }
   });
 
+  it('keeps waiting for the table when the audio runs dry, but not for good', async () => {
+    vi.useFakeTimers();
+    const turnId = 'compact-caption-table-gap';
+    const send = (name: string, detail: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new CustomEvent(name, { detail: { turnId, ...detail } }));
+    });
+    const beat = (active: boolean, at: number) => send('neko-speech-playback-state', {
+      active, ended: false, playbackTurnId: turnId, audioContextTime: at,
+      playbackStartAudioTime: 0, playbackEndAudioTime: 1, updatedAt: Date.now(),
+    });
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      const shown = async (ms: number) => {
+        await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+        return container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      };
+      send('neko-assistant-turn-start', { source: 'test' });
+      send('neko-compact-caption-update', { segmentId: 's1', text: '好。 你挑一个吧，我都可以的。', pauses: [{ at: 2, spoken: 40 }] });
+      for (let at = 0; at < 1; at += 0.2) {
+        beat(true, at);
+        await shown(200);
+      }
+      beat(false, 1);
+      expect(await shown(3000)).toBe('好。');
+      expect((await shown(5000)).length).toBeGreaterThan(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // 大模型的字是一小段一小段连着来的，间隔远小于露一个字要的 125 毫秒。
   // 每来一段单独走一次 act：外层套一个大 act 的话，中间的更新会攒到最后才一起渲染，测不出来一段就打断一次的问题
   const createDenseCaption = (turnId: string, text: string, everyMs: number) => {

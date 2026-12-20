@@ -1246,6 +1246,52 @@ test('early in a long reply, with only the first seconds of audio there, the wor
     }
 });
 
+test('the audio running dry in the middle of a table does not let the words after it out, nor hold them for good', async (t) => {
+    for (const folded of [true, false]) {
+        const page = await start(t, { folded, face: folded });
+        const rows = Array.from({ length: 6 }, (_, i) => `| 第${i}种水果 | ${i} 元 |`).join('\n');
+        const raw = `| 名字 | 价格 |\n|---|---|\n${rows}\n\n你挑一个吧，我都可以的。`;
+        page.write('t1', raw);
+        page.fire('neko-assistant-turn-end', { turnId: 't1' });
+        const table = page.w.appChatTextUtils.splitCaptionParts(raw).find((part) => part.block).spoken;
+        const beat = (active, at) => {
+            const state = { active, ended: false, turnId: 't1', playbackTurnId: 't1', audioContextTime: at, playbackStartAudioTime: 0, playbackEndAudioTime: 1, updatedAt: page.clock.now };
+            page.w.NekoSpeechPlaybackState = state;
+            page.fire('neko-speech-playback-state', state);
+        };
+        for (let at = 0; at < 1; at += 0.2) { beat(true, at); await page.clock.run(200); }
+        beat(false, 1);      // 头一秒的音频放完了，后面的还没到
+        await page.clock.run(3000);
+        if (!folded) {
+            page.fold(true);
+            beat(true, 1);      // 又来了一小段，马上又断了
+            await page.clock.run(100);
+            beat(false, 1.1);
+        }
+        await page.clock.run(800);
+        assert.equal(page.said(), NOTE, String(folded));
+        let waited = 0;
+        while (!page.said().includes('你挑') && waited < table / 8 * 1000 + 2000) {
+            await page.clock.run(100);
+            waited += 100;
+        }
+        assert.ok(page.said().includes('你挑'), `${folded}: ${page.said()}`);
+    }
+});
+
+test('folding the chat after a reply that opens with a run of code blocks does not go back further than usual', async (t) => {
+    const page = await start(t, { folded: false, face: false });
+    const after = '后面还有一段长一点的话，慢慢说给你听，不着急。';
+    page.write('t1', `${CODE}\n`.repeat(8) + after);
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(2000);      // 聊天条走了 16 个字
+    page.fold(true);
+    await page.clock.run(10);
+    const shown = after.indexOf(page.lines().join('').replace(NOTE, '')) + page.said().replace(NOTE, '').length;
+    assert.ok(shown >= 9 && shown <= 11, `${shown}: ${page.said()}`);
+});
+
 test('folding the chat while she reads a table out: the words after it have not been said yet', async (t) => {
     const before = '三个价格我列出来了。';
     const page = await start(t, { folded: false, face: false });

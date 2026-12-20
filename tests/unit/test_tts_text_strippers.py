@@ -360,6 +360,9 @@ def test_markdown_code_block_ends_at_a_fence_as_long_as_its_own_or_longer(size):
     ["Here: ```" + "x" * 300, "\nx = 1\n```\nDone."],
     ["```py\n", "`" * 300, "\nDone."],
     ["```py\n", "x" * 300 + "```", "\ny\n```\nDone."],
+    ["```py\r\nx\r\n", "`" * 300 + "\r", "\nDone."],
+    ["A" * 255 + "``", "`py\nx\n```\nDone."],
+    ["A" * 255 + "`", "``py\nx\n```\nDone."],
 ])
 def test_markdown_code_block_bounds_do_not_depend_on_the_chunks(chunks):
     out = _feed_chunks(TtsMarkdownStripper(), chunks)
