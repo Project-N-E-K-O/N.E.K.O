@@ -3038,6 +3038,25 @@ def test_an_earlier_autosave_that_fails_after_a_later_one_was_stored_says_nothin
 
 
 @pytest.mark.frontend
+def test_cancel_does_not_save_the_field_it_takes_the_focus_from(mock_page: Page, running_server: str):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    hobby = panel.locator("textarea[name='爱好']")
+    trait.fill("活泼")
+    _leave_field(mock_page, held, trait)
+    hobby.fill("画画")
+    old_form = panel.locator("form").element_handle()
+    # Not every press moves the focus to the button, and locking the form then blurs the field.
+    panel.locator("#cancel-button").evaluate("button => button.click()")
+    mock_page.wait_for_timeout(300)
+    assert len(held) == 1
+    held[0].fulfill(json={"success": True})
+    mock_page.wait_for_function("form => !form.isConnected", arg=old_form)
+    assert (trait.input_value(), hobby.input_value()) == ("活泼", "看书")
+
+
+@pytest.mark.frontend
 def test_cancel_leaves_a_save_made_by_the_button_to_finish(mock_page: Page, running_server: str):
     held = _open_card_and_hold_its_saves(mock_page, running_server)
     panel = mock_page.locator("#catgirl-panel-wrapper")
@@ -3114,7 +3133,8 @@ def test_a_failed_autosave_and_a_failed_button_save_show_one_notice(mock_page: P
 
 
 @pytest.mark.frontend
-def test_companion_says_a_failed_save_in_the_chat_instead_of_a_notice(mock_page: Page, running_server: str):
+@pytest.mark.parametrize("chat", ["open", "closed"])
+def test_companion_says_a_failed_save_in_the_chat_instead_of_a_notice(mock_page: Page, running_server: str, chat: str):
     held = _open_card_and_hold_its_saves(mock_page, running_server)
     panel = mock_page.locator("#catgirl-panel-wrapper")
     panel.locator("#panel-ai-assist-catgirl-btn").click()
@@ -3125,12 +3145,18 @@ def test_companion_says_a_failed_save_in_the_chat_instead_of_a_notice(mock_page:
         window.companionSaving = _companionTryAutoSave(state);
     }""")
     _wait_for_save(mock_page, held, 1)
+    if chat == "closed":
+        mock_page.evaluate("() => { _companionTeardown(_cardCompanion); _companionDestroy(_cardCompanion); }")
     held[0].fulfill(status=503, json={"success": False, "error": "disk full"})
     mock_page.evaluate("() => window.companionSaving")
-    said = mock_page.locator(".card-companion-bubble-system").all_inner_texts()[-2:]
-    assert said == mock_page.evaluate(
+    reason, retry = mock_page.evaluate(
         "() => [t('character.saveFailedWithError', { error: 'disk full' }), t('character.aiCompanionAutoSaveFailed')]")
-    assert mock_page.locator(".modal-overlay").count() == 0
+    if chat == "closed":
+        # Nobody can read the chat any more, so the notice takes over.
+        assert mock_page.locator(".modal-overlay .modal-body").inner_text() == reason
+    else:
+        assert mock_page.locator(".card-companion-bubble-system").all_inner_texts()[-2:] == [reason, retry]
+        assert mock_page.locator(".modal-overlay").count() == 0
     assert panel.locator("textarea[name='性格']").input_value() == "活泼"
 
 

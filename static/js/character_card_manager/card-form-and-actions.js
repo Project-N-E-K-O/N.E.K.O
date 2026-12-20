@@ -2775,11 +2775,12 @@ async function saveCatgirlFromPanel(form, originalName, isNew, options = {}) {
         return false;
     }
     form.dataset.submitting = 'true';
-    // 没存上、或只存上一部分时怎么告诉用户。这一页的 showMessage 会丢掉这些，所以默认弹窗；
-    // 猫猫辅助生成传自己的，写在聊天里。弹窗不等人点掉，免得表单一直算在提交中
-    const tellProblem = options.tellProblem || (message => {
+    // 没存上、或只存上一部分时怎么告诉用户。这一页的 showMessage 会丢掉这些，所以弹窗；
+    // 猫猫辅助生成自己写在聊天里，写了就返回真值，不再弹。弹窗不等人点掉，免得表单一直算在提交中
+    const tellProblem = message => {
+        if (options.tellProblem?.(message)) return;
         void tellCardSaveProblem(originalName || form.querySelector('input[name="档案名"]')?.value.trim(), message);
-    });
+    };
     const pendingCreation = form._autoCreated;
     // Save grants only the choice visible at this click, before any async form work.
     // A disabled/loading preference stays unknown; a late load cannot authorize history.

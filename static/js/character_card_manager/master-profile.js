@@ -726,8 +726,8 @@ function panelAttachAutoSaveListener(input, catgirlName) {
         // 同一张表单的保存按钮将提交全部字段，不能在 click 前并发写入相同内容。
         if (!hasInputChanged(input) || handlesEdit(e.relatedTarget)) return;
         setTimeout(() => {
-            // 表单重建也会触发 blur，旧表单不能再次写回。
-            if (!input.isConnected || handlesEdit(document.activeElement)) return;
+            // 表单重建、点取消时锁住表单，也会触发 blur，旧表单不能再次写回。
+            if (!input.isConnected || input.form.inert || handlesEdit(document.activeElement)) return;
             if (hasInputChanged(input)) {
                 const form = input.form;
                 form._autoSaving = Promise.allSettled([form._autoSaving, panelAutoSaveCatgirlField(input, catgirlName)]);
