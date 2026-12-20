@@ -2218,6 +2218,46 @@ async def test_failed_start_after_losing_standby_is_not_retried(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("asked_by", ["sweep", "entry_call"])
+async def test_unreadable_approvals_only_postpone_the_start(
+    isolated_lazy_env, recorded_starts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked_by: str
+) -> None:
+    """Without the approvals nothing may start, but the plugin must stay marked asleep to be started later."""
+    _store, service = isolated_lazy_env
+    plugin_dir = _put_in_standby(service, "outgrown", tmp_path)
+    _gain_llm_tool(service, "outgrown", plugin_dir)
+
+    module = "plugin.server.application.runtime.lazy_activation_service"
+    with monkeypatch.context() as patched:
+        patched.setattr(f"{module}.get_autostart_pending_snapshot_status", lambda: (frozenset(), False))
+        patched.setattr(f"{module}.is_autostart_approved", lambda _pid: False)
+        if asked_by == "sweep":
+            assert (await service.run_sweep_once(now_epoch=1000.0))["woken"] == []
+        else:
+            assert service.is_standby_sync("outgrown") is False
+        assert recorded_starts == []
+
+    assert (await service.run_sweep_once(now_epoch=1010.0))["woken"] == ["outgrown"]
+
+
+@pytest.mark.parametrize("asked_by", ["reconcile", "entry_call"])
+def test_withdrawn_approval_ends_standby(
+    isolated_lazy_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked_by: str
+) -> None:
+    _store, service = isolated_lazy_env
+    _put_in_standby(service, "withdrawn", tmp_path)
+    monkeypatch.setattr(
+        "plugin.server.application.runtime.lazy_activation_service.get_autostart_pending_snapshot_status",
+        lambda: (frozenset({"withdrawn"}), True),
+    )
+    if asked_by == "reconcile":
+        service.reconcile_standby_states_sync()
+    else:
+        assert service.is_standby_sync("withdrawn") is False
+    assert state.runtime_registry.get_lifecycle_state("withdrawn") is PluginLifecycleState.REGISTERED
+
+
+@pytest.mark.asyncio
 async def test_unreadable_policy_is_no_reason_to_start_a_sleeping_plugin(
     isolated_lazy_env, recorded_starts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

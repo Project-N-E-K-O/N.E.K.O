@@ -908,16 +908,19 @@ class LazyActivationService:
         if host is not None and _host_is_alive(host):
             if not (allow_freezing_host and bool(getattr(host, "is_freezing", False))):
                 return False
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
         result = self.is_standby_for_meta(
             plugin_id,
             meta,
+            autostart_pending_ids=autostart_pending,
+            autostart_store_readable=autostart_readable,
             policy_snapshot=policy_snapshot,
         )
         mark_standby = getattr(self._registry, "mark_standby_plugins", None)
         if callable(mark_standby):
             if result:
                 mark_standby((plugin_id,))
-            else:
+            elif autostart_readable:
                 mark_standby((), demote_ids=(plugin_id,))
         return result
 
@@ -927,7 +930,11 @@ class LazyActivationService:
         *,
         policy_snapshot: TenantPolicySnapshot | None = None,
     ) -> None:
-        """Reconcile ``STANDBY`` / ``REGISTERED`` lifecycle states from effective activation config."""
+        """Reconcile ``STANDBY`` / ``REGISTERED`` lifecycle states from effective activation config.
+
+        Unreadable approvals keep every plugin from starting but end nobody's standby:
+        a plugin that outgrew it meanwhile would never be started afterwards.
+        """
         mark_standby = getattr(self._registry, "mark_standby_plugins", None)
         if not callable(mark_standby):
             return
@@ -960,7 +967,7 @@ class LazyActivationService:
                 policy_snapshot=snap,
             ):
                 standby_ids.append(pid)
-            else:
+            elif autostart_readable:
                 demote_ids.append(pid)
         if standby_ids or demote_ids:
             mark_standby(standby_ids, demote_ids=demote_ids)
