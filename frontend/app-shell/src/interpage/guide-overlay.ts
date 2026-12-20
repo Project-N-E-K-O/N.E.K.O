@@ -54,6 +54,7 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
     };
     rt.yuiGuidePcOverlayLifecycleClosed = false;
     let yuiGuidePcOverlayLifecycleRunId = '';
+    let latestNamedRunTimestamp = 0;
     rt.getYuiGuidePcOverlayLifecycleRunId = function (): string {
         return yuiGuidePcOverlayLifecycleRunId;
     };
@@ -293,6 +294,22 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
         }
         const wasClosed = rt.yuiGuidePcOverlayLifecycleClosed === true;
         const previousRunId = yuiGuidePcOverlayLifecycleRunId;
+        if (runId) {
+            // A start can arrive over both transports, even after deduplication
+            // expires. A cold chat's first prepare also establishes the run.
+            const sentAt = Number(message?.timestamp);
+            const timestamp = Number.isFinite(sentAt) && sentAt > 0 ? sentAt : 0;
+            if (runId !== previousRunId && (previousRunId || latestNamedRunTimestamp)) {
+                // Only the publisher's stored ID can break a same-ms tie.
+                if (!timestamp || timestamp < latestNamedRunTimestamp
+                    || (timestamp === latestNamedRunTimestamp && readStoredYuiGuidePcOverlayRunId() !== runId)) {
+                    return false;
+                }
+            }
+            latestNamedRunTimestamp = Math.max(latestNamedRunTimestamp, timestamp);
+            // Stop a duplicate relay before it can write this ID over a successor.
+            if (runId === previousRunId) return false;
+        }
         if (
             yuiGuidePcOverlayLifecycleEpoch === 0
             || rt.yuiGuidePcOverlayLifecycleClosed

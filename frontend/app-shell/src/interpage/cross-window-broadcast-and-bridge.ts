@@ -1322,8 +1322,8 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (!message || !message.action) {
             return false;
         }
-        if (rt.isYuiGuideLifecycleStartAction(message.action)) {
-            rt.openYuiGuidePcOverlayLifecycle(message);
+        if (rt.isYuiGuideLifecycleStartAction(message.action) && !rt.openYuiGuidePcOverlayLifecycle(message)) {
+            return true;
         }
         if (
             rt.yuiGuidePcOverlayLifecycleClosed

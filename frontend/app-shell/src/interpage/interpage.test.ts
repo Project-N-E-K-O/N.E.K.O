@@ -941,6 +941,51 @@ describe('interpage app-shell domain contract', () => {
     ]);
   });
 
+  it.each([false, true])('keeps the active lease when an older start arrives on the other transport (native=%s)', async relay => {
+    const { env, host, send, prepare, commands } = desktopTutorial();
+    const { localStorage } = env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    // Cover both a normal start and a cold chat that received the preparation first.
+    if (!relay) send('tutorial_lifecycle_started', 'current', !relay);
+    prepare('current', !relay);
+    await settle();
+    env.advanceTimersByTime(6000); // well past delivery deduplication
+    send('tutorial_lifecycle_started', 'old', relay, { timestamp: 99999 });
+    expect(localStorage.getItem(key)).not.toBe('old');
+    send('tutorial_lifecycle_started', 'old', relay, { timestamp: undefined });
+    send('tutorial_lifecycle_ended', 'old', !relay);
+    env.advanceTimersByTime(9000);
+    await settle();
+    expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-current');
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toHaveLength(0);
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-current' });
+
+    send('tutorial_lifecycle_started', 'next', !relay);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:prep-current' }]);
+  });
+
+  it('requires the published run ID to disambiguate a same-millisecond replacement', async () => {
+    const { env, send, prepare, commands } = desktopTutorial();
+    const { localStorage } = env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    const stamp = { timestamp: 100001 };
+    localStorage.setItem(key, 'current');
+    send('tutorial_lifecycle_started', 'current', false, stamp);
+    prepare('current');
+    await settle();
+    send('tutorial_lifecycle_started', 'old', true, stamp);
+    expect(commands.some(cmd => cmd.kind === 'release-lease')).toBe(false);
+    localStorage.setItem(key, 'next');
+    // A second transport may replay the old start just as the publisher switches.
+    send('tutorial_lifecycle_started', 'current', true, stamp);
+    expect(localStorage.getItem(key)).toBe('next');
+    send('tutorial_lifecycle_started', 'next', true, stamp);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-current' });
+    expect(localStorage.getItem(key)).toBe('next');
+  });
+
   it.each([false, true])('stops the old retry but ignores a late unscoped end on the next guide (native=%s)', async relay => {
     const { env, host, prepare, commands, send } = desktopTutorial();
     const renew = vi.spyOn(host, 'renewLease').mockResolvedValueOnce({ accepted: false, error: 'busy' });

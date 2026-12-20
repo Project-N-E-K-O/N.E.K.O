@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const repoRoot = path.resolve(__dirname, '..');
 const preludePath = path.join(__dirname, 'tutorial/core/round-prelude-controller.js');
 const managerSource = fs.readFileSync(path.join(__dirname, 'tutorial/core/universal-manager.js'), 'utf8');
+const commonSource = fs.readFileSync(path.join(__dirname, 'tutorial/yui-guide/common.js'), 'utf8');
 
 test('round prelude controller exports reusable controller facade', () => {
     assert.ok(fs.existsSync(preludePath), 'tutorial/core/round-prelude-controller.js should exist');
@@ -363,6 +364,7 @@ async function checkCompactChatWithdrawal(restartAt) {
         }
     };
     const module = { exports: {} };
+    vm.runInNewContext(commonSource, { window });
     vm.runInNewContext(managerSource, { module, window, console, localStorage: window.localStorage,
         CustomEvent: class { constructor(type) { this.type = type; } },
         document: { body: { classList: { remove: name => classes.delete(name) } } } });
@@ -410,6 +412,10 @@ async function checkCompactChatWithdrawal(restartAt) {
     const ended = list => list.filter(msg => msg.action === 'yui_guide_tutorial_lifecycle_ended')
         .map(msg => msg.tutorialRunId);
     assert.deepEqual([ended(messages), ended(pet), ended(broadcast)], [['current'], ['current'], ['current']]);
+    for (const list of [messages, pet, broadcast]) {
+        const restores = list.filter(msg => msg.action === 'yui_guide_system_cursor_visibility' && !msg.hidden);
+        assert.deepEqual(restores.map(msg => msg.tutorialRunId), ['current']);
+    }
     assert.equal(storage.get('yuiGuidePcOverlayRunId'), restartAt ? 'successor' : undefined);
 }
 
@@ -419,6 +425,41 @@ for (const restartAt of ['before', 'during']) {
     test(`home teardown preserves a successor that claimed the shared run ID ${restartAt} cleanup`,
         () => checkCompactChatWithdrawal(restartAt));
 }
+
+test('a director keeps its own cursor run ID when the same manager starts another round', () => {
+    const messages = [];
+    let stored = 'first';
+    const window = {
+        localStorage: { getItem: () => stored },
+        appInterpage: { nekoBroadcastChannel: { postMessage: msg => messages.push(msg) } },
+        __YuiGuideDirector: {
+            extendDirector(methods) {
+                window.createYuiGuideDirector = options => ({ ...methods, options, tutorialManager: options.tutorialManager });
+            }
+        },
+        setTimeout() {}
+    };
+    const module = { exports: {} };
+    vm.runInNewContext(commonSource, { window });
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'tutorial/yui-guide/director/lifecycle.js'), 'utf8'),
+        { window, document: {} });
+    vm.runInNewContext(managerSource, { module, window, console });
+    const manager = Object.create(module.exports.UniversalTutorialManager.prototype);
+    manager.isYuiGuideEnabledForPage = () => true;
+    manager.getYuiGuidePageKey = () => 'home';
+    manager.relayYuiGuideTutorialLifecycleStarted('home', 'auto');
+    const director = manager.ensureYuiGuideDirector();
+    stored = 'next';
+    manager.syncPcSystemCursorHidden(true, 'tutorial-started');
+    manager.relayYuiGuideTutorialLifecycleStarted('home', 'auto');
+    director.revealSystemCursorTemporarily();
+    director.syncSystemCursorHidden(false, 'destroy');
+    manager.syncPcSystemCursorHidden(true, 'tutorial-started');
+    const cursor = messages.filter(msg => msg.action.startsWith('yui_guide_system_cursor_'));
+    assert.deepEqual(cursor.map(msg => [msg.hidden, msg.tutorialRunId]), [
+        [true, 'first'], [false, 'first'], [undefined, 'first'], [false, 'first'], [true, 'next']
+    ]);
+});
 
 test('late chat preparation cannot replace the restarted round snapshot', async (t) => {
     for (const completion of ['ack', 'timeout']) {

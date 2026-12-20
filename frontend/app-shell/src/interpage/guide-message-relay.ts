@@ -373,8 +373,8 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                     return;
                 }
 
-                if (rt.isYuiGuideLifecycleStartAction(message.action)) {
-                    rt.openYuiGuidePcOverlayLifecycle(message);
+                if (rt.isYuiGuideLifecycleStartAction(message.action) && !rt.openYuiGuidePcOverlayLifecycle(message)) {
+                    return;
                 }
                 if (
                     rt.yuiGuidePcOverlayLifecycleClosed
@@ -2029,12 +2029,13 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             // 同一请求可能同时经 BroadcastChannel 与原生 relay 到达；只保留一条准备/重试链。
             return true;
         } else {
+            // Cold /chat can receive the queued prepare before lifecycle_started.
+            if (message?.tutorialRunId && !rt.getYuiGuidePcOverlayLifecycleRunId()
+                && !rt.openYuiGuidePcOverlayLifecycle(message)) {
+                return false;
+            }
             rt.releaseYuiGuideCompactChatLease();
             yuiRelease = undefined;
-            if (message?.tutorialRunId && !rt.getYuiGuidePcOverlayLifecycleRunId()) {
-                // Cold /chat can receive the queued prepare before lifecycle_started.
-                rt.openYuiGuidePcOverlayLifecycle(message);
-            }
             rt.yuiGuideCompactChatPrepareRequestId = requestId;
             // host 尚未安装时无法读取折叠态；先清空旧请求快照，准备成功后再记录真实状态。
             rt.yuiGuideCompactChatPrepareWasCollapsed = false;

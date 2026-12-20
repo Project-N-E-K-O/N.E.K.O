@@ -970,6 +970,8 @@ class UniversalTutorialManager {
 
             const director = window.createYuiGuideDirector({
                 tutorialManager: this,
+                // A late director cleanup must keep its run even if this manager has restarted.
+                tutorialRunId: this._yuiGuideLifecycleRunId,
                 page: this.getYuiGuidePageKey(),
                 registry: this.getYuiGuideRegistry(),
                 homeInteractionApi: homeInteractionApi
@@ -1128,7 +1130,9 @@ class UniversalTutorialManager {
             window.YuiGuideCommon
             && typeof window.YuiGuideCommon.syncPcSystemCursorHidden === 'function'
         ) {
-            window.YuiGuideCommon.syncPcSystemCursorHidden(hidden === true, reason);
+            window.YuiGuideCommon.syncPcSystemCursorHidden(hidden === true, reason, {
+                tutorialRunId: this._yuiGuideLifecycleRunId
+            });
         }
     }
 
