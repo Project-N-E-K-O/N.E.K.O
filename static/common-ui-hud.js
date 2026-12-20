@@ -1818,7 +1818,7 @@ const HUD_NOTICE_KEPT = 4;
 const HUD_NOTICE_POPS = 3;
 const HUD_NOTICE_POPS_MS = 60000;
 const HUD_NOTICE_WAIT_MS = 600000;
-const HUD_NOTICE_HOLD_MAX_MS = 60000;   // 鼠标一直停着也最多留这么久（桌面壳里鼠标去了别的窗口，页面收不到它离开）
+const HUD_NOTICE_HOLD_MAX_MS = 60000;   // 鼠标一直停着也最多留这么久（桌面壳里鼠标去了别的窗口，页面收不到它离开）；看不到的时间不算
 const HUD_NOTICE_TICK_MS = 250;
 
 // 一句话要多久看得完：汉字、假名、谚文一个算一个，字母算小半个
@@ -1841,7 +1841,7 @@ window.AgentHUD.showNotice = function (source, text) {
     const list = this._notices;
     const notice = {
         key, kind, who: String(source.name || ''), text: said, at: Date.now(),
-        left: hudNoticeSayMs(said), rowLeft: this.TERMINAL_LINGER_MS, said: false, speaking: false, since: 0, next: null
+        left: hudNoticeSayMs(said), rowLeft: this.TERMINAL_LINGER_MS, said: false, speaking: false, out: 0, seen: 0, next: null
     };
     const at = list.findIndex((n) => n.key === key);
     if (at < 0) list.push(notice);
@@ -1878,7 +1878,7 @@ window.AgentHUD._noticeTick = function () {
     const now = Date.now();
     const passed = Math.min(1000, Math.max(0, now - (this._noticeTickAt || now)));
     this._noticeTickAt = now;
-    let list = (this._notices || []).filter((n) => n.speaking || now - n.at < HUD_NOTICE_WAIT_MS);
+    let list = (this._notices || []).filter((n) => now - (n.speaking ? n.seen : n.at) < HUD_NOTICE_WAIT_MS);
     if (!isAgentTaskHudVisiblePreferenceEnabled()) list = [];
     if (list.length && (!this._view || !document.getElementById('agent-task-hud'))) this.createAgentTaskHUD();
     const view = this._view;
@@ -1907,8 +1907,10 @@ window.AgentHUD._noticeTick = function () {
             list = list.filter((n) => !n.said);   // 展开着时已经看过的，收起后不再说一遍
             const talking = list.find((n) => n.speaking);
             if (talking) {
+                talking.seen = now;
+                talking.out += passed;
                 if (counts && view.isSaying(hudNoticeId(talking))) talking.left -= passed;
-                if (talking.left <= 0 || now - talking.since > HUD_NOTICE_HOLD_MAX_MS) {
+                if (talking.left <= 0 || talking.out > HUD_NOTICE_HOLD_MAX_MS) {
                     list = list.filter((n) => n !== talking).concat(talking.next ? [talking.next] : []);
                 }
             }
@@ -1916,7 +1918,8 @@ window.AgentHUD._noticeTick = function () {
                 const turn = list.find((n) => (pops.get(n.key) || []).length < HUD_NOTICE_POPS);
                 if (turn) {
                     turn.speaking = true;
-                    turn.since = now;
+                    turn.out = 0;
+                    turn.seen = now;
                     pops.set(turn.key, (pops.get(turn.key) || []).concat(now));
                 }
             }

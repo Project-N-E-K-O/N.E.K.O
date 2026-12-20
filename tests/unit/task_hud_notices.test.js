@@ -247,6 +247,30 @@ test('while the HUD is put away for now it waits, says when it was, and is given
     assert.equal(hud._notices.length, 0);
 });
 
+test('put away half way through: the rest is said when the HUD is back, unless that took ten minutes', () => {
+    for (const away of ['tab', 'cat']) {
+        const { hud, view, document, pass, said } = load();
+        const show = (on) => { if (away === 'tab') document.hidden = !on; else hud._hudAllowed = on; };
+        hud.showNotice(DISK, '磁盘快满了');
+        pass(1000);
+        show(false);
+        pass(120000);
+        show(true);
+        pass(2000);
+        assert.deepEqual(said(), ['磁盘快满了'], away);
+        assert.notEqual(view.tasks[0].when, '');
+        pass(1250);
+        assert.deepEqual(said(), [], away);
+        hud.showNotice(DISK, '又满了');
+        pass(1000);
+        show(false);
+        pass(600000);
+        show(true);
+        pass(250);
+        assert.deepEqual(said(), [], away);
+    }
+});
+
 test('the native chat window leaves it to the pet window', () => {
     const { hud, view } = load({ bodyClass: ['electron-chat-window', 'neko-electron-runtime'] });
     assert.equal(hud.showNotice(WEATHER, '今晚有大风'), false);
