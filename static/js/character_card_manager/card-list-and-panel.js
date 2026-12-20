@@ -1309,6 +1309,12 @@ function buildCreatedCatgirlPanelActions(name, rawData) {
     return actions;
 }
 
+function isTemporaryCatgirlTargetUnavailable(status, result) {
+    // 404 can mean the checked route is missing. Never fall back to a
+    // name-only mutation. A temporary conflict such as VISIT_DATA_BUSY can retry.
+    return status === 404 || (status === 409 && result?.error_code === 'character_delete_target_changed');
+}
+
 async function rollbackAutoCreatedCatgirl(form, { only, except } = {}) {
     const pending = form?._temporaryCatgirls;
     if (!pending?.size) return;
@@ -1316,7 +1322,7 @@ async function rollbackAutoCreatedCatgirl(form, { only, except } = {}) {
     // 每一笔创建都有自己的 UID 和模型窗口。改名只会切断当前绑定，不丢弃旧回执。
     for (const receipt of [...pending].reverse()) {
         if (receipt === except || (only && receipt !== only) || receipt.deleting
-                || receipt.saveUnconfirmed || receipt.targetChanged) continue;
+                || receipt.saveUnconfirmed || receipt.targetUnavailable) continue;
         if (receipt.popup) observeTemporaryModelManager(form, receipt, receipt.popup);
         if (!pending.has(receipt)) continue;
         if (receipt.popup) {
@@ -1329,8 +1335,8 @@ async function rollbackAutoCreatedCatgirl(form, { only, except } = {}) {
         receipt.deleting = true;
         try {
             const resp = await requestCatgirlDeletion(name, expected, 'rollback');
-            if (resp.status === 404 || resp.status === 409) receipt.targetChanged = true;
             const result = await resp.json().catch(() => null);
+            if (isTemporaryCatgirlTargetUnavailable(resp.status, result)) receipt.targetUnavailable = true;
             if (!resp.ok || result?.success !== true) {
                 console.warn('[角色面板] 回滚临时角色失败:', name, result?.error || resp.statusText);
                 continue;

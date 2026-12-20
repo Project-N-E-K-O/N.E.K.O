@@ -2820,7 +2820,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         const effectiveIsNew = isNew && !temporary;
         let url = '/api/characters/catgirl';
         if (temporary) {
-            if (temporary.deleting || temporary.targetChanged || !catgirlDeleteIdentity({ character_uid: temporary.uid })) {
+            if (temporary.deleting || temporary.targetUnavailable || !catgirlDeleteIdentity({ character_uid: temporary.uid })) {
                 showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
                 return false;
             }
@@ -2841,22 +2841,22 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         });
 
         if (!response.ok) {
-            if (temporary && (response.status === 404 || response.status === 409)) {
-                temporary.targetChanged = true;
+            const errorText = await response.text();
+            let errorJson;
+            try {
+                errorJson = JSON.parse(errorText);
+            } catch (e) { /* keep the original text */ }
+            if (temporary && isTemporaryCatgirlTargetUnavailable(response.status, errorJson)) {
+                temporary.targetUnavailable = true;
                 showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
                 return false;
             }
-            const errorText = await response.text();
-            let errorMessage = errorText;
-            try {
-                const errorJson = JSON.parse(errorText);
-                if (errorJson.error) errorMessage = errorJson.error;
-                // Only an explicit pre-write rejection resolves this attempt.
-                // It cannot resolve an earlier PUT whose response was lost.
-                if (temporary && !earlierSaveUncertain && response.status === 400 && errorJson.success === false) {
-                    temporary.saveUnconfirmed = false;
-                }
-            } catch (e) { /* keep original */ }
+            // Only an explicit pre-write rejection resolves this attempt.
+            // It cannot resolve an earlier PUT whose response was lost.
+            if (temporary && !earlierSaveUncertain && response.status === 400 && errorJson?.success === false) {
+                temporary.saveUnconfirmed = false;
+            }
+            const errorMessage = errorJson?.error || errorText;
             showMessage(window.t ? window.t('character.saveFailedWithError', { error: errorMessage }) : '保存失败: ' + errorMessage, 'error');
             return false;
         }
@@ -3675,7 +3675,11 @@ function catgirlDeleteIdentity(reserved) {
     const uid = reserved?.character_uid;
     if (typeof uid === 'string' && /^[0-9a-f]{32}$/.test(uid)) return { expected_character_uid: uid };
     const id = reserved?.character_id;
-    if (typeof id === 'string' && /^character_[0-9a-f]{32}$/.test(id)) return { expected_character_id: id };
+    const revision = reserved?.delete_revision;
+    if (typeof id === 'string' && /^character_[0-9a-f]{32}$/.test(id)
+            && typeof revision === 'string' && /^[0-9a-f]{64}$/.test(revision)) {
+        return { expected_character_id: id, expected_character_revision: revision };
+    }
     return null;
 }
 

@@ -16,6 +16,7 @@ from utils.config_manager import get_character_uid
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 BASE = "/api/characters/catgirl"
 DELETE = BASE + "/delete-checked"
+ORIGINAL_TRANSACTION = crud._delete_catgirl_transaction
 
 
 @pytest.fixture
@@ -157,6 +158,88 @@ async def test_checked_save_disables_rollback_and_never_writes_control_fields(li
         assert role["昵称"] == "Saved" and "expected_character_uid" not in role
         assert (await session.post(DELETE, json=receipt)).status_code == 409
         delete.assert_not_awaited()
+
+
+@pytest.mark.parametrize("different", [False, True])
+async def test_adopted_card_cannot_be_overwritten_with_a_stale_creation_receipt(lifecycle, different):
+    app, manager, _, _ = lifecycle
+    async with client(app) as creator, client(app) as editor:
+        first = await create(creator, "A")
+        await create(creator, "B")
+        await create(creator, "C")
+        body = {"档案名": "A"}
+        if different:
+            body["昵称"] = "Saved"
+        assert (await editor.put(BASE + "/A", json=body)).status_code == 200
+        before = await manager.aload_characters()
+        response = await creator.put(
+            BASE + "/A/profile/checked", params={"expected_character_uid": first["expected_character_uid"]},
+            json={"档案名": "A", "昵称": "Stale"},
+        )
+        assert response.status_code == 409
+        assert await manager.aload_characters() == before
+
+
+async def test_model_selection_protects_the_role_but_allows_completing_its_empty_profile(lifecycle):
+    app, manager, _, delete = lifecycle
+    async with client(app) as session:
+        receipt = await create(session, "A")
+        async with crud.character_config_mutation_lock:
+            roster = await manager.aload_characters()
+            role = roster["猫娘"]["A"]
+            profiles.protect_model_selection(role)
+            role["_reserved"]["avatar"] = {"model_type": "live3d"}
+            await manager.asave_characters(roster)
+        assert (await session.post(DELETE, json=receipt)).status_code == 409
+        delete.assert_not_awaited()
+        response = await session.put(
+            BASE + "/A/profile/checked", params={"expected_character_uid": receipt["expected_character_uid"]},
+            json={"昵称": "Completed"},
+        )
+        assert response.status_code == 200
+        current = (await manager.aload_characters())["猫娘"]["A"]
+        assert current["昵称"] == "Completed"
+        assert current["_reserved"]["avatar"]["model_type"] == "live3d"
+
+
+async def test_failed_numeric_preflight_can_retry_only_until_a_confirmed_delete(lifecycle, monkeypatch, tmp_path):
+    app, _, _, delete = lifecycle
+    monkeypatch.setattr(crud, "assert_cloudsave_writable", Mock())
+    monkeypatch.setattr(crud, "theater_root", lambda _: tmp_path)
+    monkeypatch.setattr(crud, "chat_avatar_directory", lambda _: tmp_path)
+    collect = AsyncMock(side_effect=OSError("archive busy"))
+    monkeypatch.setattr(crud, "collect_numeric_v2_character_purge", collect)
+    async with client(app) as session:
+        receipt = await create(session, "A")
+        delete.side_effect = ORIGINAL_TRANSACTION
+        failed = await session.post(DELETE, json=receipt)
+        assert failed.status_code == 500 and failed.json()["success"] is False
+        collect.assert_awaited_once()
+        def commit(_manager, characters, name):
+            crud._observe_character_delete_commit(characters["猫娘"][name])
+            return {"success": True}
+
+        delete.side_effect = commit
+        assert (await session.post(DELETE, json=receipt)).status_code == 200
+        # The transaction spy still leaves the same UID on disk.
+        assert (await session.post(DELETE, json=receipt)).status_code == 409
+        assert delete.await_count == 2
+
+
+async def test_committed_cancellation_cannot_rearm_placeholder_cleanup(lifecycle):
+    app, _, _, delete = lifecycle
+
+    def cancel_after_commit(_manager, characters, name):
+        crud._observe_character_delete_commit(characters["猫娘"][name])
+        raise asyncio.CancelledError
+
+    async with client(app) as session:
+        receipt = await create(session, "A")
+        delete.side_effect = cancel_after_commit
+        with pytest.raises(asyncio.CancelledError):
+            await crud._delete_catgirl_by_name("A", receipt["expected_character_uid"], rollback=True)
+        assert (await session.post(DELETE, json=receipt)).status_code == 409
+        delete.assert_awaited_once()
 
 
 async def test_checked_endpoint_never_falls_back_to_an_unconditional_request(lifecycle):

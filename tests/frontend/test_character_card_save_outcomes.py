@@ -9,6 +9,8 @@ from tests.frontend.test_stellar_chara_card import _mount_character_card_manager
 
 BASE = "/api/characters/catgirl"
 UID = "a" * 32
+TARGET_CHANGED = "character_delete_target_changed"
+VISIT_BUSY = "VISIT_DATA_BUSY"
 CHECKED = ("PUT", BASE + "/A/profile/checked", {"expected_character_uid": [UID]})
 ROLLBACK = ("POST", BASE + "/delete-checked", {"name": "A", "expected_character_uid": UID, "purpose": "rollback"})
 SAVE = "() => saveCatgirlFromPanel(window.testForm, null, true)"
@@ -16,6 +18,7 @@ SAVE = "() => saveCatgirlFromPanel(window.testForm, null, true)"
 
 def _open_temporary_card(page, *, saves=(), rollback=200, uid=UID, delay_creation=False):
     replies = iter(saves)
+    rollbacks = iter(rollback if isinstance(rollback, tuple) else (rollback,))
     calls = []
 
     def respond(route):
@@ -33,11 +36,13 @@ def _open_temporary_card(page, *, saves=(), rollback=200, uid=UID, delay_creatio
             status = next(replies, 500)
         elif request.method == "DELETE" or url.path == BASE + "/delete-checked":
             calls.append((request.method, url.path, request.post_data_json if request.method == "POST" else None))
-            status = rollback
+            status = next(rollbacks, 500)
         else:
             return False
         if status == "offline":
             route.abort("failed")
+        elif status in (TARGET_CHANGED, VISIT_BUSY):
+            route.fulfill(status=409, json={"success": False, "error_code": status, "error": "synthetic"})
         elif status == "truncated":
             route.fulfill(status=200, content_type="application/json", body="{")
         else:
@@ -112,14 +117,40 @@ def test_a_later_validation_failure_cannot_disprove_an_earlier_commit(page: Page
     assert calls == ["create", CHECKED, CHECKED]
 
 
-@pytest.mark.parametrize("status", [404, 409, "offline"])
+@pytest.mark.parametrize("status", [404, TARGET_CHANGED, "offline"])
 def test_failed_rollback_can_neither_clone_nor_overwrite_a_replacement(page: Page, status):
-    calls = _open_temporary_card(page, saves=[409], rollback=status)
+    calls = _open_temporary_card(page, saves=[TARGET_CHANGED], rollback=status)
     page.evaluate("() => rollbackAutoCreatedCatgirl(window.testForm)")
     assert not page.evaluate(SAVE)
     assert not page.evaluate(SAVE)
     page.evaluate("() => closeCatgirlPanel()")
     assert calls == ["create", ROLLBACK] + ([CHECKED] if status == "offline" else [])
+
+
+@pytest.mark.parametrize("conflict", [VISIT_BUSY, 409])
+def test_non_identity_conflicts_allow_checked_retries_on_the_same_form(page: Page, conflict):
+    calls = _open_temporary_card(page, rollback=conflict, saves=[conflict, 200])
+    page.evaluate("() => rollbackAutoCreatedCatgirl(window.testForm)")
+    assert not page.evaluate(SAVE)
+    assert calls == ["create", ROLLBACK, CHECKED]
+    assert page.evaluate(SAVE)
+    page.evaluate("() => closeCatgirlPanel()")
+    assert calls == ["create", ROLLBACK, CHECKED, CHECKED]
+
+
+def test_visit_busy_keeps_the_receipt_eligible_for_retry_on_cancel(page: Page):
+    calls = _open_temporary_card(page, rollback=(VISIT_BUSY, 200))
+    page.evaluate("() => rollbackAutoCreatedCatgirl(window.testForm)")
+    page.evaluate("() => closeCatgirlPanel()")
+    assert calls == ["create", ROLLBACK, ROLLBACK]
+
+
+def test_missing_checked_save_route_never_falls_back_to_an_unchecked_write(page: Page):
+    calls = _open_temporary_card(page, saves=[404])
+    assert not page.evaluate(SAVE)
+    assert not page.evaluate(SAVE)
+    page.evaluate("() => closeCatgirlPanel()")
+    assert calls == ["create", CHECKED]
 
 
 def test_retry_after_transport_failure_targets_the_original_uid_even_after_editing_the_name(page: Page):
@@ -135,7 +166,7 @@ def test_retry_after_transport_failure_targets_the_original_uid_even_after_editi
 
 
 def test_save_during_rollback_waits_for_a_new_user_action(page: Page):
-    calls = _open_temporary_card(page, rollback=409)
+    calls = _open_temporary_card(page, rollback=TARGET_CHANGED)
     page.evaluate("""() => {
         const send = window.fetch;
         window.fetch = async (url, options) => {

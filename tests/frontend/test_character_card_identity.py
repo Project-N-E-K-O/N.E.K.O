@@ -122,10 +122,10 @@ def test_legacy_namesake_never_operates_on_saved_card(page: Page):
         ("card", "清夏", {"character_uid": "a" * 32, "character_id": "character_" + "1" * 32},
          {"expected_character_uid": "a" * 32}),
         ("list", "旧/角色", {"character_uid": "b" * 32}, {"expected_character_uid": "b" * 32}),
-        ("panel", "星野", {"character_id": "character_" + "2" * 32},
-         {"expected_character_id": "character_" + "2" * 32}),
-        ("rebuilt", "新建..卡", {"character_uid": "malformed", "character_id": "character_" + "3" * 32},
-         {"expected_character_id": "character_" + "3" * 32}),
+        ("panel", "星野", {"character_id": "character_" + "2" * 32, "delete_revision": "a" * 64},
+         {"expected_character_id": "character_" + "2" * 32, "expected_character_revision": "a" * 64}),
+        ("rebuilt", "新建..卡", {"character_uid": "malformed", "character_id": "character_" + "3" * 32, "delete_revision": "c" * 64},
+         {"expected_character_id": "character_" + "3" * 32, "expected_character_revision": "c" * 64}),
     ],
 )
 def test_delete_uses_identity_seen_before_confirmation(page: Page, view, name, reserved, expected):
