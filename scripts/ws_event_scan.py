@@ -35,7 +35,13 @@ class _ListBranch:
 
 
 _Bindings = dict[ast.arg, ast.expr]
-_ListEdit = ast.Call | ast.Dict | ast.Subscript | _ListBranch
+_Mutation = ast.Call | ast.Dict | ast.Subscript | ast.AugAssign
+_ListEdit = _Mutation | _ListBranch
+_LIST_METHODS = {"append", "clear", "extend", "insert", "pop", "remove", "reverse", "sort"}
+_LIST_READERS = {
+    "all", "any", "bool", "enumerate", "frozenset", "iter", "len", "list", "max", "min",
+    "print", "repr", "reversed", "set", "sorted", "str", "tuple", "zip",
+}
 _Arguments = tuple[tuple[ast.arg, ast.expr], ...]
 _Row = tuple[ast.expr, _Arguments]
 _Slots = tuple[frozenset[_Row], ...]
@@ -169,6 +175,7 @@ class _Flow(ast.NodeVisitor):
         self.sources: dict[ast.AST, list[ast.AST]] = {}
         self.updates: dict[ast.AST, list[ast.expr]] = defaultdict(list)
         self.list_edits: dict[ast.List, list[_ListEdit]] = defaultdict(list)
+        self.mutated_args: set[ast.arg] = set()
         self.branch_offsets: list[dict[ast.List, int]] = []
         self.break_targets: list[tuple[str, list[ast.AST]]] = []
         self.loop_values: dict[ast.AST, list[ast.AST]] = {}
@@ -305,7 +312,11 @@ class _Flow(ast.NodeVisitor):
             else:
                 self.env[name] = choices
 
-    def _record_list_edit(self, batch: ast.List, edit: _ListEdit) -> None:
+    def _record_list_edit(self, batch: ast.AST, edit: _ListEdit) -> None:
+        if isinstance(batch, ast.arg):
+            self.mutated_args.add(batch)
+        if not isinstance(batch, ast.List):
+            return
         edits = self.list_edits[batch]
         if self.branch_offsets:
             self.branch_offsets[-1].setdefault(batch, len(edits))
@@ -423,10 +434,9 @@ class _Flow(ast.NodeVisitor):
             self.visit(target.value)
             self.visit(target.slice)
             patch = ast.copy_location(ast.Dict(keys=[target.slice], values=[value]), target)
-            for origin in self._selected_origins(target.value):
-                if isinstance(origin, ast.List):
-                    self._record_list_edit(origin, patch)
-                else:
+            for origin in self._selected_origins(target.value, patch=True):
+                self._record_list_edit(origin, patch)
+                if not isinstance(origin, ast.List):
                     self.updates[origin].append(patch)
         elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
             for part, source in zip(target.elts, value.elts):
@@ -439,8 +449,7 @@ class _Flow(ast.NodeVisitor):
                 self.env.pop(target.id, None)
             elif isinstance(target, ast.Subscript):
                 for origin in self.origins(target.value):
-                    if isinstance(origin, ast.List):
-                        self._record_list_edit(origin, target)
+                    self._record_list_edit(origin, target)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.visit(node.value)
@@ -455,7 +464,12 @@ class _Flow(ast.NodeVisitor):
     visit_NamedExpr = visit_AnnAssign
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        if isinstance(node.op, ast.BitOr) and isinstance(node.target, ast.Name):
+        if isinstance(node.op, (ast.Add, ast.Mult)):
+            self.visit(node.value)
+            for original in self.env.get(_binding(node.target), ()):
+                for origin in self.origins(original):
+                    self._record_list_edit(origin, node)
+        elif isinstance(node.op, ast.BitOr) and isinstance(node.target, ast.Name):
             self.visit(node.value)
             for original in self.env.get(node.target.id, []):
                 for origin in self.origins(original):
@@ -465,13 +479,35 @@ class _Flow(ast.NodeVisitor):
         self.comparisons.append((self.function.name if self.function else "", node))
         self.generic_visit(node)
 
+    def _list_reader(self, call: ast.Call) -> bool:
+        name = _name(call.func)
+        if name in _SINKS or name in {"dumps", "_dumps", "copy", "deepcopy", "serialize"}:
+            return True
+        if not isinstance(call.func, ast.Name):
+            return False
+        # A loop immediately following a local helper is visited before
+        # link_calls. Use the completed definition if already available.
+        functions = self.functions.get(name, ())
+        if len(functions) == 1 and functions[0] is not self.function:
+            args = functions[0].args
+            return not (args.vararg or args.kwarg) and self.mutated_args.isdisjoint(
+                (*args.posonlyargs, *args.args, *args.kwonlyargs)
+            )
+        return name in _LIST_READERS
+
     def visit_Call(self, node: ast.Call) -> None:
         self.generic_visit(node)
         self.calls.append(node)
-        if isinstance(node.func, ast.Attribute) and node.func.attr in {"append", "extend", "clear", "pop", "reverse"}:
+        if isinstance(node.func, ast.Attribute) and node.func.attr in _LIST_METHODS:
             for origin in self.origins(node.func.value):
-                if isinstance(origin, ast.List):
-                    self._record_list_edit(origin, node)
+                self._record_list_edit(origin, node)
+        elif not self._list_reader(node):
+            # Passing the list itself can change its contents. Reading an
+            # element, spreading values or passing a copy cannot reorder it.
+            for value in (*node.args, *(kw.value for kw in node.keywords)):
+                if isinstance(value, (ast.Name, ast.Attribute)):
+                    for origin in self.origins(value):
+                        self._record_list_edit(origin, node)
         if isinstance(node.func, ast.Attribute) and node.func.attr in {"update", "setdefault"}:
             patches = list(node.args)
             if node.func.attr == "setdefault":
@@ -480,7 +516,7 @@ class _Flow(ast.NodeVisitor):
                 patches = [ast.Dict(keys=[node.args[0]], values=[node.args[1]], lineno=node.lineno)]
             elif node.keywords:
                 patches.append(_keyword_dict(node))
-            for origin in self._selected_origins(node.func.value):
+            for origin in self._selected_origins(node.func.value, patch=True):
                 self.updates[origin].extend(patches)
 
     def link_calls(self) -> None:
@@ -614,11 +650,16 @@ class _Flow(ast.NodeVisitor):
             if payload is not None:
                 yield protocol, payload
 
-    def _selected_origins(self, target: ast.AST, bindings=None) -> Iterator[ast.AST]:
+    def _selected_origins(self, target: ast.AST, bindings=None, *, patch=False) -> Iterator[ast.AST]:
         # A selected mapping owns its patches. A selected string can be the tag.
         for origin in self.origins(target, bindings=bindings):
             if isinstance(origin, (ast.For, ast.Subscript)):
-                members = list(self._selected_items(origin, bindings))
+                # A write through an unknown index can supply keys to any
+                # candidate. A read still needs a provable slot.
+                if patch and isinstance(origin, ast.Subscript) and self._index(origin.slice, bindings) is None:
+                    members = list(self._batch_items(origin.value, origin, bindings=bindings))
+                else:
+                    members = list(self._selected_items(origin, bindings))
                 if members:
                     for member, _, active in members:
                         yield from self.origins(member, bindings=active)
@@ -705,8 +746,14 @@ class _Flow(ast.NodeVisitor):
 
         def apply(edits: list[_ListEdit], batches: _Batches) -> _Batches:
             for edit in edits:
-                position = edit.statement if isinstance(edit, _ListBranch) else edit
-                if (position.lineno, position.col_offset) >= (at.lineno, at.col_offset):
+                if isinstance(edit, _ListBranch):
+                    position = (edit.statement.lineno, edit.statement.col_offset)
+                else:
+                    # Calls and assignments see the old list while evaluating
+                    # their arguments or their right-hand side.
+                    end = edit.values[0] if isinstance(edit, ast.Dict) else edit
+                    position = (end.end_lineno, end.end_col_offset)
+                if position >= (at.lineno, at.col_offset):
                     continue
                 if isinstance(edit, _ListBranch):
                     branch = edit.statement
@@ -729,21 +776,59 @@ class _Flow(ast.NodeVisitor):
         cache[key] = apply(self.list_edits[batch], initial)
         return cache[key]
 
-    def _apply_edit(self, edit: ast.Call | ast.Dict | ast.Subscript, batches: _Batches,
+    def _apply_edit(self, edit: _Mutation, batches: _Batches,
                     bindings, ancestors: frozenset[ast.AST],
                     cache: _SnapshotCache) -> _Batches:
         result: _Batches = {}
-        if isinstance(edit, ast.Call):
-            operation = _name(edit.func)
+        if isinstance(edit, (ast.Call, ast.AugAssign)):
+            if isinstance(edit, ast.AugAssign):
+                if isinstance(edit.op, ast.Mult):
+                    count = self._index(edit.value, bindings)
+                    if count is not None and count <= 0:
+                        return {0: ()}
+                    for width, slots in batches.items():
+                        if width == 0:
+                            result[0] = ()
+                        elif width and count and width * count <= _MAX_BATCH_SLOTS:
+                            _add_batch(result, slots * count)
+                        else:
+                            _add_batch(result, slots, fixed=False)
+                    return result
+                operation, args = "extend", [edit.value]
+            else:
+                operation = edit.func.attr if isinstance(edit.func, ast.Attribute) else ""
+                args = edit.args
+                if operation not in _LIST_METHODS:
+                    # Do not lose precision after a known read-only helper.
+                    params = self.arguments.get(edit)
+                    if params and self.mutated_args.isdisjoint(params):
+                        return batches
+                    return {None: (frozenset(_members(batches)),)}
             if operation == "clear":
                 return {0: ()}
             if operation == "reverse":
                 return {width: slots[::-1] for width, slots in batches.items()}
+            if operation in {"sort", "remove"}:
+                if batches.keys() == {0} or (operation == "sort" and batches.keys() <= {0, 1}):
+                    return batches
+                return {None: (frozenset(_members(batches)),)}
+            if operation == "insert" and len(args) == 2:
+                slot = self._index(args[0], bindings)
+                addition = (_slot(bindings, args[1]),)
+                for width, slots in batches.items():
+                    if width == 0:
+                        _add_batch(result, addition)
+                    elif width is None or slot is None:
+                        _add_batch(result, slots + addition, fixed=False)
+                    else:
+                        index = max(0, width + slot) if slot < 0 else min(slot, width)
+                        _add_batch(result, slots[:index] + addition + slots[index:])
+                return result
             if operation in {"append", "extend"}:
                 if operation == "append":
-                    extra = {len(edit.args): tuple(_slot(bindings, item) for item in edit.args)}
+                    extra = {len(args): tuple(_slot(bindings, item) for item in args)}
                 else:
-                    sources = list(self._batch_sources(edit.args[0], edit, bindings)) if edit.args else []
+                    sources = list(self._batch_sources(args[0], edit, bindings)) if args else []
                     if len(sources) == 1:
                         source, site, active = sources[0]
                         extra = self._list_snapshot(source, site or edit, active, ancestors, cache)
@@ -753,15 +838,18 @@ class _Flow(ast.NodeVisitor):
                     for added, values in extra.items():
                         _add_batch(result, slots + values, fixed=width is not None and added is not None)
                 return result
-            slot = self._index(edit.args[0], bindings) if edit.args else -1  # pop
+            slot = self._index(args[0], bindings) if args else -1  # pop
         else:
             slot = self._index(edit.slice if isinstance(edit, ast.Subscript) else edit.keys[0], bindings)
+        replacement = (_slot(bindings, *edit.values),) if isinstance(edit, ast.Dict) else ()
         for width, slots in batches.items():
-            if width is None or slot is None or not -width <= slot < width:
+            if width is None or slot is None:
+                _add_batch(result, slots + replacement, fixed=False)
+                continue
+            if not -width <= slot < width:
                 _add_batch(result, (), fixed=False)
                 continue
             index = slot % width
-            replacement = (_slot(bindings, *edit.values),) if isinstance(edit, ast.Dict) else ()
             _add_batch(result, slots[:index] + replacement + slots[index + 1:])
         return result
 

@@ -208,6 +208,152 @@ def test_batch_updates_to_a_selected_mapping_count_before_delivery(patch):
     assert "WS_FIELDS audio_chunk missing speech_id" in validate_event(REGISTRY, SOURCE, missing)
 
 
+@pytest.mark.parametrize("fill", [
+    "rows.insert(0, row)",
+    "rows += [row]",
+    "populate(rows)",
+    "populate_named(target=rows)",
+])
+def test_list_may_be_filled_before_a_loop_with_an_independent_frame(fill):
+    events = _events(f"""
+        def populate(items):
+            items.append(row)
+        rows = []
+        {fill}
+        for r in rows:
+            ws.send_json({{"type": "bad_in_body"}})
+    """)
+    (event,) = events
+    assert "WS_UNKNOWN_TYPE WsEventType.bad_in_body" in validate_event(REGISTRY, SOURCE, event)
+
+
+def test_reading_or_serializing_a_list_preserves_fixed_slots_and_empty_loops():
+    events = _events("""
+        def emit(rows):
+            for frame in rows:
+                ws.send_json(frame)
+        empty = []
+        emit(empty)
+        for unused in empty:
+            ws.send_json({"type": "unreachable"})
+        frames = [{"type": "audio_chunk"}]
+        encoded = json.dumps(frames)
+        reorder(copy.copy(frames))
+        ws.send_json(frames)
+        ws.send_json(frames[0])
+    """)
+    (event,) = events
+    assert "WS_FIELDS audio_chunk missing speech_id" in validate_event(REGISTRY, SOURCE, event)
+
+
+def test_uncertain_positions_keep_later_writes_and_bound_large_repetitions():
+    events = _events("""
+        frames = [{"type": "pong"}, {"type": "pong"}]
+        reorder(frames)
+        frames[0] = {"type": "after_reorder"}
+        for row in frames:
+            ws.send_json(row)
+        batch = []
+        batch.insert(i, {"type": "only_item"})
+        batch.sort(key=rank)
+        ws.send_json(batch[0])
+        repeated = [{"type": "repeated"}]
+        repeated *= 999999999999999999999
+        for row in repeated:
+            ws.send_json(row)
+    """)
+    assert {event.name for event in events} == {"pong", "after_reorder", "only_item", "repeated"}
+
+
+def test_insert_and_in_place_extension_update_the_selected_slot():
+    events = _events("""
+        frames = [{"type": "audio_chunk"}]
+        alias = frames
+        alias.insert(0, {"type": "pong"})
+        ws.send_json(frames[0])
+        frames += [{"type": "new_wire_value"}]
+        ws.send_json(frames[-1])
+        frames *= 0
+        for unused in frames:
+            ws.send_json({"type": "never_sent"})
+    """)
+    assert {e.name for e in events} == {"pong", "new_wire_value"}
+
+
+@pytest.mark.parametrize("edit", [
+    "frames.remove(frames[0])",
+    "frames.sort(key=rank)",
+    "reorder(frames)",
+    "transport.reorder(batch=frames)",
+    "frames *= repeat_count",
+])
+def test_opaque_list_changes_do_not_presume_a_fixed_index(edit):
+    events = _events(f"""
+        frames = [{{"type": "audio_chunk"}}, {{"type": "pong"}}]
+        {edit}
+        ws.send_json(frames[0])
+        frames.clear()
+        frames.append({{"type": "restored"}})
+        ws.send_json(frames[0])
+    """)
+    assert {event.name for event in events} == {"restored"}
+
+
+def test_unknown_order_retains_loop_members_and_readers_keep_known_slots():
+    events = _events("""
+        frames = [{"type": "unknown_before_sort"}, {"type": "pong"}]
+        count = len(frames)
+        view = sorted(frames, key=rank)
+        ws.send_json(frames[1])
+        frames.sort(key=rank)
+        for frame in frames:
+            ws.send_json(frame)
+        check = [{"type": "audio_chunk"}]
+        inspect = tuple(check)
+        ws.send_json(check[0])
+    """)
+    assert {event.name for event in events} == {"unknown_before_sort", "pong", "audio_chunk"}
+
+
+@pytest.mark.parametrize("patch", [
+    "frames[i]['speech_id'] = value",
+    "frames[i].update(speech_id=value)",
+])
+def test_dynamic_mapping_patch_can_supply_a_field_without_hiding_the_type(patch):
+    source = 'frames = [{"type": "audio_chunk"}]\n' + patch + '\nws.send_json(frames[0])'
+    (event,) = _events(source)
+    assert event.name == "audio_chunk"
+    assert validate_event(REGISTRY, SOURCE, event) is None
+    (missing,) = _events(source.replace("speech_id", "other_key"))
+    assert "WS_FIELDS audio_chunk missing speech_id" in validate_event(REGISTRY, SOURCE, missing)
+
+
+def test_list_assignment_reads_the_previous_member_on_its_right_hand_side():
+    events = _events("""
+        frames = [{"type": "new_wire_value"}]
+        frames[0] = dict(frames[0], extra=1)
+        ws.send_json(frames[0])
+    """)
+    assert {event.name for event in events} == {"new_wire_value"}
+
+
+def test_batch_factory_defined_later_uses_the_return_as_the_cutoff():
+    events = _events("""
+        def publish():
+            for frame in build():
+                ws.send_json(frame)
+
+        def build():
+            rows = [{"type": "stale"}]
+            rows[0] = {"type": "pong"}
+            rows.append({"type": "new_wire_value"})
+            return rows
+
+        publish()
+    """)
+    assert {event.name for event in events} == {"pong", "new_wire_value"}
+
+
 def test_batch_membership_follows_edits_and_stops_at_the_selection():
     events = _events("""
         batch = [{"type": "removed"}]
