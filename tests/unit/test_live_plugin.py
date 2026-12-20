@@ -25,7 +25,10 @@ def test_model_limits_and_no_keyword_gate():
 
     oversized = candidate()
     oversized.description = "a " * 6000
-    tools, prompt = live_plugin._shortlist("totally unrelated", [oversized] + [candidate(str(i)) for i in range(30)])
+    tools, prompt = live_plugin._shortlist(
+        "totally unrelated", [oversized] + [candidate(str(i)) for i in range(30)],
+        input_budget=live_plugin.PLUGIN_INPUT_MAX_TOKENS,
+    )
     assert len(tools) == 8 and oversized not in tools
     assert count_tokens(prompt) + count_tokens(live_plugin._INSTRUCTIONS) <= 1500
     assert live_plugin._decode('{"index":0,"arguments":{"title":"a"}}', tools)[0] is tools[0]
@@ -59,6 +62,11 @@ async def test_one_model_call_at_most_and_quota(monkeypatch, allow):
     llm.ainvoke.return_value = SimpleNamespace(content='{"index":0,"arguments":{"title":"test"}}')
     factory = AsyncMock(return_value=llm)
     monkeypatch.setattr(llm_client, "create_chat_llm_async", factory)
+    # An oversized request cannot become a partial command or consume quota.
+    assert await live_plugin._select("a " * 3000, [candidate()], lambda: True) is None
+    manager.aget_model_api_config.assert_not_awaited()
+    manager.aconsume_agent_daily_quota.assert_not_awaited()
+    factory.assert_not_called()
     result = await live_plugin._select("note", [candidate()], lambda: True)
     assert (result is not None) == allow
     assert llm.ainvoke.await_count == int(allow)

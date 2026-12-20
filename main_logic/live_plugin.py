@@ -11,7 +11,7 @@ from config.prompts.prompts_live_intent import PLUGIN_INSTRUCTIONS as _INSTRUCTI
 from main_logic.tool_calling import ToolCall
 
 MAX_TOOLS = 8
-INPUT_TOKENS = 1500
+PLUGIN_INPUT_MAX_TOKENS = 1500
 OUTPUT_TOKENS = 300
 _ENVELOPE = 96
 
@@ -39,7 +39,7 @@ def _eligible(tool):
             and (tool.handler is not None or _binding(tool) is not None))
 
 
-def _shortlist(text, tools):
+def _shortlist(text, tools, *, input_budget):
     from utils.tokenize import count_tokens, truncate_to_tokens
 
     # Lexical overlap ranks candidates only. Unmatched names remain eligible.
@@ -54,13 +54,13 @@ def _shortlist(text, tools):
 
     selected = []
     data = {"request": text, "candidates": []}
-    available = INPUT_TOKENS - _ENVELOPE - count_tokens(_INSTRUCTIONS)
+    available = input_budget - _ENVELOPE - count_tokens(_INSTRUCTIONS)
     for tool in sorted(tools, key=rank, reverse=True):
         row = {"index": len(selected), "name": tool.name, "description": tool.description,
                "parameters": tool.parameters}
         data["candidates"].append(row)
         message = _json(data)
-        if len(message) > INPUT_TOKENS * 6 or count_tokens(message) > available:
+        if len(message) > input_budget * 6 or count_tokens(message) > available:
             data["candidates"].pop()
             continue
         selected.append(tool)
@@ -123,7 +123,9 @@ async def _select(text, tools, current):
     from utils.config_manager import get_config_manager
     from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
 
-    selected, message = await asyncio.to_thread(_shortlist, text, tools)
+    selected, message = await asyncio.to_thread(
+        _shortlist, text, tools, input_budget=PLUGIN_INPUT_MAX_TOKENS,
+    )
     if not selected or not current() or os.getenv("NEKO_OFFLINE_REVIEW") == "1":
         return None
     manager = get_config_manager(migrate=False)
