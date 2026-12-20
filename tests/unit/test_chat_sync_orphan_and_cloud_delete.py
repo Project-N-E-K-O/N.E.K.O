@@ -15,6 +15,7 @@ import pytest
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
 from tests.unit.test_character_profile_sync import (
     DOMAIN,
+    EnteredLock,
     OTHER_OWNER,
     OWNER,
     ProfileService,
@@ -243,6 +244,63 @@ async def test_orphan_migration_is_idempotent_and_skips_unfinished_imports(tmp_p
         assert await runtime.migrate_orphan_bindings() == 0
         assert runtime.state.binding(UID) == tombstoned
     finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete_status", [200, 410, 503])
+async def test_retirement_cannot_consume_inflight_cloud_delete_intent(tmp_path, config, delete_status):
+    """A concurrent retirement may observe 410 before DELETE delivers its receipt."""
+    runtime, service, _ = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    runtime.profiles.adapter.delete = AsyncMock(return_value=True)
+    waiting = EnteredLock(runtime.profiles.lock)
+    runtime.profiles.lock = waiting
+    retirement = None
+
+    async def before_receipt(request):
+        nonlocal retirement
+        if request.method != "DELETE":
+            return
+        service.profile_status = 410
+        service.profile_body = {"detail": "character_deleted"}
+        waiting.entered.clear()
+        retirement = asyncio.create_task(runtime.reconcile_deleted_characters())
+        blocked = asyncio.create_task(waiting.entered.wait())
+        try:
+            # Release the receipt only when retirement is waiting for the profile
+            # lock or has already finished, without relying on scheduling delays.
+            done, _ = await asyncio.wait({retirement, blocked}, return_when=asyncio.FIRST_COMPLETED, timeout=10)
+            assert done
+        finally:
+            blocked.cancel()
+            await asyncio.gather(blocked, return_exceptions=True)
+
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        config.data["猫娘"].pop("Synthetic")
+        assert await runtime.on_character_deleted(UID)
+        service.delete_status = delete_status
+        if delete_status == 410:
+            service.delete_body = {"detail": "character_deleted"}
+        service.on_request = before_receipt
+        if delete_status == 503:
+            with pytest.raises(ValueError) as error:
+                await runtime.profiles.delete_cloud_role(UID)
+            assert error.value.status_code == 503
+        else:
+            result = await runtime.profiles.delete_cloud_role(UID)
+            assert result == {"characterSyncId": UID, "deleted": True}
+        await asyncio.wait_for(retirement, 10)
+        assert len(service.delete_calls) == 1
+        assert runtime.profiles.adapter.delete.await_count == (1 if delete_status == 503 else 0)
+        assert runtime.state.binding(UID) is None
+        with closing(runtime.state._connect()) as conn:
+            assert conn.execute("SELECT count(*) FROM sync_cloud_deletions").fetchone()[0] == 0
+    finally:
+        if retirement is not None:
+            await asyncio.gather(retirement, return_exceptions=True)
         await runtime.close()
 
 

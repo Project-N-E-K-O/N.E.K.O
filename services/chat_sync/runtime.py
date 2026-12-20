@@ -1522,21 +1522,22 @@ class DesktopChatSyncRuntime:
                     if not error.character_deleted:
                         raise
                 confirmed_410 = True
-                await self._same_session(fingerprint)
-                paused = await asyncio.to_thread(self._pause_retired_character, binding, fingerprint, epoch)
-                if paused is None:
-                    await asyncio.to_thread(self.scheduler.success, domain, "retirement")
-                    continue
-
-                async def active():
+                # DELETE owns this lock until its receipt and local purge finish.
+                # Recheck the original binding after waiting: the foreground
+                # operation may already have removed it or installed a new one.
+                async with self.profiles.lock:
                     await self._same_session(fingerprint)
-                    await asyncio.to_thread(self.writer.require_epoch, epoch)
-                    if self._closing or await asyncio.to_thread(self.state.binding, uid) != paused:
-                        raise ValueError("chat_sync_binding_changed")
+                    paused = await to_thread_through_cancellation(self._pause_retired_character, binding, fingerprint, epoch)
+                    if paused is not None:
+                        async def active():
+                            await self._same_session(fingerprint)
+                            await asyncio.to_thread(self.writer.require_epoch, epoch)
+                            if self._closing or await asyncio.to_thread(self.state.binding, uid) != paused:
+                                raise ValueError("chat_sync_binding_changed")
 
-                if await self.profiles.adapter.delete(uid, active):
-                    await active()
-                    await asyncio.to_thread(self._purge_retired_character, paused, fingerprint, epoch)
+                        if await self.profiles.adapter.delete(uid, active):
+                            await active()
+                            await to_thread_through_cancellation(self._purge_retired_character, paused, fingerprint, epoch)
                 await asyncio.to_thread(self.scheduler.success, domain, "retirement")
             except (ValueError, OSError, sqlite3.Error) as error:
                 # The remote fence survives failures; an interrupted local purge retries.
