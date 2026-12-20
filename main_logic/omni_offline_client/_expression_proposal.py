@@ -23,6 +23,8 @@ from collections.abc import Callable
 from main_logic.role_runtime.expression import _LIVE_BYTES
 from main_logic.role_runtime.settings import proposals_enabled as _enabled
 
+from ._reply_lines import ReplyLineScreen
+
 # A single decoded code point cannot be split across str chunks. Also quarantine
 # mistaken copies of the escape notation; those never count as consent.
 _PRIVATE = re.compile(r"[\ue000-\uf8ff]|(?:\\{1,2}u(?:0000)?|u\+)(?:e[0-9a-f]{3}|f[0-8][0-9a-f]{2})", re.I)
@@ -45,13 +47,16 @@ class ExpressionProposal:
         self._tail = self._thought_tail = ""
         self._instruction = self._pending = ""
         self.redacted = self._finished = False
+        self._spacing = ReplyLineScreen()
+        self._prefix_remaining = 0
         self._digest = hashlib.sha256()
 
-    def claim(self) -> bool:
+    def claim(self, *, prefix_buffer_size: int = 0) -> bool:
         if self._claimed:
             self.invalidate()
             return False
         self._claimed = True
+        self._prefix_remaining = prefix_buffer_size
         return (_enabled() and type(self.marker) is str and len(self.marker) == 1
                 and "\ue000" <= self.marker <= "\uf8ff")
 
@@ -160,9 +165,14 @@ class ExpressionProposal:
         elif hold and len(hold.group()) > 1:
             self.invalidate()
             text = text[:hold.start()]
-        if text.strip():
+        # After the first visible chunk the name-prefix buffer keeps even
+        # trailing blanks until it fills or flushes. Count it without copying
+        # the reply. Never strip labels here: a rewritten reply must not match.
+        body = text if self._body and self._prefix_remaining > 0 else self._spacing.feed(text)
+        if body:
             self._body = True
-            self._digest.update(text.encode("utf-8", errors="replace"))
+            self._prefix_remaining -= len(body)
+            self._digest.update(body.encode("utf-8", errors="replace"))
         return text
 
     def end(self, reason, block=None) -> str:
