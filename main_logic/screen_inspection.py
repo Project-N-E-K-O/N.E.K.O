@@ -28,6 +28,7 @@ from uuid import uuid4
 from PIL import Image, UnidentifiedImageError
 
 from config.prompts.prompts_screen_inspection import ERRORS, text
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -232,12 +233,11 @@ async def _request(manager, operation, **kwargs):
     try:
         async with asyncio.timeout(CAPTURE_TIMEOUT):
             await websocket.send_json(
-                {
-                    "type": "request_screen_inspection",
-                    "request_id": pending["id"],
-                    "operation": operation,
+                WsEventType.REQUEST_SCREEN_INSPECTION.frame(
+                    request_id=pending["id"],
+                    operation=operation,
                     **kwargs,
-                }
+                )
             )
             reply = await pending["future"]
         if owner != _owner(manager) or manager.websocket is not websocket:

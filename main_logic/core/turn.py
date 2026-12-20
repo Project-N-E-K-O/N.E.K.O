@@ -1674,16 +1674,15 @@ class TurnMixin:
                 self.websocket and hasattr(self.websocket, 'client_state') and \
                 self.websocket.client_state == self.websocket.client_state.CONNECTED:
             try:
-                await self.websocket.send_json({
-                    "type": "response_discarded",
-                    "reason": reason,
-                    "attempt": attempt,
-                    "max_attempts": max_attempts,
-                    "will_retry": will_retry,
-                    "message": message or "",
+                await self.websocket.send_json(WsEventType.RESPONSE_DISCARDED.frame(
+                    reason=reason,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                    will_retry=will_retry,
+                    message=message or "",
                     # Forward entry snapshots, avoiding cross-turn mixing after replacement.
-                    "request_id": active_request_id,
-                })
+                    request_id=active_request_id,
+                ))
             except Exception as e:
                 logger.warning(f"发送 response_discarded 到前端失败: {e}")
 
