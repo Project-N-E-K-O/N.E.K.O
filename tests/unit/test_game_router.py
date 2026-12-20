@@ -10038,11 +10038,18 @@ async def test_live_game_retry_cannot_restore_or_claim_a_replaced_update(
             mgr.session = session
             assert (await submit("latest"))["context_queued"]
             assert len(original.prime_context_calls) == 1
+            # "new" already reached the previous voice connection. Its retry
+            # must neither replace "latest" nor be sent again after waking.
+            retry = await submit("new")
+            assert retry["ok"] and not retry.get("context_queued")
+            assert not session.prime_context_calls
         for awake in [False, True]:
             if awake:
                 flushed = await mgr._flush_context_at_voice_activation(lambda: True)
                 assert flushed
                 session.waiting_for_voice_activation = False
+            if new_connection and awake:
+                assert (await submit("new"))["ok"]
             previous = await submit("old")
             assert previous["reason"] == "context_superseded"
             assert not previous["context_injected"] and not previous["context_queued"]

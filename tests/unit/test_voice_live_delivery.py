@@ -275,6 +275,7 @@ async def test_live_long_updates_round_trip_and_only_ask_once(monkeypatch):
         assert sum("Reply aloud now." in p for p in prompts) == 1
         assert prompts[-1].endswith("Reply aloud now.")
         start = len(sock.sent)
+        sock.confirm_announcements = True
         await client.prime_context(text, skipped=False)
         updates = sock.sent[start:]
         assert sum(u["type"] == "session.commentary.append" for u in updates) == 1
@@ -1098,8 +1099,9 @@ async def test_live_reply_finishing_in_standby_parks_promoted_session(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("running", [False, True])
 @pytest.mark.parametrize("outcome", ["accepted", "rejected", "cancelled"])
-async def test_live_passive_context_must_accept_every_segment(
-    monkeypatch, running, outcome
+@pytest.mark.parametrize("skipped", [True, False])
+async def test_live_prime_must_accept_every_segment(
+    monkeypatch, running, outcome, skipped
 ):
     client, sock = await open_client(monkeypatch)
     sent = asyncio.Event()
@@ -1118,7 +1120,7 @@ async def test_live_passive_context_must_accept_every_segment(
 
     sock.send = send
     reader = asyncio.create_task(client.ws.run()) if running else None
-    task = asyncio.create_task(client.prime_context("a" * 501, skipped=True))
+    task = asyncio.create_task(client.prime_context("a" * 501, skipped=skipped))
     try:
         await asyncio.wait_for(sent.wait(), 1)
         assert not task.done()

@@ -89,7 +89,7 @@ class LiveUpdates:
         # The listener is only installed after a hot-swap candidate is primed.
         # Serialize that handover with the temporary control-frame reader.
         self.prime_lock = asyncio.Lock()
-        self._context_ids = set()
+        self._context_ids: dict[str, str] = {}
         self._disconnected = False
         self._context_done = None
         self.typed_id = None
@@ -101,8 +101,8 @@ class LiveUpdates:
         self._expired_tts_sid = None
         self._audio_turn = self._caption_turn = None
 
-    async def prime(self, text):
-        """All segments must be accepted by this connection before promotion."""
+    async def prime(self, text, *, announce=False):
+        """Wait for every matching server receipt, including the final spoken part."""
         live = self.live
         if live.receiver is asyncio.current_task():
             # A receive callback cannot wait on its own event loop.
@@ -110,7 +110,7 @@ class LiveUpdates:
         async with asyncio.timeout(_CONTEXT_TIMEOUT), self.prime_lock:
             self._context_done = asyncio.get_running_loop().create_future()
             try:
-                submitted = await self.submit(text, confirm=True)
+                submitted = await self.submit(text, confirm=True, announce=announce)
                 if submitted and live.receiver is None:
                     await live.read_prime_receipts(self._context_done)
                 accepted = submitted and await self._context_done
@@ -199,7 +199,15 @@ class LiveUpdates:
             ]
             if confirm:
                 # An early acknowledgement must not settle the unsent tail.
-                self._context_ids.update(key for key, _, _ in parts)
+                self._context_ids.update(
+                    (
+                        key,
+                        "session.commentary.appended"
+                        if spoken
+                        else "session.thinking.appended",
+                    )
+                    for key, spoken, _ in parts
+                )
             for index, (event_id, spoken, content) in enumerate(parts):
                 if (
                     not live.current()
@@ -267,9 +275,9 @@ class LiveUpdates:
         if not isinstance(client_id, str):
             return
         if client_id in self._context_ids:
-            if event["type"] == "session.thinking.appended":
+            if event["type"] == self._context_ids[client_id]:
                 self.commands.pop(client_id, None)
-                self._context_ids.remove(client_id)
+                del self._context_ids[client_id]
                 if not self._context_ids and not self._context_done.done():
                     self._context_done.set_result(True)
             return

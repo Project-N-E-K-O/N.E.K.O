@@ -75,14 +75,16 @@ class ContextAppendMixin:
         if lifetime == "current_session":
             key = (source, request_id, lifetime)
             if source in _WAKE_GAME_SOURCES:
-                # A match outlives a voice client, but a rematch can reuse
-                # every public identifier. Only the route owner knows its
-                # activation ID. Keep supersession scoped to that match.
+                # The match outlives the voice client. All three states share
+                # its identity, even after successful delivery and a handoff.
                 activation = (payload.get("metadata") or {}).get("game_route_activation_id")
                 if isinstance(activation, str) and activation:
-                    key += (activation,)
+                    state = "delivered"
                     if payload.get("_dedup_superseded"):
-                        return (*key, "superseded")
+                        state = "superseded"
+                    elif payload.get("_dedup_pending_ready"):
+                        state = "pending_ready"
+                    return (*key, activation, state)
             if payload.get("_dedup_superseded"):
                 return (*key, id(getattr(self, "session", None)), "superseded")
             if payload.get("_dedup_pending_ready"):

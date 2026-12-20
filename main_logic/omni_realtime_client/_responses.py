@@ -161,13 +161,19 @@ class _ResponseMixin(
             self._response_arbiter = arbiter
         return arbiter
 
+    def _ensure_prime_context_lock(self) -> asyncio.Lock:
+        lock = getattr(self, "_prime_context_lock", None)
+        if lock is None:
+            self._prime_context_lock = lock = asyncio.Lock()
+        return lock
+
     async def prime_context(self, text: str, skipped: bool = False) -> None:
         """Inject context during hot-swap.
 
         Behaviour depends on the skipped parameter and the provider:
 
-        - GPT-Live: silent updates wait for each timeline receipt. They
-          belong to this connection only and do not change instructions.
+        - GPT-Live: both silent and spoken primes wait for each server
+          receipt. Acceptance does not prove playback. Neither changes instructions.
         - ``skipped=True`` (or Qwen): appended to the system instructions
           via ``session.update``, without triggering a model response.
         - ``skipped=False`` (GPT/GLM/Step): injects a one-shot user message
@@ -175,10 +181,9 @@ class _ResponseMixin(
           proactively reporting task results). Note: this path does not
           write to session instructions; the text is transient — do not
           change it to persist into instructions.
-        - Gemini: injected via ``send_client_content`` regardless of
-          skipped (SDK limitation, no session.update mechanism). When
-          skipped=True the response is silently discarded via
-          ``_skip_until_next_response``.
+        - Gemini Live 1 uses ordered system instruction replacements for
+          silent updates when supported. Older Gemini routes keep their
+          existing ``send_client_content`` and response skip guard.
 
         Args:
             text: Context to inject (incremental cache + summary/ready).
@@ -193,22 +198,27 @@ class _ResponseMixin(
             connection = self.ws
             if connection is None:
                 raise RuntimeError("Live context unavailable")
-            if skipped:
-                if not await connection.updates.prime(text):
-                    raise RuntimeError("Live context was not accepted")
-            elif not await connection.append(text, announce=True):
-                raise RuntimeError("Live announcement unavailable")
+            if not await connection.updates.prime(text, announce=not skipped):
+                raise RuntimeError("Live context was not accepted")
             return
         if self._is_gemini:
             if skipped and self._gemini_live_one_model:
                 # A passive handoff must not elicit a synthetic user turn on
                 # older Bidi SDKs. The host retains the original session on error.
-                update = getattr(self._gemini_session, "send_context_update", None)
+                session = self._gemini_session
+                update = getattr(session, "send_context_update", None)
                 if not callable(update):
                     raise RuntimeError("Gemini Live 1 passive updates unavailable with this SDK")
-                instructions = f"{self.instructions}\n{text}"
-                await update(system_instruction=instructions)
-                self.instructions = instructions
+                # The SDK replaces the whole system instruction. Serialize
+                # read/send/commit so two concurrent updates cannot lose one.
+                async with self._ensure_prime_context_lock():
+                    if self._gemini_session is not session:
+                        raise RuntimeError("Gemini session changed before context update")
+                    instructions = f"{self.instructions}\n{text}"
+                    await update(system_instruction=instructions)
+                    if self._gemini_session is not session:
+                        raise RuntimeError("Gemini session changed during context update")
+                    self.instructions = instructions
                 return
             # Gemini Live API lacks session.update; inject context only via
             # send_client_content (creates a user turn).
@@ -230,11 +240,7 @@ class _ResponseMixin(
             await self.create_response(text, starts_user_turn=False)
         else:
             # skipped=True or Qwen: append only to session instructions.
-            lock = getattr(self, "_prime_context_lock", None)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._prime_context_lock = lock
-            async with lock:
+            async with self._ensure_prime_context_lock():
                 current_instructions = str(self.instructions or "")
                 next_instructions = (
                     current_instructions + "\n" + text

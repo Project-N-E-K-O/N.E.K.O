@@ -32,6 +32,7 @@ from main_logic.omni_realtime_client._transport_contract import RealtimeTranspor
 class Socket:
     def __init__(self, *, ready=True):
         self.sent = []
+        self.confirm_announcements = False
         self.incoming = asyncio.Queue()
         self.closed = False
         self.incoming.put_nowait({"type": "session.started" if ready else "error"})
@@ -39,7 +40,9 @@ class Socket:
     async def send(self, raw):
         event = json.loads(raw)
         self.sent.append(event)
-        if event["type"] == "session.thinking.append":
+        if event["type"] == "session.thinking.append" or (
+            self.confirm_announcements and event["type"] == "session.commentary.append"
+        ):
             self.incoming.put_nowait(_live_receipt(event, 100))
         if event["type"] == "session.close":
             self.incoming.put_nowait(
@@ -386,6 +389,7 @@ async def test_live_interruption_and_explicit_input_never_create_realtime_events
         assert "改成十五分钟" in sock.sent[-1]["content"]
         await client.create_response("新问题")
         assert "新问题" in sock.sent[-1]["content"]
+        sock.confirm_announcements = True
         await client.prime_context("已确认", skipped=False)
         assert sock.sent[-1]["type"] == "session.commentary.append"
         assert all(event["type"].startswith("session.") for event in sock.sent)

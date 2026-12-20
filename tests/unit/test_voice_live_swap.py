@@ -682,3 +682,168 @@ async def test_gpt_live_slow_tokenizer_does_not_block_audio_or_retry_during_swap
             await asyncio.to_thread(finished.wait, 1)
         await _drain_task(host.message_handler_task)
         await target.close()
+
+
+@pytest.mark.asyncio
+async def test_live_swap_leaves_active_notices_to_the_notification_owner(monkeypatch):
+    from tests.unit.test_voice_live_sessions import open_client
+
+    target, socket = await open_client(monkeypatch)
+    host = _preparation(monkeypatch, target)
+    host.pending_session = target
+    host.is_hot_swap_imminent = True
+    notice, ack = _enqueue(host, "the pending announcement", delivery_mode="proactive")
+    try:
+        assert host.pending_extra_replies
+        await _run_swap_as_final_swap_task(host)
+        assert host.session is target
+        assert not ack.done() and notice in host.pending_agent_callbacks
+        assert all(e["type"] != "session.commentary.append" for e in socket.sent)
+        assert "the pending announcement" not in str(socket.sent)
+    finally:
+        await _drain_task(host.message_handler_task)
+        await target.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome", ["accepted", "rejected", "timeout", "wrong_receipt"]
+)
+async def test_live_announcement_needs_matching_server_receipt(monkeypatch, outcome):
+    from main_logic.omni_realtime_client import _live_updates
+    from tests.unit.test_voice_live_sessions import open_client, _live_receipt
+
+    client, sock = await open_client(monkeypatch)
+    monkeypatch.setattr(_live_updates, "_CONTEXT_TIMEOUT", 0.1)
+    send = sock.send
+
+    async def announce(raw):
+        await send(raw)
+        event = sock.sent[-1]
+        if event["type"] != "session.commentary.append" or outcome == "timeout":
+            return
+        receipt = _live_receipt(event, 12)
+        if outcome == "wrong_receipt":
+            receipt["type"] = "session.thinking.appended"
+        elif outcome == "rejected":
+            receipt = {
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "client_event_id": event["event_id"],
+                },
+            }
+        sock.incoming.put_nowait(receipt)
+
+    sock.send = announce
+    try:
+        if outcome == "accepted":
+            await client.prime_context("short announcement", skipped=False)
+        else:
+            with pytest.raises((RuntimeError, TimeoutError)):
+                await client.prime_context("short announcement", skipped=False)
+        assert not client.ws.updates._context_ids
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_gemini_replacing_updates_accumulate_in_submission_order():
+    target = make_client("gemini-live-1", "gemini")
+    target.instructions = "setup"
+    entered, finish = asyncio.Event(), asyncio.Event()
+    requests = []
+
+    async def update(*, system_instruction):
+        requests.append(system_instruction)
+        if len(requests) == 1:
+            entered.set()
+            await finish.wait()
+
+    target._gemini_session = SimpleNamespace(send_context_update=update)
+    first = asyncio.create_task(target.prime_context("one", skipped=True))
+    await asyncio.wait_for(entered.wait(), 1)
+    second = asyncio.create_task(target.create_response("two", skipped=True))
+    await asyncio.sleep(0)
+    finish.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 1)
+    assert requests == ["setup\none", "setup\none\ntwo"]
+    assert target.instructions == requests[-1]
+
+
+@pytest.mark.asyncio
+async def test_live_manager_explicit_announcement_does_not_ack_rejection(monkeypatch):
+    from tests.unit.test_voice_live_sessions import open_client
+
+    target, socket = await open_client(monkeypatch)
+    host = _preparation(monkeypatch, target)
+    host.session = target
+    host.is_preparing_new_session = False
+    host.is_active = host.session_ready = True
+    send = socket.send
+
+    async def reject(raw):
+        await send(raw)
+        event = socket.sent[-1]
+        if event["type"] == "session.commentary.append":
+            socket.incoming.put_nowait(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "invalid_request_error",
+                        "client_event_id": event["event_id"],
+                    },
+                }
+            )
+
+    socket.send = reject
+    try:
+        result = await host.append_context(
+            source="proactive.callback",
+            role="system",
+            text="announcement",
+            audience="user_and_model",
+            request_id="test-announce",
+        )
+        assert not result.appended and not result.deduped
+        assert result.reason == "realtime_prime_failed" and not result.targets
+        socket.send = send
+        socket.confirm_announcements = True
+        retry = await host.append_context(
+            source="proactive.callback",
+            role="system",
+            text="announcement",
+            audience="user_and_model",
+            request_id="test-announce",
+        )
+        assert retry.appended and retry.targets == ("realtime_prime",)
+    finally:
+        await target.close()
+
+
+@pytest.mark.asyncio
+async def test_gemini_update_cannot_overwrite_a_replacement_connection():
+    target = make_client("gemini-live-1", "gemini")
+    target.instructions = "first persona"
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def update(*, system_instruction):
+        entered.set()
+        await finish.wait()
+
+    target._gemini_session = SimpleNamespace(send_context_update=update)
+    first = asyncio.create_task(target.prime_context("first cue", skipped=True))
+    await asyncio.wait_for(entered.wait(), 1)
+    second = asyncio.create_task(target.prime_context("second cue", skipped=True))
+    await asyncio.sleep(0)
+    target._gemini_session = replacement = SimpleNamespace(
+        send_context_update=AsyncMock()
+    )
+    target.instructions = "second persona"
+    finish.set()
+    results = await asyncio.wait_for(
+        asyncio.gather(first, second, return_exceptions=True), 1
+    )
+    assert all(isinstance(r, RuntimeError) for r in results)
+    assert target.instructions == "second persona"
+    replacement.send_context_update.assert_not_awaited()
