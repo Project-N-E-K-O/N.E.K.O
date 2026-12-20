@@ -11,10 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Direct proactive speech, text publication and playback gates.
+"""Direct proactive output, paced callback delivery and playback gates.
 
-The agent callback queue stays in ProactiveMixin. Its release policy runs here
-so browser playback, session ownership and retry checks use the same state.
+The manager keeps the shared queues for passive reads and session swaps.
+Resolve its existing hooks at each delivery boundary, including after awaits.
 """
 
 import asyncio
@@ -24,14 +24,27 @@ from config.ws_events import WsEventType
 
 from ._collaborator import SessionCollaborator
 from ._shared import logger
+from .callback_delivery import CallbackDelivery
 from .proactive_context import ProactiveContextAssembler
 
 
 class ProactiveDeliveryCoordinator(SessionCollaborator):
-    """Proactive turn claims, output commits and playback gating."""
+    """Coordinate direct turns and callback delivery for one session manager."""
 
-    __slots__ = ()
+    __slots__ = ("_callbacks",)
     _slot = "_proactive_delivery"
+
+    @property
+    def callbacks(self) -> CallbackDelivery:
+        """Bind callback delivery only if this manager actually receives cues."""
+        if not hasattr(self, "_callbacks"):
+            self._callbacks = CallbackDelivery(self._host)
+        return self._callbacks
+
+    def resume_after_takeover(self, host: Any) -> None:
+        """Release only this host's existing binding, including on partial or copied managers."""
+        if host is self._host and hasattr(self, "_callbacks"):
+            self._callbacks.resume_after_takeover()
 
     def _proactive_round_owned(self, round_id: str | None) -> bool:
         """Whether ``round_id`` still owns the proactive round; ``None`` opts out.
@@ -742,3 +755,91 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             # getattr fallback: the except path must never raise itself
             # (a second AttributeError here would abort end_session teardown).
             logger.exception("[%s] proactive_manager reset/drain failed", getattr(host, "lanlan_name", "?"))
+
+    async def trigger_voice_proactive_nudge(
+        self,
+        *,
+        language: str | None = None,
+        allow_vision: bool = True,
+        vision_consent_epoch: int | None = None,
+        still_allowed: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Inject a text prompt to nudge the voice model into speaking.
+
+        This is the **only** caller of ``OmniRealtimeClient.prompt_ephemeral``
+        for the voice-chat proactive feature.  It is completely independent of
+        ``trigger_agent_callbacks`` (which handles agent task results).
+
+        ``language`` is a request-local rendering override. It intentionally
+        does not update the manager's durable or fallback language state.
+
+        ``allow_vision`` is False when the request did not enable the screen
+        source; the cached frame then stays out of this turn. Live consent is
+        re-checked inside ``prompt_ephemeral`` on every visual step.
+
+        ``vision_consent_epoch`` is the revocation epoch the proactive request
+        started under (the HTTP entry); a revocation or a switch-off since then
+        already counts. None: start from the current epoch.
+
+        Returns True if the text turn was sent, False if skipped.
+        """
+        from . import proactive as bridge
+
+        host = self._host
+        # Same rule as the text path's consent checker: a revocation during
+        # this nudge, including while it waits for the lock below, ends its
+        # vision for good, even if consent is granted again before the frame
+        # would be sent.
+        vision_epoch = (
+            getattr(host, "_proactive_vision_revocation_epoch", 0)
+            if vision_consent_epoch is None
+            else vision_consent_epoch
+        )
+        # Share the callback-inject lock so a scheduled nudge cannot register a
+        # second no-id fallback while an agent callback inject is unresolved.
+        async with host._voice_proactive_inject_lock:
+            # A user turn can start and finish while this opening waits.
+            if still_allowed is not None and not still_allowed():
+                return False
+            session = host.session
+            if not host.is_active or not isinstance(session, bridge.OmniRealtimeClient):
+                return False
+            if host.is_goodbye_silent():
+                logger.info("[%s] voice proactive nudge skipped: goodbye silent", host.lanlan_name)
+                return False
+            if host._takeover_active:
+                logger.info("[%s] voice proactive nudge skipped: session takeover active", host.lanlan_name)
+                return False
+            if host.is_hot_swap_imminent:
+                logger.info("[%s] voice proactive nudge skipped: hot-swap imminent", host.lanlan_name)
+                return False
+            if getattr(session, "_proactive_inject_awaiting_outcome", False):
+                logger.info(
+                    "[%s] voice proactive nudge skipped: another proactive inject is awaiting outcome",
+                    host.lanlan_name,
+                )
+                return False
+            _lang = bridge.normalize_language_code(
+                language or host.user_language,
+                format='full',
+            ) or 'en'
+            # Another proactive turn speaks now: a builtin follow-up's grant
+            # bound to an earlier inject ends here (main_logic.toolkit.turn_check).
+            from main_logic.toolkit.turn_check import end_inject_grant
+
+            end_inject_grant(host)
+            delivered = await session.prompt_ephemeral(
+                language=_lang,
+                user_turn_active=host._independent_asr_user_turn_active,
+                session_owned=lambda: host.is_active and host.session is session,
+                vision_allowed=lambda: (
+                    allow_vision
+                    and getattr(host, "_proactive_vision_enabled", None) is not False
+                    and getattr(host, "_proactive_vision_revocation_epoch", 0) == vision_epoch
+                ),
+            )
+        if delivered:
+            logger.info("[%s] voice proactive nudge delivered (%s)", host.lanlan_name, _lang)
+        else:
+            logger.info("[%s] voice proactive nudge skipped (guard)", host.lanlan_name)
+        return delivered

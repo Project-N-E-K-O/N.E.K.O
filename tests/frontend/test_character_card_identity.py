@@ -180,7 +180,7 @@ def test_delete_uses_identity_seen_before_confirmation(page: Page, view, name, r
         ("different_previous_revision", "a"),
         ("unconfirmed", "a"),
         ("confirm_pending", "a"),
-        ("reopened", "a"),
+        ("reopened", "b"),
     ],
 )
 def test_legacy_panel_delete_advances_only_on_its_own_save(page: Page, scenario, revision):
@@ -242,6 +242,9 @@ def test_legacy_panel_delete_advances_only_on_its_own_save(page: Page, scenario,
     page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=6000)
     if scenario == "unconfirmed":
         _close_save_failure(page)
+    if scenario == "reopened":
+        # It shows the card as that save left it, so its delete button means that version too.
+        expect(panel.locator('textarea[name="性格"]')).to_have_value("after")
     if scenario != "confirm_pending":
         delete.click()
     page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
@@ -381,6 +384,7 @@ def test_legacy_profile_field_blur_respects_panel_action(page: Page, action):
             route.fulfill(status=400, json={"success": False, "error": "synthetic"})
             return
         previous = role["_reserved"]["delete_revision"]
+        role["性格"] = updates[-1]
         role["_reserved"]["delete_revision"] = "b" * 64
         route.fulfill(json={"success": True, "delete_snapshot": {
             "character_id": identity, "previous_revision": previous, "delete_revision": "b" * 64,
@@ -458,6 +462,7 @@ def test_late_autosave_cannot_retarget_a_new_or_pending_selection(page: Page, ch
     def save(route):
         previous = role["_reserved"]["delete_revision"]
         version = ("d" if previous.startswith("b") else "b") * 64
+        role["性格"] = route.request.post_data_json["性格"]
         role["_reserved"]["delete_revision"] = version
         route.fulfill(json={"success": True, "delete_snapshot": {
             "character_id": identity, "previous_revision": previous, "delete_revision": version,
@@ -514,13 +519,15 @@ def test_late_autosave_cannot_retarget_a_new_or_pending_selection(page: Page, ch
         panel.locator(".panel-close-btn").click()
         expect(panel).to_have_count(0)
         card.locator(".card-name").click()
-        expect(field).to_have_value("second" if change == "overlap" else "replacement", timeout=1500)
+        # The card was saved from this page, so it opens with what is stored, and deletes that version.
+        shown = {"overlap": "second", "before_blur": "edited"}.get(change, "replacement")
+        expect(panel.locator('form:not([inert]) textarea[name="性格"]')).to_have_value(shown, timeout=1500)
         panel.locator(".card-panel-actions .delete-btn").click()
     page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
     assert writes == [("POST", CHECKED_DELETE, {
         "name": "Archive", "purpose": "confirmed",
         "expected_character_id": role["_reserved"]["character_id"],
-        "expected_character_revision": {"old_confirm": "a", "overlap": "d"}.get(change, "c") * 64,
+        "expected_character_revision": {"old_confirm": "a", "overlap": "d", "before_blur": "b"}.get(change, "c") * 64,
     })]
 
 

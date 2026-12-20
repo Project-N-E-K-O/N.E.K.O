@@ -35,6 +35,9 @@ SONG_URL = "http://localhost:48916/plugin/music_pusher/ui/uploads/song.mp3?track
         },
         ["localhost"], [SONG_URL],
     ),
+    ({"metadata": None}, [], []),
+    ({"domains": ["localhost"], "metadata": None}, ["localhost"], []),
+    ({"http_urls": [SONG_URL], "metadata": None}, [], [SONG_URL]),
     ({}, [], []),
 ])
 async def test_music_allowlist_event_sends_exact_http_urls(monkeypatch, fields, domains, urls) -> None:
