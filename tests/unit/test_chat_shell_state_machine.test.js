@@ -612,6 +612,111 @@ test('a slow successful audio reply schedules the next renewal before the origin
   }
 });
 
+test('another idle retries only the failed release ID, including idle during delivery', async (t) => {
+  for (const sameTick of [false, true]) {
+    let attempts = 0;
+    const { desktopHost, commands } = audioHostFixture(c => {
+      if (c.kind === 'release-lease' && ++attempts === 1) throw new Error('failed before sending');
+    });
+    const page = await createHostPage(t, { desktopHost });
+    const report = page.parts.handleAudioMessageActiveChange;
+    report(true, 'preview');
+    await page.clock.advance(10000);
+    report(false, 'idle');
+    if (!sameTick) {
+      await page.clock.advance(60000);
+      assert.equal(commands.length, 2, 'no heartbeat or automatic retry after idle');
+    }
+    report(false, 'idle');
+    await flush();
+    report(false, 'idle');
+    await page.clock.advance(180000);
+    assert.deepEqual(commands.map(c => c.kind), ['acquire-lease', 'release-lease', 'release-lease']);
+    assert.ok(commands.every(c => c.leaseId === commands[0].leaseId));
+    assert.notEqual(commands[1].clientSeq, commands[2].clientSeq);
+  }
+});
+
+test('a stale or definitively rejected audio release never follows another draft or document', async (t) => {
+  for (const reason of ['new-draft', 'sibling', 'navigation', 'mismatch', 'epoch']) {
+    const first = deferred();
+    const { desktopHost, commands } = audioHostFixture(c => {
+      if (c.kind === 'release-lease' && commands.length === 2) return first.promise;
+    });
+    const page = await createHostPage(t, { desktopHost });
+    const machine = page.parts.shellStateMachine;
+    const report = page.parts.handleAudioMessageActiveChange;
+    machine.applyAuthoritativeSnapshot({ protocolVersion: 1, seq: 1, epoch: 1, surfaceMode: 'compact' });
+    report(true, 'preview');
+    await flush();
+    report(false, 'idle');
+    if (reason === 'new-draft') {
+      report(true, 'recording');
+      await flush();
+      report(false, 'idle');
+    }
+    if (reason === 'navigation') {
+      page.w.dispatchEvent(new page.w.Event('pagehide'));
+      page.w.dispatchEvent(new page.w.Event('pageshow'));
+    }
+    if (reason === 'sibling' || reason === 'epoch') machine.applyAuthoritativeSnapshot({
+      protocolVersion: 1, seq: 2, epoch: reason === 'epoch' ? 2 : 1, surfaceMode: 'compact',
+      ownerLease: reason === 'sibling' ? { owner: 'audio-message', leaseId: 'other-window' } : null,
+    });
+    if (reason === 'mismatch') first.resolve({ accepted: false, reason: 'lease-id-mismatch' });
+    else first.reject(new Error('connection dropped'));
+    await flush();
+    report(false, 'idle');
+    await page.clock.advance(120000);
+    const releases = commands.filter(c => c.kind === 'release-lease');
+    assert.deepEqual(releases.map(c => c.leaseId), commands.filter(c => c.kind === 'acquire-lease').map(c => c.leaseId), reason);
+  }
+});
+
+test('an explicit restore can use the matching desktop transition when the reply is lost or precedes it', async (t) => {
+  for (const order of ['lost', 'accepted-first', 'error-first', 'hanging']) {
+    const { page, machine, commands, restore, expanded } = await dismissedAudioPage(t);
+    page.parts.getMinimizeButton().click();
+    if (order === 'accepted-first' || order === 'error-first') {
+      if (order === 'accepted-first') restore.resolve({ accepted: true });
+      else restore.reject(new Error('lost invoke reply'));
+      await flush();
+      assert.equal(commands.length, 1);
+    }
+    machine.applyAuthoritativeSnapshot({
+      ...expanded, reason: 'mode-change', basePresentation: 'expanded', compactPresentation: 'expanded',
+    });
+    if (order === 'lost') restore.reject(new Error('lost invoke reply'));
+    await page.clock.advance(60000);
+    assert.deepEqual(commands.map(c => c.kind), ['acquire-lease', 'acquire-lease', 'renew-lease'], order);
+    assert.notEqual(commands[0].leaseId, commands[1].leaseId);
+    assert.equal(commands[1].leaseId, commands[2].leaseId);
+  }
+});
+
+test('an unacknowledged click cannot turn unrelated desktop snapshots into a restore', async (t) => {
+  for (const change of ['gap', 'geometry', 'passive', 'not-visible', 'uncertain', 'preparing', 'superseded', 'sibling']) {
+    const { page, machine, commands, restore, expanded } = await dismissedAudioPage(t);
+    page.parts.getMinimizeButton().click();
+    restore.reject(new Error('delivery uncertain'));
+    await flush();
+    if (change === 'superseded') page.parts.setChatSurfaceMode('compact', { source: 'programmatic' });
+    const frame = { ...expanded, reason: 'mode-change', basePresentation: 'expanded', compactPresentation: 'expanded' };
+    if (change === 'gap') frame.seq += 2;
+    if (change === 'geometry') frame.reason = 'bounds-change';
+    if (change === 'passive') frame.reason = 'presentation-change';
+    if (change === 'not-visible') frame.visible = false;
+    if (change === 'uncertain') delete frame.ownerLease;
+    if (change === 'preparing') Object.assign(frame, { basePresentation: 'minimized', compactPresentation: 'restoring' });
+    machine.applyAuthoritativeSnapshot(frame);
+    if (change === 'sibling') machine.applyAuthoritativeSnapshot({
+      ...frame, seq: frame.seq + 1, ownerLease: { owner: 'audio-message', leaseId: 'another-window' },
+    });
+    await page.clock.advance(120000);
+    assert.deepEqual(commands.map(c => c.kind), ['acquire-lease'], change);
+  }
+});
+
 test('audio heartbeat respects a desktop revocation and does not re-open a minimized surface', async (t) => {
   const { desktopHost, commands } = audioHostFixture(command => {
     if (command.kind === 'renew-lease') return { accepted: false, reason: 'lease-not-found' };
@@ -812,6 +917,28 @@ test('an external ball can report restoring before the explicit request arrives'
   restore.resolve({ accepted: true, snapshot: { ...expanded, seq: 4, compactPresentation: 'expanded' } });
   await page.clock.advance(60000);
   assert.deepEqual(commands.map(c => c.kind), ['acquire-lease', 'acquire-lease', 'renew-lease']);
+});
+
+test('a confirmed external restore can leave presentation restoring until native handoff finishes', async (t) => {
+  for (const response of ['attached', 'lost']) {
+    const { page, machine, commands, restore, expanded } = await dismissedAudioPage(t);
+    machine.applyAuthoritativeSnapshot({
+      ...expanded, reason: 'presentation-change', basePresentation: 'minimized', compactPresentation: 'restoring',
+    });
+    assert.equal(machine.getSurfaceMode(), 'compact');
+    await page.clock.advance(10);
+    assert.equal(commands.length, 1, 'the preparatory snapshot alone does not grant a lease');
+    page.parts.setChatSurfaceMode('compact', { source: 'user-ball-click' });
+    const frame = { ...expanded, seq: 4, reason: 'mode-change', basePresentation: 'expanded', compactPresentation: 'restoring' };
+    if (response === 'attached') {
+      restore.resolve({ accepted: true, snapshot: frame });
+    } else {
+      machine.applyAuthoritativeSnapshot(frame);
+      restore.reject(new Error('lost restore reply'));
+    }
+    await page.clock.advance(60000);
+    assert.deepEqual(commands.map(c => c.kind), ['acquire-lease', 'acquire-lease', 'renew-lease'], response);
+  }
 });
 
 test('a second fold invalidates a late ball reply even after passive expansion, unlike a geometry change', async (t) => {

@@ -159,6 +159,15 @@ interface AudioLease {
     confirmHandoff?: () => void;
     validUntil?: number;
 }
+interface AudioRestore {
+    lease: AudioLease;
+    clientSeq: number;
+    previousSeq: number;
+}
+interface AudioRelease {
+    lease: AudioLease;
+    status: 'sending' | 'queued' | 'failed';
+}
 type ShellWindow = Partial<Pick<Window, 'addEventListener' | 'document' | 'setTimeout' | 'clearTimeout'>> & {
     reactChatWindowHost?: unknown;
     __LANLAN_IS_ELECTRON_PET__?: boolean;
@@ -309,7 +318,8 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
     let shimWarnedOnce = false;
     let snapshotBridgeInstalled = false;
     let audioLease: AudioLease | null = null;
-    let pendingAudioRestore: number | undefined;
+    let pendingAudioRestore: AudioRestore | undefined;
+    let pendingAudioRelease: AudioRelease | undefined;
     let audioDocumentActive = true;
 
     const state: ShellState = {
@@ -480,7 +490,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
     }
 
     function dispatchAuthoritativeCommand(command: ChatSurfaceCommand): Promise<ChatSurfaceCommandResult> {
-        const restoringAudio = pendingAudioRestore !== undefined && command.clientSeq === pendingAudioRestore
+        const restoringAudio = pendingAudioRestore !== undefined && command.clientSeq === pendingAudioRestore.clientSeq
             && command.kind === 'request-surface-mode' && command.source === 'user-ball-click';
         const audio = command.owner === 'audio-message' || restoringAudio
             || (command.kind === 'request-surface-mode' && command.mode === 'minimized'
@@ -501,9 +511,12 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             // a stale command reply over a new draft or a replacement document.
             if (audio) {
                 const stale = restoringAudio
-                    ? pendingAudioRestore !== command.clientSeq || audio.lease?.leaseId !== audioLease?.leaseId
+                    ? pendingAudioRestore?.clientSeq !== command.clientSeq || audio.lease?.leaseId !== audioLease?.leaseId
                     : audio.lease !== audioLease;
                 if (stale || !audio.isCurrentHost()) return response;
+            }
+            if (restoringAudio && response?.accepted === false && (!response.error || response.reason)) {
+                pendingAudioRestore = undefined;
             }
             // Contract A6.2: consume returned authoritative snapshot even when accepted === false.
             if (response && typeof response === 'object') {
@@ -634,6 +647,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             state.retiredSnapshotEpochs[state.lastSnapshotEpoch] = true;
         }
         const previousSeq = state.lastSnapshotSeq;
+        const wasFolded = previousMode === 'minimized' || state.compactPresentation === 'restoring';
         state.lastSnapshotSeq = seq;
         if (incomingEpoch) {
             state.lastSnapshotEpoch = incomingEpoch;
@@ -683,6 +697,18 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         if ((nextMode === 'minimized' && previousMode !== 'minimized')
             || (state.ownerLease?.owner === 'audio-message' && state.ownerLease.leaseId !== audioLease?.leaseId)) {
             pendingAudioRestore = undefined;
+        }
+        if (pendingAudioRelease && otherAudioOwner(pendingAudioRelease.lease)) pendingAudioRelease = undefined;
+        const restore = pendingAudioRestore;
+        // An invoke can reject after delivery or never settle. Only the next
+        // mode-change for this click can independently prove user expansion.
+        if (restore && wasFolded && seq === restore.previousSeq + 1 && snapshot.reason === 'mode-change'
+            && snapshot.surfaceMode === 'compact' && snapshot.effectiveSurfaceMode === 'compact'
+            && snapshot.basePresentation === 'expanded'
+            && (snapshot.compactPresentation === 'expanded' || snapshot.compactPresentation === 'restoring')
+            && snapshot.visible === true && snapshot.ownerLease !== undefined) {
+            // Drain any newer fold or sibling takeover in the same snapshot batch first.
+            void Promise.resolve().then(() => settleAudioRestore(restore));
         }
         state.leases = Object.create(null);
         if (
@@ -1006,10 +1032,10 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             const restoringLease = target === 'compact' && reqOpts.source === 'user-ball-click'
                 && audioLease?.collapse && audioLease.collapse !== 'revoked'
                 && audioLease.isCurrentHost() && state.ownerLease?.owner !== 'audio-message' ? audioLease : null;
-            const restoreSeq = state.lastSnapshotSeq;
+            const clientSeq = nextClientSeq();
             const command: ChatSurfaceCommand = {
                 protocolVersion: 1,
-                clientSeq: nextClientSeq(),
+                clientSeq,
                 rendererSession: state.rendererSession,
                 kind: 'request-surface-mode',
                 mode: target,
@@ -1019,13 +1045,12 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
                 command.anchorRect = Object.assign({}, reqOpts.anchorRect);
             }
             if (buttonLease) command.leaseId = buttonLease.leaseId;
-            if (target === 'minimized' || restoringLease) pendingAudioRestore = restoringLease ? command.clientSeq : undefined;
+            const restore = restoringLease ? { lease: restoringLease, clientSeq, previousSeq: state.lastSnapshotSeq } : undefined;
+            pendingAudioRestore = restore;
             const commandPromise = dispatchAuthoritativeCommand(command);
             if (buttonLease) void commandPromise.then(reply => settleAudioCollapse(buttonLease, reply));
-            if (restoringLease) void commandPromise.then(reply => {
-                if (pendingAudioRestore !== command.clientSeq) return;
-                pendingAudioRestore = undefined;
-                settleAudioRestore(restoringLease, restoreSeq, reply);
+            if (restore) void commandPromise.then(reply => {
+                if (reply?.accepted === true) settleAudioRestore(restore);
             });
             return {
                 accepted: false,
@@ -1217,6 +1242,8 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
     }
 
     function retireAudioLease(marker?: 'dismissed' | 'revoked') {
+        pendingAudioRelease = undefined;
+        if (marker !== 'dismissed') pendingAudioRestore = undefined;
         const lease = audioLease;
         if (lease?.timer !== undefined) targetWindow.clearTimeout?.(lease.timer);
         audioLease = lease && marker ? { leaseId: lease.leaseId, isCurrentHost: lease.isCurrentHost, collapse: marker } : null;
@@ -1260,12 +1287,17 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         }
     }
 
-    function settleAudioRestore(lease: AudioLease, previousSeq: number, reply: ChatSurfaceCommandResult) {
-        // An unchanged preview emits no React activity event on restore. Only
-        // an acknowledged ball click in this document may resume protection.
-        if (reply?.accepted !== true || !lease.isCurrentHost() || audioLease?.leaseId !== lease.leaseId
+    function settleAudioRestore(restore: AudioRestore) {
+        // A reply without its snapshot must still wait for the actual expansion.
+        if (pendingAudioRestore !== restore || state.lastSnapshotSeq <= restore.previousSeq) return;
+        pendingAudioRestore = undefined;
+        const lease = restore.lease;
+        if (!lease.isCurrentHost() || audioLease?.leaseId !== lease.leaseId
             || audioLease.collapse === 'revoked' || !isAudioMessageActiveNow()) return;
-        if (state.lastSnapshotSeq <= previousSeq || !state.visible || state.surfaceMode !== 'compact') return;
+        // The external ball can still be animating after the desktop has
+        // committed the expansion. RESTORE_REQUESTED alone keeps the base folded.
+        const expanding = state.compactPresentation === 'restoring' && state.lastSnapshot?.basePresentation === 'expanded';
+        if (!state.visible || state.surfaceMode !== 'compact' || (state.compactPresentation !== 'expanded' && !expanding)) return;
         const winner = state.ownerLease?.owner;
         if (winner && (!isLeaseOwner(winner) || LEASE_PRIORITIES[winner] >= LEASE_PRIORITIES['audio-message'])) return;
         retireAudioLease();
@@ -1282,7 +1314,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         }
         if (!lease.isCurrentHost()) return retireAudioLease();
         if (reply?.reason === 'lease-not-found') return retireAudioLease('revoked');
-        let delay = AUDIO_LEASE_RENEW_MS;
+        let delay: number;
         if (reply?.accepted === true) {
             lease.validUntil = sentAt + AUDIO_LEASE_TTL_MS;
             // The host's TTL runs while the IPC reply is in flight.
@@ -1313,7 +1345,32 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         }, delay);
     }
 
+    function releaseAudioDraft(lease: AudioLease): LeaseResult {
+        // An idle notification during delivery requests one follow-up only
+        // if this exact release fails. It never starts a timer or reacquires.
+        const attempt: AudioRelease = { lease, status: 'sending' };
+        pendingAudioRelease = attempt;
+        const result = releaseLease('audio-message', { leaseId: lease.leaseId });
+        if ('promise' in result) void result.promise.then(reply => {
+            if (pendingAudioRelease !== attempt) return;
+            if (reply?.accepted || reply?.error == null || reply.reason || !lease.isCurrentHost() || otherAudioOwner(lease)) {
+                pendingAudioRelease = undefined;
+            } else if (attempt.status === 'queued') {
+                releaseAudioDraft(lease);
+            } else {
+                attempt.status = 'failed';
+            }
+        });
+        return result;
+    }
+
     function syncAudioMessageLease(active: boolean, phase?: string): LeaseResult {
+        const release = pendingAudioRelease;
+        if (!active && release && release.lease.isCurrentHost() && !otherAudioOwner(release.lease)) {
+            if (release.status === 'failed') return releaseAudioDraft(release.lease);
+            release.status = 'queued';
+            return { accepted: true, desiredPresentation: null };
+        }
         const previous = audioLease;
         // The desktop protects a draft, not a recording phase. Preserve the
         // confirmed ID and its heartbeat across preview, sending and retries.
@@ -1331,7 +1388,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         // A sibling's initial idle report, or cleanup after navigation, does not own a lease.
         if (active !== true || !audioDocumentActive) {
             return sameDraft && (!sameDraft.collapse || sameDraft.collapse === 'pending')
-                ? releaseLease('audio-message', { leaseId: sameDraft.leaseId })
+                ? releaseAudioDraft(sameDraft)
                 : { accepted: true, desiredPresentation: null };
         }
 
