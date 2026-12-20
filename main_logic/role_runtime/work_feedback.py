@@ -158,38 +158,51 @@ def _brief_request(text):
     return type(text) is str and len(text) <= 48 and text.strip().casefold().rstrip("。.!！") in _BRIEF_REQUESTS
 
 
+def correction(text):
+    """Decode existing leisure feedback without consuming a turn or changing state."""
+    pace = _pace_request(text)
+    request = requested_pace(text)
+    axes = _complaint(text)
+    level = length = None
+    if request == "less_expanded" or "less" in axes:
+        level = "quiet"
+    elif request == "active":
+        level = "active"
+    if _brief_request(text) or "short" in axes:
+        length = "brief"
+    elif request in ("expanded", "less_expanded"):
+        length = "expanded"
+    return (pace, level, length) if pace or level or length else None
+
+
 class Feedback:
-    """Two independent, short-lived corrections. Neither becomes a setting."""
+    """Independent local corrections. Explicit pause survives a new preferred pace."""
 
     def __init__(self):
         self.level = self.length = None
-        self.level_until = self.length_until = 0.0
+        self.level_until = self.length_until = self.pause_until = 0.0
 
     def accept(self, text, now):
-        pace = _pace_request(text)
-        request = requested_pace(text)
-        axes = _complaint(text)
-        level = None
+        change = correction(text)
+        if change is None:
+            return False
+        self.apply(change, now)
+        return True
+
+    def apply(self, change, now):
+        pace, level, length = change
         if pace == "resume":
-            self.clear_level()
-        elif pace == "decline":
-            # A ceiling cannot lift a quieter request or restart its expiry.
-            if self.current(now)[0] != "quiet":
-                level = "steady"
-        elif pace == "less" or request == "less_expanded" or "less" in axes:
-            level = "quiet"
-        elif request == "active":
-            level = "active"
-        length = None
-        if _brief_request(text) or "short" in axes:
-            length = "brief"
-        elif request in ("expanded", "less_expanded"):
-            length = "expanded"
+            self.pause_until = 0.0
+            if self.level == "quiet":
+                self.clear_level()
+        elif pace == "less":
+            self.pause_until = now + PACE_WINDOW_SECONDS
+        elif pace == "decline" and self.current(now)[0] != "quiet":
+            level = "steady"
         if level:
             self.level, self.level_until = level, now + PACE_WINDOW_SECONDS
         if length:
             self.length, self.length_until = length, now + PACE_WINDOW_SECONDS
-        return bool(pace or level or length)
 
     def clear_level(self):
         self.level = None
@@ -199,8 +212,14 @@ class Feedback:
         self.length = None
         self.length_until = 0.0
 
+    def quiet_until(self, now):
+        """Wake only on the final release, never for changes to reply length."""
+        until = max(self.pause_until, self.level_until if self.level == "quiet" else 0.0)
+        return until if until and until - PACE_WINDOW_SECONDS <= now < until else None
+
     def current(self, now):
+        level = self.level if self.level_until - PACE_WINDOW_SECONDS <= now < self.level_until else None
         return (
-            self.level if self.level_until - PACE_WINDOW_SECONDS <= now < self.level_until else None,
+            "quiet" if self.quiet_until(now) is not None else level,
             self.length if self.length_until - PACE_WINDOW_SECONDS <= now < self.length_until else None,
         )

@@ -118,6 +118,7 @@ import {
     _normalizeNekoIdleReturnTier,
     _playNekoIdleSound,
     _preloadNekoIdleThoughtBubblePopAsset,
+    _readNekoIdleSfxGain,
     _resolveNekoCatMoodAsset,
     _runAfterNekoIdleSoundStarted,
     _setNekoIdleThoughtBubbleFocusable,
@@ -243,6 +244,7 @@ export function _finishNekoIdleCat1EatAction(button?: any, token?: any) {
 export function _playNekoIdleCat1EatAction(button?: any, ..._extraArgs: any[]) {
     const catMindRunOptions = arguments[1] || {};
     const isCatMindRun = catMindRunOptions.source === 'cat_mind' && !!catMindRunOptions.requestId;
+    const sound = isCatMindRun ? window.nekoActions?.capture('ambient') : undefined;
     if (!_isNekoCatActionResourceAvailable('cat1_eat_snack')) return false;
     if (!button) return false;
     if (_isNekoIdleDesktopWindowInteractionActionActive(button)) return false;
@@ -358,7 +360,7 @@ export function _playNekoIdleCat1EatAction(button?: any, ..._extraArgs: any[]) {
             const delayMs = Math.max(0, (Number(durationMs) || 0) - elapsedMs);
             latestState.timer = setTimeout(markGifDone, delayMs);
         });
-        const audio = _playNekoIdleSound(
+        const audio = sound && !sound.allowed() ? null : _playNekoIdleSound(
             state,
             _getNekoCatVoiceUrl('cat1.eat'),
             _NEKO_IDLE_CAT1_EAT_SOUND_VOLUME
@@ -1296,6 +1298,7 @@ export function _canNekoIdleCat1PlaygroundPlayActionContinue(button?: any, state
 export function _playNekoIdleCat1PlayAction(button?: any, ..._extraArgs: any[]) {
     const catMindRunOptions = arguments[1] || {};
     const isCatMindRun = catMindRunOptions.source === 'cat_mind';
+    const sound = isCatMindRun ? window.nekoActions?.capture('ambient') : undefined;
     if (!_isNekoCatActionResourceAvailable('cat1_play_yarn')) return false;
     if (!button) return false;
     if (_isNekoIdleDesktopWindowInteractionActionActive(button)) return false;
@@ -1434,7 +1437,9 @@ export function _playNekoIdleCat1PlayAction(button?: any, ..._extraArgs: any[]) 
             const delayMs = Math.max(0, (Number(durationMs) || 0) - elapsedMs);
             latestState.timer = setTimeout(markGifDone, delayMs);
         });
-        _playNekoIdleSound(state, _getNekoCatVoiceUrl('cat1.play_yarn'), _NEKO_IDLE_CAT1_PLAY_SOUND_VOLUME);
+        if (!sound || sound.allowed()) {
+            _playNekoIdleSound(state, _getNekoCatVoiceUrl('cat1.play_yarn'), _NEKO_IDLE_CAT1_PLAY_SOUND_VOLUME);
+        }
         finishIfReady();
     };
     if (playground) {
@@ -1659,6 +1664,8 @@ export function _playNekoIdleSleepSound(tier?: any, token?: any, ..._extraArgs: 
     if (!_isNekoCatActionResourceAvailable(actionId)) return false;
 
     const playgroundRun = _isAnyNekoIdleCat1PlaygroundDropActive();
+    const sound = window.nekoActions?.capture('ambient');
+    if (sound && !sound.allowed()) return false;
     const run = _beginNekoCatMindStateAction(_nekoIdleSleepSoundState, actionId, tier, {
         source: catMindRunOptions.source || 'sleep-feedback-runner', requestId: catMindRunOptions.requestId
     });
@@ -1669,6 +1676,10 @@ export function _playNekoIdleSleepSound(tier?: any, token?: any, ..._extraArgs: 
         token !== _nekoIdleSleepSoundState.token || _nekoIdleSleepSoundState.tier !== tier) return false;
     if (_isAnyNekoIdleCat1PlaygroundDropActive('idle-feedback')) {
         _stopNekoIdleSleepSound({ reason: 'playground-unstable' });
+        return false;
+    }
+    if (sound && !sound.allowed()) {
+        _stopNekoIdleSleepSoundAudio({ reason: 'action-invalidated' });
         return false;
     }
     const audio = _playNekoIdleSound(
@@ -1692,6 +1703,10 @@ export function _playNekoIdleSleepSound(tier?: any, token?: any, ..._extraArgs: 
     }, { once: true });
     _runAfterNekoIdleSoundStarted(_nekoIdleSleepSoundState, audio, () => {
         if (!_isNekoCatMindStateActionRunCurrent(_nekoIdleSleepSoundState, run, audio)) return;
+        if (sound && !sound.allowed()) {
+            _stopNekoIdleSleepSoundAudio({ reason: 'action-invalidated' });
+            return;
+        }
         if (token !== _nekoIdleSleepSoundState.token || _nekoIdleSleepSoundState.tier !== tier) return;
         if (_isAnyNekoIdleCat1PlaygroundDropActive('idle-feedback')) {
             _stopNekoIdleSleepSound({ reason: 'playground-unstable' });
@@ -1769,6 +1784,8 @@ export function _playNekoIdleCat1AmbientSound(token?: any, ..._extraArgs: any[])
     if (!_isNekoCatActionResourceAvailable(_NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING)) return false;
 
     const playgroundRun = _isAnyNekoIdleCat1PlaygroundDropActive();
+    const sound = window.nekoActions?.capture('ambient');
+    if (sound && !sound.allowed()) return false;
     const run = _beginNekoCatMindStateAction(_nekoIdleCat1AmbientSoundState, _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING, _NEKO_IDLE_TIER_CAT1, {
         source: catMindRunOptions.source || 'cat1-social-ping-runner', requestId: catMindRunOptions.requestId
     });
@@ -1779,6 +1796,10 @@ export function _playNekoIdleCat1AmbientSound(token?: any, ..._extraArgs: any[])
     if (_isAnyNekoIdleCat1IndependentActionActive('idle-feedback') ||
         _isAnyNekoIdleReturnDragActionActive()) {
         _stopNekoIdleCat1AmbientSound({ reason: 'idle-feedback-unavailable' });
+        return false;
+    }
+    if (sound && !sound.allowed()) {
+        _stopNekoIdleCat1AmbientSoundAudio({ reason: 'action-invalidated' });
         return false;
     }
     const audio = _playNekoIdleSound(
@@ -1802,6 +1823,10 @@ export function _playNekoIdleCat1AmbientSound(token?: any, ..._extraArgs: any[])
     }, { once: true });
     _runAfterNekoIdleSoundStarted(_nekoIdleCat1AmbientSoundState, audio, () => {
         if (!_isNekoCatMindStateActionRunCurrent(_nekoIdleCat1AmbientSoundState, run, audio)) return;
+        if (sound && !sound.allowed()) {
+            _stopNekoIdleCat1AmbientSoundAudio({ reason: 'action-invalidated' });
+            return;
+        }
         if (_isAnyNekoIdleCat1PlaygroundDropActive('idle-feedback')) {
             _stopNekoIdleCat1AmbientSound({ reason: 'playground-unstable' });
             return;
@@ -2044,8 +2069,31 @@ export function _playNekoIdleCat1SoundReaction() {
     });
 }
 
+// Stop only unsolicited audio. Keep the visual runner and the manual
+// drag, click and chat feedback channels independent.
+function quietAmbientAudio() {
+    if (!window.nekoActions) return;
+    const reason = 'action-invalidated';
+    if (_nekoIdleCat1AmbientSoundState.catMindActionId) _stopNekoIdleCat1AmbientSoundAudio({ reason });
+    if (_nekoIdleSleepSoundState.catMindActionId) _stopNekoIdleSleepSoundAudio({ reason });
+    _forEachNekoIdleReturnButton((button: any) => {
+        for (const state of [button.__nekoIdleCat1EatActionState, button.__nekoIdleCat1PlayActionState]) {
+            if (state?.catMindSource === 'cat_mind' && state.audio) _stopNekoIdleSoundAudio(state);
+        }
+    });
+}
+
 export function initIdleActionsAndAudio(): void {
     if (typeof window !== 'undefined') {
+        window.addEventListener('neko:action-invalidated', quietAmbientAudio);
+        window.addEventListener('neko-assistant-speech-start', quietAmbientAudio);
+        window.addEventListener('neko-assistant-turn-start', quietAmbientAudio);
+        window.addEventListener('neko:volume-changed', event => {
+            if ((event as CustomEvent).detail?.channel === 'sfx' && _readNekoIdleSfxGain() <= 0) quietAmbientAudio();
+        });
+        window.addEventListener('neko-music-playback-change', () => {
+            if (window.nekoActions && !window.nekoActions.capture('ambient').allowed()) quietAmbientAudio();
+        });
         const presentationApi: any = {
             requestCat1HissStretch: _requestNekoIdleCat1HissStretchPresentation,
             requestCat1Happy: _requestNekoIdleCat1HappyPresentation,

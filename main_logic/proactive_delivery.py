@@ -65,6 +65,7 @@ from typing import Any, Awaitable, Callable, Optional
 logger = logging.getLogger("main_logic.proactive_delivery")
 
 DELIVERY_ACK_FUTURE_KEY = "_proactive_delivery_ack_future"
+CALLBACK_ACTION_KEY = "_callback_action"
 DELIVERY_RETRACTED_KEY = "_proactive_delivery_retracted"
 CALLBACK_EXPIRES_AT_KEY = "_expires_at_monotonic"
 VOICE_DELIVERY_COMMITTED_KEY = "_voice_delivery_committed"
@@ -778,7 +779,10 @@ class ProactiveDeliveryManager:
         fresh: list[_QueuedCue] = []
         for c in self._queue:
             ttl_stale = self._ttl_s > 0 and now - c.submitted_at > self._ttl_s
-            if ttl_stale:
+            # Cross-turn promises have their own deadlines and cancellation.
+            # The generic freshness window only governs optional openings.
+            action = c.callback.get(CALLBACK_ACTION_KEY)
+            if ttl_stale and (action is None or action.scope != "role"):
                 resolve_callback_delivery_ack(c.callback, False)
                 logger.info(
                     "[proactive%s] dropping stale cue key=%r age=%.1fs reason=ttl",

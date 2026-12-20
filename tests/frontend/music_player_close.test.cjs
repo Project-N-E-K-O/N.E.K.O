@@ -566,7 +566,7 @@ test('actual app capture bridge advances a playing audio after clear and holds o
 });
 
 for (const stage of ['dispatcher', 'library', 'factory', 'delayed play', 'media wait', 'interaction unlock']) {
-    for (const invalidation of ['hidden then restored', 'clear', 'character']) {
+    for (const invalidation of ['hidden then restored', 'clear', 'character', 'neko:music-stop', 'neko:action-invalidated']) {
         test(`recommendation cancellation crosses ${stage} after ${invalidation}`, async t => {
             const s = createSurface(t, { deferInit: stage === 'factory', mediaPending: stage === 'media wait' });
             const r = offerRecommendation(s);
@@ -582,7 +582,8 @@ for (const stage of ['dispatcher', 'library', 'factory', 'delayed play', 'media 
                 hidden = false;
                 s.w.document.dispatchEvent(new s.w.Event('visibilitychange'));
             } else if (invalidation === 'clear') s.w.dispatchEvent(new s.w.Event('react-chat-window:messages-cleared'));
-            else s.w.lanlan_config.lanlan_name = 'Other';
+            else if (invalidation === 'character') s.w.lanlan_config.lanlan_name = 'Other';
+            else s.w.dispatchEvent(new s.w.Event(invalidation));
             if (stage === 'dispatcher') {
                 s.w.sendMusicMessage = send; s.w.sendMusicMessageDetailed = detailed;
                 s.w.dispatchEvent(new s.w.Event('music-ui-ready'));
@@ -1857,4 +1858,42 @@ test('a short replay that ends again still submits its listened interval', async
     assert.ok(replay, 'ending a short replay again submits its interval');
     assert.equal(replay.fields.measurement.range_end_ms - replay.fields.measurement.range_start_ms, 3000);
     assert.equal(events.filter(e => e.kind === 'ended').length, 1, 'the business state is not recorded twice');
+});
+
+test('an automatic music request is only counted when the player actually starts', async t => {
+    const s = createSurface(t), r = offerRecommendation(s);
+    r.show(); await s.advance(10000);
+    assert.equal(s.w.isMusicRecommendRateLimited(), false);
+    assert.equal(r.events.filter(e => e.kind === 'playing').length, 0);
+    await s.advance(101);
+    assert.equal(s.w.isMusicRecommendRateLimited(), true);
+    assert.equal(r.events.filter(e => e.kind === 'playing').length, 1);
+    s.w.dispatchEvent(new s.w.Event('neko:action-invalidated'));
+    assert.equal(s.players[0].audio.paused, false);
+});
+test('quiet mode only suppresses automatic requests, including direct proactive dispatch', async t => {
+    const s = createSurface(t), r = offerRecommendation(s);
+    s.w.nekoActions = { capture: () => ({ allowed: () => false }) };
+    r.show(); await s.advance(10101);
+    assert.equal(r.events.some(e => e.kind === 'accepted'), false);
+    const track = r.message.blocks[0].track;
+    assert.equal(await s.w.dispatchMusicPlay(track, {source:'proactive'}), false);
+    r.choose(); await s.advance(101);
+    assert.equal(s.players[0].audio.paused, false);
+    assert.equal(r.events.filter(e => e.kind === 'playing').length, 1);
+    const explicit = s.w.dispatchMusicPlay({...track}, { source:'toolkit' });
+    await s.advance(101);
+    assert.equal(await explicit, true);
+});
+
+test('closing the player revokes the exposed offer but leaves its manual control usable', async t => {
+    const s = createSurface(t), r = offerRecommendation(s);
+    const prior = await s.start(true);
+    await s.advance(200); await prior.promise;
+    r.show(); await s.advance(1000);
+    s.clickClose(); await s.advance(10000);
+    assert.equal(r.events.some(e => e.kind === 'accepted'), false);
+    assert.equal(r.message.blocks[0].autoPlayAt, undefined);
+    r.choose(); await s.advance(101);
+    assert.equal(r.events.filter(e => e.kind === 'playing').length, 1);
 });

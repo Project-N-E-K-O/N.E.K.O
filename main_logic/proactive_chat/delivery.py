@@ -393,6 +393,8 @@ async def _commit_proactive_delivery(
             message = "proactive delivery skipped: user took over turn"
         return preempted(message)
 
+    if dispatch is not None:
+        dispatch.delivered()
     return DeliveryCommit(
         result=None,
         delivery=CommittedDelivery(

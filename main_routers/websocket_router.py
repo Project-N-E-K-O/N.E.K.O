@@ -951,6 +951,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         if not _terminal_readonly:
             logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
         await _show_waiting_enable_card(websocket, lanlan_name)
+        from config.session_settings import role_runtime_enabled
+
+        if role_runtime_enabled():
+            from main_logic.role_runtime.install_work import send_action_state
+
+            await send_action_state(mgr, websocket)
     except BaseException:
         # Not yet inside the try/finally below (the accept was cancelled or
         # failed): take this socket off the roster here, or a dead controller

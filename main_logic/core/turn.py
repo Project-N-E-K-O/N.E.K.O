@@ -723,6 +723,12 @@ class TurnMixin:
             if reply_owner.speech_id != input_sid:
                 return
         published_text_chunks = _proactive_published_text_chunks.get()
+        # The proactive writer owns this hook only for its own speech ID.
+        # Recheck after awaits as well as before touching any shared queues.
+        guard = getattr(self, "_proactive_publish_guard", None) if expected_sid is not None else None
+        publish_if = guard[1] if guard and guard[0] == expected_sid else None
+        if publish_if is not None and not publish_if():
+            return
         if expected_sid is not None and expected_sid != self.current_speech_id:
             logger.debug(
                 "handle_text_data drop: expected_sid=%s current_sid=%s len=%d",
@@ -736,7 +742,7 @@ class TurnMixin:
         if is_first_chunk and self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
                 # A replacement turn may already own both queues.
-                if self.current_speech_id != input_sid:
+                if self.current_speech_id != input_sid or (publish_if is not None and not publish_if()):
                     return
                 self.tts_pending_chunks.clear()
                 self._discard_pending_ai_voice_echo()
@@ -767,6 +773,8 @@ class TurnMixin:
                 # expected_speech_id also marks proactive cache entries. Use
                 # the publication guard alone for ordinary chat replies.
                 extra_send_kwargs["publish_if"] = lambda: self.current_speech_id == input_sid
+            elif publish_if is not None:
+                extra_send_kwargs["publish_if"] = publish_if
             if not tts_enabled:
                 extra_send_kwargs["tts_enabled"] = False
             if tts_cutover:
@@ -797,7 +805,7 @@ class TurnMixin:
                 # ``send_lanlan_response`` may await the WebSocket after its
                 # synchronous UI publish.  Recheck before the TTS write so an
                 # intervening turn cannot inherit another reply's audio.
-                if self.current_speech_id != input_sid:
+                if self.current_speech_id != input_sid or (publish_if is not None and not publish_if()):
                     return
                 spoken_turn_id = input_sid
                 TurnMixin._begin_retry_audio_locked(self, input_sid, text)
@@ -3447,6 +3455,8 @@ class TurnMixin:
         wait_for_audio_completion: bool = False,
         audio_completion_timeout: float = 45.0,
         speech_correlation_id: str = "",
+        proactive_guard: Callable[[], bool] | None = None,
+        on_published: Callable[[float], None] | None = None,
     ) -> dict:
         """Mirror an assistant line + play it through the project TTS pipeline.
 
@@ -3467,17 +3477,42 @@ class TurnMixin:
             cache_key, runtime_signature = self.game_speech_audio_cache_identity(clean)
             cached_chunks = GAME_SPEECH_AUDIO_CACHE.get(cache_key)
 
+        # A spontaneous mirror line has already won try_start_proactive.
+        # It must yield to the user, never cancel audio or act as user input.
+        if proactive_guard is not None and (
+            interrupt_audio or not mirror_text or reuse_synthesized_audio or wait_for_audio_completion
+        ):
+            raise ValueError("A proactive mirror requires ordinary, non-interrupting text delivery")
         if interrupt_audio:
             await self.interrupt_mirror_speech()
 
+        def preempted(*, published=False):
+            return {"ok": False, "reason": "preempted", "audio_sent": False, "delivered": published}
+
         async with self.lock:
-            turn_id = rotate_manager_speech_id(self, str(uuid4()))
-            self.state.mark_user_input_preempt()
+            if proactive_guard is None:
+                turn_id = rotate_manager_speech_id(self, str(uuid4()))
+                self.state.mark_user_input_preempt()
+            else:
+                if self.state.is_proactive_preempted() or not proactive_guard():
+                    return preempted()
+                turn_id = rotate_manager_speech_id(self, str(uuid4()), assistant_initiated=True)
         normalized_playback_gain = self.remember_speech_playback_gain(turn_id, playback_gain)
-        await self.state.fire(SessionEvent.USER_INPUT, sid=turn_id)
+        if proactive_guard is None:
+            await self.state.fire(SessionEvent.USER_INPUT, sid=turn_id)
+        else:
+            await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=turn_id)
+            await self.state.fire(SessionEvent.PROACTIVE_PHASE2)
+
+        def may_publish():
+            return (
+                self.current_speech_id == turn_id
+                and not self.state.is_proactive_preempted(turn_id)
+                and proactive_guard()
+            )
 
         if mirror_text:
-            await self.send_lanlan_response(
+            sent = await self.send_lanlan_response(
                 clean,
                 is_first_chunk=True,
                 turn_id=turn_id,
@@ -3485,7 +3520,14 @@ class TurnMixin:
                 request_id=request_id,
                 track_ai_turn=False,
                 cache_for_new_session=False,
+                **({"publish_if": may_publish, "on_published": on_published}
+                   if proactive_guard is not None else {}),
             )
+            if proactive_guard is not None:
+                if sent is None:
+                    return preempted()
+                if not may_publish():
+                    return preempted(published=True)
 
         if cached_chunks is not None:
             self._remember_game_speech_correlation(turn_id, speech_correlation_id)
@@ -3537,6 +3579,8 @@ class TurnMixin:
             }
 
         await self.ensure_tts_pipeline_alive()
+        if proactive_guard is not None and not may_publish():
+            return preempted(published=True)
         self._remember_game_speech_correlation(turn_id, speech_correlation_id)
         audio_queued = False
         capture_started = False
@@ -3564,6 +3608,9 @@ class TurnMixin:
                 )
             if audio_output_supported and self.tts_thread and self.tts_thread.is_alive():
                 async with self.tts_cache_lock:
+                    if proactive_guard is not None and not may_publish():
+                        self._clear_game_speech_correlation(turn_id)
+                        return preempted(published=True)
                     if self.tts_ready:
                         self._enqueue_tts_text_chunk(turn_id, clean)
                     else:

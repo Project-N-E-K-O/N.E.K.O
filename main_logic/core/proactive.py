@@ -44,6 +44,7 @@ from main_logic.proactive_delivery import (
     PASSIVE_MEDIA_MAX_RETRIES,
     PASSIVE_MEDIA_RETRY_KEY,
     PASSIVE_MEDIA_TRANSIENT_KEY,
+    CALLBACK_ACTION_KEY,
     CALLBACK_EXPIRES_AT_KEY,
     DELIVERY_ACK_FUTURE_KEY,
     DELIVERY_RETRACTED_KEY,
@@ -868,7 +869,13 @@ class ProactiveMixin:
             if not isinstance(callback, dict):
                 deliverable.append(callback)
                 continue
-            if callback_is_expired(callback):
+            action = callback.get(CALLBACK_ACTION_KEY)
+            if callback_is_expired(callback) or (
+                action is not None and (
+                    (action.owner is not None and action.owner.manager is not self)
+                    or not action.allowed()
+                )
+            ):
                 callback[DELIVERY_RETRACTED_KEY] = True
             elif callback.get("context_type") == "toolkit":
                 # A builtin follow-up notice is stale once the user spoke
@@ -946,6 +953,11 @@ class ProactiveMixin:
             and not extra.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
         ]
         self.filter_deliverable_callbacks(extras)
+        # A reconnect moves outstanding cues straight from pacing to pending,
+        # bypassing _deliver_proactive_batch. Apply the same terminal-result
+        # rule after stale cues are gone and before either transport claims.
+        if any(CALLBACK_ACTION_KEY in cb and cb.get("channel") == "user_plugin" for cb in callbacks):
+            self._drop_receipts_shadowed_by_terminal_result([])
 
     async def trigger_agent_callbacks(self) -> bool:
         """Proactively deliver pending agent task results via LLM rephrase.
@@ -1012,6 +1024,12 @@ class ProactiveMixin:
                 "[%s] trigger_agent_callbacks: queue has only passive callbacks (n=%d); deferring to next user turn",
                 self.lanlan_name, len(self.pending_agent_callbacks),
             )
+            return False
+
+        coordinator = ProactiveDeliveryCoordinator.for_manager(self)
+        if coordinator.callback_input_busy(proactive_cbs):
+            # Onset can precede a transcript and may produce no response.done.
+            self._schedule_proactive_retry(max(0.5, self.proactive_manager.min_gap_s))
             return False
 
         # Voice mode: directly conversation.item.create(role=user) +response.create,
@@ -1157,6 +1175,8 @@ class ProactiveMixin:
                     "media_done": False,
                 }
 
+                voice_action = None
+
                 def _on_voice_inject_rejected(
                     error_msg: str,
                     *,
@@ -1168,6 +1188,8 @@ class ProactiveMixin:
                 ) -> bool:
                     if _state["rejected"] or _state["acknowledged"]:
                         return False
+                    if voice_action is not None:
+                        voice_action.finish("rejected")
                     self._clear_voice_delivery_committed(voice_commit_snapshot)
                     # A newer cue with the same coalesce key can supersede a
                     # callback after this local delivery snapshot was checked
@@ -1354,7 +1376,7 @@ class ProactiveMixin:
                             self.proactive_manager.min_gap_s
                         )
                         return False
-                if _voice_activity_since(rotation_started_at):
+                if _voice_activity_since(rotation_started_at) or coordinator.callback_input_busy(voice_snapshot):
                     logger.info(
                         "[%s] trigger_agent_callbacks: activity started during SID rotation; deferring callback delivery",
                         self.lanlan_name,
@@ -1607,7 +1629,17 @@ class ProactiveMixin:
                 inject_gen = self._get_task_outcome_generation()
                 reply_seq_before = int(getattr(self, "_voice_reply_turn_seq", 0) or 0)
                 user_input_seq_before = int(getattr(self, "_voice_user_input_seq", 0) or 0)
+                submitted = False
                 try:
+                    voice_action = coordinator.callback_attempt(voice_snapshot)
+                    if voice_action is not None and (
+                        coordinator.callback_input_busy(voice_snapshot) or not voice_action.claim()
+                    ):
+                        if native_media_prefix_committed:
+                            _mark_media_session_unsafe()
+                            await _retire_unsafe_media_session()
+                        self._schedule_proactive_retry(self.proactive_manager.min_gap_s)
+                        return False
                     inject_kwargs = {
                         "on_rejected": _on_voice_inject_rejected,
                     }
@@ -1615,11 +1647,14 @@ class ProactiveMixin:
                         inject_kwargs["events_before_text"] = events_before_text
                     if getattr(voice_sess, "_is_openai_live", False) is True:
                         # Session teardown unbinds the manager before closing its socket.
-                        inject_kwargs["admission_check"] = lambda: self.session is voice_sess
+                        inject_kwargs["admission_check"] = lambda: (
+                            self.session is voice_sess and (voice_action is None or voice_action.can_speak())
+                        )
                     await voice_sess.inject_text_and_request_response(
                         instruction,
                         **inject_kwargs,
                     )
+                    submitted = True
                 except NotImplementedError:
                     # Defensive fallback. As of now every realtime provider
                     # (OpenAI / GLM / Step / free / GPT / Qwen / Grok via
@@ -1666,6 +1701,8 @@ class ProactiveMixin:
                     self._schedule_proactive_retry(self.proactive_manager.min_gap_s)
                     return False
                 finally:
+                    if not submitted and voice_action is not None and not _reject_state["rejected"]:
+                        voice_action.finish("failed")
                     self._clear_voice_delivery_committed(voice_commit_snapshot)
 
                 # If the server rejected asynchronously DURING the await above
@@ -1690,6 +1727,8 @@ class ProactiveMixin:
                     return False
 
                 if self._get_task_outcome_generation() != inject_gen:
+                    if voice_action is not None:
+                        voice_action.finish("cancelled")
                     # Conversation cleared/reset while inject_text_and_request_response
                     # was suspended: never schedule a delayed attach to the stale
                     # pre-reset ``voice_turn_id``; leave reset-preserved callbacks
@@ -1757,6 +1796,8 @@ class ProactiveMixin:
                     if _state["rejected"]:
                         return
                     if self._get_task_outcome_generation() != _gen:
+                        if voice_action is not None:
+                            voice_action.finish("cancelled")
                         return
                     _state["acknowledged"] = True
                     committed_batch = []
@@ -1765,6 +1806,8 @@ class ProactiveMixin:
                             continue
                         resolve_callback_delivery_ack(cb, True)
                         committed_batch.append(cb)
+                    if voice_action is not None:
+                        voice_action.finish("accepted" if committed_batch else "cancelled")
                     if not committed_batch:
                         return
                     cur_user_seq = int(getattr(self, "_voice_user_input_seq", 0) or 0)
@@ -2009,6 +2052,15 @@ class ProactiveMixin:
                 self._retract_topic_hook_snapshots(reports)
                 active_callbacks = self.filter_deliverable_callbacks(active_callbacks)
                 callbacks_snapshot[:] = active_callbacks
+
+            coordinator = ProactiveDeliveryCoordinator.for_manager(self)
+
+            def _defer_speech() -> None:
+                self.pending_agent_callbacks.extend(active_callbacks)
+                callbacks_snapshot.clear()
+                self.proactive_manager.release_inflight_noop()
+                self._schedule_proactive_retry(max(0.5, self.proactive_manager.min_gap_s))
+
             # Deep-topic teaser: now committed to opening (passed both re-gates
             # and the preempt check), surface the frontend-only "she has a topic
             # she'd like to bring up" bubble just before the opener streams. One
@@ -2021,6 +2073,9 @@ class ProactiveMixin:
                 isinstance(cb, dict) and cb.get("channel") == "topic_hook"
                 for cb in active_callbacks
             ):
+                if coordinator.callback_input_busy(active_callbacks):
+                    _defer_speech()
+                    return False
                 topic_hint_sent = await self.send_topic_hint(turn_id=proactive_sid)
                 # send_topic_hint awaits a WS write — a NEW yield point past the
                 # last preempt check. If the user grabbed the turn during that
@@ -2131,6 +2186,12 @@ class ProactiveMixin:
                 spoken=ProactiveMixin._is_spoken_callback_delivery(self),
                 tool_scope=tool_scope.kind,
             )
+            action = coordinator.callback_attempt(active_callbacks)
+            if action is not None and (coordinator.callback_input_busy(active_callbacks) or not action.claim()):
+                _defer_speech()
+                if topic_hint_sent:
+                    await self.send_cancel_topic_hint(turn_id=proactive_sid)
+                return False
             ack_resolved = False
             # Whether visible text came out. A callback whose tool call ran
             # with nothing said is still delivered (its side effect happened),
@@ -2198,37 +2259,52 @@ class ProactiveMixin:
             # retry of a failed attempt binds it to the retry's turn.
             from main_logic.toolkit.turn_check import bind_grant
 
-            def _report_can_send() -> bool:
-                # The combined instruction cannot lose a single stale report.
-                # Reject it before dispatch and let the usual receipt path run.
-                self._retract_unavailable_topic_hook_snapshots(active_callbacks)
-                return all(not cb.get(DELIVERY_RETRACTED_KEY) for cb in active_callbacks)
+            deferred = False
 
-            def _push_can_send() -> bool:
+            def _can_speak() -> bool:
+                nonlocal deferred
+                if action is not None and not action.can_speak():
+                    deferred = True
+                return not deferred
+
+            def _before_request() -> bool:
+                nonlocal deferred
+                if not _can_speak():
+                    return False
+                if speech_only:
+                    # The combined instruction cannot lose a single stale report.
+                    self._retract_unavailable_topic_hook_snapshots(active_callbacks)
+                    return all(not cb.get(DELIVERY_RETRACTED_KEY) for cb in active_callbacks)
                 # Asked before each attempt, and not between the rounds of one:
                 # once a tool ran, the turn finishes what it began.
                 # A turn whose calls were dropped may ask again: not with a push that
                 # expired or was superseded while the first answer streamed.
                 self._retract_stale_coalesced(active_callbacks)
-                return len(self.filter_deliverable_callbacks(active_callbacks)) == len(
-                    active_callbacks
-                )
+                if len(self.filter_deliverable_callbacks(active_callbacks)) != len(active_callbacks):
+                    # A rendered instruction cannot drop a single expired member.
+                    deferred = action is not None
+                    return False
+                return True
 
-            if not speech_only:
-                bind_grant(self, active_callbacks, proactive_sid, instruction=instruction)
+            delivered = False
             try:
+                if action is not None:
+                    self._proactive_publish_guard = (proactive_sid, _can_speak)
+                if not speech_only:
+                    bind_grant(self, active_callbacks, proactive_sid, instruction=instruction)
                 try:
                     delivered = await self.session.prompt_ephemeral(
                         instruction,
                         images=_proactive_images or None,
                         on_committed=lambda: _resolve_text_delivery_ack(True),
                         on_committed_text=_mark_text_committed,
-                        **({"allow_tools": False, "_before_request": _report_can_send} if speech_only else {}),
+                        **({"allow_tools": False} if speech_only else {}),
                         **({
                             "may_call": tool_scope.may_call,
                             "lookup_tools": tool_scope.lookups,
-                            "_before_request": _push_can_send,
                         } if tool_scope.may_call is not None else {}),
+                        **({"_before_request": _before_request}
+                           if action is not None or speech_only or tool_scope.may_call is not None else {}),
                     )
                 except asyncio.CancelledError:
                     # If prompt_ephemeral already acknowledged delivery before
@@ -2282,6 +2358,9 @@ class ProactiveMixin:
                         )
                         raise
             finally:
+                if action is not None:
+                    self._proactive_publish_guard = None
+                    action.finish("done" if delivered or ack_resolved else "failed")
                 conversation_reply_origin.reset(_origin_token)
                 _ephemeral_published_text_chunks.reset(_eph_pub_token)
                 _proactive_published_text_chunks.reset(_pub_token)
@@ -2324,7 +2403,10 @@ class ProactiveMixin:
                     ]
                 return True
             else:
-                _resolve_text_delivery_ack(False)
+                # A local veto never spent the task's receipt. The filter below
+                # rejects stale members only and requeues the remaining facts.
+                if not deferred:
+                    _resolve_text_delivery_ack(False)
                 await self._acommit_callbacks_task_outcomes(
                     active_callbacks,
                     mode="standalone",
@@ -2340,6 +2422,8 @@ class ProactiveMixin:
                 # rebinds self.pending_agent_callbacks.
                 _requeue = self.filter_deliverable_callbacks(active_callbacks)
                 self.pending_agent_callbacks.extend(_requeue)
+                if deferred and _requeue:
+                    self._schedule_proactive_retry(max(0.5, self.proactive_manager.min_gap_s))
                 return False
 
     def _is_voice_session_active_or_starting(self) -> bool:
@@ -2773,6 +2857,7 @@ class ProactiveMixin:
                     and ProactiveMixin._is_same_commission_card_replacement(old_cb, callback)
                 ):
                     old_cb["_task_outcome_superseded"] = True
+        ProactiveDeliveryCoordinator.for_manager(self).bind_callback_action(callback)
         evicted_keys = self.proactive_manager.submit(
             callback, priority=priority, coalesce_key=coalesce_key
         )
@@ -3941,6 +4026,7 @@ class ProactiveMixin:
                         self, callback, mode="auto"
                     )
                     return
+            ProactiveDeliveryCoordinator.for_manager(self).bind_callback_action(callback)
             self.pending_agent_callbacks.append(callback)
             if not is_passive:
                 extra_entry = {
@@ -3960,6 +4046,8 @@ class ProactiveMixin:
                     "source_name": source_name,
                     "error_message": error_message,
                 }
+                if CALLBACK_ACTION_KEY in callback:
+                    extra_entry[CALLBACK_ACTION_KEY] = callback[CALLBACK_ACTION_KEY]
                 if callback.get("channel") == "task_agent":
                     extra_entry["channel"] = "task_agent"
                 if callback.get("context_type") == "toolkit":

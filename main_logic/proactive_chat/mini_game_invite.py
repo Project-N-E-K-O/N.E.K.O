@@ -50,6 +50,7 @@ from .contracts import (
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
     PROACTIVE_REASON_PASS_BUSY,
     PROACTIVE_REASON_PASS_DELIVERY_BUSY,
+    PROACTIVE_REASON_PASS_SOURCE_EMPTY,
     ProactiveChatResult,
     _proactive_chat_body,
     _proactive_pass_body,
@@ -619,6 +620,9 @@ async def _attempt_mini_game_invite_delivery(
         return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if game_type == "theater" and selected_theater is None:
         return None
+    if dispatch is not None and dispatch.opening is not None:
+        # Claim only after a real candidate survives availability and the roll.
+        dispatch.opening.admit_candidate("invite.theater" if selected_theater else "invite.game")
     invite_text = ""
     if selected_theater:
         try:
@@ -637,6 +641,8 @@ async def _attempt_mini_game_invite_delivery(
         game_type, invite_lang, master_name, selected_story=selected_theater,
     )
     if not invite_text:
+        if dispatch is not None and dispatch.opening is not None:
+            return _proactive_pass_body(PROACTIVE_REASON_PASS_SOURCE_EMPTY)
         return None
 
     # Same round ownership as the main Phase 2 path: a retired HTTP task must
@@ -716,6 +722,8 @@ async def _attempt_mini_game_invite_delivery(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
             message="mini-game invite skipped: user took over before delivery",
         )
+    if dispatch is not None:
+        dispatch.delivered()
     # Give each invitation its own session_id; button / keyword endpoint responses must
     # return it for backend validation, avoiding delayed stale responses answering current pending invites.
     invite_session_id = str(uuid4())

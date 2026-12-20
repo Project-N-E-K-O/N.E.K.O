@@ -702,3 +702,115 @@ async def test_concurrent_managers_share_one_atomic_startup_reservation(
     assert second_session.instructions == []
     assert len(history.recent("Test")) == 1
     assert anti_repeat.stage_output.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["startup", "return", "new"])
+@pytest.mark.parametrize("interruption", ["quiet", "during_publish", "during_prompt"])
+async def test_greeting_yields_to_role_and_keeps_unspoken_intent(
+    monkeypatch, entry, interruption,
+):
+    from main_logic.role_runtime import composition, runtime
+    from main_logic.role_runtime.install_work import WorkDesk
+
+    class Session(_GreetingSession):
+        async def prompt_ephemeral(self, instruction, *, _before_request, on_committed_text=None):
+            assert _before_request()
+            self.instructions.append(instruction)
+            if interruption == "during_prompt":
+                runtime.interrupt(manager)
+                assert not _before_request()
+            await manager.handle_text_data("hello", is_first_chunk=True)
+            if on_committed_text:
+                on_committed_text("hello")
+            return True
+
+    session = Session()
+    session._conversation_history = []
+    manager = _make_manager(session)
+    manager.is_active = True
+    manager.use_tts = False
+    manager.emotion_pattern = core_module.re.compile("<(.*?)>")
+    manager._active_text_request_id = None
+    manager.sync_message_queue = MagicMock()
+    manager.lanlan_basic_config = {"Test": {"_reserved": {"character_uid": "a" * 32}}}
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: owner.attach("work", WorkDesk(owner)))
+    desk = runtime.get_runtime(manager).component("work")
+    if interruption == "quiet":
+        desk.control("quiet", True)
+
+    async def quiet_at_publish(_active):
+        desk.control("quiet", True)
+
+    manager._push_focus_thinking = AsyncMock(side_effect=quiet_at_publish)
+    history = _HistoryDouble()
+    memory = _GreetingMemoryClient()
+    _patch_dependencies(monkeypatch, memory, history, _AntiRepeatDouble(), MagicMock())
+    monkeypatch.setattr(greeting_module, "get_config_manager", MagicMock())
+    monkeypatch.setattr("utils.new_character_greeting_state.has_pending", AsyncMock(return_value=True))
+    remove = AsyncMock()
+    monkeypatch.setattr("utils.new_character_greeting_state.remove_pending", remove)
+
+    if entry == "startup":
+        await manager.trigger_greeting()
+    elif entry == "return":
+        await manager.trigger_cat_greeting(300, "cat1", False)
+    else:
+        await manager.trigger_new_character_greeting()
+
+    assert len(session.instructions) == (0 if interruption == "quiet" else 1)
+    assert manager._push_focus_thinking.await_count == int(interruption == "during_publish")
+    assert manager.state.phase is ProactivePhase.IDLE
+    assert getattr(manager, "_proactive_publish_guard", None) is None
+    manager.sync_message_queue.put.assert_not_called()
+    history.stage_committed.assert_not_called()
+    remove.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visible", ["none", "prefix", "all", "none_buffered"])
+async def test_greeting_only_teaches_the_next_request_what_was_published(monkeypatch, visible):
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from utils.llm_client import AIMessage, HumanMessage
+
+    client = _client()
+    client._prefix_buffer_size = 128 if visible == "none_buffered" else 0
+    prior = HumanMessage(content="earlier user turn")
+    client._conversation_history.append(prior)
+    manager = _make_manager(client)
+    manager.use_tts = False
+    manager.emotion_pattern = core_module.re.compile("<(.*?)>")
+    history = _HistoryDouble()
+    _patch_dependencies(monkeypatch, _GreetingMemoryClient(), history, _AntiRepeatDouble(), MagicMock())
+    published = []
+
+    async def publish(text, *args, publish_if, on_published, **kwargs):
+        if not publish_if():
+            return None
+        published.append(text)
+        on_published(0.0)
+        return True
+
+    manager.send_lanlan_response = publish
+    client.on_text_delta = manager.handle_text_data
+
+    async def silence():
+        manager.goodbye_silent = True
+
+    stream = [_text("A warm hello. "), _text("Welcome back."), _text("", "stop")]
+    if visible != "all":
+        stream.insert(int(visible == "prefix"), silence)
+    client.script = [stream, [_text("Thanks.")]]
+    await manager.trigger_greeting()
+    await asyncio.gather(*manager._post_commit_tasks)
+    expected = [] if visible.startswith("none") else [
+        "A warm hello. " if visible == "prefix" else "A warm hello. Welcome back."
+    ]
+    assert (["".join(published)] if published else []) == expected
+    assert client._conversation_history[1] is prior
+    client.on_text_delta = AsyncMock()
+    await client.stream_text("next user turn")
+    assert len(client.requests) == 2
+    assert [m.content for m in client.requests[-1] if isinstance(m, AIMessage)] == expected
+    assert history.stage_committed.call_count == int(bool(expected))

@@ -21,6 +21,7 @@ import asyncio
 from typing import Any, Callable
 
 from config.ws_events import WsEventType
+from main_logic.proactive_delivery import CALLBACK_ACTION_KEY
 
 from ._collaborator import SessionCollaborator
 from ._shared import logger
@@ -32,6 +33,57 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
 
     __slots__ = ()
     _slot = "_proactive_delivery"
+
+    def bind_callback_action(self, callback: dict) -> None:
+        """Bind before pacing. Only host routing fields distinguish an owed reply."""
+        if CALLBACK_ACTION_KEY in callback or callback.get("delivery_mode") == "passive":
+            return
+        from main_logic.role_runtime import settings
+
+        if not settings.enabled():
+            return
+        from main_logic.role_runtime.actions import capture
+
+        channel = callback.get("channel")
+        metadata = callback.get("metadata")
+        if (
+            channel == "plugin:memo_reminder" and isinstance(metadata, dict)
+            and metadata.get("event_type") == "reminder_fired" and metadata.get("reminder_id")
+        ):
+            source = "reminder"
+        elif callback.get("origin") == "task_result" or channel in (
+            "user_plugin", "nekopower", "nekopower_enable", "toolkit",
+        ):
+            # A user-plugin receipt may deliberately use neutral event wording.
+            # NekoPower also carries questions and corrections about accepted work.
+            source = "result"
+        else:
+            source = "ambient"
+        callback[CALLBACK_ACTION_KEY] = capture(
+            self._host, "callback", source=source, scope="turn" if source == "ambient" else "role",
+        )
+
+    def callback_input_busy(self, callbacks) -> bool:
+        """Only observe speech here. The release filter already checked each ticket."""
+        if not any(CALLBACK_ACTION_KEY in cb for cb in callbacks):
+            return False
+        from main_logic.role_runtime.actions import user_input_idle
+
+        return not user_input_idle(self._host)
+
+    def callback_attempt(self, callbacks):
+        """One rendered batch owns one speech attempt. The queue owns coalescing.
+
+        Even when a fact survives the next turn, its current rendering does not.
+        A mixed prompt must still satisfy its most restrictive member.
+        """
+        sources = {cb[CALLBACK_ACTION_KEY].source for cb in callbacks if CALLBACK_ACTION_KEY in cb}
+        if not sources:
+            return None
+        from main_logic.role_runtime.actions import capture
+
+        source = "ambient" if "ambient" in sources else "reminder" if "reminder" in sources else "result"
+        return capture(self._host, "callback_speech", source=source, scope="turn")
 
     def _proactive_round_owned(self, round_id: str | None) -> bool:
         """Whether ``round_id`` still owns the proactive round; ``None`` opts out.

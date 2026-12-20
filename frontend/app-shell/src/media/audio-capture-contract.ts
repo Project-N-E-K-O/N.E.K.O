@@ -388,5 +388,5 @@ interface CaptureHost extends CaptureControls {
 }
 export type CaptureWindow = CaptureHost & Pick<Window,
     'addEventListener' | 'removeEventListener' | 'dispatchEvent' | 'innerHeight' | 'innerWidth'
-    | 'isSecureContext' | 'location'
+    | 'isSecureContext' | 'location' | 'nekoActions'
 >;

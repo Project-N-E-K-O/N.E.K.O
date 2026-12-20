@@ -99,6 +99,7 @@ export function createVoiceAndAudioHandlers(services: WebSocketServices) {
 
         // -------- user_activity --------
         user_activity(response) {
+            window.nekoActions?.input();
             var userActivityTurnId = resolveAssistantLifecycleTurnId();
             if (shouldDelayUserActivityCancel(userActivityTurnId)) {
                 logAssistantLifecycle('user_activity:delay_cancel', {

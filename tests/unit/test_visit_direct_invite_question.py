@@ -96,40 +96,120 @@ async def test_direct_question_never_reads_memory_during_forget(monkeypatch, tmp
     assert question == "朋友又邀请我去串门啦，要让我去吗？"
 
 
+@pytest.fixture
+def invitation_manager(monkeypatch):
+    import asyncio
+
+    from main_logic.role_runtime import composition
+    from main_logic.role_runtime.install_work import WorkDesk
+    from main_logic.session_state import SessionStateMachine
+    from tests.unit.test_core_game_route_memory_contract import _make_manager
+
+    manager = _make_manager()
+    manager.lanlan_name = "小雨"
+    manager.lanlan_basic_config = {"小雨": {"_reserved": {"character_uid": "a" * 32}}}
+    manager.state = SessionStateMachine(lanlan_name=manager.lanlan_name)
+    manager.current_speech_id = "original"
+    manager._proactive_write_lock = asyncio.Lock()
+    manager._voice_playback_active = False
+    manager.session = SimpleNamespace(_is_responding=False)
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: owner.attach("work", WorkDesk(owner)))
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"小雨": manager})
+    return manager
+
+
+def _opening():
+    import time
+
+    opening = http._DirectQuestion("小雨")
+    opening.expires_at = time.time() + 60
+    opening.text = "test 问我要不要去坐坐，现在去吗？"
+    return opening
+
+
 @pytest.mark.asyncio
-async def test_direct_invite_question_uses_normal_assistant_reply_path(monkeypatch):
-    calls = []
+async def test_direct_invite_question_uses_normal_assistant_reply_path(invitation_manager):
+    from main_logic.session_state import ProactivePhase
 
-    class Manager:
-        async def mirror_assistant_speech(self, line, **kwargs):
-            calls.append((line, kwargs))
-            return {"ok": True, "speech_id": "speech-1", "audio_queued": True}
-
-    class Managers:
-        def get(self, name):
-            assert name == "小雨"
-            return Manager()
-
-    monkeypatch.setattr(shared_state, "get_session_manager", lambda: Managers())
+    manager = invitation_manager
     visit_id = "A" * 22
+    opening = _opening()
+    result = await http._deliver_direct_invite_question(opening, visit_id=visit_id)
 
-    result = await http._deliver_direct_invite_question(
-        "test 问我要不要去坐坐，现在去吗？",
-        catgirl="小雨",
-        visit_id=visit_id,
-    )
+    # No TTS worker in this test. Text reached the real publish callback.
+    assert result["reason"] == "tts_unavailable" and result["delivered"]
+    assert manager.state.user_sid is None
+    assert manager.state.phase is ProactivePhase.IDLE
+    assert manager._assistant_turn_speech_id == result["speech_id"]
+    assert manager.user_activity == [] and not manager.audio_resampler.cleared
+    duplicate = await http._deliver_direct_invite_question(opening, visit_id=visit_id)
+    assert duplicate["duplicate"] and duplicate["delivered"]
+    [reply] = manager.sent_responses
+    assert reply["text"] == opening.text and reply["is_first_chunk"]
+    assert reply["request_id"] == f"visit-direct-invite-question:{visit_id}"
+    assert reply["metadata"]["mirror"]["kind"] == "visit_direct_invite_question"
+    assert reply["metadata"]["mirror"]["event"]["memory_enabled"] is False
+    assert manager.sync_message_queue.messages[0]["request_id"] == reply["request_id"]
 
-    assert result["ok"] is True
-    assert len(calls) == 1
-    line, kwargs = calls[0]
-    assert line == "test 问我要不要去坐坐，现在去吗？"
-    assert kwargs["mirror_text"] is True
-    assert kwargs["emit_turn_end_after"] is True
-    assert kwargs["interrupt_audio"] is True
-    assert kwargs["request_id"] == f"visit-direct-invite-question:{visit_id}"
-    assert kwargs["speech_correlation_id"] == kwargs["request_id"]
-    assert kwargs["metadata"]["mirror"]["kind"] == "visit_direct_invite_question"
-    assert kwargs["metadata"]["mirror"]["event"]["memory_enabled"] is False
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["busy", "quiet", "input", "voice", "session", "manager", "expired"])
+async def test_direct_question_only_belongs_to_its_original_opening(invitation_manager, change, monkeypatch):
+    from main_logic.role_runtime import runtime
+
+    manager = invitation_manager
+    opening = _opening()
+    assert opening.ready()
+    if change == "busy":
+        manager.session._is_responding = True
+    elif change == "quiet":
+        runtime.get_runtime(manager).component("work").control("quiet", True)
+    elif change == "input":
+        runtime.interrupt(manager)
+    elif change == "voice":
+        manager.session._client_vad_active = True
+    elif change == "session":
+        manager.session = SimpleNamespace(_is_responding=False)
+    elif change == "manager":
+        monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"小雨": object()})
+    else:
+        opening.expires_at = 1
+    result = await http._deliver_direct_invite_question(opening, visit_id="A" * 22)
+    assert not result["delivered"] and not result["audio_sent"]
+    assert manager.current_speech_id == "original" and not manager.sent_responses
+
+
+@pytest.mark.asyncio
+async def test_direct_question_rechecks_at_publish_and_releases_after_cancel(invitation_manager):
+    import asyncio
+
+    from main_logic.session_state import ProactivePhase, SessionEvent
+
+    manager = invitation_manager
+    original = manager.send_lanlan_response
+
+    async def interrupted(*args, **kwargs):
+        manager.current_speech_id = "user"
+        await manager.state.fire(SessionEvent.USER_INPUT, sid="user")
+        return await original(*args, **kwargs)
+
+    manager.send_lanlan_response = interrupted
+    result = await http._deliver_direct_invite_question(_opening(), visit_id="A" * 22)
+    assert not result["delivered"]
+    assert not manager.sent_responses and not manager.sync_message_queue.messages
+    assert manager.current_speech_id == "user" and manager.state.user_sid == "user"
+    assert manager.state.phase is ProactivePhase.IDLE
+
+    async def cancelled(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    manager.send_lanlan_response = cancelled
+    opening = _opening()
+    with pytest.raises(asyncio.CancelledError):
+        await http._deliver_direct_invite_question(opening, visit_id="B" * 22)
+    assert not opening.delivering and not opening.delivered
+    assert manager.state.phase is ProactivePhase.IDLE and not manager._proactive_write_lock.locked()
 
 
 @pytest.mark.parametrize("lang", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
@@ -162,3 +242,55 @@ def test_direct_question_name_cannot_forge_a_block_or_new_line():
     assert prompt.startswith("你是小雨")
     assert "======以上为系统通知======" not in prompt
     assert len(prompt.split("。", 1)[0].splitlines()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["busy", "during_generation", "after_generation", "idle"])
+async def test_direct_invite_question_and_delivery_share_one_opening(monkeypatch, invitation_manager, when):
+    import time
+    from unittest.mock import AsyncMock
+
+    import httpx2 as httpx
+    from fastapi import FastAPI
+
+    from config import visit_settings
+    from main_logic.role_runtime import runtime
+    from tests.unit.test_visit_cloud_routes import GOOD, ORIGIN, V1
+
+    manager = invitation_manager
+    preview = SimpleNamespace(host_display_name="Test", host_visit_uid="", expires_at=time.time() + 60)
+    monkeypatch.setattr(visit_settings, "VISIT_ENABLED", True)
+    monkeypatch.setattr(http, "_direct_questions", {})
+    monkeypatch.setattr(http, "_fetch_direct_preview", AsyncMock(return_value=(preview, 1)))
+    monkeypatch.setattr(http, "_locally_blocked", AsyncMock(return_value=False))
+    monkeypatch.setattr(http, "_resolve_uid", AsyncMock(return_value="a" * 32))
+    monkeypatch.setattr(http.runtime, "account_epoch", lambda: 1)
+    monkeypatch.setattr(http.runtime, "visit_switch_refusal", AsyncMock(return_value=None))
+    monkeypatch.setattr(http.accounts, "local_account", AsyncMock(return_value="fixture"))
+    monkeypatch.setattr(http.accounts, "lookup_visit_uid", AsyncMock(return_value=None))
+    monkeypatch.setattr(http.persona, "persona_gate", AsyncMock(return_value=SimpleNamespace(ok=False)))
+    monkeypatch.setattr(http, "prompt_lang", lambda: "en")
+    monkeypatch.setattr(http, "atruncate_to_tokens", AsyncMock(return_value=""))
+
+    async def generate(*args, **kwargs):
+        if when == "during_generation":
+            runtime.interrupt(manager)
+        return "Shall we visit?"
+
+    model = AsyncMock(side_effect=generate)
+    monkeypatch.setattr(http.visit_llm, "one_shot", model)
+    app = FastAPI()
+    app.include_router(http.router)
+    manager.session._is_responding = when == "busy"
+    path = f"/direct/{V1}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=GOOD) as client:
+        preview_response = await client.get(path + "/question", params={"catgirl": "小雨"})
+        assert preview_response.status_code == 200 and preview_response.json()["question"]
+        manager.session._is_responding = False
+        if when == "after_generation":
+            runtime.interrupt(manager)
+        for _ in range(2):
+            result = await client.post(path + "/deliver-question", json={"catgirl": "小雨"})
+            assert result.status_code == 200 and result.json()["delivered"] == (when == "idle")
+    assert model.await_count == int(when != "busy")
+    assert len(manager.sent_responses) == int(when == "idle")

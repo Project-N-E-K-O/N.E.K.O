@@ -20,6 +20,8 @@ Method-only mixin: every instance attribute is assigned in
 
 import asyncio
 import time
+
+from main_logic.greeting_delivery import GreetingDelivery
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient, _strip_nonverbal_directives
 from main_logic.session_state import (
@@ -520,6 +522,10 @@ class GreetingMixin:
             logger.info("[%s] trigger_greeting: session takeover active, skipping", self.lanlan_name)
             return
 
+        greeting = GreetingDelivery(self, "greeting.startup")
+        if not greeting.allowed():
+            return
+
         # Reuse internal_http_client on session startup, avoiding AsyncClient construction overhead
         # of 157ms on idle Windows or up to 1.1s under event-loop load; see utils/internal_http_client.py
         try:
@@ -613,6 +619,8 @@ class GreetingMixin:
         # on it (live, guard-paused or awaiting its completion): the claim
         # below (try_start_proactive) refuses then, while start_session would
         # end that session and cut its reply.
+        if not greeting.allowed():
+            return
         if not isinstance(self.session, OmniOfflineClient):
             # No session or nontext session → start one proactively
             # ── Recheck before startup to avoid competing with imminent voice sessions ──
@@ -781,7 +789,8 @@ class GreetingMixin:
                 or (
                     not published_text
                     and (
-                        self.state.is_proactive_preempted()
+                        not greeting.allowed()
+                        or self.state.is_proactive_preempted()
                         or self.current_speech_id != proactive_sid
                     )
                 )
@@ -866,7 +875,7 @@ class GreetingMixin:
                     # Sticky-preemption recheck: USER_INPUT atomically changes the flag and user sid within
                     # this lock. preempt=True means the user already claimed the turn,
                     # so current_speech_id must not be overwritten with a proactive sid.
-                    if self.state.is_proactive_preempted():
+                    if self.state.is_proactive_preempted() or not greeting.claim():
                         logger.info("[%s] trigger_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     # A turn she starts herself: the toolkit refuses calls from it.
@@ -886,6 +895,7 @@ class GreetingMixin:
                     return
                 from main_logic.omni_offline_client._lifecycle import (
                     _ephemeral_anti_repeat_handled_by_caller,
+                    _ephemeral_published_text_chunks,
                 )
 
                 _sid_token = _proactive_expected_sid.set(proactive_sid)
@@ -893,6 +903,7 @@ class GreetingMixin:
                     getattr(self, "last_user_engagement_time", None)
                 )
                 _ar_token = _ephemeral_anti_repeat_handled_by_caller.set(True)
+                _eph_pub_token = _ephemeral_published_text_chunks.set(greeting_published_text_chunks)
                 _origin_token = conversation_reply_origin.set({
                     "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
                 })
@@ -934,8 +945,8 @@ class GreetingMixin:
                         )
                         return
                     try:
-                        delivered = await session_ref.prompt_ephemeral(
-                            instruction,
+                        delivered = await greeting.prompt(
+                            session_ref, proactive_sid, instruction, greeting_published_text_chunks,
                             on_committed_text=_on_greeting_committed,
                         )
                     finally:
@@ -951,11 +962,13 @@ class GreetingMixin:
                 finally:
                     _proactive_published_text_chunks.reset(_published_text_token)
                     conversation_reply_origin.reset(_origin_token)
+                    _ephemeral_published_text_chunks.reset(_eph_pub_token)
                     _ephemeral_anti_repeat_handled_by_caller.reset(_ar_token)
                     _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
                 logger.info("[%s] trigger_greeting: delivered=%s", self.lanlan_name, delivered)
         finally:
+            greeting.finish()
             await self.state.fire(SessionEvent.PROACTIVE_DONE)
 
     async def trigger_cat_greeting(
@@ -990,6 +1003,10 @@ class GreetingMixin:
             return
         if self._takeover_active:
             logger.info("[%s] trigger_cat_greeting: session takeover active, skipping", self.lanlan_name)
+            return
+
+        greeting = GreetingDelivery(self, "greeting.return")
+        if not greeting.allowed():
             return
 
         # Tier → behavior: cat1=awake / cat2=dozing / cat3=asleep.
@@ -1108,7 +1125,7 @@ class GreetingMixin:
                     logger.info("[%s] trigger_cat_greeting: voice session took over while waiting for write lock, skipping", self.lanlan_name)
                     return
                 async with self.lock:
-                    if self.state.is_proactive_preempted():
+                    if self.state.is_proactive_preempted() or not greeting.claim():
                         logger.info("[%s] trigger_cat_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     # A turn she starts herself: the toolkit refuses calls from it.
@@ -1141,7 +1158,9 @@ class GreetingMixin:
                             self.lanlan_name, type(session_ref).__name__,
                         )
                         return
-                    delivered = await session_ref.prompt_ephemeral(instruction)
+                    delivered = await greeting.prompt(
+                        session_ref, proactive_sid, instruction, _cat_published_chunks,
+                    )
                 finally:
                     conversation_reply_origin.reset(_origin_token)
                     _ephemeral_published_text_chunks.reset(_eph_pub_token)
@@ -1150,6 +1169,7 @@ class GreetingMixin:
                     _proactive_expected_sid.reset(_sid_token)
                 logger.info("[%s] trigger_cat_greeting: delivered=%s", self.lanlan_name, delivered)
         finally:
+            greeting.finish()
             await self.state.fire(SessionEvent.PROACTIVE_DONE)
 
     async def trigger_new_character_greeting(
@@ -1163,6 +1183,9 @@ class GreetingMixin:
         )
         from utils.new_character_greeting_state import has_pending, remove_pending
 
+        greeting = GreetingDelivery(self, "greeting.new_character")
+        if not greeting.allowed():
+            return
         config_manager = get_config_manager()
         if not await has_pending(config_manager, self.lanlan_name):
             logger.debug("[%s] trigger_new_character_greeting: no pending intent", self.lanlan_name)
@@ -1189,6 +1212,8 @@ class GreetingMixin:
             logger.info("[%s] trigger_new_character_greeting: voice session appeared before text session check, skipping", self.lanlan_name)
             return
 
+        if not greeting.allowed():
+            return
         if not (self.is_active and isinstance(self.session, OmniOfflineClient)):
             if self._is_voice_session_active_or_starting():
                 logger.info("[%s] trigger_new_character_greeting: voice session appeared before text session auto-start, skipping", self.lanlan_name)
@@ -1240,7 +1265,7 @@ class GreetingMixin:
                     logger.info("[%s] trigger_new_character_greeting: voice session took over while waiting for write lock, skipping", self.lanlan_name)
                     return
                 async with self.lock:
-                    if self.state.is_proactive_preempted():
+                    if self.state.is_proactive_preempted() or not greeting.claim():
                         logger.info("[%s] trigger_new_character_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     # A turn she starts herself: the toolkit refuses calls from it.
@@ -1267,7 +1292,9 @@ class GreetingMixin:
                     "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
                 })
                 try:
-                    delivered = await self.session.prompt_ephemeral(instruction)
+                    delivered = await greeting.prompt(
+                        self.session, proactive_sid, instruction, _nc_published_chunks,
+                    )
                 finally:
                     conversation_reply_origin.reset(_origin_token)
                     _ephemeral_published_text_chunks.reset(_eph_pub_token)
@@ -1292,4 +1319,5 @@ class GreetingMixin:
                     except Exception as exc:
                         logger.warning("[%s] trigger_new_character_greeting: remove pending failed: %s", self.lanlan_name, exc)
             finally:
+                greeting.finish()
                 await self.state.fire(SessionEvent.PROACTIVE_DONE)
