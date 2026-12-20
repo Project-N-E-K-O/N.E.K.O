@@ -14,6 +14,7 @@ import os
 import struct
 from dataclasses import replace
 from websockets import exceptions as web_exceptions
+from config.ws_events import WsEventType
 from main_logic.voice_input.activation import ActivationDecision, ActivationState, AudioFrame, OutputCommit
 from main_logic.voice_turn.contracts import AsrStatusEvent, AsrSubmitStatus
 from main_logic.voice_turn.audio_input import ProcessedVoiceFrame
@@ -133,7 +134,7 @@ async def _send_voice_control_status(
         delivered_planes.add("voice_owner_settled")
         return "display_delivered" in delivered_planes, True
     delivered_socket = await send_to_voice_owner(
-        {"type": "status", "message": message}
+        WsEventType.STATUS.frame(message=message)
     )
     if delivered_socket is voice_owner_socket:
         delivered_planes.add("voice_owner_settled")

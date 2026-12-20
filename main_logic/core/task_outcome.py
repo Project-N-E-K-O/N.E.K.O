@@ -25,6 +25,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable, Coroutine, Iterable, Optional, Protocol
 
+from config.ws_events import WsEventType
+
 from ._shared import logger
 from .callback_render import _VOICE_OUTCOME_ATTACH_WAIT_S, ws_supports_capability
 
@@ -537,11 +539,10 @@ class TaskOutcomeCoordinator:
             return False
         try:
             await cur_ws.send_json(
-                {
-                    "type": "task_outcome_stage",
-                    "delivery_id": clean_id,
-                    "block": dict(block),
-                }
+                WsEventType.TASK_OUTCOME_STAGE.frame(
+                    delivery_id=clean_id,
+                    block=dict(block),
+                )
             )
             return True
         except Exception as exc:
@@ -590,11 +591,10 @@ class TaskOutcomeCoordinator:
             and self.get_generation() != expected_generation
         ):
             return False
-        payload: dict[str, Any] = {
-            "type": "task_outcome_commit",
-            "delivery_id": clean_id,
-            "mode": effective_mode,
-        }
+        payload: dict[str, Any] = WsEventType.TASK_OUTCOME_COMMIT.frame(
+            delivery_id=clean_id,
+            mode=effective_mode,
+        )
         if effective_mode == "attach":
             payload["turn_id"] = clean_turn_id
             if isinstance(block, dict) and block.get("type") == "task_outcome":

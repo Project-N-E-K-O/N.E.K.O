@@ -24,6 +24,7 @@ import json
 import time
 from .session_records import INPUT_DISPATCH_DEFERRED, SessionIdentity
 from websockets import exceptions as web_exceptions
+from config.ws_events import WsEventType
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
@@ -351,7 +352,8 @@ class StreamingMixin:
         try:
             if ws.client_state != ws.client_state.CONNECTED:
                 return
-            payload: dict = {"type": status_type, "reason": reason}
+            event = status_type if isinstance(status_type, WsEventType) else WsEventType(status_type)
+            payload = event.frame(reason=reason)
             if request_id:
                 payload["request_id"] = request_id
             if queued_count > 0:
@@ -408,7 +410,7 @@ class StreamingMixin:
                 "code": "MEMORY_SERVER_COOLDOWN",
                 "details": {"wait_time": time_left}
             })))
-            turn_end_msg = {'type': 'system', 'data': 'turn end'}
+            turn_end_msg = WsEventType.SYSTEM.frame(data='turn end')
             self._note_turn_toolkit_state(turn_end_msg)
             if self._close_turn_tool_state():
                 turn_end_msg['acted_through_tools'] = True
@@ -431,7 +433,7 @@ class StreamingMixin:
         """
         try:
             await self._get_dialogue_output().send_turn_end(
-                turn_end_msg, desktop_payload={'type': 'system', 'data': 'turn end'},
+                turn_end_msg, desktop_payload=WsEventType.SYSTEM.frame(data='turn end'),
             )
         except Exception as exc:
             logger.error("Cooldown turn-end delivery failed (exc_type=%s)", type(exc).__name__)
@@ -1029,7 +1031,7 @@ class StreamingMixin:
                 # Stickers must never tear down an active live voice session.
                 logger.debug("[%s] Sticker skipped while realtime voice session is active", self.lanlan_name)
                 await self._send_sticker_status_ack(
-                    "sticker_deferred",
+                    WsEventType.STICKER_DEFERRED,
                     reason="voice_session_active",
                     request_id=message.get("request_id"),
                 )
@@ -1105,7 +1107,7 @@ class StreamingMixin:
                                 queued_count,
                             )
                             await self._send_sticker_status_ack(
-                                "sticker_queued",
+                                WsEventType.STICKER_QUEUED,
                                 reason="assistant_speaking",
                                 request_id=message.get("request_id"),
                                 queued_count=queued_count,
@@ -1142,7 +1144,7 @@ class StreamingMixin:
                                     queued_count,
                                 )
                                 await self._send_sticker_status_ack(
-                                    "sticker_queued",
+                                    WsEventType.STICKER_QUEUED,
                                     reason="assistant_speaking",
                                     request_id=message.get("request_id"),
                                     queued_count=queued_count,
@@ -1361,7 +1363,7 @@ class StreamingMixin:
                             queued_count,
                         )
                         await self._send_sticker_status_ack(
-                            "sticker_queued",
+                            WsEventType.STICKER_QUEUED,
                             reason="assistant_speaking",
                             request_id=message.get("request_id"),
                             queued_count=queued_count,

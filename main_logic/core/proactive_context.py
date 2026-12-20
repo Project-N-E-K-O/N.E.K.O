@@ -15,6 +15,7 @@
 
 import asyncio
 
+from config.ws_events import WsEventType
 from main_logic import core as _core_facade
 
 from ._collaborator import SessionCollaborator
@@ -207,9 +208,9 @@ class ProactiveContextAssembler(SessionCollaborator):
                 pending = bridge._PendingScreenshot(future=loop.create_future())
                 pending_requests[request_id] = pending
                 records.append(pending)
-                await host.websocket.send_json({
-                    "type": "request_screenshot", "request_id": request_id,
-                })
+                await host.websocket.send_json(
+                    WsEventType.REQUEST_SCREENSHOT.frame(request_id=request_id)
+                )
                 reply = await asyncio.wait_for(pending.future, timeout=timeout)
                 if not still_owned():
                     return bridge.FreshScreenshot(declined=True)

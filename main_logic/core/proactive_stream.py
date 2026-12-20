@@ -20,6 +20,8 @@ so browser playback, session ownership and retry checks use the same state.
 import asyncio
 from typing import Any, Callable
 
+from config.ws_events import WsEventType
+
 from ._collaborator import SessionCollaborator
 from ._shared import logger
 from .proactive_context import ProactiveContextAssembler
@@ -513,7 +515,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
                     # TTS done-signal is best-effort; the delivery itself already succeeded.
                     pass
 
-            turn_end_msg = {'type': 'system', 'data': 'turn end'}
+            turn_end_msg = WsEventType.SYSTEM.frame(data='turn end')
             if (
                 host.current_speech_id == commit_sid
                 and getattr(host, "last_user_engagement_time", None) == engagement_at_commit
@@ -539,7 +541,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             host.sync_message_queue.put(turn_end_msg)
             try:
                 await host._get_dialogue_output().send_turn_end(
-                    turn_end_msg, desktop_payload={'type': 'system', 'data': 'turn end'},
+                    turn_end_msg, desktop_payload=WsEventType.SYSTEM.frame(data='turn end'),
                 )
             except Exception:
                 # Turn-end push is best-effort; the client may have gone away.

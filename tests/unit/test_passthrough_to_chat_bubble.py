@@ -679,6 +679,54 @@ def _hud_send_count(fake_mgr) -> int:
 
 
 @pytest.mark.unit
+async def test_direct_and_proactive_hud_frames_keep_distinct_optional_fields(monkeypatch):
+    from app import main_server
+    from config import USER_NOTIFICATION_ERROR_MAX_CHARS
+    from config.ws_events import WsEventType
+
+    manager = _hud_fake_mgr()
+    manager.lanlan_name = "Test"
+    manager.master_name = "Reader"
+    _patch_main_server(monkeypatch, manager)
+
+    built = []
+    frame = WsEventType.frame
+
+    def record(event, **fields):
+        payload = frame(event, **fields)
+        if event is WsEventType.AGENT_NOTIFICATION:
+            built.append(payload)
+        return payload
+
+    monkeypatch.setattr(WsEventType, "frame", record)
+    await main_server._handle_agent_event({
+        "event_type": "agent_notification", "lanlan_name": "Test",
+    })
+    await main_server._handle_agent_event({
+        "event_type": "agent_notification", "lanlan_name": "Test",
+        "text": "  direct  ", "source": "plugin", "status": "failed", "task_id": 42,
+        "ui_notice": {"fallback": "Hi {MASTER_NAME}"},
+        "error_message": "x" * (USER_NOTIFICATION_ERROR_MAX_CHARS + 1),
+    })
+    await main_server._handle_agent_event(_hud_event(["hud"], text="  Hi {LANLAN_NAME}  "))
+
+    sent = [call.args[0] for call in manager.websocket.send_json.await_args_list]
+    assert sent == built == [
+        {"type": "agent_notification", "text": "", "source": "brain", "status": "error"},
+        {
+            "type": "agent_notification", "text": "  direct  ", "source": "plugin", "status": "failed",
+            "task_id": "42", "ui_notice": {"fallback": "Hi Reader"},
+            "error_message": "x" * USER_NOTIFICATION_ERROR_MAX_CHARS,
+        },
+        {
+            "type": "agent_notification", "text": "Hi Test", "source": "brain", "status": "completed",
+            "task_id": "task-vis", "hud_notice": {"kind": "plugin", "id": "foo", "name": "foo"},
+        },
+    ]
+    assert all(type(payload["type"]) is str for payload in sent)
+
+
+@pytest.mark.unit
 async def test_visibility_chat_blind_chat_fires_hud_does_not(monkeypatch):
     """visibility=["chat"] + blind → chat passthrough fires, HUD does NOT.
 
