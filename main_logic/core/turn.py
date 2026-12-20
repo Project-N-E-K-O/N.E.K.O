@@ -1383,6 +1383,11 @@ class TurnMixin:
         turn_end_msg = self._queue_agent_callback_turn_end(active_request_id)
         await self._send_turn_end_to_frontend(turn_end_msg)
 
+    def discard_text_attachments(self, request_id: object) -> None:
+        """Retire only a consumed request's queued and still arriving attachments."""
+        self._discard_request_staged_images(request_id)
+        self._mark_magic_command_image_drop_request(request_id)
+
     def _mark_magic_command_image_drop_request(self, request_id: object) -> None:
         request_id_str = str(request_id or "")
         if not request_id_str or request_id_str in self._magic_command_image_drop_request_ids:
@@ -2296,8 +2301,7 @@ class TurnMixin:
         # ``_pending_images`` is session-wide with no request identity, so
         # clearing it would strip an earlier message's image whose text task
         # has not reached ``stream_text`` yet.
-        self._discard_request_staged_images(request_id)
-        self._mark_magic_command_image_drop_request(request_id)
+        self.discard_text_attachments(request_id)
         if isinstance(self.session, OmniOfflineClient):
             # The command never reaches stream_text, so a staged proactive
             # screenshot or plugin ``read`` image would otherwise leak into the

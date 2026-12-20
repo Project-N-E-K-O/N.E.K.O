@@ -764,6 +764,88 @@ async def test_unpaired_host_never_previews_or_consumes_an_invitation(desk, tmp_
     alice.manager._config_manager.aget_model_api_config.assert_not_awaited()
 
 
+@pytest.mark.parametrize("case", ["unpaired", "paired", "late", "starting", "cancel_notice"])
+async def test_watch_guidance_retires_only_its_own_photos(monkeypatch, tmp_path, case):
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _turn_ends, _wire_text_path
+    from tests.unit.test_terminal_control import _close, _two_terminals
+
+    _local_browser_environment(monkeypatch)
+    terminal_control.reset_for_tests()
+    host = browser.BrowserHost(state_dir=tmp_path / "state", pair=paired)
+    if case == "paired":
+        host._book._paired = Pairing(_ID, bytes(32))
+    monkeypatch.setattr(browser, "browser_host", host)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    session.script = [[_text("ok"), _text("", "stop")]]
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Lan": manager})
+    _, _, sender, sender_task, reader, reader_task = await _two_terminals(monkeypatch, manager)
+    connection = HTTPConnection(scope(path="/ws/Lan", origin="http://127.0.0.1:48911"))
+    sender.client, sender.url, sender.headers = connection.client, connection.url, connection.headers
+
+    try:
+        if case == "starting":
+            manager.session_ready = False
+            manager._starting_session_count = 1
+        if case == "cancel_notice":
+            notifying = asyncio.Event()
+            send = sender.send_json
+
+            async def block_prompt(body):
+                if body.get("type") == "browser_pairing" and body.get("prompt"):
+                    notifying.set()
+                    await asyncio.Future()
+                await send(body)
+
+            sender.send_json = block_prompt
+        frame = dict(action="stream_data", input_type="user_image", request_id="watch", data=_png_b64(16, 16))
+        other = _png_b64(24, 24)
+        sender.push({**frame, "request_id": "other", "data": other})
+        if case != "late":
+            sender.push(frame)
+        sender.push({
+            "action": "stream_data", "input_type": "text", "source": "react-chat-window",
+            "request_id": "watch", "data": "/neko watch",
+        })
+        if case == "paired":
+            await until(lambda: _turn_ends(manager))
+            assert len(session.requests) == 1
+            assert [_decode(data).size for data in _attached_b64(session.requests)] == [(16, 16)]
+            assert any(part.get("text") == "/neko watch" for part in session.requests[0][-1].content)
+            assert not any(f.get("type") == "browser_pairing" for f in sender.frames())
+        elif case == "cancel_notice":
+            await asyncio.wait_for(notifying.wait(), 2)
+            # The prompt has already claimed the command, even if its write stalls.
+            assert session._pending_images == [other]
+            sender_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await sender_task
+            assert not session.requests
+        else:
+            await until(lambda: any(f.get("prompt") and f.get("request_id") == "watch" for f in sender.frames()))
+            if case == "late":
+                sender.push(frame)
+                sender.push({"action": "ping"})
+                await until(lambda: any(f.get("type") == "pong" for f in sender.frames()))
+            if case == "starting":
+                manager._starting_session_count = 0
+                manager.session_ready = True
+                await manager._flush_pending_input_data()
+            assert not session.requests
+        assert len(session._pending_images) == 1 and session._pending_images[0] == other
+        assert list(manager._request_staged_images) == [("other", other)]
+    finally:
+        await _close((reader, reader_task))
+        if not sender_task.cancelled():
+            await _close((sender, sender_task))
+        terminal_control.reset_for_tests()
+
+
 @pytest.mark.parametrize("finish", ["cancel", "pair"])
 async def test_first_watch_guidance_stays_local_and_next_chat_is_ordinary(monkeypatch, tmp_path, finish):
     from tests.unit.test_terminal_control import _close, _two_terminals

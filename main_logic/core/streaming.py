@@ -1314,8 +1314,7 @@ class StreamingMixin:
                                     absorbed, absorbed_meta or message, expected_epoch=sticker_epoch,
                                 )
                             request_id = message.get("request_id")
-                            self._discard_request_staged_images(request_id)
-                            self._mark_magic_command_image_drop_request(request_id)
+                            self.discard_text_attachments(request_id)
                             await coordinator.abandon_superseded_input(
                                 request_id, context_job=_turn_context_job, reply_turn=reply,
                             )
@@ -2050,8 +2049,7 @@ class StreamingMixin:
             await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {"msg": error_message}}))
         finally:
             if unfinished_text and stream_owner is not None and stream_owner.is_current(self):
-                self._discard_request_staged_images(unfinished_text)
-                self._mark_magic_command_image_drop_request(unfinished_text)
+                self.discard_text_attachments(unfinished_text)
             if defer_pending_flush:
                 defer_pending_flush = False
                 self._deferred_pending_input_flush_count = max(

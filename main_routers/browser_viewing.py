@@ -500,6 +500,11 @@ class BrowserHost:
             return not _same_controller(manager, socket)
         if info["state"] == "paired":
             return False
+        # This prompt consumes the caption instead of passing it to chat.
+        # Retire its attachments before a disconnect can interrupt the notice.
+        discard = getattr(manager, "discard_text_attachments", None)
+        if callable(discard):
+            discard(request_id)
         await _notify(socket, prompt=True, request_id=request_id, **info)
         return True
 
