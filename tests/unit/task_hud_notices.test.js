@@ -271,6 +271,21 @@ test('put away half way through: the rest is said when the HUD is back, unless t
     }
 });
 
+test('put away half way through for too long: newer news of the same plugin is judged by its own time', () => {
+    const { hud, document, pass, said } = load();
+    hud.showNotice(WEATHER, '旧的');
+    pass(1000);
+    document.hidden = true;
+    pass(540000);
+    hud.showNotice(WEATHER, '新的');
+    pass(120000);
+    document.hidden = false;
+    pass(250);
+    assert.deepEqual(said(), ['新的']);
+    pass(4000);
+    assert.deepEqual(said(), []);
+});
+
 test('the native chat window leaves it to the pet window', () => {
     const { hud, view } = load({ bodyClass: ['electron-chat-window', 'neko-electron-runtime'] });
     assert.equal(hud.showNotice(WEATHER, '今晚有大风'), false);

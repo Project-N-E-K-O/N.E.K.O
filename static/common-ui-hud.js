@@ -1878,7 +1878,9 @@ window.AgentHUD._noticeTick = function () {
     const now = Date.now();
     const passed = Math.min(1000, Math.max(0, now - (this._noticeTickAt || now)));
     this._noticeTickAt = now;
-    let list = (this._notices || []).filter((n) => now - (n.speaking ? n.seen : n.at) < HUD_NOTICE_WAIT_MS);
+    // 说到一半那句等过了头时，排在它后面的新一句按自己的时间算，不跟着作废
+    const fresh = (n) => now - (n.speaking ? n.seen : n.at) < HUD_NOTICE_WAIT_MS;
+    let list = (this._notices || []).map((n) => (fresh(n) ? n : n.next)).filter((n) => n && fresh(n));
     if (!isAgentTaskHudVisiblePreferenceEnabled()) list = [];
     if (list.length && (!this._view || !document.getElementById('agent-task-hud'))) this.createAgentTaskHUD();
     const view = this._view;
