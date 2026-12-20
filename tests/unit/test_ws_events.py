@@ -940,8 +940,12 @@ def test_tag_candidates_start_at_the_last_definite_overwrite(final):
 @pytest.mark.parametrize("body", [
     pytest.param("while ready: break\nelse: frames.clear()", id="break-skips-else"),
     pytest.param("try:\n    if stop: raise ValueError\n    frames.clear()\nexcept ValueError: pass", id="early-raise"),
+    pytest.param('match mode:\n    case "discard": frames.clear()\n    case _: pass', id="match-keeps-other-arm"),
+    pytest.param("added = [frames.append(i) for i in (2, 3)]\nframes.pop(0)\nframes.pop(0)", id="repeat-before-pop"),
+    pytest.param("frames = []\n[frames.append(0) for frames in (frames,)]", id="comprehension-alias"),
+    pytest.param("frames = []\n[frames.append(0) for _ in (0, 1)]\nframes.pop()", id="two-appends"),
 ])
-def test_early_exits_can_bypass_a_later_clear(body):
+def test_control_flow_can_leave_rows_for_a_later_send(body):
     events = _events(f'frames = [1]\n{body}\nfor row in frames: ws.send_json({{"type": "new_wire_value"}})')
     assert {e.name for e in events} == {"new_wire_value"}
 
@@ -1195,6 +1199,7 @@ def test_forwarded_patch_targets_the_row_selected_at_the_call(initial, edit, exp
     ("(lambda: frames.clear())()", False),
     ("lambda ignored=frames.clear(): None", False),
     ("[frames.clear() for frames in ([],)]", True),
+    ("[frames.clear() for frames in (frames,)]", False),
     ("[frames.clear() for _ in ()]", True),
     ("{frames.clear() for _ in ()}", True),
     ("{i: frames.clear() for i in ()}", True),

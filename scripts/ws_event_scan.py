@@ -585,6 +585,34 @@ class _Flow(ast.NodeVisitor):
         falls_through = self._suite(statements)
         return scope.end_arm(), falls_through
 
+    def visit_Match(self, node: ast.Match) -> bool:
+        self.visit(node.subject)
+        # Reuse the if-arm joins without interpreting patterns. Only an
+        # unguarded wildcard or plain capture rules out an unmatched path.
+        arms = []
+        for case in node.cases:
+            body = case.body
+            if case.guard:
+                body = [ast.copy_location(ast.Expr(value=case.guard), case.guard), *body]
+            arms.append(body)
+        last = node.cases[-1]
+        if last.guard or not isinstance(last.pattern, ast.MatchAs) or last.pattern.pattern is not None:
+            arms.append([])
+
+        def alternatives(paths: list[list[ast.stmt]]) -> list[ast.stmt]:
+            # Pairwise joins keep even a large flat dispatch shallow. Preserve
+            # each arm's span so a read within it sees only its own writes.
+            if len(paths) == 1:
+                return paths[0]
+            mid = len(paths) // 2
+            yes, no = alternatives(paths[:mid]), alternatives(paths[mid:])
+            branch = ast.copy_location(ast.If(test=ast.Constant(None), body=yes, orelse=no), yes[0])
+            end = (no or yes)[-1]
+            branch.end_lineno, branch.end_col_offset = end.end_lineno, end.end_col_offset
+            return [branch]
+
+        return self._suite(alternatives(arms))
+
     def visit_If(self, node: ast.If) -> bool:
         self.visit(node.test)
         before = self.env.copy()
@@ -666,18 +694,34 @@ class _Flow(ast.NodeVisitor):
         # evaluates only its first iterable on creation.
         optional = False
         shadowed = {}
+        repeats = []
+        scope = self.scopes[self.function]
         try:
             for generator in node.generators:
-                truth = self._visit_expr(generator.iter, optional)
-                if truth is False:
+                sequence, target = generator.iter, generator.target
+                truth = self._visit_expr(sequence, optional)
+                batches = self._literal_batches(sequence, sequence)
+                count = next(iter(batches)) if len(batches) == 1 else None
+                if truth is False or count == 0:
                     return
-                optional = optional or truth is None or isinstance(node, ast.GeneratorExp)
-                # A comprehension target shadows an outer batch only after
-                # evaluating its iterable. Keep assignment expressions visible.
-                for target in ast.walk(generator.target):
-                    if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store) and target.id in self.env:
-                        shadowed.setdefault(target.id, self.env[target.id])
-                        self.env[target.id] = [target]
+                optional = optional or (truth is None and count is None) or isinstance(node, ast.GeneratorExp)
+                # Bind only after reading the iterable. A single known member
+                # may itself be the outer list whose name is being shadowed.
+                for item in ast.walk(target):
+                    if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store):
+                        shadowed.setdefault(item.id, self.env.get(item.id))
+                        self.env[item.id] = [item]
+                if count == 1 and len(batches[1][0]) == 1:
+                    self._bind(target, next(iter(batches[1][0]))[0])
+                elif count != 1:
+                    # Share ordinary for's bounded edit replay and per-row selection.
+                    loop = ast.copy_location(ast.For(target=target, iter=sequence, body=[], orelse=[]), node)
+                    self.iterables[loop] = sequence
+                    if isinstance(target, ast.Name):
+                        self.env[target.id] = [loop]
+                    self.loops.append(_Loop(may_skip=optional))
+                    scope.offsets.append({})
+                    repeats.append((loop, count, optional))
                 for guard in generator.ifs:
                     truth = self._visit_expr(guard, optional)
                     if truth is False:
@@ -686,7 +730,16 @@ class _Flow(ast.NodeVisitor):
             for value in ((node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)):
                 self._visit_expr(value, optional)
         finally:
-            self.env.update(shadowed)
+            for loop, count, may_skip in reversed(repeats):
+                self.loops.pop()
+                for batch, changes in scope.end_arm().items():
+                    self._record_list_edit(batch, _ListBranch(loop, changes, [], None if may_skip else True,
+                                                              repetitions=count))
+            for name, original in shadowed.items():
+                if original is None:
+                    self.env.pop(name, None)
+                else:
+                    self.env[name] = original
 
     visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp
 
@@ -1272,7 +1325,9 @@ class _Flow(ast.NodeVisitor):
                         batches = apply(changes, batches, None, {**(active or {}), **params}, edit.statement)
                 elif isinstance(edit, _ListBranch):
                     branch = edit.statement
-                    inside = next((n for n in (until, batch) if n and branch.lineno <= n.lineno <= branch.end_lineno), None)
+                    start = branch.lineno, branch.col_offset
+                    end = branch.end_lineno, branch.end_col_offset
+                    inside = next((n for n in (until, batch) if n and start <= (n.lineno, n.col_offset) < end), None)
                     entering = batches
                     side = edit.outside
                     if isinstance(branch, ast.expr):
@@ -1294,7 +1349,7 @@ class _Flow(ast.NodeVisitor):
                             side = not in_else
                     arm = edit.no if side is False else edit.yes
                     count = edit.repetitions
-                    fresh = branch.lineno <= batch.lineno <= branch.end_lineno
+                    fresh = start <= (batch.lineno, batch.col_offset) < end
                     if not fresh and count and 1 < count <= min(remaining, _MAX_BATCH_LENGTHS):
                         remaining -= count - 1
                         reads: _Batches = {}
