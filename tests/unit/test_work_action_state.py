@@ -150,14 +150,16 @@ async def test_role_snapshot_uses_main_ws_on_open_and_reconnect(monkeypatch):
             socket = _LiveSocket("tid-a", "pid-a")
             task = _connect(socket)
             try:
-                await _until(lambda: socket.frames())
-                assert socket.frames()[0] == {
-                    "type": "role_action_state", "lanlan_name": "Lan", "quiet": quiet,
-                }
+                def snapshots():
+                    return [frame for frame in socket.frames() if frame.get("type") == "role_action_state"]
+
+                await _until(snapshots)
+                expected = {"type": "role_action_state", "lanlan_name": "Lan", "quiet": quiet}
+                assert snapshots() == [expected]
                 if not quiet:
                     _say(owner, "/neko proactive pause")
-                    await _until(lambda: len(socket.frames()) == 2)
-                    assert socket.frames()[-1]["quiet"] is True
+                    await _until(lambda: len(snapshots()) >= 2)
+                    assert snapshots() == [expected, {**expected, "quiet": True}]
             finally:
                 await _close((socket, task))
     finally:

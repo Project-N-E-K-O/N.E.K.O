@@ -12,6 +12,7 @@ from main_logic import desk_intent
 from main_logic.work_session import WorkSession
 
 from . import actions, work_note
+from .runtime import unavailable
 from .work_feedback import Feedback, correction
 from .work_music import listening
 
@@ -58,6 +59,10 @@ def observe_stage(owner, source: str) -> None:
 
 async def send_action_state(manager, websocket):
     """Send a role-only desktop snapshot, including to a newly connected reader."""
+    # A paused runtime hides its components. That is not a release of quiet
+    # mode. The next live controller will publish the authoritative snapshot.
+    if unavailable(manager):
+        return
     owner = getattr(manager, "_role_runtime", None)
     work = owner.component("work") if owner is not None else None
     quiet = work._sync_quiet(snapshot=websocket) if work is not None else False
