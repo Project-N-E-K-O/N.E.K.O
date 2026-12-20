@@ -546,6 +546,88 @@ describe('desktop role confirmation routing', () => {
     }
   });
 
+  it.each(['old first', 'old last', 'old absent', 'new absent', 'after timeout', 'unchanged'])(
+    'supersedes a pending scope check on a newer readiness notice (%s)', async timing => {
+      vi.useFakeTimers();
+      const previous = window.location.href;
+      window.history.replaceState(null, '', '/chat');
+      const answers: ((scope: string) => void)[] = [];
+      const bus = desktopBus((topic, value) => {
+        answers.push(scope => bus.deliver({
+          topic, senderRole: 'pet', senderId: scope, msgId: scope === 'old' ? 41 : 2, targetScope: 'chat',
+          payload: { ...(value as object), action_scope: scope },
+        }));
+        return { ok: true };
+      });
+      const ready = (senderId: string, msgId: number) => bus.deliver({
+        topic: 'role-action-terminal', senderRole: 'pet', senderId, msgId, targetScope: 'chat',
+        payload: { ready: true, lanlan_name: 'Lan' },
+      });
+      try {
+        initAsk();
+        asks = (window as unknown as AskWindow).NekoPowerAsk;
+        asks.receive({ ...card, action_scope: 'old' });
+        ready('old', 40);
+        if (timing === 'after timeout') await vi.advanceTimersByTimeAsync(600);
+        ready('pet-Lan', 1);
+        ready('pet-Lan', 1);
+        expect(answers).toHaveLength(2);
+        if (timing !== 'old last' && timing !== 'old absent') answers[0]('old');
+        expect(calls).toHaveLength(0);
+        expect(messages[0].blocks[0].state).toBe('pending');
+        waiting = true;
+        if (timing !== 'new absent') answers[1](timing === 'unchanged' ? 'old' : 'pet-Lan');
+        if (timing === 'old last') answers[0]('old');
+        await vi.advanceTimersByTimeAsync(12000);
+        const changed = timing !== 'new absent' && timing !== 'unchanged';
+        expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual(changed ? ['pet-Lan'] : []);
+        expect(messages.map(m => m.blocks[0].state)).toEqual(['pending']);
+        expect(answers).toHaveLength(2);
+      } finally {
+        bus.destroy();
+        window.history.replaceState(null, '', previous);
+      }
+    },
+  );
+
+  it('does not use an empty list sent under the previous scope while checking a replacement', async () => {
+    const previous = window.location.href;
+    window.history.replaceState(null, '', '/chat_full');
+    let release!: () => void;
+    let started!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const publish = vi.fn<HostBus['publish']>((topic, value) => {
+      if (publish.mock.calls.length === 1) bus.deliver({
+        topic, senderRole: 'pet', senderId: 'old', msgId: 1, targetScope: 'chat',
+        payload: { ...(value as object), action_scope: 'old' },
+      });
+      return { ok: true };
+    });
+    const bus = desktopBus(publish);
+    try {
+      vi.stubGlobal('fetch', async () => {
+        started();
+        await held;
+        return { ok: true, json: async () => ({ questions: [] }) };
+      });
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      asks.receive({ ...card, action_scope: 'old' });
+      const first = asks.sync();
+      await reading;
+      bus.deliver({ topic: 'role-action-terminal', senderRole: 'pet', senderId: 'new', msgId: 1,
+        targetScope: 'chat', payload: { ready: true, lanlan_name: 'Lan' } });
+      release();
+      await first;
+      expect(messages[0].blocks[0].state).toBe('pending');
+      asks.receive({ ...card, action_scope: 'new' });
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
   it.each(['frame', 'reply'])('keeps an earlier %s when a notice confirms the same controller', async source => {
     vi.useFakeTimers();
     const previous = window.location.href;

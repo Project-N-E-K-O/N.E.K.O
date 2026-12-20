@@ -581,12 +581,14 @@ export function init(): void {
     const TERMINAL_TOPIC = 'role-action-terminal';
     const SCOPE_HEADER = 'X-Neko-Action-Scope';
     const LOOKUP_RETRY_MS = 10000;
-    type PetPage = { name: string; socket?: WebSocket | null } & (
+    // The last confirmed connection and the live lookup are independent.
+    // A new check supersedes only the lookup, never the displayed question.
+    type PetPage = { name: string; socket?: WebSocket | null; scope?: string } & (
         | { state: 'restore' }
         | { state: 'bound'; scope: string }
         | { state: 'await-ready' }
         | { state: 'pending' | 'late' | 'retry'; request: string; recoverChat: boolean;
-            previousScope?: string; ready: Promise<void>; dispose(): void }
+            ready: Promise<void>; dispose(): void }
     );
     let petPage: PetPage | null = null;
     let waitingForScope = false;
@@ -613,7 +615,7 @@ export function init(): void {
         const page = currentPetPage();
         // Reserve the next lookup for this restore before HTTP reads coalesce.
         // It can start now, after another read, or at the backoff deadline.
-        if (page?.state === 'late' || page?.state === 'retry') page.state = 'retry';
+        if (!page?.scope && (page?.state === 'late' || page?.state === 'retry')) page.state = 'retry';
         else replacePetPage({ name: character(), socket: window.appState?.socket, state: 'restore' });
     }
 
@@ -651,10 +653,10 @@ export function init(): void {
         if (!page || reply?.lanlan_name !== page.name || window.nekoTerminalControl?.isReadonly?.()) return;
         if (reply.ready === true) {
             if (!notePetMessage(senderId, msgId)) return;
-            if (page.state === 'bound') {
-                // Readiness alone says nothing about an already displayed
-                // question. Compare scopes before reconciling the list.
-                void findPetPage(page.scope);
+            if (page.scope) {
+                // Every newer notice owns a fresh request id. Only its reply
+                // can change the binding, even if an earlier check is pending.
+                void findPetPage(true);
             } else if (page.state === 'await-ready'
                     || ((page.state === 'pending' || page.state === 'late') && page.recoverChat)) {
                 replacePetPage();
@@ -668,7 +670,7 @@ export function init(): void {
         if (!scope) return;
         notePetMessage(senderId, msgId);
         replacePetPage({ name: page.name, socket: page.socket, state: 'bound', scope });
-        if (page.previousScope ? scope !== page.previousScope : page.state === 'late') void sync(false);
+        if (page.scope ? scope !== page.scope : page.state === 'late') void sync(false);
     }
 
     function listenForDesktopTerminal() {
@@ -716,11 +718,11 @@ export function init(): void {
     if (window.nekoCrossWindowBus) listenForDesktopTerminal();
     else if (window.__NEKO_MULTI_WINDOW__ === true) window.addEventListener('DOMContentLoaded', listenForDesktopTerminal);
 
-    function findPetPage(previousScope?: string) {
+    function findPetPage(recheck = false) {
         if (!desktopFollower() || window.nekoTerminalControl?.isReadonly?.()) return;
         const current = currentPetPage();
-        if (current && current.state !== 'restore' && !previousScope) {
-            return current.state === 'pending' && !current.previousScope ? current.ready : undefined;
+        if (current && current.state !== 'restore' && !recheck) {
+            return current.state === 'pending' && !current.scope ? current.ready : undefined;
         }
         const recoverChat = current?.state === 'restore';
         const name = character();
@@ -732,7 +734,7 @@ export function init(): void {
         let release!: () => void;
         const ready = new Promise<void>(resolve => { release = resolve; });
         const page: PetPage = {
-            name, socket, state: 'pending', ready, request, recoverChat, previousScope,
+            name, socket, state: 'pending', ready, request, recoverChat, scope: current?.scope,
             dispose() {
                 clearTimeout(timer);
                 clearTimeout(expiry);
@@ -752,8 +754,8 @@ export function init(): void {
             if (page.state === 'retry') {
                 replacePetPage({ name, socket, state: 'restore' });
                 void sync(false);
-            } else if (previousScope) {
-                replacePetPage({ name, socket, state: 'bound', scope: previousScope });
+            } else if (page.scope) {
+                replacePetPage({ name, socket, state: 'bound', scope: page.scope });
             } else {
                 replacePetPage(recoverChat ? { name, socket, state: 'await-ready' } : null);
             }
@@ -764,11 +766,13 @@ export function init(): void {
         return ready;
     }
 
-    function rolePageHeaders(): Record<string, string> | null {
+    function rolePageHeaders(forAnswer = false): Record<string, string> | null {
         if (window.nekoTerminalControl?.isReadonly?.()) return null;
         const owner = currentPetPage();
-        const bound = owner?.state === 'bound' ? owner.scope : owner && 'previousScope' in owner ? owner.previousScope : '';
-        const scope = desktopFollower() ? bound : localScope();
+        // During a check the shown card keeps its exact click route, but an
+        // empty list from the previous connection cannot withdraw the card.
+        if (desktopFollower() && !forAnswer && owner?.state !== 'bound') return null;
+        const scope = desktopFollower() ? owner?.scope : localScope();
         return scope ? { [SCOPE_HEADER]: scope } : null;
     }
 
@@ -820,7 +824,7 @@ export function init(): void {
                 var headers = await mutationHeaders(anew);
                 if (taskId.startsWith('role-action:')) {
                     await findPetPage();
-                    const page = rolePageHeaders();
+                    const page = rolePageHeaders(true);
                     if (!page) return null;
                     Object.assign(headers, page);
                 }
