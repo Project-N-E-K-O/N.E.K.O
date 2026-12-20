@@ -711,6 +711,17 @@ class NumericV2ArchiveStore:
                         )
                         return existing
                     commit_status = getattr(commit_result, "status", "complete")
+                    if commit_status not in {"complete", "superseded"}:
+                        # `not_pointed` means the visible archive still lacks this version: it can
+                        # belong to another performance that reused the id. Taking the pointer over
+                        # below would delete this receipt and its staged copy as obsolete and drop
+                        # the only cold copy of a save the player already confirmed, so keep the old
+                        # pointer and let the retry publish first.
+                        logger.warning(
+                            "Numeric v2 keeps a written receipt whose staged archive the visible copy does not hold: %s",
+                            previous_receipt_id,
+                        )
+                        return existing
                     if commit_status == "superseded":
                         latest_pointer = self._read(session_path) or {}
                         latest_receipt_id = str(latest_pointer.get("receipt_id") or "")

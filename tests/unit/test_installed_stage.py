@@ -1,4 +1,5 @@
 """Explicit text → real local writer → role supervisor. Only model and wall clock are synthetic."""
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -8,9 +9,10 @@ import pytest
 
 from main_logic.hobby_ledger import HobbyLedger, LedgerBusy
 from main_logic.role_runtime import (
-    composition, expression, install_life, install_stage, install_work, resources, settings,
+    action_confirm, composition, expression, install_life, install_stage, install_work, resources, settings,
 )
 from main_logic.role_runtime.stage_time import stage_settlement
+from tests.unit.test_installed_life import _before_studio_refresh, _handoff_controller, _waiting_writer
 from tests.unit.test_installed_work import _say
 from tests.unit.test_role_expression import _owner
 from tests.unit.test_role_supervisor import collect, reply
@@ -50,6 +52,8 @@ async def project(tmp_path, monkeypatch, work_clock):
     manager = _make_callback_media_manager(_make_offline_session_for_callback_media())
     manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
     manager.user_language = "zh-CN"
+    manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")
+    monkeypatch.setattr(action_confirm, "is_remote_backend_deployment", lambda: False)
     owner = _owner(monkeypatch, manager)
     expression.install(owner)
     composition.install_reviews(owner)
@@ -66,7 +70,22 @@ async def project(tmp_path, monkeypatch, work_clock):
         await owner.aclose()
 
 
+async def answer_stage_offer(owner, choice="yes") -> str | None:
+    """Simulate the user's choice on the actual role-local card, if one was offered."""
+    inbox = owner.component("action_confirmation")
+    if inbox is None or inbox.pending is None:
+        return None
+    await asyncio.sleep(0)
+    card = inbox.pending
+    assert card and card.delivered
+    return await action_confirm.answer(
+        card.task_id, {"question_id": card.id, "choice": choice},
+        {owner.manager.lanlan_name: owner.manager}, action_scope="controller",
+    )
+
+
 async def _settle(owner):
+    await answer_stage_offer(owner)
     await owner.component("stage").settle()
     await owner.component("life").settle()
 
@@ -390,3 +409,127 @@ async def test_disabled_runtime_ignores_explicit_stage_input(project, monkeypatc
     await stage.settle()
     await life.settle()
     assert book.saved_stage_goal() == before
+
+@pytest.mark.asyncio
+async def test_goal_change_needs_an_actual_click_and_a_current_target(project):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    book = HobbyLedger(*life.identity, create=False)
+    _say(owner, ADOPT)
+    await owner.component("stage").settle()
+    assert not book.saved_stage_goal().pending
+    assert await answer_stage_offer(owner, "no") == "declined"
+    assert not book.saved_stage_goal().pending
+    _say(owner, ADOPT)
+    assert await answer_stage_offer(owner) == "applied"
+    assert book.saved_stage_goal().pending
+    _say(owner, CANCEL)
+    await asyncio.sleep(0)
+    card = owner.component("action_confirmation").pending
+    assert card.delivered
+    _say(owner, READ)
+    assert await action_confirm.answer(
+        card.task_id, {"question_id": card.id, "choice": "yes"},
+        {owner.manager.lanlan_name: owner.manager}, action_scope="controller",
+    ) == "not_taken"
+    assert book.saved_stage_goal().pending
+
+
+@pytest.mark.asyncio
+async def test_no_panel_cannot_authorize_an_edit(project):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    owner.manager.websocket = None
+    answer = _say(owner, ADOPT)
+    await _settle(owner)
+    assert not life.work.goal.pending
+    assert json.loads(answer())["role_observation"]["project_request"] == "not_executed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", [ADOPT, BUDGET])
+@pytest.mark.parametrize("boundary", ["unchanged", "window", "renewed", "committed"])
+async def test_confirmed_stage_handoff_at_the_writer(project, monkeypatch, action, boundary):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    if action == BUDGET:
+        _say(owner, ADOPT)
+        await _settle(owner)
+    ledger = HobbyLedger(*life.identity, create=False)
+    before = ledger.saved_stage_goal(), ledger.saved_stage_budget()
+    read = _say(owner, action)
+    pause = _before_studio_refresh(monkeypatch) if boundary == "committed" else _waiting_writer(ledger, monkeypatch)
+    with pause as waiting:
+        click = asyncio.create_task(answer_stage_offer(owner))
+        await asyncio.wait_for(waiting.wait(), 3)
+        assert not click.done()
+        if boundary == "committed":
+            assert (ledger.saved_stage_goal(), ledger.saved_stage_budget()) != before
+            _handoff_controller(owner, "window")
+        elif boundary != "unchanged":
+            _handoff_controller(owner, boundary)
+    result = await click
+    await _settle(owner)
+    applied = boundary in ("unchanged", "committed")
+    if not applied:
+        assert (ledger.saved_stage_goal(), ledger.saved_stage_budget()) == before
+    elif action == ADOPT:
+        assert ledger.saved_stage_goal().pending
+    else:
+        assert ledger.saved_stage_budget().remaining_s == 600
+    assert result == ("applied" if applied else "not_taken")
+    assert json.loads(read())["role_observation"]["project_request"] == ("applied" if applied else "not_executed")
+
+
+@pytest.mark.asyncio
+async def test_cancelled_click_does_not_report_a_committed_edit_as_failed(project, monkeypatch):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    book = HobbyLedger(*life.identity, create=False)
+    read = _say(owner, ADOPT)
+    paused, proceed = asyncio.Event(), asyncio.Event()
+    selected = install_work.selected
+
+    async def wait_for_settings(feature):
+        if feature == "hobbies":
+            paused.set()
+            await proceed.wait()
+        return await selected(feature)
+
+    monkeypatch.setattr(install_work, "selected", wait_for_settings)
+    click = asyncio.create_task(answer_stage_offer(owner))
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=3)
+        click.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await click
+        assert json.loads(read())["role_observation"]["project_request"] == "pending"
+    finally:
+        proceed.set()
+    await owner.component("stage").settle()
+    await life.settle()
+    assert book.saved_stage_goal().pending
+    assert json.loads(read())["role_observation"]["project_request"] == "applied"
+
+
+@pytest.mark.asyncio
+async def test_leaving_and_returning_to_work_expires_an_old_stage_card(project):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    _say(owner, ADOPT)
+    await asyncio.sleep(0)
+    card = owner.component("action_confirmation").pending
+    assert card and card.delivered
+    life.desk.select("leisure")
+    life.desk.select("work")
+    assert await action_confirm.answer(
+        card.task_id, {"question_id": card.id, "choice": "yes"},
+        {owner.manager.lanlan_name: owner.manager}, action_scope="controller",
+    ) == "not_taken"
+    await life.settle()
+    assert not life.work.goal.pending

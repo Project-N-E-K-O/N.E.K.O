@@ -1518,7 +1518,10 @@ export function init(): void {
             // 不做去抖，保证 proactive tick 能读到最新值。与后端
             // _user_recent_activity_time 对称：不等 sustain、不等 VAD 判定，
             // 只要麦克风真的收到过声音就算"用户可能在说话"。
-            S.userRecentSpeechTime = Date.now();
+            const now = Date.now();
+            // Revoke once at the start of a burst, never once per audio frame.
+            if (!S.userRecentSpeechTime || now - S.userRecentSpeechTime >= 2000) window.nekoActions?.input();
+            S.userRecentSpeechTime = now;
             if (!S.hasSoundDetected) {
                 S.hasSoundDetected = true;
                 console.log('麦克风静音检测：检测到声音，RMS =', rms);

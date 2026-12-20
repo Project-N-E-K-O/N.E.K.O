@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from config import USER_NOTIFICATION_ERROR_MAX_CHARS
+from config.session_settings import role_runtime_enabled
 from config.ws_events import WsEventType
 from main_logic import core, cross_server
 from main_logic.agent_event_bus import notify_turn_check_ack
@@ -3007,6 +3008,15 @@ async def _init_character_resources(
             logger.info(f"✅ 已为角色 {k} 启动同步连接器 task ({new_task.get_name()})")
         except Exception as e:
             logger.error(f"❌ 启动角色 {k} 的同步连接器 task 失败: {e}", exc_info=True)
+
+    # The page kept its socket and the previous desk's quiet flag. A fresh
+    # desk may never see a transition, so publish its state outside the lock.
+    current = rs.session_manager
+    if (old_websocket is not None and current is not None and current is not mgr
+            and current.websocket is old_websocket and role_runtime_enabled()):
+        from main_logic.role_runtime.install_work import send_action_state
+
+        await send_action_state(current, old_websocket)
 
 
 async def _stop_character_thread(k: str):

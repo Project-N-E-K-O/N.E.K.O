@@ -657,6 +657,8 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
     if (held || planBlocked || view.shape === 'permission' || (!reply.trim() && !somePicked)) return;
     give(somePicked ? { selected: picked, text: reply } : { text: reply });
   };
+  const buttonsOnly = (view.shape === 'permission' && block.noNote)
+    || (view.shape === 'confirmation' && block.taskId.startsWith('role-action:'));
   const compact = presentation === 'bubble';
   // The card shows the line whole, so only one that was cut (or requires full payload review like cron_schedule)
   // has more to open; above the composer the line is clamped, and anything not read at a glance is opened first.
@@ -976,7 +978,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
         </div>
       ) : null}
 
-      {open && !(view.shape === 'permission' && block.noNote) ? (
+      {open && !buttonsOnly ? (
         <form className="nekopower-ask-say" onSubmit={event => { event.preventDefault(); if (!composing.current) sendWords(); }}>
           <input type="text" value={reply} placeholder={placeholder} aria-label={placeholder} disabled={!interactive || block.state !== 'pending' || planBlocked}
             data-ask-input="true" {...hit('input')}

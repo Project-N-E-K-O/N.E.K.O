@@ -758,12 +758,36 @@ class _LifecycleMixin:
                 "started": False,
             }
 
-        async def _emit_observed_text(*args, **kwargs):
+        async def _emit_observed_text(text, first):
+            nonlocal assistant_message, assistant_message_total
+            # A proactive writer can veto a delta inside the transport await.
+            # Keep the model's original text only if that delta was published.
+            # A cancelled send may already have crossed the sync-queue boundary.
+            published = (
+                _ephemeral_published_text_chunks.get()
+                if completion_mode == "proactive" and self.on_text_delta else None
+            )
+            before = len(published) if published is not None else 0
+            legacy_accepted = False
+            if _observation is not None:
+                _observation["_tracks_publication"] = False
             token = conversation_reply_observation.set(_observation)
             try:
-                return await self.on_text_delta(*args, **kwargs)
+                if self.on_text_delta:
+                    await self.on_text_delta(text, first)
+                    delivered_delta_chunks.append(text)
+                    # Callback delivery binds a list even for legacy sinks that
+                    # acknowledge by returning normally. A writer that tracks
+                    # publication (or already reported a chunk) needs a receipt.
+                    legacy_accepted = (
+                        not published and _observation is not None
+                        and not _observation["_tracks_publication"]
+                    )
             finally:
                 conversation_reply_observation.reset(token)
+                if published is None or len(published) > before or legacy_accepted:
+                    assistant_message += text
+                    assistant_message_total += text
 
         # Frames actually attached after budget reduction. Initialize outside if images: text-only proactive
         # turns skip that branch while publishing below unconditionally reads it.
@@ -1077,11 +1101,7 @@ class _LifecycleMixin:
             else:
                 flush_text = prefix_buffer
             if flush_text and flush_text.strip():
-                assistant_message += flush_text
-                assistant_message_total += flush_text
-                if self.on_text_delta:
-                    await _emit_observed_text(flush_text, is_first_chunk)
-                    delivered_delta_chunks.append(flush_text)
+                await _emit_observed_text(flush_text, is_first_chunk)
                 is_first_chunk = False
                 emitted_any = True
                 # Replies shorter than prefix-buffer thresholds entirely use this path without entering chunk handling;
@@ -1247,11 +1267,7 @@ class _LifecycleMixin:
                             if not emit_content:
                                 continue
 
-                            assistant_message += emit_content
-                            assistant_message_total += emit_content
-                            if self.on_text_delta:
-                                await _emit_observed_text(emit_content, is_first_chunk)
-                                delivered_delta_chunks.append(emit_content)
+                            await _emit_observed_text(emit_content, is_first_chunk)
                             is_first_chunk = False
                             emitted_any = True
                             # This turn actually spoke; show suspended image-reduction notices now.

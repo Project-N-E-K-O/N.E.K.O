@@ -257,7 +257,10 @@ def _make_voice_sess(*, is_responding=False, inject=None):
             *,
             events_before_text=(),
             on_rejected=None,
+            admission_check=None,
         ):
+            if admission_check is not None and not admission_check():
+                raise RuntimeError("proactive admission rejected")
             sess.inject_calls += 1
             sess.injected.append(text)
             sess.injected_events.append(events_before_text)

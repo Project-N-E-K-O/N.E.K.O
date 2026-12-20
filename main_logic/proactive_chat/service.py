@@ -59,6 +59,7 @@ from main_logic.proactive_chat.contracts import (
     PROACTIVE_REASON_PASS_ACTIVITY_BUSY,
     PROACTIVE_REASON_PASS_BUSY,
     PROACTIVE_REASON_PASS_DISABLED,
+    PROACTIVE_REASON_PASS_THROTTLED,
     PROACTIVE_REASON_PASS_DUPLICATE,
     PROACTIVE_REASON_PASS_PRIVACY,
     ProactiveChatCommand,
@@ -177,6 +178,18 @@ __all__ = [
 
 
 logger = get_module_logger(__name__, "Main")
+
+
+def _admit_optional_break(opening: Opportunity | None, capability: str, *, scheduled: bool) -> bool:
+    """A throttled suggestion may yield to a requested break, never the reverse."""
+    if opening is not None:
+        try:
+            opening.admit_candidate(capability)
+        except DispatchSkipped as skipped:
+            if scheduled and skipped.reason == PROACTIVE_REASON_PASS_THROTTLED:
+                return False
+            raise
+    return True
 
 
 def _consume_repeat_suppressed_break_reminder(
@@ -808,6 +821,7 @@ async def handle_proactive_chat(
     Proactive chat: two-phase architecture — Phase 1 merged LLM (web screening + music/meme keywords, 1 call), Phase 2 persona-aware chat generation.
     """
     lifecycle: ProactiveLifecycle | None = None
+    opening: Opportunity | None = None
     try:
         _config_manager = config_manager
         # Character data is intentionally fetched by the Router before JSON
@@ -936,7 +950,7 @@ async def handle_proactive_chat(
                 )
             voice_language = _resolve_proactive_locale(command, mgr, fmt="full")
             if opening is not None:
-                opening.admit_candidate()
+                opening.admit_candidate("proactive.voice")
             delivered = await mgr.trigger_voice_proactive_nudge(
                 language=voice_language,
                 allow_vision=_voice_fast_path_allows_vision(
@@ -950,6 +964,8 @@ async def handle_proactive_chat(
                 **({"still_allowed": opening.allowed} if opening is not None else {}),
             )
             if delivered:
+                if opening is not None:
+                    opening.finish("accepted")
                 # Chat counter for1h+10 chats cooldown: voice nudge counts as proactive delivery,
                 # symmetric with text path count after _record_proactive_chat.
                 _mini_game_invite_count_post_response_chat(lanlan_name)
@@ -1019,8 +1035,13 @@ async def handle_proactive_chat(
         def _round_preempted() -> bool:
             return (
                 not lifecycle.owns_round() or mgr.state.is_proactive_preempted()
-                or (opening is not None and not opening.current())
+                or (opening is not None and not opening.allowed())
             )
+
+        dispatch = (
+            ProactiveDispatch(opening.owner.kernel.role_id, lambda: not _round_preempted(), opening)
+            if opening is not None else None
+        )
 
         def _proactive_preempted_json(where: str) -> dict:
             # Fine-grained state snapshots stay DEBUG; unified _end_proactive emits troubleshooting
@@ -1232,8 +1253,18 @@ async def handle_proactive_chat(
                     "{LANLAN_NAME}", lanlan_name
                 ).replace("{MASTER_NAME}", master_name_current)
 
-            # Anti-slack first — single-behavior 'back to work' nudge.
-            if activity_snapshot.anti_slack_pending is not None:
+            # A transition out of work is an observation, not an appointment.
+            # A veto on that suggestion must not mask a scheduled break.
+            water_pending = activity_snapshot.work_break_pending
+            prefs_for_break = mgr._activity_tracker._sm._prefs if water_pending is not None else None
+            # The tracker also arms water breaks on a default interval. Only
+            # an explicit interval carries a standing request through quiet.
+            scheduled = opening is not None and "work_break_minutes" in getattr(prefs_for_break, "thresholds", {})
+            optional = opening is None or opening.allowed()
+            if (
+                activity_snapshot.anti_slack_pending is not None and optional
+                and _admit_optional_break(opening, "work.anti_slack", scheduled=scheduled)
+            ):
                 anti_pending = activity_snapshot.anti_slack_pending
                 anti_prompt = _render_anti_slack_prompt(
                     pending=anti_pending,
@@ -1244,6 +1275,7 @@ async def handle_proactive_chat(
                     lanlan_name=lanlan_name,
                     mgr=mgr,
                     config_manager=break_config_manager_provider(),
+                    **({"dispatch": dispatch} if dispatch is not None else {}),
                     system_prompt=_compose_break_system_prompt(
                         _break_character_prompt,
                         anti_prompt,
@@ -1318,8 +1350,8 @@ async def handle_proactive_chat(
             # cooldown / global kill switch / readiness / valid game_type. Any
             # gate failing falls through to the regular drink/stretch nudge
             # instead of breaking the must-fire.
-            water_pending = activity_snapshot.work_break_pending
-            prefs_for_break = mgr._activity_tracker._sm._prefs
+            if water_pending is None or (not optional and not scheduled):
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_DISABLED)
             _gi_prob = prefs_for_break.work_break_game_invite_probability
             if _gi_prob is None:
                 # Resolved at import time — see tracker.py defaults.
@@ -1332,7 +1364,7 @@ async def handle_proactive_chat(
             chosen_game_type: str | None = None
             selected_theater = None
             gi_prompt: str | None = None
-            if MINI_GAME_INVITE_ENABLED and _gi_prob > 0:
+            if optional and MINI_GAME_INVITE_ENABLED and _gi_prob > 0:
                 import random as _random
 
                 if _random.random() < _gi_prob:
@@ -1356,7 +1388,9 @@ async def handle_proactive_chat(
                             theater_story=selected_theater,
                         )
                         if gi_prompt is not None:
-                            branch_game_invite = True
+                            branch_game_invite = _admit_optional_break(
+                                opening, "work.break_invite", scheduled=scheduled,
+                            )
 
             if (
                 branch_game_invite
@@ -1367,6 +1401,7 @@ async def handle_proactive_chat(
                     lanlan_name=lanlan_name,
                     mgr=mgr,
                     config_manager=break_config_manager_provider(),
+                    **({"dispatch": dispatch} if dispatch is not None else {}),
                     system_prompt=_compose_break_system_prompt(
                         _break_character_prompt,
                         gi_prompt,
@@ -1487,6 +1522,8 @@ async def handle_proactive_chat(
                 )
 
             # Regular drink/stretch nudge branch
+            if opening is not None:
+                opening.admit_candidate("work.break", source="reminder" if scheduled else "ambient")
             wb_prompt, wb_seed = _render_work_break_prompt(
                 pending=water_pending,
                 master_name=master_name_current,
@@ -1496,6 +1533,7 @@ async def handle_proactive_chat(
                 lanlan_name=lanlan_name,
                 mgr=mgr,
                 config_manager=break_config_manager_provider(),
+                **({"dispatch": dispatch} if dispatch is not None else {}),
                 system_prompt=_compose_break_system_prompt(
                     _break_character_prompt,
                     wb_prompt,
@@ -1558,15 +1596,8 @@ async def handle_proactive_chat(
                 )
             )
 
-        # Explicit break reminders above keep their existing scheduling rules.
-        # Only optional chatter competes for a background inference slot.
-        dispatch = None
-        if opening is not None:
-            if not opening.allowed():
-                return await _end_proactive(ProactiveChatResult(
-                    body=_proactive_pass_body(PROACTIVE_REASON_PASS_DISABLED),
-                ))
-            dispatch = ProactiveDispatch(opening.owner.kernel.role_id, lambda: not _round_preempted())
+        if opening is not None and not opening.allowed():
+            raise DispatchSkipped(PROACTIVE_REASON_PASS_DISABLED)
 
         # ========== Probabilistic skip (intensity-driven gate) ==========
         # ``skip_probability`` is rolled BEFORE we burn LLM cost.
@@ -3181,6 +3212,8 @@ async def handle_proactive_chat(
             status_code=500,
         )
     finally:
+        if opening is not None:
+            opening.finish("skipped")
         # Also retire the ID on cancellation; a delayed cleanup cannot clear
         # the ID of a newer round admitted after PROACTIVE_DONE.
         if lifecycle is not None:

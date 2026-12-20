@@ -96,6 +96,7 @@ function harness(randomAt = () => 0, options = {}) {
   const timers = [];
   const results = [];
   const context = {
+    window: new EventTarget(),
     Math: math,
     Date,
     Number,

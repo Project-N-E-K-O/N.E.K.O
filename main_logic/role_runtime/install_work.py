@@ -11,8 +11,9 @@ import time
 from main_logic import desk_intent
 from main_logic.work_session import WorkSession
 
-from . import work_note
-from .work_feedback import Feedback
+from . import actions, work_note
+from .runtime import unavailable
+from .work_feedback import Feedback, correction
 from .work_music import listening
 
 
@@ -56,6 +57,30 @@ def observe_stage(owner, source: str) -> None:
         observe("stage_time", source=source)
 
 
+async def send_action_state(manager, websocket):
+    """Send a role-only desktop snapshot, including to a newly connected reader."""
+    # A paused runtime hides its components. That is not a release of quiet
+    # mode. The next live controller will publish the authoritative snapshot.
+    if unavailable(manager):
+        return
+    owner = getattr(manager, "_role_runtime", None)
+    work = owner.component("work") if owner is not None else None
+    quiet = work._sync_quiet(snapshot=websocket) if work is not None else False
+    await _send_quiet(manager, websocket, quiet)
+
+
+async def _send_quiet(manager, websocket, quiet):
+    from config.ws_events import WsEventType
+
+    try:
+        await websocket.send_json(WsEventType.ROLE_ACTION_STATE.frame(
+            lanlan_name=manager.lanlan_name, quiet=quiet,
+        ))
+    except Exception:
+        # Best effort. Reconnecting always gets a fresh snapshot.
+        pass
+
+
 class WorkDesk:
     """Mode changes, timer transitions and role retirement share one clock."""
 
@@ -74,6 +99,9 @@ class WorkDesk:
         self._wake = self._notify = self._pending = None
         self._closed = False
         self._last_command = None
+        self._started_revision = None
+        self._desktop_quiet = False
+        self._quiet_wake = self._desktop_task = None
         self._withdraw = None
         self._deadline = self._alert_interval = None
 
@@ -122,13 +150,52 @@ class WorkDesk:
             # Declining more frequent openings caps the automatic level.
             if pace == "steady" and level == "quiet":
                 pace = None
-            level = "quiet" if pace == "quiet" else self._pace or pace or level
+            level = self._pace or pace or level
             if length == "default":
                 length = shorter or {"restful": "brief", "playful": "natural"}.get(mood, length)
-        if self.quiet or self.mode == "work":
+        if self._silenced(self.clock()):
             level = "quiet"
         return dict(mode=self.mode, quiet=self.quiet, invited=self.invited,
                     initiative=level, length=length, work=work)
+
+    def _silenced(self, now):
+        # Emotion can delay optional conversation. It cannot mute a device.
+        return (self.quiet or self.mode == "work" or self._pace == "quiet"
+                or self._feedback.quiet_until(now) is not None)
+
+    def _sync_quiet(self, *, snapshot=None):
+        """Publish transitions, and schedule just one wake for a temporary pause."""
+        now = self.clock()
+        quiet = self._silenced(now)
+        if self._quiet_wake is not None:
+            self._quiet_wake.cancel()
+            self._quiet_wake = None
+        socket = getattr(self.owner.manager, "websocket", None)
+        if socket is None or self._closed or not self.owner.current():
+            return quiet
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return quiet
+        until = self._feedback.quiet_until(now)
+        if until is not None:
+            self._quiet_wake = loop.call_later(until - now, self._sync_quiet)
+        changed = self._desktop_quiet != quiet
+        self._desktop_quiet = quiet
+        if changed and snapshot is not socket and (
+                self._desktop_task is None or self._desktop_task.done()):
+            self._desktop_task = loop.create_task(self._publish_quiet())
+        return quiet
+
+    async def _publish_quiet(self):
+        while not self._closed and self.owner.current():
+            socket = getattr(self.owner.manager, "websocket", None)
+            if socket is None:
+                break
+            quiet = self._desktop_quiet
+            await _send_quiet(self.owner.manager, socket, quiet)
+            if self._desktop_quiet == quiet:
+                break
 
     def claim_opening(self, level: str) -> bool:
         """Reserve a candidate on this role's loop, not a check or a delivery."""
@@ -176,9 +243,10 @@ class WorkDesk:
         if alert is not None and not self.quiet:
             phase, current = alert
             reminder = work_note.reminder(self, interval) if phase == "focus" else None
-            self._notify = asyncio.create_task(self._alert(phase, current, reminder))
+            ticket = actions.capture(self.owner.manager, "work", source="reminder", scope="role")
+            self._notify = asyncio.create_task(self._alert(phase, current, reminder, ticket))
 
-    async def _alert(self, phase, current, reminder):
+    async def _alert(self, phase, current, reminder, ticket):
         message = await asyncio.to_thread(_notice, self.owner.manager, phase)
         if reminder is not None:
             item, reserved = reminder
@@ -186,17 +254,39 @@ class WorkDesk:
             if item.reminder == reserved and self.timer.bookmark is item and item.current(self):
                 item.reminder = None
                 message += "\n" + extra
-        if not self._closed and self.owner.current() and current() and not self.quiet:
-            await self.owner.manager.send_status(message)
+        if not self._closed and current() and not self.quiet and ticket.claim():
+            delivered = False
+            try:
+                delivered = await self.owner.manager.send_status(message)
+            finally:
+                ticket.finish("done" if delivered else "failed")
 
     def _cancel_pending(self):
         if self._pending is not None:
             self._pending.cancel()
             self._pending = None
 
-    def select(self, mode: str, *, invited=False):
+    def _apply(self, change, *args, ticket=None):
+        """Only explicit controls reach this synchronous commit point."""
         if self._closed or not self.owner.current():
-            return
+            return False
+        if ticket is None:
+            ticket = actions.capture(self.owner.manager, "work")
+        if ticket.owner is not self.owner or not ticket.claim():
+            return False
+        changed = False
+        try:
+            change(*args)
+            changed = True
+            self._sync_quiet()
+            return True
+        finally:
+            ticket.finish("done" if changed else "failed")
+
+    def select(self, mode: str, *, invited=False):
+        return self._apply(self._select, mode, invited)
+
+    def _select(self, mode, invited):
         if mode not in ("work", "leisure", "game"):
             raise ValueError("unknown mode")
         self._cancel_pending()
@@ -210,13 +300,16 @@ class WorkDesk:
         self._change()
 
     def control(self, op: str, value=None):
-        if self._closed or not self.owner.current():
-            return
+        return self._apply(self._control, op, value)
+
+    def _control(self, op, value):
         if op == "initiative" and value in ("quiet", "steady", "active", "default"):
             self._feedback.clear_level()
             self._pace = None if value == "default" else value
         elif op == "quiet" and type(value) is bool:
             self.quiet = value
+        elif op == "feedback":
+            self._feedback.apply(value, self.clock())
         elif op == "length" and value in desk_intent.LENGTH_INTENTS.values():
             self._feedback.clear_length()
             self.length = value
@@ -229,12 +322,17 @@ class WorkDesk:
             raise ValueError("invalid desk control")
         self.revision += 1
 
-    async def _start(self, phase):
-        if not await selected("focus") or self._closed or not self.owner.current():
-            return
-        self._pending = None
+    async def _start(self, phase, ticket):
+        if ticket.current() and await selected("focus"):
+            self._apply(self._begin_interval, phase, ticket=ticket)
+
+    def _begin_interval(self, phase):
+        if self.mode != "work":
+            self._feedback = Feedback()
         self.mode, self.invited = "work", False
         self.timer.start(phase, remind=True)
+        self._started_revision = self.owner.input_revision
+        self._pending = None
         self._change()
 
     def prepare(self, turn):
@@ -250,14 +348,21 @@ class WorkDesk:
                 self.control("length", desk_intent.LENGTH_INTENTS[intent])
             elif intent in ("focus", "rest"):
                 self._cancel_pending()
-                self._pending = asyncio.create_task(self._start(intent))
-            elif intent == "stop_timer":
-                self._cancel_pending()
+                ticket = actions.capture(self.owner.manager, "work")
+                self._pending = asyncio.create_task(self._start(intent, ticket))
+            elif intent in ("stop_timer", "pause_timer", "resume_timer"):
                 if self.mode == "work":
-                    self.control("sit")
-            elif self.mode == "leisure" and self._feedback.accept(turn.text, self.clock()):
-                self.revision += 1
-        if self.mode is None and self.length == "default" and intent not in desk_intent.TIMER_INTENTS:
+                    self.control({"stop_timer": "sit", "pause_timer": "pause", "resume_timer": "resume"}[intent])
+                elif intent == "stop_timer":
+                    self._cancel_pending()
+            elif intent in ("pause_proactive", "resume_proactive"):
+                self.control("feedback", ("less" if intent == "pause_proactive" else "resume", None, None))
+            elif intent == "quiet_off":
+                self.control("quiet", False)
+            elif self.mode == "leisure" and (change := correction(turn.text)):
+                self.control("feedback", change)
+        if (self.mode is None and self.length == "default" and intent not in desk_intent.TIMER_INTENTS
+                and intent not in ("pause_proactive", "resume_proactive", "quiet_off")):
             return None
 
         def read():
@@ -282,7 +387,8 @@ class WorkDesk:
                                                    (round(axis, 2) for axis in axes)))
             if intent in ("focus", "rest") and turn.source == "text":
                 view["timer_request"] = ("pending" if self._pending and not self._pending.done()
-                                         else "running" if work and work["remind"] and work["phase"] == intent
+                                         else "running" if self._started_revision == turn.revision and work
+                                         and work["remind"] and work["phase"] == intent
                                          else "not_started")
             return json.dumps(view, separators=(",", ":"))
 
@@ -297,7 +403,7 @@ class WorkDesk:
         self._closed = True
         if self._withdraw:
             self._withdraw()
-        for handle in (self._pending, self._wake, self._notify):
+        for handle in (self._pending, self._wake, self._notify, self._quiet_wake, self._desktop_task):
             if handle is not None:
                 handle.cancel()
         self.timer.clear_bookmark()

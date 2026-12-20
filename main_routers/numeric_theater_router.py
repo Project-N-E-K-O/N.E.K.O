@@ -1524,12 +1524,24 @@ async def _start_numeric_session(request: Request):
                     str(existing.session.story_package_id or ""),
                     str(binding.get("character_id") or ""),
                 ) is not None
+                pointer_receipt_id = ""
                 if pending_written_archive and not forget_pending:
                     # Publish the written receipt's own staged copy before replacing the Session;
                     # rewriting it from the newer Session snapshot would disagree with the summary
                     # already stored in memory. A failure keeps the old Session, receipt and staged
                     # copy intact and aborts the replacement.
-                    await archive_store.acommit_staged_public_archive(previous_receipt)
+                    publish_result = await archive_store.acommit_staged_public_archive(previous_receipt)
+                    if getattr(publish_result, "status", "complete") not in {"complete", "superseded"}:
+                        # The visible archive does not hold this confirmed version yet (it may belong
+                        # to another performance that reused the id). The replacement deletes this
+                        # receipt and its staged copy, which is the only cold copy left; abort so the
+                        # retry can publish first.
+                        logger.warning(
+                            "Numeric v2 重新开始前未能发布已确认的暂存冷档: %s",
+                            existing.session.session_id,
+                        )
+                        return _error("numeric_public_archive_pending", 503)
+                    pointer_receipt_id = str(previous_receipt.get("receipt_id") or "")
                 if not forget_pending:
                     # Another still-staged confirmed version can outlive the pointer, including one
                     # with a higher revision than the pointer receipt just published above: the
@@ -1554,10 +1566,22 @@ async def _start_numeric_session(request: Request):
                         )
                         return _error(_archive_scan_reason(exc), 503)
                     for staged_receipt in staged_receipts:
-                        await archive_store.acommit_staged_public_archive(
+                        if str(staged_receipt.get("receipt_id") or "") == pointer_receipt_id:
+                            # Already published above; a second attempt would only report the same
+                            # pending state and make one guard hide the other.
+                            continue
+                        publish_result = await archive_store.acommit_staged_public_archive(
                             staged_receipt,
                             allow_non_pointed=True,
                         )
+                        if getattr(publish_result, "status", "complete") not in {"complete", "superseded"}:
+                            # Same reason as the pointer receipt above: an unpublished staged copy
+                            # must not be deleted by the replacement that follows.
+                            logger.warning(
+                                "Numeric v2 重新开始前未能发布仍未覆盖的暂存冷档: %s",
+                                staged_receipt.get("receipt_id"),
+                            )
+                            return _error("numeric_public_archive_pending", 503)
                 if not pending_written_archive and not forget_pending:
                     session_revision = getattr(existing.session, "revision", None)
                     # A pre-upgrade receipt has no staged copy: backfill from the Session snapshot

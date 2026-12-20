@@ -6403,3 +6403,380 @@ async def test_r16_1_ui_lang_sync_compensation_fence_and_prelock_cancel_cleanup(
     assert surviving is not None
     assert surviving.question_id == successor.question_id
     assert surviving.target_value == "Leda"
+
+
+@pytest.fixture
+def action_env(env, monkeypatch):
+    from main_logic.role_runtime import composition, runtime
+    from utils.config_manager.reserved_schema import set_reserved
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    profile = {}
+    set_reserved(profile, "character_uid", "a" * 32)
+    env.mgr.lanlan_basic_config = {"Lan": profile}
+    env.mgr.session = object()
+    assert runtime.get_runtime(env.mgr) is not None
+    return env
+
+
+async def _settings_tool(env, call_id, *, action="set", request="subtitles"):
+    from main_logic.role_runtime.execution import capture_tool_action, tool_action
+
+    ticket = capture_tool_action(env.mgr, SimpleNamespace(call_id=call_id), f"self_settings.{action}")
+    token = tool_action.set(ticket)
+    try:
+        return await service.execute_tool_call(
+            lanlan_name="Lan", lang="en", arguments={"action": action, "request": request},
+            raw_user_text=request, session_manager=env.managers, return_result=True,
+        )
+    finally:
+        tool_action.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_after_commit", [False, True])
+async def test_role_settings_redelivered_undo_cannot_revert_two_changes(action_env, monkeypatch, cancel_after_commit):
+    env = action_env
+    for index, value in enumerate((True, False)):
+        _mock_extractor_llm(monkeypatch, {
+            "action": "set", "key": "subtitleEnabled", "value": value, "user_requested_this_change": True,
+        })
+        assert (await _settings_tool(env, f"set-{index}"))["status"] == "applied"
+    _mock_extractor_llm(monkeypatch, {
+        "action": "undo", "key": "subtitleEnabled", "user_requested_this_change": True,
+    })
+    if cancel_after_commit:
+        notified = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def notify(*args, **kwargs):
+            notified.set()
+            await asyncio.wait_for(resume.wait(), 3)
+
+        monkeypatch.setattr(service, "_notify_settings_changed", notify)
+        task = asyncio.create_task(_settings_tool(env, "undo-1", action="undo"))
+        await asyncio.wait_for(notified.wait(), 3)
+        task.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        assert (await _settings_tool(env, "undo-1", action="undo"))["status"] == "rolled_back"
+    retry = await _settings_tool(env, "undo-1", action="undo")
+    assert retry["status"] == "stale" and not retry["acted"]
+    assert len(await env.ledger.list_changes()) == 3
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["subtitleEnabled"] is True
+    assert (await _settings_tool(env, "undo-2", action="undo"))["status"] == "rolled_back"
+
+
+@pytest.mark.asyncio
+async def test_role_settings_declined_card_not_reissued_by_replayed_sidecar(action_env, monkeypatch):
+    env = action_env
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True,
+    })
+
+    async def check(event_id, source):
+        return await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan", verdict="promised", task="disable automatic recall",
+            user_text="disable automatic recall", event_id=event_id, source_message_ref=source,
+            ledger=env.ledger, config_manager=env.cm,
+        )
+
+    assert (await check("ev-a", "chat_original:1")).action == "card_sent"
+    answer = await cards.answer_card(cards.waiting_rows()[0]["task_id"], choice="deny", session_manager=env.managers)
+    assert answer["outcome"] == cards.DECLINED
+    assert (await check("ev-b", "chat_original:1")).aborted_stale
+    assert cards.waiting_rows() == [] and len(env.mgr.passive_callbacks) == 1
+    assert (await check("ev-c", "chat_original:2")).action == "card_sent"
+    assert not await env.ledger.list_changes()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["send", "waiting", "accepted"])
+async def test_role_settings_confirmation_never_crosses_sessions(action_env, monkeypatch, when):
+    env = action_env
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True,
+    })
+    original = env.mgr.websocket.send_json
+
+    async def send(frame):
+        await original(frame)
+        if when == "send" and frame.get("question"):
+            env.mgr.session = object()
+
+    monkeypatch.setattr(env.mgr.websocket, "send_json", send)
+    result = await _settings_tool(env, "card-a")
+    task_id = env.mgr.websocket.sent[0]["task_id"]
+    if when == "send":
+        assert result["status"] == "stale" and not result["acted"]
+        assert env.mgr.websocket.sent[-1]["question"] is None
+    elif when == "waiting":
+        env.mgr.session = object()
+        assert not cards.waiting_rows() and not cards.card_frames_for("Lan")
+    else:
+        original_apply = service._apply_setting_mutation
+
+        async def swap(*args, **kwargs):
+            env.mgr.session = object()
+            return await original_apply(*args, **kwargs)
+
+        monkeypatch.setattr(service, "_apply_setting_mutation", swap)
+    answer = await cards.answer_card(task_id, choice="once", session_manager=env.managers)
+    assert answer["outcome"] == cards.STALE and not answer["success"]
+    assert not await env.ledger.list_changes()
+    assert not env.mgr.proactive_callbacks
+
+
+@pytest.mark.asyncio
+async def test_role_settings_card_survives_ordinary_input_and_only_executes_once(action_env, monkeypatch):
+    from main_logic.role_runtime import runtime
+
+    env = action_env
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True,
+    })
+    result = await _settings_tool(env, "card-a")
+    assert result["status"] == "card_sent" and not await env.ledger.list_changes()
+    runtime.interrupt(env.mgr)
+    task_id = cards.waiting_rows()[0]["task_id"]
+    assert (await cards.answer_card(task_id, choice="once", session_manager=env.managers))["outcome"] == cards.ACCEPTED
+    assert (await cards.answer_card(task_id, choice="once", session_manager=env.managers))["outcome"] == cards.STALE
+    assert len(await env.ledger.list_changes()) == 1
+
+
+@pytest.mark.asyncio
+async def test_role_settings_cancelled_before_commit_releases_request(action_env, monkeypatch):
+    env = action_env
+    started = asyncio.Event()
+
+    async def blocked(**kwargs):
+        started.set()
+        await asyncio.sleep(5)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "extract_self_settings_intent", blocked)
+        task = asyncio.create_task(_settings_tool(env, "retry-me"))
+        await asyncio.wait_for(started.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not await env.ledger.list_changes()
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+    })
+    assert (await _settings_tool(env, "retry-me"))["status"] == "applied"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["judge", "extract", "write"])
+@pytest.mark.parametrize("transition", ["renew", "replace", "restart", "reload"])
+async def test_role_settings_pending_promise_survives_only_host_renewal(
+    action_env, monkeypatch, phase, transition,
+):
+    from utils.turn_check import TurnVerdict
+
+    env = action_env
+    mgr = env.mgr
+    mgr.conversation_id = ""
+    mgr._session_generation = 1
+    mgr._turn_context_conversation_started_at = mgr.session_start_time = datetime(2026, 1, 1)
+    original = ss_turn_check.get_live_conversation_id(mgr)
+    loop = asyncio.get_running_loop()
+    mgr.final_swap_task = loop.create_future()
+    if transition != "renew" or phase != "judge":
+        # A previous completed renewal cannot explain a later bare replacement.
+        mgr.final_swap_task.set_result(None)
+
+    def replace_session():
+        mgr.session = object()
+        if transition == "replace":
+            return
+        mgr.session_start_time = datetime(2026, 1, 1, 0, 1)
+        if mgr.final_swap_task.done():
+            mgr.final_swap_task = loop.create_future()
+        mgr.final_swap_task.set_result(None)
+        if transition == "restart":
+            mgr._session_generation += 1
+            mgr._turn_context_conversation_started_at = mgr.session_start_time
+            # Even an explicit ID reused by the new start cannot transfer the promise.
+            mgr.conversation_id = original
+        if transition == "reload":
+            mgr._reload_generation = 1
+        assert ss_turn_check.get_live_conversation_id(mgr) == original
+
+    async def judge(*args):
+        if phase == "judge":
+            replace_session()
+        return TurnVerdict(
+            kind="promised", task="enable subtitles", model_calls=1, scope="settings", raw_scope="settings",
+        )
+
+    def extract(kwargs):
+        if phase == "extract":
+            replace_session()
+        return {
+            "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+        }, "", False, kwargs["raw_user_text"]
+
+    original_apply = service._apply_setting_mutation
+
+    async def apply(*args, **kwargs):
+        if phase == "write":
+            replace_session()
+        return await original_apply(*args, **kwargs)
+
+    monkeypatch.setattr(ss_turn_check, "judge_turn_with_llm", judge)
+    monkeypatch.setattr(service, "_apply_setting_mutation", apply)
+    _mock_extractor_llm(monkeypatch, extract)
+    outcome = await ss_turn_check.run_local_self_settings_turn_check(
+        lanlan_name="Lan", user_text="enable subtitles", reply_text="I will enable subtitles",
+        llm=object(), ledger=env.ledger, config_manager=env.cm,
+    )
+    applied = transition == "renew" and phase != "write"
+    assert outcome.aborted_stale is not applied
+    assert outcome.action == ("applied" if applied else "")
+    assert len(await env.ledger.list_changes()) == int(applied)
+    assert len(mgr.passive_callbacks) == int(applied)
+    assert not mgr.proactive_callbacks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["judge", "extract"])
+@pytest.mark.parametrize("finish", [
+    "promote", "restart", "reload", "write", "cancel", "timeout", "replace", "swap", "manager", "failed",
+])
+async def test_role_settings_during_provider_promotion(action_env, monkeypatch, phase, finish):
+    from utils.turn_check import TurnVerdict
+
+    env = action_env
+    mgr = env.mgr
+    mgr._session_generation = 1
+    promoted = asyncio.Event()
+    swap = asyncio.get_running_loop().create_future()
+    calls = []
+    now = 100.0
+
+    def promote():
+        nonlocal now
+        if finish == "timeout":
+            now += ss_turn_check.SELF_SETTINGS_TURN_CHECK_TTL_SECONDS - 0.1
+        mgr.final_swap_task = swap
+        mgr.session = object()  # published, but the final TTS/ASR handoff is pending
+        promoted.set()
+
+    async def judge(*args):
+        calls.append("judge")
+        if phase == "judge":
+            promote()
+        return TurnVerdict(
+            kind="promised", task="enable subtitles", model_calls=1, scope="settings", raw_scope="settings",
+        )
+
+    def extract(kwargs):
+        calls.append("extract")
+        if phase == "extract":
+            promote()
+        return {
+            "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+        }, "", False, kwargs["raw_user_text"]
+
+    monkeypatch.setattr(ss_turn_check, "judge_turn_with_llm", judge)
+    _mock_extractor_llm(monkeypatch, extract)
+    task = asyncio.create_task(ss_turn_check.run_local_self_settings_turn_check(
+        lanlan_name="Lan", user_text="enable subtitles", reply_text="I will enable subtitles",
+        llm=object(), ledger=env.ledger, config_manager=env.cm, clock=lambda: now,
+    ))
+    try:
+        await asyncio.wait_for(promoted.wait(), 3)
+        assert not task.done()
+        assert not await env.ledger.list_changes()
+        if finish == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            if finish == "restart":
+                mgr._session_generation += 1
+            elif finish == "reload":
+                mgr._reload_generation = 1
+            elif finish == "write":
+                service.bump_settings_write_generation()
+            elif finish == "replace":
+                mgr.session = object()
+            elif finish == "swap":
+                mgr.final_swap_task = asyncio.get_running_loop().create_future()
+                mgr.final_swap_task.set_result(None)
+            elif finish == "manager":
+                env.managers["Lan"] = _FakeManager("Lan", conversation_id=mgr.conversation_id)
+            if finish == "failed":
+                swap.set_exception(RuntimeError("provider handoff failed"))
+            elif finish != "timeout":
+                swap.set_result(None)
+            outcome = await asyncio.wait_for(task, 3)
+            assert outcome.aborted_stale == (finish != "promote")
+        applied = finish == "promote"
+        assert len(await env.ledger.list_changes()) == int(applied)
+        assert len(mgr.passive_callbacks) == int(applied)
+        assert not mgr.proactive_callbacks
+        assert calls == (["judge", "extract"] if applied or phase == "extract" else ["judge"])
+        if finish in ("cancel", "timeout"):
+            assert not swap.done()
+    finally:
+        if not swap.done():
+            swap.cancel()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_role_settings_one_renewal_cannot_transfer_a_promise_twice(action_env):
+    mgr = action_env.mgr
+    mgr._session_generation = 1
+    promise = ss_turn_check._PendingPromise(mgr, mgr.conversation_id)
+    mgr.session = object()
+    mgr.final_swap_task = asyncio.get_running_loop().create_future()
+    mgr.final_swap_task.set_result(None)
+    assert await promise.ready(time.time(), time.time)
+    assert promise.current()
+    mgr.session = object()
+    assert not await promise.ready(time.time(), time.time)
+
+
+@pytest.mark.asyncio
+async def test_role_settings_sidecar_rechecks_session_after_extraction(action_env, monkeypatch):
+    env = action_env
+
+    def extract(kwargs):
+        env.mgr.session = object()
+        return {
+            "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+        }, "", False, kwargs["raw_user_text"]
+
+    _mock_extractor_llm(monkeypatch, extract)
+    outcome = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan", verdict="promised", task="enable subtitles",
+        user_text="enable subtitles", event_id="ev-a", ledger=env.ledger, config_manager=env.cm,
+    )
+    assert outcome.aborted_stale and not outcome.action
+    assert not await env.ledger.list_changes()
+    assert not env.mgr.passive_callbacks and not env.mgr.proactive_callbacks
+
+
+@pytest.mark.asyncio
+async def test_role_settings_read_only_requests_skip_admission(action_env, monkeypatch):
+    from main_logic.role_runtime import actions
+
+    def unexpected_claim(*args, **kwargs):
+        pytest.fail("read-only actions must never claim a write")
+
+    monkeypatch.setattr(actions.Ticket, "claim", unexpected_claim)
+    for action, status in (("list", "listed"), ("get", "got")):
+        result = await service.execute_tool_call(
+            lanlan_name="Lan", lang="en", arguments={"action": action, "request": "subtitleEnabled"},
+            raw_user_text="subtitles", session_manager=action_env.managers, return_result=True,
+        )
+        assert result["status"] == status and not result["acted"]

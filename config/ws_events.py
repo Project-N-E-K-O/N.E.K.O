@@ -76,6 +76,7 @@ class WsEventType(StrEnum):
     REQUEST_SCREENSHOT = "request_screenshot", "request_id"
     RESPONSE_DISCARDED = "response_discarded", "will_retry"
     REVIEWED_INPUT_ACTIVITY = "reviewed_input_activity", "lanlan_name", "timestamp"
+    ROLE_ACTION_STATE = "role_action_state", "lanlan_name", "quiet"
     SCREEN_SHARE_ERROR = "screen_share_error"
     SESSION_ENDED_BY_SERVER = "session_ended_by_server", "input_mode"
     SESSION_FAILED = "session_failed", "input_mode"

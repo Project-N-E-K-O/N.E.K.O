@@ -24,7 +24,7 @@ from __future__ import annotations
 import json  # noqa: F401
 import math  # noqa: F401
 from collections import OrderedDict  # noqa: F401
-from typing import Any, Dict
+from typing import Any, Callable, Dict
 
 from fastapi import HTTPException
 
@@ -146,6 +146,7 @@ async def _speak_game_line_via_project_tts(
     wait_for_audio_completion: bool = False,
     event: dict | None = None,
     speech_correlation_id: str = "",
+    speech_guard: Callable[[], bool] | None = None,
 ) -> Dict[str, Any]:
     from . import runtime as _rt
 
@@ -163,6 +164,7 @@ async def _speak_game_line_via_project_tts(
         wait_for_audio_completion=wait_for_audio_completion,
         event=event,
         speech_correlation_id=speech_correlation_id,
+        speech_guard=speech_guard,
         mirror_meta_fn=_rt.build_mirror_meta,
     )
 
