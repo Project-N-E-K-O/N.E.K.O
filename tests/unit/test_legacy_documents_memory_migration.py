@@ -107,8 +107,12 @@ def test_the_users_own_root_takes_over_the_old_memory(machine, monkeypatch, cust
     assert machine.deleted == [machine.memory]
 
 
-@pytest.mark.parametrize("content", ["{", "{}", None], ids=["broken", "no-selected-root", "unreadable"])
-def test_a_policy_that_cannot_be_read_is_not_taken_for_no_choice(machine, content):
+@pytest.mark.parametrize(
+    "content",
+    ["{", "{}", '{"selected_root": ""}', None],
+    ids=["broken", "no-selected-root", "empty-selected-root", "unreadable"],
+)
+def test_a_policy_that_cannot_be_read_is_not_taken_for_no_choice(machine, monkeypatch, content):
     # N.E.K.O falls back to the default root here, though the user may have chosen Documents.
     policy = machine.standard_root / "state" / "storage_policy.json"
     if content is None:
@@ -116,6 +120,8 @@ def test_a_policy_that_cannot_be_read_is_not_taken_for_no_choice(machine, conten
     else:
         policy.parent.mkdir(parents=True)
         policy.write_text(content, encoding="utf-8")
+    # An empty path resolves to the working directory.
+    monkeypatch.chdir(machine.standard_root)
 
     manager = machine.migrate()
 

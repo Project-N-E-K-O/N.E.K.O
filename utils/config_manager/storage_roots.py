@@ -566,12 +566,18 @@ class StorageRootsMixin:
         Raises when the policy exists but does not say which root was chosen.
         ``load_storage_policy`` would report that as no policy at all.
         """
-        from utils.storage_policy import compute_anchor_root, get_storage_policy_path, paths_equal
+        from utils.storage_policy import (
+            compute_anchor_root,
+            get_storage_policy_path,
+            normalize_selected_root,
+            paths_equal,
+        )
 
         root = self._default_app_docs_dir
         anchor_root = compute_anchor_root(self, current_root=root)
         try:
-            root = read_json(get_storage_policy_path(self, anchor_root=anchor_root))["selected_root"]
+            policy = read_json(get_storage_policy_path(self, anchor_root=anchor_root))
+            root = normalize_selected_root(policy["selected_root"])
         except FileNotFoundError:
             # Nothing was chosen: the data is in the default root.
             pass
