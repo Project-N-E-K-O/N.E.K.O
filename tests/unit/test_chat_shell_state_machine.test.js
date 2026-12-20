@@ -673,9 +673,52 @@ test('a stale or definitively rejected audio release never follows another draft
   }
 });
 
+function ballReceipt(modeRequests) {
+  const { rendererSession, clientSeq } = modeRequests.at(-1);
+  return { rendererSession, clientSeq };
+}
+
+test('a confirmed restore waits for a higher lease without displacing a hidden audio draft', async (t) => {
+  for (const change of ['tutorial', 'theater', 'push', 'sibling', 'hidden', 'full', 'refold', 'idle', 'new-draft']) {
+    const { page, machine, commands, modeRequests, restore, expanded, report } = await dismissedAudioPage(t);
+    page.parts.getMinimizeButton().click();
+    const higher = {
+      ...expanded, reason: 'mode-change', basePresentation: 'expanded', compactPresentation: 'expanded',
+      ownerLease: { owner: change === 'theater' ? 'theater' : 'tutorial', leaseId: 'high' },
+    };
+    if (change === 'push') {
+      // The tutorial can win before the click reaches the main process.
+      machine.applyAuthoritativeSnapshot({ ...higher, reason: 'lease-change' });
+      higher.seq++;
+      machine.applyAuthoritativeSnapshot({ ...higher, ballRestore: ballReceipt(modeRequests) });
+      restore.reject(new Error('restore reply lost'));
+    } else {
+      restore.resolve({ accepted: true, snapshot: higher });
+    }
+    await flush();
+    assert.equal(commands.length, 1, 'a higher lease might conceal another window’s audio draft');
+    const stillHigh = { ...higher, seq: higher.seq + 1, reason: 'bounds-change' };
+    if (change === 'sibling') stillHigh.ownerLease = { owner: 'audio-message', leaseId: 'peer' };
+    if (change === 'hidden') stillHigh.visible = false;
+    if (change === 'full') stillHigh.effectiveSurfaceMode = 'full';
+    if (change === 'refold') stillHigh.effectiveSurfaceMode = 'minimized';
+    machine.applyAuthoritativeSnapshot(stillHigh);
+    if (change === 'idle' || change === 'new-draft') report(false, 'idle');
+    if (change === 'new-draft') report(true, 'recording');
+    await flush();
+    machine.applyAuthoritativeSnapshot({ ...expanded, seq: stillHigh.seq + 1, reason: 'lease-change' });
+    await page.clock.advance(60000);
+    const shouldRun = ['tutorial', 'theater', 'push', 'new-draft'].includes(change);
+    assert.deepEqual(commands.map(c => c.kind), shouldRun
+      ? ['acquire-lease', 'acquire-lease', 'renew-lease']
+      : ['acquire-lease'], change);
+    if (change === 'new-draft') assert.match(commands[1].leaseId, /^audio-message:recording:/);
+  }
+});
+
 test('an explicit restore can use the matching desktop transition when the reply is lost or precedes it', async (t) => {
   for (const order of ['lost', 'accepted-first', 'error-first', 'hanging']) {
-    const { page, machine, commands, restore, expanded } = await dismissedAudioPage(t);
+    const { page, machine, commands, modeRequests, restore, expanded } = await dismissedAudioPage(t);
     page.parts.getMinimizeButton().click();
     if (order === 'accepted-first' || order === 'error-first') {
       if (order === 'accepted-first') restore.resolve({ accepted: true });
@@ -685,6 +728,7 @@ test('an explicit restore can use the matching desktop transition when the reply
     }
     machine.applyAuthoritativeSnapshot({
       ...expanded, reason: 'mode-change', basePresentation: 'expanded', compactPresentation: 'expanded',
+      ...(order === 'accepted-first' ? {} : { ballRestore: ballReceipt(modeRequests) }),
     });
     if (order === 'lost') restore.reject(new Error('lost invoke reply'));
     await page.clock.advance(60000);
@@ -695,13 +739,18 @@ test('an explicit restore can use the matching desktop transition when the reply
 });
 
 test('an unacknowledged click cannot turn unrelated desktop snapshots into a restore', async (t) => {
-  for (const change of ['gap', 'geometry', 'passive', 'not-visible', 'uncertain', 'preparing', 'superseded', 'sibling']) {
-    const { page, machine, commands, restore, expanded } = await dismissedAudioPage(t);
+  for (const change of ['unmarked', 'wrong-window', 'wrong-click', 'gap', 'geometry', 'passive',
+    'not-visible', 'uncertain', 'preparing', 'superseded', 'sibling']) {
+    const { page, machine, commands, modeRequests, restore, expanded } = await dismissedAudioPage(t);
     page.parts.getMinimizeButton().click();
+    const ballRestore = ballReceipt(modeRequests);
     restore.reject(new Error('delivery uncertain'));
     await flush();
     if (change === 'superseded') page.parts.setChatSurfaceMode('compact', { source: 'programmatic' });
     const frame = { ...expanded, reason: 'mode-change', basePresentation: 'expanded', compactPresentation: 'expanded' };
+    if (change !== 'unmarked' && change !== 'gap') frame.ballRestore = ballRestore;
+    if (change === 'wrong-window') frame.ballRestore.rendererSession = 'other-document';
+    if (change === 'wrong-click') frame.ballRestore.clientSeq++;
     if (change === 'gap') frame.seq += 2;
     if (change === 'geometry') frame.reason = 'bounds-change';
     if (change === 'passive') frame.reason = 'presentation-change';
@@ -849,8 +898,8 @@ async function createAudioButtonPage(t, phase, handoff = false, leaseReply) {
   return { page, machine, commands, modes, modeRequests, gate, restore, report, snapshot };
 }
 
-async function dismissedAudioPage(t, phase = 'preview') {
-  const fixture = await createAudioButtonPage(t, phase);
+async function dismissedAudioPage(t, phase = 'preview', leaseReply) {
+  const fixture = await createAudioButtonPage(t, phase, false, leaseReply);
   const { page, gate, snapshot } = fixture;
   assert.equal(page.parts.handleCompactMinimizeRequest(), true);
   gate.resolve({ accepted: true, snapshot: {
@@ -860,6 +909,37 @@ async function dismissedAudioPage(t, phase = 'preview') {
   assert.equal(fixture.machine.isMinimized(), true);
   return { ...fixture, expanded: { ...snapshot, seq: 3, ownerLease: null, effectiveSurfaceMode: 'compact' } };
 }
+
+test('a restore and its retry cannot replace a newer draft that arrived in transit', async (t) => {
+  for (const retry of [false, true]) {
+    let acquires = 0;
+    const { page, commands, restore, expanded, report } = await dismissedAudioPage(t, 'preview', command => {
+      if (command.kind !== 'acquire-lease' || ++acquires === 1) return;
+      if (retry && acquires === 2) throw new Error('dropped before delivery');
+      if (acquires === (retry ? 3 : 2)) return { accepted: false, reason: 'lease-id-mismatch' };
+    });
+    page.parts.getMinimizeButton().click();
+    restore.resolve({ accepted: true, snapshot: expanded });
+    await flush();
+    if (retry) {
+      report(true, 'sending');
+      await flush();
+      assert.equal(commands[2].leaseId, commands[1].leaseId);
+    }
+    assert.equal(commands[0].onlyIfVacant, undefined);
+    assert.equal(commands.length, retry ? 3 : 2);
+    for (const c of commands.slice(1)) assert.equal(c.onlyIfVacant, true);
+    report(true, 'preview');
+    await page.clock.advance(60000);
+    assert.equal(commands.length, retry ? 3 : 2, 'a rejected restore cannot renew or reacquire');
+    report(false, 'idle');
+    report(true, 'recording');
+    await flush();
+    assert.equal(commands.at(-1).kind, 'acquire-lease');
+    assert.equal(commands.at(-1).onlyIfVacant, undefined);
+    assert.notEqual(commands.at(-1).leaseId, commands[1].leaseId);
+  }
+});
 
 test('an acknowledged ball click protects the retained draft even without another phase notification', async (t) => {
   for (const phase of ['preview', 'recording']) {
@@ -921,7 +1001,7 @@ test('an external ball can report restoring before the explicit request arrives'
 
 test('a confirmed external restore can leave presentation restoring until native handoff finishes', async (t) => {
   for (const response of ['attached', 'lost']) {
-    const { page, machine, commands, restore, expanded } = await dismissedAudioPage(t);
+    const { page, machine, commands, modeRequests, restore, expanded } = await dismissedAudioPage(t);
     machine.applyAuthoritativeSnapshot({
       ...expanded, reason: 'presentation-change', basePresentation: 'minimized', compactPresentation: 'restoring',
     });
@@ -933,7 +1013,7 @@ test('a confirmed external restore can leave presentation restoring until native
     if (response === 'attached') {
       restore.resolve({ accepted: true, snapshot: frame });
     } else {
-      machine.applyAuthoritativeSnapshot(frame);
+      machine.applyAuthoritativeSnapshot({ ...frame, ballRestore: ballReceipt(modeRequests) });
       restore.reject(new Error('lost restore reply'));
     }
     await page.clock.advance(60000);

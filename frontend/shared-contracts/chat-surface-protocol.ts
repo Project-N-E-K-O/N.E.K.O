@@ -88,6 +88,8 @@ export interface ChatSurfaceSnapshot {
   minimizedImplementation?: MinimizedImplementation | null;
   suppressions?: readonly string[];
   ownerLease?: ChatSurfaceOwnerLease | null;
+  // Present only on the requesting renderer’s accepted ball-click transition.
+  ballRestore?: { rendererSession: string; clientSeq: number };
   activeGameRoute?: Record<string, unknown> | null;
   bounds?: ChatSurfaceBounds | null;
   workArea?: ChatSurfaceBounds | null;
@@ -156,6 +158,8 @@ export interface ChatSurfaceCommand {
   protocolVersion?: number;
   clientSeq?: number;
   rendererSession?: string;
+  // An audio restore may retry its own ID, never displace a different draft.
+  onlyIfVacant?: boolean;
   [key: string]: unknown;
 }
 

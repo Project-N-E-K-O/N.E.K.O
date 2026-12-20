@@ -155,6 +155,7 @@ interface AudioLease {
     timer?: number;
     collapse?: 'pending' | 'dismissed' | 'revoked';
     acquireFailed?: boolean;
+    onlyIfVacant?: boolean;
     revokedDuringCollapse?: boolean;
     confirmHandoff?: () => void;
     validUntil?: number;
@@ -163,6 +164,7 @@ interface AudioRestore {
     lease: AudioLease;
     clientSeq: number;
     previousSeq: number;
+    waitingFor?: 'expansion' | 'owner';
 }
 interface AudioRelease {
     lease: AudioLease;
@@ -694,19 +696,22 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         }
         // A later fold cancels the click even if a passive expansion follows.
         // Geometry-only updates are allowed to overtake its command reply.
-        if ((nextMode === 'minimized' && previousMode !== 'minimized')
+        if (!state.visible || nextMode === 'full' || (nextMode === 'minimized' && previousMode !== 'minimized')
             || (state.ownerLease?.owner === 'audio-message' && state.ownerLease.leaseId !== audioLease?.leaseId)) {
             pendingAudioRestore = undefined;
         }
         if (pendingAudioRelease && otherAudioOwner(pendingAudioRelease.lease)) pendingAudioRelease = undefined;
         const restore = pendingAudioRestore;
-        // An invoke can reject after delivery or never settle. Only the next
-        // mode-change for this click can independently prove user expansion.
-        if (restore && wasFolded && seq === restore.previousSeq + 1 && snapshot.reason === 'mode-change'
-            && snapshot.surfaceMode === 'compact' && snapshot.effectiveSurfaceMode === 'compact'
-            && snapshot.basePresentation === 'expanded'
-            && (snapshot.compactPresentation === 'expanded' || snapshot.compactPresentation === 'restoring')
-            && snapshot.visible === true && snapshot.ownerLease !== undefined) {
+        // Only the requesting renderer receives the desktop click receipt.
+        // An unmarked expansion could be a different window or a programmatic open.
+        const receipt = snapshot.ballRestore;
+        const confirmedClick = restore && (receipt
+            ? receipt.rendererSession === state.rendererSession && receipt.clientSeq === restore.clientSeq
+            : restore.waitingFor === 'expansion' && wasFolded && seq === restore.previousSeq + 1);
+        const confirmedExpansion = confirmedClick && snapshot.reason === 'mode-change' && snapshot.surfaceMode === 'compact'
+            && snapshot.effectiveSurfaceMode === 'compact' && snapshot.basePresentation === 'expanded'
+            && (snapshot.compactPresentation === 'expanded' || snapshot.compactPresentation === 'restoring');
+        if (restore && snapshot.ownerLease !== undefined && (confirmedExpansion || restore.waitingFor === 'owner')) {
             // Drain any newer fold or sibling takeover in the same snapshot batch first.
             void Promise.resolve().then(() => settleAudioRestore(restore));
         }
@@ -1108,7 +1113,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function acquireLease(leaseInput?: Partial<LeaseInput>): LeaseResult {
+    function acquireLease(leaseInput?: Partial<LeaseInput> & Pick<ChatSurfaceCommand, 'onlyIfVacant'>): LeaseResult {
         const input = leaseInput && typeof leaseInput === 'object' ? leaseInput : {};
         const owner = String(input.owner || '');
         if (!isLeaseOwner(owner)) {
@@ -1130,6 +1135,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
                 leaseId,
                 desiredPresentation,
             };
+            if (owner === 'audio-message' && input.onlyIfVacant) command.onlyIfVacant = true;
             if (input.desiredCompactState) command.desiredCompactState = input.desiredCompactState;
             if (normalizedRoundKey) command.roundKey = normalizedRoundKey;
             const commandPromise = dispatchAuthoritativeCommand(command);
@@ -1289,7 +1295,11 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
 
     function settleAudioRestore(restore: AudioRestore) {
         // A reply without its snapshot must still wait for the actual expansion.
-        if (pendingAudioRestore !== restore || state.lastSnapshotSeq <= restore.previousSeq) return;
+        if (pendingAudioRestore !== restore) return;
+        if (state.lastSnapshotSeq <= restore.previousSeq) {
+            restore.waitingFor = 'expansion';
+            return;
+        }
         pendingAudioRestore = undefined;
         const lease = restore.lease;
         if (!lease.isCurrentHost() || audioLease?.leaseId !== lease.leaseId
@@ -1299,9 +1309,18 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         const expanding = state.compactPresentation === 'restoring' && state.lastSnapshot?.basePresentation === 'expanded';
         if (!state.visible || state.surfaceMode !== 'compact' || (state.compactPresentation !== 'expanded' && !expanding)) return;
         const winner = state.ownerLease?.owner;
-        if (winner && (!isLeaseOwner(winner) || LEASE_PRIORITIES[winner] >= LEASE_PRIORITIES['audio-message'])) return;
+        if (winner) {
+            if (!isLeaseOwner(winner) || winner === 'audio-message') return;
+            if (LEASE_PRIORITIES[winner] > LEASE_PRIORITIES['audio-message']) {
+                // Only the winning lease is visible. Wait for the higher owner to
+                // leave before we can tell whether a sibling already has audio.
+                restore.waitingFor = 'owner';
+                pendingAudioRestore = restore;
+                return;
+            }
+        }
         retireAudioLease();
-        syncAudioMessageLease(true, I.state?.audioMessagePhase);
+        syncAudioMessageLease(true, I.state?.audioMessagePhase, 'restore');
     }
 
     function scheduleAudioRenewal(lease: AudioLease, reply: ChatSurfaceCommandResult, sentAt: number, retries = 0) {
@@ -1313,7 +1332,9 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             return;
         }
         if (!lease.isCurrentHost()) return retireAudioLease();
-        if (reply?.reason === 'lease-not-found') return retireAudioLease('revoked');
+        if (reply?.reason === 'lease-not-found' || (lease.onlyIfVacant && reply?.reason === 'lease-id-mismatch')) {
+            return retireAudioLease('revoked');
+        }
         let delay: number;
         if (reply?.accepted === true) {
             lease.validUntil = sentAt + AUDIO_LEASE_TTL_MS;
@@ -1364,7 +1385,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return result;
     }
 
-    function syncAudioMessageLease(active: boolean, phase?: string): LeaseResult {
+    function syncAudioMessageLease(active: boolean, phase?: string, source?: 'restore'): LeaseResult {
         const release = pendingAudioRelease;
         if (!active && release && release.lease.isCurrentHost() && !otherAudioOwner(release.lease)) {
             if (release.status === 'failed') return releaseAudioDraft(release.lease);
@@ -1396,6 +1417,8 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         const lease: AudioLease = sameDraft ?? {
             leaseId: phaseKey + ':' + state.rendererSession + ':' + (state.clientSeq + 1),
             isCurrentHost: audioHostGuard(),
+            // Keep the condition across retries. A sibling can acquire in flight.
+            onlyIfVacant: source === 'restore',
         };
         audioLease = lease;
         lease.acquireFailed = false;
@@ -1404,6 +1427,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             owner: 'audio-message',
             leaseId: lease.leaseId,
             desiredPresentation: 'expanded',
+            onlyIfVacant: lease.onlyIfVacant,
         });
         if ('promise' in result) void result.promise.then(reply => {
             lease.acquireFailed = reply?.accepted !== true;
