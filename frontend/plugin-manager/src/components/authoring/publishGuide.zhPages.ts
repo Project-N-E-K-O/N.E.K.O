@@ -80,7 +80,7 @@ export const zhPages: Record<PublishPageId, PageGuide> = {
           '"有未提交的改动"：说明有文件改过但没提交，按上面三步操作。若某些文件不该上传（如临时文件、密钥），把它们写进 .gitignore 文件。',
           '"HEAD 还没推送"：已提交但没上传，运行本步骤提示里给出的推送命令。',
           '"分支没有上游"：第一次上传要用 git push -u origin HEAD。',
-          '"标准 GitHub Actions 文件需要更新"：点本页的「预览工作流更新」，再点「应用工作流更新」，然后提交并上传。',
+          '"release.yml 不是最新版本"或"标准 GitHub Actions 文件需要更新"：点本页的「预览工作流更新」，再点「应用工作流更新」，然后提交并上传。',
           '"仓库不是公开的"：打开 GitHub 仓库页面 → Settings → 最下方 Danger Zone → Change visibility → Public。',
         ],
         commands: [

@@ -8,7 +8,7 @@ describe('the beginner guide', () => {
   it.each([
     ['en-US', enUS],
     ['zh-CN', zhCN],
-  ])('names the buttons as the page does (%s)', (locale, words) => {
+  ])('names the buttons and problems as the page does (%s)', (locale, words) => {
     const { pages, tools } = publishGuide(locale)
     const required = pages.toolchain.sections[1]!.steps!.join()
     for (const text of [pages.toolchain.summary, required, tools.uv.purpose]) {
@@ -18,5 +18,9 @@ describe('the beginner guide', () => {
     expect(problems).toContain(words.workflowPreview)
     expect(problems).toContain(words.workflowApply)
     expect(problems).toContain(words.publishActionsOutdated.split(/[:：]/)[0])
+    // An outdated release.yml blocks publishing with a message of its own; the one above never names it.
+    const blocker = words.publishRepoReleaseWorkflow.replace('.github/workflows/', '').split(/，|\. /)[0]
+    expect(blocker).toContain('release.yml ')
+    expect(problems).toContain(blocker)
   })
 })

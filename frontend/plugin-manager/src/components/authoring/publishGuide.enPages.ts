@@ -80,7 +80,7 @@ export const enPages: Record<PublishPageId, PageGuide> = {
           '"Uncommitted changes": some files changed but are not committed; do the three steps above. Files that must not be uploaded (temporary files, secrets) belong in .gitignore.',
           '"HEAD is not pushed": committed but not uploaded; run the push command this step shows.',
           '"Branch has no upstream": the first upload needs git push -u origin HEAD.',
-          '"Standard GitHub Actions files need an update": click Preview workflow updates on this page, then Apply workflow updates. Then commit and push.',
+          '"release.yml needs an update" or "Standard GitHub Actions files need an update": click Preview workflow updates on this page, then Apply workflow updates. Then commit and push.',
           '"Repository is not public": on the repository page open Settings → Danger Zone at the bottom → Change visibility → Public.',
         ],
         commands: [
