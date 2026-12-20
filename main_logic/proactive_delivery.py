@@ -66,6 +66,7 @@ logger = logging.getLogger("main_logic.proactive_delivery")
 
 DELIVERY_ACK_FUTURE_KEY = "_proactive_delivery_ack_future"
 CALLBACK_ACTION_KEY = "_callback_action"
+DEFAULT_CUE_TTL_S = 90.0
 DELIVERY_RETRACTED_KEY = "_proactive_delivery_retracted"
 CALLBACK_EXPIRES_AT_KEY = "_expires_at_monotonic"
 VOICE_DELIVERY_COMMITTED_KEY = "_voice_delivery_committed"
@@ -427,18 +428,29 @@ def resolve_callback_delivery_ack(callback: dict, delivered: bool) -> None:
         logger.debug("delivery ack future resolution failed", exc_info=True)
 
 
-def callback_is_expired(callback: dict, *, now: Optional[float] = None) -> bool:
-    """Return whether a host-stamped callback deadline has elapsed."""
+def _callback_deadline(callback: dict) -> Optional[float]:
     deadline = callback.get(CALLBACK_EXPIRES_AT_KEY)
     if isinstance(deadline, bool):
-        return False
+        return None
     try:
-        deadline_value = float(deadline)
+        value = float(deadline)
     except (TypeError, ValueError, OverflowError):
-        return False
-    if not 0.0 < deadline_value < float("inf"):
-        return False
-    return (time.monotonic() if now is None else now) >= deadline_value
+        return None
+    return value if 0.0 < value < float("inf") else None
+
+
+def limit_callback_freshness(callback: dict) -> None:
+    """Carry the freshness cap across handoffs to pending text and voice queues."""
+    deadline = time.monotonic() + DEFAULT_CUE_TTL_S
+    existing = _callback_deadline(callback)
+    if existing is None or existing > deadline:
+        callback[CALLBACK_EXPIRES_AT_KEY] = deadline
+
+
+def callback_is_expired(callback: dict, *, now: Optional[float] = None) -> bool:
+    """Return whether a host-stamped callback deadline has elapsed."""
+    deadline = _callback_deadline(callback)
+    return deadline is not None and (time.monotonic() if now is None else now) >= deadline
 
 
 def effective_priority(raw: Any) -> int:
@@ -484,7 +496,7 @@ class ProactiveDeliveryManager:
         name: str = "",
         min_gap_s: float = 2.0,
         inflight_timeout_s: float = 12.0,
-        ttl_s: float = 90.0,
+        ttl_s: float = DEFAULT_CUE_TTL_S,
         max_play_s: float = 45.0,
         can_release: Optional[Callable[[], bool]] = None,
         busy_recheck_s: float = 0.5,

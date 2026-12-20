@@ -21,11 +21,42 @@ import asyncio
 from typing import Any, Callable
 
 from config.ws_events import WsEventType
-from main_logic.proactive_delivery import CALLBACK_ACTION_KEY
+from main_logic.proactive_delivery import CALLBACK_ACTION_KEY, limit_callback_freshness
 
 from ._collaborator import SessionCollaborator
 from ._shared import logger
 from .proactive_context import ProactiveContextAssembler
+
+
+def _callback_source(callback: dict) -> str:
+    """Classify by the producer's routing contract, independently of wording."""
+    channel = callback.get("channel")
+    metadata = callback.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    if (
+        channel == "plugin:memo_reminder" and metadata.get("event_type") == "reminder_fired"
+        and metadata.get("reminder_id")
+    ):
+        return "reminder"
+    if callback.get("origin") == "task_result":
+        return "result"
+    if callback.get("plugin_push"):
+        return "ambient"
+    if channel == "nekopower" and metadata.get("nekopower_kind") in ("question", "receipt", "correction"):
+        return "result"
+    if callback.get("task_id"):
+        # character_runtime may choose neutral event wording for a plugin task.
+        # It still distinguishes that receipt from a plugin-initiated push.
+        if channel == "user_plugin" and callback.get("plugin_push") is False:
+            return "result"
+        if callback.get("context_type") == channel:
+            if channel in ("self_settings", "nekopower_enable"):
+                return "result"
+            if channel == "toolkit" and metadata.get("toolkit_turn_check_reason"):
+                # The session filter also enforces the original turn serial and deadline.
+                return "result"
+    return "ambient"
 
 
 class ProactiveDeliveryCoordinator(SessionCollaborator):
@@ -44,21 +75,9 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             return
         from main_logic.role_runtime.actions import capture
 
-        channel = callback.get("channel")
-        metadata = callback.get("metadata")
-        if (
-            channel == "plugin:memo_reminder" and isinstance(metadata, dict)
-            and metadata.get("event_type") == "reminder_fired" and metadata.get("reminder_id")
-        ):
-            source = "reminder"
-        elif callback.get("origin") == "task_result" or channel in (
-            "user_plugin", "nekopower", "nekopower_enable", "toolkit",
-        ):
-            # A user-plugin receipt may deliberately use neutral event wording.
-            # NekoPower also carries questions and corrections about accepted work.
-            source = "result"
-        else:
-            source = "ambient"
+        source = _callback_source(callback)
+        if source == "ambient":
+            limit_callback_freshness(callback)
         callback[CALLBACK_ACTION_KEY] = capture(
             self._host, "callback", source=source, scope="turn" if source == "ambient" else "role",
         )

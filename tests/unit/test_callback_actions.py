@@ -57,10 +57,13 @@ async def test_queue_ttl_expires_only_optional_openings_not_owed_callbacks(manag
     optional = [
         _cue("plugin:news", event_type="reminder_fired", reminder_id="r2"),
         _cue("plugin:memo_reminder", event_type="unrelated"), _cue("topic_hook"),
+        _cue("user_plugin"), {**_cue("user_plugin"), "plugin_push": True, "task_id": "push"},
+        _cue("nekopower", nekopower_kind="notice"), _cue("toolkit"),
     ]
     owed = [
-        _cue("task_agent", origin="task_result"), _cue("user_plugin"),
-        _cue("nekopower", nekopower_kind="question"), _alarm(),
+        _cue("task_agent", origin="task_result"), {**_cue("user_plugin"), "task_id": "receipt"},
+        _cue("nekopower", nekopower_kind="question"), _cue("nekopower", nekopower_kind="correction"),
+        _cue("nekopower", nekopower_kind="receipt"), _alarm(),
     ]
     for cue in optional + owed:
         mgr.submit_proactive_callback(cue)
@@ -75,6 +78,90 @@ async def test_queue_ttl_expires_only_optional_openings_not_owed_callbacks(manag
     await mgr._deliver_proactive_batch(queued)
     assert all(cb[DELIVERY_ACK_FUTURE_KEY].result() is True for cb in owed)
     assert len(mgr.session.called_with) == 1
+
+
+@pytest.mark.asyncio
+async def test_setting_card_and_promise_correction_survive_new_input_in_quiet_mode(manager):
+    from main_logic import nekopower_enable
+    from main_logic.self_settings import cards, turn_check
+
+    manager.proactive_manager = queue = ProactiveDeliveryManager(deliver=manager._deliver_proactive_batch)
+    for report in (
+        cards.report("Test", "OLD_RESULT", lang="en"),
+        cards.report("Test", "SETTING_RESULT", lang="en"),
+        nekopower_enable.report("Test", "ENABLE_RESULT", lang="en"),
+    ):
+        manager.submit_proactive_callback(report, coalesce_key=report["coalesce_key"])
+    assert turn_check._deliver_notice(
+        manager, lanlan_name="Test", lang="en", text="PROMISE_CORRECTION",
+        delivery_mode="proactive", reason="promised_failed", event_id="test",
+    )
+    runtime.interrupt(manager)
+    _quiet(manager)
+    await manager._deliver_proactive_batch(queue.drain_pending())
+    instruction, = manager.session.called_with
+    assert "OLD_RESULT" not in instruction
+    for text in ("SETTING_RESULT", "PROMISE_CORRECTION", "ENABLE_RESULT"):
+        assert text in instruction
+    assert not manager.pending_agent_callbacks and not manager.pending_extra_replies
+
+
+@pytest.mark.asyncio
+async def test_builtin_correction_still_expires_with_its_own_turn(manager):
+    from main_logic.toolkit.turn_check import deliver_builtin_followup
+
+    manager.proactive_manager = queue = ProactiveDeliveryManager(deliver=manager._deliver_proactive_batch)
+    manager._user_turn_serial = 5
+    manager._toolkit_is_builtin = lambda: True
+    assert deliver_builtin_followup(manager, verdict="promised", lang="en", user_turn_serial=5) == "not_called"
+    correction, = queue.drain_pending()
+    _quiet(manager)
+    manager.enqueue_agent_callback(correction)
+    assert manager.filter_deliverable_callbacks([correction]) == [correction]
+    manager._user_turn_serial += 1
+    assert not manager.filter_deliverable_callbacks([correction])
+    assert not manager.pending_agent_callbacks and not manager.pending_extra_replies
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice", [False, True])
+async def test_host_plugin_push_and_neutral_receipt_keep_their_deadlines_after_drain(manager, monkeypatch, voice):
+    from app.main_server import character_runtime
+    from main_logic import proactive_delivery
+    from tests.fake_clock import patch_module_clock
+
+    if voice:
+        manager.session = _make_voice_sess()
+    now = 100.0
+    for module in (character_runtime, proactive_delivery):
+        patch_module_clock(monkeypatch, module, monotonic=lambda: now)
+    monkeypatch.setattr(character_runtime, "_get_session_manager", lambda _: manager)
+    manager.proactive_manager = queue = ProactiveDeliveryManager(deliver=manager._deliver_proactive_batch)
+    for kind, text, ttl in (
+        ("proactive_message", "PUSH", 600),
+        ("proactive_message", "SHORT_PUSH", 15),
+        ("task_result", "RECEIPT", 120),
+        ("task_result", "OLD_RECEIPT", 30),
+    ):
+        await character_runtime._handle_agent_event({
+            "event_type": kind, "channel": "user_plugin", "task_id": text, "lanlan_name": "Test",
+            "summary": text, "ai_behavior": "respond", "result_kind": "event", "expires_in_s": ttl,
+        })
+    # A session reset can move the batch to the inner queue before the pacing TTL.
+    callbacks = queue.drain_pending()
+    assert [cb["origin"] for cb in callbacks] == ["event"] * 4
+    assert [cb["plugin_push"] for cb in callbacks] == [True, True, False, False]
+    now += 20
+    fresh = manager.filter_deliverable_callbacks(callbacks)
+    assert fresh == [callbacks[0], *callbacks[2:]]
+    for cb in fresh:
+        manager.enqueue_agent_callback(cb)
+    now += 71
+    assert await manager.trigger_agent_callbacks()
+    instruction, = manager.session.injected if voice else manager.session.called_with
+    assert "RECEIPT" in instruction and "OLD_RECEIPT" not in instruction
+    assert "PUSH" not in instruction
+    assert not manager.pending_agent_callbacks and not manager.pending_extra_replies
 
 
 @pytest.mark.asyncio
