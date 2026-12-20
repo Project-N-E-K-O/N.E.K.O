@@ -246,6 +246,7 @@
         // 不阻断开关和原有的开演/继续/遗忘入口。
         var currentPendingEnd = Boolean(state.pendingEnd)
             && state.pendingEnd.candidate !== true
+            && !pendingReceiptOwnedByOtherCast(state.pendingEnd)
             && String(state.pendingEnd.story_id || '') === String(state.storyId || '');
         var locked = Boolean(state.busy)
             || !castOptionsLoaded
@@ -1180,6 +1181,7 @@
         return {
             story_id: storyId,
             session_id: active.session.session_id,
+            character_id: String(active.session.character_id || ''),
             revision: activeRevision,
             end_receipt_id: active.end_receipt_id,
             archive_request_id: active.archive_request_id || fallbackArchiveRequestId || '',
@@ -1187,6 +1189,34 @@
             archive_status: status,
             verify_only: status === 'writing'
         };
+    }
+    // 结束回执属于「结束这场演绎的角色」，不是页面当前的选角：选角被别的窗口改到 C 后，按 C 读
+    // /active 只会得到「没有会话」。回执里带着它自己的 character_id，按它回读一次再决定，否则页面会把
+    // B 的待处理回执当成已结算丢掉，玩家再也看不到保存/跳过，已确认的演绎也没人发布。
+    function pendingReceiptOwnedByOtherCast(receipt) {
+        var own = String((receipt && receipt.character_id) || '');
+        return Boolean(own && String(state.castCharacterId || '') !== own);
+    }
+    // 返回回执（仍待处理，已按它自己的角色刷新）/ null（确认已结算或会话不存在）/ 'keep'（读不到，保留现状）/
+    // undefined（不适用，调用方沿用原判定）。
+    async function reverifyPendingReceiptForItsCast(receipt, expectedCharacterEpoch, expectedStoryId) {
+        var own = String((receipt && receipt.character_id) || '');
+        if (!own || own === String(state.castCharacterId || '')) return undefined;
+        var active;
+        try {
+            active = await requestJson(
+                api.active + '?story_id=' + encodeURIComponent(expectedStoryId)
+                + '&character_id=' + encodeURIComponent(own)
+            );
+        } catch (_) {
+            return 'keep';
+        }
+        if (expectedCharacterEpoch !== characterEpoch || state.storyId !== expectedStoryId) return 'keep';
+        if (active._status === 404 || !active.session) return null;
+        var reverified = pendingReceiptFromActive(active, expectedStoryId, receipt.archive_request_id);
+        if (!reverified) return null;
+        reverified.character_id = own;
+        return reverified;
     }
     function canPromptPendingMemory(expectedCharacterEpoch, expectedStoryId, expectedSessionId) {
         var receipt = state.pendingEnd;
@@ -1229,6 +1259,20 @@
             ) return;
             if (!active.ok && active._status !== 404) return;
             if (active._status === 404 || !active.session) {
+                // 回执可能结束在另一个角色下：按当前绑定读 /active 只会得到「没有会话」，
+                // 不能据此丢弃它，否则页面不会提供保存/跳过，也没人再发布这场已确认的演绎。
+                if (pendingReceiptOwnedByOtherCast(state.pendingEnd)) {
+                    var foreignReceipt = await reverifyPendingReceiptForItsCast(state.pendingEnd, expectedCharacterEpoch, expectedStoryId);
+                    if (foreignReceipt && foreignReceipt !== 'keep'
+                        && state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
+                        state.pendingEnd = foreignReceipt;
+                    } else if (foreignReceipt === null
+                        && state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
+                        state.pendingEnd = null;
+                    }
+                    renderActions();
+                    return;
+                }
                 adoptConfirmedSession(null);
                 if (state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
                     state.pendingEnd = null;
@@ -1502,6 +1546,13 @@
                     // 404 同样明确确认旧会话不存在；只清理当前剧本对应的回执。
                     if (prevWasCandidate || canClearPendingForSelection) nextPendingEnd = null;
                 } else loadWarning = true;
+                // 回执属于结束它那场演绎的角色：别的窗口把选角改到 C 后，按 C 读 /active 只会得到
+                // 「没有会话」，不能因此丢掉 B 的待处理回执。按回执自己的角色回读一次再决定是否清理。
+                if (nextPendingEnd === null && canClearPendingForSelection && pendingReceiptOwnedByOtherCast(prevPendingEnd)) {
+                    var foreignReceipt = await reverifyPendingReceiptForItsCast(prevPendingEnd, selectionCharacterEpoch, storyId);
+                    if (foreignReceipt && foreignReceipt !== 'keep') nextPendingEnd = foreignReceipt;
+                    else if (foreignReceipt === 'keep') nextPendingEnd = prevPendingEnd;
+                }
                 // Session 就绪且旧详情淡出完成后立即补齐按钮条并同步地址栏；若详情已提前展示，仅平滑更新动作区而不整栏重刷。
                 await leaveDone;
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
@@ -2146,7 +2197,7 @@
     async function maybePromptMemory() {
         var receipt = state.pendingEnd;
         // 绑定尚未确认时只保留服务端回执，待选角设置落地后按确认角色重读并询问。
-        if (!bindingReady() || state.memoryPromptActive || memoryPromptOwnerToken !== null || !receipt || receipt.candidate === true || !state.session || state.session.status !== 'ended' || state.session.session_id !== receipt.session_id) return;
+        if (!bindingReady() || state.memoryPromptActive || memoryPromptOwnerToken !== null || !receipt || receipt.candidate === true || pendingReceiptOwnedByOtherCast(receipt) || !state.session || state.session.status !== 'ended' || state.session.session_id !== receipt.session_id) return;
         // 同一次结束归档的重试必须复用稳定 ID；旧回执没有服务端 ID 时只在首次询问生成一次。
         if (!receipt.archive_request_id) receipt.archive_request_id = createId('theater_archive_');
         state.memoryPromptActive = true;
@@ -2873,8 +2924,11 @@
             postMessage({action: 'theater:post-end-accepted', end_receipt_id: message.end_receipt_id});
             // BroadcastChannel、opener 或重复 ready 都可能重送同一事实；按服务端稳定回执 ID 去重。
             if (state.pendingEnd && state.pendingEnd.end_receipt_id === message.end_receipt_id) return;
-            state.pendingEnd = message;
-            state.pendingEnd = Object.assign({}, state.pendingEnd, { candidate: true });
+            // 本体侧通知不带选角：按当前页面绑定的 Session 补上这场演绎的角色，核对回执时才有依据。
+            state.pendingEnd = Object.assign({}, message, {
+                character_id: String(message.character_id || (state.session && state.session.character_id) || ''),
+                candidate: true,
+            });
             if (state.busy) pendingEndSelection = state.pendingEnd;
             else selectPendingEnd(state.pendingEnd);
         } else if (message.action === 'catgirl_switched') {

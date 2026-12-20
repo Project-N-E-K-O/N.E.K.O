@@ -167,7 +167,7 @@ let selectorSource = fs.readFileSync('static/js/theater_selector.js', 'utf8');
 const selectorTail = '})();';
 const selectorTailIndex = selectorSource.lastIndexOf(selectorTail);
 selectorSource = selectorSource.slice(0, selectorTailIndex)
-  + "window.__theaterInternals = { state: state, bindingReady: bindingReady, maybePromptMemory: maybePromptMemory, loadMemoryArchives: loadMemoryArchives, get characterEpoch() { return characterEpoch; }, get memoryArchivesRequestEpoch() { return memoryArchivesRequestEpoch; }, get lastMemoryArchivesRequest() { return lastMemoryArchivesRequest; }, bumpSelectionEpoch() { storySelectionEpoch += 1; } };"
+  + "window.__theaterInternals = { state: state, bindingReady: bindingReady, maybePromptMemory: maybePromptMemory, selectStory: selectStory, loadStories: loadStories, loadMemoryArchives: loadMemoryArchives, get characterEpoch() { return characterEpoch; }, get memoryArchivesRequestEpoch() { return memoryArchivesRequestEpoch; }, get lastMemoryArchivesRequest() { return lastMemoryArchivesRequest; }, bumpSelectionEpoch() { storySelectionEpoch += 1; } };"
   + selectorSource.slice(selectorTailIndex);
 vm.runInContext(selectorSource, window, { filename: 'static/js/theater_selector.js' });""",
 )
@@ -7655,3 +7655,82 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_continue_failure_reverifies_pending_receipt_before_prompting():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _CONTINUE_FAILURE_REVERIFIES_PENDING_RECEIPT_BEFORE_PROMPTING_SCENARIO)
+
+_CAST_FOREIGN_PENDING_RECEIPT_SURVIVES_ANOTHER_CAST_RETURN_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  async function settle() {
+    for (let i = 0; i < 12; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  const stories = [{ story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} }];
+  // 前提：另一个窗口已经把选角改到 C，本页按 C 恢复剧本。
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_c' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_c', name: '别的猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: stories });
+  await respond(/\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: stories });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  // B 的演绎已经结束、回执待处理：页面还留着它，而它属于 B，不属于现在的 C。
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_b', revision: 6,
+    end_receipt_id: 'receipt_b', archive_status: 'pending', archive_request_id: 'archive_b',
+    character_id: 'cast_b',
+  };
+  api.state.session = null;
+  const returned = api.selectStory('story_a', true);
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  // 按 C 读不到会话，但回执属于 B：必须按 B 回读一次确认，不能直接当成已结算。
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_b', character_id: 'cast_b', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_b',
+    archive_status: 'pending',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await returned;
+  await settle();
+  assert.ok(api.state.pendingEnd, '按新选角读不到会话时不得丢掉另一个角色的待处理回执');
+  assert.equal(api.state.pendingEnd.end_receipt_id, 'receipt_b', '保留的必须是原来那份回执');
+  assert.equal(api.state.pendingEnd.character_id, 'cast_b', '回执仍归属结束它那场演绎的角色');
+  assert.doesNotMatch(
+    element('#theater-modal-confirm').textContent, /记下本次演绎/, '页面绑定 C 时不得按 B 的回执弹出保存/跳过',
+  );
+
+  // 选角回到 B：页面按 B 重拉列表与进度，回执仍在，仍会询问是否写入记忆。
+  api.state.castCharacterId = 'cast_b';
+  const reloaded = api.loadStories('story_a');
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: stories });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_b', character_id: 'cast_b', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_b',
+    archive_status: 'pending',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await reloaded;
+  await settle();
+  assert.equal(api.state.pendingEnd && api.state.pendingEnd.end_receipt_id, 'receipt_b', '回到 B 后回执仍待处理');
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/, '回到 B 后要重新询问是否写入记忆');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+def test_selector_keeps_a_foreign_cast_pending_receipt_when_its_cast_returns():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_FOREIGN_PENDING_RECEIPT_SURVIVES_ANOTHER_CAST_RETURN_SCENARIO)

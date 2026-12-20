@@ -914,6 +914,8 @@ def _public_session(session: Any) -> dict[str, Any]:
         "revision": session.revision,
         "lifecycle_revision": session.lifecycle_revision,
         "status": session.status,
+        # 这场演绎的登台角色不随当前选角变化；页面按它核对结束回执属于谁。
+        "character_id": str(session.catgirl_binding.get("character_id") or ""),
         "player_address_known": session.player_address_known,
         # Candidate purposes/target IDs serve only Runtime/stress selection; openings and history share the same public projection.
         "opening_performance": _public_performance(session.opening_performance),

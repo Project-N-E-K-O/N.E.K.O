@@ -379,6 +379,9 @@ def test_cast_session_is_bound_to_the_selected_character(tmp_path, monkeypatch):
         assert active.status_code == 200, active.text
         assert active.json()["resumed"] is True
         assert active.json()["participants"]["catgirl_name"] == "新猫娘"
+        # The page reconciles an ended receipt against the Session's own cast, so the payload must name it
+        # even when another window has since switched the remembered cast.
+        assert active.json()["session"]["character_id"] == _CAST_ID
         restored = client.get(f"{_BASE}/session/cast_session", params={"story_id": _STORY_ID})
         assert restored.status_code == 200, restored.text
         submitted = _submit_turn(client, "cast_turn_1")
