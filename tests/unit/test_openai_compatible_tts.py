@@ -21,6 +21,7 @@ from main_logic.tts_client.workers import vllm_omni as vllm_worker_module
 from main_routers.characters_router import voice_preview as voice_preview_module
 from main_routers.config_router.connectivity import _test_connectivity_candidates
 from utils.config_manager import ConfigManager
+from utils.frontend_utils import TtsMarkdownStripper
 from utils.openai_tts import (
     OPENAI_TTS_PCM_SAMPLE_RATE,
     OpenAITtsConfigError,
@@ -984,6 +985,53 @@ def test_fallback_skips_complete_replay_after_audio_reached_playback(monkeypatch
     assert LLMSessionManager._activate_configured_tts_fallback(mgr, "运行时") is True
     assert mgr.tts_pending_chunks == []
     assert mgr._tts_done_pending_until_ready is False
+
+
+@pytest.mark.parametrize("progress", [False, True])
+@pytest.mark.parametrize(("said", "held", "rest"), [
+    ("Here it is.\n~~~js\nx = 1", "\n~~~\nx = 1", "\ny = 2\n~~~\nRun it."),
+    # Between a fence and the end of its line, closing or opening.
+    ("Here it is.\n~~~js\nx = 1\n~~~", "\n~~~\n~~~", "\nRun it."),
+    ("Here it is.\n~~~js", "\n~~~js", "\ny = 2\n~~~\nRun it."),
+    # A block that opened after words on its line may end after code on its line.
+    ("Here it is.\nCode: ```js\nx = 1\n", "\n|```\n", "y = 2```\nRun it."),
+    ("Here it is.\nCode: ```js", "\n|```js", "\ny = 2```\nRun it."),
+    ("Here it is.\n", "", "Run it."),
+    # Held back, but nothing to do with code: it may be part of an aside that is not to be read.
+    ("Here it is.\n（=aside **=aside", "", "Run it."),
+])
+def test_fallback_hands_over_what_the_stripper_was_holding(monkeypatch, progress, said, held, rest):
+    """The replacement provider must not read the rest of the code, nor take its closing fence for a new one."""
+    for over in (False, True):
+        mgr = LLMSessionManager.__new__(LLMSessionManager)
+        mgr._tts_active_provider_key = "custom"
+        mgr._tts_excluded_provider_keys = frozenset()
+        mgr.tts_request_queue = queue.Queue()
+        mgr.current_speech_id = "speech-1"
+        mgr.tts_pending_chunks = []
+        mgr._tts_replay_speech_id = "speech-1"
+        mgr._tts_replay_chunks = [("speech-1", said)]
+        mgr._tts_replay_sent_chunks = [("speech-1", "Here it is.\n")]
+        mgr._tts_replay_done = over
+        mgr._tts_replay_audio_emitted = True
+        mgr._tts_replay_progress_supported = progress
+        mgr._tts_done_queued_for_turn = over
+        mgr._tts_done_pending_until_ready = False
+        mgr._tts_fallback_uses_default_voice = False
+        mgr._tts_markdown_stripper = TtsMarkdownStripper()
+        mgr._tts_markdown_stripper.feed(said)
+        mgr._reset_tts_stream_normalizer = mgr._tts_markdown_stripper.reset
+        mgr._start_tts_thread = lambda **_kwargs: setattr(mgr, "_tts_active_provider_key", "qwen")
+        monkeypatch.setattr(tts_runtime_module.logger, "warning", lambda *_args, **_kwargs: None)
+
+        assert LLMSessionManager._activate_configured_tts_fallback(mgr, "运行时") is True
+        replayed = [("speech-1", "Here it is.\n")] if progress else []
+        assert mgr.tts_pending_chunks == replayed + ([("speech-1", held)] if held and not over else [])
+        if not over:
+            stripper = TtsMarkdownStripper()
+            spoken = "".join(stripper.feed(text) for _, text in mgr.tts_pending_chunks)
+            spoken += stripper.feed(rest) + stripper.flush()
+            assert "=" not in spoken and spoken.endswith("Run it.")
 
 
 def test_http_fallback_replays_only_unconfirmed_sentence_suffix(monkeypatch):
