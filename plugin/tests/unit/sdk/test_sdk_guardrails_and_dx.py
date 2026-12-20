@@ -487,6 +487,55 @@ def test_duplicate_include_router_rollback_preserves_initial_mount_and_binding()
     assert router.prefix == "v1."
 
 
+def test_include_and_exclude_router_use_identity_for_value_equal_routers() -> None:
+    class _ValueEqualRouter(PluginRouter):
+        def __init__(self, *, name: str, fail_on_prefix: bool = False) -> None:
+            super().__init__(name=name)
+            self._fail_on_prefix = fail_on_prefix
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, _ValueEqualRouter)
+
+        def set_prefix(self, prefix: str) -> None:
+            if self._fail_on_prefix:
+                raise ValueError("prefix failed")
+            super().set_prefix(prefix)
+
+    plugin = NekoPluginBase(_DummyCtx())
+    router_a = _ValueEqualRouter(name="equal_a")
+    router_b = _ValueEqualRouter(name="equal_b", fail_on_prefix=True)
+    assert router_a == router_b
+    assert router_a is not router_b
+
+    plugin.include_router(router_a)
+    with pytest.raises(ValueError, match="prefix failed"):
+        plugin.include_router(router_b, prefix="bad.")
+
+    # Failed pre-append include must unbind router_b without disturbing router_a.
+    assert router_b.is_bound is False
+    assert router_b._main_plugin is None
+    assert len(plugin._routers) == 1
+    assert plugin._routers[0] is router_a
+    assert router_a.is_bound is True
+    assert router_a.main_plugin is plugin
+
+    # Excluding an unmounted value-equal instance must not detach router_a.
+    assert plugin.exclude_router(router_b) is False
+    assert len(plugin._routers) == 1
+    assert plugin._routers[0] is router_a
+
+    # Mounting a second distinct value-equal instance and excluding it by name detaches and unbinds only it.
+    router_c = _ValueEqualRouter(name="equal_c")
+    plugin.include_router(router_c)
+    assert plugin.exclude_router("equal_c") is True
+    assert router_c.is_bound is False
+    assert router_c._main_plugin is None
+    assert len(plugin._routers) == 1
+    assert plugin._routers[0] is router_a
+    assert router_a.is_bound is True
+    assert router_a.main_plugin is plugin
+
+
 # ---------------------------------------------------------------------------
 # Task #1.4: MessagePlaneTransport._publish() v2 push_message migration
 # ---------------------------------------------------------------------------
