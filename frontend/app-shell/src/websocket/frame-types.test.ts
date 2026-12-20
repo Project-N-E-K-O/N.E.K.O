@@ -1,5 +1,6 @@
 import { expectTypeOf, test } from 'vitest';
 import type { WsEventType, WsFrame as WireFrame } from '@neko/shared-contracts/ws-events';
+import type { createAgentTasksHandlers } from './handlers/agent-tasks';
 import type { createChatStreamHandlers } from './handlers/chat-stream';
 import type { createVoiceAndAudioHandlers } from './handlers/voice-and-audio';
 import type { createSystemTurnHandlers } from './handlers/system-turn';
@@ -21,6 +22,7 @@ test('avatar tokens and numeric settings revisions stay distinct on the wire', (
 
 // Inspect the actual factory methods inferred by "satisfies WsHandlers".
 // Testing the generated protocol alone would miss an untyped consumer.
+type Notification = Parameters<ReturnType<typeof createAgentTasksHandlers>['agent_notification']>[0];
 type Audio = Parameters<ReturnType<typeof createVoiceAndAudioHandlers>['audio_chunk']>[0];
 type Chat = Parameters<ReturnType<typeof createChatStreamHandlers>['gemini_response']>[0];
 type Turn = Parameters<ReturnType<typeof createSystemTurnHandlers>['system']>[0];
@@ -28,6 +30,10 @@ type Turn = Parameters<ReturnType<typeof createSystemTurnHandlers>['system']>[0]
 test('known handlers accept their own wire keys and type their optional extensions', () => {
     expectTypeOf<keyof WsHandlers>().toEqualTypeOf<WsEventType>();
     expectTypeOf<WsFrame['type']>().toEqualTypeOf<WsEventType>();
+    expectTypeOf<Notification['hud_notice']>().toEqualTypeOf<
+        { kind: 'plugin' | 'system'; id: string; name: string } | undefined
+    >();
+    expectTypeOf<'hud_notice'>().not.toExtend<keyof Chat>();
     expectTypeOf<Audio['type']>().toEqualTypeOf<'audio_chunk'>();
     expectTypeOf<Audio['speech_id']>().toEqualTypeOf<string | null>();
     expectTypeOf<Audio['playback_gain']>().toEqualTypeOf<number | undefined>();

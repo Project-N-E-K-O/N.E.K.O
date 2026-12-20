@@ -1171,6 +1171,21 @@ def test_factory_finally_can_mutate_but_not_rebind_the_returned_list(cleanup, ex
     assert {e.name for e in events} == expected
 
 
+@pytest.mark.parametrize("guard", ["suppress", "contextlib.suppress"])
+def test_suppressed_return_keeps_the_following_send(guard):
+    events = _events(f"""
+        import contextlib
+        from contextlib import suppress
+        async def emit(ws, data, key):
+            payload = {{"type": "new_wire_value"}}
+            with {guard}(KeyError):
+                return data[key]
+            await ws.send_json(payload)
+    """)
+    (event,) = events
+    assert "WS_UNKNOWN_TYPE WsEventType.new_wire_value" in validate_event(REGISTRY, SOURCE, event)
+
+
 def test_finally_retains_named_frame_when_try_and_handler_both_return():
     events = _events("""
         async def emit(ws):

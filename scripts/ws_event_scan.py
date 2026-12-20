@@ -927,7 +927,12 @@ class _Flow(ast.NodeVisitor):
     def visit_With(self, node: ast.With | ast.AsyncWith) -> bool:
         for item in node.items:
             self.visit(item)
-        return self._suite(node.body)
+        # A return expression may raise before control leaves the function.
+        # contextlib.suppress can then resume execution after the with block.
+        return self._suite(node.body) or any(
+            isinstance(item.context_expr, ast.Call) and _name(item.context_expr.func) == "suppress"
+            for item in node.items
+        )
 
     visit_AsyncWith = visit_With
 

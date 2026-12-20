@@ -51,7 +51,7 @@ export interface ChatSocket extends WebSocket {
 interface OptionalKeys {
     agent_status_update: 'lanlan_name';
     avatar_interaction_ack: 'reason' | 'turn_id';
-    agent_notification: 'ui_notice' | 'error_message' | 'task_id' | 'commission_id' | 'outcome_brief';
+    agent_notification: 'ui_notice' | 'hud_notice' | 'error_message' | 'task_id' | 'commission_id' | 'outcome_brief';
     capture_bridge_region_request: 'selection_only' | 'copy_to_clipboard' | 'session_timeout_ms';
     capture_bridge_request: 'target_id' | 'pid' | 'title';
     gemini_response: 'ui_enabled' | 'tts_enabled' | 'tts_cutover' | 'delivery_ids' | 'turn_id' | 'blocks' | 'request_id';
@@ -101,6 +101,7 @@ interface FieldValues<K extends RegisteredEvent> {
     task_id: string;
     commission_id: string;
     ui_notice: Payload;
+    hud_notice: { kind: 'plugin' | 'system'; id: string; name: string };
     session_id: string;
     sdk_route_instance_id: string;
     reason: string;
