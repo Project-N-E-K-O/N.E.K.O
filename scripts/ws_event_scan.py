@@ -34,6 +34,7 @@ class _ListBranch:
     outside: bool | None
     stops: tuple[ast.stmt, ...] = ()
     repetitions: int | None = 1
+    iterable: ast.expr | None = None
 
 
 @dataclass(frozen=True)
@@ -302,6 +303,7 @@ class _Flow(ast.NodeVisitor):
         self.returns: dict[_Function, list[ast.expr]] = defaultdict(list)
         self.arguments: dict[ast.Call, _Bindings] = defaultdict(dict)
         self.coroutines: dict[ast.Call, ast.AsyncFunctionDef | None] = {}
+        self.generators: set[_Function] = set()
         self.unbound: list[ast.Name] = []
         self.function: _Function | None = None
         self.calls: list[ast.Call] = []
@@ -309,6 +311,16 @@ class _Flow(ast.NodeVisitor):
 
     def visit_FunctionDef(self, node: _Function) -> None:
         self._visit_defaults(node.args)
+        # Even an unreachable yield makes this function lazy. Nested bodies
+        # belong to their own scope and are checked when we visit them.
+        pending_nodes = [node.body] if isinstance(node, ast.Lambda) else list(node.body)
+        while pending_nodes:
+            part = pending_nodes.pop()
+            if isinstance(part, (ast.Yield, ast.YieldFrom)):
+                self.generators.add(node)
+                break
+            if not isinstance(part, (_Function, ast.ClassDef)):
+                pending_nodes.extend(ast.iter_child_nodes(part))
         if not isinstance(node, ast.Lambda):
             self.functions[node.name].append(node)
         outer, self.function = self.function, node
@@ -447,6 +459,14 @@ class _Flow(ast.NodeVisitor):
         edits, normal = self._branch_edits(node.body + node.orelse)
         incoming = self._join_paths([before, self.env])
         paths = [self.env] if normal else []
+        # Make interrupted prefixes visible before a handler can prune its
+        # loops. Reuse this history in the final join, without replaying it twice.
+        scope = self.scopes[self.function]
+        scope.offsets.append({})
+        stops = tuple(node.body[1:])
+        if stops:
+            for batch, body in edits.items():
+                self._record_list_edit(batch, _ListBranch(node, body, [], False, stops))
         handlers = []
         for handler in node.handlers:
             self.env = incoming.copy()
@@ -454,15 +474,14 @@ class _Flow(ast.NodeVisitor):
             handlers.append(changes)
             if alive:
                 paths.append(self.env)
+        prefixes = scope.end_arm()
         self.env = self._join_paths(paths)
         for batch in set(edits).union(*handlers):
             body = edits.get(batch, [])
             failed = handlers[0].get(batch, [])
             for alternative in handlers[1:]:
                 failed = [_ListBranch(node, failed, alternative.get(batch, []), None)]
-            if body and len(node.body) > 1:
-                failed = [_ListBranch(node, body, [], False, tuple(node.body[1:])), *failed]
-            self._record_list_edit(batch, _ListBranch(node, body, failed, None))
+            self._record_list_edit(batch, _ListBranch(node, body, prefixes.get(batch, []) + failed, None))
         return bool(paths)
 
     visit_TryStar = visit_Try
@@ -610,15 +629,18 @@ class _Flow(ast.NodeVisitor):
     def visit_Match(self, node: ast.Match) -> bool:
         self.visit(node.subject)
 
-        def irrefutable(case: ast.match_case) -> bool:
-            return isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None
+        def always_matches(case: ast.match_case) -> bool:
+            pattern = case.pattern
+            if isinstance(pattern, ast.MatchSingleton) and isinstance(node.subject, ast.Constant):
+                return pattern.value is node.subject.value
+            return isinstance(pattern, ast.MatchAs) and pattern.pattern is None
 
         arms = []
         guards = []
         for case in node.cases:
-            # Once reached, a wildcard guard runs even on the path to the
-            # next case. Bound consecutive splits like other short histories.
-            if case.guard and irrefutable(case) and len(guards) < _MAX_BATCH_LENGTHS:
+            # A failed guard can affect later cases. Keep a single shared
+            # suffix and bound consecutive splits like other short histories.
+            if case.guard and len(guards) < _MAX_BATCH_LENGTHS:
                 guards.append((arms, case))
                 arms = []
                 continue
@@ -627,7 +649,7 @@ class _Flow(ast.NodeVisitor):
                 body = [ast.copy_location(ast.Expr(value=case.guard), case.guard), *body]
             arms.append(body)
         last = node.cases[-1]
-        if last.guard or not irrefutable(last):
+        if last.guard or not always_matches(last):
             arms.append([])
 
         def alternatives(paths: list[list[ast.stmt]]) -> list[ast.stmt]:
@@ -646,7 +668,14 @@ class _Flow(ast.NodeVisitor):
         for prefix, case in reversed(guards):
             branch = ast.copy_location(ast.If(test=case.guard, body=case.body, orelse=remaining), case.guard)
             branch.end_lineno, branch.end_col_offset = node.end_lineno, node.end_col_offset
-            remaining = alternatives([*prefix, [branch]])
+            path = [branch]
+            if not always_matches(case):
+                # The pattern may skip the guard. Join its edits with the
+                # incoming state before splitting the mutually exclusive bodies.
+                branch.test = ast.Constant(None)
+                optional = ast.If(test=ast.Constant(None), body=[ast.Expr(value=case.guard)], orelse=[])
+                path.insert(0, ast.copy_location(optional, case.guard))
+            remaining = alternatives([*prefix, path])
         return self._suite(remaining)
 
     def visit_If(self, node: ast.If) -> bool:
@@ -750,7 +779,8 @@ class _Flow(ast.NodeVisitor):
                 count = next(iter(batches)) if len(batches) == 1 else None
                 if truth is False or count == 0:
                     return
-                optional = optional or (truth is None and count is None) or isinstance(node, ast.GeneratorExp)
+                # Record an empty iterable as one skipped loop around all its edits.
+                optional = optional or isinstance(node, ast.GeneratorExp)
                 # Bind only after reading the iterable. A single known member
                 # may itself be the outer list whose name is being shadowed.
                 for item in ast.walk(target):
@@ -766,9 +796,10 @@ class _Flow(ast.NodeVisitor):
                         self.env[target.id] = [loop]
                     else:
                         self._bind_unpacked_aliases(target, batches)
-                    self.loops.append(_Loop(may_skip=optional))
+                    may_skip = optional or (truth is None and count is None)
+                    self.loops.append(_Loop(may_skip=may_skip))
                     scope.offsets.append({})
-                    repeats.append((loop, count, optional, len(self.calls) if deferred else None))
+                    repeats.append((loop, count, may_skip, len(self.calls) if deferred else None))
                 for guard in generator.ifs:
                     truth = self._visit_expr(guard, optional)
                     if truth is False:
@@ -780,12 +811,14 @@ class _Flow(ast.NodeVisitor):
             for loop, count, may_skip, start in reversed(repeats):
                 self.loops.pop()
                 # An unknown outer loop can have later iterations beyond the replayed prefix.
+                iterable = None
                 if start is not None and all(outer and not outer.may_skip for outer in self.loops):
+                    iterable = loop.iter
                     for call in self.calls[start:]:
                         self.enclosing[call].append(loop)
                 for batch, changes in scope.end_arm().items():
                     self._record_list_edit(batch, _ListBranch(loop, changes, [], None if may_skip else True,
-                                                              repetitions=count))
+                                                              repetitions=count, iterable=iterable))
             for name, original in shadowed.items():
                 if original is None:
                     self.env.pop(name, None)
@@ -942,7 +975,11 @@ class _Flow(ast.NodeVisitor):
 
     def visit_Compare(self, node: ast.Compare) -> None:
         self.comparisons.append((getattr(self.function, "name", ""), node))
-        self.generic_visit(node)
+        # Only the first comparison always evaluates both operands. Every
+        # later operand can be skipped when an earlier comparison fails.
+        self.visit(node.left)
+        for i, operand in enumerate(node.comparators):
+            self._visit_expr(operand, optional=i > 0)
 
     def _list_reader(self, target: ast.AST) -> bool:
         name = _name(target)
@@ -997,6 +1034,20 @@ class _Flow(ast.NodeVisitor):
         self.generic_visit(node)
         self._invoke(node)
 
+    def _list_receivers(self, value: ast.expr) -> Iterator[ast.AST]:
+        for origin in self.origins(value):
+            if not isinstance(origin, ast.Subscript):
+                yield origin
+                continue
+            index = self._index(origin.slice, None)
+            for holder in self.origins(origin.value):
+                batches = self._list_snapshot(holder, origin, None)
+                if None in batches:
+                    # An opaque alternative can select another object entirely.
+                    yield origin
+                for item, args in _members(batches, None if None in batches else index):
+                    yield from self.origins(item, bindings=dict(args))
+
     def _invoke(self, node: ast.Call, *, awaited: bool = False) -> None:
         targets = list(self.origins(node.func))
         fn = targets[0] if len(targets) == 1 and isinstance(targets[0], ast.Lambda) else None
@@ -1008,6 +1059,8 @@ class _Flow(ast.NodeVisitor):
             return
         self.calls.append(node)
         self.owners[node] = self.function
+        if fn in self.generators:
+            return
         if not self._unconditional():
             self.conditional_calls.add(node)
         unmatched = {*node.args, *(kw.value for kw in node.keywords)}
@@ -1027,8 +1080,10 @@ class _Flow(ast.NodeVisitor):
         method = targets[0] if len(targets) == 1 else node.func
         if isinstance(method, ast.Attribute) and method.attr in _LIST_METHODS:
             self.list_methods[node] = method.attr
-            for origin in self.origins(method.value):
-                self._record_list_edit(origin, node)
+            receivers = set(self._list_receivers(method.value))
+            for origin in receivers:
+                # One call mutates only one of the possible receivers.
+                self._record_list_edit(origin, node if len(receivers) == 1 else _ListBranch(node, [node], [], None))
         elif not targets or not all(self._list_reader(target) for target in targets):
             # *args and **kwargs may mutate a batch even without a fixed parameter.
             for value in (*self.arguments.get(node, {}).values(), *unmatched):
@@ -1049,7 +1104,10 @@ class _Flow(ast.NodeVisitor):
 
     def _link_arguments(self, call: ast.Call, fn: _Function) -> None:
         for param, supplied in (self.arguments.get(call) or self._arguments(call, fn)).items():
-            self.arguments[call][param] = supplied
+            # A generator can be consumed later. Keep its argument sources
+            # without treating construction as a call that mutates the batch.
+            if fn not in self.generators:
+                self.arguments[call][param] = supplied
             self.sources.setdefault(param, []).append(supplied)
 
     def link_calls(self) -> None:
@@ -1062,10 +1120,12 @@ class _Flow(ast.NodeVisitor):
                 if len(functions) != 1:
                     continue
                 fn = functions[0]
+                self._link_arguments(call, fn)
+                if fn in self.generators:
+                    continue
                 self.callers[fn].append(call)
                 if self.returns[fn]:
                     self.sources[call] = self.returns[fn]
-                self._link_arguments(call, fn)
         # A scheduler may run a coroutine without a visible await. Its arguments
         # are known, but creation alone cannot prove its mutations occurred.
         for call, fn in self.coroutines.items():
@@ -1413,6 +1473,22 @@ class _Flow(ast.NodeVisitor):
                             side = not in_else
                     arm = edit.no if side is False else edit.yes
                     count = edit.repetitions
+                    if edit.iterable is not None:
+                        # A comprehension reads its iterable here. Mutating that
+                        # same list can change its length after the first edit.
+                        sites = self.callers[self.captured[branch]] if branch in self.captured else (branch,)
+                        site = caller or (sites[0] if len(sites) == 1 else None)
+                        sources = list(self.origins(edit.iterable, bindings=active))
+                        if site and len(sources) == 1:
+                            source = sources[0]
+                            sizes = entering if source is batch else self._list_snapshot(
+                                source, site, active, ancestors | {batch}, cache, within=branch)
+                            if sizes.keys() == {0}:
+                                continue
+                            if sizes and 0 not in sizes and None not in sizes:
+                                side = True
+                                if source is not batch and len(sizes) == 1:
+                                    count = next(iter(sizes))
                     fresh = start <= (batch.lineno, batch.col_offset) < end
                     if not fresh and count and 1 < count <= min(remaining, _MAX_BATCH_LENGTHS):
                         remaining -= count - 1

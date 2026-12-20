@@ -147,6 +147,14 @@ def test_voice_owner_notice_and_visit_replay_detect_wire_name_drift(name, source
         case _:
             for row in frames: ws.send_json({"type": "new_wire_value"})
     """,
+    """
+    frames = []
+    try:
+        frames.append(1)
+        raise ValueError
+    except ValueError:
+        for row in frames: ws.send_json({"type": "new_wire_value"})
+    """,
     'frames = [{"type": "new_wire_value"}]; [ws.send_json(row) for row in frames]',
     """
     frames = []
@@ -983,8 +991,16 @@ def test_tag_candidates_start_at_the_last_definite_overwrite(final):
     pytest.param("frames = []\n[frames.append(0) for _ in (0, 1)]\nframes.pop()", id="two-appends"),
     pytest.param("frames = []\nmatch None:\n    case _ if frames.append(0): pass\n    case _: frames.append(0)\nframes.pop()",
                  id="failed-guard-and-fallback"),
+    pytest.param("frames = []\nmatch None:\n    case None if frames.append(0): pass\n    case _: frames.append(0)\nframes.pop()",
+                 id="matched-singleton-guard-and-fallback"),
+    pytest.param("frames = []\nmatch mode:\n    case 1 if frames.append(0): pass\n    case _: frames.append(0)\nframes.pop()",
+                 id="optional-guard-and-fallback"),
+    pytest.param("match mode:\n    case 1 if frames.clear(): pass\n    case _: pass", id="skipped-guard-keeps-rows"),
     pytest.param("frames = []\ndef fill(*rows): rows[0].append(1)\nfill(frames)", id="varargs"),
     pytest.param("frames = []\ndef fill(**rows): rows['out'].append(1)\nfill(out=frames)", id="kwargs"),
+    pytest.param("def discard():\n    frames.clear()\n    yield None\npending = discard()", id="unconsumed-generator"),
+    pytest.param("0 > 1 > frames.clear()", id="skipped-comparator"),
+    pytest.param("frames = []\nholder = [frames]\nholder[0].append(1)", id="selected-receiver"),
 ])
 def test_control_flow_can_leave_rows_for_a_later_send(body):
     events = _events(f'frames = [1]\n{body}\nfor row in frames: ws.send_json({{"type": "new_wire_value"}})')
@@ -1303,6 +1319,26 @@ def test_skipped_or_lazy_expression_only_prunes_on_a_definite_clear(expression, 
             ws.send_json({{"type": "new_wire_value"}})
     """)
     assert {e.name for e in events} == ({"new_wire_value"} if can_send else set())
+
+
+@pytest.mark.parametrize("source", [
+    """
+    frames = [{"type": "ordinary_business_record"}]
+    def discard():
+        [frames.clear() for _ in frames]
+    discard()
+    """,
+    """
+    frames = []
+    items = [0, 1]
+    for _ in (0, 1):
+        [frames.append({"type": "ordinary_business_record"}) for item in items]
+    for _ in (0, 1, 2, 3):
+        frames.pop()
+    """,
+])
+def test_deferred_comprehension_edits_use_the_iterable_at_execution(source):
+    assert not _events(dedent(source) + "\nfor row in frames: ws.send_json(row)")
 
 
 def test_lambda_reads_and_mutations_apply_at_calls():
