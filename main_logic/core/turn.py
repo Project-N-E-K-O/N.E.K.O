@@ -3539,8 +3539,10 @@ class TurnMixin:
                 ))
             )
 
+        guarded = speech_guard is not None or proactive_guard is not None
+
         async def finish_turn(context):
-            if not emit_turn_end_after or (speech_guard is not None and self.current_speech_id != turn_id):
+            if not emit_turn_end_after or (guarded and self.current_speech_id != turn_id):
                 return False
             await self.emit_mirror_turn_end(metadata=metadata, request_id=request_id, log_context=context)
             return True
@@ -3549,11 +3551,10 @@ class TurnMixin:
             result = preempted(published=published)
             # An already visible fragment needs its own end marker, even when
             # quiet now suppresses the rest. Never close a successor's turn.
-            if published and speech_guard is not None:
-                result["turn_end_emitted"] = await finish_turn("interrupted game speech")
+            if published and guarded:
+                result["turn_end_emitted"] = await finish_turn("interrupted mirror speech")
             return result
 
-        guarded = speech_guard is not None or proactive_guard is not None
         if guarded and not may_publish():
             return preempted()
         if mirror_text:

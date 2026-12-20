@@ -181,6 +181,41 @@ async def test_direct_question_only_belongs_to_its_original_opening(invitation_m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["voice", "quiet", "successor"])
+async def test_published_invitation_ends_only_its_own_turn(invitation_manager, change):
+    from main_logic.session_state import SessionEvent
+
+    manager = invitation_manager
+    opening = _opening()
+    send = manager.send_lanlan_response
+
+    async def publish(*args, **kwargs):
+        sent = await send(*args, **kwargs)
+        if change == "voice":
+            manager.session._client_vad_active = True
+        return sent
+
+    async def before_audio():
+        if change == "quiet":
+            opening.ticket.owner.component("work").control("quiet", True)
+        elif change == "successor":
+            manager.current_speech_id = "user"
+            await manager.state.fire(SessionEvent.USER_INPUT, sid="user")
+
+    manager.send_lanlan_response = publish
+    manager.ensure_tts_pipeline_alive = before_audio
+    result = await http._deliver_direct_invite_question(opening, visit_id="A" * 22)
+    assert result["reason"] == "preempted" and result["delivered"] and not result["audio_sent"]
+    [reply] = manager.sent_responses
+    if change == "successor":
+        assert not manager.sync_message_queue.messages
+        assert manager.current_speech_id == manager.state.user_sid == "user"
+    else:
+        [end] = manager.sync_message_queue.messages
+        assert end["data"] == "turn end" and end["request_id"] == reply["request_id"]
+
+
+@pytest.mark.asyncio
 async def test_direct_question_rechecks_at_publish_and_releases_after_cancel(invitation_manager):
     import asyncio
 
