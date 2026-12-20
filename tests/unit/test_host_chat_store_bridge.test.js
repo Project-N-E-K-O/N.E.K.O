@@ -33,6 +33,14 @@ const RESIZE_SRC = readMigratedPartSource(RESIZE_PATH);
 const TEXT_UTILS_SRC = flatDomainScript(TEXT_UTILS_PATH);
 const ADAPTER_SRC = flatDomainScript(ADAPTER_PATH);
 
+// Sliced listeners still call the host's real late-binding checks.
+function runHostListener(source, globals) {
+  const context = vm.createContext(globals);
+  const { requireBinding, requireHostFields } = runMigratedPartInContext('frontend/app-shell/src/chat-host/context.ts', context);
+  Object.assign(context, { requireBinding, requireHostFields });
+  return vm.runInContext(source, context);
+}
+
 function deepCloneAndFreeze(value, seen = new WeakMap()) {
   if (value === null || typeof value !== 'object') return value;
   if (seen.has(value)) return seen.get(value);
@@ -274,9 +282,8 @@ function createInstrumentedChatStore(options = {}) {
         'audioMessageTarget', 'rollbackDraft', '_rollbackKey', '_avatarToolDeactivationKey',
       ]);
       const nextReqs = pick([
-        'avatarToolMenuOpenRequest', 'compactToolFanOpenRequest',
-        'compactHistoryOpenRequest', 'compactToolWheelRotateRequest',
-        'compactToolWheelIndexRequest',
+        'avatarToolMenuOpenRequest', 'compactToolDrawerOpenRequest', 'compactToolFanOpenRequest',
+        'compactHistoryOpenRequest',
       ]);
       const nextExtTop = pick([
         'translateEnabled', 'galgameModeEnabled', 'galgameOptions',
@@ -1280,12 +1287,12 @@ test('clearMessages, rollbackDraft drift, and cancelled wait with visible galgam
   assert.equal(store.counts.ingestLegacyProps, 0);
 });
 
-test('scalar and ref drift sync covers setAvatarToolMenuOpen/setCompactToolFanOpen, 0-message catLocalTextOnly, same-text _rollbackKey, and external I.state.messages replacement', () => {
+test('scalar and ref drift sync covers setAvatarToolMenuOpen/setCompactToolDrawerOpen, 0-message catLocalTextOnly, same-text _rollbackKey, and external I.state.messages replacement', () => {
   const h = createHostHarness({ storeMode: 'store' });
   assert.equal(h.I.mountWindow(), true);
   const store = h.createdStores[0];
 
-  // 1) Mirror minimize-and-idle-dock.js setAvatarToolMenuOpen(true) / (false) & setCompactToolFanOpen(true):
+  // 1) Mirror minimize-and-idle-dock.js setAvatarToolMenuOpen(true) / (false) & setCompactToolDrawerOpen(true):
   //    mutates I.state.compactChatState directly, then calls setViewProps({ *OpenRequest }).
   assert.equal(store.getSnapshot().surface.compactChatState, 'default');
   const surfaceBeforeAvatarMenu = store.counts.patchSurface;
@@ -1306,14 +1313,23 @@ test('scalar and ref drift sync covers setAvatarToolMenuOpen/setCompactToolFanOp
   assert.equal(store.getSnapshot().surface.compactChatState, 'default');
   assert.equal(store.getSnapshot().extensions.avatarToolRequests.avatarToolMenuOpenRequest.open, false);
 
-  // setCompactToolFanOpen(true) sets compactChatState = 'input' and calls setViewProps({ compactToolFanOpenRequest }).
+  // setCompactToolDrawerOpen(true) sets compactChatState = 'input' and calls setViewProps({ compactToolFanOpenRequest }).
   h.I.state.compactChatState = 'input';
   h.host.setViewProps({
     compactToolFanOpenRequest: { id: 'req-fan-1', open: true, reason: 'tutorial-fan' },
   });
   assert.equal(store.counts.patchSurface, surfaceBeforeAvatarMenu + 3);
   assert.equal(store.getSnapshot().surface.compactChatState, 'input');
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolDrawerOpenRequest.open, true);
   assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolFanOpenRequest.open, true);
+  h.host.setViewProps({
+    compactToolDrawerOpenRequest: { id: 'drawer-new', open: false },
+    compactToolFanOpenRequest: { id: 'ignored-legacy', open: true },
+  });
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolDrawerOpenRequest.open, false);
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolFanOpenRequest.id, 'drawer-new');
+  h.host.setViewProps({ compactToolFanOpenRequest: { id: 'older-desktop', open: true } });
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolDrawerOpenRequest.id, 'older-desktop');
 
   // Direct setViewProps({ chatSurfaceMode: 'full' }) must patchSurface ONCE (no duplicate drift patch).
   const surfaceBeforeDirect = store.counts.patchSurface;
@@ -2181,7 +2197,7 @@ test('CR #1 & #2 host bridge: exact-text segment updates accumulate cleanly and 
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'failed to slice resize-drag-and-api turn/game listeners');
   const listenerSlice = RESIZE_SRC.slice(sliceStart, sliceEnd);
 
-  vm.runInNewContext(
+  runHostListener(
     transpileTsSource(`(function () { ${listenerSlice} window.addEventListener('neko-assistant-turn-end', function (e) { markHostCompactCaptionEnded(e, true); }); })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     {
       window: h.window,
@@ -2396,7 +2412,7 @@ test('adv-desktop P2 #3 & replay bridge: switch rollback preserves store turnLif
   assert.ok(capStart >= 0 && capEnd > capStart, 'failed to slice resize-drag caption update listener');
   const capBridgeSlice = RESIZE_SRC.slice(capStart, capEnd);
 
-  vm.runInNewContext(
+  runHostListener(
     transpileTsSource(`(function () { ${capBridgeSlice} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, String },
   );
@@ -2528,7 +2544,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'failed to slice resize-drag-and-api turn listeners');
-  vm.runInNewContext(
+  runHostListener(
     transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     {
       window: h.window,
@@ -2553,7 +2569,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
   h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
     galgameFetches += 1;
   };
-  vm.runInNewContext(
+  runHostListener(
     transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
     { I: h.I, window: h.window },
   );
@@ -2771,7 +2787,7 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
-  vm.runInNewContext(
+  runHostListener(
     transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
   );
@@ -2788,7 +2804,7 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
   h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
     galgameFetches += 1;
   };
-  vm.runInNewContext(
+  runHostListener(
     transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
     { I: h.I, window: h.window },
   );
@@ -2957,7 +2973,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
-  vm.runInNewContext(
+  runHostListener(
     transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
   );
@@ -2974,7 +2990,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
     galgameFetches += 1;
   };
-  vm.runInNewContext(
+  runHostListener(
     transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
     { I: h.I, window: h.window },
   );
@@ -3309,7 +3325,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     const sliceStart = RESIZE_SRC.indexOf(startAnchor);
     const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
     assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
-    vm.runInNewContext(
+    runHostListener(
       transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
       { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
     );
@@ -3329,7 +3345,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     h.I.fetchGalgameOptionsForLatestTurn = () => {
       galgameFetches += 1;
     };
-    vm.runInNewContext(
+    runHostListener(
       transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
       { I: h.I, window: h.window },
     );

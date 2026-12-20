@@ -125,7 +125,7 @@
             this.registerOperation('open-compact-history-during-narration', (context) => (
                 this.runOpenCompactHistoryDuringNarration(context.scene, context.narrationStartedAt)
             ));
-            this.registerOperation('open-compact-tool-fan', (context) => this.runOpenCompactToolFan(context.primaryTarget));
+            this.registerOperation('open-compact-tool-fan', (context) => this.runOpenCompactToolDrawer(context.primaryTarget));
             this.registerOperation('open-avatar-tool-menu', (context) => (
                 this.runOpenAvatarToolMenu(context.scene, context.primaryTarget)
             ));
@@ -591,7 +591,12 @@
             return true;
         }
 
-        async runOpenCompactToolFan(primaryTarget) {
+        openToolDrawer(reason) {
+            const command = this.director.setCompactToolDrawerOpen ?? this.director.setCompactToolFanOpen;
+            return command.call(this.director, true, reason);
+        }
+
+        async runOpenCompactToolDrawer(primaryTarget) {
             const director = this.director;
             const toggle = this.resolveTarget('chat-tool-toggle', primaryTarget);
             const isOpen = !!(toggle && (
@@ -601,14 +606,14 @@
             if (!director.isHomeChatExternalized() && toggle && typeof toggle.click === 'function' && !isOpen) {
                 toggle.click();
             }
-            director.setCompactToolFanOpen(true, 'avatar-floating-guide-open-tool-fan');
+            this.openToolDrawer('avatar-floating-guide-open-tool-fan');
             await director.waitForSceneDelay(360);
             return true;
         }
 
         async runOpenAvatarToolMenu(scene, primaryTarget) {
             const director = this.director;
-            director.setCompactToolFanOpen(true, 'avatar-floating-guide-open-avatar-tool-fan');
+            this.openToolDrawer('avatar-floating-guide-open-avatar-tool-fan');
             if (director.isHomeChatExternalized()) {
                 await director.waitForSceneDelay(960);
                 director.setChatAvatarToolMenuOpen(true, 'avatar-floating-guide-open-avatar-tool-menu');

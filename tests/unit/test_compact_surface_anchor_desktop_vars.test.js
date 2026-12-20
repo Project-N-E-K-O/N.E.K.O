@@ -51,6 +51,8 @@ function loadHost({ electronChatWindow, layoutOverride = null }) {
         COMPACT_SURFACE_VIEWPORT_PAD_X: 8,
         COMPACT_SURFACE_ELECTRON_DEFAULT_BOTTOM_GAP: 14,
         COMPACT_SURFACE_DEFAULT_HEIGHT: 58,
+        COMPACT_SURFACE_SINGLE_LINE_HEIGHT: 58,
+        COMPACT_SURFACE_AVATAR_VERTICAL_RATIO: 0.72,
         compactSurfaceAnchorSnapshot: '',
         compactSurfaceAnchorLocked: false,
     };

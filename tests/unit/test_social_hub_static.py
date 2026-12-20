@@ -469,7 +469,9 @@ def test_local_visual_preview_uses_the_production_hub_assets():
     assert "/static/avatar/avatar-popup-common.js" in preview
     assert "/static/social-hub.js" in preview
     assert 'id="preview-btn-social"' in preview
-    assert "window.nekoSocialHub.toggle()" in preview
+    assert preview.index('/static/social-hub.js') < preview.index('src="social-hub-preview.js')
+    activation = (ROOT / "static" / "social-hub-preview.js").read_text(encoding="utf-8")
+    assert "window.nekoSocialHub.toggle()" in activation
 
 
 def test_empty_states_offer_a_next_step_and_header_names_community_features():

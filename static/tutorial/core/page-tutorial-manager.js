@@ -9,7 +9,9 @@
 
     const PAGE_STORAGE_PREFIX = 'neko_tutorial_';
     function isClickGuideInspectingPage() {
-        if (window.__nekoClickGuideWindowInspection) return true;
+        // The native child preload shares the DOM but has an isolated window.
+        if (window.__nekoClickGuideWindowInspection
+            || document.documentElement?.hasAttribute('data-neko-click-guide-inspection')) return true;
         try { return window.opener?.isNekoClickGuideActive === true; }
         catch (_) { return false; }
     }

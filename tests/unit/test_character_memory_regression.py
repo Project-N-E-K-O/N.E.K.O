@@ -3779,6 +3779,7 @@ async def test_workshop_sync_imports_legacy_dotted_name_but_rejects_unsafe_names
             reload_memory.assert_awaited_once_with(
                 reason="创意工坊角色卡同步",
                 resume_derived_task_names=["N.E.K.O"],
+                workshop_publication_uids={"N.E.K.O": current_catgirls["N.E.K.O"]["_reserved"]["character_uid"]},
             )
 
 

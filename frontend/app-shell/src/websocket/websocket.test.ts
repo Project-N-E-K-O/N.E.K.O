@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { createAssistantTurn } from './assistant-turn';
-import { appShellTestBuild, readBuiltShell, repoPath } from '../../test/built-shell';
+import { appShellTestBuild, hostDocument, prepareHostInit, readBuiltShell, readExpandedTemplate, repoPath } from '../../test/built-shell';
 
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const bundles = new Map<string, string>();
@@ -33,7 +33,7 @@ class Socket {
     open() { this.readyState = Socket.OPEN; this.onopen(); }
 }
 
-function renderer(pathname: string, initSrc?: string) {
+function renderer(pathname: string, initSrc?: string, hostDoc?: Document) {
     const page = pathname === '/' ? 'pet' : 'chat';
     const file = 'neko-' + page + '-shell.iife.js';
     const listeners = new Map<string, ((event: unknown) => void)[]>();
@@ -81,7 +81,7 @@ function renderer(pathname: string, initSrc?: string) {
     const context = vm.createContext({
         window: host,
         navigator: {},
-        document: {
+        document: hostDoc ?? {
             baseURI: 'https://neko.test' + pathname,
             currentScript: null,
             documentElement: { setAttribute() {} },
@@ -108,6 +108,18 @@ function renderer(pathname: string, initSrc?: string) {
     vm.runInContext(code, context, { filename: '/static/dist/app-shell/' + file + '?v=123' });
     const registry = host.__NEKO_APP_SHELL__;
     const init = () => {
+        if (hostDoc) {
+            // Isolate WebSocket side effects, but let the built entry decide
+            // exactly when to install it in the real Pet / Chat document.
+            const entry = prepareHostInit(hostDoc, name => name === 'websocket' && registry.initDomain(name));
+            entry.run();
+            expect(registry.isDomainInitialized('websocket')).toBe(false);
+            for (const dependency of hostDoc.querySelectorAll('script[data-shell-dependency]')) {
+                entry.complete(dependency);
+            }
+            expect(registry.isDomainInitialized('websocket')).toBe(true);
+            return;
+        }
         context.document.currentScript = { src: initSrc, dataset: { initDomain: 'websocket' } };
         try { vm.runInContext(bundles.get('init.js')!, context); }
         finally { context.document.currentScript = null; }
@@ -225,7 +237,7 @@ describe('Assistant turn diagnostics', () => {
 
 describe('WebSocket app-shell registration', () => {
     it.each(['index', 'chat'])('activates synchronously in the %s template at the old dependency boundary', page => {
-        const html = fs.readFileSync(repoPath('templates', page + '.html'), 'utf8');
+        const html = readExpandedTemplate(page + '.html');
         const fragment: DocumentFragment = JSDOM.fragment(html);
         const dist = '/static/dist/app-shell/';
         const slots = [...fragment.querySelectorAll('script[src]')].flatMap(script => {
@@ -241,7 +253,9 @@ describe('WebSocket app-shell registration', () => {
             '/static/debug-health.js', dist + 'neko-terminal-boot.iife.js',
             'app-readonly-lock', 'app-terminal-control', 'session-control-store',
             dist + (page === 'index' ? 'neko-pet-shell.iife.js' : 'neko-chat-shell.iife.js'),
-            'app-state', 'interpage', 'app-settings', 'websocket',
+            'app-state', 'interpage', 'app-settings',
+            page === 'index' ? '/static/avatar/avatar-reaction-bubble.js' : '/static/common-ui-hud.js',
+            'app-plugin-views', 'app-agent', 'app-character', 'websocket',
             'game-route-sync', 'app-telemetry', 'app-buttons', 'app',
         ];
         expect(slots.filter(slot => required.includes(slot))).toEqual(required);
@@ -263,6 +277,23 @@ describe('WebSocket app-shell registration', () => {
         expect(loadInspection).not.toHaveBeenCalled();
         socket.deliver({ type: 'request_screen_inspection', operation: 'status', request_id: 'probe' });
         expect(loadInspection.mock.calls).toEqual([['/static/dist/app-shell/neko-screen-inspection.js' + query]]);
+    });
+
+    it.each(['/', '/chat', '/chat_full'])('retains the host version in lazy inspection after %s init.js returns', pathname => {
+        const doc = hostDocument(pathname === '/' ? 'index.html' : 'chat.html', pathname);
+        try {
+            const { activate, host, state, loadInspection } = renderer(pathname, '', doc);
+            activate();
+            expect(doc.currentScript).toBeNull();
+            host.connectWebSocket();
+            const socket = state.socket!;
+            socket.open();
+            expect(loadInspection).not.toHaveBeenCalled();
+            socket.deliver({ type: 'request_screen_inspection', operation: 'status', request_id: 'probe' });
+            expect(loadInspection.mock.calls).toEqual([['/static/dist/app-shell/neko-screen-inspection.js?v=a%2Bb%26c']]);
+        } finally {
+            doc.defaultView!.close();
+        }
     });
 
     it('excludes the socket from lightweight surfaces', () => {

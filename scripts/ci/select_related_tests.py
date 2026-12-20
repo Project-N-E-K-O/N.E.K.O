@@ -166,7 +166,8 @@ FRONTEND_WORKSPACES = {
     "frontend/shared-yui-guide",
 }
 FRONTEND_SHARED_CONSUMERS = {
-    "frontend/shared-contracts": {"frontend/app-shell"},
+    "frontend/shared-contracts": {"frontend/app-shell", "frontend/react-neko-chat"},
+    "plugin/sdk/hosted-ui": {"frontend/plugin-manager"},
     "frontend/shared-yui-guide": {"frontend/app-shell", "frontend/plugin-manager"},
     "frontend/shared/plugin-motifs": {"frontend/react-neko-chat", "frontend/plugin-manager"},
 }
@@ -974,7 +975,7 @@ def _frontend_literals(changed: list[str]) -> set[tuple[str, ...]]:
                 ("npm", "ci"), ("npm.cmd", "ci"), ("npm", "install"),
                 ("node_modules", "bin"), ("package.json", "workspaces"),
             })
-        elif rel.startswith("frontend/") and path.suffix.lower() not in {".md", ".rst"}:
+        elif path.suffix.lower() not in {".md", ".rst"}:
             for directory in FRONTEND_WORKSPACES | FRONTEND_SHARED_CONSUMERS.keys():
                 if rel.startswith(directory + "/"):
                     affected.add(directory)

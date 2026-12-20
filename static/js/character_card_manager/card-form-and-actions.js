@@ -84,6 +84,17 @@ function _isCharacterLanguageHydrationCurrent(select, hydrationId) {
     return select.dataset.languageHydrationId === hydrationId;
 }
 
+// A name may be reused while the detail panel is open. Keep the card's
+// original identity even when a later lookup resolves to a replacement.
+function _rememberCharacterLanguageUid(select, uid) {
+    if (typeof uid !== 'string' || !/^[0-9a-f]{32}$/.test(uid)) return;
+    if (select.dataset.characterUid && select.dataset.characterUid !== uid) {
+        select.dataset.languageTargetChanged = 'true';
+        return;
+    }
+    select.dataset.characterUid = uid;
+}
+
 function _setCharacterLanguageDurableEvidence(select, language) {
     const normalizedLanguage = String(language || '').trim();
     if (select.dataset.cleanupRetryLanguage !== normalizedLanguage) {
@@ -110,6 +121,7 @@ function _canPersistDisplayedCharacterLanguage(select, language) {
 }
 
 function _applyCharacterLanguagePreferenceEvent(select, selectUi, language) {
+    if (select.dataset.languageTargetChanged) return;
     _nextCharacterLanguageHydrationId(select);
     select.value = language;
     select.dataset.previousValue = language;
@@ -149,11 +161,13 @@ async function _hydrateCharacterLanguagePreference(name, select, selectUi) {
             throw new Error(payload.error || ('HTTP ' + response.status));
         }
         if (!_isCharacterLanguageHydrationCurrent(select, hydrationId)) return;
+        _rememberCharacterLanguageUid(select, payload.character_uid);
         const explicitNow = typeof window.getExplicitConversationLanguagePreference === 'function'
             ? window.getExplicitConversationLanguagePreference(name)
             : '';
         if (
-            explicitNow !== explicitAtStart
+            !select.dataset.languageTargetChanged
+            && explicitNow !== explicitAtStart
             && CHARACTER_LANGUAGE_OPTIONS.some(option => option.code === explicitNow)
         ) {
             // A sibling window persisted a newer value while this GET was in
@@ -184,15 +198,9 @@ async function _hydrateCharacterLanguagePreference(name, select, selectUi) {
             }
         }
         select.dataset.previousValue = select.value;
-        if (selectUi) selectUi.setDisabled(false);
-        else select.disabled = false;
     } catch (error) {
         if (!_isCharacterLanguageHydrationCurrent(select, hydrationId)) return;
         console.warn('[ConversationLanguage] load failed:', error);
-        // Keep the control usable: its current value is the local/UI fallback,
-        // and a subsequent selection can still be persisted with PUT.
-        if (selectUi) selectUi.setDisabled(false);
-        else select.disabled = false;
         delete select.dataset.i18nTitle;
         select.title = _characterLanguageT(
             'character.languagePreferenceLoadFailed',
@@ -200,10 +208,15 @@ async function _hydrateCharacterLanguagePreference(name, select, selectUi) {
         );
     } finally {
         if (timeoutId !== null) clearTimeout(timeoutId);
-        if (
-            selectUi
-            && _isCharacterLanguageHydrationCurrent(select, hydrationId)
-        ) selectUi.refresh();
+        if (_isCharacterLanguageHydrationCurrent(select, hydrationId)) {
+            // A failed GET may still use the card's original UID. A confirmed
+            // replacement needs a newly opened panel before it can be edited.
+            const disabled = !!select.dataset.languageTargetChanged;
+            if (selectUi) {
+                selectUi.setDisabled(disabled);
+                selectUi.refresh();
+            } else select.disabled = disabled;
+        }
     }
 }
 
@@ -222,10 +235,14 @@ function _distrustCachedLanguageBeforeRehydration(name) {
 }
 
 async function _saveCharacterLanguagePreference(name, select, selectUi) {
+    if (select.dataset.languageTargetChanged) return;
     const previous = select.dataset.previousValue || select.value;
     const language = select.value;
     const retryCleanup = select.dataset.cleanupRetryLanguage === language
         && select.dataset.durableLanguagePreference === language;
+    const body = { language };
+    if (select.dataset.characterUid) body.character_uid = select.dataset.characterUid;
+    if (retryCleanup) body.retry_cleanup_only = true;
     const saveId = String((Number(select.dataset.languageSaveId) || 0) + 1);
     let rolledBack = false;
     select.dataset.languageSaveId = saveId;
@@ -237,7 +254,7 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(retryCleanup ? { language, retry_cleanup_only: true } : { language })
+                body: JSON.stringify(body)
             }
         );
         const payload = await response.json().catch(() => ({}));
@@ -257,14 +274,19 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             else showMessage(warning, 'warning');
             return;
         }
+        const partialSave = response.ok && payload.partial_success === true;
+        const durableSave = response.ok && (payload.success === true || partialSave);
+        if (durableSave && payload.character_uid) {
+            _rememberCharacterLanguageUid(select, payload.character_uid);
+        }
         // Only this endpoint's causal-order conflict means "re-read the state".
         // Both servers also answer 409 for storage-limited startup and for the
         // cloudsave maintenance fence; those persisted nothing, so they must
         // fall through to the failure path below (roll back + report) instead
         // of leaving an unsaved selection on screen.
         if (
-            response.status === 409
-            && payload.error_code === 'language_preference_superseded'
+            select.dataset.languageTargetChanged
+            || (response.status === 409 && payload.error_code === 'language_preference_superseded')
         ) {
             // Designed race, not a failure: another window persisted a newer
             // preference. Rolling back to this window's previous value would
@@ -280,10 +302,6 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             await _hydrateCharacterLanguagePreference(name, select, selectUi);
             return;
         }
-        const partialSave = response.ok && payload.partial_success === true;
-        const durableSave = response.ok && (
-            payload.success === true || payload.partial_success === true
-        );
         const cleanupFailed = durableSave && payload.recovery_backup_cleanup_failed === true;
         if (cleanupFailed && payload.recovery_backup_cleanup_pending === true) {
             select.dataset.cleanupRetryLanguage = language;
@@ -352,7 +370,7 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             );
         }
     } finally {
-        if (select.dataset.languageSaveId === saveId) {
+        if (select.dataset.languageSaveId === saveId && !select.dataset.languageTargetChanged) {
             if (selectUi) selectUi.setDisabled(false);
             else select.disabled = false;
         }
@@ -617,6 +635,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const languageSelect = document.createElement('select');
         languageSelect.className = 'conversation-language-select voice-native-select';
         languageSelect.dataset.testid = 'character-language-preference';
+        _rememberCharacterLanguageUid(languageSelect, cat._reserved?.character_uid ?? cat.character_uid);
         languageSelect.disabled = true;
         languageSelect.tabIndex = -1;
         languageSelect.setAttribute('aria-hidden', 'true');
@@ -656,7 +675,11 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             languageSelectHeader.setAttribute('aria-describedby', languageTooltip.id);
         }
         languageField.appendChild(languageSelectUi.container);
-        form._languageSelectCleanup = languageSelectUi.destroy;
+        form._languageSelectCleanup = function () {
+            _nextCharacterLanguageHydrationId(languageSelect);
+            delete languageSelect.dataset.languageSaveId;
+            languageSelectUi.destroy();
+        };
         languagePreferenceWrapper.appendChild(languageField);
 
         form._conversationLanguageUpdateHandler = function (event) {

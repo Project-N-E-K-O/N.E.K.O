@@ -3,12 +3,11 @@
  * (`frontend/app-shell`, `frontend/react-neko-chat`, etc.).
  *
  * Keep this module strictly type-only (zero runtime code, zero side effects)
- * so any package can import it via tsconfig `paths` without altering bundle output.
+ * so consumers can import workspace types without pulling in runtime modules.
  */
 
-export type ChatSurfaceMode = 'full' | 'compact' | 'minimized';
-
 export type {
+  ChatSurfaceMode,
   ChatLaunchSource,
   ChatSurfaceBounds,
   ChatSurfaceCapabilities,

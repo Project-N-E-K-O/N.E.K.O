@@ -68,7 +68,7 @@ def test_chat_mirror_bus_extracted_out_of_music_ui_and_registered(tmp_path, monk
 
     # The mirror must be active before the music UI on both surfaces.
     mirror_tag = 'data-init-domain="cross-window-chat-mirror"'
-    music_tag = '<script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>'
+    music_src = '<script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"'
     (tmp_path / "templates").mkdir()
     expected = set()
     for template_path, shell in ((INDEX_TEMPLATE_PATH, "pet"), (CHAT_TEMPLATE_PATH, "chat")):
@@ -76,6 +76,8 @@ def test_chat_mirror_bus_extracted_out_of_music_ui_and_registered(tmp_path, monk
         tpl = expand_init_domains(raw)
         relative = Path(f"static/dist/app-shell/neko-{shell}-shell.iife.js")
         bundle_url = f"/{relative.as_posix()}?v={{{{ static_asset_version }}}}"
+        # On Pet this script also acts as the next blocking dependency.
+        music_tag = music_src + (' data-shell-dependency' if shell == "pet" else '') + '></script>'
         assert tpl.index(bundle_url) < tpl.index(mirror_tag) < tpl.index(music_tag), template_path
         # Both outputs must be registered even when the server starts before a build.
         assert ROOT / relative in pages_router._APP_SHELL_ASSET_VERSION_PATHS

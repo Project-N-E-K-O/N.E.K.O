@@ -1,3 +1,4 @@
+import { getShellAssetVersion } from '../../runtime-registry';
 import type { WebSocketServices } from '../services';
 import type { Payload, WsHandlers } from '../types';
 
@@ -8,16 +9,8 @@ export function createCaptureHandlers(services: WebSocketServices) {
         boundCaptureBridgeRegionImage, getCaptureBridgeCropTranslations, resolveDesktopCaptureProvider,
     } = services.captureCodec;
 
-    // init.js owns document.currentScript only during synchronous activation.
-    // Keep the page's static asset version for the later inspection request.
-    let inspectionQuery = '';
-    try {
-        const script = typeof document !== 'undefined' ? document.currentScript : null;
-        if (script && 'src' in script && script.src) {
-            const version = new URL(script.src, document.baseURI).searchParams.get('v');
-            if (version) inspectionQuery = '?v=' + encodeURIComponent(version);
-        }
-    } catch { /* Non-browser hosts can still load the unversioned asset. */ }
+    const version = getShellAssetVersion();
+    const inspectionQuery = version ? '?v=' + encodeURIComponent(version) : '';
 
     return {
         // -------- capture_bridge_computer_use_request (full desktop) --------

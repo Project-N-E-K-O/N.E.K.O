@@ -3,7 +3,7 @@
 Both Dockerfiles build three frontends in a stage that copies a hand-picked
 list of directories (the frontend projects plus a few ``static/`` subdirs).
 When a frontend source file starts importing something outside its own project
-directory that is not in that list, ``npm run build-only`` / ``npm run build``
+directory that is not in that list, ``npm run build``
 fails with ``UNRESOLVED_IMPORT`` inside Docker only -- the dev build and the
 desktop build run against the full checkout and stay green. The Docker Build
 workflow does not run on pull requests, so the breakage first shows up on main
@@ -28,24 +28,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILES = ("Dockerfile", "Dockerfile.full")
 BUILD_ROOT = PurePosixPath("/src")
 
-# What each frontend build in the Docker stage actually reads:
-#  - plugin-manager runs `build-only` (plain `vite build`): type-only imports are
-#    erased and test / e2e files are not part of the bundle -- except in .vue
-#    files, where @vue/compiler-sfc reads the imported types used by
-#    defineProps<T>() / defineEmits<T>(), so .vue keeps type imports. This is
-#    deliberately approximate: a .vue type import used only for e.g. ref<T>()
-#    is also kept (over-reports), and types reached through an imported .ts
-#    file are not followed (see the known limits below).
-#  - react-neko-chat runs `tsc -b && vite build`; tsconfig.app.json includes the
-#    *.test.ts(x) files, so tests and type-only imports must resolve as well.
-#  - app-shell runs `tsc --noEmit && node scripts/build.mjs`; tsconfig.json
-#    includes src/**/*.ts (including *.test.ts), ../shared-contracts/**/*.ts,
-#    and vite.config.ts, so tests and type-only imports must resolve as well.
-FRONTENDS = {
-    "app-shell": {"include_tests": True, "include_type_imports": True, "runs_tsc": True},
-    "plugin-manager": {"include_tests": False, "include_type_imports": False, "runs_tsc": False},
-    "react-neko-chat": {"include_tests": True, "include_type_imports": True, "runs_tsc": True},
-}
+# Every application typechecks before the workspace build can succeed.
+# This includes test sources and the hosted UI types imported by Vue.
+FRONTENDS = ("app-shell", "plugin-manager", "react-neko-chat")
 SCRIPT_SUFFIXES = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
 STYLE_SUFFIXES = {".css", ".scss", ".sass", ".less"}
 SOURCE_SUFFIXES = SCRIPT_SUFFIXES | STYLE_SUFFIXES | {".vue"}
@@ -55,8 +40,6 @@ SOURCE_SUFFIXES = SCRIPT_SUFFIXES | STYLE_SUFFIXES | {".vue"}
 # (`extends`, `references`, `files` / `include`). Root *.d.ts files are pulled in
 # by tsconfig includes.
 ROOT_ENTRY_GLOBS = ("vite.config.*", "index.html", "*.d.ts")
-TEST_FILE = re.compile(r"\.(test|spec|e2e)\.[^.]+$")
-TEST_DIRS = {"e2e", "__tests__", "tests"}
 
 # Module specifiers in script sources: `import ... from '...'`,
 # `export ... from '...'`, side-effect `import '...'`, dynamic `import('...')`
@@ -77,13 +60,10 @@ TEST_DIRS = {"e2e", "__tests__", "tests"}
 # Also approximate (rare forms; listed rather than handled):
 #  - a template literal nested inside `${ }` that contains `/*` (e.g.
 #    `a${x ? `/*` : ''}`) opens a fake block comment and can hide later imports;
-#  - tsconfig `files` / `include` paths outside the project are required for
-#    plugin-manager too, although its `vite build` does not read them
-#    (over-reports); for react-neko-chat those outside files are only checked
-#    as paths, their own imports are not scanned;
-#  - `/// <reference path>` counts for plugin-manager as well (over-reports) and
-#    is matched before comments are stripped, so such a line inside `/** */`
-#    also counts;
+#  - tsconfig paths outside the project are checked as paths; their own
+#    imports are not scanned.
+#  - triple-slash references are matched before comment stripping, so
+#    references inside block comments may also count.
 #  - a project tsconfig without `files` / `include` is treated as `**/*` even
 #    when it is only an `extends` base, and that scan also picks up .js / .css /
 #    .html under e.g. public/ or scripts/ (tsc itself only compiles TS files).
@@ -96,7 +76,7 @@ TEST_DIRS = {"e2e", "__tests__", "tests"}
 # named imports) but never another import/export statement, so a bare
 # `export type { Foo }` cannot swallow the value import on the next line.
 # `typeof import('...')` is captured as a type reference ("tof"), so it is kept
-# only where type imports matter (react-neko-chat's `tsc -b`).
+# when scanning typechecked sources.
 # Known approximation (errs on the safe side): a bare `import('...')` in a type
 # position, e.g. `type X = import('...').Y`, counts as a runtime reference and
 # may ask for a COPY the build does not strictly need.
@@ -377,14 +357,8 @@ def _specifiers(text: str, include_type_imports: bool) -> list[str]:
     return [spec for _, spec in sorted(found)]
 
 
-def _is_test_file(path: Path, project: Path) -> bool:
-    rel = path.relative_to(project)
-    return bool(TEST_FILE.search(path.name)) or any(part in TEST_DIRS for part in rel.parts)
-
-
 def _cross_project_targets(name: str) -> dict[str, list[str]]:
     """Repo-relative targets outside the project dir -> importing files."""
-    cfg = FRONTENDS[name]
     project = ROOT / "frontend" / name
     targets: dict[str, list[str]] = {}
 
@@ -395,8 +369,6 @@ def _cross_project_targets(name: str) -> dict[str, list[str]]:
         if path in seen or not path.is_file() or "node_modules" in path.parts:
             return
         if path.suffix not in SOURCE_SUFFIXES and path.suffix != ".html":
-            return
-        if not cfg["include_tests"] and _is_test_file(path, project):
             return
         seen.add(path)
         pending.append(path)
@@ -457,26 +429,25 @@ def _cross_project_targets(name: str) -> dict[str, list[str]]:
         configs += [Path(os.path.normpath(tsconfig.parent / spec)) for spec in refs]
         outside = [p for p in inputs if not Path(os.path.normpath(tsconfig.parent / p)).is_relative_to(project)]
         add(tsconfig, outside)
-        if cfg["runs_tsc"]:
-            for pattern in inputs:
-                base = Path(os.path.normpath(tsconfig.parent / pattern))
-                if not base.is_relative_to(project):
-                    continue
-                if base.is_dir():
-                    matches = base.rglob("*")
-                elif any(ch in pattern for ch in "*?"):
-                    try:
-                        matches = list(tsconfig.parent.glob(pattern))
-                    except ValueError:  # e.g. 'src/**.ts', which tsc rejects too
-                        matches = []
-                else:
-                    matches = [base]
-                for path in sorted(matches):
-                    enqueue(path)
+        for pattern in inputs:
+            base = Path(os.path.normpath(tsconfig.parent / pattern))
+            if not base.is_relative_to(project):
+                continue
+            if base.is_dir():
+                matches = base.rglob("*")
+            elif any(ch in pattern for ch in "*?"):
+                try:
+                    matches = list(tsconfig.parent.glob(pattern))
+                except ValueError:  # e.g. 'src/**.ts', which tsc rejects too
+                    matches = []
+            else:
+                matches = [base]
+            for path in sorted(matches):
+                enqueue(path)
 
     while pending:
         path = pending.pop()
-        add(path, _file_specifiers(path, cfg["include_type_imports"]))
+        add(path, _file_specifiers(path, include_type_imports=True))
     return targets
 
 
@@ -561,17 +532,8 @@ def test_scanner_still_sees_the_known_cross_project_imports():
     targets = _cross_project_targets("plugin-manager")
     assert "static/plugin-ui-sdk/display.js" in targets
     assert any(t.startswith("static/assets/tutorial/") for t in targets)
-    # 仅类型导入在 build-only 下会被擦除，不应计入（只核对已知的这几个文件，
-    # 以后真有值导入并补了 COPY，不应让这条自检误报）
-    type_only = {
-        "frontend/plugin-manager/src/composables/usePluginDisplay.ts",
-        "frontend/plugin-manager/src/composables/usePluginDisplayDialog.ts",
-        "frontend/plugin-manager/src/composables/pluginDisplaySession.ts",
-    }
-    for path in type_only:
-        assert (ROOT / path).is_file(), f"{path} 不存在了，请更新这条自检"
-    leaked = {t: f for t, f in targets.items() if type_only & set(f)}
-    assert not leaked, f"仅类型导入被当成了运行时引用：{leaked}"
+    # vue-tsc follows these imports even though Vite removes them at runtime.
+    assert "frontend/plugin-manager/src/composables/usePluginDisplay.ts" in targets["plugin/sdk/hosted-ui"]
 
 
 @pytest.mark.parametrize(
@@ -608,25 +570,18 @@ def test_specifier_regex(source, expected):
 
 
 @pytest.mark.parametrize("frontend", sorted(FRONTENDS))
-def test_type_references_follow_each_frontends_build(frontend):
-    # plugin-manager 只跑 vite build，类型引用会被擦除；react-neko-chat 的
-    # tsc -b 仍要解析它们。
+def test_type_references_in_tests_reach_the_docker_build(frontend, tmp_path, monkeypatch):
     source = (
         "import type { A } from '../../../plugin/a'\n"
         "type B = typeof import('../../../plugin/b')\n"
         "type D = typeof import(/* note */ '../../../plugin/d')\n"
         "import c from '../../../static/c.js'\n"
     )
-    keep_types = FRONTENDS[frontend]["include_type_imports"]
-    expected = ["../../../static/c.js"]
-    if keep_types:
-        expected = [
-            "../../../plugin/a",
-            "../../../plugin/b",
-            "../../../plugin/d",
-            "../../../static/c.js",
-        ]
-    assert _specifiers(source, keep_types) == expected
+    src = tmp_path / "frontend" / frontend / "src"
+    src.mkdir(parents=True)
+    (src / "client.test.ts").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    assert set(_cross_project_targets(frontend)) == {"plugin/a", "plugin/b", "plugin/d", "static/c.js"}
 
 
 def test_glob_array_checks_every_literal():
@@ -654,7 +609,7 @@ def test_vue_files_keep_type_imports(tmp_path, monkeypatch):
     )
     (project / "src" / "util.ts").write_text(line.format("ts-t"), encoding="utf-8")
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
-    assert sorted(_cross_project_targets("plugin-manager")) == ["plugin/sdk/vue-t"]
+    assert sorted(_cross_project_targets("plugin-manager")) == ["plugin/sdk/ts-t", "plugin/sdk/vue-t"]
 
 
 def test_builder_copies_ignore_other_stages_and_join_continuations(tmp_path, monkeypatch):
@@ -750,15 +705,12 @@ def test_builder_installs_the_locked_workspaces_before_copying_sources(dockerfil
             assert (ROOT / directory / target).is_file(), f"Missing workspace export {directory}/{target}"
 
     commands = [cmd.split() for cmd in build.removeprefix("RUN --network=none ").split("&&")]
-    assert [cmd for cmd in commands if cmd[0] == "npm"] == [
-        ["npm", "run", "build-only", "--workspace", "frontend/plugin-manager"],
-        ["npm", "run", "build", "--workspace", "frontend/react-neko-chat"],
-        ["npm", "run", "build", "--workspace", "frontend/app-shell"],
-    ]
+    assert [cmd for cmd in commands if cmd[0] == "npm"] == [["npm", "run", "build"]]
+    assert staged["package.json"]["scripts"]["build"] == "npm run build --workspaces --if-present"
     outputs = {
         "frontend/plugin-manager/dist": ["index.html"],
         "static/react/neko-chat": ["neko-chat-window.iife.js", "neko-chat-window.css"],
-        "static/dist/app-shell": ["init.js", "neko-pet-shell.iife.js", "neko-chat-shell.iife.js"],
+        "static/dist/app-shell": ["init.js", "neko-pet-shell.iife.js", "neko-chat-shell.iife.js", "neko-guide-core.iife.js"],
     }
     checked = {cmd[2] for cmd in commands if cmd[:2] == ["test", "-s"]}
     assert {f"{path}/{file}" for path, files in outputs.items() for file in files} <= checked
@@ -771,13 +723,11 @@ def test_builder_installs_the_locked_workspaces_before_copying_sources(dockerfil
 def test_root_lock_supplies_linux_native_tools_without_install_scripts(arch):
     """A lock regenerated over Windows node_modules can omit Linux optional packages."""
     packages = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))["packages"]
-    # The two Vite generations use different bundlers. Honor nested installs
-    # as well as hoisting, just as Node would resolve the platform binding.
+    # Vite uses Rolldown. App shell also directly depends on esbuild.
     required = {
         "esbuild": f"@esbuild/linux-{arch}",
         "lightningcss": f"lightningcss-linux-{arch}-gnu",
         "rolldown": f"@rolldown/binding-linux-{arch}-gnu",
-        "rollup": f"@rollup/rollup-linux-{arch}-gnu",
     }
     for tool, binding in required.items():
         installs = [PurePosixPath(p) for p in packages if p.endswith(f"node_modules/{tool}")]

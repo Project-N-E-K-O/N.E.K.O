@@ -51,7 +51,9 @@ COPY frontend/app-shell /src/frontend/app-shell
 #    and read by plugin-manager's vite.config.ts (virtual:neko-icons, nekoIcons.mjs)
 #  - static/css: design-system base (neko-ui.css) extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
 #  - static/locales: JSON read by react-neko-chat tests, which `tsc -b` checks
+#  - static/neko-stickers.js: sticker data referenced by the plugin-manager sync test
 #  - static/neko-ui.js: floating scrollbar script extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
+#  - plugin/sdk/hosted-ui: public types checked by plugin-manager (vue-tsc)
 #  - static/plugin-ui-sdk: display.js inlined by hosted/uiKitBundle.ts via `?raw`
 #  - static/icons: no build-time import today (only runtime /static/icons/ URLs)
 # tests/unit/test_docker_frontend_builder_context.py fails when a frontend
@@ -62,19 +64,20 @@ COPY static/avatar/avatar-ui-icons.js /src/static/avatar/avatar-ui-icons.js
 COPY static/css /src/static/css
 COPY static/icons /src/static/icons
 COPY static/locales /src/static/locales
+COPY static/neko-stickers.js /src/static/neko-stickers.js
 COPY static/neko-ui.js /src/static/neko-ui.js
+COPY plugin/sdk/hosted-ui /src/plugin/sdk/hosted-ui
 COPY static/plugin-ui-sdk /src/static/plugin-ui-sdk
 
 # Only dependency installation needs network access. Check the entry files
 # consumed by the runtime so a stale host build cannot mask a missing output.
-RUN --network=none npm run build-only --workspace frontend/plugin-manager && \
-    npm run build --workspace frontend/react-neko-chat && \
-    npm run build --workspace frontend/app-shell && \
+RUN --network=none npm run build && \
     test -s frontend/plugin-manager/dist/index.html && \
     test -s static/react/neko-chat/neko-chat-window.iife.js && \
     test -s static/react/neko-chat/neko-chat-window.css && \
     test -s static/dist/app-shell/neko-pet-shell.iife.js && \
     test -s static/dist/app-shell/neko-chat-shell.iife.js && \
+    test -s static/dist/app-shell/neko-guide-core.iife.js && \
     test -s static/dist/app-shell/init.js
 
 # --- Stage 2: Runtime ---

@@ -1,12 +1,32 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   GUIDE_EVENTS, createInterruptShakeMotion, getInterruptShakePoint, trackInterruptShakeMotion,
-  estimateSpeechDurationMs, narrationResumeOffsetMs, normalizeGuideLocale,
+  estimateSpeechDurationMs, narrationResumeOffsetMs, normalizeGuideLocale, playGuideSequence,
 } from './entries/guide-core'
 import { guideTargetCenter, measureGuideTarget, spotlightBounds } from '@neko/shared-yui-guide/geometry'
 import { blockGuideInteraction, setGuideCaptureListeners } from '@neko/shared-yui-guide/interaction'
 
 describe('shared Yui guide behavior', () => {
+  it('uses the same ordered scene contract for the director and dashboard', async () => {
+    const play = vi.fn(async (_scene: string, index: number, _total: number) => index !== 1)
+    expect(await playGuideSequence(['start', 'stop', 'unreachable'], () => true, play)).toBe(false)
+    expect(play.mock.calls).toEqual([['start', 0, 3], ['stop', 1, 3]])
+    expect(await playGuideSequence(['only'], () => true, play)).toBe(true)
+    expect(play).toHaveBeenLastCalledWith('only', 0, 1)
+  })
+
+  it('does not report completion when the last scene is cancelled while awaiting its host', async () => {
+    let active = true
+    const play = vi.fn(async () => {
+      await Promise.resolve()
+      active = false
+      return true
+    })
+    expect(await playGuideSequence([1], () => active, play)).toBe(false)
+    expect(await playGuideSequence([2], () => active, play)).toBe(false)
+    expect(play).toHaveBeenCalledOnce()
+  })
+
   it('keeps desktop, opener and child notifications distinct', () => {
     const events = Object.values(GUIDE_EVENTS)
     expect(events).toHaveLength(13)

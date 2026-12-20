@@ -1,5 +1,6 @@
 /** Floating button mixin, entrance effects, resource initialization and teardown. */
 
+import { getShellAssetVersion } from '../../runtime-registry';
 import { _cancelNekoIdleCat1Journey } from '../cat-playground/drag/journey-state';
 import { _forEachNekoIdleReturnButton } from '../cat-playground/drag/return-controls';
 import {
@@ -455,23 +456,8 @@ export function initCore(): void {
 
     avatarBaseState.returnAssetVersion = (() => {
 
-        try {
-
-            const currentScript = document.currentScript as HTMLScriptElement | null;
-
-            if (currentScript && currentScript.src) {
-
-                const version = new URL(currentScript.src, window.location.href).searchParams.get('v');
-
-                if (version) {
-
-                    return version;
-
-                }
-
-            }
-
-        } catch (_) {}
+        const version = getShellAssetVersion();
+        if (version) return version;
 
         try {
 

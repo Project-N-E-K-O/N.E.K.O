@@ -406,22 +406,25 @@ def test_compact_chat_tutorial_bridge_exposes_new_targets_and_requests():
         ".send-button-circle.compact-input-tool-toggle",
         ".compact-input-tool-item-avatar",
         ".compact-input-tool-item-galgame",
-        "setCompactToolFanOpen",
+        "setCompactToolDrawerOpen",
         "setExternalizedChatCompactHistoryOpen",
     ]:
         assert token in director
 
     assert "yui_guide_set_compact_history_open" in interpage
+    assert "yui_guide_set_compact_tool_drawer_open" in interpage
     assert "yui_guide_set_compact_tool_fan_open" in interpage
+    assert "compactToolDrawerOpenRequest" in react_schema
     assert "compactToolFanOpenRequest" in react_schema
-    assert "compactToolFanOpenRequest={extensions.avatarToolRequests.compactToolFanOpenRequest}" in react_app
+    assert "compactToolDrawerOpenRequest={extensions.avatarToolRequests.compactToolDrawerOpenRequest}" in react_app
     drawer_import = re.search(r"import\s+\{\s*useCompactToolDrawer\s*\}\s+from\s+'(\./[^']+)'", react_app)
     assert drawer_import, "App must import the compact drawer hook"
     assert re.search(r"useCompactToolDrawer\(\{\s*host:\s*props,", react_app)
     drawer = (REACT_APP_PATH.parent / drawer_import[1]).with_suffix(".ts").read_text(encoding="utf-8")
-    assert "compactToolFanOpenRequest = null," in drawer
+    assert "compactToolDrawerOpenRequest" in drawer
+    assert "lastCompactToolDrawerOpenRequestIdRef" in drawer
     request_effect = re.search(
-        r"const request = compactToolFanOpenRequest;(?P<body>.*?)^\s*\}, \[",
+        r"const request = compactToolDrawerOpenRequest;(?P<body>.*?)^\s*\}, \[",
         drawer,
         re.MULTILINE | re.DOTALL,
     )
@@ -430,7 +433,8 @@ def test_compact_chat_tutorial_bridge_exposes_new_targets_and_requests():
     assert re.search(r"if \(!request\.open\) \{\s*closeCompactToolDrawer\(\);\s*return;", request_body)
     assert "openCompactToolDrawer({ ignoreDisabled: true })" in request_body
     assert "setCompactToolbarGuide(resolveCompactToolbarGuide(reason));" in request_body
-    assert "setCompactToolFanOpen" in react_host
+    assert "setCompactToolDrawerOpen" in react_host
+    assert "setCompactToolFanOpen:" in react_host
 
 
 def test_external_chat_cursor_retry_cannot_replay_stale_wobble_after_clear():
@@ -995,7 +999,7 @@ def test_avatar_floating_round_does_not_start_idle_sway_before_first_scene():
         "return {",
         1,
     )[0]
-    before_scene_loop = round_block.split("for (let index = 0; index < config.scenes.length; index += 1)", 1)[0]
+    before_scene_loop = round_block.split("await root.NekoGuideCore.playGuideSequence(", 1)[0]
 
     assert "ensureGuideIdleSwayPerformance()" not in before_scene_loop
 
@@ -1006,14 +1010,17 @@ def test_day1_round_defers_cursor_look_at_until_capsule_mouse_hint():
         "return {",
         1,
     )[0]
-    scene_loop = round_block.split("for (let index = 0; index < config.scenes.length; index += 1)", 1)[1].split(
-        "const keepGoing = await director.playAvatarFloatingScene",
+    scene_loop = round_block.split("await root.NekoGuideCore.playGuideSequence(", 1)[1].split(
+        "return director.playAvatarFloatingScene",
         1,
     )[0]
 
+    assert "config.scenes," in scene_loop
+    assert "() => !director.isStopping()" in scene_loop
+    assert "if (!completed) return false;" in round_block
     assert "return await playScenes();" in round_block
     assert "return await director.withLookAt({" in round_block
-    assert "config.scenes[index].id === 'day1_capsule_drag_hint'" in scene_loop
+    assert "scene.id === 'day1_capsule_drag_hint'" in scene_loop
     assert "startDay1LookAt();" in scene_loop
 
 
@@ -1385,7 +1392,8 @@ def test_avatar_floating_intro_motion_reveals_prepared_tutorial_model():
 
     assert "async playScene(scene, day, index, total, roundContext = {})" in orchestrator_source
     assert "revealPrepared: roundContext.revealPrepared" in orchestrator_source
-    assert "config.scenes.length,\n                            options || {}" in orchestrator_source
+    assert "root.NekoGuideCore.playGuideSequence(" in orchestrator_source
+    assert "director.playAvatarFloatingScene(scene, roundNumber, index, total, options || {})" in orchestrator_source
 
     assert "async runAvatarFloatingSceneOperation(scene, primaryTarget, narrationStartedAt, narrationPromise, operationContext)" in director_source
     assert "this.operationRegistry.run(scene, primaryTarget, narrationStartedAt, narrationPromise, operationContext)" in director_source

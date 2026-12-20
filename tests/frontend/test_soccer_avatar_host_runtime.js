@@ -129,9 +129,11 @@ async function main() {
   // PIXI setup and model configuration are replaced with deterministic gates.
   const live2dPath = path.resolve(__dirname, '../../static/live2d/live2d-model.js');
   const live2dSource = fs.readFileSync(live2dPath, 'utf8');
-  const loadStart = live2dSource.indexOf('Live2DManager.prototype.loadModel =');
+  // A load retires pending parameter reloads before it starts the download.
+  const loadStart = live2dSource.indexOf('Live2DManager.prototype._invalidateParameterReloadTickets =');
   const loadEnd = live2dSource.indexOf('// 获取当前已加载的模型实例', loadStart);
-  assert(loadStart !== -1 && loadEnd > loadStart, 'Live2D load implementation anchors missing');
+  const loadModel = live2dSource.indexOf('Live2DManager.prototype.loadModel =');
+  assert(loadStart !== -1 && loadModel > loadStart && loadEnd > loadModel, 'Live2D load implementation anchors missing');
   const originalFactory = windowMock.createSoccerAvatarHost;
   const originalSetTimeout = windowMock.setTimeout;
   const originalClearTimeout = windowMock.clearTimeout;
@@ -219,11 +221,12 @@ async function main() {
         windowMock.live2dManager = { currentModel: successor, destroy() { successor.destroy(); } };
       }
       if (stage === 'fallback-after-cancel') {
+        // Unlike an already-started fallback, a superseded primary failure
+        // cannot start a second download on behalf of the former owner.
         downloads[0].reject(new Error('late primary failure'));
         await flush();
-        assert(downloads.length === 2, 'late fallback path was not exercised');
-      }
-      if (stage === 'rejection') downloads[0].reject(new Error('late default model failure'));
+        assert(downloads.length === 1, `${action}: cancelled load started a new fallback`);
+      } else if (stage === 'rejection') downloads[0].reject(new Error('late default model failure'));
       else if (stage === 'configuration') finishConfiguration();
       else downloads.at(-1).resolve(model);
       await flush();
@@ -242,8 +245,9 @@ async function main() {
       if (action === 'dispose' && stage !== 'rejection') {
         assert(windowMock.live2dManager.currentModel === successor, `${stage}: replacement manager changed`);
       }
-      assert(model.releases === (stage === 'rejection' ? 0 : 1),
-        `${action}/${stage}: model not released exactly once (${model.releases})`);
+      const noModelDelivered = stage === 'rejection' || stage === 'fallback-after-cancel';
+      assert(model.releases === (noModelDelivered ? 0 : 1),
+        `${action}/${stage}: unexpected model release count (${model.releases})`);
       assert(timers.size === 0, `${action}/${stage}: readiness timer leaked`);
       lateHost.dispose();
     }

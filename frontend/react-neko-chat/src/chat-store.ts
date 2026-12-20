@@ -210,10 +210,9 @@ export interface ChatComposerSlice {
 
 export interface AvatarToolRequestSlice {
   avatarToolMenuOpenRequest?: ChatWindowNonMessageSchemaProps['avatarToolMenuOpenRequest'];
+  compactToolDrawerOpenRequest?: ChatWindowNonMessageSchemaProps['compactToolDrawerOpenRequest'];
   compactToolFanOpenRequest?: ChatWindowNonMessageSchemaProps['compactToolFanOpenRequest'];
   compactHistoryOpenRequest?: ChatWindowNonMessageSchemaProps['compactHistoryOpenRequest'];
-  compactToolWheelRotateRequest?: ChatWindowNonMessageSchemaProps['compactToolWheelRotateRequest'];
-  compactToolWheelIndexRequest?: ChatWindowNonMessageSchemaProps['compactToolWheelIndexRequest'];
 }
 
 export interface ChatExtensionsSlice {
@@ -390,12 +389,19 @@ const COMPOSER_KEYS = [
   '_avatarToolDeactivationKey',
 ] as const satisfies readonly (keyof ChatComposerSlice)[];
 
+// Normalize each incoming update independently. A legacy desktop patch can
+// follow a new host request on a live store, including an explicit null reset.
+function normalizeDrawerRequest(input: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(input, 'compactToolFanOpenRequest')) return input;
+  const { compactToolFanOpenRequest, ...other } = input;
+  return { compactToolDrawerOpenRequest: compactToolFanOpenRequest, ...other };
+}
+
 const AVATAR_TOOL_REQUEST_KEYS = [
   'avatarToolMenuOpenRequest',
+  'compactToolDrawerOpenRequest',
   'compactToolFanOpenRequest',
   'compactHistoryOpenRequest',
-  'compactToolWheelRotateRequest',
-  'compactToolWheelIndexRequest',
 ] as const satisfies readonly (keyof AvatarToolRequestSlice)[];
 
 const EXTENSION_TOP_KEYS = [
@@ -1010,7 +1016,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
   ): ChatExtensionsSlice {
     const nextRequests = reconcileFlatSlice(
       prev.avatarToolRequests,
-      source,
+      normalizeDrawerRequest(source),
       AVATAR_TOOL_REQUEST_KEYS,
       AVATAR_REQUEST_DEEP_KEYS,
     );
@@ -1203,7 +1209,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
             avatarToolRequestsSchema.parse(incomingRequests);
             return;
           }
-          const rawReqPatch = incomingRequests as Record<string, unknown>;
+          const rawReqPatch = normalizeDrawerRequest(incomingRequests as Record<string, unknown>);
           const parsedReq = avatarToolRequestsSchema.parse(rawReqPatch) as Record<string, unknown>;
           nextRequests = mergePatchKeys(
             snapshot.extensions.avatarToolRequests,

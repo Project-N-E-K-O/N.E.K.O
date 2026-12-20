@@ -689,22 +689,21 @@
             return false;
         },
 
+        // Compatibility for an older operation registry loaded with a new director.
         setCompactToolFanOpen(open, reason) {
+            return this.setCompactToolDrawerOpen(open, reason);
+        },
+
+        setCompactToolDrawerOpen(open, reason) {
             const desiredOpen = open === true;
             const actionReason = reason || 'avatar-floating-guide';
-            if (
-                this.chatWindowAdapter
-                && typeof this.chatWindowAdapter.setCompactToolFanOpen === 'function'
-                && this.chatWindowAdapter.setCompactToolFanOpen(desiredOpen, actionReason)
-            ) {
-                return true;
-            }
-            if (
-                this.isHomeChatExternalized()
-                && this.interactionTakeover
-                && typeof this.interactionTakeover.setExternalizedChatCompactToolFanOpen === 'function'
-            ) {
-                this.interactionTakeover.setExternalizedChatCompactToolFanOpen(desiredOpen, actionReason);
+            const command = this.chatWindowAdapter?.setCompactToolDrawerOpen
+                ?? this.chatWindowAdapter?.setCompactToolFanOpen;
+            if (command?.call(this.chatWindowAdapter, desiredOpen, actionReason)) return true;
+            const send = this.interactionTakeover?.setExternalizedChatCompactToolDrawerOpen
+                ?? this.interactionTakeover?.setExternalizedChatCompactToolFanOpen;
+            if (this.isHomeChatExternalized() && typeof send === 'function') {
+                send.call(this.interactionTakeover, desiredOpen, actionReason);
                 return true;
             }
             if (this.isHomeChatExternalized()) {
@@ -1482,18 +1481,18 @@
                 await this.ensureSettingsMenuVisible(operation.split(':')[1] || '');
             }
             if (operation === 'open-avatar-tool-menu') {
-                this.setCompactToolFanOpen(true, 'avatar-floating-guide-prepare-avatar-tools');
+                this.setCompactToolDrawerOpen(true, 'avatar-floating-guide-prepare-avatar-tools');
                 this.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-prepare');
             }
             if (
                 operation === 'toggle-avatar-tool-after-narration'
                 || operation === 'show-avatar-tools-then-hide-after-narration'
             ) {
-                this.setCompactToolFanOpen(true, 'avatar-floating-guide-prepare-tool-fan');
+                this.setCompactToolDrawerOpen(true, 'avatar-floating-guide-prepare-tool-fan');
             }
             if (scene.target === 'chat-galgame' || scene.cursorTarget === 'chat-galgame') {
                 // 「灵感」挂在聊天条外面那一串里：收着时它不在页面上，光标和高亮都找不到它
-                this.setCompactToolFanOpen(true, 'avatar-floating-guide-prepare-galgame');
+                this.setCompactToolDrawerOpen(true, 'avatar-floating-guide-prepare-galgame');
             }
             if (operation === 'day3-settings-detail') {
                 await this.closeAgentPanel().catch(() => {});
@@ -2047,7 +2046,7 @@
         },
 
         closeChatToolPopover() {
-            this.setCompactToolFanOpen(false, 'avatar-floating-guide-close-tool-fan');
+            this.setCompactToolDrawerOpen(false, 'avatar-floating-guide-close-tool-fan');
             let closed = this.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-close-avatar-tool-menu');
             if (!closed) {
                 const activeToolButton = this.resolveElement('#react-chat-window-root .composer-emoji-btn.is-active');

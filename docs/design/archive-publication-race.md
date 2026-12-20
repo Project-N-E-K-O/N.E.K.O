@@ -8,11 +8,14 @@
 2. 每次可能落盘的操作都要在同一个事件循环上同步检查准入并进入 `lifecycle_gate.periodic_write`。租约覆盖反思和人格证据计数、分片选择、日志与活动视图提交、分片追加，以及可能初始化存储的读取、群聊主体归档、弱事实归档。星图模型调用在租约外，只有成功或失败标记写盘才申请租约。即使调用协程被取消，`await_retirement` 也会等整个已接收的操作完成，再向上层传递取消。
 3. `release_character_resources` 从释放开始拒绝同名新写入。退休后无论调用方是否要求发布门禁，都要在获取结算锁和重载锁前等该名字的在途写入结束。沿用原 2 秒排空与锁等待预算。排空超时返回 503，释放本次令牌，继续保护已登记的物理操作。调用方撤回的令牌不得被迟到请求重新使用。不同角色独立排空，普通前台写的排空策略保持原样。
 4. 收到明确释放成功后，发布方才可以替换对应文件。工坊无法确认释放时允许退订，保留关联角色和记忆，另行清理。发布方依旧需要处理连接失败与超时，令牌只能撤回自己持有的声明。
+5. 工坊清理角色前与普通删卡一样持有发布门禁，等待已准入的外部导入结束。只要一个角色未确认释放，就保留该物品关联的全部角色和记忆，撤回本次声明并恢复待处理任务。角色名册提交删除后，即使后续清理失败，也不撤回已删角色的门禁。重新订阅时按新角色的发布代次恢复准入。若通知未送达，补发前在配置锁内核对磁盘名册、UID 和 recent 文件代次。删除、替换或代次改变的角色退出补发队列。
+6. 分进程运行时，Main 单独重启会重置 recent 的进程内计数。旧角色与同名新角色可能得到相同代次，原角色也可能换一个代次。工坊释放时，Memory 核对磁盘角色 UID 并把它和本次声明一起保存。Main 首次同步已在册的工坊角色时会核对 UID，补偿上一次进程退出前未送达的发布。Memory 只有在磁盘名册证明新 UID 唯一且与旧 UID 不同、组件重建成功并再次确认 UID 后，才撤回对应旧角色的声明。相同 UID、缺少 UID、重复 UID 和其他持有者都不能靠计数变化解除门禁。
 
 ## 回归验证
 
 ```powershell
 uv run python -m pytest -q tests/integration/test_archive_publication.py tests/integration/test_archive_sweep.py tests/unit/test_memory_reload_shared_state.py
+uv run python -m pytest -q tests/unit/test_workshop_memory_release.py tests/unit/test_workshop_main_restart.py tests/unit/test_workshop_unsubscribe_theater_cascade.py
 ```
 
 探针使用临时目录、合成角色、真实 `archive_sweep` 单轮调度、角色释放与准入、反思引擎、事件日志和分片写入。它用事件控制交错，不靠睡眠碰运气。配置、无关后台工作与 SQLite 处置均替换为测试对象。通过原子替换活动文件并更新发布标识模拟 Main，不启动服务器或真正的第二个进程，也不测试整个目录替换和云同步互斥。

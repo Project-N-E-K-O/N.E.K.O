@@ -786,18 +786,12 @@ async def test_character_card_save_parses_body_outside_the_transaction(monkeypat
     assert observed["payload"]["character_card_name"] == "Mimi"
 
 
-async def test_language_preference_get_runs_under_the_config_transaction(monkeypatch):
-    """The existence check is not read-only, so it must stay transactional.
-
-    ``ConfigManager.load_characters`` migrates a legacy reserved-field schema
-    and saves it back, so an unlocked check can overwrite a concurrent
-    save/delete/rename with its own stale snapshot.  Holding the lock also
-    removes the delete-and-recreate window a name-only check cannot detect.
-    """
-    observed = {}
+async def test_language_preference_get_locks_migration_and_revalidation_only(monkeypatch):
+    """Loading may persist a migration. The HTTP wait must not monopolize the transaction."""
+    observed = {"loads": []}
 
     async def load_character(name):
-        observed.setdefault("locked_during_load", character_config_mutation_lock.locked())
+        observed["loads"].append(character_config_mutation_lock.locked())
         return SimpleNamespace(memory_dir="unused"), {"猫娘": {name: {}}}
 
     async def request_locale(_method, _name, *, language=None):
@@ -813,9 +807,308 @@ async def test_language_preference_get_runs_under_the_config_transaction(monkeyp
     payload = await preference_router.get_character_language_preference("Mimi")
 
     assert payload["language"] == "ja"
-    assert observed["locked_during_load"] is True
-    assert observed["locked_during_read"] is True
+    assert observed["loads"] == [True, True]
+    assert observed["locked_during_read"] is False
     assert character_config_mutation_lock.locked() is False
+
+
+@pytest.fixture
+def delayed_preference(monkeypatch, tmp_path):
+    """Hold the first memory reply while a competing transaction runs."""
+    state = SimpleNamespace(
+        manager=SimpleNamespace(memory_dir=tmp_path, app_docs_dir=tmp_path),
+        character={"_reserved": {"character_uid": "a" * 32}},
+        started=asyncio.Event(),
+        release=asyncio.Event(),
+        path=tmp_path / "Mimi" / "recent.json",
+        writes=[],
+        real_request=preference_router._request_memory_prompt_locale,
+        language="ja",
+        order=1,
+    )
+    state.path.parent.mkdir()
+
+    async def load(name):
+        assert character_config_mutation_lock.locked()
+        if not state.character:
+            raise LookupError("character removed")
+        return state.manager, {"猫娘": {name: state.character}}
+
+    async def request(method, name, *, language=None):
+        if method == "PUT":
+            assert character_config_mutation_lock.locked()
+            state.writes.append((name, language))
+            state.order += 1
+            state.language = language
+            return {"success": True, "changed": False, "language": language, "order": state.order}
+        reply = {"success": True, "language": state.language, "order": state.order}
+        if not state.started.is_set():
+            state.started.set()
+            await state.release.wait()
+        return reply
+
+    monkeypatch.setattr(preference_router, "_load_existing_character", load)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", request)
+    monkeypatch.setattr(preference_router, "aload_ui_language_override", lambda: _async_value("en"))
+    monkeypatch.setattr(preference_router, "get_session_manager", dict)
+    monkeypatch.setattr(preference_router, "_locale_reads", {})
+    yield state
+    assert not preference_router._locale_reads
+    assert not character_config_mutation_lock.locked()
+
+
+async def _start_read(state):
+    task = asyncio.create_task(preference_router.get_character_language_preference("Mimi"))
+    await asyncio.wait_for(state.started.wait(), timeout=2)
+    if character_config_mutation_lock.locked():
+        state.release.set()
+        await task
+        pytest.fail("a GET must not hold the character transaction while waiting for memory")
+    return task
+
+
+async def test_avatar_read_finishes_while_the_memory_server_is_stalled(monkeypatch, delayed_preference):
+    from main_routers.characters_router import chat_avatar
+
+    state = delayed_preference
+    state.manager.load_characters = lambda *, require_authoritative: {"猫娘": {"Mimi": state.character}}
+    monkeypatch.setattr(chat_avatar, "get_config_manager", lambda: state.manager)
+    task = await _start_read(state)
+    try:
+        response = await asyncio.wait_for(chat_avatar.get_chat_avatar("a" * 32), timeout=2)
+        assert response.status_code == 200
+        assert json.loads(response.body)["character_uid"] == "a" * 32
+        assert not task.done()
+    finally:
+        state.release.set()
+        await task
+
+
+@pytest.mark.parametrize("race", ["uid", "reused", "legacy", "malformed", "root", "delete", "ordinary-message"])
+async def test_preference_read_rechecks_the_original_identity(delayed_preference, race):
+    from utils import recent_file
+
+    state = delayed_preference
+    if race == "legacy":
+        state.character = {"name": "Mimi"}
+    elif race == "malformed":
+        state.character = {"_reserved": {"character_uid": "legacy-placeholder"}}
+    task = await _start_read(state)
+    async with character_config_mutation_lock:
+        if race == "uid":
+            state.character["_reserved"]["character_uid"] = "b" * 32
+        elif race == "reused":
+            recent_file.activate_recent_paths([state.path])
+        elif race == "root":
+            state.manager.memory_dir = state.path.parent / "other"
+        elif race == "delete":
+            state.character = None
+        elif race == "ordinary-message":
+            recent_file.write_recent_payload(state.path, [{"type": "human", "data": {"content": "fixture"}}])
+        # An absent or malformed UID cannot prove continuity across a transaction.
+    state.release.set()
+    response = await task
+    if race == "ordinary-message":
+        assert response["language"] == "ja"
+    elif race == "delete":
+        assert response.status_code == 404
+    else:
+        assert response.status_code == 409
+        assert json.loads(response.body)["error_code"] == "language_preference_superseded"
+
+
+@pytest.mark.parametrize("newer", ["identical", "different", "read", "unrelated"])
+async def test_preference_read_does_not_publish_an_obsolete_locale(delayed_preference, newer):
+    state = delayed_preference
+    task = await _start_read(state)
+    if newer == "read":
+        # A session outside this router has already published a higher order.
+        state.order += 1
+        state.language = "ko"
+        latest = await preference_router.get_character_language_preference("Mimi")
+        assert latest["language"] == "ko"
+        assert not state.writes
+    else:
+        name = "Other" if newer == "unrelated" else "Mimi"
+        language = "ko" if newer == "different" else "ja"
+        await preference_router.apply_character_language_preference(name, language)
+        assert state.writes == [(name, language)]
+    state.release.set()
+    result = await task
+    if newer == "unrelated":
+        assert result["language"] == "ja"
+    else:
+        assert result.status_code == 409
+        assert json.loads(result.body)["error_code"] == "language_preference_superseded"
+
+
+async def test_retiring_a_stale_read_does_not_evict_a_newer_batch(delayed_preference):
+    state = delayed_preference
+    old = await _start_read(state)
+    await preference_router.apply_character_language_preference("Mimi", "ja")
+    state.started.clear()
+    current = await _start_read(state)
+    state.release.set()
+    stale_response, accepted_response = await asyncio.gather(old, current)
+    assert stale_response.status_code == 409
+    assert accepted_response["language"] == "ja" and accepted_response["order"] == 2
+
+
+@pytest.mark.parametrize("legacy_uid", [None, "legacy-placeholder"])
+async def test_overlapping_legacy_reads_do_not_invalidate_each_other(delayed_preference, legacy_uid):
+    state = delayed_preference
+    state.character = {"_reserved": {"character_uid": legacy_uid}}
+    pending = await _start_read(state)
+    try:
+        second = await preference_router.get_character_language_preference("Mimi")
+    finally:
+        state.release.set()
+        first = await pending
+    assert first["language"] == second["language"] == "ja"
+
+
+async def test_preference_transactions_keep_existing_release_signals():
+    lock = character_config_mutation_lock
+    initial = lock.generation
+    roster = lock.roster_generation
+    async with lock.language_preference():
+        waiter = asyncio.create_task(lock.wait_for_release(initial))
+        await asyncio.sleep(0)
+        assert not waiter.done()
+    await asyncio.wait_for(waiter, 2)
+    assert lock.generation == initial + 1
+    assert lock.roster_generation == roster
+    async with lock:
+        pass
+    assert lock.generation == initial + 2
+    assert lock.roster_generation == roster + 1
+
+
+@pytest.mark.parametrize("other", ["GET", "PUT", "same-name-put"])
+@pytest.mark.parametrize("legacy_uid", [None, "broken"])
+async def test_legacy_read_only_rejects_competing_writes_to_the_same_card(
+    delayed_preference, legacy_uid, other,
+):
+    state = delayed_preference
+    state.character = {"_reserved": {"character_uid": legacy_uid}}
+    pending = await _start_read(state)
+    try:
+        if other == "GET":
+            second = await preference_router.get_character_language_preference("Another")
+            assert second["language"] == "ja"
+        else:
+            name = "Mimi" if other == "same-name-put" else "Another"
+            await preference_router.apply_character_language_preference(name, "ja")
+    finally:
+        state.release.set()
+        first = await pending
+    if other == "same-name-put":
+        assert first.status_code == 409
+    else:
+        assert first["language"] == "ja" and "character_uid" not in first
+
+
+async def test_new_legacy_read_cannot_revalidate_a_preceding_identity(delayed_preference):
+    state = delayed_preference
+    state.character = {"name": "Mimi"}
+    old = await _start_read(state)
+    try:
+        async with character_config_mutation_lock:
+            state.character = {"name": "Mimi"}
+            state.language = "es"
+        latest = await preference_router.get_character_language_preference("Mimi")
+    finally:
+        state.release.set()
+        response = await old
+    assert latest["language"] == "es"
+    assert response.status_code == 409
+    assert "language" not in json.loads(response.body)
+
+
+async def test_slow_ui_preference_lookup_cannot_publish_an_older_memory_snapshot(monkeypatch, delayed_preference):
+    state = delayed_preference
+    state.release.set()
+    ui_started, ui_ready = asyncio.Event(), asyncio.Event()
+
+    async def ui_language():
+        assert not character_config_mutation_lock.locked()
+        ui_started.set()
+        await ui_ready.wait()
+        return "en"
+
+    monkeypatch.setattr(preference_router, "aload_ui_language_override", ui_language)
+    task = asyncio.create_task(preference_router.get_character_language_preference("Mimi"))
+    await asyncio.wait_for(ui_started.wait(), timeout=2)
+    # The memory server also records new-dialog updates outside the main PUT.
+    state.language, state.order = "ko", 20
+    ui_ready.set()
+    response = await task
+    assert response["order"] == 20
+    assert response["language"] == response["effective_language"] == "ko"
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+async def test_same_name_subscription_rejects_held_memory_and_accepts_legacy_responses(
+    monkeypatch, delayed_preference, blocked,
+):
+    state = delayed_preference
+    old = await _start_read(state)
+    async with character_config_mutation_lock:
+        state.character = {"_reserved": {"character_uid": "b" * 32}}
+    state.release.set()
+    assert (await old).status_code == 409
+
+    response = (
+        _StubResponse(409, {"detail": {"error_code": "language_preference_superseded"}})
+        if blocked else _StubResponse(200, {"success": True, "language": None, "effective_language": "ko"})
+    )
+    _install_stub_client(monkeypatch, response)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", state.real_request)
+    current = await preference_router.get_character_language_preference("Mimi")
+    if blocked:
+        assert current.status_code == 409
+        detail = json.loads(current.body)
+        assert detail["error_code"] == "language_preference_superseded"
+        assert "language" not in detail and "effective_language" not in detail
+    else:
+        assert current["language"] is None
+        assert current["effective_language"] == "en"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_legacy_memory_replies_without_order_cannot_replace_a_newer_selection(delayed_preference, changed):
+    state = delayed_preference
+    state.order = None
+    old = await _start_read(state)
+    try:
+        if changed:
+            state.language = "es"
+        latest = await preference_router.get_character_language_preference("Mimi")
+    finally:
+        state.release.set()
+        response = await old
+    assert latest["language"] == state.language
+    if changed:
+        assert response.status_code == 409
+    else:
+        assert response["language"] == "ja"
+
+
+async def test_cancelled_preference_read_cannot_pin_an_identity(delayed_preference):
+    task = await _start_read(delayed_preference)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_remote_preference_failure_releases_the_reader(monkeypatch, delayed_preference):
+    async def unavailable(*args):
+        raise ConnectionError("service unavailable")
+
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", unavailable)
+    response = await preference_router.get_character_language_preference("Mimi")
+    assert response.status_code == 503
+
 
 
 async def test_missing_character_is_reported_as_404(monkeypatch):
