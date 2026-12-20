@@ -1033,15 +1033,23 @@ async def _reconcile_unknown_register(
                 **live_binding,
             }
             old = _plugin_tools.get(plugin_id, {}).get(name)
-            if role is None and old and live_binding:
-                # A lost global acknowledgement can hide per-role refusals.
-                # Keep one previous snapshot, never a chain. Main checks the
-                # effective role ledger again before every confirmed dispatch.
+            if role is None and old:
+                # A role that refused the global update can still call its
+                # previous registration. Keep only one generation. A legacy
+                # update needs the timeout, never a Live handler binding.
                 scopes = old.get("scopes", {None: old})
-                record["previous"] = {
-                    key: {k: v for k, v in value.items() if k != "previous"} if value else None
-                    for key, value in scopes.items()
-                }
+                previous = {}
+                for key, value in scopes.items():
+                    if not value:
+                        previous[key] = None
+                    elif live_binding:
+                        previous[key] = {k: v for k, v in value.items() if k != "previous"}
+                    else:
+                        previous[key] = {
+                            "registration_id": value.get("registration_id"),
+                            "timeout_seconds": value.get("timeout_seconds"),
+                        }
+                record["previous"] = previous
             _track_registration(plugin_id, name, role, record)
     return False
 

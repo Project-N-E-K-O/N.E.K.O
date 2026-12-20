@@ -276,25 +276,27 @@ async def test_live_registration_before_host_publication(monkeypatch, replacemen
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["sync_failed", "all_sync_failed", "refused", "lost"])
+@pytest.mark.parametrize("case", ["sync_failed", "all_sync_failed", "refused", "lost", "lost_legacy"])
 async def test_live_global_registration_preserves_actual_role_owners(monkeypatch, case):
     managers = {role: _Session(role) for role in ("A", "B")}
+    lost = case in ("lost", "lost_legacy")
+    handler = None if case == "lost_legacy" else "same-handler"
     async with _services(monkeypatch, managers) as host:
         async def register(number, timeout):
             await registry.register_remote_tool(
                 plugin_id="demo", name="save", description="test", parameters={},
-                timeout_seconds=timeout, registration_id=number, live_handler_id="same-handler",
+                timeout_seconds=timeout, registration_id=number, live_handler_id=handler,
             )
 
-        await register("first", 10)
-        if case in ("refused", "lost"):
+        await register("first", 90)
+        if case == "refused" or lost:
             managers["B"].session.supports_live_plugin_proposals = False
         else:
             managers["B"]._sync_tools_to_active_session = AsyncMock(side_effect=RuntimeError("sync failed"))
         if case == "all_sync_failed":
             managers["A"]._sync_tools_to_active_session = AsyncMock(side_effect=RuntimeError("sync failed"))
         old = managers["A"].tool_registry.get("save")
-        if case == "lost":
+        if lost:
             post = registry._post_register
 
             async def lose(*args, **kwargs):
@@ -303,7 +305,7 @@ async def test_live_global_registration_preserves_actual_role_owners(monkeypatch
 
             monkeypatch.setattr(registry, "_post_register", lose)
             monkeypatch.setattr(registry, "_remove_registration", AsyncMock(return_value=False))
-        if case in ("lost", "all_sync_failed"):
+        if lost or case == "all_sync_failed":
             with pytest.raises(registry.RemoteToolError):
                 await register("second", 20)
         else:
@@ -316,17 +318,23 @@ async def test_live_global_registration_preserves_actual_role_owners(monkeypatch
         for role in ("A", "B"):
             rebuilt = _Session(role)
             assert tool_router.replay_remote_tools(rebuilt, role) == ["save"]
-            registration = "first" if role == "B" and case in ("refused", "lost") else "second"
+            registration = "first" if role == "B" and (case == "refused" or lost) else "second"
+            expected = 90 if registration == "first" else 20
             assert rebuilt.tool_registry.get("save").metadata["registration_id"] == registration
             call = ToolCall(name="save", call_id=role, arguments={},
                             provider_meta={"live_confirmation": ("host-A", registration), "live_role": role})
+            host.trigger.reset_mock()
             result = await rebuilt.tool_registry.execute(call)
-            assert not result.is_error, result.error_message
-            assert host.trigger.await_args.args[2] == (10 if registration == "first" else 20)
+            if handler is None:
+                assert result.is_error
+                host.trigger.assert_not_called()
+            else:
+                assert not result.is_error, result.error_message
+                assert host.trigger.await_args.args[2] == expected
             ordinary = ToolCall(name="save", call_id="ordinary", arguments={})
             result = await rebuilt.tool_registry.execute(ordinary)
             assert not result.is_error, result.error_message
-            assert host.trigger.await_args.args[2] == (10 if registration == "first" else 20)
+            assert host.trigger.await_args.args[2] == expected
 
 
 @pytest.mark.asyncio
