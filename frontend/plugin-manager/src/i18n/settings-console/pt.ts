@@ -60,6 +60,7 @@ const messages: SettingsMessages = {
     exemptNone: 'Nenhum',
     exemptUnread: 'Não dá para ler a lista agora, então não é possível mudá-la',
     failed: 'Não foi salvo. Tente de novo',
+    sourceUnknown: 'Não foi salvo: ainda não se sabe de onde este plugin foi instalado. Reinicie o N.E.K.O e defina de novo',
   },
   usage: {
     limit: 'Limite de uso por tarefa',

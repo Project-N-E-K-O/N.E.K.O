@@ -101,6 +101,18 @@ describe('plugin pushes', () => {
     expect(part(view, ElSelect)['model-value']).toEqual(['diary', 'memo_reminder', 'gone'])
   })
 
+  it('says that a restart is needed for a plugin whose install source is not known yet', async () => {
+    api.changePushToolScope.mockRejectedValueOnce({
+      response: { status: 409, data: { detail: { code: 'PLUGIN_PERMISSION_SOURCE_UNKNOWN' } } },
+    })
+    const { root, view } = await mount()
+    part(view, ElSelect)['onUpdate:modelValue'](['memo_reminder', 'gone', 'diary'])
+    await flush()
+    const said = root.querySelector('[data-testid="pushes-error"]')?.textContent
+    expect(said).toContain(words.pushes.sourceUnknown)
+    expect(said).not.toContain(words.pushes.failed)
+  })
+
   it('goes on showing what it had when that cannot be read again either', async () => {
     api.changePushToolScope.mockRejectedValueOnce(new Error('no'))
     const { root, view } = await mount()

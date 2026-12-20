@@ -207,6 +207,9 @@ class _Records:
     # Its id was changed in the manifest: the records follow at the next start.
     (_Records(_entry("manual", plugin_id="chat_before")), True),
     (_Records(_entry("manual", plugin_id="chat_before", directory=".g/0123abcd/chat")), ".g/0123abcd/chat"),
+    # Copied into the plugin folder by hand, it is recorded at the next start.
+    (_Records(_entry("manual", plugin_id="other", directory="other")), True),
+    (_Records(), ".g/0123abcd/chat"),
     # Unregistered since the page was opened: two may claim the id, or the one record not say whose it is.
     (_Records(_entry(detail=_market("m-1")), _entry(detail=_market("m-2"))), False),
     (_Records(_entry(detail=_market("m-1"), plugin_id="")), False),
@@ -222,15 +225,17 @@ def test_a_yes_is_not_taken_while_the_install_source_cannot_be_told(installed, m
     assert setting.push_tool_scope()["exempt"] == ["memo_reminder"]
 
 
-@pytest.mark.parametrize("records, source", [
-    (_Records(), None),
-    (_Records(_entry(detail=_market("m-9"), plugin_id="other", directory="other")), None),
-    (_Records(_entry("manual")), PluginSource("manual")),
-    (_Records(_entry(detail=_market("m-1"))), _MARKET),
-    (_Records(_entry(detail=_market("m-1"), plugin_id="")), _MARKET),
+@pytest.mark.parametrize("records, registered, source", [
+    (_Records(_entry("manual")), True, PluginSource("manual")),
+    (_Records(_entry(detail=_market("m-1"))), True, _MARKET),
+    (_Records(_entry(detail=_market("m-1"), plugin_id="")), True, _MARKET),
+    # A workbench project is never recorded.
+    (_Records(), "../project", None),
 ])
-def test_a_yes_is_kept_for_the_source_or_for_none_when_there_is_none(installed, monkeypatch, tmp_path, records, source):
-    with _real_look_up(monkeypatch, tmp_path, records):
+def test_a_yes_is_kept_for_the_source_or_for_none_when_there_is_none(
+    installed, monkeypatch, tmp_path, records, registered, source,
+):
+    with _real_look_up(monkeypatch, tmp_path, records, registered):
         setting.set_exempt("chat", True)
     installed["chat"] = source
     assert setting.every_tool("chat")

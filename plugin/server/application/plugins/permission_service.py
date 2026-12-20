@@ -309,6 +309,8 @@ def _resolve_user_gen_source(
     for entry in user_entries:
         if normalize_rel_key(entry.directory_name) == target_rel_key:
             return _source_at_directory(entry, plugin_id, strict=strict)
+    if strict:
+        raise _SourceUnknown
     return None
 
 
@@ -323,16 +325,17 @@ def _resolve_source(
     """The source from ``snapshot`` (the one the cache entry is keyed by),
     never a later state of the manager; the current one when it is None.
 
-    ``strict`` raises ``_SourceUnknown`` for a record that is incomplete or
-    under another id and for a plugin whose directory is not known, instead of
-    answering as for a plugin without a record."""
+    ``strict`` raises ``_SourceUnknown`` for a record that is incomplete, under
+    another id or still to come, and for a plugin whose directory is not known,
+    instead of answering as for a plugin that has none (a workbench project)."""
     from plugin.server.application.install_source import InstallSourceError
 
     pinned = {"snapshot": snapshot} if snapshot is not None else {}
     directory = _plugin_directory(plugin_id, candidates)
     if directory is not None:
         catalog = _catalog_for_manager(manager)
-        if catalog.classify_path(directory) == "user_gen":
+        kind = catalog.classify_path(directory)
+        if kind == "user_gen":
             return _resolve_user_gen_source(
                 plugin_id,
                 directory,
@@ -351,7 +354,12 @@ def _resolve_source(
             raise _SourceUnknown from exc
         # The directory key is exact: a known directory without an entry must
         # not fall back to another root's entry with the same plugin_id.
-        return _source_at_directory(entry, plugin_id, strict=strict) if entry is not None else None
+        if entry is not None:
+            return _source_at_directory(entry, plugin_id, strict=strict)
+        if strict and kind in ("builtin", "user_legacy_flat"):
+            # Copied into the plugin folder by hand: recorded at the next start.
+            raise _SourceUnknown
+        return None
     if strict:
         # Unregistered just now, or its files are gone. The scan below passes
         # over a record whose plugin_id could not be read.
