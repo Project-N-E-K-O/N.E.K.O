@@ -3864,6 +3864,9 @@ export function init(): void {
             var ignoreComposerAttachments = options.ignoreComposerAttachments === true || isStickerPayload;
             var hasScreenshots = !ignoreComposerAttachments && getActiveScreenshotItems().length > 0;
             if (!text && !hasScreenshots && !hasExtraImages && !isStickerPayload) return false;
+            const checkImageTarget = !!text && options.source !== 'react-chat-window'
+                && !isStickerPayload && (hasScreenshots || hasExtraImages);
+            const imageTarget = checkImageTarget ? window.lanlan_config?.lanlan_name : undefined;
             if (isStickerPayload && isRealtimeVoiceBusy()) {
                 window.showStatusToast(
                     window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
@@ -4211,6 +4214,34 @@ export function init(): void {
                     var sentImageUrls: string[] = [];
                     var sendsTextFrame = !!text || isStickerPayload;
 
+                    // Finish the last asynchronous lookup before handing any image to
+                    // the socket. A reconnect may replace the connection while we wait.
+                    if (text && !isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
+                        try {
+                            await window.appChat.ensureUserDisplayName();
+                        } catch (nameError) {
+                            console.warn('[Chat] preload user display name failed:', nameError);
+                        }
+                        // 等用户名期间切换了角色（串门句会走到这里）：录音时角色的转写不再发出
+                        if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
+                                && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+                            updateReactOptimisticMessageStatus('failed');
+                            return false;
+                        }
+                    }
+
+                    const sendSocket = S.socket;
+                    if (checkImageTarget && (
+                        !sendSocket || sendSocket.readyState !== WebSocket.OPEN
+                        || imageTarget !== window.lanlan_config?.lanlan_name
+                        || window.nekoVisitChat?.isActive?.()
+                        || isTheaterOwningChat() || isOrdinaryChatBlockedByTheater()
+                    )) {
+                        forgetRefusedSubmission();
+                        updateReactOptimisticMessageStatus('failed');
+                        return false;
+                    }
+
                     // Send screenshots first
                     if (hasScreenshots) {
                         var screenshotItems = getActiveScreenshotItems();
@@ -4234,7 +4265,7 @@ export function init(): void {
                                     if (storedPos) {
                                         try { msg.avatar_position = JSON.parse(storedPos); } catch (e) { /* ignore */ }
                                     }
-                                    S.socket.send(JSON.stringify(msg));
+                                    sendSocket.send(JSON.stringify(msg));
                                 }
                             }
 
@@ -4276,7 +4307,7 @@ export function init(): void {
                             if (messageSource) {
                                 extraMessage.source = messageSource;
                             }
-                            S.socket.send(JSON.stringify(extraMessage));
+                            sendSocket.send(JSON.stringify(extraMessage));
                         }
 
                         sentUserContent = true;
@@ -4301,20 +4332,6 @@ export function init(): void {
                             }
                             return false;
                         }
-                        if (text && !isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
-                            try {
-                                await window.appChat.ensureUserDisplayName();
-                            } catch (nameError) {
-                                console.warn('[Chat] preload user display name failed:', nameError);
-                            }
-                            // 等用户名期间切换了角色（串门句会走到这里）：录音时角色的转写不再发出
-                            if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
-                                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
-                                updateReactOptimisticMessageStatus('failed');
-                                return false;
-                            }
-                        }
-
                         var textMessage: B.TextMessage = {
                             action: 'stream_data',
                             data: text,
@@ -4342,7 +4359,7 @@ export function init(): void {
                                 textMessage.visit_id = options.visitId;
                             }
                         }
-                        S.socket.send(JSON.stringify(textMessage));
+                        sendSocket.send(JSON.stringify(textMessage));
 
                         if (text) {
                             if (!options.preserveInputValue && textInputBox) {

@@ -259,6 +259,7 @@ _greeting_tasks: dict[str, asyncio.Task] = {}
 _SESSION_INPUT_TYPES = frozenset({"audio", "screen", "camera", "text", "avatar_drop_image", "user_image"})
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
 _ORDERED_STREAM_INPUT_TYPES = frozenset({"audio", "avatar_drop_image", "user_image"})
+_MAX_UNCAPTIONED_REQUESTS = 64
 _CAT_GREETING_MAX_DURATION_SECONDS = 7 * 24 * 3600
 _CAT_GREETING_TIERS = frozenset({"cat1", "cat2", "cat3"})
 _CAT_GREETING_EPISODE_KINDS = frozenset({"rest_after_activity", "rested", "activity"})
@@ -798,6 +799,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         return
     
     this_session_id = uuid.uuid4()
+    # A socket can close between the image and caption. Once the caption
+    # arrives, Core or the pairing guide owns cleanup, even after handover.
+    awaiting_caption: dict[str, None] = {}
 
     def _depart_viewing() -> None:
         # A natural invitation can exist before the optional viewer is loaded.
@@ -1776,6 +1780,18 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
                         continue
+                if input_type == "text":
+                    awaiting_caption.pop(message.get("_attachment_request_id"), None)
+                elif input_type in {"user_image", "avatar_drop_image", "screen", "camera"}:
+                    key = message.get("_attachment_request_id")
+                    live = input_type in {"screen", "camera"} and message.get("live_share") is True
+                    if key and not live and message.get("input_kind") != "image_only":
+                        awaiting_caption[key] = None
+                        # Bound tracking even when a sender never submits captions.
+                        if len(awaiting_caption) > _MAX_UNCAPTIONED_REQUESTS:
+                            oldest = next(iter(awaiting_caption))
+                            del awaiting_caption[oldest]
+                            stream_mgr.discard_text_attachments(oldest)
                 if (input_type == "text" and isinstance(message.get("data"), str)
                         and message["data"].strip() == "/neko watch"):
                     from .browser_viewing import browser_host
@@ -2205,6 +2221,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # Synchronous, before any await: no frame is copied to this socket and
         # no handover picks it once it is closing.
         _terminal_departure = _terminals.depart(_terminal)
+        if awaiting_caption:
+            discard = getattr(session_manager.get(lanlan_name), "discard_text_attachments", None)
+            if callable(discard):
+                for key in awaiting_caption:
+                    discard(key)
         _depart_viewing()
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None

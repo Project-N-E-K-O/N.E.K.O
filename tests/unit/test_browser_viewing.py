@@ -789,6 +789,63 @@ async def _watch_chat(monkeypatch, tmp_path, *, already_paired=False):
     return session, manager, sender, sender_task, reader, reader_task
 
 
+@pytest.mark.parametrize("phase", ["staged", "starting", "accepted", "image_only"])
+async def test_disconnected_sender_releases_only_uncaptioned_attachments(monkeypatch, tmp_path, phase):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _turn_ends
+    from tests.unit.test_terminal_control import _close, _hand_over
+
+    session, manager, old, old_task, new, new_task = await _watch_chat(monkeypatch, tmp_path)
+    monkeypatch.setattr(terminal_control, "REPLY_START_GRACE_S", 0.01)
+    image = dict(action="stream_data", input_type="user_image", request_id="same")
+    caption = dict(action="stream_data", input_type="text", source="react-chat-window", request_id="same")
+    buffered = phase in ("starting", "accepted")
+    try:
+        if buffered:
+            manager.session_ready = False
+            manager._starting_session_count = 1
+        old.push({**image, "data": _png_b64(16, 16)})
+        if phase == "accepted":
+            session.script.append([_text("ok"), _text("", "stop")])
+            old.push({**caption, "data": "first"})
+            await until(lambda: any(item["input_type"] == "text" for item in manager.pending_input_data))
+        if phase == "image_only":
+            old.push({**image, "input_kind": "image_only", "request_id": "standalone", "data": _png_b64(32, 32)})
+        old.push({"action": "ping"})
+        await until(lambda: {"type": "pong"} in old.frames())
+        if buffered:
+            # Startup has acknowledged readiness but the scheduled replay has not run.
+            manager._starting_session_count = 0
+            manager.session_ready = True
+            manager._pending_input_flush_scheduled = object()
+        await _hand_over(old, new)
+        new.push({**image, "data": _png_b64(24, 24)})
+        new.push({"action": "ping"})
+        await until(lambda: {"type": "pong"} in new.frames())
+        await _close((old, old_task))
+        assert manager.websocket is new
+        if buffered:
+            manager._pending_input_flush_scheduled = None
+            await manager._flush_pending_input_data()
+        # Check before any new caption can consume or hide a stale entry.
+        expected = [(32, 32), (24, 24)] if phase == "image_only" else [(24, 24)]
+        assert [_decode(data).size for data in session._pending_images] == expected
+        if phase == "accepted":
+            assert [_decode(data).size for data in _attached_b64(session.requests)] == [(16, 16)]
+        else:
+            assert not session.requests
+        if phase == "image_only":
+            return  # The other terminal should not submit the standalone photo.
+        previous = len(session.requests)
+        new.push({**caption, "data": "describe"})
+        await until(lambda: len(_turn_ends(manager)) == previous + 1)
+        assert [_decode(data).size for data in _attached_b64(session.requests[-1:])] == [(24, 24)]
+        assert not session.has_pending_images()
+    finally:
+        await _close((old, old_task), (new, new_task))
+        terminal_control.reset_for_tests()
+
+
 def _pause_pairing_status(monkeypatch):
     checking, resume = asyncio.Event(), asyncio.Event()
     control = browser.PairingBook.control
@@ -922,9 +979,14 @@ async def test_watch_guidance_retires_only_its_own_photos(monkeypatch, tmp_path,
                 manager.session_ready = True
                 await manager._flush_pending_input_data()
             assert not session.requests
-        assert len(session._pending_images) == 1 and session._pending_images[0] == other
-        assert len(manager._request_staged_images) == 1
-        assert manager._request_staged_images[0][1] is session._pending_images[0]
+        if case in ("cancel_notice", "cancel_lookup"):
+            # Disconnect also releases the sender's other photo, which never got a caption.
+            assert not session.has_pending_images()
+            assert not manager._request_staged_images
+        else:
+            assert len(session._pending_images) == 1 and session._pending_images[0] == other
+            assert len(manager._request_staged_images) == 1
+            assert manager._request_staged_images[0][1] is session._pending_images[0]
     finally:
         await _close((reader, reader_task))
         if not sender_task.cancelled():
