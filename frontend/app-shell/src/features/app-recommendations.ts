@@ -964,7 +964,10 @@ export function init(): void {
         offer: offerContent,
         captureOfferContext() {
             const epoch = lifecycleEpoch, character = currentCharacter();
-            return () => !disposed && epoch === lifecycleEpoch && character === currentCharacter();
+            const stopEpoch = musicStopEpoch;
+            // A stop can arrive before the response creates a card or countdown.
+            return kind => !disposed && epoch === lifecycleEpoch && character === currentCharacter()
+                && (kind !== 'music' || stopEpoch === musicStopEpoch);
         }
     };
     observePageConfig();

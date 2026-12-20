@@ -2112,7 +2112,7 @@ export function init(): void {
                             window.nekoRecommendations!.offer(item, result.turn_id);
                         });
                     }
-                    if (canOfferRecommendations() && (!musicAction || musicAction.current())
+                    if (canOfferRecommendations('music') && (!musicAction || musicAction.current())
                         && (result.source_mode === 'music' || result.source_mode === 'both')) {
                         var normalizedLinks = (result.source_links || []).filter(Boolean);
                         var musicLinks = normalizedLinks.filter(function (link) {

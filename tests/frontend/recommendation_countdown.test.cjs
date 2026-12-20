@@ -10,7 +10,7 @@ const source = flatDomainScript('static/app/app-recommendations.js');
 const id = '19f3bbca-a275-43d4-923d-1b2ceee91943';
 const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
 
-function surface(t, hub = new Set(), server = new Map()) {
+function surface(t, hub = new Set(), server = new Map(), { deferOffer = false } = {}) {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window, messages = new Map(), timers = new Map(), calls = [], plays = [], cardChoices = [];
     let now = 100000, next = 0, hidden = false, failing = false, cardChoiceStatus = 200;
@@ -49,14 +49,15 @@ function surface(t, hub = new Set(), server = new Map()) {
     w.dispatchMusicPlayDetailed = async (track, options) => { plays.push({ track, options }); return { ok: true }; };
     hub.add(w);
     w.eval(source);
-    w.nekoMusicRecommendations.offer({ id, state: 'pending', expires_at: 1900,
+    const offer = () => w.nekoMusicRecommendations.offer({ id, state: 'pending', expires_at: 1900,
         track: { name: 'Song', artist: 'Artist', url: 'https://example.com/song.mp3', cover: '' } });
+    if (!deferOffer) offer();
     const message = () => messages.values().next().value;
     const action = (name, kind) => w.dispatchEvent(new w.CustomEvent('react-chat-window:action', {
         detail: { message: message(), action: { action: name, payload: { recommendationId: id, kind } } }
     }));
     t.after(() => { w.dispatchEvent(new w.Event('pagehide')); hub.delete(w); timers.clear(); w.close(); });
-    return { w, calls, plays, timers, message, cardChoices,
+    return { w, calls, plays, timers, message, cardChoices, offer,
         show: () => action('music_recommendation_shown'),
         choose: kind => action('music_recommendation_decision', kind),
         fail: value => { failing = value; },
@@ -256,6 +257,25 @@ test('a rejected card choice report is sent again on the next click', async t =>
     assert.deepEqual(s.cardChoices.map(choice => choice.decision), ['skipped', 'skipped']);
     s.choose('skipped'); await settle();
     assert.equal(s.cardChoices.length, 2, 'a delivered report is not repeated');
+});
+
+test('stop retires in-flight music offers only, without blocking the next request', async t => {
+    const s = surface(t, undefined, undefined, { deferOffer: true });
+    const oldRequest = s.w.nekoRecommendations.captureOfferContext();
+    s.w.dispatchEvent(new s.w.Event('neko:music-stop'));
+
+    // The response can still carry a non-music recommendation.
+    assert.equal(oldRequest(), true);
+    if (oldRequest('music')) { s.offer(); s.show(); }
+    await s.advance(10001);
+    assert.equal(s.plays.length, 0);
+    assert.equal(s.message(), undefined);
+
+    const freshRequest = s.w.nekoRecommendations.captureOfferContext();
+    assert.equal(freshRequest('music'), true);
+    s.offer(); s.show();
+    await s.advance(10001);
+    assert.equal(s.plays.length, 1);
 });
 
 for (const signal of ['neko:action-invalidated', 'neko:music-stop']) {
