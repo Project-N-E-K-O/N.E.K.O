@@ -27,6 +27,8 @@ class LiveJudgment:
         self.request = None
         self._latest_request = None
         self._tool_result = None
+        capture = getattr(live.client, "capture_live_plugin", None)
+        self.plugin = capture() if callable(capture) else None
         self.read_lock = asyncio.Lock()
         self._last_fact = None
         self._waiting_lookup = None
@@ -175,6 +177,8 @@ class LiveJudgment:
             await self.read()
         elif route in ("memory", "knowledge", "progress"):
             await self._read_tool(route)
+        elif route == "plugin" and self.plugin is not None:
+            await self.plugin(self.text, self.current)
         elif route == "task":
             # A prediction is never permission or an execution receipt.
             await self._submit('{"task_requested":true,"action_confirmed":false}')

@@ -882,6 +882,10 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
     refused_live = {
         mgr.lanlan_name for mgr in targets
         if getattr(getattr(mgr, "session", None), "_is_openai_live", False) is True
+        and not (
+            getattr(mgr.session, "supports_live_plugin_proposals", False) is True
+            and _is_plugin_source(req.source) and not req.reply_tail
+        )
     }
     if refused_live:
         targets = [mgr for mgr in targets if mgr.lanlan_name not in refused_live]

@@ -37,10 +37,13 @@ def bind_live_intent(host, session):
         if not current() or not native_decision_usable(config, SITE_TURN_CHECK):
             return None
         # Never fall back to chat, switch providers or pass a conversation history.
+        criteria = OPTIONS
+        if getattr(getattr(connection, "judgment", None), "plugin", None) is not None:
+            criteria = {**OPTIONS, "plugin": "明确请求使用已安装的插件或其功能，非一般委托。"}
         answers = await ask_site_questions(
             SITE_TURN_CHECK,
             state=text,
-            questions={"route": ChoiceQuestion(instructions=INSTRUCTIONS, criteria=OPTIONS)},
+            questions={"route": ChoiceQuestion(instructions=INSTRUCTIONS, criteria=criteria)},
             chat_config=None,
             decision_config=config,
             config_manager=manager,
