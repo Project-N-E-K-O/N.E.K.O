@@ -5,7 +5,7 @@ import type { PublishPageId } from '@/components/authoring/publishFlow'
 export const zhPages: Record<PublishPageId, PageGuide> = {
   toolchain: {
     summary:
-      '发布之前，先确认这台电脑装好了需要的工具，并且有一个 GitHub 账号。这一页只做检查，不会修改任何东西。全部变成"已就绪"后，点右下角「下一步」。',
+      '发布之前，先确认这台电脑装好了需要的工具，并且有一个 GitHub 账号。这一页不会改动你的插件。桌面版第一次用时，点本页下方的「准备插件工具」，等它下载完。全部变成"已就绪"后，点右下角「下一步」。',
     sections: [
       {
         title: '整个发布流程是什么样的？',
@@ -19,8 +19,7 @@ export const zhPages: Record<PublishPageId, PageGuide> = {
         steps: [
           'Git：记录和上传代码。',
           'Git 用户名和邮箱：每次提交都要署名。',
-          'uv：运行和 Market 一样的代码检查。',
-          'N.E.K.O 源码版：检查和发布由它在后台执行。',
+          '插件工具：运行和 Market 一样的检查，也负责发布。桌面版点「准备插件工具」就会自动下载，不用自己装 uv，也不用下载 N.E.K.O 源码。只有从源码运行 N.E.K.O 时，才要自己装 uv。',
         ],
       },
       {
@@ -81,11 +80,11 @@ export const zhPages: Record<PublishPageId, PageGuide> = {
           '"有未提交的改动"：说明有文件改过但没提交，按上面三步操作。若某些文件不该上传（如临时文件、密钥），把它们写进 .gitignore 文件。',
           '"HEAD 还没推送"：已提交但没上传，运行本步骤提示里给出的推送命令。',
           '"分支没有上游"：第一次上传要用 git push -u origin HEAD。',
-          '"release.yml 不是最新"：在 N.E.K.O 源码目录运行下面的命令，然后提交并上传。',
+          '"标准 GitHub Actions 文件需要更新"：点本页的「预览工作流更新」，再点「应用工作流更新」，然后提交并上传。',
           '"仓库不是公开的"：打开 GitHub 仓库页面 → Settings → 最下方 Danger Zone → Change visibility → Public。',
         ],
         commands: [
-          { label: '更新 release.yml', command: 'uv run neko-plugin setup-repo {dirArg} --upgrade-github-actions', note: 'dirArg' },
+          { label: '从源码运行 N.E.K.O 时，也可以在源码目录用命令更新', command: 'uv run neko-plugin setup-repo {dirArg} --upgrade-github-actions', note: 'dirArg' },
         ],
       },
     ],
@@ -105,7 +104,7 @@ export const zhPages: Record<PublishPageId, PageGuide> = {
         title: '检查没通过怎么办？',
         steps: [
           '展开标着"未通过"的那一项，看里面的输出。通常最后几行会说明是哪个文件、哪一行出了问题。',
-          '"代码检查"未通过：多数是导入顺序或未使用的变量，可以在插件目录运行 uvx ruff==0.12.4 check --fix . 自动修复一部分。',
+          '"代码检查"未通过：多数是导入顺序或未使用的变量，可以在插件目录运行 uvx ruff==0.12.4 check --fix . 自动修复一部分（这条命令需要电脑上装了 uv）。',
           '"依赖同步"未通过：检查 pyproject.toml 里声明的依赖名字和版本是否写对。',
           '"发布检查"未通过：多为测试失败或插件信息不完整，按输出提示修改。',
           '修好后提交并上传，GitHub 会自动重新检查；回到这里点「刷新状态」查看结果。',
