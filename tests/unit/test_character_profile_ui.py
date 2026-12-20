@@ -1055,6 +1055,53 @@ def test_manager_dialog_removes_its_keydown_listener_on_every_close(card_assist_
         assert page.evaluate("keyHandlers.size") == 0, action
 
 
+@pytest.mark.parametrize("order", ["preview_first", "delete_first", "other_selected", "delete_failed"])
+def test_cloud_delete_with_pending_preview(order):
+    run_script(r"""
+        (async()=>{
+            const order=ORDER, other='b'.repeat(32), tick=()=>new Promise(resolve=>setImmediate(resolve));
+            let resolvePreview, finishDelete, rejectDelete, reads=0;
+            response=(path,init)=>{
+                if(path.endsWith('/characters'))return {characters:[
+                    {characterSyncId:uid,displayName:'First'}, {characterSyncId:other,displayName:'Other'}]};
+                if(init?.method==='DELETE')return new Promise((resolve,reject)=>{finishDelete=resolve;rejectDelete=reject;});
+                if(path.endsWith(other+'/profile'))return {profile:null};
+                if(path.endsWith(uid+'/profile') && ++reads===2)return new Promise(resolve=>resolvePreview=resolve);
+                return {profile,revision:3,profileHash:'e'.repeat(64)};
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel=body.children[0], choose=button(panel,'First');
+            const del=()=>flatten(panel).find(n=>n.dataset.cloudAction==='delete');
+            const create=()=>button(panel,'chatSync.cloudCreate');
+            await choose.events.click();
+            const next=choose.events.click();await tick();
+            const deleting=del().events.click();await tick();
+            const prompt=body.children.find(n=>n.id==='character-profile-sync-prompt');
+            await button(prompt,'chatSync.cloudDeleteConfirmAction').events.click();await tick();
+            if(order==='preview_first'||order==='delete_failed'){
+                resolvePreview({profile});await next;
+                assert(del().disabled && create().disabled && choose.disabled);
+                await create().events.click();await del().events.click();
+                assert(!calls.some(c=>c.path.endsWith('/import')));
+            }
+            if(order==='delete_failed'){
+                rejectDelete(new Error('failed'));await deleting;
+                assert(!del().disabled && !create().disabled && !choose.disabled);
+                return;
+            }
+            if(order==='other_selected')await button(panel,'Other').events.click();
+            finishDelete({deleted:true});await deleting;
+            if(order!=='preview_first'){resolvePreview({profile});await next;}
+            assert(!button(panel,'First'));
+            assert.equal(calls.filter(c=>c.init?.method==='DELETE').length,1);
+            if(order==='other_selected'){
+                assert(del() && !del().disabled && !create());
+                assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudProfileEmpty'));
+            }else assert(!panel.querySelector('[data-profile-preview]'));
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """.replace("ORDER", json.dumps(order)))
+
+
 def test_cloud_role_delete_requires_second_confirmation_and_removes_role_on_success():
     """Deleting a cloud role requires explicit confirmation and removes the deleted item from the dialog."""
     run_script(r"""

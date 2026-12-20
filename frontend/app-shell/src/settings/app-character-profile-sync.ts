@@ -212,20 +212,27 @@ export function init(): void {
         try {
             var roles = await api<CloudRolesResponse>('/cloud/characters');
             state.textContent = roles.characters.length ? '' : text('cloudEmpty');
-            // An import can finish after this dialog has replaced its preview.
+            // Requests may complete after the user replaces the preview.
+            let previewRequest = 0;
             let refreshPreview: (uid: string) => void;
             roles.characters.forEach(function (role) {
                 let importing = false;
                 let imported = false;
+                let deleting = false;
+                let removed = false;
+                let loading = false;
                 var choose = document.createElement('button'); choose.type = 'button';
                 choose.textContent = role.locallyDeleted ? text('cloudRoleLocallyDeleted', {name: role.displayName}) : role.displayName;
                 choose.className = 'chat-sync-button nk-btn nk-btn--secondary';
                 choose.addEventListener('click', async function () {
+                    if (loading || deleting || removed || dialog !== panel) return;
+                    const request = ++previewRequest;
+                    loading = true;
                     choose.disabled = true;
                     try {
                         var head = await api<CloudRevision>('/cloud/characters/' + role.characterSyncId + '/profile');
                         // A closed dialog cannot issue a late import or delete request.
-                        if (dialog !== panel) return;
+                        if (dialog !== panel || removed || request !== previewRequest) return;
                         var old = panel.querySelector('[data-profile-preview]'); if (old) old.remove();
                         var section = document.createElement('section'); section.dataset.profilePreview = 'true'; panel.insertBefore(section, actions);
                         let localDeletedHint: HTMLParagraphElement | undefined;
@@ -247,22 +254,22 @@ export function init(): void {
                         previewActions.className = 'chat-sync-preview-actions';
                         section.appendChild(previewActions);
                         let create: HTMLButtonElement | null = null;
-                        let deleting = false;
                         var del = document.createElement('button'); del.type = 'button';
                         del.textContent = text('cloudDeleteRole');
                         del.dataset.cloudAction = 'delete';
                         del.className = 'chat-sync-button nk-btn nk-btn--danger';
                         refreshPreview = uid => {
                             if (uid !== role.characterSyncId) return;
+                            if (removed) { section.remove(); return; }
                             if (!role.locallyDeleted) localDeletedHint?.remove();
-                            del.disabled = importing || Boolean(role.boundLocally);
-                            if (create) create.disabled = importing || imported;
+                            del.disabled = deleting || importing || Boolean(role.boundLocally);
+                            if (create) create.disabled = deleting || importing || imported;
                         };
                         if (head.profile) {
                             create = document.createElement('button'); create.type = 'button'; create.textContent = text('cloudCreate');
                             create.className = 'chat-sync-button nk-btn nk-btn--primary';
                             create.addEventListener('click', async function () {
-                                if (deleting || importing || imported || !create) return;
+                                if (dialog !== panel || removed || deleting || importing || imported || !create) return;
                                 importing = true;
                                 refreshPreview(role.characterSyncId);
                                 try {
@@ -288,8 +295,10 @@ export function init(): void {
                         }
                         refreshPreview(role.characterSyncId);
                         del.addEventListener('click', async function () {
-                            if (deleting || importing || role.boundLocally) return;
+                            if (dialog !== panel || removed || deleting || importing || role.boundLocally) return;
                             deleting = true;
+                            choose.disabled = true;
+                            refreshPreview(role.characterSyncId);
                             try {
                                 var confirmed = await promptProfile(
                                     text('cloudDeleteConfirmMessage', {name: role.displayName}),
@@ -297,14 +306,11 @@ export function init(): void {
                                     {titleKey: 'cloudDeleteConfirmTitle', confirmText: text('cloudDeleteConfirmAction'), danger: true}
                                 );
                                 if (!confirmed || dialog !== panel) return;
-                                del.disabled = true;
-                                if (create) create.disabled = true;
-                                choose.disabled = true;
                                 state.textContent = text('working');
                                 await api('/cloud/characters/' + role.characterSyncId, undefined, 'DELETE');
                                 if (dialog !== panel) return;
+                                removed = true;
                                 choose.remove();
-                                section.remove();
                                 state.textContent = text('cloudDeleted', {name: role.displayName});
                             } catch (error) {
                                 var code = (error as { message?: unknown } | null)?.message;
@@ -317,10 +323,11 @@ export function init(): void {
                                     state.textContent = window.nekoChatSync && typeof window.nekoChatSync.describeError === 'function'
                                         ? window.nekoChatSync.describeError(error) : text('cloudDeleteFailed');
                                 }
-                                del.disabled = Boolean(role.boundLocally);
-                                if (create) create.disabled = false;
-                                choose.disabled = false;
-                            } finally { deleting = false; }
+                            } finally {
+                                deleting = false;
+                                choose.disabled = loading || removed;
+                                refreshPreview(role.characterSyncId);
+                            }
                         });
                         previewActions.appendChild(del);
                         if (role.boundLocally) {
@@ -329,8 +336,14 @@ export function init(): void {
                             boundHint.textContent = text('cloudDeleteBoundForbidden');
                             section.appendChild(boundHint);
                         }
-                    } catch (_) { state.textContent = text('profileSaveFailed'); }
-                    finally { choose.disabled = false; }
+                    } catch (_) {
+                        if (dialog === panel && !removed && !deleting && request === previewRequest) {
+                            state.textContent = text('profileSaveFailed');
+                        }
+                    } finally {
+                        loading = false;
+                        choose.disabled = deleting || removed;
+                    }
                 });
                 rolesList.appendChild(choose);
             });

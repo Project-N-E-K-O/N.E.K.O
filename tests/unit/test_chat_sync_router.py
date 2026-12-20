@@ -422,6 +422,26 @@ def test_retired_recent_display_does_not_read_chat_history(local_client):
     assert runtime.calls == []
 
 
+@pytest.mark.parametrize("failure", ["missing", "corrupt"])
+def test_cloud_directory_rejects_fallback_or_corrupt_roster(local_client, monkeypatch, failure):
+    client, runtime = local_client
+    runtime.profiles = SimpleNamespace(cloud_roles=AsyncMock(return_value={
+        "characters": [{"characterSyncId": UID, "displayName": "Cloud"}],
+    }))
+
+    async def characters(*, require_authoritative=False, allow_missing_default=True):
+        if not require_authoritative or allow_missing_default:
+            return {"猫娘": {}}
+        if failure == "missing":
+            raise FileNotFoundError("missing roster")
+        return {"猫娘": {"Synthetic": {"_reserved": {"character_uid": "bad"}}}}
+
+    monkeypatch.setattr(routes, "get_config_manager", lambda: SimpleNamespace(aload_characters=characters))
+    response = client.get("/api/chat-sync/cloud/characters")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "chat_sync_unavailable"}
+
+
 def test_cloud_characters_does_not_report_unknown_binding_as_unbound(local_client):
     client, runtime = local_client
     runtime.profiles = SimpleNamespace(cloud_roles=AsyncMock(return_value={

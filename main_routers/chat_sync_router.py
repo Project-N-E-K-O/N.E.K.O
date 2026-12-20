@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
 
+from services.chat_sync.profile_sync import aload_authoritative_characters
 from services.chat_sync.runtime import get_desktop_chat_sync_runtime
 from services.chat_sync.writer import WriterQuarantined
 from utils.config_manager import get_config_manager
@@ -246,7 +247,8 @@ async def cloud_characters(runtime: Runtime):
     if not roles:
         return result
     try:
-        local_uids = {item["characterSyncId"] for item in await _characters()}
+        roster = await aload_authoritative_characters(get_config_manager())
+        local_uids = {get_character_uid(profile) for profile in roster["猫娘"].values()}
         bindings_by_uid = {item["character_uid"]: item for item in await asyncio.to_thread(runtime.state.bindings)}
     except (ValueError, OSError, sqlite3.Error):
         raise _error(ValueError("chat_sync_unavailable")) from None

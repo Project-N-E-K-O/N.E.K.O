@@ -253,6 +253,17 @@ class DesktopSyncState:
                 WHEN OLD.delete_cleanup_pending != 0 AND NEW.enabled != 0
                 BEGIN SELECT RAISE(IGNORE); END
             """)
+            # A legacy build may activate and then pause before this build
+            # reopens the database. Clear the tombstone at activation time.
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS clear_legacy_activation_tombstone
+                AFTER UPDATE OF enabled ON sync_bindings
+                WHEN NEW.enabled=1 AND NEW.activation_state='confirmed' AND NEW.binding_id IS NOT NULL
+                     AND NEW.local_deleted_at IS NOT NULL AND NEW.delete_cleanup_pending=0
+                BEGIN
+                    UPDATE sync_bindings SET local_deleted_at=NULL WHERE character_uid=NEW.character_uid;
+                END
+            """)
             conn.execute("INSERT OR IGNORE INTO sync_settings VALUES (1, ?, NULL)", (uuid4().hex,))
             conn.execute("UPDATE sync_settings SET service_url=?2 WHERE service_url=?1", _OFFICIAL_DOMAIN_MOVE)
             conn.commit()
@@ -1187,8 +1198,11 @@ class DesktopChatSyncRuntime:
         with closing(store_connection(directory / "sources.sqlite3")) as conn, conn:
             conn.execute("DELETE FROM source_history_members WHERE task_id IN "
                          "(SELECT task_id FROM source_history_tasks WHERE uid=?)", (uid,))
-            for table in ("source_history_tasks", "source_unbound"):
-                conn.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
+            conn.execute("DELETE FROM source_history_tasks WHERE uid=?", (uid,))
+            # Legacy unsent deletion IDs have no owner yet. Keep only their
+            # erased markers for stage_authority; full retirement purges them.
+            conn.execute("DELETE FROM source_unbound WHERE uid=? AND NOT (deleted=1 AND deletion_pending=1)", (uid,))
+            conn.execute("UPDATE source_unbound SET original=NULL WHERE uid=? AND original IS NOT NULL", (uid,))
         if self.recent_memory is not None:
             with closing(self.state._connect()) as conn, conn:
                 for table in ("recent_memory_state", "recent_memory_preferences", "recent_memory_apply"):

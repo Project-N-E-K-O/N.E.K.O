@@ -801,6 +801,41 @@ async def test_confirmed_cleanup_backs_off_before_identity_and_never_replays_del
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cloud_purge", [False, True])
+async def test_legacy_unbound_deletion_survives_local_cleanup_until_recovery_or_cloud_purge(tmp_path, config, cloud_purge):
+    from services.chat_sync.ledger import ChatOriginal
+    from services.chat_sync.source import ChatOriginalSource
+
+    runtime, _, _ = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        path = runtime.state.path.parent / "sources.sqlite3"
+        source = ChatOriginalSource(path)
+        pending, sent, live = ("1" * 32, "2" * 32, "3" * 32)
+        for message_id in (pending, sent, live):
+            source.commit_unbound(UID, message_id, ChatOriginal("user", "synthetic"))
+        with closing(store_connection(path)) as conn, conn:
+            conn.execute("UPDATE source_unbound SET deleted=1, deletion_pending=(record_id=?) WHERE record_id!=?",
+                         (pending, live))
+        config.data["猫娘"].pop("Synthetic")
+        assert await runtime.on_character_deleted(UID)
+        with closing(store_connection(path)) as conn:
+            assert conn.execute("SELECT record_id,original FROM source_unbound WHERE uid=?", (UID,)).fetchall() == [
+                (pending, None)
+            ]
+        if cloud_purge:
+            await runtime.profiles.delete_cloud_role(UID)
+        runtime.prepare_writer_recovery()
+        with closing(store_connection(path)) as conn:
+            rows = conn.execute("SELECT owner,message_id FROM source_recovery_delete_ids WHERE uid=?", (UID,)).fetchall()
+            assert rows == ([] if cloud_purge else [(None, pending)])
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_confirmed_unbound_delete_resumes_only_local_cleanup_for_matching_owner(tmp_path, config):
     runtime, service, session = setup_runtime(tmp_path, CloudDeleteService())
     runtime.profiles.adapter = DesktopProfileAdapter(config)
@@ -1234,17 +1269,24 @@ def test_pending_cleanup_invalidates_pre_delete_activation_of_paused_binding(tmp
     assert state.activate(state.prepare_binding(DOMAIN), "d" * 32)["enabled"]
 
 
-def test_legacy_reactivation_clears_stale_tombstone_on_upgrade(tmp_path):
+@pytest.mark.parametrize("paused", [False, True])
+def test_legacy_reactivation_clears_stale_tombstone_on_upgrade(tmp_path, paused):
     path = tmp_path / "state.sqlite3"
     state = DesktopSyncState(path)
     state.activate(state.prepare_binding(DOMAIN), "b" * 32)
     state.mark_local_deleted(UID, 1000)
     assert DesktopSyncState(path).binding(UID)["local_deleted_at"] == 1000
     with closing(state._connect()) as conn, conn:
+        if not paused:
+            # Exercise the upgrade repair for a database that predates the trigger.
+            conn.execute("DROP TRIGGER clear_legacy_activation_tombstone")
         conn.execute("UPDATE sync_bindings SET enabled=1, generation=generation+1, "
                      "activation_state='confirmed', binding_id=? WHERE character_uid=?", ("c" * 32, UID))
+    if paused:
+        state.pause(UID)
     upgraded = DesktopSyncState(path).binding(UID)
-    assert upgraded["enabled"] and upgraded["local_deleted_at"] is None
+    assert bool(upgraded["enabled"]) is not paused
+    assert upgraded["local_deleted_at"] is None
     assert DesktopSyncState(path).binding(UID) == upgraded
 
 
