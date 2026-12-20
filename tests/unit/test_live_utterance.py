@@ -1,0 +1,346 @@
+"""Offline timing and model isolation for the opt-in OpenAI Live transport."""
+
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
+from tests.unit.test_voice_live_sessions import caption, delegation, open_client
+
+
+async def _pcm(client, count, *, loud):
+    for _ in range(count):
+        await client.stream_audio((b"\x00\x10" if loud else b"\0\0") * 1600)
+
+
+@pytest.mark.asyncio
+async def test_delayed_captions_belong_to_one_voiced_interval(monkeypatch):
+    client, _ = await open_client(monkeypatch)
+    try:
+        live = client.ws
+        clock = [0.0]
+        live.dialogue.clock = lambda: clock[0]
+        await _pcm(client, 30, loud=True)
+        await _pcm(client, 18, loud=False)
+        client._last_local_loud_time = 0
+        client.on_live_delegation = AsyncMock(return_value=None)
+        for i, word in enumerate(("给我设", "一个", "十五分钟", "的番茄", "钟")):
+            await live.handle(caption(word, i * 700))
+            clock[0] += 1.1
+            if i < 4:
+                await live.dialogue.settle()
+        await live.handle(delegation(offset=3000))
+        await live.handle({"type": "session.output_audio.delta", "delta": "AAA="})
+        clock[0] += 1
+        await live.dialogue.settle()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript.assert_awaited_once_with("给我设一个十五分钟的番茄钟")
+        assert client.on_live_delegation.await_args.args[0].transcript == "给我设一个十五分钟的番茄钟"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_real_pause_does_not_merge_bunched_captions(monkeypatch):
+    client, _ = await open_client(monkeypatch)
+    try:
+        live = client.ws
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 14, loud=False)
+        client._last_local_loud_time = 0
+        await live.handle(caption("等一下", 300))
+        await live.handle(caption("继续吧", 2500))
+        await live.dialogue.commit_input()
+        assert [c.args[0] for c in client.on_input_transcript.await_args_list] == ["等一下", "继续吧"]
+    finally:
+        await client.close()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signal", ["before", "during", "after", "missing"])
+async def test_one_native_decision_per_admitted_utterance(monkeypatch, signal):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def classify(text):
+        entered.set()
+        await finish.wait()
+        return "state"
+
+    client.on_live_intent = AsyncMock(side_effect=classify)
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("current fact"))
+    try:
+        await live.handle(caption("how much"))
+        if signal == "before":
+            await live.handle(delegation("first", 250))
+        await live.handle(caption(" time?", 150))
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(entered.wait(), 1)
+        if signal == "during":
+            await live.handle(delegation("first", 250))
+            await live.handle(delegation("second", 250))
+        await asyncio.wait_for(client.stream_audio(b"\0\0" * 1600), 1)
+        finish.set()
+        await asyncio.gather(*live.pending)
+        if signal == "after":
+            await live.handle(delegation("first", 250))
+            await asyncio.gather(*live.pending)
+        client.on_live_intent.assert_awaited_once_with("how much time?")
+        client.on_live_delegation.assert_awaited_once()
+        replies = [e for e in sock.sent if e["type"] == "session.thinking.append"]
+        assert len(replies) == 1
+        assert replies[0]["content"] == "current fact"
+        if signal in ("before", "during"):
+            assert replies[0]["delegation_id"] == "first"
+        assert not any(e["type"] == "session.commentary.append" for e in sock.sent)
+    finally:
+        finish.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_kind", ["rejected", "correction", "interrupt", "close"])
+async def test_stale_or_rejected_input_never_contributes_a_decision(monkeypatch, exit_kind):
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def classify(text):
+        entered.set()
+        await finish.wait()
+        return "task"
+
+    client.on_input_transcript = AsyncMock(return_value=exit_kind != "rejected")
+    client.on_live_intent = AsyncMock(side_effect=classify)
+    try:
+        await live.handle(caption("first"))
+        await live.dialogue.commit_input()
+        if exit_kind == "rejected":
+            await asyncio.sleep(0)
+            client.on_live_intent.assert_not_called()
+        else:
+            await asyncio.wait_for(entered.wait(), 1)
+            if exit_kind == "correction":
+                await live.handle(caption("cancel", 700))
+            elif exit_kind == "interrupt":
+                live.dialogue.interrupt()
+            else:
+                await client.close()
+        finish.set()
+        await asyncio.gather(*live.pending, return_exceptions=True)
+        assert all(e["type"] in {"session.start", "session.close"} for e in sock.sent)
+    finally:
+        finish.set()
+        await client.close()
+
+def _bootstrap(provider, model, url):
+    from unittest.mock import Mock
+    from main_logic.core.client_bootstrap import ClientBootstrapCoordinator
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    host = Mock(core_api_type=provider, lanlan_name="synthetic", _role_runtime=None)
+    host._resolve_realtime_voice.return_value = None
+    host._is_livestream_active.return_value = False
+    host._voice_proactive_inject_lock = asyncio.Lock()
+    host.handle_input_transcript = AsyncMock(return_value=True)
+    host._reload_pending = False
+    host._user_turn_serial = 1
+    client = ClientBootstrapCoordinator(host).create_realtime_client(
+        OmniRealtimeClient,
+        realtime_config={"model": model, "base_url": url, "api_key": "synthetic"},
+        tool_definitions=[],
+        noise_reduction_enabled=False,
+    )
+    host.session = client
+    return host, client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,model,url,flag", [
+    ("free", "free-model", "wss://www.lanlan.tech/core", False),
+    ("free", "free-model", "wss://www.lanlan.app/core", True),
+    ("openai", "gpt-realtime-2.1", "wss://api.openai.com/v1/realtime", False),
+    ("step", "step-audio-2", "wss://api.stepfun.com/v1/realtime", True),
+])
+async def test_normal_voice_has_no_live_decision_or_extra_frames(monkeypatch, provider, model, url, flag):
+    import json
+    from utils import decision_client
+
+    monkeypatch.setenv("NEKO_OPENAI_LIVE", "1" if flag else "0")
+    judge = AsyncMock(side_effect=AssertionError("unrelated voice route"))
+    monkeypatch.setattr(decision_client, "ask_site_questions", judge)
+    sock = AsyncMock()
+    connect = AsyncMock(return_value=sock)
+    monkeypatch.setattr("websockets.connect", connect)
+    host, client = _bootstrap(provider, model, url)
+    try:
+        assert client._is_openai_live is False
+        assert getattr(client, "on_live_intent", None) is None
+        assert client.on_live_delegation is None
+        assert client.model == model
+        await client.connect("synthetic persona")
+        await client.stream_audio(b"\x00\x10" * 1600)
+        await client._deliver_input_transcript("test")
+        await asyncio.sleep(0)
+        connect.assert_awaited_once()
+        host.handle_input_transcript.assert_awaited_once()
+        judge.assert_not_called()
+        frames = [json.loads(c.args[0]) for c in sock.send.await_args_list]
+        assert [e["type"] for e in frames] == ["session.update", "input_audio_buffer.append"]
+        assert frames[0]["session"]["instructions"] == "synthetic persona"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["task", "chat", "clarify", "unavailable", "replaced", "reload"])
+async def test_host_uses_only_native_decision_slot_and_never_executes(monkeypatch, route):
+    from types import SimpleNamespace
+    from tests.unit.test_voice_live_sessions import Socket
+    from utils import decision_client
+    from utils import config_manager
+
+    sock = Socket()
+    monkeypatch.setenv("NEKO_OPENAI_LIVE", "1")
+    monkeypatch.setattr("websockets.connect", AsyncMock(return_value=sock))
+    host, client = _bootstrap("openai", "gpt-live-1.2", "wss://api.openai.com/v1/realtime")
+    model = "chat-model" if route == "unavailable" else "gpt-6-luna"
+    resolve = AsyncMock(return_value={"model": model, "api_protocol": "openai", "api_key": "synthetic"})
+    manager = SimpleNamespace(aget_model_api_config=resolve)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda **_: manager)
+
+    async def ask(site, **kwargs):
+        assert kwargs["chat_config"] is None and kwargs["rehost"] is False
+        assert kwargs["state"] == "current utterance"
+        assert list(kwargs["questions"]) == ["route"]
+        if route == "replaced":
+            host.session = object()
+        if route == "reload":
+            host._reload_pending = True
+        return {"route": SimpleNamespace(value=route if route in ("task", "chat", "clarify") else "task")}
+
+    judge = AsyncMock(side_effect=ask)
+    monkeypatch.setattr(decision_client, "ask_site_questions", judge)
+    try:
+        await client.connect("synthetic persona")
+        live = client.ws
+        await live.handle(caption("current utterance"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        resolve.assert_awaited_once_with("decision")
+        assert judge.await_count == (0 if route == "unavailable" else 1)
+        if route in ("task", "clarify"):
+            assert [e["type"] for e in sock.sent] == ["session.start", "session.thinking.append"]
+            assert '"action_confirmed":false' in sock.sent[-1]["content"]
+        else:
+            assert len(sock.sent) == 1
+        host._make_tool_call_handler.assert_not_called()
+    finally:
+        await client.close()
+
+@pytest.mark.asyncio
+async def test_slow_but_advancing_audio_is_not_a_stall(monkeypatch):
+    client, _ = await open_client(monkeypatch)
+    try:
+        live = client.ws
+        clock = [0.0]
+        live.dialogue.clock = lambda: clock[0]
+        await _pcm(client, 40, loud=True)
+        await _pcm(client, 15, loud=False)
+        client._last_local_loud_time = 0
+        await live.dialogue.audio(bytes(48000 * 3))
+        await live.handle(caption("part", 3000))
+        for _ in range(4):
+            clock[0] += 0.81
+            await live.dialogue.audio(bytes(4800))
+            await live.dialogue.settle()
+        client.on_input_transcript.assert_not_called()
+        await live.handle(caption(" two", 4000))
+        clock[0] += 6
+        await live.dialogue.settle()
+        client.on_input_transcript.assert_awaited_once_with("part two")
+    finally:
+        await client.close()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before_caption", "after_caption", "early_in_speech"])
+async def test_live_signal_can_expedite_only_a_complete_quiet_input(monkeypatch, when):
+    client, _ = await open_client(monkeypatch)
+    try:
+        live = client.ws
+        clock = [10.0]
+        live.dialogue.clock = lambda: clock[0]
+        client.on_live_intent = AsyncMock(return_value="chat")
+        client.on_live_delegation = AsyncMock()
+        await _pcm(client, 20, loud=True)
+        await _pcm(client, 11, loud=False)
+        client._last_local_loud_time = 0
+        await live.handle(caption("start", 0))
+        if when == "early_in_speech":
+            await live.handle(delegation("premature", 100))
+            assert live.dialogue.input_deadline > clock[0]
+            await live.dialogue.settle()
+            client.on_input_transcript.assert_not_called()
+        if when == "before_caption":
+            await live.handle(delegation("real", 2200))
+        await live.handle(caption(" end", 2100))
+        if when != "before_caption":
+            await live.handle(delegation("real", 2200))
+        assert live.dialogue.input_deadline <= clock[0]
+        await live.dialogue.settle()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript.assert_awaited_once_with("start end")
+        client.on_live_intent.assert_awaited_once_with("start end")
+        client.on_live_delegation.assert_not_called()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_next_microphone_onset_during_update_lock_discards_earlier_result(monkeypatch):
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="task")
+    try:
+        async with live.updates.lock:
+            await live.handle(caption("previous task"))
+            await live.dialogue.commit_input()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            client.on_live_intent.assert_awaited_once()
+            # PCM marks the onset before it waits on this same lock.
+            sending = asyncio.create_task(client.stream_audio(b"\x00\x10" * 1600))
+            await asyncio.sleep(0)
+            assert not sending.done()
+        await asyncio.wait_for(sending, 1)
+        await asyncio.gather(*live.pending)
+        assert all(e["type"] != "session.thinking.append" for e in sock.sent)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_no_config_retains_the_original_live_fact_lookup(monkeypatch):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value=None)
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("original"))
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        assert len(sock.sent) == 1
+        await live.handle(delegation("one"))
+        await live.handle(delegation("two"))
+        await asyncio.gather(*live.pending)
+        client.on_live_intent.assert_awaited_once()
+        client.on_live_delegation.assert_awaited_once()
+        assert sock.sent[-1]["content"] == "original"
+    finally:
+        await client.close()

@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 import time
 from uuid import uuid4
 
+from ._live_timeline import SpeechTimeline
+
 
 @dataclass(frozen=True, slots=True)
 class LiveDelegation:
@@ -60,12 +62,14 @@ class LiveDialogue:
     QUIET_S = 0.8
     MAX_AUDIO_EXTENSION_S = 2.0
 
-    def __init__(self, client, current, *, output_caption, clock=time.monotonic):
+    def __init__(self, client, current, *, output_caption, on_admitted=None, clock=time.monotonic):
         self.client = client
         self.output_caption = output_caption
+        self.on_admitted = on_admitted
         self.output_floor = 0
         self.current = current
         self.clock = clock
+        self.timeline = SpeechTimeline(self.QUIET_S)
         self.user = _Transcript()
         self.assistant = _Transcript()
         self.recent = _Transcript()
@@ -81,6 +85,8 @@ class LiveDialogue:
         self.advice = None
         self.input_deadline = None
         self.input_limit = 0.0
+        self.media_limit = 0.0
+        self.delegation_offset = None
         self.deadline = None
         self.play_until = 0.0
         self.has_audio = False
@@ -119,8 +125,10 @@ class LiveDialogue:
             )
             self.input_ready.clear()
             self.advice = None
+            self.timeline.caption_sample = self.timeline.output_samples
             self.input_deadline = self.clock() + self.QUIET_S
             self.input_limit = self.input_deadline + self.MAX_AUDIO_EXTENSION_S
+            self.media_limit = self.input_limit
             if not self.user.parts:
                 self.muted = False
                 self.client.note_user_turn_started()
@@ -128,13 +136,42 @@ class LiveDialogue:
         if self.muted:
             return
         (self.user if user else self.assistant).add(start, end, text)
+        if user and self._matches_finished_speech():
+            self.input_deadline = self.clock()
         self._touch()
+
+    def note_delegation(self, offset):
+        # The signal may precede the transcript. It is only a timing hint,
+        # never a user turn, a tool request or a grant.
+        self.delegation_offset = offset
+        if self._matches_finished_speech():
+            self.input_deadline = self.clock()
+
+    def _matches_finished_speech(self):
+        parts = self.user.parts
+        offset = self.delegation_offset
+        if offset is None or not parts:
+            return False
+        start = min(t for t, _, _ in parts)
+        last, end, _ = max(parts, key=lambda part: part[1])
+        if not last <= offset <= end:
+            return False
+        span = self.timeline.at(start, end)
+        if span is None or span is not self.timeline.spans[-1]:
+            return False
+        sent_ms = getattr(self.client, "_voice_handoff_audio_samples", 0) // 24
+        return (
+            sent_ms - span.end >= self.timeline.quiet_ms
+            and end - start >= span.end - span.start
+            and time.time() - self.client._last_local_loud_time >= self.QUIET_S
+        )
 
     async def commit_input(self):
         """Use the same user-admission callback as other native providers."""
         client = self.client
         revision = self.revision
         user, self.user = self.user, _Transcript()
+        self.delegation_offset = None
         self.input_deadline = None
         sequence = self.input_sequence
         text = user.text()
@@ -144,6 +181,10 @@ class LiveDialogue:
         # already-sent audio within this utterance's quiet window, and take
         # the snapshot before the host callback can admit newer speech.
         end_ms = max(end for _, end, _ in user.parts)
+        span = self.timeline.at(min(start for start, _, _ in user.parts), end_ms)
+        if span is not None and span is not self.timeline.spans[-1]:
+            # Delayed older captions cannot close a newer microphone burst.
+            sequence = min(sequence, span.sequence)
         sample = getattr(client, "_voice_handoff_loud_end_sample", None)
         if (
             sample is not None
@@ -154,6 +195,7 @@ class LiveDialogue:
             sent = client._voice_handoff_sent_input_sequence
             if (
                 sent > sequence
+                and (span is None or span is self.timeline.spans[-1])
                 and min(start for start, _, _ in user.parts) <= audio_end_ms
                 and audio_end_ms <= end_ms + self.QUIET_S * 1000
             ):
@@ -177,6 +219,8 @@ class LiveDialogue:
         self.recent = user if accepted else _Transcript()
         self.advice = readers[-1] if accepted and readers else None
         self.input_ready.set()
+        if accepted and self.on_admitted is not None:
+            self.on_admitted(text)
 
     async def flush_captions(self):
         # Keep the user's words before the reply in history. After input
@@ -236,6 +280,16 @@ class LiveDialogue:
             self.client._close_realtime_conversation_observation(status)
 
     async def audio(self, pcm: bytes) -> bool:
+        if pcm and not len(pcm) % 2:
+            self.timeline.output_samples += len(pcm) // 2
+            if self.input_deadline is not None:
+                # A moving media clock is not a network stall. Allow up to
+                # one delegation window in total; a frozen stream cannot
+                # extend the wait by repeatedly waking the local timer.
+                self.media_limit = min(
+                    self.input_limit + self.MAX_AUDIO_EXTENSION_S,
+                    max(self.media_limit, self.clock() + self.MAX_AUDIO_EXTENSION_S),
+                )
         if self.muted or not pcm or len(pcm) % 2 or not self.current():
             return False
         if not any(pcm):
@@ -298,6 +352,7 @@ class LiveDialogue:
         self.recent = _Transcript()
         self.input_ready.clear()
         self.input_deadline = self.advice = None
+        self.delegation_offset = None
         self.play_until = 0.0
         self.has_audio = self.has_text = self.speaking = False
         self.deadline = None
@@ -316,6 +371,15 @@ class LiveDialogue:
             age = time.time() - self.client._last_local_loud_time
             if 0 <= age < self.QUIET_S and now < self.input_limit:
                 self.input_deadline = min(self.input_limit, now + self.QUIET_S - age)
+                self.deadline = max(self.deadline or 0.0, self.input_deadline)
+                return
+            # Local PCM may already be several seconds ahead of the provider.
+            # Bound the wait even when no more captions or audio arrive.
+            if (
+                now < self.media_limit and not self._matches_finished_speech()
+                and self.timeline.waiting_for_media(self.user.parts)
+            ):
+                self.input_deadline = min(self.media_limit, now + self.QUIET_S)
                 self.deadline = max(self.deadline or 0.0, self.input_deadline)
                 return
             await self.commit_input()
