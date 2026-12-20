@@ -141,19 +141,48 @@ async def test_task_ownership_is_captured_before_waiting(manager, change):
     assert not manager._turn_provisional_acts
 
 
-@pytest.mark.parametrize("cancel", [True, False])
-async def test_task_cancellation_or_failed_delivery_releases_the_call(manager, cancel):
-    manager._post_to_task_system.side_effect = [
-        asyncio.CancelledError() if cancel else (None, False),
-        ({"kind": "accepted", "text": "filed"}, True),
-    ]
-    if cancel:
+async def test_dispatch_cancelled_while_waiting_for_receipt_suppresses_replay(manager, outcomes):
+    posted = asyncio.Event()
+
+    async def wait_for_receipt(path, body):
+        posted.set()
+        await asyncio.Event().wait()
+
+    manager._post_to_task_system.side_effect = wait_for_receipt
+    first = asyncio.create_task(dispatch(manager))
+    try:
+        await asyncio.wait_for(posted.wait(), 1)
+    finally:
+        first.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await dispatch(manager)
-    else:
-        assert (await dispatch(manager)).output != "filed"
+            await first
+
+    manager._post_to_task_system.side_effect = None
+    replay = await dispatch(manager)
+    assert manager._post_to_task_system.await_count == 1
+    assert replay.output == TASK_TOOL_UNCERTAIN["en"]
+    assert outcomes == [(DISPATCH_TOOL_NAME, "unknown")]
+
+
+async def test_dispatch_cancelled_before_post_can_retry(manager, outcomes):
+    manager._push_focus_thinking = AsyncMock(side_effect=[asyncio.CancelledError(), None])
+    with pytest.raises(asyncio.CancelledError):
+        await dispatch(manager)
+    manager._post_to_task_system.assert_not_awaited()
     assert tool_action.get() is None
     assert (await dispatch(manager)).output == "filed"
+    assert outcomes == [(DISPATCH_TOOL_NAME, "accepted")]
+
+
+async def test_dispatch_confirmed_not_delivered_can_retry(manager, outcomes):
+    manager._post_to_task_system.side_effect = [
+        (None, False),
+        ({"kind": "accepted", "text": "filed"}, True),
+    ]
+    assert (await dispatch(manager)).output != "filed"
+    assert tool_action.get() is None
+    assert (await dispatch(manager)).output == "filed"
+    assert outcomes == [(DISPATCH_TOOL_NAME, "failed"), (DISPATCH_TOOL_NAME, "accepted")]
 
 
 async def test_plugin_receipt_is_per_real_invocation_and_released_on_failure(manager, outcomes):
