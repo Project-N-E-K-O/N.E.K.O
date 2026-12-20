@@ -44,9 +44,13 @@ function isSpeechPlaybackStateForCompactPreview(
 }
 
 // The audio ran dry but more of this turn's voice may follow (the next sentence
-// is still being synthesized, the network stalled).
+// is still being synthesized, the network stalled). Audio that names no turn is
+// never followed by an end, so its stop counts as one.
 function isSpeechPlaybackGap(state: SpeechPlaybackState | null, preview: { turnId?: string } | null): boolean {
-  return isSpeechPlaybackStateForCompactPreview(state, preview) && !state.active && !state.ended;
+  return isSpeechPlaybackStateForCompactPreview(state, preview)
+    && !!(state.playbackTurnId || state.turnId)
+    && !state.active
+    && !state.ended;
 }
 
 type SpeechRevealTickerOptions = {

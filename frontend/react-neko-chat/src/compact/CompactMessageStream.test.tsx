@@ -818,6 +818,28 @@ describe('compact speech and captions', () => {
     }
   });
 
+  it('shows the rest when audio that names no turn stops, since nothing will say it has ended', async () => {
+    vi.useFakeTimers();
+    const text = DENSE_CAPTION.slice(0, 60);
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      const visible = () => container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId: 'compact-nameless-voice', source: 'test' } }));
+        sendCaption('compact-nameless-voice', text);
+        sendPlayback('', true);
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(visible().length).toBeGreaterThanOrEqual(7);
+      expect(visible().length).toBeLessThanOrEqual(8);
+      act(() => { sendPlayback('', false, false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(visible()).toBe(text);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps its pace when a new bubble joins the turn in a gap, and still finishes with her voice', async () => {
     vi.useFakeTimers();
     const turnId = 'compact-gap-then-bubble';
