@@ -1357,6 +1357,41 @@ async def test_soft_captions_resume_after_a_source_change(monkeypatch, exit_game
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("loud_frames, switch_game", [(1, False), (8, False), (8, True)])
+async def test_soft_caption_after_louder_audio(monkeypatch, loud_frames, switch_game):
+    client, _ = await open_client(monkeypatch)
+    route = None
+    client.get_input_route_identity = lambda: route
+    receive = client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        await live.handle(caption("first", 300))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        receive.reset_mock()
+
+        route = ("game", "1", "a")
+        await _soft_pcm(client, 30)  # The question starts at 4.5s, before the loud burst.
+        if switch_game:
+            route = ("game", "2", "b")
+        await _pcm(client, loud_frames, loud=True)
+        await _soft_pcm(client, 1)
+        await live.handle(caption("soft question", 4500))
+        await live.dialogue.commit_input()
+        if switch_game:
+            receive.assert_not_called()
+        else:
+            receive.assert_awaited_once()
+            assert receive.await_args.args[0] == "soft question"
+            assert receive.await_args.kwargs["source_game_route_identity"] == route
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["silence", "boundary", "older_pending", "inflight", "gap"])
 async def test_soft_caption_needs_consistent_source_evidence(monkeypatch, case):
     client, _ = await open_client(monkeypatch)

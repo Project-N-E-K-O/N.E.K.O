@@ -49,7 +49,7 @@ class SpeechTimeline:
             if soft and self._soft_from_ms is None:
                 self._soft_from_ms = max(start, self._source_start_ms + self.quiet_ms)
             return
-        self._soft_from_ms = None
+        # A later loud frame cannot revoke earlier soft audio from this source.
         if not self.spans or start - self.spans[-1].end >= self.quiet_ms:
             self.spans.append(VoicedSpan(
                 start, end, sequence, sequence, end - start, route, self._source_generation
