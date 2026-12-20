@@ -1,5 +1,4 @@
 import copy
-from types import SimpleNamespace
 from urllib.parse import unquote
 
 import pytest
@@ -3166,22 +3165,10 @@ def test_panel_rebuilt_for_a_new_card_shows_what_is_stored(mock_page: Page, runn
 def test_editing_one_field_keeps_the_original_nickname_and_gender_on_a_foreign_system(
     mock_page: Page,
     running_server: str,
-    monkeypatch,
 ):
     """Both forms save the whole profile, so whatever the backend gives them is what gets stored."""
     from utils.config_manager import get_config_manager
-    from utils.language_utils import TranslationService
 
-    translations = {"花花": "Flower", "女": "Female", "阿澄": "Orange"}
-
-    class _Model:
-        async def ainvoke(self, messages):
-            return SimpleNamespace(content=translations.get(messages[-1].content, messages[-1].content))
-
-    async def model(_self):
-        return _Model()
-
-    monkeypatch.setattr(TranslationService, "_get_llm_client", model)
     api = f"{running_server}/api/characters"
     request = mock_page.request
     mock_page.set_extra_http_headers({"Accept-Language": "en-US,en;q=0.9"})

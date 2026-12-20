@@ -23,14 +23,14 @@ logger = runtime.logger
 
 
 async def _background_preload():
-    """Preload the translation service and the httpx SSL context in the background.
+    """Warm the httpx SSL context in the background.
 
     Note: no Event-based synchronization is needed, because Python's import lock
     automatically waits for the first import to finish. A concurrent first use
     simply blocks until the corresponding import is ready.
     """
     try:
-        logger.info("🔄 后台预加载翻译与网络模块...")
+        logger.info("🔄 后台预加载网络模块...")
         # Run synchronous imports in a thread pool to avoid blocking the event loop
         import concurrent.futures
 
@@ -38,15 +38,13 @@ async def _background_preload():
         with concurrent.futures.ThreadPoolExecutor() as pool:
             await loop.run_in_executor(pool, _sync_preload_modules)
     except Exception as e:
-        logger.warning(f"⚠️ 翻译与网络模块预加载失败（不影响使用）: {e}")
+        logger.warning(f"⚠️ 网络模块预加载失败（不影响使用）: {e}")
 
 
 def _sync_preload_modules():
     """Synchronously preload startup helpers (runs in a thread pool).
 
-    What this covers:
-    - the TranslationService singleton in utils/language_utils.py
-    - the httpx SSL context (the first AsyncClient creation initializes it)
+    This covers the httpx SSL context (the first AsyncClient creation initializes it).
 
     Heavy SDKs are not imported here. utils/module_warmup.py warms them after the
     server is ready, and only those the current config can reach (dashscope, for
@@ -57,21 +55,7 @@ def _sync_preload_modules():
 
     start = time.time()
 
-    # 1. Translation-service instance (requires config_manager)
-    try:
-        # Initialize the translation service early if initialization needs translation data
-        from utils.language_utils import get_translation_service
-        from utils.config_manager import get_config_manager
-
-        # Call only to trigger singleton initialization here; later retrieve it through get_translation_service
-        config_manager = get_config_manager()
-        # Preinitialize the translation service (creating the LLM client, etc.)
-        _ = get_translation_service(config_manager)
-        logger.debug("✅ 翻译服务预加载完成")
-    except Exception as e:
-        logger.debug(f"⚠️ 翻译服务预加载失败（不影响使用）: {e}")
-
-    # 2. Warm the httpx SSL context (the first AsyncClient creation initializes SSL)
+    # Warm the httpx SSL context (the first AsyncClient creation initializes SSL)
     try:
         import httpx2 as httpx
         import asyncio

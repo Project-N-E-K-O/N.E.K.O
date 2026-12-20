@@ -640,9 +640,7 @@ class LLMSessionManager(
         self._user_language_explicit = False
         self._conversation_render_language = None
         self._conversation_turn_language = None
-        # Translation service (lazy initialization).
-        self._translation_service = None
-        
+
         # Log-throttling mechanism.
         self.session_closed_by_server = False  # Server-closed session flag.
         self.last_audio_send_error_time = 0.0  # Last audio-send-error timestamp.

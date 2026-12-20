@@ -1686,26 +1686,6 @@ async def on_shutdown():
         except Exception as e:
             logger.debug(f"soxr resampler cleanup failed: {e}")
 
-        # Close translation services.
-        try:
-            from utils import language_utils
-
-            close_fn = getattr(language_utils, "aclose_translation_service", None)
-            if callable(close_fn):
-                shutdown_cancellation = await _run_shutdown_step(
-                    close_fn,
-                    what="translation service cleanup",
-                    deadline_monotonic=time.monotonic() + 2.0,
-                    pending_cancellation=shutdown_cancellation,
-                    cancellation_budget=cancellation_budget,
-                )
-            else:
-                logger.debug(
-                    "Translation service cleanup skipped: function not implemented"
-                )
-        except Exception as e:
-            logger.debug(f"Translation service cleanup failed: {e}")
-
         # Save token usage.
         try:
             from utils.token_tracker import TokenTracker
