@@ -155,6 +155,7 @@
                 captureSelfUiMaskEnabled: true,
                 rememberScreenWindow: false,
                 avatarReactionBubbleEnabled: true,
+                avatarBubbleTextEnabled: true,
                 mouseTrackingEnabled: true,
                 live2dFullscreenTrackingEnabled: false,
                 humanoidLocalTrackingEnabled: false,

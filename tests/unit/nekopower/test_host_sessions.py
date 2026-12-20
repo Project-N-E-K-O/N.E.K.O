@@ -662,6 +662,240 @@ async def test_one_queued_before_the_next_while_that_is_looked_at_is_started_fir
     assert seen == ["add a CSV export", "add a chart", "translate the help pages"]
 
 
+async def _slot_handoff(hosts, tmp_path):
+    """Exercise real filing and scheduling without launching a runtime."""
+    host = _host(hosts, tmp_path, ScriptedLLM([]), max_task_agents=1)
+    agents = host.task_agents
+    session = await host.ledger.create_session(kind="single", name="Budget", lanlan_name="Lan")
+    started = []
+
+    async def file(text: str, owner: Any = session) -> Any:
+        commission, _ = await host.ledger.create(
+            lanlan_name="Lan", title=text, dispatch_text=text, source="dispatch", route="task_agent", session_id=owner.id,
+        )
+        return commission
+
+    async def record_start(commission_id: str, **kwargs: Any) -> bool:
+        await host.ledger.transition(commission_id, "working", reason="test")
+        started.append(commission_id)
+        return True
+
+    async def finish_one(commission_id: str) -> None:
+        await host.ledger.transition(commission_id, "done", reason="test")
+        agents._discard(commission_id)
+
+    agents._start = record_start
+    return host, session, started, file, finish_one
+
+
+@pytest.mark.parametrize("arrival", [
+    "before_submit", "while_settling", "after_deferral", "after_resume", "filed_first", "filed_last",
+])
+async def test_a_new_submission_respects_its_sessions_queue_when_a_slot_opens(hosts, tmp_path, arrival):
+    host, session, started, file, finish_one = await _slot_handoff(hosts, tmp_path)
+    agents = host.task_agents
+    holder, earlier, later = await file("open"), await file("edit"), await file("save")
+    ready = arrival not in ("after_deferral", "after_resume")
+    assert await agents.submit(holder)
+    queued, arriving = (later, earlier) if arrival == "filed_first" else (earlier, later)
+    assert await agents.submit(queued, queued_still_ready=lambda: ready)
+    assert agents.queued == [queued.id]
+
+    # The session has just been released. Its next commission was selected
+    # but cannot yet claim the slot while _start_next checks the writer.
+    checking, proceed = asyncio.Event(), asyncio.Event()
+    note_writer = agents._note_writer
+
+    async def pause_first_check(session_id: str | None, **kwargs: Any) -> None:
+        if session_id == session.id and session_id not in agents._held_by and not checking.is_set():
+            checking.set()
+            await proceed.wait()
+        await note_writer(session_id, **kwargs)
+
+    agents._note_writer = pause_first_check
+
+    async def release_slot() -> None:
+        await finish_one(holder.id)
+        await asyncio.wait_for(checking.wait(), 5)
+
+    try:
+        if not ready:
+            # Let the first drain finish. The previous job may have become
+            # ready again by the time a new submission sees the free slot.
+            proceed.set()
+            await release_slot()
+            await wait_until(lambda: agents.has_deferred_queued() and not agents._starting, what="idle queue")
+            ready = arrival == "after_resume"
+        elif arrival in ("filed_first", "filed_last"):
+            await release_slot()
+            settle = agents._settle_for_the_queue
+
+            async def drain_while_settling(commission_id: str) -> None:
+                # The writer lookup finishes while the new commission is
+                # still settling. Either one may have been filed first.
+                proceed.set()
+                await wait_until(lambda: not agents._starting, what="the concurrent writer check")
+                await settle(commission_id)
+
+            agents._settle_for_the_queue = drain_while_settling
+        elif arrival == "before_submit":
+            await release_slot()
+        else:
+            settle = agents._settle_for_the_queue
+
+            async def release_while_settling(commission_id: str) -> None:
+                await settle(commission_id)
+                await release_slot()
+
+            agents._settle_for_the_queue = release_while_settling
+        # A paused job cannot block a submission that may not wait.
+        assert await agents.submit(arriving, wait=arrival != "after_deferral")
+    finally:
+        proceed.set()
+    await wait_until(lambda: len(started) >= 2, what="the first slot handoff")
+    first, second = (earlier, later) if ready else (later, earlier)
+    assert started == [holder.id, first.id]
+    assert agents.queued == [second.id]
+    ready = True
+    await finish_one(first.id)
+    await wait_until(lambda: len(started) >= 3, what="the second slot handoff")
+    assert started == [holder.id, first.id, second.id]
+    await finish_one(second.id)
+    await _let_go(host)
+    assert not agents._filed
+
+
+@pytest.mark.parametrize("fail_on", [1, 2])
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
+async def test_another_commissions_readiness_error_releases_only_the_incoming_candidate(hosts, tmp_path, fail_on, error_type):
+    host, session, started, file, finish_one = await _slot_handoff(hosts, tmp_path)
+    agents = host.task_agents
+    holder, queued, arriving = await file("open"), await file("edit"), await file("save")
+    checks = iter(())
+
+    def ready() -> bool:
+        result = next(checks, False)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    assert await agents.submit(holder)
+    assert await agents.submit(queued, queued_still_ready=ready)
+    await finish_one(holder.id)
+    await wait_until(lambda: agents.has_deferred_queued() and not agents._starting, what="a free session")
+
+    # The task brain may already have kept an excerpt when it hands over.
+    agents._excerpts[arriving.id] = ["synthetic"]
+    failure = error_type("readiness check failed")
+    checks = iter([True] * (fail_on - 1) + [failure])
+    with pytest.raises(error_type) as caught:
+        await agents.submit(arriving, candidate_plugin_ids=["example"])
+    assert caught.value is failure
+    for table in (agents._candidates, agents._excerpts, agents._session_of):
+        assert arriving.id not in table
+    assert not agents._ordering_for_queue and not agents._settling_for_queue
+    assert agents.queued == [queued.id] and agents._session_of[queued.id] == session.id
+    assert agents._queued_ready[queued.id] is ready
+    checks = iter([True])
+    agents.poke_queue()
+    await wait_until(lambda: len(started) == 2, what="the original queued commission")
+    assert started == [holder.id, queued.id]
+    await finish_one(queued.id)
+    await _let_go(host)
+
+
+@pytest.mark.parametrize("outcome", ["queued", "aborted", "cancelled", "both_cancelled", "failed", "closed"])
+async def test_only_the_last_competing_submission_releases_a_free_session(hosts, tmp_path, outcome):
+    host, session, started, file, finish_one = await _slot_handoff(hosts, tmp_path)
+    agents = host.task_agents
+    another = await host.ledger.create_session(kind="single", name="Photos", lanlan_name="Lan")
+    holder, first, second, queued = [await file(text) for text in ("open", "edit", "save", "close")]
+    other = await file("sort", another)
+    ready = False
+    assert await agents.submit(holder)
+    assert await agents.submit(queued, queued_still_ready=lambda: ready)
+    assert await agents.submit(other, queued_still_ready=lambda: ready)
+    await finish_one(holder.id)
+    await wait_until(lambda: agents.has_deferred_queued() and not agents._starting, what="idle queues")
+
+    ready = True
+    release = {item.id: asyncio.Event() for item in (first, second)}
+    settle = agents._settle_for_the_queue
+
+    async def pause(commission_id: str) -> None:
+        await release[commission_id].wait()
+        if commission_id == first.id and outcome == "failed":
+            raise OSError("settling failed")
+        await settle(commission_id)
+
+    wake = agents.poke_queue
+    wakes = 0
+
+    def count_wakes() -> None:
+        nonlocal wakes
+        wakes += 1
+        wake()
+
+    agents.poke_queue = count_wakes
+    agents._settle_for_the_queue = pause
+    pending = [asyncio.create_task(agents.submit(item)) for item in (first, second)]
+    try:
+        await wait_until(lambda: agents._settling_for_queue == set(release), what="two submissions settling")
+        # Concurrent scans must not spin on the busy queue, nor reserve a
+        # place for it that could be used by another session.
+        await asyncio.wait_for(asyncio.gather(agents._start_next(), agents._start_next()), 5)
+        assert started == [holder.id, other.id]
+        await finish_one(other.id)
+        await wait_until(lambda: not agents._starting, what="the other session releasing its place")
+
+        if outcome == "both_cancelled":
+            for task in pending:
+                task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(pending[1], 5)
+        else:
+            release[second.id].set()
+            assert await asyncio.wait_for(pending[1], 5)
+            await agents._start_next()
+            assert agents.queued == [second.id, queued.id]
+            assert started == [holder.id, other.id]
+            assert wakes == 0
+
+        if outcome == "aborted":
+            await agents.abort(first.id)
+        elif outcome == "cancelled":
+            pending[0].cancel()
+        elif outcome == "closed":
+            await agents.shutdown()
+        release[first.id].set()
+        if outcome in ("cancelled", "both_cancelled", "failed"):
+            with pytest.raises(OSError if outcome == "failed" else asyncio.CancelledError):
+                await asyncio.wait_for(pending[0], 5)
+        else:
+            assert await asyncio.wait_for(pending[0], 5) == (outcome == "queued")
+    finally:
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    assert wakes == 1
+    assert not agents._ordering_for_queue
+    assert not agents._settling_for_queue and not agents._stopped_while_settling
+    if outcome == "closed":
+        assert not agents.queued and started == [holder.id, other.id]
+        return
+    expected = [first, second, queued] if outcome == "queued" else [second, queued]
+    if outcome == "both_cancelled":
+        expected = [queued]
+    for index, item in enumerate(expected, 3):
+        await wait_until(lambda index=index: len(started) >= index, what="a waiting commission starting")
+        assert started[-1] == item.id
+        await finish_one(item.id)
+    await _let_go(host)
+    assert not agents.queued and not agents._filed
+
+
 async def test_the_limit_counts_sessions_at_work_and_a_commission_behind_its_session_takes_no_place(hosts, tmp_path):
     release, wait = _gate()
     scripts = {

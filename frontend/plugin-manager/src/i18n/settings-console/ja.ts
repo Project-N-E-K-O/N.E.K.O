@@ -60,6 +60,7 @@ const messages: SettingsMessages = {
     exemptNone: 'なし',
     exemptUnread: '今は一覧を読み込めないため、変更できません',
     failed: '保存できませんでした。もう一度お試しください',
+    sourceUnknown: '保存できませんでした。このプラグインの入手元がまだ分かりません。N.E.K.O を再起動してから、もう一度設定してください',
   },
   usage: {
     limit: '1 件あたりの使用量の上限',

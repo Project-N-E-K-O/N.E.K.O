@@ -37,6 +37,9 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     # MEMORY_SETTING_KEY in main_logic/turn_context.py.
     "autoMemoryRecallEnabled",
     "avatarReactionBubbleEnabled",
+    # Write what she says in the bubble beside her head while the chat is folded into the yarn ball
+    # (static/avatar/avatar-speech-words.js). Frontend only; default on.
+    "avatarBubbleTextEnabled",
     "slopFilterEnabled",
     # Mask N.E.K.O's own chat history / option regions in screen frames sent
     # to the model (static/app/app-capture-mask.js). Frontend only; default on.

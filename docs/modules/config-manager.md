@@ -12,7 +12,7 @@ from utils.config_manager import get_config_manager
 config = get_config_manager()
 ```
 
-`get_config_manager()` caches one instance per process. On the first normal access it runs config, card-face, and memory migrations. Import of legacy Documents memory is best-effort and does not block startup if it fails.
+`get_config_manager()` caches one instance per process. On the first normal access it runs config, card-face, and memory migrations. Import of legacy Documents memory is best-effort and does not block startup if it fails. It deletes the originals, so it only runs on the data root the user's N.E.K.O uses, never on one that `NEKO_STORAGE_SELECTED_ROOT` gives a single process.
 
 Startup phase 0 can use `get_config_manager(migrate=False)` to construct the manager without running migrations. `reset_config_manager_cache()` exists for tests and controlled reinitialization; application code should not create competing manager instances.
 

@@ -60,6 +60,7 @@ const messages: SettingsMessages = {
     exemptNone: 'Ninguno',
     exemptUnread: 'Ahora no se puede leer la lista, así que no se puede cambiar',
     failed: 'No se guardó. Inténtalo de nuevo',
+    sourceUnknown: 'No se guardó: aún no se sabe de dónde se instaló este complemento. Reinicia N.E.K.O y vuelve a configurarlo',
   },
   usage: {
     limit: 'Límite de uso por tarea',

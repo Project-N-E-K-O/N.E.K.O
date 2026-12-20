@@ -1,5 +1,6 @@
 import type { PluginUiContext, PluginUiSurface } from '@/types/api'
 import { buildUiKitBundle } from './uiKitBundle'
+import { HOSTED_TSX_POLICY } from './hostedSandbox'
 import { compileHostedTsxBundle } from './hostedTsxModule.mjs'
 import type { HostedTsxDependency } from './hostedTsxModule.mjs'
 
@@ -100,6 +101,7 @@ export function buildHostedTsxDocument(options: BuildHostedTsxDocumentOptions) {
 <html lang="${locale}">
 <head>
   <meta charset="utf-8" />
+  ${HOSTED_TSX_POLICY}
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>${uiKit.styles}</style>
 </head>

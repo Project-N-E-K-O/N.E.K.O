@@ -14,6 +14,8 @@ _PLUGIN_CALL = Partition("plugin_call", priority=65, ttl=3600, max_bytes=64, con
 
 
 def unavailable(call, *, attempted=False):
+    if not attempted:
+        call.mark_never_ran()
     # A missing receipt cannot tell us whether the plugin performed its action.
     return ToolResult(
         call_id=call.call_id, name=call.name, is_error=True,

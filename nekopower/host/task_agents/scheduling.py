@@ -214,22 +214,38 @@ class SchedulingMixin:
         # Up to when it was filed, which is when the sentence was dispatched.
         # (Kept then already for one that was filed by the task brain.)
         self._keep_excerpt(commission, upto=commission.created_at)
-        placed = self._take_place(commission.id)
+        queue_with_session = self._queue_with_session(commission.id)
+        placed = not queue_with_session and self._take_place(commission.id)
         filed: int | None = None
+        ordering_session = self._session_of[commission.id] if queue_with_session else None
         if not placed and wait:
             # Settled before it is queued (``_settle_for_the_queue``). That
             # waits: whether it is still wanted is asked again after it, and
             # a place that came free meanwhile is taken.
             # On record as on its way into the queue for as long as anything
             # is awaited: from here to the queue nothing is.
-            with ActiveSetFence(self._settling_for_queue).hold(commission.id):
-                await self._settle_for_the_queue(commission.id)
-                filed = await self._filed_number(commission.id)
-                queueable = await self._still_queueable(commission.id)
-                # A raise may have run out while it was settled: read before the looks below.
-                await self._read_limit()
-            stopped = commission.id in self._stopped_while_settling
-            self._stopped_while_settling.discard(commission.id)
+            # A queued commission could have been filed later. While we
+            # look up the order, no drain may claim this free session.
+            # The last contender wakes it, including on cancellation.
+            fence = (
+                RefCountFence(self._ordering_for_queue).hold(ordering_session, on_zero=self.poke_queue)
+                if ordering_session is not None else contextlib.nullcontext()
+            )
+            with ActiveSetFence(self._settling_for_queue).hold(commission.id), fence:
+                try:
+                    await self._settle_for_the_queue(commission.id)
+                    filed = await self._filed_number(commission.id)
+                    queueable = await self._still_queueable(commission.id)
+                    # A raise may have run out while it was settled: read before the looks below.
+                    await self._read_limit()
+                except (asyncio.CancelledError, Exception):
+                    self._candidates.pop(commission.id, None)
+                    self._excerpts.pop(commission.id, None)
+                    self._session_of.pop(commission.id, None)
+                    raise
+                finally:
+                    stopped = commission.id in self._stopped_while_settling
+                    self._stopped_while_settling.discard(commission.id)
             if stopped or not queueable:
                 # Over meanwhile (cancelled with everything else, say), when
                 # nothing could find it to stop it: not queued.
@@ -250,7 +266,8 @@ class SchedulingMixin:
                 self._excerpts.pop(commission.id, None)
                 self._session_of.pop(commission.id, None)
                 return False
-            placed = self._take_place(commission.id)
+            queue_with_session = self._queue_with_session(commission.id)
+            placed = not queue_with_session and self._take_place(commission.id)
         if not placed:
             if not wait:
                 self._candidates.pop(commission.id, None)
@@ -265,7 +282,12 @@ class SchedulingMixin:
             if queued_still_ready is not None:
                 self._queued_ready[commission.id] = queued_still_ready
             queued: dict[str, Any] = {"ahead": self._queue_as_filed(commission.id, filed)}
-            holder = self._held_by.get(self._session_of.get(commission.id, ""))
+            session_id = self._session_of.get(commission.id, "")
+            if queue_with_session and ordering_session is None and session_id not in self._ordering_for_queue:
+                # The session only became free while settling, and no
+                # competing submission is arranging a wake-up.
+                self.poke_queue()
+            holder = self._held_by.get(session_id)
             if holder is not None and holder != commission.id:
                 # Its session is at work on another commission: it is next
                 # after that one, however many places are free.
@@ -311,6 +333,34 @@ class SchedulingMixin:
         task.add_done_callback(self._starting.discard)
         return task
 
+    def _queue_with_session(self, commission_id: str) -> bool:
+        """Let the queue order new work when a free session already has work waiting.
+
+        _start_next can be looking up the next writer between the release of
+        the session and the claim of its slot. A direct submission would skip
+        the filing order then. A commission resuming its own hold keeps it.
+        """
+        session_id = self._session_of.get(commission_id)
+        if session_id is None or session_id in self._held_by or len(self._sessions) >= self.limit:
+            return False
+        if session_id in self._ordering_for_queue:
+            return True
+        if not self._queue or not self._session_free_for(commission_id):
+            return False
+        try:
+            return any(self._session_of.get(item) == session_id and self._ready_in_queue(item) for item in self._queue)
+        except (asyncio.CancelledError, Exception):
+            # The queued work keeps its turn. Only this handoff failed.
+            self._candidates.pop(commission_id, None)
+            self._excerpts.pop(commission_id, None)
+            self._session_of.pop(commission_id, None)
+            raise
+
+    def _ready_in_queue(self, commission_id: str) -> bool:
+        """A temporarily paused commission keeps its turn but does not block another one."""
+        ready = self._queued_ready.get(commission_id)
+        return ready is None or ready()
+
     def _take_place(self, commission_id: str) -> bool:
         """Take a place for a commission, or return False when none is free.
 
@@ -351,6 +401,8 @@ class SchedulingMixin:
             # Its member is being merged into another, whose commission this is in a moment (``merge``).
             return False
         holder = self._held_by.get(session_id)
+        if holder is None and session_id in self._ordering_for_queue:
+            return False
         if holder is not None and holder != commission_id:
             return False
         # One task agent that writes files works in a project's own
@@ -2724,8 +2776,7 @@ class SchedulingMixin:
                 self._resume.pop(commission_id, None)
                 self._discard(commission_id)
                 continue
-            queued_ready = self._queued_ready.get(commission_id)
-            if queued_ready is not None and not queued_ready():
+            if not self._ready_in_queue(commission_id):
                 waits.add(commission_id)
                 self._deferred_queued.add(commission_id)
                 if self._on_deferred_queue is not None:
@@ -2733,7 +2784,7 @@ class SchedulingMixin:
                 continue
             self._queue.remove(commission_id)
             self._queued_wanted.pop(commission_id, None)
-            self._queued_ready.pop(commission_id, None)
+            queued_ready = self._queued_ready.pop(commission_id, None)
             self._deferred_queued.discard(commission_id)
             if self._take_place(commission_id):
                 with call_audit.commission_entry():

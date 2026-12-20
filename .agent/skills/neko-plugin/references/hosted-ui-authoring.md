@@ -145,6 +145,9 @@ TSX and Markdown run in an iframe without an origin:
   Python for everything that must last.
 - `window.alert`, `confirm`, `prompt`, and popups do nothing.
 - `fetch` to N.E.K.O fails. Use `props.api`.
+- In TSX, a form runs its `onSubmit` and nothing else: `action` and
+  `form.submit()` send nothing. Call `props.api` in `onSubmit`. A website embedded
+  in the panel is exempt: its own forms still submit.
 
 ## Validation
 

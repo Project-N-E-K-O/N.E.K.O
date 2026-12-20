@@ -60,6 +60,7 @@ const messages: SettingsMessages = {
     exemptNone: '没有',
     exemptUnread: '名单现在读不出来，暂时改不了',
     failed: '没存上，请再试一次',
+    sourceUnknown: '没存上：还查不到这个插件是怎么装上的。重启 N.E.K.O 后再设一次',
   },
   usage: {
     limit: '一件事的用量上限',

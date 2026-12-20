@@ -430,6 +430,7 @@ function createHarness(options = {}) {
         focusModeEnabled: false,
         mergeMessagesEnabled: false,
         avatarReactionBubbleEnabled: true,
+        avatarBubbleTextEnabled: true,
         mouseTrackingEnabled: true,
         captureSelfUiMaskEnabled: true,
         visitEnabled: false,
