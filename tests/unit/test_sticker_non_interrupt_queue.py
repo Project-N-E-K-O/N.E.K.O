@@ -71,6 +71,59 @@ def _make_manager(tmp_path: Path, *, session, use_tts: bool = True):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("input_type", ["user_image", "avatar_drop_image"])
+async def test_swap_during_handoff_replay_abandons_only_the_stale_caption(monkeypatch, input_type):
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _bind_like_lifecycle, _client, _system, _text, _wire_text_path
+
+    old, manager, _ = _wire_text_path(monkeypatch)
+    manager.session = object.__new__(OmniRealtimeClient)
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    new = _client()
+    _bind_like_lifecycle(manager, new)
+    new.script = [[_text("answer"), _text("", "stop")]]
+    first, delayed = _png_b64(16, 16), _png_b64(24, 24)
+    starting, ready = asyncio.Event(), asyncio.Event()
+    validating, release = asyncio.Event(), asyncio.Event()
+
+    async def start(*args, **kwargs):
+        starting.set()
+        await ready.wait()
+        manager.session = old
+        manager.session_ready = manager.is_active = True
+
+    async def validate(data):
+        if data == delayed:
+            validating.set()
+            await release.wait()
+        return data
+
+    manager.end_session = AsyncMock()
+    manager.start_session = start
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    owner = {"request_id": "A", "_attachment_request_id": "socket:A"}
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        # The initiating upload stages first, then replays frames buffered during the handoff.
+        tasks.create_task(manager.stream_data({"input_type": "user_image", "input_kind": "image_only", "data": first}))
+        await starting.wait()
+        await manager.stream_data({**owner, "input_type": input_type, "data": delayed})
+        await manager.stream_data({**owner, "input_type": "text", "data": "look"})
+        assert len(manager.pending_input_data) == 2
+        ready.set()
+        await validating.wait()
+        assert old._pending_images == [first]
+        manager.session = new
+        release.set()
+
+    await manager.stream_data({"request_id": "B", "input_type": "text", "data": "next"})
+    assert [request[-1].content for request in new.requests] == ["next"]
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A"), ("turn end", "B")]
+    assert not old.requests and not new._pending_images and not manager.pending_input_data
+
+
+@pytest.mark.asyncio
 async def test_stickers_do_not_interrupt_llm_or_tts_and_merge_on_audio_done(tmp_path, monkeypatch):
     offline = OmniOfflineClient.__new__(OmniOfflineClient)
     offline._is_responding = True

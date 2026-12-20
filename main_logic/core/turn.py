@@ -1407,6 +1407,11 @@ class TurnMixin:
             return
         self._discard_request_staged_images(request_id)
         self._mark_magic_command_image_drop_request(request_id)
+        # Background uploads may outlive the bounded late-frame history.
+        # Their shared receipt stays retired even if validation ignores cancellation.
+        for _, key, request in getattr(self, "_pending_visual_uploads", {}).values():
+            if key == request_id and request is not None:
+                request.retired = True
 
         # The bounded late-frame history can expire before startup finishes.
         # Remove queued photos now. A detached replay owns a separate list but
@@ -1457,6 +1462,10 @@ class TurnMixin:
 
     def _prune_request_staged_images(self) -> None:
         """Drop ledger entries whose image is no longer in the session's attachment queue."""
+        # Keep the ledger with its queue. A successor can stage a new image
+        # before the old socket supplies the caption for a retired client.
+        if isinstance(self.session, OmniOfflineClient):
+            self._request_staged_images = self.session.__dict__.setdefault("_request_staged_images", deque())
         ledger = getattr(self, "_request_staged_images", None)
         if ledger is None:
             self._request_staged_images = deque()
@@ -1477,19 +1486,24 @@ class TurnMixin:
     def _discard_request_staged_images(self, request_id: object, *, staged=None, target_session=None) -> None:
         """Remove this request's attachments by identity, including client rollbacks."""
         request_id_str = str(request_id or "")
-        ledger = staged if staged is not None else getattr(self, "_request_staged_images", None)
+        target = self.session if target_session is None else target_session
+        ledger = staged
+        if ledger is None:
+            owner = target if target_session is not None else self
+            ledger = getattr(owner, "_request_staged_images", None)
         if not request_id_str or not ledger:
             return
-        target = self.session if target_session is None else target_session
         pending = getattr(target, "_pending_images", None)
         if isinstance(pending, list):
-            for rid, staged in ledger:
+            for rid, image in ledger:
                 if rid != request_id_str:
                     continue
                 for index, queued in enumerate(pending):
-                    if queued is staged:
+                    if queued is image:
                         del pending[index]
                         break
+        if target is not self.session and staged is None:
+            target._request_staged_images = deque(pair for pair in ledger if pair[0] != request_id_str)
         self._prune_request_staged_images()
 
     def _publish_reply_observation(

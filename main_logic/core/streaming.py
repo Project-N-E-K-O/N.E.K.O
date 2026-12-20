@@ -23,7 +23,7 @@ import asyncio
 import json
 import time
 from .reply_turn import ReplyTurnCoordinator, TextSubmissionSuperseded
-from .session_records import INPUT_DISPATCH_DEFERRED, SessionIdentity
+from .session_records import AttachmentRequest, INPUT_DISPATCH_DEFERRED, SessionIdentity
 from websockets import exceptions as web_exceptions
 from config.ws_events import WsEventType
 from utils.screenshot_utils import overlay_avatar_annotation
@@ -51,6 +51,7 @@ from ._shared import (
     _MAX_QUEUED_STICKER_ITEMS,
     _INTERNAL_STICKER_BATCH_TOKEN,
     _RESERVED_TEXT_ORDER,
+    _MAX_UNCAPTIONED_REQUESTS,
     _IMAGE_INPUT_TYPES,
     _LIVE_VISION_STREAM_INPUT_TYPES,
     _LIVE_VISION_RECENT_SECONDS,
@@ -701,12 +702,56 @@ class StreamingMixin:
         """Deliberately checked at each stream boundary; callers may enter below stream_data."""
         return input_type in _LIVE_VISION_STREAM_INPUT_TYPES and self.is_goodbye_silent()
 
-    async def stream_after_attachments(
-        self, message: dict, pending, session, *, source_socket=None, staged=(),
+    def pair_visual_input(self, message, *, waiting=None, websocket=None):
+        """Share a receipt between photos and their caption before scheduling either."""
+        key = message.get("_attachment_request_id", message.get("request_id"))
+        if not key or AttachmentRequest in message:
+            return
+        if waiting is None:
+            # Direct Core callers have no socket receive loop to pair their frames.
+            waiting = self.__dict__.setdefault("_awaiting_caption", {})
+        kind = message.get("input_type")
+        if kind == "text":
+            request = waiting.pop(key, None)
+            if request is not None:
+                request.source_socket = websocket if websocket is not None else self.websocket
+                message[AttachmentRequest] = request
+        elif (
+            kind in _IMAGE_INPUT_TYPES and message.get("input_kind") != "image_only"
+            and not _is_live_share_frame(message)
+        ):
+            request = message[AttachmentRequest] = waiting.setdefault(key, AttachmentRequest())
+            if (
+                request.client is None and getattr(self, "session_ready", False)
+                and self.should_order_visual_attachment(message)
+            ):
+                # Manual screenshots may be superseded before their task even starts.
+                request.bind(SessionIdentity.capture(self), scheduled=True)
+            if len(waiting) > _MAX_UNCAPTIONED_REQUESTS:
+                oldest = next(iter(waiting))
+                del waiting[oldest]
+                self.discard_text_attachments(oldest)
+        return message.get(AttachmentRequest)
+
+    async def _abandon_photo_caption(
+        self, message, source_socket, *, session=None, context_job=None, reply_turn=None,
     ):
-        """Keep caption order and return any photos staged while it waited."""
+        key = message.get("_attachment_request_id", message.get("request_id"))
+        request = message.get(AttachmentRequest)
+        if request is not None and request.client is not None:
+            session = request.client()
+        if key and session is not None:
+            self._discard_request_staged_images(key, target_session=session)
+        await ReplyTurnCoordinator.for_manager(self).abandon_superseded_input(
+            message.get("request_id"), source_socket=source_socket,
+            context_job=context_job, reply_turn=reply_turn,
+        )
+
+    async def stream_after_attachments(
+        self, message: dict, pending, session, *, source_socket=None,
+    ):
+        """Keep caption order while waiting for the client's outstanding photos."""
         caption = message.get("input_type") == "text"
-        key = message.get("_attachment_request_id")
         if self.session is session and pending:
             if caption and not self._is_sticker_stream_message(message):
                 order = ReplyTurnCoordinator.for_manager(self).next_text_input()
@@ -715,25 +760,8 @@ class StreamingMixin:
             await asyncio.wait(pending)
         if self.session is session:
             await self.stream_data(message)
-            if not caption and key and self.session is session:
-                # A sibling photo can finish after the caption was scheduled
-                # and before a replacement client prunes this ledger.
-                return tuple(pair for pair in getattr(self, "_request_staged_images", ()) if pair[0] == key)
         elif caption:
-            # The socket already handed this request to us. It is unsafe to
-            # replay a caption without its photos or retire a successor's key.
-            if key:
-                for task in pending:
-                    if task.done() and not task.cancelled() and task.exception() is None:
-                        staged += task.result() or ()
-                self._discard_request_staged_images(key, staged=staged, target_session=session)
-            request_id = message.get("request_id")
-            if request_id and source_socket is not None:
-                coordinator = ReplyTurnCoordinator.for_manager(self)
-                if source_socket is self.websocket:
-                    await coordinator.abandon_superseded_input(request_id)
-                else:
-                    await coordinator._send_turn_abandoned(request_id, websocket=source_socket)
+            await self._abandon_photo_caption(message, source_socket, session=session)
 
     async def stream_data(self, message: dict):  # Send media data to Core API.
         input_type = message.get("input_type")
@@ -775,6 +803,17 @@ class StreamingMixin:
                     else time.monotonic()
                 ),
             }
+        self.pair_visual_input(message)
+        request = message.get(AttachmentRequest)
+        if request is not None and not request.matches(self):
+            if input_type == "text":
+                await self._abandon_photo_caption(message, request.source_socket)
+            return
+        if request is not None and request.scheduled and input_type in _IMAGE_INPUT_TYPES:
+            # The upload task reached Core. A buffered frame can still move
+            # with startup, so bind permanently only when validation begins.
+            request.client = None
+            request.scheduled = False
         # Slash mini-game shortcuts (/一起看, /足球, etc.) need no LLM session; handle before session-readiness
         # checks, automatic creation, and realtime→offline handoff. Otherwise creation failure
         # disables commands, and typing /一起看 in a voice session would first tear it down.
@@ -1011,6 +1050,14 @@ class StreamingMixin:
         """Internal method: the actual stream_data processing logic"""
         data = message.get("data")
         input_type = message.get("input_type")
+        # The cache lock or an entire startup replay may have intervened.
+        request = message.get(AttachmentRequest)
+        if request is not None and not request.matches(self):
+            if input_type == "text":
+                if callable(on_dispatch_attempted):
+                    on_dispatch_attempted()
+                await self._abandon_photo_caption(message, request.source_socket)
+            return
         if input_type == "text":
             coordinator = ReplyTurnCoordinator.for_manager(self)
             if not self._is_sticker_stream_message(message):
@@ -1113,6 +1160,10 @@ class StreamingMixin:
         # needs rollback while the frame is being prepared.
         borrowed_stickers = None
         stream_owner = SessionIdentity.capture(self) if input_type in _TEXT_SESSION_INPUT_TYPES else None
+        if request is not None and input_type in _IMAGE_INPUT_TYPES and (
+            stream_owner is not None or self.should_order_visual_attachment(message)
+        ):
+            request.bind(stream_owner or SessionIdentity.capture(self))
         try:
             validated_one_shot_image_b64 = None
             is_sticker_msg = self._is_sticker_stream_message(message)
@@ -1151,6 +1202,7 @@ class StreamingMixin:
                 # Validation precedes this input's own intentional offline handoff.
                 # An unrelated promotion during validation must not inherit the photo.
                 if (not stream_owner.is_current(self) or "data" not in message
+                        or (request is not None and request.retired)
                         or self._should_drop_magic_command_image(attachment_id)):
                     return
                 if not validated_one_shot_image_b64:
@@ -1181,6 +1233,9 @@ class StreamingMixin:
                     return
                 # The input may just have initiated a realtime -> offline handoff.
                 stream_owner = SessionIdentity.capture(self)
+                if request is not None and input_type != "text":
+                    # A validated one-shot photo can itself initiate the move to offline.
+                    request.bind(stream_owner)
 
             if input_type == 'text':
                 # Text mode: send text directly.
@@ -1330,6 +1385,11 @@ class StreamingMixin:
                             # Only the stickers are reusable. Discard this request's
                             # attachments, including any still being validated.
                             restore_borrowed_stickers()
+                            if request is not None and not request.matches(self):
+                                await self._abandon_photo_caption(
+                                    message, request.source_socket, context_job=_turn_context_job, reply_turn=reply,
+                                )
+                                return
                             request_id = message.get("request_id")
                             if str(attachment_id) in attachment_ids and stream_owner.is_current(self):
                                 self.discard_text_attachments(attachment_id)
@@ -1813,7 +1873,12 @@ class StreamingMixin:
                             # input never advances the pending-input dispatch cursor.
                             if not is_sticker_msg:
                                 async with self.lock:
-                                    superseded = not coordinator.can_submit_text(text_order, new_user_sid)
+                                    # A carried speech ID keeps the reply alive but
+                                    # cannot transfer its pictures to the new client.
+                                    superseded = (
+                                        not coordinator.can_submit_text(text_order, new_user_sid)
+                                        or (request is not None and not request.matches(self))
+                                    )
                                     if not superseded:
                                         # Preparing text inputs may claim in either order.
                                         # Give the one actually submitting its own reserved
@@ -1988,7 +2053,8 @@ class StreamingMixin:
                         if not self.is_active or self.session is not target_session:
                             return
                         # A caption can be retired during background validation.
-                        if "data" not in message or self._should_drop_magic_command_image(attachment_id):
+                        if ("data" not in message or (request is not None and not request.matches(self))
+                                or self._should_drop_magic_command_image(attachment_id)):
                             return
                         # Checked after validation: the share may have stopped
                         # while this frame was still being decoded.

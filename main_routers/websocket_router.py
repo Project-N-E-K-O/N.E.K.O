@@ -277,8 +277,10 @@ def _fire_task(coro):
     return task
 
 
-async def _queue_visual_input(manager, message: dict, *, websocket=None) -> bool:
+async def _queue_visual_input(manager, message: dict, *, websocket=None, waiting=None) -> bool:
     """Dispatch manual images and their dependents without blocking socket reads."""
+    pair = getattr(manager, "pair_visual_input", None)
+    request = pair(message, waiting=waiting, websocket=websocket) if callable(pair) else None
     kind = message.get("input_type")
     manual = kind in {"screen", "camera"} and (
         callable(getattr(manager, "should_order_visual_attachment", None))
@@ -294,16 +296,13 @@ async def _queue_visual_input(manager, message: dict, *, websocket=None) -> bool
         pending = manager._pending_visual_uploads = {}
     session = manager.session
     key = None if message.get("input_kind") == "image_only" else message.get("_attachment_request_id")
-    uploads = [task for task, (target, owner) in pending.items()
+    uploads = [task for task, (target, owner, _) in pending.items()
                if target is session and not task.done() and owner in (None, key)]
     if kind == "text":
         if not uploads:
             return False
-        # Snapshot before scheduling: promotion can replace both the socket
-        # and the image ledger before the waiting caption even starts.
-        staged = tuple(pair for pair in getattr(manager, "_request_staged_images", ()) if pair[0] == key)
         _fire_task(manager.stream_after_attachments(
-            message, uploads, session, staged=staged,
+            message, uploads, session,
             source_socket=websocket if websocket is not None else manager.websocket,
         ))
         return True
@@ -315,9 +314,11 @@ async def _queue_visual_input(manager, message: dict, *, websocket=None) -> bool
     if len(pending) >= _MAX_UNCAPTIONED_REQUESTS:
         await asyncio.wait(tuple(pending), return_when=asyncio.FIRST_COMPLETED)
         if manager.session is not session:
+            if request is not None:
+                request.retired = True
             return True
     task = _fire_task(manager.stream_after_attachments(message, uploads, session))
-    pending[task] = (session, key)
+    pending[task] = (session, key, request)
     task.add_done_callback(pending.pop)
     return True
 
@@ -848,7 +849,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     this_session_id = uuid.uuid4()
     # A socket can close between the image and caption. Once the caption
     # arrives, Core or the pairing guide owns cleanup, even after handover.
-    awaiting_caption: dict[str, None] = {}
+    awaiting_caption: dict[str, object] = {}
 
     def _depart_viewing() -> None:
         # A natural invitation can exist before the optional viewer is loaded.
@@ -1836,18 +1837,6 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
                         continue
-                if input_type == "text":
-                    awaiting_caption.pop(message.get("_attachment_request_id"), None)
-                elif input_type in {"user_image", "avatar_drop_image", "screen", "camera"}:
-                    key = message.get("_attachment_request_id")
-                    live = input_type in {"screen", "camera"} and message.get("live_share") is True
-                    if key and not live and message.get("input_kind") != "image_only":
-                        awaiting_caption[key] = None
-                        # Bound tracking even when a sender never submits captions.
-                        if len(awaiting_caption) > _MAX_UNCAPTIONED_REQUESTS:
-                            oldest = next(iter(awaiting_caption))
-                            del awaiting_caption[oldest]
-                            stream_mgr.discard_text_attachments(oldest)
                 if (input_type == "text" and isinstance(message.get("data"), str)
                         and message["data"].strip() == "/neko watch"):
                     from .browser_viewing import browser_host
@@ -1857,6 +1846,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         stream_mgr, websocket, message.get("request_id"),
                         attachment_id=message["_attachment_request_id"],
                     ):
+                        awaiting_caption.pop(message["_attachment_request_id"], None)
                         continue
                 # Only ordinary, selected text is observed here. Keep the original
                 # request_id and message publication semantics untouched.
@@ -1903,7 +1893,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     session_manager[lanlan_name]._avatar_position = av_pos
                 else:
                     session_manager[lanlan_name]._avatar_position = None
-                if input_type != "audio" and await _queue_visual_input(stream_mgr, message, websocket=websocket):
+                if input_type != "audio" and await _queue_visual_input(
+                    stream_mgr, message, websocket=websocket, waiting=awaiting_caption,
+                ):
                     continue
                 if input_type in _ORDERED_STREAM_INPUT_TYPES:
                     await stream_mgr.stream_data(message)

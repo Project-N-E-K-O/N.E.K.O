@@ -243,6 +243,62 @@ async def test_swapped_photo_caption_abandons_only_the_old_input(
     assert not manager._should_drop_magic_command_image(fresh_key)
 
 
+@pytest.mark.parametrize("kind", ["user_image", "avatar_drop_image"])
+async def test_reconnect_during_photo_validation_keeps_the_new_voice_connection(monkeypatch, kind):
+    from tests.unit.test_offline_reply_ownership import _system, _wire_text_path
+
+    _, manager, _ = _wire_text_path(monkeypatch)
+    voice = manager.session = object.__new__(core.OmniRealtimeClient)
+    voice._connection_generation = 7
+    manager._ensure_offline_session_for_text_input = AsyncMock(return_value=False)
+
+    async def reconnect(data):
+        voice._connection_generation += 1
+        return data
+
+    monkeypatch.setattr(core, "process_screen_data", reconnect)
+    owner = {"request_id": "A", "_attachment_request_id": "socket:A"}
+    await manager.stream_data({**owner, "input_type": kind, "data": "photo"})
+    await manager.stream_data({**owner, "input_type": "text", "data": "old caption"})
+    manager._ensure_offline_session_for_text_input.assert_not_awaited()
+    assert manager.session is voice and voice._connection_generation == 8
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
+async def test_focus_handoff_cannot_send_an_old_caption_with_a_new_photo(monkeypatch):
+    from main_logic.session_state import rotate_manager_speech_id
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _client, _system, _wire_text_path
+
+    old, manager, _ = _wire_text_path(monkeypatch)
+    new = _client()
+    new.stream_text = AsyncMock()
+    manager._start_turn_context = Mock(return_value=None)
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    owner = {"request_id": "A", "_attachment_request_id": "socket:A"}
+    stale, fresh = _png_b64(16, 16), _png_b64(24, 24)
+
+    async def swap_during_focus(_text):
+        manager.session = new
+        previous = manager.current_speech_id
+        rotate_manager_speech_id(manager, "carried")
+        manager._carry_reply_turn(previous)
+        await manager.stream_data({**owner, "input_type": "user_image", "data": fresh})
+        return False
+
+    manager._focus_inline_decision = swap_during_focus
+    await manager.stream_data({**owner, "input_type": "user_image", "data": stale})
+    assert old._pending_images == [stale]
+    await manager.stream_data({**owner, "input_type": "text", "data": "old caption"})
+
+    new.stream_text.assert_not_awaited()
+    assert not old.requests and not old._pending_images and not old._request_staged_images
+    assert new._pending_images == [fresh]
+    assert list(manager._request_staged_images) == [("socket:A", fresh)]
+    assert not manager._should_drop_magic_command_image("socket:A")
+    assert [(m["data"], m.get("request_id")) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
 @pytest.mark.parametrize(("queued_sticker", "boundary"), [
     (False, "command_check"), (True, "resolve_stickers"),
     (False, "fit"), (True, "fit"), (True, "transcript"),
@@ -534,6 +590,44 @@ async def test_realtime_terminal_during_mirror_still_launches_game(chat):
     chat._send_turn_abandoned.assert_not_awaited()
     chat._emit_agent_callback_turn_end.assert_awaited_once_with("old")
     chat._push_mini_game_magic_command_launch.assert_awaited_once_with("watch-together")
+
+
+@pytest.mark.parametrize("input_type", ["screen", "camera"])
+async def test_disconnected_upload_cannot_return_after_its_drop_marker_expires(monkeypatch, input_type):
+    from main_routers import websocket_router as router
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    session.script = [[_text("answer"), _text("", "stop")]]
+    stale, fresh = _png_b64(16, 16), _png_b64(24, 24)
+    validating, release = asyncio.Event(), asyncio.Event()
+
+    async def validate(data):
+        if data == stale:
+            validating.set()
+            await release.wait()
+        return data
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    monkeypatch.setattr("main_logic.core.turn._MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX", 1)
+    frame = {"input_type": input_type, "request_id": "A", "_attachment_request_id": "old:A", "data": stale}
+    successor = {"request_id": "A", "_attachment_request_id": "new:A"}
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        monkeypatch.setattr(router, "_fire_task", tasks.create_task)
+        assert await router._queue_visual_input(manager, frame, waiting={})
+        await validating.wait()
+        manager.discard_text_attachments("old:A")
+        manager.discard_text_attachments("other")
+        assert not manager._should_drop_magic_command_image("old:A")
+        await manager.stream_data({**successor, "input_type": "user_image", "data": fresh})
+        release.set()
+
+    assert session._pending_images == [fresh]
+    assert list(manager._request_staged_images) == [("new:A", fresh)]
+    await manager.stream_data({**successor, "input_type": "text", "data": "look"})
+    assert [_decode(image).size for image in _attached_b64(session.requests)] == [(24, 24)]
+    assert not session._pending_images and not manager._request_staged_images
 
 
 @pytest.mark.parametrize("cancel", [False, True])

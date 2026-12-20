@@ -281,7 +281,9 @@ class ReplyTurnCoordinator(SessionCollaborator):
         await host.send_user_activity(interrupted_speech_id)
         return speech_current(speech_id) and (still_owned is None or still_owned())
 
-    async def abandon_superseded_input(self, request_id, *, context_job=None, reply_turn=None) -> None:
+    async def abandon_superseded_input(
+        self, request_id, *, context_job=None, reply_turn=None, source_socket=None,
+    ) -> None:
         """Release only the displaced input. A turn end would seal the newer bubble."""
         host = self._host
         if context_job is not None:
@@ -291,7 +293,9 @@ class ReplyTurnCoordinator(SessionCollaborator):
             and getattr(host, "_active_text_request_id", None) == request_id
         ):
             host._active_text_request_id = None
-        if request_id and request_id != getattr(host, "_active_text_request_id", None):
+        if request_id and source_socket is not None and source_socket is not host.websocket:
+            await self._send_turn_abandoned(request_id, websocket=source_socket)
+        elif request_id and request_id != getattr(host, "_active_text_request_id", None):
             await host._send_turn_abandoned(request_id)
 
     async def _interrupt_offline_reply(self, session) -> bool:

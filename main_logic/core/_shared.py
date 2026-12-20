@@ -57,6 +57,7 @@ _MAX_QUEUED_STICKER_ITEMS = 24
 _INTERNAL_STICKER_BATCH_TOKEN = object()
 # A JSON frame cannot supply a reservation made by the local dispatcher.
 _RESERVED_TEXT_ORDER = object()
+_MAX_UNCAPTIONED_REQUESTS = 64
 _IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 _LIVE_VISION_STREAM_INPUT_TYPES = frozenset({"screen", "camera"})
 # How long after the last accepted live frame a user line still counts as said

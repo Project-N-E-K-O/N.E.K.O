@@ -1153,6 +1153,106 @@ async def test_manual_photo_delays_only_its_text_without_holding_the_socket(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("input_type", "swap_at"), [
+    (kind, when)
+    for kind in ("user_image", "avatar_drop_image", "screen", "camera")
+    for when in ("validation", "staged", "staged_before_new_photo")
+] + [("screen", "scheduled"), ("camera", "scheduled")])
+async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, swap_at):
+    from unittest.mock import Mock
+
+    from starlette.websockets import WebSocketState
+
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _bind_like_lifecycle, _client, _text, _wire_text_path
+    from tests.unit.test_terminal_control import _LiveSocket, _close, _connect, _install, _until
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    old, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    new = _client()
+    _bind_like_lifecycle(manager, new)
+    new.script = [[_text("ok"), _text("", "stop")]]
+    release = asyncio.Event()
+    validations = []
+
+    async def pause():
+        validations.append(asyncio.current_task())
+        await release.wait()
+
+    async def validate(data):
+        if swap_at != "scheduled":
+            await pause()
+        return data
+
+    if swap_at == "scheduled":
+        upload = manager.stream_after_attachments
+
+        async def delayed_start(*args, **kwargs):
+            # The router registered the upload but Core has not started it yet.
+            await pause()
+            return await upload(*args, **kwargs)
+
+        manager.stream_after_attachments = delayed_start
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    _install(monkeypatch, manager)
+    socket = _LiveSocket("chat", "page")
+    socket.client_state = WebSocketState.CONNECTED
+    endpoint = _connect(socket)
+
+    def send(kind, request, data):
+        socket.push({"action": "stream_data", "input_type": kind, "request_id": request, "data": data})
+
+    def notices():
+        return [(m["data"], m.get("request_id")) for m in socket.frames() if m["type"] == "system"]
+
+    try:
+        await _until(lambda: manager.websocket is socket)
+        # Send only this photo, without an earlier upload to delay its caption.
+        send(input_type, "A", _png_b64(16, 16))
+        await _until(lambda: bool(validations))
+        if swap_at in ("staged", "staged_before_new_photo"):
+            release.set()
+            await _until(lambda: old._pending_images and not getattr(manager, "_pending_visual_uploads", None))
+
+        manager.session = new
+        if input_type in {"screen", "camera"}:
+            # Even a finished upload must retain its submitting client until the caption arrives.
+            release.set()
+            await _until(validations[0].done)
+            await _until(lambda: not getattr(manager, "_pending_visual_uploads", None))
+        fresh = _png_b64(24, 24)
+        if swap_at == "staged_before_new_photo":
+            # A newer upload prunes the manager's old reservations before A's caption.
+            send("user_image", "B", fresh)
+            await _until(lambda: bool(new._pending_images))
+        send("text", "A", "old caption")
+        release.set()
+        await _until(lambda: notices() or new.requests)
+        assert not old.requests and not new.requests
+        assert notices() == [("turn abandoned", "A")]
+        assert not old._pending_images and not getattr(old, "_request_staged_images", None)
+        if swap_at == "staged_before_new_photo":
+            assert new._pending_images == [fresh]
+        else:
+            assert not new._pending_images
+            send(input_type, "B", fresh)
+        send("text", "B", "fresh caption")
+        await _until(lambda: ("turn end", "B") in notices())
+        assert notices() == [("turn abandoned", "A"), ("turn end", "B")]
+        assert len(new.requests) == 1
+        assert [_decode(image).width for image in _attached_b64(new.requests)] == [24]
+        assert [p["text"] for p in new.requests[0][-1].content if p["type"] == "text"] == ["fresh caption"]
+        assert not manager._request_staged_images and not new._pending_images
+    finally:
+        release.set()
+        await _close((socket, endpoint))
+
+
+@pytest.mark.asyncio
 async def test_disconnect_retires_a_manual_photo_still_awaiting_its_caption(monkeypatch, visual_manager):
     socket = _TwoPhaseWebSocket([
         {"action": "stream_data", "input_type": "screen", "request_id": "A", "data": "synthetic"},
