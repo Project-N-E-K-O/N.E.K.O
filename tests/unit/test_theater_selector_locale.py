@@ -7734,3 +7734,43 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_keeps_a_foreign_cast_pending_receipt_when_its_cast_returns():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_FOREIGN_PENDING_RECEIPT_SURVIVES_ANOTHER_CAST_RETURN_SCENARIO)
+
+_DEFAULT_PATH_PENDING_RECEIPT_WITH_SESSION_CHARACTER_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  // 开关关闭（或跟随当前角色）：页面不记选角，列表与进度都按当前角色走，
+  // 但服务端仍会在这场的会话里写明它自己的角色。
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_a', character_id: 'cat_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  // 当前角色自己的已结束演绎：仍要询问是否写入记忆，回执不得被当成别的角色而跳过。
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/, '当前角色的已结束演绎仍要询问');
+  element('#theater-modal-confirm').listeners.click();
+  await respond(/\/session\/archive$/, { ok: true });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  assert.match(element('#theater-inline-feedback').textContent, /已记下/, '确认后要照常提交归档');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_prompts_for_a_current_character_receipt_that_names_its_session_character():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _DEFAULT_PATH_PENDING_RECEIPT_WITH_SESSION_CHARACTER_SCENARIO)

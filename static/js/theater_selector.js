@@ -1193,15 +1193,20 @@
     // 结束回执属于「结束这场演绎的角色」，不是页面当前的选角：选角被别的窗口改到 C 后，按 C 读
     // /active 只会得到「没有会话」。回执里带着它自己的 character_id，按它回读一次再决定，否则页面会把
     // B 的待处理回执当成已结算丢掉，玩家再也看不到保存/跳过，已确认的演绎也没人发布。
+    // 选角关闭或「跟随当前角色」时 state.castCharacterId 是空串，页面确认的实际角色是 state.characterId
+    // （列表按它发布）；不能因此把当前角色自己的回执判成别人的，否则保存/跳过询问与补发都不会出现。
+    function confirmedCastCharacterId() {
+        return String(state.castCharacterId || state.characterId || '');
+    }
     function pendingReceiptOwnedByOtherCast(receipt) {
         var own = String((receipt && receipt.character_id) || '');
-        return Boolean(own && String(state.castCharacterId || '') !== own);
+        return Boolean(own && own !== confirmedCastCharacterId());
     }
     // 返回回执（仍待处理，已按它自己的角色刷新）/ null（确认已结算或会话不存在）/ 'keep'（读不到，保留现状）/
     // undefined（不适用，调用方沿用原判定）。
     async function reverifyPendingReceiptForItsCast(receipt, expectedCharacterEpoch, expectedStoryId) {
         var own = String((receipt && receipt.character_id) || '');
-        if (!own || own === String(state.castCharacterId || '')) return undefined;
+        if (!own || own === confirmedCastCharacterId()) return undefined;
         var active;
         try {
             active = await requestJson(
