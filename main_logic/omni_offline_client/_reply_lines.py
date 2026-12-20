@@ -51,7 +51,8 @@ class ReplyLineScreen:
     Without names only the whitespace handling is left.
     """
 
-    def __init__(self, own_name: str = "", stop_names=()) -> None:
+    def __init__(self, own_name: str = "", stop_names=(), *, on_discard_blank=None) -> None:
+        self._on_discard_blank = on_discard_blank
         self._own_name = own_name or ""
         self._stop_names = tuple(name for name in stop_names if name)
         self.triggered = False
@@ -85,6 +86,8 @@ class ReplyLineScreen:
         if held and self._label_end(held, self._own_name):
             held = ""  # A label with nothing after it.
         out = self._join_blank(held)
+        if self._blank and self._on_discard_blank is not None:
+            self._on_discard_blank(self._blank, trailing=True)
         self._blank = ""
         return out
 
@@ -169,6 +172,8 @@ class ReplyLineScreen:
         if not text.strip():
             if self._seen_visible:
                 self._blank += text
+            elif self._on_discard_blank is not None:
+                self._on_discard_blank(text, trailing=False)
             return ""
         text, self._blank = self._blank + text, ""
         self._seen_visible = True
