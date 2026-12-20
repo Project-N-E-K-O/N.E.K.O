@@ -706,6 +706,13 @@ class TurnMixin:
         also consistent — going to neither UI nor TTS equals discarding the
         segment, so return immediately.
         """
+        # Signal receipt support before even the earliest veto. A normal
+        # return from this writer alone does not mean the delta was sent.
+        published_text_chunks = _proactive_published_text_chunks.get()
+        if published_text_chunks is not None:
+            observation = conversation_reply_observation.get()
+            if observation is not None:
+                observation["_tracks_publication"] = True
         if self._takeover_active:
             logger.info("[%s] session takeover active: dropping ordinary realtime text chunk len=%d", self.lanlan_name, len(text or ""))
             return
@@ -722,7 +729,6 @@ class TurnMixin:
         if expected_sid is None and reply_owner is not None and reply_owner.speech_id is not None:
             if reply_owner.speech_id != input_sid:
                 return
-        published_text_chunks = _proactive_published_text_chunks.get()
         # The proactive writer owns this hook only for its own speech ID.
         # Recheck after awaits as well as before touching any shared queues.
         guard = getattr(self, "_proactive_publish_guard", None) if expected_sid is not None else None

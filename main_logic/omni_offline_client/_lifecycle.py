@@ -768,14 +768,24 @@ class _LifecycleMixin:
                 if completion_mode == "proactive" and self.on_text_delta else None
             )
             before = len(published) if published is not None else 0
+            legacy_accepted = False
+            if _observation is not None:
+                _observation["_tracks_publication"] = False
             token = conversation_reply_observation.set(_observation)
             try:
                 if self.on_text_delta:
                     await self.on_text_delta(text, first)
                     delivered_delta_chunks.append(text)
+                    # Callback delivery binds a list even for legacy sinks that
+                    # acknowledge by returning normally. A writer that tracks
+                    # publication (or already reported a chunk) needs a receipt.
+                    legacy_accepted = (
+                        not published and _observation is not None
+                        and not _observation["_tracks_publication"]
+                    )
             finally:
                 conversation_reply_observation.reset(token)
-                if published is None or len(published) > before:
+                if published is None or len(published) > before or legacy_accepted:
                     assistant_message += text
                     assistant_message_total += text
 

@@ -420,3 +420,53 @@ async def test_suppressed_first_chunk_skips_hidden_history_and_never_repeats_a_t
     assert _saved_text(client).count("Alarm only.") == 1
     assert alarm[DELIVERY_ACK_FUTURE_KEY].result() is True
     assert not mgr.pending_agent_callbacks and not mgr.pending_extra_replies
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("cut", ["veto", "before_publish", "after_publish"])
+async def test_wrapped_writer_keeps_only_the_confirmed_delta(manager, monkeypatch, provider, cut):
+    from tests.unit.test_offline_ephemeral_tool_rounds import (
+        _client, _saved_text, _seeded, _text_step,
+    )
+
+    monkeypatch.setattr("main_logic.omni_offline_client._genai_support._GENAI_AVAILABLE", True)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    manager.session = client = _seeded(_client(provider))
+    client._prefix_buffer_size = 0
+    manager.use_tts = False
+    manager.emotion_pattern = SimpleNamespace(sub=lambda _replacement, text: text)
+    update = _cue("plugin:news")
+    shown = []
+
+    async def publish(text, *args, on_published, **kwargs):
+        if cut == "after_publish":
+            shown.append(text)
+            on_published(0.0)
+        raise asyncio.CancelledError
+
+    async def wrapped_writer(text, first):
+        if cut == "veto" and first:
+            # An older sink accepts the prefix without reporting publish times.
+            shown.append(text)
+            _quiet(manager)
+            return
+        await manager.handle_text_data(text, first)
+
+    client.on_text_delta = wrapped_writer
+    manager.send_lanlan_response = publish
+    client.script = [[_text_step(provider, "First part.")[0], *_text_step(provider, "Second part.")]]
+    if cut == "veto":
+        # Real queue admission binds the quiet-state guard to this callback.
+        manager.enqueue_agent_callback(update)
+        assert await manager.trigger_agent_callbacks()
+        assert not manager.pending_agent_callbacks and not manager.pending_extra_replies
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await manager._deliver_agent_callbacks_text([update])
+    expected = [] if cut == "before_publish" else ["First part."]
+    assert shown == expected
+    assert _saved_text(client).count("First part.") == len(expected)
+    assert "Second part." not in _saved_text(client)
+    ack = update[DELIVERY_ACK_FUTURE_KEY]
+    assert (ack.done() and ack.result()) is bool(expected)
