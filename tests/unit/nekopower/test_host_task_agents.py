@@ -569,6 +569,8 @@ async def test_commissions_beyond_the_limit_wait_in_the_queue(hosts, tmp_path):
     first = await _dispatch(host, "sort the photos")
     await wait_status(host, first.commission_id, "working")
     second = await _dispatch(host, "back up the notes")
+    # Each has a session of its own: which is queued first is which is ready first.
+    await host.brain.settle()
     third = await _dispatch(host, "empty the recycle bin")
     await host.brain.settle()
 
