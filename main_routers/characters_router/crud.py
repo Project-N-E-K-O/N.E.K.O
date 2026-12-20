@@ -29,6 +29,7 @@ from ._shared import (
     logger,
     router,
 )
+from ._temporary_profiles import is_unchanged_placeholder, retain_profile, track_placeholder
 from .notify import (
     create_derived_task_claim_token,
     notify_memory_server_outbox_replay,
@@ -1983,6 +1984,7 @@ async def _rename_catgirl_transaction(
             await _await_thread_mutation(journal.advance, "memory_renamed")
 
             # Rename the authoritative character source.
+            retain_profile(characters['猫娘'][old_name])
             characters['猫娘'][new_name] = characters['猫娘'].pop(old_name)
             _append_profile_rename_event(characters['猫娘'][new_name], old_name, new_name)
             # Update the current neko too if it is the renamed character.
@@ -2314,6 +2316,7 @@ async def set_current_catgirl(request: Request):
                     }, status_code=400)
         ensure_current_catgirl_switch_revision(old_catgirl)
         latest_characters['当前猫娘'] = catgirl_name
+        retain_profile(latest_characters['猫娘'][catgirl_name])
         await _config_manager.asave_characters(latest_characters)
         switch_revision = _advance_current_catgirl_switch_revision(catgirl_name)
     # Fast path: switching changes only 当前猫娘; per-k prompt / voice_id / thread remain unchanged,
@@ -2627,6 +2630,10 @@ async def add_catgirl(request: Request):
             response["pending_mark_error"] = pending_mark_error
         if publish_cancelled:
             raise asyncio.CancelledError
+        # Never enroll a normal creation or a populated profile for automatic disposal.
+        if (set(raw_data) == {'档案名'}
+                and getattr(request, 'headers', {}).get('X-Neko-Temporary-Profile') == '1'):
+            track_placeholder(_config_manager, key, catgirl_data)
         return response
 
 
@@ -2644,8 +2651,21 @@ def _available_character_name(config_manager, characters: dict, requested_name: 
     return candidate
 
 
+@router.put('/catgirl/{name}/profile/checked')
+async def update_catgirl_checked(name: str, request: Request):
+    """Update a placeholder only if this is still the role the editor created."""
+    selected = request.query_params.getlist("expected_character_uid")
+    if len(selected) != 1 or not is_valid_character_uid(selected[0]):
+        return _delete_target_changed()
+    return await _update_catgirl(name, request, expected=selected[0])
+
+
 @router.put('/catgirl/{name}')
 async def update_catgirl(name: str, request: Request):
+    return await _update_catgirl(name, request)
+
+
+async def _update_catgirl(name: str, request: Request, *, expected: str | None = None):
     try:
         raw_data = await request.json()
     except Exception as e:
@@ -2679,7 +2699,12 @@ async def update_catgirl(name: str, request: Request):
     _config_manager = get_config_manager()
     # Serialize profile persistence with the theater final binding check.
     async with character_config_mutation_lock:
-        characters = await _config_manager.aload_characters()
+        if expected is None:
+            characters = await _config_manager.aload_characters()
+        else:
+            characters = await _load_confirmed_characters(_config_manager, name, expected)
+            if characters is None:
+                return _delete_target_changed()
         if name not in characters.get('猫娘', {}):
             return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
         # Molili merges profile sections before forwarding the diary. Check
@@ -2737,6 +2762,9 @@ async def update_catgirl(name: str, request: Request):
 
         _sync_catgirl_field_order(characters['猫娘'][name], requested_field_order)
 
+        # Another window may own the creation receipt. Even an identical PUT
+        # adopts this profile, and runtime refresh can fail after persistence.
+        retain_profile(characters['猫娘'][name])
         await _config_manager.asave_characters(characters)
 
         new_voice_id = read_legacy_voice_id(get_reserved(characters['猫娘'][name], 'voice_id', default='', legacy_keys=('voice_id',)))
@@ -2823,6 +2851,16 @@ async def delete_catgirl_by_body(request: Request):
     This is the rescue path for historical unsafe names such as "." that cannot
     be represented safely as a URL path segment.
     """
+    return await _delete_by_body(request, checked=False)
+
+
+@router.post('/catgirl/delete-checked')
+async def delete_catgirl_checked(request: Request):
+    """A distinct route prevents older backends interpreting this as name-only deletion."""
+    return await _delete_by_body(request, checked=True)
+
+
+async def _delete_by_body(request: Request, *, checked: bool):
     try:
         data = await request.json()
     except Exception as e:
@@ -2836,8 +2874,15 @@ async def delete_catgirl_by_body(request: Request):
     # A JSON null is an invalid confirmation, never an old name-only request.
     if any(key in data and data[key] is None for key in _DELETE_IDENTITY_FIELDS):
         return _delete_target_changed()
+    if checked:
+        if (data.get("purpose") not in ("confirmed", "rollback")
+                or not any(key in data for key in _DELETE_IDENTITY_FIELDS)):
+            return _delete_target_changed()
+    elif "purpose" in data:
+        return _delete_target_changed()
     return await _delete_catgirl_by_name(
         name, data.get("expected_character_uid"), data.get("expected_character_id"),
+        rollback=data.get("purpose") == "rollback",
     )
 
 
@@ -2877,8 +2922,10 @@ def _matches_delete_target(characters: dict, name: str, expected: str) -> bool:
     ] == [name]
 
 
-async def _delete_catgirl_by_name(name: str, expected_character_uid=None, expected_character_id=None):
+async def _delete_catgirl_by_name(name: str, expected_character_uid=None, expected_character_id=None, *, rollback=False):
     async with character_config_mutation_lock:
+        if rollback and expected_character_uid is None:
+            return _delete_target_changed()
         if expected_character_uid is None and expected_character_id is None:
             # Historical callers never sent an identity.
             return await _delete_catgirl_by_name_serialized(name)
@@ -2890,7 +2937,7 @@ async def _delete_catgirl_by_name(name: str, expected_character_uid=None, expect
             if not expected_character_id or normalize_character_id(expected_character_id) != expected_character_id:
                 return _delete_target_changed()
             expected = expected_character_id
-        return await _delete_catgirl_by_name_serialized(name, expected=expected)
+        return await _delete_catgirl_by_name_serialized(name, expected=expected, rollback=rollback)
 
 
 async def _delete_synced_character(uid: str, before_delete):
@@ -3078,23 +3125,43 @@ async def _cleanup_deleted_chat_avatar(directory, uid):
         return False
 
 
-async def _delete_catgirl_by_name_serialized(name: str, *, expected: str | None = None):
+async def _load_confirmed_characters(config_manager, name: str, expected: str, *, rollback=False) -> dict | None:
+    """Check the published identity before any migrating load. Called under the mutation lock."""
+    try:
+        published = await asyncio.to_thread(
+            read_json_tolerating_replace, config_manager.get_runtime_config_path("characters.json"),
+        )
+    except FileNotFoundError:
+        return None
+    if not _matches_delete_target(published, name, expected):
+        # A pending legacy migration is the only case in which the editor
+        # may legitimately know a local ID that has not reached disk yet.
+        roles = published.get("猫娘") if isinstance(published, dict) else None
+        role = roles.get(name) if isinstance(roles, dict) else None
+        retry = getattr(config_manager, "retry_pending_character_id", None)
+        if (is_valid_character_uid(expected) or not isinstance(role, dict) or get_character_uid(role)
+                or get_reserved(role, "character_id") or not callable(retry)
+                or not await asyncio.to_thread(retry, name, expected)):
+            return None
+    if rollback and not is_unchanged_placeholder(config_manager, name, published["猫娘"][name]):
+        return None
+    characters = await _aload_authoritative_characters(config_manager)
+    if not _matches_delete_target(characters, name, expected):
+        return None
+    if rollback and not is_unchanged_placeholder(config_manager, name, characters["猫娘"][name]):
+        return None
+    return characters
+
+
+async def _delete_catgirl_by_name_serialized(name: str, *, expected: str | None = None, rollback=False):
     _config_manager = get_config_manager()
     try:
-        if expected is not None:
-            # A stale confirmation must not trigger even migration write-back.
-            # The raw disk view is a guard only, never the transaction input.
-            try:
-                published = await asyncio.to_thread(
-                    read_json_tolerating_replace, _config_manager.get_runtime_config_path("characters.json"),
-                )
-            except FileNotFoundError:
+        if expected is None:
+            characters = await _aload_authoritative_characters(_config_manager)
+        else:
+            characters = await _load_confirmed_characters(_config_manager, name, expected, rollback=rollback)
+            if characters is None:
                 return _delete_target_changed()
-            if not _matches_delete_target(published, name, expected):
-                return _delete_target_changed()
-        characters = await _aload_authoritative_characters(_config_manager)
-        if expected is not None and not _matches_delete_target(characters, name, expected):
-            return _delete_target_changed()
     except MaintenanceModeError:
         raise
     except Exception as exc:
@@ -3138,6 +3205,7 @@ async def _delete_catgirl_by_name_serialized(name: str, *, expected: str | None 
         visit_settled = True
         settle_cancelled = False
         try:
+            retain_profile(characters["猫娘"][name])
             result = await _delete_catgirl_transaction(_config_manager, characters, name)
         finally:
             if visit_item is not None:

@@ -29,6 +29,7 @@ from ._shared import (
     logger,
     router,
 )
+from ._temporary_profiles import retain_profile
 from .crud import (
     _catgirl_prompt_fields_changed,
     _filter_mutable_catgirl_fields,
@@ -577,6 +578,8 @@ async def _save_character_card_serialized(data: dict):
                 _config_manager, characters, chara_name,
             )
         else:
+            # Saving the original values also adopts the placeholder.
+            retain_profile(catgirl_data)
             await _config_manager.asave_characters(characters)
         prompt_fields_changed = (
             is_new_character
