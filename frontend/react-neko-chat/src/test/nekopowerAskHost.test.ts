@@ -605,35 +605,36 @@ describe('the cards of the chat window', () => {
   it.each([
     ['/', false, 'this-page'], ['/chat', false, 'this-page'],
     ['/chat', true, 'pet-page'], ['/chat_full', true, 'pet-page'],
-  ] as const)('routes role answers and both snapshots on %s (desktop %s)', async (path, desktop, pid) => {
+  ] as const)('routes role answers and both snapshots on %s (desktop %s)', async (path, desktop, scope) => {
     const previous = window.location.href;
     window.history.replaceState(null, '', path);
     try {
       vi.stubGlobal('__NEKO_MULTI_WINDOW__', desktop);
-      vi.stubGlobal('nekoTerminalControl', { stampPage(page: { terminal_pid?: string }) { page.terminal_pid = 'this-page'; } });
+      vi.stubGlobal('nekoTerminalControl', { actionScope: () => 'this-page' });
       const taskId = 'role-action:page';
-      const card = frame(confirmation, { task_id: taskId, terminal_pid: 'pet-page', lanlan_name: 'Lan' });
+      const card = frame(confirmation, { task_id: taskId, lanlan_name: 'Lan' });
       reply = url => url.endsWith('/questions')
         ? { status: 502, body: {} }
         : { status: 200, body: { questions: [card] } };
-      asks.receive(card);
+      asks.receive({ ...card, action_scope: 'pet-page' });
       await asks.sync();
       await asks.answer(taskId, 'q2', { choice: 'yes' });
       expect(calls.map(call => call.url)).toEqual([
         '/api/agent/questions', '/api/agent/questions?local_only=1', '/api/agent/commissions/role-action%3Apage/answer',
       ]);
-      expect(calls.map(call => call.headers['X-Neko-Terminal-Pid'])).toEqual([pid, pid, pid]);
+      expect(calls.map(call => call.headers['X-Neko-Action-Scope'])).toEqual([scope, scope, scope]);
       expect(calls[2].body).toEqual({ question_id: 'q2', choice: 'yes' });
       expect(JSON.stringify(messages)).not.toContain('pet-page');
       await asks.answer('self-settings:one', 'q2', { choice: 'no' });
       await asks.answer('ordinary', 'q2', { choice: 'no' });
-      expect(calls.slice(3).every(call => !('X-Neko-Terminal-Pid' in call.headers))).toBe(true);
+      expect(calls.slice(3).every(call => !('X-Neko-Action-Scope' in call.headers))).toBe(true);
     } finally {
       window.history.replaceState(null, '', previous);
     }
   });
 
   it('keeps an opening role action retryable, then withdraws it on a local-only sync', async () => {
+    vi.stubGlobal('nekoTerminalControl', { actionScope: () => 'controller' });
     const taskId = 'role-action:opening';
     const card = frame(confirmation, { task_id: taskId, question_id: 'q2', lanlan_name: 'Lan' });
     let waiting = true;

@@ -5,8 +5,8 @@
  * to the same character. One terminal controls input; the others are
  * read-only, locked by app-readonly-lock.js, and can ask for control.
  *
- * Single terminal: the backend never sends a terminal_control frame, so this
- * module only adds `?tid=..&pid=..` to the WS URL and otherwise does nothing.
+ * A single controller gets no role frame. With the role runtime enabled
+ * it receives a connection-local scope for action confirmations.
  * Its click listener returns at once while this terminal is in control and no
  * handover is pending.
  *
@@ -113,6 +113,22 @@ export function initAppTerminalControl(): void {
     // a read-only page is told on admission, a controller only when it asks.
     var roleKnownOn: WebSocket | null = null; // the socket a role frame last came on
     var roleWaiters: Array<(known: boolean) => void> = [];
+    // Separate from the page stamp used for ordinary composer state. Keep the
+    // value only for the connection that received it, never on the page URL.
+    let actionTarget: { socket: WebSocket; scope: string } | null = null;
+
+    function actionScope(): string {
+        const socket = appState().socket;
+        return role === 'controller' && socket && socket.readyState === WebSocket.OPEN
+            && actionTarget?.socket === socket ? actionTarget.scope : '';
+    }
+
+    function notifyScopeChange() {
+        // Local invalidation only. Consumers read the current scope on demand.
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('neko:action-scope-changed'));
+        }
+    }
     var modelSnapshot: Promise<string | null> | null = null; // Promise of the model key read when this page was locked
     // The last check on gaining control could not be done (the config read or
     // the reload failed): the model on screen may not match the backend's.
@@ -1077,6 +1093,8 @@ export function initAppTerminalControl(): void {
     function becomeReadonly() {
         var wasController = role !== 'readonly';
         role = 'readonly';
+        actionTarget = null;
+        notifyScopeChange();
         abortCheck();
         setHandoverPending(false);
         if (window.nekoReadonlyLock) window.nekoReadonlyLock.lock();
@@ -1095,6 +1113,7 @@ export function initAppTerminalControl(): void {
     function becomeController(alreadyGreeted: boolean) {
         if (role === 'controller') return;
         role = 'controller';
+        if (actionScope()) notifyScopeChange();
         hideQueueCard();
         if (window.nekoReadonlyLock) window.nekoReadonlyLock.unlock();
         watchButtons(false);
@@ -1132,6 +1151,18 @@ export function initAppTerminalControl(): void {
     function receive(message: T.TerminalFrame) {
         if (!message || typeof message !== 'object') return;
         switch (message.event) {
+            case 'action_scope': {
+                const socket = appState().socket;
+                if (!socket || socket.readyState !== WebSocket.OPEN || isShellChatWindow()) break;
+                // A formerly read-only tab may reconnect alone and receive
+                // the new scope just before the role reply to its sync.
+                if (role === 'readonly' && roleKnownOn === socket) break;
+                if (typeof message.action_scope !== 'string' || !message.action_scope) break;
+                if (actionTarget?.socket === socket && actionTarget.scope === message.action_scope) break;
+                actionTarget = { socket, scope: message.action_scope };
+                if (role === 'controller') notifyScopeChange();
+                break;
+            }
             case 'role':
                 onRole(message);
                 break;
@@ -1184,6 +1215,7 @@ export function initAppTerminalControl(): void {
     // The new connection may have become the controller without any frame
     // (single terminal left), so a locked page asks for its role once.
     window.addEventListener('voice-input-socket-open', function () {
+        if (actionTarget?.socket !== appState().socket) actionTarget = null;
         // A check or a handover belongs to the connection it came on. The old
         // one's close may have been skipped (a character switch replaces it
         // first), so clear them here too; the backend says them again on this
@@ -1211,6 +1243,7 @@ export function initAppTerminalControl(): void {
     });
     window.addEventListener('neko:websocket-disconnected', function (event: Event & { detail?: { source?: string } }) {
         if (!event || !event.detail || event.detail.source !== 'socket_close') return;
+        actionTarget = null;
         // The backend forgets checks, handover state and our queue place with the socket.
         abortCheck();
         setHandoverPending(false);
@@ -1263,6 +1296,7 @@ export function initAppTerminalControl(): void {
 
     window.nekoTerminalControl = {
         urlQuery: urlQuery,
+        actionScope: actionScope,
         stampPage: stampPage,
         fromOtherTerminal: fromOtherTerminal,
         receive: receive,

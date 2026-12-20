@@ -575,10 +575,13 @@ export function init(): void {
     }
 
     // Only desktop followers borrow a socket. A newly opened chat may have
-    // missed the live frame. Ask the matching pet for its page id over desktop
+    // missed the live frame. Ask the matching pet for its action scope over desktop
     // IPC, never for card contents. /questions remains the source of truth.
     const TERMINAL_TOPIC = 'role-action-terminal';
-    let forwarded: { name: string; pid: string } | null = null;
+    const SCOPE_HEADER = 'X-Neko-Action-Scope';
+    const LOOKUP_RETRY_MS = 10000;
+    let forwarded: { name: string; scope: string; socket?: WebSocket | null } | null = null;
+    let waitingForScope = false;
     let requestSeq = 0;
     let lookup: { name: string; until: number; ready: Promise<void> } | null = null;
 
@@ -587,10 +590,12 @@ export function init(): void {
         forwarded = lookup = null;
     }
 
-    function pagePid() {
-        var page: { terminal_pid?: string } = {};
-        window.nekoTerminalControl?.stampPage?.(page);
-        return page.terminal_pid || '';
+    function desktopFollower() {
+        return window.__NEKO_MULTI_WINDOW__ === true && !isElectronPetMultiWindowHost();
+    }
+
+    function localScope() {
+        return text(window.nekoTerminalControl?.actionScope?.());
     }
 
     function desktopBus() {
@@ -601,14 +606,28 @@ export function init(): void {
     function listenForFollowers() {
         const bus = desktopBus();
         if (!bus || bus.getRole() !== 'pet') return;
+        // A follower can ask before our socket has received its first scope.
+        // Keep at most one request per desktop view, never a question or scope.
+        const pending = new Map<string, { name: string; request: string; until: number }>();
+        function replyWhenReady() {
+            const scope = localScope();
+            if (!scope) return;
+            pending.forEach(({ name, request, until }) => {
+                if (name !== character() || Date.now() >= until) return;
+                bus?.publish(TERMINAL_TOPIC, {
+                    request, lanlan_name: name, action_scope: scope,
+                }, { targetScope: 'chat' });
+            });
+            pending.clear();
+        }
+        window.addEventListener('neko:action-scope-changed', replyWhenReady);
         bus.subscribe(TERMINAL_TOPIC, ({ senderRole, targetScope, payload }) => {
             if (targetScope !== 'pet' || (senderRole !== 'compact-chat' && senderRole !== 'full-chat')) return;
             const request = payload as { request?: string; lanlan_name?: string } | null;
             const name = character();
             if (!name || request?.lanlan_name !== name || !text(request.request)) return;
-            bus.publish(TERMINAL_TOPIC, {
-                request: request.request, lanlan_name: name, terminal_pid: pagePid(),
-            }, { targetScope: 'chat' });
+            pending.set(senderRole, { name, request: text(request.request), until: Date.now() + LOOKUP_RETRY_MS });
+            replyWhenReady();
         });
     }
 
@@ -621,17 +640,18 @@ export function init(): void {
         const bus = desktopBus();
         // A reconnect/history sync can miss both the old close and the next
         // opening. Recheck even for the same character. HUD polls reuse it.
-        if ((forwarded && (forwarded.name !== name || (refresh && bus))) || (lookup && lookup.name !== name)) {
+        if ((forwarded && (forwarded.name !== name || forwarded.socket !== window.appState?.socket || (refresh && bus)))
+                || (lookup && lookup.name !== name)) {
             resetPetPage();
         }
-        if (forwarded || !name || isElectronPetMultiWindowHost()) return;
+        if (forwarded || !name || !desktopFollower() || window.nekoTerminalControl?.isReadonly?.()) return;
         if (!bus || bus.getRole() === 'pet') return;
         // Share an in-flight lookup, then back off after a missed reply. A
         // disconnected pet must not delay each poll of unrelated questions.
         if (lookup && Date.now() < lookup.until) return lookup.ready;
         const seq = ++requestSeq;
         const request = bus.getSenderId() + ':' + seq;
-        const retryMs = 10000;
+        const source = window.appState?.socket;
         const ready = new Promise<void>(resolve => {
             let late = false;
             function finish() {
@@ -643,13 +663,14 @@ export function init(): void {
             // Let ordinary questions proceed, but keep the subscription for
             // the duration of the backoff. A late answer repairs one snapshot.
             const timer = setTimeout(() => { late = true; resolve(); }, 500);
-            const expiry = setTimeout(finish, retryMs);
+            const expiry = setTimeout(finish, LOOKUP_RETRY_MS);
             const unsubscribe = bus.subscribe(TERMINAL_TOPIC, ({ senderRole, targetScope, payload }) => {
-                const reply = payload as { request?: string; lanlan_name?: string; terminal_pid?: string } | null;
+                const reply = payload as { request?: string; lanlan_name?: string; action_scope?: string } | null;
                 if (senderRole !== 'pet' || targetScope !== 'chat'
                         || reply?.request !== request || reply.lanlan_name !== name) return;
-                if (seq === requestSeq && name === character() && !forwarded && text(reply.terminal_pid)) {
-                    forwarded = { name, pid: text(reply.terminal_pid) };
+                if (seq === requestSeq && name === character() && source === window.appState?.socket
+                        && !forwarded && text(reply.action_scope)) {
+                    forwarded = { name, scope: text(reply.action_scope), socket: source };
                     if (late) void sync(false);
                 }
                 finish();
@@ -658,17 +679,15 @@ export function init(): void {
             if (!sent.ok) finish();
             else if (sent.transport === 'electron-ipc') void sent.ack.then(ack => { if (!ack?.ok) finish(); });
         });
-        lookup = { name, until: Date.now() + retryMs, ready };
+        lookup = { name, until: Date.now() + LOOKUP_RETRY_MS, ready };
         return ready;
     }
 
     function rolePageHeaders(): Record<string, string> | null {
-        const owner = forwarded?.name === character() ? forwarded : null;
-        // A follower has no socket of its own. Its own pid would turn an
-        // unavailable lookup into an authoritative empty list or stale click.
-        if (!owner && window.__NEKO_MULTI_WINDOW__ === true && !isElectronPetMultiWindowHost()) return null;
-        const pid = owner ? owner.pid : pagePid();
-        return pid ? { 'X-Neko-Terminal-Pid': pid } : {};
+        if (window.nekoTerminalControl?.isReadonly?.()) return null;
+        const owner = forwarded?.name === character() && forwarded.socket === window.appState?.socket ? forwarded : null;
+        const scope = desktopFollower() ? owner?.scope : localScope();
+        return scope ? { [SCOPE_HEADER]: scope } : null;
     }
 
     async function mutationHeaders(anew: boolean) {
@@ -832,6 +851,7 @@ export function init(): void {
         const pageReady = findPetPage(refreshPet);
         if (pageReady) await pageReady;
         const page = rolePageHeaders();
+        if (!page && refreshPet && !desktopFollower()) waitingForScope = true;
         var fetchOpts: RequestInit = { cache: 'no-store', headers: page ?? {}, signal: gate?.signal };
         var read = (async function () {
             try {
@@ -861,7 +881,10 @@ export function init(): void {
         })();
         var snapshot = await Promise.race([read, deadline]);
         clearTimeout(timer);
-        return snapshot && { ...snapshot, roleUnreadable: !page };
+        if (!snapshot) return null;
+        const roleUnreadable = !page || page[SCOPE_HEADER] !== rolePageHeaders()?.[SCOPE_HEADER];
+        if (roleUnreadable) snapshot.rows = snapshot.rows.filter(row => !String(row?.task_id).startsWith('role-action:'));
+        return { ...snapshot, roleUnreadable };
     }
 
     /** What commissions ask right now, read from the agent process: `[{task_id, title, question, route}]`. */
@@ -1804,9 +1827,11 @@ export function init(): void {
             takeAway(String(frame.task_id));
             return;
         }
-        if (String(frame.task_id).startsWith('role-action:') && window.__NEKO_MULTI_WINDOW__ === true
-                && !isElectronPetMultiWindowHost() && text(frame.terminal_pid)) {
-            forwarded = { name: character(), pid: text(frame.terminal_pid) };
+        if (String(frame.task_id).startsWith('role-action:')) {
+            if (window.nekoTerminalControl?.isReadonly?.()) return;
+            if (desktopFollower() && text(frame.action_scope)) {
+                forwarded = { name: character(), scope: text(frame.action_scope), socket: window.appState?.socket };
+            }
         }
         show(String(frame.task_id), frame.title, question, frame.route, frame.lanlan_name);
     }
@@ -1952,6 +1977,22 @@ export function init(): void {
         });
         return syncing;
     }
+
+    // The socket opens before the controller's first frame. Reconcile the
+    // initial partial read once, without polling or waiting on ordinary asks.
+    window.addEventListener('neko:action-scope-changed', function () {
+        if (window.nekoTerminalControl?.isReadonly?.()) {
+            resetPetPage();
+            for (const id of Array.from(open.keys())) if (id.startsWith('role-action:')) takeAway(id);
+            queued = queued.filter(args => !args[0].startsWith('role-action:'));
+        } else if (waitingForScope && localScope()) {
+            waitingForScope = false;
+            void sync(false);
+        }
+    });
+    window.addEventListener('neko:websocket-disconnected', function (event) {
+        if (event.detail?.source === 'socket_close') resetPetPage();
+    });
 
     // The chat was emptied (the character was switched): its cards are gone with it. What the
     // character the page is with now is asked is read anew.

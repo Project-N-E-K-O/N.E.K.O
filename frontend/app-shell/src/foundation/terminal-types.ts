@@ -9,6 +9,7 @@ export interface RoleFrame { event: 'role'; role: TerminalRole; tid?: string }
 export interface CancelFrame { event: 'check_cancel'; check_id: number }
 export type TerminalFrame = { type?: 'terminal_control' } & (
     | RoleFrame | CheckFrame | CancelFrame
+    | { event: 'action_scope'; action_scope: string }
     | { event: 'handover_pending' | 'handover_cleared' }
     | { event: 'queue'; state: QueueState | 'cancelled' }
     | { event: 'denied'; reason: Denial }
@@ -37,6 +38,7 @@ export type InputEvent = Event & Partial<Pick<KeyboardEvent, 'key' | 'ctrlKey' |
 export interface PageStamp { terminal_pid?: string }
 interface TerminalControl {
     urlQuery(): string;
+    actionScope(): string;
     stampPage<T extends object>(message: T & PageStamp): T & PageStamp;
     fromOtherTerminal(message: PageStamp): boolean;
     receive(frame: TerminalFrame): void;

@@ -118,7 +118,7 @@ export interface WaitingQuestion {
 
 export type QuestionFrame = Omit<WaitingQuestion, 'question'> & {
     type?: 'nekopower_question';
-    terminal_pid?: string;
+    action_scope?: string;
     question?: AgentQuestion | null;
     question_id?: string;
 };
@@ -340,6 +340,8 @@ export interface NekoPowerAsk {
 
 interface AskEvents {
     'DOMContentLoaded': undefined;
+    'neko:action-scope-changed': undefined;
+    'neko:websocket-disconnected': { source?: string };
     'react-chat-window:messages-cleared': undefined;
     'react-chat-window:messages-replaced': { historyRestore?: boolean };
     'react-chat-window:action': {
@@ -351,7 +353,8 @@ export interface AskWindow {
     location: Location;
     lanlan_config?: { lanlan_name?: string };
     __NEKO_MULTI_WINDOW__?: boolean;
-    nekoTerminalControl?: { stampPage?(page: { terminal_pid?: string }): void };
+    nekoTerminalControl?: { actionScope?(): string; isReadonly?(): boolean };
+    appState?: { socket?: WebSocket | null };
     nekoPet?: { focusChatWindow?(options: { reason: 'heavy_ask'; taskId: string; questionId: string }): void };
     nekoLocalMutationSecurity?: {
         refreshToken?(): Promise<unknown>;

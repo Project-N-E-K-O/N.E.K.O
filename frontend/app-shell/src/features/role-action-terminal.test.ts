@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initCrossWindowBus } from '../foundation/cross-window-bus';
+import { initAppTerminalControl } from '../foundation/app-terminal-control';
+import type { TerminalGlobals } from '../foundation/terminal-types';
 import type { BusHandler, BusRuntime, HostBus } from '../foundation/messaging-types';
 import { init as initAsk } from './app-nekopower-ask';
 import type { AskMessage, AskWindow } from './nekopower-ask-types';
@@ -12,11 +14,17 @@ describe('desktop role confirmation routing', () => {
   let waiting = false;
   const taskId = 'role-action:early';
   const card = {
-    task_id: taskId, terminal_pid: 'pet-Lan', lanlan_name: 'Lan',
+    task_id: taskId, lanlan_name: 'Lan',
     question: { id: 'q2', kind: 'confirmation', question: 'Clear this bookmark?' },
   };
 
+  const listeners: [string, EventListenerOrEventListenerObject][] = [];
   beforeEach(() => {
+    const listen = window.addEventListener.bind(window);
+    vi.spyOn(window, 'addEventListener').mockImplementation((type, listener, options) => {
+      listeners.push([type, listener]);
+      listen(type, listener, options);
+    });
     messages.length = calls.length = 0;
     waiting = false;
     vi.stubGlobal('lanlan_config', { lanlan_name: 'Lan' });
@@ -29,14 +37,73 @@ describe('desktop role confirmation routing', () => {
     });
     vi.stubGlobal('fetch', async (_url: string, options: { headers: Record<string, string> }) => {
       calls.push(options);
-      const show = waiting && options.headers['X-Neko-Terminal-Pid'] === 'pet-Lan';
+      const show = waiting && options.headers['X-Neko-Action-Scope'] === 'pet-Lan';
       return { ok: true, status: 200, json: async () => ({ questions: show ? [card] : [] }) };
     });
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    listeners.splice(0).forEach(([type, listener]) => window.removeEventListener(type, listener));
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  function terminal() {
+    const state = { socket: { readyState: WebSocket.OPEN, send: vi.fn() } };
+    vi.stubGlobal('appState', state);
+    vi.stubGlobal('nekoTerminalControl', undefined);
+    initAppTerminalControl();
+    const control = (window as unknown as TerminalGlobals).nekoTerminalControl!;
+    return { control, state };
+  }
+
+  it('resyncs a partial first read once and keeps scope out of ordinary page identity and history', async () => {
+    const { control } = terminal();
+    initAsk();
+    asks = (window as unknown as AskWindow).NekoPowerAsk;
+    waiting = true;
+    const first = asks.sync();
+    const scope = { event: 'action_scope', action_scope: 'pet-Lan' } as const;
+    control.receive(scope);
+    control.receive(scope);
+    await first;
+    expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual([undefined, 'pet-Lan']);
+    expect(messages[0]?.blocks[0].state).toBe('pending');
+    expect(JSON.stringify([messages, control.stampPage({}), control.urlQuery()])).not.toContain('pet-Lan');
+    control.receive({ event: 'role', role: 'readonly' });
+    expect(control.actionScope()).toBe('');
+    expect(messages[0].blocks[0].state).toBe('closed');
+    expect(await asks.answer(taskId, 'q2', { choice: 'yes' })).toMatchObject({ ok: false });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('does not carry the scope through demotion, a replaced socket, or a disconnect', () => {
+    const { control, state } = terminal();
+    control.receive({ event: 'action_scope', action_scope: 'first' });
+    expect(control.actionScope()).toBe('first');
+    state.socket = { readyState: WebSocket.OPEN, send: vi.fn() };
+    expect(control.actionScope()).toBe('');
+    window.dispatchEvent(new Event('voice-input-socket-open'));
+    control.receive({ event: 'role', role: 'readonly' });
+    control.receive({ event: 'action_scope', action_scope: 'old' });
+    control.receive({ event: 'role', role: 'controller' });
+    expect(control.actionScope()).toBe('');
+    control.receive({ event: 'action_scope', action_scope: 'new' });
+    expect(control.actionScope()).toBe('new');
+    window.dispatchEvent(new CustomEvent('neko:websocket-disconnected', { detail: { source: 'socket_close' } }));
+    expect(control.actionScope()).toBe('');
+  });
+
+  it('waits for the role reply on reconnect from read-only to sole controller', () => {
+    const { control, state } = terminal();
+    control.receive({ event: 'role', role: 'readonly' });
+    state.socket = { readyState: WebSocket.OPEN, send: vi.fn() };
+    window.dispatchEvent(new Event('voice-input-socket-open'));
+    control.receive({ event: 'action_scope', action_scope: 'first-on-new-socket' });
+    expect(control.actionScope()).toBe('');
+    control.receive({ event: 'role', role: 'controller' });
+    expect(control.actionScope()).toBe('first-on-new-socket');
   });
 
   function desktopBus(publish: HostBus['publish']) {
@@ -60,28 +127,28 @@ describe('desktop role confirmation routing', () => {
     const bus = desktopBus((topic, value, options) => {
       expect([topic, options.targetScope]).toEqual(['role-action-terminal', 'pet']);
       const request = value as { lanlan_name: string };
-      const payload = { ...request, terminal_pid: 'pet-' + request.lanlan_name };
+      const payload = { ...request, action_scope: 'pet-' + request.lanlan_name };
       const reply = { topic, senderRole: 'pet', targetScope: 'chat', payload } as const;
-      bus.deliver({ ...reply, senderRole: 'full-chat', payload: { ...payload, terminal_pid: 'other-window' } });
-      bus.deliver({ ...reply, targetScope: 'others', payload: { ...payload, terminal_pid: 'wrong-target' } });
-      bus.deliver({ ...reply, payload: { ...payload, lanlan_name: 'Else', terminal_pid: 'other-role' } });
+      bus.deliver({ ...reply, senderRole: 'full-chat', payload: { ...payload, action_scope: 'other-window' } });
+      bus.deliver({ ...reply, targetScope: 'others', payload: { ...payload, action_scope: 'wrong-target' } });
+      bus.deliver({ ...reply, payload: { ...payload, lanlan_name: 'Else', action_scope: 'other-role' } });
       bus.deliver(reply);
       return { ok: true };
     });
     try {
-      vi.stubGlobal('nekoTerminalControl', { stampPage(page: { terminal_pid?: string }) { page.terminal_pid = 'chat'; } });
+      vi.stubGlobal('nekoTerminalControl', { actionScope: () => 'chat' });
       initAsk();
       asks = (window as unknown as AskWindow).NekoPowerAsk;
       waiting = true;
       await asks.sync();
       expect(messages[0]?.blocks[0].state).toBe('pending');
       await asks.answer(taskId, 'q2', { choice: 'yes' });
-      expect(calls[1].headers['X-Neko-Terminal-Pid']).toBe('pet-Lan');
+      expect(calls[1].headers['X-Neko-Action-Scope']).toBe('pet-Lan');
       waiting = false;
       asks.receive({ ...card, question: null, question_id: 'q2' });
       vi.stubGlobal('lanlan_config', { lanlan_name: 'New' });
       await asks.sync();
-      expect(calls[calls.length - 1]?.headers['X-Neko-Terminal-Pid']).toBe('pet-New');
+      expect(calls[calls.length - 1]?.headers['X-Neko-Action-Scope']).toBe('pet-New');
       expect(messages[0]?.blocks[0].state).toBe('closed');
       expect(messages).toHaveLength(1);
     } finally {
@@ -94,15 +161,17 @@ describe('desktop role confirmation routing', () => {
     const publish = vi.fn(() => ({ ok: true }));
     const bus = desktopBus(publish);
     try {
-      vi.stubGlobal('nekoTerminalControl', { stampPage(page: { terminal_pid?: string }) { page.terminal_pid = 'pet'; } });
+      const { control } = terminal();
       initAsk();
       const request = { topic: 'role-action-terminal', senderRole: 'compact-chat', targetScope: 'pet',
         payload: { request: 'late:1', lanlan_name: 'Lan' } } as const;
       bus.deliver({ ...request, senderRole: 'pet' });
       bus.deliver({ ...request, payload: { ...request.payload, lanlan_name: 'Else' } });
       bus.deliver(request);
+      expect(publish).not.toHaveBeenCalled();
+      control.receive({ event: 'action_scope', action_scope: 'pet' });
       expect(publish.mock.calls).toEqual([[
-        request.topic, { ...request.payload, terminal_pid: 'pet' }, { targetScope: 'chat' },
+        request.topic, { ...request.payload, action_scope: 'pet' }, { targetScope: 'chat' },
       ]]);
     } finally {
       bus.destroy();
@@ -114,13 +183,13 @@ describe('desktop role confirmation routing', () => {
     const previous = window.location.href;
     window.history.replaceState(null, '', '/chat');
     const publish = vi.fn<HostBus['publish']>((topic, value) => {
-      const payload = { ...(value as object), terminal_pid: 'pet-Lan' };
+      const payload = { ...(value as object), action_scope: 'pet-Lan' };
       setTimeout(() => bus.deliver({ topic, senderRole: 'pet', targetScope: 'chat', payload }), 700);
       return { ok: true };
     });
     const bus = desktopBus(publish);
     try {
-      vi.stubGlobal('nekoTerminalControl', { stampPage(page: { terminal_pid?: string }) { page.terminal_pid = 'child'; } });
+      vi.stubGlobal('nekoTerminalControl', { actionScope: () => 'child' });
       const host = (window as unknown as AskWindow).reactChatWindowHost!;
       Object.assign(host, { getState: () => ({ messages }) });
       messages.push({
@@ -130,7 +199,7 @@ describe('desktop role confirmation routing', () => {
       const ordinary = { task_id: 'ordinary', question: { ...card.question, id: 'q3' } };
       vi.stubGlobal('fetch', async (url: string, options: { headers: Record<string, string> }) => {
         calls.push(options);
-        const show = remains && options.headers['X-Neko-Terminal-Pid'] === 'pet-Lan';
+        const show = remains && options.headers['X-Neko-Action-Scope'] === 'pet-Lan';
         return { ok: url.endsWith('/questions'), status: 409, json: async () => ({ questions: show ? [ordinary, card] : [ordinary] }) };
       });
       initAsk();
@@ -143,7 +212,7 @@ describe('desktop role confirmation routing', () => {
       expect(await asks.answer(taskId, 'q2', { choice: 'yes' })).toMatchObject({ ok: false, stale: false });
       expect(calls).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(300);
-      expect(calls.map(c => c.headers['X-Neko-Terminal-Pid'])).toEqual([undefined, 'pet-Lan']);
+      expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual([undefined, 'pet-Lan']);
       expect(messages.map(m => m.blocks[0].state)).toEqual([remains ? 'pending' : 'closed', 'pending']);
       expect(publish).toHaveBeenCalledTimes(1);
     } finally {
@@ -155,9 +224,9 @@ describe('desktop role confirmation routing', () => {
   it('refreshes the owner on sync after both the old close and the new opening were missed', async () => {
     const previous = window.location.href;
     window.history.replaceState(null, '', '/chat_full');
-    let pid = 'pet-Lan';
+    let scope = 'pet-Lan';
     const bus = desktopBus((topic, value) => {
-      const payload = { ...(value as object), terminal_pid: pid };
+      const payload = { ...(value as object), action_scope: scope };
       bus.deliver({ topic, senderRole: 'pet', targetScope: 'chat', payload });
       return { ok: true };
     });
@@ -165,18 +234,18 @@ describe('desktop role confirmation routing', () => {
       const next = { ...card, task_id: 'role-action:next', question: { ...card.question, id: 'new' } };
       vi.stubGlobal('fetch', async (_url: string, options: { headers: Record<string, string> }) => {
         calls.push(options);
-        const rows = pid === 'pet-Lan' ? [card] : [next];
-        return { ok: true, json: async () => ({ questions: options.headers['X-Neko-Terminal-Pid'] === pid ? rows : [] }) };
+        const rows = scope === 'pet-Lan' ? [card] : [next];
+        return { ok: true, json: async () => ({ questions: options.headers['X-Neko-Action-Scope'] === scope ? rows : [] }) };
       });
       initAsk();
       asks = (window as unknown as AskWindow).NekoPowerAsk;
       await asks.sync();
-      pid = 'replacement';
+      scope = 'replacement';
       await asks.sync();
-      expect(calls.map(c => c.headers['X-Neko-Terminal-Pid'])).toEqual(['pet-Lan', 'replacement']);
+      expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual(['pet-Lan', 'replacement']);
       expect(messages.map(m => m.blocks[0].state)).toEqual(['closed', 'pending']);
       await asks.answer(next.task_id, 'new', { choice: 'no' });
-      expect(calls[2].headers['X-Neko-Terminal-Pid']).toBe('replacement');
+      expect(calls[2].headers['X-Neko-Action-Scope']).toBe('replacement');
     } finally {
       bus.destroy();
       window.history.replaceState(null, '', previous);
