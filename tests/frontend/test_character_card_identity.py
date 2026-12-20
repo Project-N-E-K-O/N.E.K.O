@@ -1,11 +1,18 @@
 """Card manager regression tests with an isolated roster and the real browser UI."""
 from copy import deepcopy
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 import pytest
 from playwright.sync_api import Page, expect
 
 from tests.frontend.test_stellar_chara_card import MOCK_CHARACTERS, TEMPLATES, _fulfill_static, _mount_character_card_manager
+
+
+CHECKED_DELETE = "/api/characters/catgirl/delete-checked"
+
+
+def _discard(name, uid):
+    return ("POST", CHECKED_DELETE, {"name": name, "purpose": "rollback", "expected_character_uid": uid})
 
 
 def _mount_cards(page, *, profiles=None, files=(), conflict=False, creations=()):
@@ -35,18 +42,18 @@ def _mount_cards(page, *, profiles=None, files=(), conflict=False, creations=())
         elif path.endswith("/voice_mode_status"):
             route.fulfill(json={"is_voice_mode": False})
         elif path == "/api/characters/catgirl" and request.method == "POST":
+            assert request.headers.get("x-neko-temporary-profile") == "1"
             result = next(created)
             writes.append(("create", result["character_name"]))
             route.fulfill(json={"success": True, **result})
         elif request.method == "DELETE" or path == "/api/characters/catgirl/delete":
-            if request.method == "DELETE":
-                writes.append(("DELETE", path, parse_qs(url.query, keep_blank_values=True)))
-            else:
-                writes.append((request.method, path, request.post_data_json))
+            pytest.fail("the card manager must never use a name-only deletion endpoint")
+        elif request.method == "POST" and path == CHECKED_DELETE:
+            writes.append((request.method, path, request.post_data_json))
             if conflict:
                 route.fulfill(status=409, json={"error_code": "character_delete_target_changed"})
             else:
-                name = request.post_data_json["name"] if request.method == "POST" else path.rsplit("/", 1)[-1]
+                name = request.post_data_json["name"]
                 roster["猫娘"].pop(name, None)
                 route.fulfill(json={"success": True})
         else:
@@ -150,10 +157,7 @@ def test_delete_uses_identity_seen_before_confirmation(page: Page, view, name, r
     expect(notice.locator(".ccm-modal-desc")).to_contain_text("本地角色已变更")
     notice.locator(".nk-btn--primary").click()
     expect(origin.locator(".delete-btn")).to_be_enabled()
-    if view in {"list", "rebuilt"}:
-        assert writes == [("POST", "/api/characters/catgirl/delete", {"name": name, **expected})]
-    else:
-        assert writes == [("DELETE", f"/api/characters/catgirl/{name}", {k: [v] for k, v in expected.items()})]
+    assert writes == [("POST", CHECKED_DELETE, {"name": name, "purpose": "confirmed", **expected})]
 
 
 def test_unidentified_card_cannot_delete_and_successful_delete_leaves_file(page: Page):
@@ -172,7 +176,9 @@ def test_unidentified_card_cannot_delete_and_successful_delete_leaves_file(page:
     page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
     expect(twins).to_have_count(1)
     expect(twins.locator(".delete-btn")).to_be_disabled()
-    assert writes == [("DELETE", "/api/characters/catgirl/清夏", {"expected_character_uid": ["d" * 32]})]
+    assert writes == [
+        ("POST", CHECKED_DELETE, {"name": "清夏", "purpose": "confirmed", "expected_character_uid": "d" * 32})
+    ]
 
 
 def test_rollback_keeps_each_temporary_creation_receipt(page: Page):
@@ -197,8 +203,8 @@ def test_rollback_keeps_each_temporary_creation_receipt(page: Page):
     }""")
     assert writes == [
         ("create", "临时甲(1)"), ("create", "临时乙"),
-        ("DELETE", "/api/characters/catgirl/临时乙", {"expected_character_uid": ["b" * 32]}),
-        ("DELETE", "/api/characters/catgirl/临时甲(1)", {"expected_character_uid": ["a" * 32]}),
+        _discard("临时乙", "b" * 32),
+        _discard("临时甲(1)", "a" * 32),
         ("create", "无身份"),
     ]
 
@@ -241,7 +247,7 @@ def test_model_manager_temporary_card_ownership(page: Page, scenario, deleted):
     pending = scenario in {"save_after_cancel", "cancel_while_open"}
     for name in names:
         if scenario == "saved_reuse" and name == "B":
-            with page.expect_response(lambda response: response.request.method == "DELETE"):
+            with page.expect_response(lambda response: response.url.endswith(CHECKED_DELETE)):
                 launch(name)
             assert len(page.context.pages) == 2
         else:
@@ -259,7 +265,7 @@ def test_model_manager_temporary_card_ownership(page: Page, scenario, deleted):
         if scenario == "saved_reuse" and name == "A":
             continue
         if scenario == "cancel_while_open":
-            with page.expect_response(lambda response: response.request.method == "DELETE"):
+            with page.expect_response(lambda response: response.url.endswith(CHECKED_DELETE)):
                 editor.close()
         else:
             editor.close()
@@ -267,8 +273,8 @@ def test_model_manager_temporary_card_ownership(page: Page, scenario, deleted):
     if not pending:
         cancel()
     assert [call[1] for call in writes if call[0] == "create"] == list(names)
-    assert sorted(call for call in writes if call[0] != "create") == [
-        ("DELETE", f"/api/characters/catgirl/{name}", {"expected_character_uid": [name.lower() * 32]})
+    assert sorted((call for call in writes if call[0] != "create"), key=lambda call: call[2]["name"]) == [
+        _discard(name, name.lower() * 32)
         for name in sorted(deleted)
     ]
 
@@ -297,7 +303,7 @@ def test_closing_panel_before_temporary_create_returns(page: Page):
     assert page.evaluate("window.managerOpens") == 0
     assert writes == [
         ("create", "A(1)"),
-        ("DELETE", "/api/characters/catgirl/A(1)", {"expected_character_uid": ["a" * 32]}),
+        _discard("A(1)", "a" * 32),
     ]
 
 
@@ -323,7 +329,7 @@ def test_cached_editor_may_only_bind_to_its_own_creation(page: Page, existing):
     }""", existing)
     expected = [("create", "A")]
     if existing == "same_receipt":
-        expected.append(("DELETE", "/api/characters/catgirl/A", {"expected_character_uid": ["a" * 32]}))
+        expected.append(_discard("A", "a" * 32))
     assert writes == expected
     assert opens == int(existing == "same_receipt")
 
@@ -339,7 +345,8 @@ def test_closing_panel_while_saving_a_temporary_profile(page: Page):
         const send = window.fetch;
         window.fetch = async (...args) => {
             const result = await send(...args);
-            if (args[0] === '/api/characters/catgirl/A' && args[1]?.method === 'PUT') {
+            if (args[0] === '/api/characters/catgirl/A/profile/checked?expected_character_uid=' + 'a'.repeat(32)
+                    && args[1]?.method === 'PUT') {
                 await new Promise(resolve => { window.completeSave = resolve; });
             }
             return result;
@@ -477,5 +484,5 @@ def test_temporary_manager_save_survives_reload(page: Page, scenario, keep):
         expect(page.locator(".catgirl-panel-overlay")).to_have_count(0)
     expected = [("create", "A")]
     if not keep:
-        expected.append(("DELETE", "/api/characters/catgirl/A", {"expected_character_uid": ["a" * 32]}))
+        expected.append(_discard("A", "a" * 32))
     assert writes == expected

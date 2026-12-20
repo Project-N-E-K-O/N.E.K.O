@@ -786,7 +786,7 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
         try {
             const tmpResp = await fetch('/api/characters/catgirl', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'X-Neko-Temporary-Profile': '1' },
                 body: JSON.stringify({ '档案名': catgirlName })
             });
             if (tmpResp.ok) {

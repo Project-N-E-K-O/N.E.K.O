@@ -1315,7 +1315,8 @@ async function rollbackAutoCreatedCatgirl(form, { only, except } = {}) {
     let changed = false;
     // 每一笔创建都有自己的 UID 和模型窗口。改名只会切断当前绑定，不丢弃旧回执。
     for (const receipt of [...pending].reverse()) {
-        if (receipt === except || (only && receipt !== only) || receipt.deleting) continue;
+        if (receipt === except || (only && receipt !== only) || receipt.deleting
+                || receipt.saveUnconfirmed || receipt.targetChanged) continue;
         if (receipt.popup) observeTemporaryModelManager(form, receipt, receipt.popup);
         if (!pending.has(receipt)) continue;
         if (receipt.popup) {
@@ -1326,15 +1327,16 @@ async function rollbackAutoCreatedCatgirl(form, { only, except } = {}) {
         if (!expected) continue;
         const { name } = receipt;
         receipt.deleting = true;
-        if (form._autoCreated === receipt) form._autoCreated = null;
         try {
-            const resp = await requestCatgirlDeletion(name, expected);
-            if (!resp.ok) {
-                const errData = await resp.json().catch(() => ({}));
-                console.warn('[角色面板] 回滚临时角色失败:', name, errData.error || resp.statusText);
+            const resp = await requestCatgirlDeletion(name, expected, 'rollback');
+            if (resp.status === 404 || resp.status === 409) receipt.targetChanged = true;
+            const result = await resp.json().catch(() => null);
+            if (!resp.ok || result?.success !== true) {
+                console.warn('[角色面板] 回滚临时角色失败:', name, result?.error || resp.statusText);
                 continue;
             }
             pending.delete(receipt);
+            if (form._autoCreated === receipt) form._autoCreated = null;
             changed = true;
             if (typeof window.clearConversationLanguagePreference === 'function') {
                 window.clearConversationLanguagePreference(name);
