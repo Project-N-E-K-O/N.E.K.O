@@ -26,15 +26,22 @@ Two explicit export modes:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
+import os
 import re
+import stat
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from memory.archive_shards import LEGACY_ARCHIVE_RECEIPTS, archive_read_paths
+from utils.archive_layout import archive_source_stamp, read_flat_archive_for_export, read_flat_archive_receipt
 from utils.config_manager import get_config_manager
+from utils.file_utils import read_bytes_tolerating_replace
 
 from .imprint import build_memory_overview
 from .lineage import build_full_lineage_graph
@@ -73,14 +80,77 @@ _KEEPSAKE_RAW_FILES: tuple[str, ...] = (
     "persona.json",
     "reflections.json",
     "facts.json",
-    "facts_archive.json",
-    "reflections_archive.json",
     "persona_corrections.json",
     "user_directives.json",
     "imprint_notes_cache.json",
     # Shared-experience cards (memory/experiences.py); their cold shards are added below.
     "shared_experiences.json",
 )
+
+
+_ArchiveRevision = tuple[int, ...] | bytes
+
+
+@dataclass(frozen=True)
+class _ArchiveView:
+    legacy: dict[str, tuple[_ArchiveRevision, dict | None]]
+    folders: dict[str, tuple[int, int] | None]
+    shards: dict[str, _ArchiveRevision]
+
+
+def _archive_revision(path: Path) -> _ArchiveRevision | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    stamp = archive_source_stamp(path)
+    if stamp is not None:
+        return tuple(stamp)
+    # Some Windows volumes cannot report a reliable file change time.
+    return hashlib.sha256(read_bytes_tolerating_replace(path)).digest()
+
+
+def _archive_view(directory: Path) -> _ArchiveView:
+    """Capture both migration directories, even if no flat files remain.
+
+    Use the original receipts for selection. A restore can move a directory
+    away and back without changing its marker's file stamp. Ignore incidental
+    changes to directory timestamps, such as staging a temporary file.
+    """
+    legacy, folders, shards = {}, {}, {}
+    for name, marker in LEGACY_ARCHIVE_RECEIPTS.items():
+        folder = (directory / marker).parent
+        source = _archive_revision(directory / name)
+        if source is not None:
+            legacy[name] = (source, read_flat_archive_receipt(folder))
+        try:
+            info = folder.stat()
+        except FileNotFoundError:
+            folders[folder.name] = None
+            continue
+        folders[folder.name] = (info.st_dev, info.st_ino or info.st_ctime_ns)
+        for path in archive_read_paths(str(folder)):
+            shard = Path(path)
+            revision = _archive_revision(shard)
+            if revision is None:
+                raise OSError("Archive changed during keepsake export")
+            shards[shard.relative_to(directory).as_posix()] = revision
+    return _ArchiveView(legacy, folders, shards)
+
+
+def _read_export_shard(path: Path, revision: _ArchiveRevision) -> bytes:
+    """Verify the opened file even if a folder was briefly exchanged."""
+    with path.open("rb") as stream:
+        if isinstance(revision, tuple):
+            info = os.fstat(stream.fileno())
+            if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != revision[:5]:
+                raise OSError("Archive changed during keepsake export")
+        data = stream.read()
+    if isinstance(revision, bytes) and hashlib.sha256(data).digest() != revision:
+        raise OSError("Archive changed during keepsake export")
+    return data
 
 
 def _is_sensitive_dict_key(key: str) -> bool:
@@ -200,13 +270,16 @@ def build_memory_export_zip(
     base = Path(memory_dir) if memory_dir is not None else Path(get_config_manager().memory_dir)
     char_dir = base / character_name
 
+    # Compare revisions across the overview, the raw copies and the shard scan.
+    # Migration may finish after a flat file has already gone into the ZIP.
+    archives = _archive_view(char_dir) if norm_mode == "keepsake" else None
     overview = build_memory_overview(character_name, memory_dir=base)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe_char = re.sub(r"[^A-Za-z0-9_\u4e00-\u9fff-]+", "_", str(character_name)).strip("_") or "memory"
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        if norm_mode == "keepsake":
+        if archives is not None:
             filename = f"{safe_char}_keepsake_{stamp}.zip"
             md = _render_keepsake_markdown(character_name, overview)
             zf.writestr("OUR_MEMORIES.md", md.encode("utf-8"))
@@ -218,11 +291,21 @@ def build_memory_export_zip(
                 fpath = char_dir / fname
                 if fpath.is_file():
                     zf.writestr(f"raw/{fname}", fpath.read_bytes())
-            # Include cold archive shards verbatim in user-requested keepsake backups
-            # via cold_store.shard_relatives() (file export is an allowed cold-store use).
+            for name, (revision, receipt) in archives.legacy.items():
+                data = read_flat_archive_for_export(
+                    char_dir / name, receipt=receipt,
+                    expected_digest=revision if isinstance(revision, bytes) else None,
+                )
+                if data is not None:
+                    zf.writestr(f"raw/{name}", data)
+                    del data  # Do not keep a large flat file alive through the shard scan.
+            # Copy the exact manifest. Losing a listed shard is a failed export.
+            for rel, revision in archives.shards.items():
+                zf.writestr(f"raw/{rel}", _read_export_shard(char_dir / rel, revision))
+            # The other kinds of cold storage retain their normal export path.
             from memory import cold_store
             for rel in sorted(cold_store.shard_relatives(str(char_dir))):
-                if cold_store.is_managed_relative(rel):
+                if rel.partition("/")[0] not in archives.folders and cold_store.is_managed_relative(rel):
                     shard_path = char_dir / rel
                     if shard_path.is_file():
                         zf.writestr(f"raw/{rel}", shard_path.read_bytes())
@@ -232,15 +315,6 @@ def build_memory_export_zip(
                 shard_path = char_dir / rel
                 if shard_path.is_file():
                     zf.writestr(f"raw/{rel}", shard_path.read_bytes())
-            # Same for sharded searchable fact archive files under fact_archive/.
-            from memory.archive_shards import FACT_ARCHIVE_DIRNAME, fact_archive_shard_paths
-            for shard_str in sorted(fact_archive_shard_paths(str(char_dir))):
-                shard_path = Path(shard_str)
-                if shard_path.is_file():
-                    zf.writestr(
-                        f"raw/{FACT_ARCHIVE_DIRNAME}/{shard_path.name}",
-                        shard_path.read_bytes(),
-                    )
         else:
             # Diagnostics filename uses a fixed non-PII prefix so raw character names
             # (which may contain sensitive identifiers) never leak into download headers.
@@ -277,6 +351,8 @@ def build_memory_export_zip(
                 json.dumps(redact_obj(lineage_graph), ensure_ascii=False, indent=2).encode("utf-8"),
             )
 
+    if archives is not None and _archive_view(char_dir) != archives:
+        raise OSError("Archive changed during keepsake export")
     return buf.getvalue(), filename
 
 
