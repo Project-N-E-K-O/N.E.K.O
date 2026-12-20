@@ -734,6 +734,11 @@ class TtsMarkdownStripper:
         """What ends the code block that is arriving; empty outside one."""
         return self._fence
 
+    @property
+    def held(self) -> str:
+        """What puts a fresh stripper where this one is: text fed but not emitted, after the fence it is inside of."""
+        return f"\n{self._fence}\n{self._pending}" if self._fence else self._pending
+
     def feed(self, chunk: str) -> str:
         """Feed a new chunk and return stripped text currently safe to emit."""
         if not chunk:
@@ -835,8 +840,8 @@ class TtsMarkdownStripper:
 
     def _note_emitted(self, text: str) -> None:
         _, newline, line = text.rpartition("\n")
-        self._line = ("" if newline else self._line) + line
-        self._line = self._line[:64]  # Enough to tell markers from words.
+        line = ("" if newline else self._line) + line
+        self._line = line.lstrip("> \t")[:64]  # Enough to tell markers from words.
 
     @classmethod
     def _safe_split(cls, buf: str) -> int:

@@ -988,38 +988,45 @@ def test_fallback_skips_complete_replay_after_audio_reached_playback(monkeypatch
 
 
 @pytest.mark.parametrize("progress", [False, True])
-@pytest.mark.parametrize("over", [False, True])
-def test_fallback_inside_a_code_block_stays_inside_it(monkeypatch, progress, over):
+@pytest.mark.parametrize(("said", "held", "rest"), [
+    ("Here it is.\n~~~js\nx = 1", "\n~~~\nx = 1", "\ny = 2\n~~~\nRun it."),
+    # Between a fence and the end of its line, closing or opening.
+    ("Here it is.\n~~~js\nx = 1\n~~~", "\n~~~\n~~~", "\nRun it."),
+    ("Here it is.\n~~~js", "~~~js", "\ny = 2\n~~~\nRun it."),
+    ("Here it is.\n", "", "Run it."),
+])
+def test_fallback_hands_over_what_the_stripper_was_holding(monkeypatch, progress, said, held, rest):
     """The replacement provider must not read the rest of the code, nor take its closing fence for a new one."""
-    mgr = LLMSessionManager.__new__(LLMSessionManager)
-    mgr._tts_active_provider_key = "custom"
-    mgr._tts_excluded_provider_keys = frozenset()
-    mgr.tts_request_queue = queue.Queue()
-    mgr.current_speech_id = "speech-1"
-    mgr.tts_pending_chunks = []
-    mgr._tts_replay_speech_id = "speech-1"
-    mgr._tts_replay_chunks = [("speech-1", "Here it is.\n~~~js\nx = 1")]
-    mgr._tts_replay_sent_chunks = [("speech-1", "Here it is.\n")]
-    mgr._tts_replay_done = over
-    mgr._tts_replay_audio_emitted = True
-    mgr._tts_replay_progress_supported = progress
-    mgr._tts_done_queued_for_turn = over
-    mgr._tts_done_pending_until_ready = False
-    mgr._tts_fallback_uses_default_voice = False
-    mgr._tts_markdown_stripper = TtsMarkdownStripper()
-    mgr._tts_markdown_stripper.feed("Here it is.\n~~~js\nx = 1")
-    mgr._reset_tts_stream_normalizer = mgr._tts_markdown_stripper.reset
-    mgr._start_tts_thread = lambda **_kwargs: setattr(mgr, "_tts_active_provider_key", "qwen")
-    monkeypatch.setattr(tts_runtime_module.logger, "warning", lambda *_args, **_kwargs: None)
+    for over in (False, True):
+        mgr = LLMSessionManager.__new__(LLMSessionManager)
+        mgr._tts_active_provider_key = "custom"
+        mgr._tts_excluded_provider_keys = frozenset()
+        mgr.tts_request_queue = queue.Queue()
+        mgr.current_speech_id = "speech-1"
+        mgr.tts_pending_chunks = []
+        mgr._tts_replay_speech_id = "speech-1"
+        mgr._tts_replay_chunks = [("speech-1", said)]
+        mgr._tts_replay_sent_chunks = [("speech-1", "Here it is.\n")]
+        mgr._tts_replay_done = over
+        mgr._tts_replay_audio_emitted = True
+        mgr._tts_replay_progress_supported = progress
+        mgr._tts_done_queued_for_turn = over
+        mgr._tts_done_pending_until_ready = False
+        mgr._tts_fallback_uses_default_voice = False
+        mgr._tts_markdown_stripper = TtsMarkdownStripper()
+        mgr._tts_markdown_stripper.feed(said)
+        mgr._reset_tts_stream_normalizer = mgr._tts_markdown_stripper.reset
+        mgr._start_tts_thread = lambda **_kwargs: setattr(mgr, "_tts_active_provider_key", "qwen")
+        monkeypatch.setattr(tts_runtime_module.logger, "warning", lambda *_args, **_kwargs: None)
 
-    assert LLMSessionManager._activate_configured_tts_fallback(mgr, "运行时") is True
-    replayed = [("speech-1", "Here it is.\n")] if progress else []
-    assert mgr.tts_pending_chunks == replayed + ([] if over else [("speech-1", "\n~~~\n")])
-    if not over:
-        stripper = TtsMarkdownStripper()
-        spoken = "".join(stripper.feed(text) for _, text in mgr.tts_pending_chunks)
-        spoken += stripper.feed("\ny = 2\n~~~\nRun it.")
-        assert "y = 2" not in spoken and spoken.endswith("Run it.")
+        assert LLMSessionManager._activate_configured_tts_fallback(mgr, "运行时") is True
+        replayed = [("speech-1", "Here it is.\n")] if progress else []
+        assert mgr.tts_pending_chunks == replayed + ([("speech-1", held)] if held and not over else [])
+        if not over:
+            stripper = TtsMarkdownStripper()
+            spoken = "".join(stripper.feed(text) for _, text in mgr.tts_pending_chunks)
+            spoken += stripper.feed(rest) + stripper.flush()
+            assert "=" not in spoken and spoken.endswith("Run it.")
 
 
 def test_http_fallback_replays_only_unconfirmed_sentence_suffix(monkeypatch):
