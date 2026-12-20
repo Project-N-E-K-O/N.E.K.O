@@ -101,6 +101,8 @@ from utils.config_manager import (
     flatten_reserved,
     get_character_uid,
     get_reserved,
+    is_valid_character_uid,
+    normalize_character_id,
     set_reserved,
 )
 from utils.api_config_loader import (  # noqa: F401 - re-exported by the characters_router facade
@@ -109,6 +111,7 @@ from utils.api_config_loader import (  # noqa: F401 - re-exported by the charact
 from utils.asyncio_retirement import await_completion_with_cancel, await_retirement
 from utils.chat_avatar_store import ChatAvatarError, remove_record as remove_chat_avatar_record
 from utils.config_manager.storage_roots import chat_avatar_directory
+from utils.file_utils import read_json_tolerating_replace
 from utils.voice_config import read_legacy_voice_id
 from utils.external_route_registry import (
     is_character_lifecycle_locked,
@@ -2830,17 +2833,64 @@ async def delete_catgirl_by_body(request: Request):
     name = str((data or {}).get('name') or '').strip()
     if not name:
         return JSONResponse({'success': False, 'error': '猫娘名称不能为空'}, status_code=400)
-    return await _delete_catgirl_by_name(name)
+    # A JSON null is an invalid confirmation, never an old name-only request.
+    if any(key in data and data[key] is None for key in _DELETE_IDENTITY_FIELDS):
+        return _delete_target_changed()
+    return await _delete_catgirl_by_name(
+        name, data.get("expected_character_uid"), data.get("expected_character_id"),
+    )
+
+
+_DELETE_IDENTITY_FIELDS = ("expected_character_uid", "expected_character_id")
 
 
 @router.delete('/catgirl/{name}')
-async def delete_catgirl(name: str):
-    return await _delete_catgirl_by_name(name)
+async def delete_catgirl(
+    name: str,
+    expected_character_uid: str | None = None,
+    expected_character_id: str | None = None,
+    request: Request = None,
+):
+    if request is not None and any(
+        len(request.query_params.getlist(key)) > 1 for key in _DELETE_IDENTITY_FIELDS
+    ):
+        return _delete_target_changed()
+    return await _delete_catgirl_by_name(name, expected_character_uid, expected_character_id)
 
 
-async def _delete_catgirl_by_name(name: str):
+def _delete_target_changed() -> JSONResponse:
+    return JSONResponse(
+        {"success": False, "error_code": "character_delete_target_changed"}, status_code=409,
+    )
+
+
+def _matches_delete_target(characters: dict, name: str, expected: str) -> bool:
+    """Require a unique owner and never fall back from a UID to a local card ID."""
+    roles = characters.get("猫娘") if isinstance(characters, dict) else None
+    if not isinstance(roles, dict) or not isinstance(roles.get(name), dict):
+        return False
+    if is_valid_character_uid(expected):
+        return [key for key, role in roles.items() if get_character_uid(role) == expected] == [name]
+    return get_character_uid(roles[name]) is None and [
+        key for key, role in roles.items()
+        if normalize_character_id(get_reserved(role, "character_id")) == expected
+    ] == [name]
+
+
+async def _delete_catgirl_by_name(name: str, expected_character_uid=None, expected_character_id=None):
     async with character_config_mutation_lock:
-        return await _delete_catgirl_by_name_serialized(name)
+        if expected_character_uid is None and expected_character_id is None:
+            # Historical callers never sent an identity.
+            return await _delete_catgirl_by_name_serialized(name)
+        if expected_character_uid is not None:
+            if expected_character_id is not None or not is_valid_character_uid(expected_character_uid):
+                return _delete_target_changed()
+            expected = expected_character_uid
+        else:
+            if not expected_character_id or normalize_character_id(expected_character_id) != expected_character_id:
+                return _delete_target_changed()
+            expected = expected_character_id
+        return await _delete_catgirl_by_name_serialized(name, expected=expected)
 
 
 async def _delete_synced_character(uid: str, before_delete):
@@ -3028,10 +3078,23 @@ async def _cleanup_deleted_chat_avatar(directory, uid):
         return False
 
 
-async def _delete_catgirl_by_name_serialized(name: str):
+async def _delete_catgirl_by_name_serialized(name: str, *, expected: str | None = None):
     _config_manager = get_config_manager()
     try:
+        if expected is not None:
+            # A stale confirmation must not trigger even migration write-back.
+            # The raw disk view is a guard only, never the transaction input.
+            try:
+                published = await asyncio.to_thread(
+                    read_json_tolerating_replace, _config_manager.get_runtime_config_path("characters.json"),
+                )
+            except FileNotFoundError:
+                return _delete_target_changed()
+            if not _matches_delete_target(published, name, expected):
+                return _delete_target_changed()
         characters = await _aload_authoritative_characters(_config_manager)
+        if expected is not None and not _matches_delete_target(characters, name, expected):
+            return _delete_target_changed()
     except MaintenanceModeError:
         raise
     except Exception as exc:

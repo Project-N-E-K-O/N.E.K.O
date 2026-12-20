@@ -251,6 +251,7 @@ def _mount_character_card_manager(
     palette: str | None = None,
     viewport: tuple[int, int] = (1280, 820),
     settle_ms: int = 200,
+    api_handler=None,
 ) -> None:
     html = TEMPLATES.get_template("character_card_manager.html").render(static_asset_version="stellar-test")
 
@@ -261,6 +262,8 @@ def _mount_character_card_manager(
             route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
             return
         if _fulfill_static(route, path):
+            return
+        if api_handler and path.startswith("/api/characters") and api_handler(route):
             return
         if path == "/api/characters":
             payload = MOCK_CHARACTERS
