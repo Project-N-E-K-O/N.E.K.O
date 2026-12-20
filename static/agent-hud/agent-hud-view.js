@@ -14,7 +14,7 @@
        hud.slots             { tabs, content }：插件页签、插件内容挂进来的两个常驻位置
        hud.tick()            每秒刷新一次已用时间
        hud.relayout()        外框刚从不显示变成显示、窗口变了时重排
-       hud.isSaying(id) / hud.isHeld() / hud.isContentMode()：那句话此刻正露着吗、鼠标停在悬浮窗上吗、列表是不是让位给了插件内容
+       hud.isSaying(id, text) / hud.isHeld()：那句话此刻正露着吗（收起着看气泡，展开着看列表里画出来的那一行）、鼠标停在悬浮窗上吗
        hud.answerStart(key, button, input) / hud.answerEnd(key, ok)：问话那一块点了回答、请求有了结果
    一件差事：
      { id, kind: 'familiar' | 'plugin' | 'none', role, who, title, status, startTime, endedAt (结束的时刻，毫秒), doing, note, noteTone,
@@ -2606,9 +2606,10 @@
             isOpen: () => (tr ? tr.target === 'open' : st.open),
             isMoving: () => !!tr,
             isShown: () => !root.hidden,
-            isContentMode: () => st.contentMode,
             isHeld: () => (st.open ? st.overPanel : st.inZone || !!st.leaveTimer),
-            isSaying: (id) => !st.open && !tr && B.shown && B.key === 't:' + id,
+            isSaying: (id, text) => !tr && (st.open
+                ? !st.contentMode && rows.some((r) => r.task.id === id && r.task.title === text)   // 列表先不换（等回答结果、输入法正在打字）时，新的一行还没画出来
+                : B.shown && B.key === 't:' + id),
             isReduced: () => noMotion(),
             answerStart, answerEnd,
             setPresence(v) {

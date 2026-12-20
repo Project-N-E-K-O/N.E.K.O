@@ -42,12 +42,13 @@ function load({ bodyClass = [], words = {} } = {}) {
     const hud = window.AgentHUD;
     // What the real view answers: one that only has a notice to say comes out folded, whatever the user keeps.
     const view = {
-        tasks: [], open: false, held: false, content: false, busy: false, sets: 0,
-        setTasks(list) { view.tasks = list; view.sets += 1; },
+        tasks: [], open: false, held: false, content: false, busy: false, frozen: null, sets: 0,
+        setTasks(list) { if (view.frozen) { view.frozen = list; return; } view.tasks = list; view.sets += 1; },
         setPresence() {}, relayout() {}, destroy() {}, isReduced: () => true,
         isShown: () => view.tasks.length > 0, isOpen: () => view.open,
-        isHeld: () => view.held, isContentMode: () => view.content,
-        isSaying: (id) => !view.open && !view.busy && view.tasks.some((t) => t.id === id && t.speaking)
+        isHeld: () => view.held,
+        isSaying: (id, text) => (view.open ? !view.content : !view.busy)
+            && view.tasks.some((t) => t.id === id && t.title === text && (view.open || t.speaking))
     };
     hud._view = view;
     hud._hudAllowed = true;
@@ -192,6 +193,18 @@ test('time it cannot be seen counts for nothing: a bubble busy for minutes does 
     assert.equal(hud._notices.length, 0);
 });
 
+test('one that has never been seen is given up ten minutes after it came, also when its turn had come', () => {
+    const { hud, view, pass } = load();
+    view.busy = true;
+    hud.showNotice(WEATHER, '今晚有大风');
+    pass(300000);
+    hud.showNotice(DISK, '磁盘快满了');
+    pass(300250);
+    assert.deepEqual(Array.from(hud._notices, (n) => [n.text, n.speaking]), [['磁盘快满了', true]]);
+    pass(300000);
+    assert.equal(hud._notices.length, 0);
+});
+
 test('in the open panel every one has a row, as long as a finished task while there is work', () => {
     const { hud, view, pass, said } = load();
     hud._activeTasks = [{ id: 'c1', type: 'task_agent', status: 'running', params: { description: '整理下载文件夹' } }];
@@ -250,6 +263,27 @@ test('back just before the ten minutes are up: its row still stays as long as an
     assert.deepEqual(said(), ['今晚有大风']);
     pass(1500);
     assert.deepEqual(said(), []);
+});
+
+test('while the open list is not redrawn (an answer on its way, text being composed) a new row does not use up its time', () => {
+    const { hud, view, pass, said } = load();
+    hud._activeTasks = [{ id: 'c1', type: 'task_agent', status: 'running', params: {} }];
+    view.open = true;
+    view.setTasks(hud._hudTasksNow());
+    hud.showNotice(WEATHER, '今晚有大风');
+    pass(5000);
+    view.frozen = view.tasks;
+    hud.showNotice(WEATHER, '风停了');
+    hud.showNotice(DISK, '磁盘快满了');
+    pass(60000);
+    assert.deepEqual(said(), ['今晚有大风']);
+    view.tasks = view.frozen;
+    view.frozen = null;
+    assert.deepEqual(said(), ['风停了', '磁盘快满了']);
+    pass(24750);
+    assert.equal(said().length, 2);
+    pass(250);
+    assert.equal(said().length, 0);
 });
 
 test('a plugin page over the list: the rows cannot be seen, so their time does not run', () => {
@@ -375,6 +409,15 @@ test('news that waited too long behind one still being said is given up as well'
     for (let i = 0; i < 48; i += 1) { said().forEach((text) => heard.add(text)); pass(250); }
     assert.deepEqual([...heard], [LONG]);
     assert.equal(hud._notices.length, 0);
+});
+
+test('a finished task carries the moment it ended, not the moment it was drawn', () => {
+    const { hud, clock } = load();
+    hud._taskTerminalAt = { a: clock.now, b: clock.now };
+    const task = (id, more) => ({ id, type: 'task_agent', status: 'completed', params: {}, ...more });
+    assert.equal(hud._toHudTask(task('a', { terminal_at: clock.now - 700 })).endedAt, clock.now - 700);
+    assert.equal(hud._toHudTask(task('b')).endedAt, clock.now);
+    assert.equal(hud._toHudTask(task('c', { status: 'running' })).endedAt, 0);
 });
 
 test('the native chat window leaves it to the pet window', () => {

@@ -953,3 +953,29 @@ def test_with_a_full_sill_a_task_done_while_a_notice_is_said_still_has_a_seat_to
     page.wait_for_function("() => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.innerText.includes('分好了，一共 6 类'); }", timeout=3000)
     keys = [s["key"] for s in _seats(page)]
     assert "t:t5" in keys and "t:notice:system:low_disk" in keys and keys[-1] == "more", keys
+
+
+@pytest.mark.frontend
+def test_in_the_open_panel_a_notice_waits_unseen_while_text_is_being_composed(page: Page):
+    _open_harness(page, collapsed=False)
+    _feed(page, [_ask_task("w1", "messenger", "设一个提醒", {"id": "q-w1", "kind": "report", "question": "几点提醒你？"})])
+    page.mouse.move(5, 5)
+    page.evaluate("() => document.querySelector('.nkm input, .nkm textarea').dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))")
+    _notify(page, NOTICE)
+    page.wait_for_timeout(1200)
+    row = "notice:plugin:weather"
+    left = "() => [window.AgentHUD._notices[0].rowLeft, window.AgentHUD.TERMINAL_LINGER_MS]"
+    assert row not in _look(page)["rows"]
+    now, whole = page.evaluate(left)
+    assert now == whole
+    # The text is in: the row is drawn, and its time runs from there.
+    page.evaluate("() => document.querySelector('.nkm input, .nkm textarea').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))")
+    page.wait_for_function("(id) => [...document.querySelectorAll('.nkh-item')].some((n) => n.dataset.taskId === id)", arg=row, timeout=3000)
+    page.wait_for_function("() => window.AgentHUD._notices[0].rowLeft < window.AgentHUD.TERMINAL_LINGER_MS", timeout=3000)
+    # Newer news of the same plugin while composing again: the row still shows the old words.
+    page.evaluate("() => document.querySelector('.nkm input, .nkm textarea').dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))")
+    _notify(page, [NOTICE[0], "风停了"])
+    page.wait_for_timeout(1200)
+    assert page.evaluate("() => document.querySelector('[data-task-id=\"notice:plugin:weather\"]').innerText").find(NOTICE[1]) >= 0
+    now, whole = page.evaluate(left)
+    assert now == whole

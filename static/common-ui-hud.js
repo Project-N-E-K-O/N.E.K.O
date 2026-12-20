@@ -1239,7 +1239,7 @@ window.AgentHUD._toHudTask = function (task) {
         whoFull: familiar ? this._familiarName(task) : who,
         status: viewStatus,
         startTime: status === 'running' || (status === 'waiting_user' && answered) ? (task.start_time || '') : '',
-        endedAt: (this._taskTerminalAt && this._taskTerminalAt[task.id]) || 0,
+        endedAt: Number(task.terminal_at) || (this._taskTerminalAt && this._taskTerminalAt[task.id]) || 0,
         doing,
         note, noteTone, noteTitle,
         detail: !!this._resolveCommissionRef(task),
@@ -1892,12 +1892,12 @@ window.AgentHUD._noticeTick = function () {
     if (view && this._hudAllowed && !document.hidden) {
         const counts = !view.isHeld();
         if (open) {
-            // 插件内容占着列表时这些行看不见，不计时。有差事在就和办完的差事留得一样久，没有就说完即收
+            // 画在列表里了才计时（插件内容占着列表、列表先不换时看不见）。有差事在就和办完的差事留得一样久，没有就说完即收
             const working = (this._activeTasks || []).length > 0;
             list.forEach((n) => {
                 if (n.next) { Object.assign(n, n.next); }
                 n.speaking = false;
-                if (view.isContentMode()) return;
+                if (!view.isSaying(hudNoticeId(n), n.text)) return;
                 n.seen = now;
                 n.out += passed;
                 if (!counts && n.out <= HUD_NOTICE_HOLD_MAX_MS) return;
@@ -1917,7 +1917,7 @@ window.AgentHUD._noticeTick = function () {
             const talking = list.find((n) => n.speaking);
             if (talking) {
                 // 气泡让给了别的（先说办完的结果、正在回答问话、鼠标指着别的猫）就看不到它，这段时间什么都不算
-                if (view.isSaying(hudNoticeId(talking))) {
+                if (view.isSaying(hudNoticeId(talking), talking.text)) {
                     talking.seen = now;
                     talking.out += passed;
                     if (counts) talking.left -= passed;
@@ -1931,7 +1931,6 @@ window.AgentHUD._noticeTick = function () {
                 if (turn) {
                     turn.speaking = true;
                     turn.out = 0;
-                    turn.seen = now;
                     pops.set(turn.key, (pops.get(turn.key) || []).concat(now));
                 }
             }
