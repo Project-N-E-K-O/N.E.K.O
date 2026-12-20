@@ -209,6 +209,8 @@
                 });
             }
         }
+        // 解除忙碌后补处理此前因忙碌而未能发起的归档询问（如删除确认框取消，或选角读取在确认框期间落地）。
+        if (!busy) promptPendingMemoryIfReady();
     }
     function selectedStory() {
         return state.stories.find(function (story) { return String(story.story_id || '') === state.storyId; }) || null;
@@ -1061,7 +1063,7 @@
     }
     var memoryArchivesRequestEpoch = 0;
     var storyArchiveScopeEpoch = 0;
-    // 每次选剧由 /session/active 重新确认会话状态（含明确 404）时推进，用于取消旧后台流程的过时核对提示。
+    // 每次 /session/active 或开演/续演/结束成功采用服务端会话时推进，用于取消旧后台流程的过时核对提示。
     var sessionReconfirmationEpoch = 0;
     var lastMemoryArchivesRequest = null;
     // 选剧读取确认旧会话已替换/不存在时清除的旧回执会在对象上打标；若旧回执核对仍在途，
@@ -1480,8 +1482,8 @@
                             // /active 确认当前结束回执已记录、已跳过或已被更新的回执取代，旧回执不再适用。
                             nextPendingEnd = null;
                         }
-                    } else if (prevWasCandidate || (canClearPendingForSelection && result.session.status !== 'ended')) {
-                        // /active 已确认不是可处理回执的已结束会话（例如另一窗口已重新开演），旧回执不再适用。
+                    } else if (prevWasCandidate || canClearPendingForSelection) {
+                        // /active 已确认不是可处理回执的已结束会话（例如另一窗口已重新开演或已忘记剧本），旧回执不再适用。
                         nextPendingEnd = null;
                     }
                 }
@@ -1823,6 +1825,7 @@
             if (!active.ok && active.reason !== 'numeric_session_not_found') throw new Error(active.reason || 'active_session_failed');
             if (active.session && active.session.status === 'active') {
                 adoptConfirmedSession(active.session);
+                sessionReconfirmationEpoch += 1;
                 renderActions();
                 await launchSnapshot(active, 'continue', startStoryId, flashDone);
                 return;
@@ -1853,6 +1856,7 @@
             if (startCharacterEpoch !== characterEpoch || startStoryId !== state.storyId || startSelectionEpoch !== storySelectionEpoch) return;
             if (!result.ok) throw new Error(result.reason || 'start_failed');
             adoptConfirmedSession(result.session);
+            sessionReconfirmationEpoch += 1;
             renderActions();
             await launchSnapshot(result, replaceExisting ? 'restart' : (result.resumed ? 'continue' : 'start'), startStoryId, flashDone);
         } catch (_) {
@@ -1897,6 +1901,7 @@
             if (continueCharacterEpoch !== characterEpoch || continueStoryId !== state.storyId || continueSelectionEpoch !== storySelectionEpoch) return;
             if (!result.ok) throw new Error(result.reason || 'restore_failed');
             adoptConfirmedSession(result.session);
+            sessionReconfirmationEpoch += 1;
             renderActions();
             await launchSnapshot(result, 'continue', continueStoryId, flashDone);
         } catch (_) {
@@ -1946,6 +1951,7 @@
             if (targetCharacterEpoch !== characterEpoch || !selectedSessionMatches(targetStoryId, targetSessionId)) return;
             if (!result.ok || !result.session) throw new Error(result.reason || 'end_failed');
             adoptConfirmedSession(result.session);
+            sessionReconfirmationEpoch += 1;
             state.pendingEnd = result.end_receipt_id && result.archive_status !== 'skipped' && (result.archive_status !== 'written' || result.archive_public_pending === true) ? {
                 story_id: targetStoryId,
                 session_id: result.session.session_id,
@@ -2327,7 +2333,9 @@
                 // 回执已结算并隐藏弹窗后先释放询问所有权，让切换到其他剧本的新回执不必等待旧档案列表刷新；
                 // 旧流程的列表与提示仍由 promptScopeMatches() 和 feedbackEpoch 约束。
                 releasePromptOwnership();
-                await announceDecidedSaved(savedFeedbackEpoch);
+                // 档案列表刷新放后台：回执已结算，结束流程不再等列表响应；列表与提示归属仍由
+                // loadMemoryArchives 的剧本/角色请求世代及本流程的 promptScopeMatches/feedbackEpoch 约束。
+                announceDecidedSaved(savedFeedbackEpoch).catch(function () {});
             }
         }
         try {
@@ -2488,7 +2496,9 @@
                             // 仅清理已发布的旧回执；较新演绎的读取错误/未知锁保持原样，档案列表按需静默刷新。
                             await finishDecidedReceipt(false);
                             releasePromptOwnership();
-                            if (promptScopeMatches()) await settlePublishedArchiveList(publishedArchiveRequestEpoch);
+                            if (promptScopeMatches()) {
+                                await settlePublishedArchiveList(publishedArchiveRequestEpoch);
+                            }
                             return;
                         }
                     }

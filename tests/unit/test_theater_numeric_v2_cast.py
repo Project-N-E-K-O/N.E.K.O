@@ -948,3 +948,100 @@ def test_forget_maps_a_memory_identity_conflict_to_a_refreshable_conflict(tmp_pa
     for url, payload in posted:
         assert url.endswith("/internal/memory/新猫娘/theater/forget")
         assert payload.get("theater_character_id") == _CAST_ID
+
+
+def test_cast_binding_rejects_name_reassigned_between_index_and_card_read(tmp_path):
+    class RenameRaceManager(_ConfigManager):
+        def __init__(self, root: Path):
+            super().__init__(root)
+            self.calls = 0
+            self.other_id = "character_" + "3" * 32
+
+        def load_characters(self, *, require_authoritative=False) -> dict:
+            self.calls += 1
+            if self.calls == 1:
+                cards = {
+                    "测试猫娘": _cast_card("测试猫娘", _CURRENT_ID, "安静而认真。"),
+                    "旧名": _cast_card("旧名", _CAST_ID, "活泼而坦率。"),
+                }
+            else:
+                cards = {
+                    "测试猫娘": _cast_card("测试猫娘", _CURRENT_ID, "安静而认真。"),
+                    # The first snapshot's target renamed; its old name now belongs to another id.
+                    "旧名": _cast_card("旧名", self.other_id, "继任者人设。"),
+                    "新名": _cast_card("新名", _CAST_ID, "活泼而坦率。"),
+                }
+            return {"当前猫娘": "测试猫娘", "猫娘": cards, "主人": {"昵称": "哥哥"}}
+
+    manager = RenameRaceManager(tmp_path)
+    with pytest.raises(ValueError, match="theater_cast_character_unavailable"):
+        numeric_v2_identity.numeric_v2_cast_binding(manager, _CAST_ID)
+    assert manager.calls == 2
+
+
+def test_persona_supplement_skips_non_list_facts_without_dropping_valid_sections(tmp_path):
+    manager = _CastConfigManager(tmp_path)
+    persona_dir = tmp_path / "memory" / "测试猫娘"
+    persona_dir.mkdir(parents=True)
+    (persona_dir / "persona.json").write_text(
+        json.dumps(
+            {
+                "neko": {"facts": 1},
+                "relationship": {"facts": [{"text": "[爱好] 喜欢收集旧车票。"}]},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    profile = _load_character_profile(manager, "测试猫娘")
+    assert "安静而认真" in profile
+    assert "喜欢收集旧车票" in profile
+
+
+def test_turn_profile_read_holds_character_lock_without_spanning_model_call(tmp_path, monkeypatch):
+    from services.theater import numeric_v2_workflow
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+
+    class TrackingLock:
+        def __init__(self):
+            self.depth = 0
+
+        @property
+        def held(self) -> bool:
+            return self.depth > 0
+
+        async def __aenter__(self):
+            self.depth += 1
+            return self
+
+        async def __aexit__(self, *_args):
+            self.depth -= 1
+            return False
+
+    lock = TrackingLock()
+    profile_held: list[bool] = []
+    model_held: list[bool] = []
+    original_profile = NumericV2Actor._character_profile
+
+    def recording_profile(self):
+        profile_held.append(lock.held)
+        return original_profile(self)
+
+    async def recording_turn(self, *_args, **_kwargs):
+        model_held.append(lock.held)
+        return _performance("我在听。")
+
+    monkeypatch.setattr(numeric_v2_workflow, "character_config_mutation_lock", lock)
+    monkeypatch.setattr(NumericV2Actor, "_character_profile", recording_profile)
+    monkeypatch.setattr(NumericV2Actor, "generate_turn", recording_turn)
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        profile_held.clear()
+        model_held.clear()
+        assert _submit_turn(client, "lock_profile_turn").status_code == 200
+
+    assert profile_held, "回合应在生命周期锁内读取角色卡与补充人设"
+    assert all(profile_held), f"所有生成前人设读取都必须持锁：{profile_held}"
+    assert model_held == [False], f"模型生成调用期间不得持生命周期锁：{model_held}"

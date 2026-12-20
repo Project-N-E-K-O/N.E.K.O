@@ -236,7 +236,13 @@ def numeric_v2_cast_binding(config_manager: Any, character_id: str) -> dict[str,
     target = str(character_id or "").strip()
     for name, installed_id in numeric_v2_character_ids(config_manager).items():
         if installed_id == target:
-            return numeric_v2_catgirl_binding(config_manager, catgirl_name=name)
+            binding = numeric_v2_catgirl_binding(config_manager, catgirl_name=name)
+            # The roster may change between the id index read and the card read:
+            # a rename can hand this name to another character. Never bind the
+            # requested id to a card that now carries a different immutable id.
+            if str(binding.get("character_id") or "") != target:
+                raise ValueError("theater_cast_character_unavailable")
+            return binding
     raise ValueError("theater_cast_character_unavailable")
 
 

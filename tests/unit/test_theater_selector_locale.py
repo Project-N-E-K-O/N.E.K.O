@@ -6790,3 +6790,296 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_same_version_republish_releases_prompt_before_refresh():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _SAME_VERSION_REPUBLISH_RELEASES_PROMPT_BEFORE_REFRESH_SCENARIO)
+
+
+_SELECTED_STORY_ENDED_WITHOUT_RECEIPT_CLEARS_OLD_RECEIPT_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  const endedSession = {
+    session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6,
+  };
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_b', title: 'Story B', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: endedSession });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  const cards = element('#theater-story-list').children;
+  // 其他剧本的待处理回执在重选 Story A 时必须原样保留。
+  const receiptB = {
+    story_id: 'story_b', session_id: 'session_b_old', revision: 4,
+    end_receipt_id: 'receipt_b', archive_status: 'pending', archive_request_id: 'archive_b',
+  };
+  api.state.pendingEnd = receiptB;
+  cards[0].listeners.click.call(cards[0]);
+  await settle();
+  const activeA1 = await waitFor(/\/session\/active\?story_id=story_a$/);
+  resolveRequest(activeA1, 200, { ok: true, session: endedSession });
+  const archivesA1 = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  resolveRequest(archivesA1, 200, { ok: true, archives: [] });
+  await settle();
+  assert.equal(api.state.pendingEnd, receiptB, 'ended 且无新回执时不得清掉其他剧本的旧回执');
+
+  // 同一剧本的旧回执在 /active 确认同一已结束会话已没有归档回执后应清理，且不发送 skip。
+  const receiptA = {
+    story_id: 'story_a', session_id: 'session_old', revision: 5,
+    end_receipt_id: 'receipt_old', archive_status: 'pending', archive_request_id: 'archive_old',
+  };
+  api.state.pendingEnd = receiptA;
+  cards[0].listeners.click.call(cards[0]);
+  await settle();
+  const activeA2 = await waitFor(/\/session\/active\?story_id=story_a$/);
+  resolveRequest(activeA2, 200, { ok: true, session: endedSession });
+  const archivesA2 = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  resolveRequest(archivesA2, 200, { ok: true, archives: [] });
+  await settle();
+  assert.equal(api.state.pendingEnd, null, '同一剧本已无服务端结束回执时应清除旧回执');
+  assert.equal(requests.some(request => /\/session\/skip$/.test(request.url)), false, '清理旧回执不得发送跳过请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_selected_story_ended_without_receipt_clears_same_story_old_receipt():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _SELECTED_STORY_ENDED_WITHOUT_RECEIPT_CLEARS_OLD_RECEIPT_SCENARIO)
+
+
+_CONTINUE_SUCCESS_CANCELS_OLD_PUBLISHED_RECONFIRM_PROMPT_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  window.removeEventListener = (name, fn) => {
+    listeners[name] = (listeners[name] || []).filter(item => item !== fn);
+  };
+  window.close = () => { window.closed = true; };
+  window.opener = { closed: false, posted: [], postMessage(payload) {
+    if (payload && payload.action === 'theater:launch-request') {
+      window.dispatchEvent({ type: 'message', data: { action: 'theater:launch-ready', launch_id: payload.launch_id } });
+    } else {
+      this.posted.push(payload);
+    }
+  } };
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  api.state.session = { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 };
+  api.state.sessionLoading = false;
+  api.state.sessionStatusUnknown = false;
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_old', revision: 5,
+    end_receipt_id: 'receipt_old', archive_status: 'written',
+    public_pending: true, archive_request_id: 'archive_old',
+  };
+  const promptPromise = api.maybePromptMemory();
+  const publish = await waitFor(/\/session\/archive$/);
+  resolveRequest(publish, 200, { ok: true });
+  const verifyNewer = await waitFor(/\/session\/active\?story_id=story_a$/);
+  const staleRefreshPromise = api.loadMemoryArchives('story_a', undefined, 'selection');
+  const staleRefresh = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  resolveRequest(verifyNewer, 503, { ok: false, reason: 'active_unavailable' });
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '较新演绎核对失败后应显示旧档核对弹窗');
+  element('#theater-modal-cancel').listeners.click.call(element('#theater-modal-cancel'));
+  await settle();
+  await promptPromise;
+
+  // 玩家在旧后台补读返回前续演成功：新的活动会话使旧提示失效。
+  api.state.session = { session_id: 'session_old', status: 'ended', ended_reason: 'user_exit', revision: 6, lifecycle_revision: 6 };
+  api.state.sessionLoading = false;
+  api.state.sessionStatusUnknown = false;
+  const continueButton = element('#theater-continue-btn');
+  continueButton.listeners.click.call(continueButton);
+  await settle();
+  const resume = await waitFor(/\/session\/resume\?claim_activity=false$/);
+  resolveRequest(resume, 200, { ok: true, session: {
+    session_id: 'session_old', status: 'active', revision: 7, lifecycle_revision: 7,
+  } });
+  await settle();
+  assert.equal(api.state.session && api.state.session.status, 'active', '场景前提：续演成功后应采用活动会话');
+  assert.equal(element('#theater-inline-feedback').hidden, true, '场景前提：续演成功不应产生失败提示');
+
+  resolveRequest(staleRefresh, 200, { ok: true, archives: [] });
+  await settle();
+  await staleRefreshPromise;
+  const feedback = element('#theater-inline-feedback');
+  assert.doesNotMatch(feedback.textContent, /较早的演绎已记下/, '续演成功后旧的后台补读不得再显示较新演绎未核对提示');
+  assert.equal(feedback.hidden, true, '续演成功后旧后台提示不应覆盖当前页面');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_continue_success_cancels_old_published_reconfirm_prompt():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CONTINUE_SUCCESS_CANCELS_OLD_PUBLISHED_RECONFIRM_PROMPT_SCENARIO)
+
+
+_END_SAVE_RELEASES_BUSY_BEFORE_ARCHIVE_REFRESH_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  window.opener = { closed: false, posted: [], postMessage(payload) { this.posted.push(payload); } };
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_active', status: 'active', revision: 3, lifecycle_revision: 3, continuation_allowed: true },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  element('#theater-end-btn').listeners.click.call(element('#theater-end-btn'));
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '场景前提：应弹出结束确认框');
+  element('#theater-modal-confirm').listeners.click();
+  await settle();
+  const end = await waitFor(/\/session\/end$/);
+  resolveRequest(end, 200, {
+    ok: true,
+    session: { session_id: 'session_active', status: 'ended', ended_reason: 'completed', revision: 4, lifecycle_revision: 1 },
+    end_receipt_id: 'receipt_end', archive_status: 'pending', archive_request_id: 'archive_end',
+  });
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '场景前提：结束后应弹出归档询问');
+  element('#theater-modal-confirm').listeners.click();
+  await settle();
+  const archive = await waitFor(/\/session\/archive$/);
+  resolveRequest(archive, 200, { ok: true, archive_status: 'written', archive_public_pending: false });
+  await settle();
+  const refresh = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  assert.equal(element('#theater-inline-feedback').hidden, true, '列表刷新在途时先不显示保存成功提示');
+  assert.equal(element('#theater-start-btn').disabled, false, '回执结算后不应等待档案列表刷新才解除开始按钮忙碌');
+  assert.equal(element('#theater-delete-btn').disabled, false, '回执结算后不应等待档案列表刷新才解除删除按钮忙碌');
+
+  resolveRequest(refresh, 200, { ok: true, archives: [
+    { session_id: 'session_active', revision: 4, episode_status: 'completed', pinned: false },
+  ] });
+  await settle();
+  assert.equal(element('#theater-inline-feedback').textContent, '本次演绎已记下。', '列表刷新成功后应显示保存成功提示');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_end_save_releases_busy_before_archive_refresh():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _END_SAVE_RELEASES_BUSY_BEFORE_ARCHIVE_REFRESH_SCENARIO)
+
+
+_DELETE_CANCEL_RETRIES_BLOCKED_PENDING_RECEIPT_PROMPT_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  api.state.session = { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 };
+  api.state.sessionLoading = false;
+  api.state.sessionStatusUnknown = false;
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_old', revision: 6,
+    end_receipt_id: 'receipt_old', archive_status: 'pending', archive_request_id: 'archive_old',
+  };
+  element('#theater-delete-btn').listeners.click.call(element('#theater-delete-btn'));
+  const preview = await waitFor(/\/packages\/story_a\/delete-preview$/);
+  resolveRequest(preview, 200, { ok: true, active_catgirl_names: [] });
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '场景前提：应弹出删除确认框');
+  assert.match(element('#theater-modal-title').textContent, /删除剧本/, '场景前提：确认框应是删除剧本确认');
+
+  // 取消删除解除忙碌后，应补发此前被 busy 拦下的归档询问。
+  element('#theater-modal-cancel').listeners.click.call(element('#theater-modal-cancel'));
+  await settle();
+  assert.equal(api.state.busy, false, '取消删除后应解除忙碌');
+  assert.equal(element('#theater-modal').hidden, false, '取消删除后应补弹归档询问');
+  assert.match(element('#theater-modal-title').textContent, /是否让 N\.E\.K\.O 记下本次演绎内容/, '应恢复当前待处理回执的归档询问');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_delete_cancel_retries_blocked_pending_receipt_prompt():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _DELETE_CANCEL_RETRIES_BLOCKED_PENDING_RECEIPT_PROMPT_SCENARIO)

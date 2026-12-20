@@ -240,7 +240,10 @@ def _load_character_profile(
         section = payload.get(section_name) if isinstance(payload, dict) else None
         if not isinstance(section, dict):
             continue
-        for fact in section.get("facts") or []:
+        facts = section.get("facts")
+        if not isinstance(facts, list):
+            continue
+        for fact in facts:
             text = str(fact.get("text") or "").strip() if isinstance(fact, dict) else ""
             if not text or _theater_persona_field_excluded(text):
                 continue

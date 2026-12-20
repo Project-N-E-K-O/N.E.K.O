@@ -424,9 +424,14 @@ class NumericV2Actor:
         actor_budget_profile: str = NUMERIC_V2_DEFAULT_ACTOR_BUDGET_PROFILE,
         retry_hint: str = "",
         allow_suggestion_fill: bool = False,
+        character_profile: str | None = None,
     ) -> dict[str, Any]:
         actor_budget = numeric_v2_actor_budget(actor_budget_profile)
-        profile = self._character_profile()
+        profile = (
+            self._character_profile()
+            if character_profile is None
+            else str(character_profile)
+        )
         catgirl_name = self._current_catgirl_name()
         configured_address = _load_player_address(self.config_manager)
         player_address_known = bool(engine.story["initial_state"]["player_address_known"])
@@ -536,7 +541,10 @@ class NumericV2Actor:
             if character_profile is None
             else str(character_profile)
         )
-        catgirl_name = str(session.catgirl_binding.get("catgirl_name") or "").strip() or self._current_catgirl_name()
+        # Prefer the server-resolved current name on this Actor; the Session binds the name it
+        # started with and can be stale after a rename, while this Actor still carries the same
+        # immutable character id for later commit validation.
+        catgirl_name = self.catgirl_name or str(session.catgirl_binding.get("catgirl_name") or "").strip() or self._current_catgirl_name()
         configured_address = str(
             session.catgirl_binding.get("player_address")
             or _load_player_address(self.config_manager)
