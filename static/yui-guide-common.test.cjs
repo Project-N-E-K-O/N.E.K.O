@@ -973,7 +973,7 @@ test('app interpage sends external chat pet reports through CrossWindowBus', () 
     assert.match(source, /function postYuiGuideMessageToChat\(action,\s*payload,\s*options\) \{/);
     assert.match(source, /postInterpageMessage\(outgoing,\s*\{\s*targetScope:\s*['"]chat['"]\s*\}\)/);
     assert.match(source, /function postYuiGuideMessageToPet\(action,\s*payload,\s*options\) \{/);
-    assert.match(source, /postInterpageMessage\(outgoing,\s*\{\s*targetScope:\s*['"]pet['"]\s*\}\)/);
+    // interpage.test.ts checks the actual bus destination with both native relay outcomes.
     assert.match(source, /case ['"]tutorial_chat_identity_override['"]:/);
     assert.match(source, /applyTutorialChatIdentityOverride\(event\.data\)/);
     assert.match(source, /case ['"]yui_guide_set_chat_input_locked['"]:/);

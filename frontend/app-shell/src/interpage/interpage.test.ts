@@ -1036,6 +1036,11 @@ describe('interpage app-shell domain contract', () => {
     await settle();
     env.advanceTimersByTime(15000);
     await settle();
+    expect(env.bus.publish).toHaveBeenCalledWith(
+      'interpage',
+      expect.objectContaining({ action: 'yui_guide_compact_chat_ready', requestId: 'prep-one' }),
+      { targetScope: 'pet' },
+    );
     expect(commands.at(-1)?.kind).toBe(nativeAccepted ? 'renew-lease' : 'release-lease');
   });
 
