@@ -1608,8 +1608,7 @@ class _StreamingMixin:
                 _mark_turn_context(_ephemeral_context, "ephemeral")
             proposal = turn_context.proposal if isinstance(turn_context, TurnContext) else None
             if proposal is not None and (
-                not proposal.claim(prefix_buffer_size=self._prefix_buffer_size)
-                or has_images or not _user_text or history_replacement_text
+                not proposal.claim() or has_images or not _user_text or history_replacement_text
             ):
                 turn_context = replace(turn_context, proposal=None)
                 proposal = None
@@ -1711,6 +1710,7 @@ class _StreamingMixin:
                         line_screen = ReplyLineScreen(
                             getattr(self, "lanlan_name", ""),
                             (getattr(self, "master_name", ""), *HISTORY_SYSTEM_LABELS),
+                            on_discard_blank=proposal.discard_blank if proposal is not None else None,
                         )
                         guard_triggered = False
                         discard_reason = None
@@ -2177,6 +2177,8 @@ class _StreamingMixin:
 
                             if content and not prefix_checked and not prefix_buffer and not content.strip():
                                 # A blank before the first text would hide a name prefix.
+                                if proposal is not None:
+                                    proposal.discard_blank(content, trailing=False)
                                 logger.debug(f"OmniOfflineClient: 过滤空白内容 - content_repr: {repr(content)[:100]}")
                             elif content:
                                 # A blank chunk after that is often the line break of a table or

@@ -5,6 +5,7 @@ import json
 import re
 from collections import namedtuple
 from datetime import date
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -19,6 +20,7 @@ from tests.unit.test_core_game_route_memory_contract import (
     _make_offline_session_for_callback_media,
 )
 from tests.unit.test_installed_stage import ADOPT, BUDGET, CANCEL, _settle, work_clock as work_clock
+from tests.unit.test_offline_turn_cancellation_e2e import _emitted
 from tests.unit.test_role_supervisor import collect, create as create, reply
 from tests.unit.test_turn_context_request_view import _client, _handler, _saved, _text_step, _view
 from utils.llm_client import HumanMessage, SystemMessage
@@ -342,6 +344,7 @@ async def test_deferred_stage_proposal_expires_with_its_registration(create, mon
 @pytest.mark.parametrize("visible", ["a\n  b", "ab", "a b", "a\n b", "a\n  b\n", "a"])
 async def test_proposal_confirmation_requires_exact_visible_spacing(monkeypatch, visible):
     from main_logic.omni_offline_client._expression_proposal import ExpressionProposal
+    from main_logic.omni_offline_client._reply_lines import ReplyLineScreen
 
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_DELIBERATION", "1")
@@ -351,10 +354,13 @@ async def test_proposal_confirmation_requires_exact_visible_spacing(monkeypatch,
     proposal = ExpressionProposal(marker=marker, read=lambda: "Compare " + marker, submit=submit, topic="work")
     assert proposal.claim()
     assert marker in proposal.supplement("work", available=128)
+    screen = ReplyLineScreen(on_discard_blank=proposal.discard_blank)
     for chunk in ("\n", "a", "\n", "  ", "b", "\n"):
         assert proposal.feed(chunk) == chunk
+        screen.feed(chunk)
     assert proposal.feed(marker) == ""
     assert proposal.end("stop") == ""
+    screen.flush()
     proposal.confirm(visible)
     assert submit.call_count == int(visible == "a\n  b")
 
@@ -420,7 +426,7 @@ async def test_proposal_empty_response_retry(monkeypatch, provider, case):
         assert ("First" in _saved(client)) == (case == "marked_reply")
 
 
-def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=None):
+def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=None, reply_chunks=None):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_DELIBERATION", "0" if case == "disabled" else "1")
     monkeypatch.setenv("NEKO_DELIBERATION_SESSION_MODEL", "local")
@@ -478,9 +484,11 @@ def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=Non
             suffix = "" if case == "omitted" else marker
             if marker and case == "copy":
                 suffix += " 请求私下比较。不解释符号、不改计划、不承诺。"
-            # Vary the synthetic replies to setup commands so the normal repetition guard stays active.
-            body = "我们慢慢来。" if directory is None or text == WORRY else f"已收到第 {len(prompts)} 条。"
-            chunks = ["我们", " ", "慢慢来。"] if case == "spaced" and text == WORRY else [body]
+            chunks = reply_chunks
+            if chunks is None:
+                # Vary the synthetic replies to setup commands so the normal repetition guard stays active.
+                body = "我们慢慢来。" if directory is None or text == WORRY else f"已收到第 {len(prompts)} 条。"
+                chunks = ["我们", " ", "慢慢来。"] if case == "spaced" and text == WORRY else [body]
             for chunk in chunks:
                 step.extend(_text_step(provider, chunk)[:1])
             if suffix:
@@ -530,6 +538,50 @@ def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=Non
         return prompts[-1]
 
     return owner, host, client, say, calls
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("chunks, expected, submitted", [
+    pytest.param(("我们慢慢", "来 [", "\n"), "我们慢慢来 [\n", True, id="held-bracket"),
+    pytest.param(("我们慢慢来。\n", "小", " "), "我们慢慢来。\n小 ", True, id="possible-name"),
+    pytest.param(("我们慢慢来。", "<seed:tool_", "call>lookup"), "我们慢慢来。", False, id="removed-at-end"),
+    pytest.param(("L | ", "我们慢慢来。"), "我们慢慢来。", False, id="removed-label"),
+    pytest.param(("我们慢慢", "<seed:tool_call>lookup</seed:tool_call>", "来。"), "我们慢慢来。", False, id="removed-tool"),
+])
+async def test_proposal_matches_display_after_filtering(monkeypatch, provider, chunks, expected, submitted):
+    owner, host, client, say, calls = _proposal_chat(monkeypatch, provider, "accepted", reply_chunks=chunks)
+    _work(owner)
+    # The tool filter and speaker check may each hold a possible delimiter across chunks.
+    client.master_name = "小明"
+    client._prefix_buffer_size = 7
+    try:
+        prompt = await say(WORRY)
+        assert len(PRIVATE.findall(prompt)) == 1
+        assert "".join(_emitted(client)) == json.loads(_saved(client))[-1] == expected
+        assert (host.last is not None) == submitted
+        await collect(host)
+        assert len(calls) == int(submitted)
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("chunks, submitted", [
+    (("短回答", "\n"), True),
+    (("私有思考</think>", "短回答", "\n"), False),
+])
+async def test_proposal_distinguishes_buffered_reply_from_removed_thinking(monkeypatch, chunks, submitted):
+    owner, host, client, say, calls = _proposal_chat(monkeypatch, "openai", "accepted", reply_chunks=chunks)
+    _work(owner)
+    client.model = "qwen3.6"
+    client._prefix_buffer_size = 7
+    monkeypatch.setattr(client, "stream_text", partial(client.stream_text, thinking_on=True))
+    try:
+        await say(WORRY)
+        assert "".join(_emitted(client)) == json.loads(_saved(client))[-1] == "短回答\n"
+        await collect(host)
+        assert len(calls) == int(submitted)
+    finally:
+        await owner.aclose()
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
