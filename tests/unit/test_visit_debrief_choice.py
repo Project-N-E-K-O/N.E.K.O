@@ -24,7 +24,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from config.visit_settings import VISIT_DEBRIEF_COMMIT_BACKOFF_S
@@ -769,7 +769,7 @@ async def test_stopping_cancels_a_retry_that_is_already_running(env):
         await gate.wait()
         return response
 
-    import httpx as _httpx
+    import httpx2 as _httpx
 
     client = _httpx.AsyncClient(transport=_httpx.MockTransport(handler))
     import utils.http.internal_client as internal

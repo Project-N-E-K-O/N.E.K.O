@@ -5,7 +5,7 @@ from __future__ import annotations
 import types
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.server.routes import console_proxy, plugin_projects

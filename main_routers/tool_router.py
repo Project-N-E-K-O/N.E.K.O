@@ -88,7 +88,7 @@ import asyncio
 import ipaddress
 from urllib.parse import urlparse
 
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 

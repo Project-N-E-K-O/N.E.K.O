@@ -1053,7 +1053,7 @@ class ChatAnthropic:
                         pass
                     else:
                         if DEFAULT_CONNECTION_LIMITS is not None:
-                            import httpx
+                            import httpx2 as httpx
 
                             http_kw["limits"] = httpx.Limits(
                                 max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,
@@ -1082,7 +1082,7 @@ class ChatAnthropic:
                             pass
                         else:
                             if DEFAULT_CONNECTION_LIMITS is not None:
-                                import httpx
+                                import httpx2 as httpx
 
                                 limits = httpx.Limits(
                                     max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,

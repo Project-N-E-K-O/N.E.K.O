@@ -604,7 +604,7 @@ def test_chunked_upload_failure_degrades_instead_of_raising(monkeypatch):
     # which raises httpx errors instead of the classified one, and it never
     # checked the token. Either escaping here breaks the text fallback the
     # caller relies on.
-    import httpx
+    import httpx2 as httpx
 
     async def explode(**kwargs):
         raise httpx.ConnectError("upload service down")
@@ -781,7 +781,7 @@ def test_token_refresh_failure_on_the_retry_path_stays_classified():
     # The first token call in _api is wrapped; the one behind the 40011027 retry was
     # not, so a transport failure there escaped as a raw httpx error and broke the
     # documented "media send answers None" degrade.
-    import httpx
+    import httpx2 as httpx
 
     conn = _conn([
         _Response({"err_code": 40011027, "message": "token expired"}),

@@ -163,7 +163,7 @@ async def test_research_reads_only_eligible_results_through_their_own_provider(
     monkeypatch.setattr("nekopower.runtime.tools.web.fetch_page", fetch_page)
     monkeypatch.setattr("nekopower.runtime.tools.web.select_proxy", select_route)
     client = Mock(side_effect=AssertionError("No client expected for this source"))
-    monkeypatch.setattr("httpx.AsyncClient", client)
+    monkeypatch.setattr("httpx2.AsyncClient", client)
     _search_and_read(host.llm)
     host.llm.add(say(json.dumps({"summary": "Found.", "source_ids": ["1", "2"]})), finish())
     material = _candidate()
@@ -191,7 +191,7 @@ async def test_research_reads_only_eligible_results_through_their_own_provider(
 
 
 async def test_ordinary_familiar_preserves_the_configured_route(monkeypatch):
-    import httpx
+    import httpx2 as httpx
 
     monkeypatch.setattr("nekopower.runtime.tools.web.select_proxy", lambda _parts: "configured")
     monkeypatch.setattr(httpx, "create_ssl_context", Mock())
@@ -394,7 +394,7 @@ def _wire_research_opener(application, host, monkeypatch, session):
 async def test_research_release_before_each_text_attempt(
     application, transport, monkeypatch, phase, provider,
 ):
-    import httpx
+    import httpx2 as httpx
     from openai import APIConnectionError
 
     from main_logic.omni_offline_client import _genai_support, _lifecycle

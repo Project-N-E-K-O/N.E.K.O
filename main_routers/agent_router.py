@@ -43,7 +43,7 @@ from utils.logger_config import get_module_logger
 from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
-import httpx
+import httpx2 as httpx
 from . import familiar_counts, toolbar_plugins
 from .shared_state import get_session_manager, get_config_manager
 from .system_router._shared import _validate_local_mutation_request

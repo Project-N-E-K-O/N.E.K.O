@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
 
-import httpx
+import httpx2 as httpx
 
 from utils import workshop_download
 from utils.market_config import get_market_api_url

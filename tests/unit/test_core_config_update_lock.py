@@ -418,7 +418,7 @@ def core_config_router(monkeypatch):
     monkeypatch.setattr(core_config, "_auto_resolve_provider_urls_for_save", _noop)
     monkeypatch.setattr(core_config, "_core_api_save_lock", asyncio.Lock())
 
-    import httpx
+    import httpx2 as httpx
 
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
     return core_config

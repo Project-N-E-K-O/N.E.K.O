@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import logging
 import queue
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.tts_client._infra import TTS_SHUTDOWN_SENTINEL

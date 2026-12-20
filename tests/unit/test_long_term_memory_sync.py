@@ -10,7 +10,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from memory.long_term_merge import merge_documents

@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.neko_plugin_cli import cli as neko_plugin_cli
@@ -1844,7 +1844,7 @@ def test_wait_for_release_only_hides_expected_polling_404s(
     sleeps: list[float] = []
     patch_module_clock(monkeypatch, publish_cmd, monotonic=lambda: 0.0, sleep=sleeps.append)
 
-    with caplog.at_level(logging.INFO, logger="httpx"):
+    with caplog.at_level(logging.INFO, logger="httpx2"):
         assert publish_cmd._wait_for_release(
             _PUBLISH_REPOSITORY,
             plugin_id="publish_demo",

@@ -27,7 +27,7 @@ import threading
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
+import httpx2 as httpx
 
 from services.chat_sync import host as _host
 from services.chat_sync.ledger import ChatDomain, ChatSyncLedger

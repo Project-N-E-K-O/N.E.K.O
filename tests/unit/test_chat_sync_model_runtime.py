@@ -4,7 +4,7 @@ from contextlib import closing
 import hashlib
 import json
 import zipfile
-import httpx
+import httpx2 as httpx
 from PIL import Image
 import pytest
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401

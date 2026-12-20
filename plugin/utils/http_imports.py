@@ -12,7 +12,7 @@ _backend: ModuleType | None = None
 def load_httpx() -> ModuleType:
     global _backend
     if _backend is None:
-        imported = import_module("httpx")
+        imported = import_module("httpx2")
         if _backend is None:
             _backend = imported
     return _backend

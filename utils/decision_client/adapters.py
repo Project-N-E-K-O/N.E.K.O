@@ -26,7 +26,7 @@ import urllib.parse
 import weakref
 from typing import Any, Mapping
 
-import httpx
+import httpx2 as httpx
 
 from utils.logger_config import get_module_logger
 

@@ -24,7 +24,7 @@ from plugin.sdk.plugin import (
     SdkError,
 )
 
-import httpx
+import httpx2 as httpx
 
 from ._parsing import (
     MAX_SNIPPET_LEN,

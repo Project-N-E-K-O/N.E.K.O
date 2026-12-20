@@ -769,7 +769,7 @@ class NetAudit:
 
 
 def _patch_httpx(tracker: CallTracker) -> None:
-    import httpx
+    import httpx2 as httpx
 
     original_async_send = httpx.AsyncClient.send
     original_sync_send = httpx.Client.send

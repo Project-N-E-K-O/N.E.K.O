@@ -2640,7 +2640,7 @@ class DesktopLongTermAdapter:
     async def flush(self, uid):
         from config import MEMORY_SERVER_PORT
         from utils.internal_http_client import get_internal_http_client
-        import httpx
+        import httpx2 as httpx
         if not self.incoming_path(uid).is_file():
             return False
         try:

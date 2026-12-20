@@ -9,7 +9,7 @@ provider error.
 import json
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
+import httpx2 as httpx
 import openai
 import pytest
 

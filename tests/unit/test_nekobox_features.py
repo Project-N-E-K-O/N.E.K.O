@@ -13,7 +13,7 @@ import json
 import re
 from urllib.parse import unquote
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.nekobox.frontend import features as ft

@@ -8,7 +8,7 @@ from collections import Counter
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
-import httpx
+import httpx2 as httpx
 
 from plugin.sdk.shared.models.exceptions import CapabilityUnavailableError
 

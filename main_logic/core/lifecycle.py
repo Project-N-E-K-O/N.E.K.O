@@ -49,7 +49,7 @@ from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_
 from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.language_utils import normalize_language_code, get_global_language_full
 from uuid import uuid4
-import httpx
+import httpx2 as httpx
 from ._shared import (
     logger,
     IDLE_SESSION_RESET_THRESHOLD_SECONDS,

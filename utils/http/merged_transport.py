@@ -24,7 +24,7 @@ from collections.abc import Coroutine
 from dataclasses import dataclass
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from utils.merged_runtime import MergedRuntime, current_merged_runtime, get_merged_app, register_merged_request
 

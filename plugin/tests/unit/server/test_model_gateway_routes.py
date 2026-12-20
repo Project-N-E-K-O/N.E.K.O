@@ -7,7 +7,7 @@ import threading
 from contextlib import nullcontext, suppress
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI, Request
 from openai import APIError, APIStatusError, AsyncOpenAI

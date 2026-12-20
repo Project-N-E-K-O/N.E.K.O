@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-import httpx
+import httpx2 as httpx
 
 from utils.http.internal_client import internal_service_event_hooks
 from utils.http.merged_transport import MergedRequest, NotDispatched, direct_enabled

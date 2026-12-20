@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 
 from plugin.server.application.install_source import LockEntry, SourceDetailMarket
 from plugin.server.application.plugin_cli.paths import PluginCliPathPolicy

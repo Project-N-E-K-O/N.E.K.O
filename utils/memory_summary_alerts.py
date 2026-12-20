@@ -633,7 +633,7 @@ def classify_summary_exception(exc: BaseException) -> str:
         if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
             return REASON_RATE_LIMIT_OR_NETWORK
         try:
-            import httpx
+            import httpx2 as httpx
 
             if isinstance(exc, (httpx.InvalidURL, httpx.UnsupportedProtocol)):
                 return REASON_MODEL_OR_ENDPOINT

@@ -33,7 +33,7 @@ from typing import Dict, Optional
 from urllib.parse import parse_qsl, urlparse
 
 import qrcode
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Request, HTTPException, status, Depends, Body
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates

@@ -57,7 +57,7 @@ class NekoWorkshopModel:
 
     @classmethod
     def request_timeout(cls, max_tokens):
-        import httpx
+        import httpx2 as httpx
 
         read = max(cls.TIMEOUT, float(max_tokens or 0) / cls.MIN_OUTPUT_TOKENS_PER_SECOND)
         return httpx.Timeout(read, connect=cls.CONNECT_TIMEOUT)

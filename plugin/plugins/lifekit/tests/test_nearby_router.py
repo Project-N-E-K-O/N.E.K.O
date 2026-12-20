@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 from plugin.plugins.lifekit import LifeKitPlugin, _geocoders, _poi
 from plugin.plugins.lifekit._contracts import NearbyParams, NearbyResult

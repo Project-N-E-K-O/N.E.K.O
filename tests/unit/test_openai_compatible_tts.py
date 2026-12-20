@@ -7,7 +7,7 @@ import time
 from functools import partial
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import numpy as np
 import pytest
 

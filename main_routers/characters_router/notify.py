@@ -23,7 +23,7 @@ from ._shared import logger
 
 import asyncio
 import json
-import httpx
+import httpx2 as httpx
 import uuid
 from pathlib import Path
 from config import (

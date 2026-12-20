@@ -15,7 +15,7 @@ import time
 from typing import Any, Dict, Optional
 import uuid
 
-import httpx
+import httpx2 as httpx
 
 from config import USER_PLUGIN_SERVER_PORT
 

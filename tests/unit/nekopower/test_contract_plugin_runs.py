@@ -543,7 +543,7 @@ async def test_f0094_trigger_response_beyond_first_export_page_is_found(server, 
 
 @pytest.mark.parametrize("next_page", [None, "timeout", "bad-json"])
 async def test_f0094_export_falls_back_to_first_json_dict_when_trigger_response_absent(next_page):
-    import httpx
+    import httpx2 as httpx
     from nekopower.host.plugin_runs import PluginCatalog, PluginRunner
 
     async def handler(request: httpx.Request) -> httpx.Response:

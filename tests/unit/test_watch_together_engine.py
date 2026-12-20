@@ -93,7 +93,7 @@ async def test_cover_is_stored_and_sent_only_as_low_resolution_jpeg(tmp_path, mo
     import base64
     import io
     import sys
-    import httpx
+    import httpx2 as httpx
     from PIL import Image
     engine, instance, _ = _budget_engine(tmp_path, monkeypatch, [])
     buffer = io.BytesIO()
@@ -300,7 +300,7 @@ def test_overflowing_model_cue_does_not_discard_valid_cues(field):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['missing', 'http', 'empty'])
 async def test_subtitles_try_remaining_tracks(failure):
-    import httpx
+    import httpx2 as httpx
     from main_logic.watch_together.engine import fetch_subtitles
     tracks = [{'lan': 'en', 'subtitle_url': 'https://subs.test/fallback'},
               {'lan': 'zh-Hans', 'subtitle_url': 'https://subs.test/preferred'}]
@@ -345,7 +345,7 @@ def test_danmaku_sample_is_bounded_and_time_balanced():
 
 @pytest.mark.asyncio
 async def test_subtitles_skip_invalid_times_and_normalize_numeric_strings():
-    import httpx
+    import httpx2 as httpx
     from main_logic.watch_together.engine import fetch_subtitles
     rows = [{'from': value, 'to': 2} for value in [None, {}, True, 'bad', 10**1000, float('inf'), -1]]
     rows += [{'from': '1', 'to': '2', 'content': 'valid'}, {'from': 3, 'to': 2}]

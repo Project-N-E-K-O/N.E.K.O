@@ -228,7 +228,7 @@ def test_plugin_tools_group_carries_what_the_sdk_imports_in_plugin_tests():
     root = Path(__file__).resolve().parents[2]
     group = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["dependency-groups"]["plugin-tools"]
     names = {canonicalize_name(Requirement(entry).name) for entry in group}
-    assert {"pillow", "openai", "filelock", "tornado", "pyzmq", "pytest", "portalocker", "httpx"} <= names
+    assert {"pillow", "openai", "filelock", "tornado", "pyzmq", "pytest", "portalocker", "httpx2"} <= names
     locked = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
     (project,) = [package for package in locked["package"] if package.get("source", {}).get("editable") == "."]
     assert {"pillow", "openai", "filelock", "tornado"} <= {entry["name"] for entry in project["dev-dependencies"]["plugin-tools"]}

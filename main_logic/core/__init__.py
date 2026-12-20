@@ -171,7 +171,7 @@ from queue import Queue, Empty
 from uuid import uuid4
 import numpy as np
 import soxr
-import httpx
+import httpx2 as httpx
 
 
 # Re-exports from the package submodules. Supported names retained from the

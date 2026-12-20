@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from config.prompts.prompts_memory import get_forge_scope_hint
 from config.visit_settings import VISIT_MEMORY_PLATFORM

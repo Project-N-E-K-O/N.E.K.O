@@ -18,7 +18,7 @@ import random
 import time
 from typing import Any, Awaitable, Callable, Dict, Hashable, List, Mapping, Optional
 
-import httpx
+import httpx2 as httpx
 
 SearchResults = List[Dict[str, Any]]
 RESEARCH_ORIGIN = "_research_origin"

@@ -16,7 +16,7 @@ import threading
 import time
 import types
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.fake_clock import patch_module_clock

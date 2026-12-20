@@ -201,7 +201,7 @@ def test_the_settings_page_receives_the_explicit_provider(config_manager, monkey
 
 @pytest.fixture()
 def core_config_router(monkeypatch):
-    import httpx
+    import httpx2 as httpx
 
     from main_routers.config_router import core_config
 

@@ -88,7 +88,7 @@ def mimo_tts_worker(request_queue, response_queue, audio_api_key, voice_id, base
     ``audio.voice`` against the ``mimo-v2.5-tts-voiceclone`` model; the catalog
     ``voice_id`` is ignored in that mode.
     """
-    import httpx
+    import httpx2 as httpx
 
     is_clone = bool(clone_voice)
     is_design = bool(str(design_prompt or "").strip())

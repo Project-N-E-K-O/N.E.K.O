@@ -37,7 +37,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from tests.nekobox import filelock, paths
 from tests.nekobox.stack.provision import RunPaths

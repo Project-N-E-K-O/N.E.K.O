@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-import httpx
+import httpx2 as httpx
 
 _BASE = "https://api.frankfurter.dev/v1"
 _TIMEOUT = 8.0

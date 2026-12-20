@@ -37,7 +37,7 @@ Progress = Callable[[int, int], None]
 
 def client_options(transport: Any = None) -> dict[str, Any]:
     """Return what an ``httpx`` client that fetches is made with; ``transport`` is for tests."""
-    import httpx
+    import httpx2 as httpx
 
     from config.nekopower_settings import DSH_DOWNLOAD_CONNECT_SECONDS, DSH_DOWNLOAD_READ_SECONDS
 
@@ -70,7 +70,7 @@ async def fetch_checked(
     the SHA-256 given; one that differs is deleted, never left for anyone to
     use. Raises ``DshUnavailable`` naming ``what`` when no host delivered it.
     """
-    import httpx
+    import httpx2 as httpx
 
     await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
     failures: list[str] = []

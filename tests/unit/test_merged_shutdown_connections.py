@@ -18,7 +18,7 @@ def _serve_fixture(result_path, scenario):
 
     from fastapi import FastAPI
     from fastapi.responses import PlainTextResponse
-    import httpx
+    import httpx2 as httpx
     import uvicorn
     from starlette.background import BackgroundTask
 

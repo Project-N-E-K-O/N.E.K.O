@@ -42,7 +42,7 @@ import hashlib
 from datetime import datetime
 from fastapi import Request, File, UploadFile, Form
 from fastapi.responses import JSONResponse
-import httpx
+import httpx2 as httpx
 from ..shared_state import (
     get_config_manager,
 )

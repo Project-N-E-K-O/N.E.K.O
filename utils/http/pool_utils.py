@@ -43,7 +43,7 @@ import weakref
 from typing import Any, TypeVar
 from urllib.parse import urlparse
 
-import httpx
+import httpx2 as httpx
 
 from utils.http import PROXY_ENV_LOCK
 from utils.logger_config import get_module_logger

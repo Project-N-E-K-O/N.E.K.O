@@ -12,7 +12,7 @@ import asyncio
 import http
 import json
 
-import httpx
+import httpx2 as httpx
 import pytest
 import websockets
 

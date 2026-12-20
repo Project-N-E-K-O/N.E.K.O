@@ -674,7 +674,7 @@ def test_model_files_by_id_uses_the_same_model_as_the_config_routes(libraries):
 
 @pytest.mark.asyncio
 async def test_workshop_resource_list_follows_loaded_entry_across_libraries(libraries):
-    from httpx import ASGITransport, AsyncClient
+    from httpx2 import ASGITransport, AsyncClient
 
     # The first library contains the card's default B. The page restored A from another library.
     item = libraries.b / "200"

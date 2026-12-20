@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-import httpx
+import httpx2 as httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest

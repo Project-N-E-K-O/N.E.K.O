@@ -1431,7 +1431,7 @@ async def update_core_config(request: Request):
         # 4. Notify agent_server to rebuild CUA adapter with fresh config
         # per-call AsyncClient: cold path triggered only when users save API keys
         try:
-            import httpx
+            import httpx2 as httpx
             from config import TOOL_SERVER_PORT
             from utils.internal_http_client import internal_service_event_hooks, internal_service_transport
 
