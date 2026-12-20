@@ -1847,9 +1847,10 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
         elif event_type == "music_allowlist_add":
             # Music allowlist is a global UI state, broadcast to all active sessions
             targets = [mgr] if mgr else [m for _, m in _iter_session_managers()]
+            metadata = event.get("metadata") or {}
             payload = WsEventType.MUSIC_ALLOWLIST_ADD.frame(
-                domains=event.get("domains") or event.get("metadata", {}).get("domains", []),
-                http_urls=event.get("http_urls") or event.get("metadata", {}).get("http_urls", []),
+                domains=event.get("domains") or metadata.get("domains", []),
+                http_urls=event.get("http_urls") or metadata.get("http_urls", []),
             )
 
             async def _send_allowlist(target_mgr):
