@@ -180,6 +180,8 @@ class Feedback:
 
     def __init__(self):
         self.level = self.length = None
+        # Store starts directly: (start + window) - window can round above start.
+        self.level_from = self.length_from = self.pause_from = 0.0
         self.level_until = self.length_until = self.pause_until = 0.0
 
     def accept(self, text, now):
@@ -192,34 +194,36 @@ class Feedback:
     def apply(self, change, now):
         pace, level, length = change
         if pace == "resume":
-            self.pause_until = 0.0
+            self.pause_from = self.pause_until = 0.0
             if self.level == "quiet":
                 self.clear_level()
         elif pace == "less":
-            self.pause_until = now + PACE_WINDOW_SECONDS
+            self.pause_from, self.pause_until = now, now + PACE_WINDOW_SECONDS
         elif pace == "decline" and self.current(now)[0] != "quiet":
             level = "steady"
         if level:
-            self.level, self.level_until = level, now + PACE_WINDOW_SECONDS
+            self.level, self.level_from, self.level_until = level, now, now + PACE_WINDOW_SECONDS
         if length:
-            self.length, self.length_until = length, now + PACE_WINDOW_SECONDS
+            self.length, self.length_from, self.length_until = length, now, now + PACE_WINDOW_SECONDS
 
     def clear_level(self):
         self.level = None
-        self.level_until = 0.0
+        self.level_from = self.level_until = 0.0
 
     def clear_length(self):
         self.length = None
-        self.length_until = 0.0
+        self.length_from = self.length_until = 0.0
 
     def quiet_until(self, now):
         """Wake only on the final release, never for changes to reply length."""
-        until = max(self.pause_until, self.level_until if self.level == "quiet" else 0.0)
-        return until if until and until - PACE_WINDOW_SECONDS <= now < until else None
+        until = self.pause_until if self.pause_from <= now < self.pause_until else None
+        if self.level == "quiet" and self.level_from <= now < self.level_until:
+            return self.level_until if until is None else max(until, self.level_until)
+        return until
 
     def current(self, now):
-        level = self.level if self.level_until - PACE_WINDOW_SECONDS <= now < self.level_until else None
+        level = self.level if self.level_from <= now < self.level_until else None
         return (
             "quiet" if self.quiet_until(now) is not None else level,
-            self.length if self.length_until - PACE_WINDOW_SECONDS <= now < self.length_until else None,
+            self.length if self.length_from <= now < self.length_until else None,
         )

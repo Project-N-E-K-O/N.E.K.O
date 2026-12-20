@@ -8,7 +8,7 @@ This router owns character profiles, avatar bindings, persona onboarding, charac
 
 | Method and path | Purpose |
 |---|---|
-| `GET /api/characters` | List character profiles. The response can localize editable profile labels from the request language. |
+| `GET /api/characters` | List character profiles as stored. Field values are never translated, so a profile that was read can be saved back unchanged. |
 | `POST /api/characters/catgirl` | Create a character from a JSON profile object. |
 | `PUT /api/characters/catgirl/{name}` | Update mutable fields of an existing character. |
 | `DELETE /api/characters/catgirl/{name}` | Delete a character by a safe path name. |

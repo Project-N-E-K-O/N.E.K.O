@@ -697,7 +697,7 @@ export function init(): void {
         }
         _userDisplayNamePromise = (async function () {
             try {
-                var response = await fetch('/api/characters?language=zh-CN', {
+                var response = await fetch('/api/characters', {
                     credentials: 'same-origin'
                 });
                 if (!response.ok) {

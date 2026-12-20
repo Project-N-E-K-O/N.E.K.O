@@ -101,7 +101,7 @@ def _publish(cards):
 async def test_reselecting_the_new_owner_from_a_refreshed_roster_succeeds(cards):
     async def listed_role():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=cards.app), base_url="http://test") as client:
-            result = await client.get("/api/characters", params={"language": "zh-CN"})
+            result = await client.get("/api/characters")
             assert result.status_code == 200
             return result.json()["猫娘"]["Lan"]
 
@@ -234,7 +234,7 @@ async def test_checked_delete_matches_the_exact_padded_key_beside_its_trimmed_si
         padded["_reserved"].pop("character_uid")
     before = _publish(cards)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=cards.app), base_url="http://test") as client:
-        roster = await client.get("/api/characters", params={"language": "zh-CN"})
+        roster = await client.get("/api/characters")
         listed = roster.json()["猫娘"]
         assert name in listed and "Lan" in listed
         body = {"name": name, "purpose": "confirmed"}

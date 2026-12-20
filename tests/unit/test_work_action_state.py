@@ -103,8 +103,10 @@ def test_reading_or_question_never_claims_a_command(desk, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_socket_snapshot_temporary_silence_and_release_without_new_input(desk):
+@pytest.mark.parametrize("start", [0.0, 8102.2])
+async def test_socket_snapshot_temporary_silence_and_release_without_new_input(desk, start):
     owner, work, now = desk
+    now[0] = start
     ws = owner.manager.websocket = SimpleNamespace(send_json=AsyncMock())
     await install_work.send_action_state(owner.manager, ws)
     _say(owner, "/neko leisure")
@@ -118,7 +120,7 @@ async def test_socket_snapshot_temporary_silence_and_release_without_new_input(d
     reconnect = owner.manager.websocket = SimpleNamespace(send_json=AsyncMock())
     await install_work.send_action_state(owner.manager, reconnect)
     assert reconnect.send_json.await_args.args[0]["quiet"] is True
-    now[0] = 90
+    now[0] = start + 90
     work._quiet_wake._run()
     await asyncio.sleep(0)
     assert reconnect.send_json.await_args.args[0]["quiet"] is False

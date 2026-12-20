@@ -95,7 +95,7 @@ class WorkDesk:
         self._feedback = Feedback()
         self._pace = self._affect = None
         self._last_opening = None
-        self._expires = 0.0
+        self._observed = self._expires = 0.0
         self._wake = self._notify = self._pending = None
         self._closed = False
         self._last_command = None
@@ -110,11 +110,14 @@ class WorkDesk:
         if disposition not in (None, "playful", "restful"):
             raise ValueError("unknown role disposition")
         self._affect = disposition
-        self._expires = self.clock() + 90.0
+        self._observed = self.clock()
+        self._expires = self._observed + 90.0
         self.revision += 1
 
     def disposition(self) -> str | None:
-        return self._affect if self._expires - 90.0 <= self.clock() < self._expires else None
+        # Compare with the stored start: (start + 90) - 90 can round above start,
+        # which would hide a reading made on the same clock tick.
+        return self._affect if self._observed <= self.clock() < self._expires else None
 
     def _distressed(self) -> bool:
         # Only a strong, already available reading can delay optional chatter.
