@@ -6,7 +6,6 @@ from main_logic.tool_calling import ToolResult
 
 from .execution import capture_tool_action
 from .partitions import Partition
-from .runtime import unavailable as runtime_unavailable
 from .sessions import SessionError
 
 # The host bounds the entire handoff, including images. A plugin's execution
@@ -37,10 +36,10 @@ def capture(manager, session, call):
         ticket, key = capture_tool_action(manager, call, f"plugin:{call.name}")
         host = ticket.owner
     except Exception:
-        # A failed installation must not dispatch the tool outside its role.
         return decline
     if host is None:
-        return decline if runtime_unavailable(manager) else None
+        # Only a live legacy ticket may bypass role dispatch.
+        return None if ticket.current() else decline
     parent = host.root
 
     def current():

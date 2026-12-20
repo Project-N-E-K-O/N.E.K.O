@@ -7,6 +7,7 @@ delivery, cancellation, and retry rules.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections import OrderedDict
 from weakref import WeakValueDictionary
@@ -14,6 +15,7 @@ from weakref import WeakValueDictionary
 from . import settings
 from .runtime import RoleRuntime, SessionScope, get_runtime, unavailable
 
+_log = logging.getLogger(__name__)
 _SUPPRESS_REPLAY = {"done", "accepted", "unknown"}
 _RECEIPTS = 64
 _TTL = 60.0
@@ -171,5 +173,13 @@ def capture(manager, capability: str, *, source="user", scope="turn") -> Ticket:
         raise ValueError("unknown action scope")
     if not isinstance(capability, str) or not capability.strip():
         raise ValueError("missing capability")
-    owner = get_runtime(manager) if settings.enabled() else None
+    try:
+        owner = get_runtime(manager) if settings.enabled() else None
+    except Exception:
+        # Failed installation is not a legacy manager. Deny this attempt even
+        # if the next independent request successfully installs the runtime.
+        _log.warning("Role runtime unavailable during action capture")
+        ticket = Ticket(manager, None, capability, source, scope)
+        ticket.finish("failed")
+        return ticket
     return Ticket(manager, owner, capability, source, scope)

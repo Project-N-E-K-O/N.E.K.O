@@ -1,6 +1,7 @@
 """Synthetic local role actions. No service, model or persisted state."""
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -181,6 +182,48 @@ def test_disabled_switch_and_stand_ins_do_not_install_components(monkeypatch):
     assert not hasattr(role, "_role_runtime")
     role._reload_pending = True
     assert not capture(role, "legacy").allowed()
+
+
+def test_install_failure_expires_only_this_ticket(monkeypatch):
+    role = _role()
+    install = Mock(side_effect=[RuntimeError("install failed"), None])
+    monkeypatch.setattr(composition, "install", install)
+    with pytest.raises(ValueError, match="missing capability"):
+        capture(role, None)
+    install.assert_not_called()
+    failed = capture(role, "write")
+    assert not failed.current() and not failed.claim("id")
+    install.assert_called_once()
+    assert capture(role, "write").claim("id")
+    assert not failed.allowed() and not failed.claim("id")
+
+
+@pytest.mark.asyncio
+async def test_install_failure_denies_settings_write(monkeypatch):
+    from main_logic.self_settings import service
+
+    role = _role()
+    install = Mock(side_effect=RuntimeError("install failed"))
+    write = AsyncMock()
+    monkeypatch.setattr(composition, "install", install)
+    monkeypatch.setattr(service, "handle_self_settings_action", write)
+    result = await service.dispatch_settings_action(
+        action="set", lanlan_name="A", session_manager={"A": role}, via="turn_check",
+    )
+    assert result["stale"] and not result["acted"]
+    write.assert_not_called()
+    install.assert_called_once()
+
+
+def test_install_failure_skips_enable_question(monkeypatch):
+    from main_logic import nekopower_enable as cards
+
+    install = Mock(side_effect=RuntimeError("install failed"))
+    monkeypatch.setattr(composition, "install", install)
+    monkeypatch.setattr(cards, "_states", {})
+    assert cards.ask("A", lang="en", name="A", manager=_role()) == (cards.STALE, None)
+    assert cards.waiting_card("A") is None
+    install.assert_called_once()
 
 
 def test_native_speech_onset_precedes_vad_and_is_connection_scoped():
