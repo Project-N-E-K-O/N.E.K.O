@@ -1982,6 +1982,13 @@ class NumericV2ArchiveStore:
                     entry["archive_request_id"] for entry in self.pending_retractions(receipt)
                 )
                 continue
+            if self.has_pending_public_archive(receipt or {}):
+                # A written receipt whose only surviving copy of the confirmed cold archive is
+                # still staged keeps both when its Session file is gone: cleanup would otherwise
+                # delete the staged copy and the receipt, dropping a performance the player was
+                # already told was saved (a written receipt queues no retraction).
+                kept_receipt_ids.add(receipt_id)
+                continue
             try:
                 pointer_path.unlink()
                 pointers_removed += 1
@@ -2009,13 +2016,16 @@ class NumericV2ArchiveStore:
                 kept_receipt_ids.add(receipt_path.stem)
                 continue
             receipt_session_id = str((receipt or {}).get("session_id") or "")
-            if (
+            if self.has_pending_public_archive(receipt or {}) or (
                 receipt is not None
                 and receipt.get("status") == "written"
                 and receipt_session_id in normalized_active
                 and not self._public_archive_path(receipt_session_id).is_file()
             ):
-                # Retain compatibility receipts whose upgrade backfill is incomplete.
+                # Retain compatibility receipts whose upgrade backfill is incomplete, and written
+                # receipts whose staged cold archive is not published yet: the staged copy is the
+                # only remaining full performance, so keep it (and the receipt) for the retry.
+                kept_receipt_ids.add(receipt_path.stem)
                 continue
             # Queued before the receipt (and, below, its staged copy) is removed.
             self.queue_retractions(receipt, skip_request_ids=carried_request_ids)
