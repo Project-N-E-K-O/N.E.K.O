@@ -23,6 +23,7 @@ from ._shared import logger
 
 # A stream can last longer than this. Bound silence if a terminal never arrives.
 _REPLY_STALL_SECONDS = 30.0
+_STANDBY_PROMPT_TIMEOUT = 5.0
 
 
 def defer_live_start(host, session, instructions, *, native_audio):
@@ -42,8 +43,58 @@ def defer_live_start(host, session, instructions, *, native_audio):
     return True
 
 
+async def _refresh_parked_prompt(host, session, current, name, original):
+    """Prepare the next handshake off the PCM path, without touching swap state."""
+    from config.prompts.prompts_sys import get_context_summary_ready
+
+    task = asyncio.current_task()
+
+    def owns_prompt():
+        return (
+            session._standby_prompt_task is task
+            and current()
+            and host.is_active
+            and host.lanlan_name == name
+            and not getattr(host, "_reload_pending", False)
+            and session.waiting_for_voice_activation
+            and session.ws is None
+            and session.instructions is original
+        )
+
+    try:
+        if not owns_prompt():
+            return
+        async with asyncio.timeout(_STANDBY_PROMPT_TIMEOUT):
+            parts = await host._build_initial_prompt_parts()
+            if not owns_prompt():
+                return
+            # The ordinary reader includes saved turns up to the flush. Only
+            # a hot swap uses an earlier summary boundary and needs a tail.
+            history = await host._session_renewal.fetch_new_dialog(
+                name, host.memory_server_port, standby=True
+            )
+            if not history.strip() or not owns_prompt():
+                return
+            ready = get_context_summary_ready(host.user_language, input_mode="audio")
+            session.instructions = host._compose_session_prompt(
+                parts, history, ready.format(name=name, master=host.master_name)
+            )
+    except Exception as exc:
+        # Do not log prompt material, memory responses or exception messages.
+        logger.warning("Live standby kept the previous prompt (%s)", type(exc).__name__)
+    finally:
+        if session._standby_prompt_task is task:
+            session._standby_prompt_task = None
+
+
 async def _connect_on_wake(session, current):
     """Attach a valid Gemini summary to just this handshake, never to reconnects."""
+    # Revoke the background writer before the first await. A late memory
+    # result cannot race the handshake or its one-shot summary cleanup.
+    refresh = getattr(session, "_standby_prompt_task", None)
+    if refresh is not None:
+        session._standby_prompt_task = None
+        refresh.cancel()
     original = session.instructions
     summary = getattr(session, "pending_wake_summary", None)
     async with AsyncExitStack() as stack:
@@ -219,4 +270,16 @@ async def park_live(host, session, generation, runtime, connection):
                 and getattr(host, "pending_session", None) is not None
             ):
                 await host._drop_renewal_preparation()
-            return
+        if (
+            current()
+            and runtime is not None
+            and runtime.state is ActivationState.WAITING
+            and getattr(host, "_session_renewal", None) is not None
+        ):
+            session._standby_prompt_task = host._schedule_core_asr_cleanup(
+                _refresh_parked_prompt(
+                    host, session, current, host.lanlan_name, session.instructions
+                ),
+                name="voice-session-live-prompt",
+            )
+        return
