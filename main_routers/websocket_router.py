@@ -277,7 +277,7 @@ def _fire_task(coro):
     return task
 
 
-async def _queue_visual_input(manager, message: dict) -> bool:
+async def _queue_visual_input(manager, message: dict, *, websocket=None) -> bool:
     """Dispatch manual images and their dependents without blocking socket reads."""
     kind = message.get("input_type")
     manual = kind in {"screen", "camera"} and (
@@ -299,7 +299,13 @@ async def _queue_visual_input(manager, message: dict) -> bool:
     if kind == "text":
         if not uploads:
             return False
-        _fire_task(manager.stream_after_attachments(message, uploads, session))
+        # Snapshot before scheduling: promotion can replace both the socket
+        # and the image ledger before the waiting caption even starts.
+        staged = tuple(pair for pair in getattr(manager, "_request_staged_images", ()) if pair[0] == key)
+        _fire_task(manager.stream_after_attachments(
+            message, uploads, session, staged=staged,
+            source_socket=websocket if websocket is not None else manager.websocket,
+        ))
         return True
     if not manual and (kind not in {"avatar_drop_image", "user_image"} or not uploads):
         return False
@@ -1897,7 +1903,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     session_manager[lanlan_name]._avatar_position = av_pos
                 else:
                     session_manager[lanlan_name]._avatar_position = None
-                if input_type != "audio" and await _queue_visual_input(stream_mgr, message):
+                if input_type != "audio" and await _queue_visual_input(stream_mgr, message, websocket=websocket):
                     continue
                 if input_type in _ORDERED_STREAM_INPUT_TYPES:
                     await stream_mgr.stream_data(message)

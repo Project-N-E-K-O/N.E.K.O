@@ -174,6 +174,75 @@ async def test_manual_photo_waits_for_its_consumer_without_reordering_text(monke
     assert not session._pending_images and not manager._request_staged_images
 
 
+@pytest.mark.parametrize("fresh_bound", [False, True])
+@pytest.mark.parametrize(("slow_kind", "replace_socket"), [
+    ("screen", False), ("screen", True), ("camera", True),
+    ("user_image", False), ("avatar_drop_image", True),
+])
+async def test_swapped_photo_caption_abandons_only_the_old_input(
+    monkeypatch, slow_kind, replace_socket, fresh_bound,
+):
+    from main_routers import websocket_router as router
+    from tests.unit.test_core_game_route_memory_contract import _FakeConnectedWebSocket
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _client, _system, _wire_text_path
+
+    old, manager, _ = _wire_text_path(monkeypatch)
+    original_socket = manager.websocket
+    new = _client()
+    owner = {"request_id": "A", "_attachment_request_id": "socket:A"}
+    staged, slow, fresh = (_png_b64(size, size) for size in (16, 24, 32))
+    validating, release = asyncio.Event(), asyncio.Event()
+
+    async def validate(data):
+        if data == slow:
+            validating.set()
+            await release.wait()
+        return data
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    other = _png_b64(16, 16)  # Same pixels, another request.
+    await manager.stream_data({
+        "request_id": "B", "_attachment_request_id": "socket:B", "input_type": "user_image", "data": other,
+    })
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        monkeypatch.setattr(router, "_fire_task", tasks.create_task)
+        if slow_kind == "screen":
+            # Already staged when the caption is scheduled. Swap before its task starts.
+            await manager.stream_data({**owner, "input_type": "user_image", "data": staged})
+        else:
+            # The first image lands after scheduling, while the caption waits for both.
+            assert await router._queue_visual_input(manager, {**owner, "input_type": "screen", "data": staged})
+        assert await router._queue_visual_input(manager, {**owner, "input_type": slow_kind, "data": slow})
+        if slow_kind == "screen":
+            await validating.wait()
+        caption = {**owner, "input_type": "text", "data": "look"}
+        assert await router._queue_visual_input(manager, caption, websocket=original_socket)
+        await validating.wait()
+        assert old._pending_images == [other, staged]
+        manager.session = new
+        if replace_socket:
+            manager.websocket = _FakeConnectedWebSocket()
+            manager._active_text_request_id = "A"
+        fresh_key = "new:A" if replace_socket else "socket:A"
+        photo = {**owner, "_attachment_request_id": fresh_key, "input_type": "user_image", "data": fresh}
+        if not fresh_bound:
+            photo["input_kind"] = "image_only"  # Leaves the old ledger unpruned.
+        await manager.stream_data(photo)
+        release.set()
+
+    notices = [m for m in original_socket.sent if m["type"] == "system"]
+    assert [(m["data"], m["request_id"]) for m in notices] == [("turn abandoned", "A")]
+    if replace_socket:
+        assert not _system(manager)
+        assert manager._active_text_request_id == "A"
+    assert not old.requests and not new.requests
+    assert new._pending_images == [fresh]
+    assert len(old._pending_images) == 1 and old._pending_images[0] is other
+    assert list(manager._request_staged_images) == ([(fresh_key, fresh)] if fresh_bound else [])
+    assert not manager._should_drop_magic_command_image(fresh_key)
+
+
 @pytest.mark.parametrize(("queued_sticker", "boundary"), [
     (False, "command_check"), (True, "resolve_stickers"),
     (False, "fit"), (True, "fit"), (True, "transcript"),

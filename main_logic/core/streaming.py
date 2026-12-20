@@ -701,19 +701,39 @@ class StreamingMixin:
         """Deliberately checked at each stream boundary; callers may enter below stream_data."""
         return input_type in _LIVE_VISION_STREAM_INPUT_TYPES and self.is_goodbye_silent()
 
-    async def stream_after_attachments(self, message: dict, pending, session) -> None:
-        """Wait off the receive loop without moving a delayed caption behind newer text."""
-        if self.session is not session:
-            return
-        if pending:
-            if message.get("input_type") == "text" and not self._is_sticker_stream_message(message):
+    async def stream_after_attachments(
+        self, message: dict, pending, session, *, source_socket=None, staged=(),
+    ):
+        """Keep caption order and return any photos staged while it waited."""
+        caption = message.get("input_type") == "text"
+        key = message.get("_attachment_request_id")
+        if self.session is session and pending:
+            if caption and not self._is_sticker_stream_message(message):
                 order = ReplyTurnCoordinator.for_manager(self).next_text_input()
                 message = {**message, _RESERVED_TEXT_ORDER: order}
             # Cancelling a waiter must not cancel a photo another text can consume.
             await asyncio.wait(pending)
-            if self.session is not session:
-                return
-        await self.stream_data(message)
+        if self.session is session:
+            await self.stream_data(message)
+            if not caption and key and self.session is session:
+                # A sibling photo can finish after the caption was scheduled
+                # and before a replacement client prunes this ledger.
+                return tuple(pair for pair in getattr(self, "_request_staged_images", ()) if pair[0] == key)
+        elif caption:
+            # The socket already handed this request to us. It is unsafe to
+            # replay a caption without its photos or retire a successor's key.
+            if key:
+                for task in pending:
+                    if task.done() and not task.cancelled() and task.exception() is None:
+                        staged += task.result() or ()
+                self._discard_request_staged_images(key, staged=staged, target_session=session)
+            request_id = message.get("request_id")
+            if request_id and source_socket is not None:
+                coordinator = ReplyTurnCoordinator.for_manager(self)
+                if source_socket is self.websocket:
+                    await coordinator.abandon_superseded_input(request_id)
+                else:
+                    await coordinator._send_turn_abandoned(request_id, websocket=source_socket)
 
     async def stream_data(self, message: dict):  # Send media data to Core API.
         input_type = message.get("input_type")
@@ -1128,7 +1148,10 @@ class StreamingMixin:
                 except Exception as e:
                     logger.error(f"💥 Stream: Error processing image data: {e}")
                     return
-                if "data" not in message or self._should_drop_magic_command_image(attachment_id):
+                # Validation precedes this input's own intentional offline handoff.
+                # An unrelated promotion during validation must not inherit the photo.
+                if (not stream_owner.is_current(self) or "data" not in message
+                        or self._should_drop_magic_command_image(attachment_id)):
                     return
                 if not validated_one_shot_image_b64:
                     logger.error("💥 Stream: 图像数据验证失败")

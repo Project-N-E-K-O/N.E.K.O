@@ -412,7 +412,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
             return lambda: host._send_turn_abandoned(request_id)
         return None
 
-    async def _send_turn_abandoned(self, request_id) -> None:
+    async def _send_turn_abandoned(self, request_id, *, websocket=None) -> None:
         """Tell the frontend the reply to ``request_id`` was cut off.
 
         Not a ``turn end``: the reply was cut mid-stream, and the frontend
@@ -425,11 +425,14 @@ class ReplyTurnCoordinator(SessionCollaborator):
         """
         host = self._host
         try:
-            if host._has_connected_websocket():
-                await host.websocket.send_json(WsEventType.SYSTEM.frame(
-                    data='turn abandoned',
-                    request_id=request_id,
-                ))
+            if websocket is None:
+                if not host._has_connected_websocket():
+                    return
+                websocket = host.websocket
+            await websocket.send_json(WsEventType.SYSTEM.frame(
+                data='turn abandoned',
+                request_id=request_id,
+            ))
         except Exception as e:
             logger.debug("[%s] turn abandoned not sent: %s", host.lanlan_name, e)
 
