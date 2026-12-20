@@ -108,10 +108,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
     let nextAvatarToolClickWaiterId = 0;
 
     function isStandaloneChatPage(): boolean {
-        return isStandaloneChatPath(window.location?.pathname || '');
-    }
-
-    function isStandaloneChatPath(pathname: string): boolean {
+        const pathname = (window.location && window.location.pathname) || '';
         return pathname === '/chat' || pathname === '/chat/' || pathname === '/chat_full' || pathname === '/chat_full/';
     }
     rt.isStandaloneChatPage = isStandaloneChatPage;
@@ -346,6 +343,13 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 const message = event.data;
                 if (!message || !message.action) {
                     return;
+                }
+
+                // A native relay can win the race. Keep the bus sender even
+                // when the matching prepare payload has already been processed.
+                if (message.action === 'yui_guide_prepare_compact_chat'
+                    || message.action === 'yui_guide_set_compact_chat_fixed_layout') {
+                    observeLegacyGuide(message, event.envelope);
                 }
 
                 // Distinct renames can share one millisecond. Let the switch handler
@@ -1810,6 +1814,32 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         void prepareDesktopGuideChat(host, runId, 'click', resolve, signal);
     });
 
+    // Legacy homes unlock the fixed chat layout during teardown, before
+    // restore and lifecycle-ended. Only Electron's bus identifies the window
+    // that prepared the request. Storage changes and raw relays cannot.
+    let legacyOwner: {
+        requestId: string; runId: string; senderId: number; sequence: number; ended: boolean;
+    } | undefined;
+
+    function observeLegacyGuide(message: Record<string, any>, envelope?: Record<string, any>) {
+        if (envelope?.senderRole !== 'pet' || !Number.isSafeInteger(envelope.senderId)
+            || !Number.isSafeInteger(envelope.msgId) || !rt.isElectronCrossWindowBusActive()) return;
+        const { requestId, tutorialRunId } = message;
+        if (message.action === 'yui_guide_prepare_compact_chat') {
+            if (message.ownerHeartbeat === true || !tutorialRunId || !requestId
+                || (activeGuide && rt.yuiGuideCompactChatPrepareRequestId !== requestId)
+                || legacyOwner?.requestId === requestId) return;
+            legacyOwner = {
+                requestId, runId: tutorialRunId, senderId: envelope.senderId, sequence: envelope.msgId, ended: false,
+            };
+        } else if (legacyOwner && legacyOwner.runId === tutorialRunId
+            && legacyOwner.senderId === envelope.senderId && envelope.msgId > legacyOwner.sequence
+            && typeof message.fixed === 'boolean') {
+            legacyOwner.sequence = envelope.msgId;
+            legacyOwner.ended = !message.fixed;
+        }
+    }
+
     async function prepareDesktopGuideChat(
         host: NonNullable<Window['reactChatWindowHost']>,
         requestId: string,
@@ -1837,24 +1867,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 lastHeartbeat = message.sequence;
             }
         }
-        // Older homes remove the published run at teardown. Observe the
-        // deletion itself: a late relay can write the ID back before renewal.
         const legacyRunId = kind === 'yui' && !ownerRunId ? rt.getYuiGuidePcOverlayLifecycleRunId() : '';
-        let legacyEnded = false;
-        function onLegacyRunRemoved(event: StorageEvent) {
-            if (event.key !== 'yuiGuidePcOverlayRunId' || event.oldValue !== legacyRunId || event.newValue !== null) return;
-            try {
-                const sender = new URL(event.url);
-                if (sender.origin !== window.location.origin || event.storageArea !== window.localStorage) return;
-                // Chat renderers can delete the same key while retrying an overlay.
-                const path = decodeURIComponent(sender.pathname);
-                if (isStandaloneChatPath(path)) return;
-                if (path === '/' || path === '/' + rt.getCurrentLanlanName()) legacyEnded = true;
-            } catch (_) {
-                // With no verifiable publisher, retain the legacy lifecycle messages.
-            }
-        }
-        if (legacyRunId) window.addEventListener('storage', onLegacyRunRemoved);
         const lease = { kind, lost: loss.signal, release, setPresentation, invalidate, heartbeat };
         activeGuide = lease;
 
@@ -1899,7 +1912,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             activeGuide = null;
             cancelChange?.();
             resources.clearTimeout(timer);
-            if (legacyRunId) window.removeEventListener('storage', onLegacyRunRemoved);
+            if (legacyRunId && legacyOwner?.requestId === requestId) legacyOwner = undefined;
             signal?.removeEventListener('abort', release);
             releasing = confirmRelease();
             if (kind === 'yui') yuiRelease = releasing;
@@ -1983,12 +1996,14 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             if (!ownsPresentation() || sentAt >= deadline) return invalidate();
             // The host can still grant renewals after home has exited. Require
             // fresh proof per interval, not per retry of one renewal.
+            const legacyEnded = legacyRunId && legacyOwner?.requestId === requestId
+                && legacyOwner.runId === legacyRunId && legacyOwner.ended;
             if (legacyEnded || (ownerRunId && attempt === 0 && lastHeartbeat === renewedThrough)) {
                 const runId = ownerRunId || legacyRunId;
                 invalidate();
                 if (rt.getYuiGuidePcOverlayLifecycleRunId() === runId
                     && rt.yuiGuideCompactChatPrepareRequestId === requestId) {
-                    rt.clearYuiGuidePcOverlayBridgeState(legacyEnded ? 'home-run-removed' : 'home-heartbeat-lost', runId);
+                    rt.clearYuiGuidePcOverlayBridgeState(legacyEnded ? 'home-layout-released' : 'home-heartbeat-lost', runId);
                 }
                 return;
             }

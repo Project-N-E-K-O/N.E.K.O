@@ -68,10 +68,10 @@ function createMockCrossWindowBus() {
         if (idx !== -1) cur.splice(idx, 1);
       };
     },
-    emitIncoming(topic: string, payload: unknown) {
+    emitIncoming(topic: string, payload: unknown, metadata: object = {}) {
       const list = subscribers.get(topic) ?? [];
       for (const handler of list.slice()) {
-        handler({ topic, payload, source: 'peer' });
+        handler({ topic, payload, source: 'peer', ...metadata });
       }
     },
     getTransportMode() {
@@ -352,7 +352,6 @@ function createInterpageSandbox(options?: {
     console: winObj.console,
     CustomEvent: FakeCustomEvent,
     ...(options?.enableMutationObserver ? { MutationObserver: FakeMutationObserver } : {}),
-    URL,
     URLSearchParams,
     AbortController,
     Date: FakeDate,
@@ -1133,48 +1132,54 @@ describe('interpage app-shell domain contract', () => {
     expect(ready().at(-1)).toMatchObject({ requestId: 'lost-ready', ready: false });
   });
 
-  it.each(['/', '/Neko'])('retires a legacy lease when home at %s deletes its run but both end messages are lost', async path => {
-    const { env, host, commands, prepare, send, dispatch } = desktopTutorial();
-    const { localStorage, sessionStorage, location } = env.win as unknown as Window;
+  it.each([false, true])('requires the preparing desktop window to end a legacy lease (relay first=%s)', async relayFirst => {
+    const { env, host, commands, send, dispatch, prepare } = desktopTutorial();
+    const { localStorage, location } = env.win as unknown as Window;
+    const tutorialRunId = 'legacy';
+    const requestId = 'prep-legacy';
     const key = 'yuiGuidePcOverlayRunId';
-    const removed = {
-      type: 'storage', storageArea: localStorage, url: location.origin + path + '?desktop=1',
-      key, oldValue: 'legacy', newValue: null,
-    };
-    const listeners = env.getWinListenerCount('storage');
-    localStorage.setItem(key, 'legacy');
-    prepare('legacy');
+    const owner = { senderRole: 'pet', senderId: 7, msgId: 10 };
+    const start = { action: 'yui_guide_prepare_compact_chat', tutorialRunId, requestId, timestamp: 100001 };
+    const unlock = { action: 'yui_guide_set_compact_chat_fixed_layout', tutorialRunId, fixed: false };
+    const post = (payload: object, sender: object) => env.bus.emitIncoming('interpage', payload, sender);
+    if (relayFirst) prepare(tutorialRunId, true);
+    post(start, owner);
     await settle();
-    expect(env.getWinListenerCount('storage')).toBe(listeners + 1);
 
-    // Overlay retries can replace a key or delete it from a chat renderer.
-    dispatch({ ...removed, newValue: 'retry' });
-    dispatch({ ...removed, url: 'https://other.invalid/' });
-    env.win.appState = { lanlan_name: 'chat_full' };
-    dispatch({ ...removed, url: location.origin + '/chat_full' });
-    env.win.appState = { lanlan_name: 'Neko' };
-    dispatch({ ...removed, oldValue: 'previous' });
-    dispatch({ ...removed, storageArea: sessionStorage });
+    // Another home or a retry can delete this key. Even the right value and
+    // path cannot identify the document that acquired the lease.
+    for (const path of ['/', '/' + encodeURIComponent('旧角色')]) {
+      localStorage.setItem(key, tutorialRunId);
+      localStorage.removeItem(key);
+      dispatch({ type: 'storage', storageArea: localStorage, url: location.origin + path,
+        key, oldValue: tutorialRunId, newValue: null });
+    }
+    post({ ...start, requestId: 'unrelated' }, { ...owner, senderId: 9, msgId: 11 });
+    post(unlock, { ...owner, senderId: 9, msgId: 12 });
+    post(unlock, { ...owner, senderRole: 'chat', msgId: 13 });
+    post(unlock, { ...owner, msgId: 9 });
+    post({ ...unlock, tutorialRunId: 'previous' }, { ...owner, msgId: 14 });
+    post({ ...unlock, fixed: true }, { ...owner, msgId: 15 });
+    send('set_compact_chat_fixed_layout', tutorialRunId, true, { fixed: false });
     for (let i = 0; i < 3; i++) {
       env.advanceTimersByTime(15000);
       await settle();
       expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-legacy' });
     }
 
-    localStorage.removeItem(key);
-    dispatch(removed);
-    // A late relay can republish the old ID before the next renewal.
-    localStorage.setItem(key, 'legacy');
+    // The original URL can still name a previous character. Only the
+    // owner's teardown reaches us, without its restore and lifecycle end.
+    env.win.appState = { lanlan_name: '新角色' };
+    post(unlock, { ...owner, msgId: 16 });
     env.advanceTimersByTime(15000);
     await settle();
     expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-legacy' });
-    expect(env.getWinListenerCount('storage')).toBe(listeners);
     expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
 
     send('tutorial_lifecycle_started', 'next');
     prepare('next');
     await settle();
-    dispatch(removed);
+    post(unlock, { ...owner, msgId: 17 });
     env.advanceTimersByTime(15000);
     await settle();
     expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-next' });
