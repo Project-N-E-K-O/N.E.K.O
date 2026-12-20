@@ -1296,7 +1296,8 @@ class UniversalTutorialManager {
                 }
                 const response = detail && typeof detail === 'object' ? detail : {};
                 // 只在握手完成后保存启动前形态；上一轮迟到回执不能覆盖本轮恢复目标。
-                this._avatarFloatingChatSurfaceSnapshot = {
+                this._avatarFloatingChatSurfaceSnapshot?.stopWatching?.();
+                const snapshot = this._avatarFloatingChatSurfaceSnapshot = {
                     requestId: requestId,
                     wasCollapsed: response.wasCollapsed === true,
                     // 浏览器主页可能同时准备本地 host 并广播给独立 /chat；恢复时必须区分两者，
@@ -1306,13 +1307,31 @@ class UniversalTutorialManager {
                     // teardown 通过同一 requestId 请求它按自己的 prepare 快照恢复，避免主页猜测。
                     restoreFromPrepareSnapshot: response.restoreFromPrepareSnapshot === true
                 };
+                // The desktop can withdraw readiness after a successful handshake.
+                // A lost lease has already changed hands, so never restore its old presentation.
+                if (ready && tutorialRunId && response.tutorialRunId === tutorialRunId) {
+                    const onLost = ({ detail }) => {
+                        if (detail?.ready !== false || detail.requestId !== requestId || detail.tutorialRunId !== tutorialRunId
+                            || this._avatarFloatingGuideStartupToken !== startupToken
+                            || this._avatarFloatingChatSurfaceSnapshot !== snapshot
+                            || !this.isTutorialRunning || this._tutorialEndHandled) return;
+                        snapshot.stopWatching();
+                        this._avatarFloatingChatSurfaceSnapshot = null;
+                        Promise.resolve(this.requestTutorialEnd('destroy')).catch(error => {
+                            console.warn('[Tutorial] Failed to end guide after loss of compact chat:', error);
+                        });
+                    };
+                    snapshot.stopWatching = () => window.removeEventListener('neko:yui-guide:compact-chat-ready', onLost);
+                    window.addEventListener('neko:yui-guide:compact-chat-ready', onLost);
+                }
                 resolve(ready === true);
             };
             const handleReady = (event) => {
                 const detail = event && event.detail && typeof event.detail === 'object'
                     ? event.detail
                     : {};
-                if (detail.requestId !== requestId) return;
+                if (detail.requestId !== requestId
+                    || (tutorialRunId && detail.tutorialRunId && detail.tutorialRunId !== tutorialRunId)) return;
                 finish(detail.ready !== false, detail);
             };
             const timeoutId = window.setTimeout(() => {
@@ -1384,6 +1403,7 @@ class UniversalTutorialManager {
 
     restoreYuiGuideCompactChatSurface(reason = 'tutorial-ended') {
         const snapshot = this._avatarFloatingChatSurfaceSnapshot;
+        snapshot?.stopWatching?.();
         this._avatarFloatingChatSurfaceSnapshot = null;
         if (!snapshot || (
             snapshot.wasCollapsed !== true

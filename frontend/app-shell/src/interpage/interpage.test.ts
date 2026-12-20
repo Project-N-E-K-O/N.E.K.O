@@ -711,6 +711,7 @@ describe('interpage app-shell domain contract', () => {
     expect(commands.slice(5)).toMatchObject([{ kind: 'release-lease', owner: 'tutorial', leaseId: 'tutorial:prep-one' }]);
     expect(machine.getState().ownerLease?.owner).toBe('game');
     expect(native.restoreCollapsedAfterTutorial).not.toHaveBeenCalled();
+    expect(ready()).toHaveLength(1);
   });
 
   it('waits for the chat host despite an early native bridge, then stops on a failed renewal', async () => {
@@ -732,6 +733,39 @@ describe('interpage app-shell domain contract', () => {
     env.advanceTimersByTime(30000);
     expect(renew).toHaveBeenCalledOnce();
     expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'request-open', 'release-lease']);
+  });
+
+  it('delivers native withdrawals without adopting a stale run on the home page', () => {
+    const env = createInterpageSandbox();
+    vm.runInContext(petCode, env.context);
+    env.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, env.context);
+    const home = env.win as unknown as Window;
+    home.localStorage.setItem('yuiGuidePcOverlayRunId', 'current');
+    const detail = { action: 'yui_guide_compact_chat_ready', requestId: 'old', tutorialRunId: 'previous', ready: false };
+    const received = vi.fn();
+    home.addEventListener('neko:yui-guide:compact-chat-ready', received);
+    (env.win.dispatchEvent as (event: unknown) => boolean)({ type: 'neko:tutorial-overlay-relay', detail });
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({ detail }));
+    expect(home.localStorage.getItem('yuiGuidePcOverlayRunId')).toBe('current');
+  });
+
+  it.each(['revoked', 'expired', 'pagehide'])('withdraws a ready guide on %s with the same run and request', async loss => {
+    const { env, host, prepare, send, ready, commands, dispatch } = desktopTutorial();
+    if (loss === 'revoked') vi.spyOn(host, 'renewLease').mockResolvedValue({ accepted: false, reason: 'lease-not-found' });
+    if (loss === 'expired') vi.spyOn(host, 'renewLease').mockImplementation(() => new Promise(() => {}));
+    prepare();
+    await settle();
+    send('set_compact_chat_fixed_layout', 'one', true, { fixed: true });
+    if (loss === 'pagehide') dispatch({ type: 'pagehide' });
+    else env.advanceTimersByTime(loss === 'expired' ? 30000 : 15000);
+    await settle();
+    expect(ready()).toMatchObject([
+      { ready: true, tutorialRunId: 'one', requestId: 'prep-one' },
+      { ready: false, tutorialRunId: 'one', requestId: 'prep-one' },
+    ]);
+    expect(commands.slice(2)).toMatchObject([{ kind: 'release-lease', leaseId: 'tutorial:prep-one' }]);
+    expect((env.doc.body as HTMLElement).classList.contains('yui-guide-compact-chat-fixed')).toBe(false);
   });
 
   it('recovers from a transient renewal failure without folding the guide or reacquiring', async () => {

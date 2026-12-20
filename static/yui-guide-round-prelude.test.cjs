@@ -331,6 +331,72 @@ test('a restarted tutorial keeps ownership when its i18n startup caller settles 
     }
 });
 
+test('only a current compact chat readiness withdrawal ends the round without completion', async () => {
+    const { TutorialLifecycleStateStore } = require('./tutorial/core/lifecycle-state-store.js');
+    const events = [];
+    const messages = [];
+    const listeners = new Set();
+    const storage = new Map();
+    const classes = new Set(['yui-guide-compact-chat-fixed']);
+    const progress = { currentRound: 2 };
+    const window = {
+        setTimeout, clearTimeout,
+        addEventListener(type, fn) { if (type === 'neko:yui-guide:compact-chat-ready') listeners.add(fn); },
+        removeEventListener(type, fn) { if (type === 'neko:yui-guide:compact-chat-ready') listeners.delete(fn); },
+        dispatchEvent(event) { events.push(event.type); },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+            removeItem: key => storage.delete(key) },
+        nekoTutorialOverlay: { relayToChat(message) { messages.push(message); } },
+        NekoSevenDayTutorialState: {
+            normalizeRound: day => day, loadState: () => progress, saveState() {},
+            markRoundOutcome() { assert.fail('loss cannot complete or skip a round'); }
+        }
+    };
+    const module = { exports: {} };
+    vm.runInNewContext(managerSource, { module, window, console, localStorage: window.localStorage,
+        CustomEvent: class { constructor(type) { this.type = type; } },
+        document: { body: { classList: { remove: name => classes.delete(name) } } } });
+    const manager = Object.create(module.exports.UniversalTutorialManager.prototype);
+    Object.assign(manager, {
+        currentPage: 'home', activeAvatarFloatingGuideRound: 2, isTutorialRunning: true,
+        lifecycleStateStore: new TutorialLifecycleStateStore(), getYuiGuidePageKey: () => 'home',
+        notifyYuiGuideTutorialEnd() {}, hideSkipButton() {}, restoreYuiGuideChatInputState() {},
+        broadcastYuiGuideTerminationRequest() {}, dispatchStartupGreetingRelease() {}, logTutorialFlow() {},
+        _teardownTutorialUI() { this.isTutorialRunning = false; },
+    });
+    const signal = detail => { for (const listener of [...listeners]) listener({ detail }); };
+    async function prepare(runId) {
+        manager._avatarFloatingGuideStartupToken = {};
+        storage.set('yuiGuidePcOverlayRunId', runId);
+        const pending = manager.prepareYuiGuideCompactChatForTutorial();
+        const detail = { requestId: messages.at(-1).requestId, tutorialRunId: runId };
+        signal({ ...detail, ready: true, wasCollapsed: true });
+        assert.equal(await pending, true);
+        return { ...detail, ready: false };
+    }
+    const previous = await prepare('previous');
+    manager.restoreYuiGuideCompactChatSurface('complete');
+    assert.equal(listeners.size, 0);
+    const current = await prepare('current');
+    signal(previous);
+    signal({ ...current, requestId: previous.requestId });
+    signal({ ...current, tutorialRunId: previous.tutorialRunId });
+    signal({ ...current, tutorialRunId: '' });
+    assert.equal(manager.isTutorialRunning, true);
+    assert.equal(classes.size, 1);
+    signal(current);
+    signal(current);
+    assert.equal(manager.isTutorialRunning, false);
+    assert.equal(listeners.size, 0);
+    assert.equal(classes.size, 0);
+    assert.equal(progress.lastEndState.outcome, 'destroy');
+    assert.equal(progress.lastEndState.completed, false);
+    assert.equal(progress.lastEndState.skipped, false);
+    assert.equal(events.filter(type => type === 'neko:tutorial-ended-without-completion').length, 1);
+    assert.ok(!messages.some(msg => msg.action === 'yui_guide_restore_compact_chat'
+        && msg.requestId === current.requestId), 'do not restore a window that has already changed hands');
+});
+
 test('late chat preparation cannot replace the restarted round snapshot', async (t) => {
     for (const completion of ['ack', 'timeout']) {
         await t.test(completion, async () => {

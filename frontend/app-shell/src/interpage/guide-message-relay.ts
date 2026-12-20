@@ -1784,12 +1784,12 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
 
     // Both guide types use the same desktop slot. The lease object also guards
     // callbacks from a previous run, including native replies delivered after a skip.
-    let activeGuide: DesktopGuideLease | null = null;
+    let activeGuide: (DesktopGuideLease & { invalidate(): void }) | null = null;
     let yuiRelease: Promise<boolean> | undefined;
     rt.releaseYuiGuideCompactChatLease = () => activeGuide?.kind === 'yui'
         ? activeGuide.release() : yuiRelease ?? Promise.resolve(true);
     rt.cancelDesktopGuideChat = () => {
-        activeGuide?.release();
+        activeGuide?.invalidate();
         rt.yuiGuideCompactChatPrepareRequestId = '';
     };
 
@@ -1815,7 +1815,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         let requested = false;
         let lastGrant = 0;
         let timer = 0;
-        const lease: DesktopGuideLease = { kind, release, setPresentation };
+        const lease = { kind, release, setPresentation, invalidate };
         activeGuide = lease;
 
         // The desktop acknowledges a missing lease as success. One idempotent
@@ -1853,6 +1853,16 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             if (pending && kind === 'click') onReady(null);
             return releasing;
         }
+        function invalidate() {
+            if (activeGuide !== lease) return;
+            void release();
+            // Withdrawal is only for involuntary loss after ready. Normal restore
+            // and replacement already came from the home page.
+            if (kind === 'yui' && !pending && rt.yuiGuideCompactChatPrepareRequestId === requestId) {
+                rt.applyYuiGuideCompactChatFixedLayout(false);
+                onReady(null);
+            }
+        }
         function ownsPresentation() {
             const state = host.getShellState?.();
             return activeGuide === lease && host === window.reactChatWindowHost && state?.authoritativeSnapshotActive === true
@@ -1883,9 +1893,9 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             if (activeGuide !== lease) return;
             const sentAt = Date.now();
             const deadline = lastGrant + TUTORIAL_LEASE_TTL_MS;
-            if (!ownsPresentation() || sentAt >= deadline) return release();
+            if (!ownsPresentation() || sentAt >= deadline) return invalidate();
             // A dropped reply cannot leave a local owner behind after the host TTL.
-            const expiry = timer = resources.setTimeout(release, deadline - sentAt);
+            const expiry = timer = resources.setTimeout(invalidate, deadline - sentAt);
             let result;
             try {
                 result = await host.renewLease?.('tutorial', leaseId);
@@ -1893,12 +1903,12 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 result = { accepted: false, error };
             }
             if (activeGuide !== lease || timer !== expiry) return;
-            if (!ownsPresentation()) return release();
+            if (!ownsPresentation()) return invalidate();
             if (result?.accepted === true) {
                 lastGrant = sentAt;
                 return scheduleRenewal();
             }
-            if (result?.error == null || result.reason) return release();
+            if (result?.error == null || result.reason) return invalidate();
             // Retry transport failures only inside the last confirmed grant.
             // If retries run out, leave the original expiry armed.
             const wait = TUTORIAL_RENEW_RETRY_MS[attempt];
@@ -2028,10 +2038,12 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             // Restore is derived from the base presentation and remaining leases.
             // A second native minimize could overwrite a newer user choice.
             rt.yuiGuideCompactChatRestoreRequestId = requestId;
+            const tutorialRunId = rt.getYuiGuidePcOverlayLifecycleRunId();
             void prepareDesktopGuideChat(host, requestId, 'yui', (lease, nativeCollapsed) => {
                 const posted = rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
-                    requestId, ready: !!lease, wasCollapsed: wasCollapsed || nativeCollapsed === true, timestamp: Date.now()
-                }, { onAsyncFailure: () => { void lease?.release(); } });
+                    requestId, tutorialRunId, ready: !!lease, wasCollapsed: wasCollapsed || nativeCollapsed === true,
+                    timestamp: Date.now()
+                }, { bypassDedup: !lease, onAsyncFailure: () => { void lease?.release(); } });
                 if (!posted) lease?.release();
             });
             return true;

@@ -1342,6 +1342,14 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
             rt.clearYuiGuidePcOverlayBridgeState('stale-after-lifecycle-ended', message.tutorialRunId || '');
             return true;
         }
+        // The home page validates the request and run. A stale receipt must
+        // not change the stored run ID before that check.
+        if (message.action === 'yui_guide_compact_chat_ready') {
+            if (!rt.isStandaloneChatPage()) {
+                window.dispatchEvent(new CustomEvent('neko:yui-guide:compact-chat-ready', { detail: message }));
+            }
+            return true;
+        }
         if (message.tutorialRunId && message.action !== 'yui_guide_tutorial_lifecycle_ended') {
             rt.rememberYuiGuidePcOverlayRunId(message.tutorialRunId);
         }
@@ -1518,14 +1526,6 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                     detail: {
                         timestamp: message.timestamp || Date.now()
                     }
-                }));
-                return true;
-            }
-            case 'yui_guide_compact_chat_ready': {
-                if (rt.isStandaloneChatPage()) return true;
-                // 主页只接受当前 requestId 的回执，重启教程时不会误用上一轮迟到消息。
-                window.dispatchEvent(new CustomEvent('neko:yui-guide:compact-chat-ready', {
-                    detail: message
                 }));
                 return true;
             }

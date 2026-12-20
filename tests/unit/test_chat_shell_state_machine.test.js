@@ -2938,6 +2938,72 @@ test('cancelling a queued tutorial preserves unsent audio without replaying the 
   assert.equal(opens[1].desiredCompactState, undefined);
 });
 
+test('a cancelled tutorial preserves a cold auto open without borrowing guide expansion', async (t) => {
+  const { host, opens, bundle } = await createTutorialLaunch(t);
+  const pending = host.openWindow({ source: 'auto', auto: true });
+  const tutorialLease = { leaseId: 'tutorial:queued', cancelled: false };
+  host.openWindow({ source: 'tutorial', tutorialLease, desiredCompactState: 'options' });
+  tutorialLease.cancelled = true;
+  bundle.resolve();
+  await pending;
+  assert.deepEqual(opens.map(cmd => [cmd.source, cmd.requireExpanded, cmd.desiredCompactState]), [
+    ['auto', false, undefined],
+  ]);
+});
+
+test('a user-closed snapshot suppresses cold tutorial fallbacks before dispatch', async (t) => {
+  const { host, opens, bundle } = await createTutorialLaunch(t, { suppressions: ['user-closed'] });
+  const pending = host.openWindow({ source: 'auto' });
+  host.openWindow({ source: 'theater' });
+  host.openWindow({ source: 'tutorial' });
+  bundle.resolve();
+  await pending;
+  assert.deepEqual(opens, []);
+});
+
+test('a rejected tutorial preserves a theater open queued before dispatch', async (t) => {
+  const guide = deferred();
+  const { host, opens, bundle } = await createTutorialLaunch(t, {}, guide);
+  const pending = host.openWindow({ source: 'theater', desiredCompactState: 'input' });
+  host.openWindow({ source: 'tutorial', desiredCompactState: 'options' });
+  bundle.resolve();
+  await flush();
+  assert.deepEqual(opens.map(cmd => cmd.source), ['tutorial']);
+  guide.resolve({ accepted: false, reason: 'storage-gate' });
+  await pending;
+  assert.deepEqual(opens.map(cmd => [cmd.source, cmd.desiredCompactState]), [
+    ['tutorial', 'options'], ['theater', 'input'],
+  ]);
+});
+
+for (const reply of ['rejected', 'accepted', 'closed', 'closed-snapshot', 'user-upgrade']) {
+  test(`non-upgrading calls during a delegated tutorial stay coalesced (${reply})`, async (t) => {
+    const guide = deferred();
+    const { host, opens, bundle } = await createTutorialLaunch(t, {}, guide);
+    const pending = host.openWindow({ source: 'tutorial', desiredCompactState: 'input' });
+    bundle.resolve();
+    await flush();
+    assert.deepEqual(opens.map(cmd => cmd.source), ['tutorial']);
+    assert.equal(host.openWindow({ source: 'theater', desiredCompactState: 'input' }), pending);
+    host.openWindow({ source: 'audio' });
+    host.openWindow({ source: 'auto' });
+    assert.equal(host.getLaunchCoordinatorState().pendingIntent, null);
+    if (reply === 'closed') host.closeWindow();
+    if (reply === 'user-upgrade') host.openWindow({ source: 'user' });
+    guide.resolve({
+      accepted: reply === 'accepted',
+      snapshot: {
+        protocolVersion: 1, seq: 2, visible: false, surfaceMode: 'compact', ownerLease: null,
+        suppressions: reply === 'closed-snapshot' ? ['user-closed'] : [],
+      },
+    });
+    await pending;
+    const expected = reply === 'rejected' ? ['tutorial', 'theater']
+      : reply === 'user-upgrade' ? ['tutorial', 'user'] : ['tutorial'];
+    assert.deepEqual(opens.map(cmd => cmd.source), expected);
+  });
+}
+
 test('a suppressed tutorial leaves independent boot requests their own source and presentation', async (t) => {
   const { host, opens, bundle } = await createTutorialLaunch(t, {
     ownerLease: { owner: 'game', leaseId: 'game:round', desiredPresentation: 'minimized' },

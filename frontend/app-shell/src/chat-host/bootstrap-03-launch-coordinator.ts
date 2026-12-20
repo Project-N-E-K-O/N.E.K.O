@@ -269,7 +269,10 @@ export function createChatWindowLaunchCoordinator(
     let bootAttemptId = 0;
     let pendingIntent: NormalizedLaunchIntent | null = null;
     let pendingNonTutorialIntent: NormalizedLaunchIntent | null = null;
-    let inFlightBootIntent: NormalizedLaunchIntent | null = null;
+    let inFlightBoot: {
+        intent: NormalizedLaunchIntent;
+        fallback: NormalizedLaunchIntent | null;
+    } | null = null;
     let pendingLocalCloseTokens: LocalCloseToken[] = [];
     let localCloseGroupSeq = 0;
     let launchGeneration = 0;
@@ -884,9 +887,9 @@ export function createChatWindowLaunchCoordinator(
 
     function queueBootIntent(intent: NormalizedLaunchIntent, base = pendingIntent): void {
         pendingIntent = mergeLaunchIntents(base, intent);
-        // Keep only unsent explicit calls for a fallback. A cancelled guide cannot
-        // lend its expansion request to a different source or replay an earlier IPC.
-        if (intent.source !== 'tutorial' && intent.source !== 'auto') {
+        // Preserve each unsent source's own options, including the first auto
+        // open. Late auto calls are filtered before they enter the queue.
+        if (intent.source !== 'tutorial') {
             pendingNonTutorialIntent = mergeLaunchIntents(pendingNonTutorialIntent, intent);
         }
     }
@@ -913,11 +916,14 @@ export function createChatWindowLaunchCoordinator(
             if (intent.source !== 'auto') {
                 markLocalCloseTokensReopened();
             }
-            if (inFlightBootIntent && intent.source === 'auto') return bootPromise;
-            if (!inFlightBootIntent || pendingIntent) {
+            if (inFlightBoot && intent.source === 'auto') return bootPromise;
+            if (!inFlightBoot || pendingIntent) {
                 queueBootIntent(intent);
-            } else if (intentNeedsUpgrade(inFlightBootIntent, intent)) {
-                queueBootIntent(intent, inFlightBootIntent);
+            } else if (intentNeedsUpgrade(inFlightBoot.intent, intent)) {
+                queueBootIntent(intent, inFlightBoot.intent);
+            } else if (inFlightBoot.intent.source === 'tutorial' && intent.source !== 'tutorial') {
+                // The current open satisfies these callers unless the host rejects it.
+                inFlightBoot.fallback = mergeLaunchIntents(inFlightBoot.fallback, intent);
             }
             return bootPromise;
         }
@@ -976,7 +982,7 @@ export function createChatWindowLaunchCoordinator(
         bootAttemptId += 1;
         const thisAttemptId = bootAttemptId;
         queueBootIntent(intent);
-        inFlightBootIntent = null;
+        inFlightBoot = null;
         const bootGen = launchGeneration;
         markLocalCloseTokensReopened();
         prewarmUserDisplayName();
@@ -988,7 +994,7 @@ export function createChatWindowLaunchCoordinator(
 
         function finalizeBootAttempt(outcome: LaunchOutcome): LaunchOutcome {
             if (thisAttemptId === bootAttemptId) {
-                inFlightBootIntent = null;
+                inFlightBoot = null;
                 bootPromise = null;
                 if (outcome && outcome.opened) {
                     bootPhase = 'ready';
@@ -1005,14 +1011,21 @@ export function createChatWindowLaunchCoordinator(
             if (bootGen !== launchGeneration || thisAttemptId !== bootAttemptId) {
                 return Promise.resolve({ opened: false, cancelled: true, reason: 'stale-generation', intent: nextIntent });
             }
-            const fallback = pendingNonTutorialIntent;
+            const attempt = {
+                intent: nextIntent,
+                fallback: nextIntent.source === 'tutorial' ? pendingNonTutorialIntent : null,
+            };
             pendingNonTutorialIntent = null;
-            inFlightBootIntent = nextIntent;
-            const result = applyOpenWithIntent(nextIntent, bootGen);
-            if (nextIntent.source === 'tutorial' && fallback && (result.ignored || result.cancelled)) {
-                return runAuthoritativeBootIntent(fallback);
+            inFlightBoot = attempt;
+            function getFallback(): NormalizedLaunchIntent | null {
+                // An explicit fallback would clear a close reported in the latest snapshot.
+                if (attempt.fallback && getMachine()?.getState().suppressions.includes('user-closed')) return null;
+                return attempt.fallback;
             }
+            const result = applyOpenWithIntent(nextIntent, bootGen);
             if (!result.opened) {
+                const fallback = result.ignored || result.cancelled ? getFallback() : null;
+                if (fallback) return runAuthoritativeBootIntent(fallback);
                 return Promise.resolve(finalizeBootAttempt(result));
             }
             if (result.delegatedToHost && result.promise) {
@@ -1028,11 +1041,15 @@ export function createChatWindowLaunchCoordinator(
                             response,
                         };
                     }
+                    // An accepted command may still be waiting for the native reveal.
+                    const fallback = response?.accepted === false ? getFallback() : null;
                     if (pendingIntent) {
                         const upgradedIntent = pendingIntent;
                         pendingIntent = null;
+                        pendingNonTutorialIntent = mergeLaunchIntents(fallback, pendingNonTutorialIntent);
                         return runAuthoritativeBootIntent(upgradedIntent);
                     }
+                    if (fallback) return runAuthoritativeBootIntent(fallback);
                     const outcome = resolveAuthoritativeOpenOutcome(result, response, bootGen, getMachine());
                     return finalizeBootAttempt(outcome);
                 });
@@ -1055,7 +1072,7 @@ export function createChatWindowLaunchCoordinator(
                 }
                 pendingIntent = null;
                 pendingNonTutorialIntent = null;
-                inFlightBootIntent = null;
+                inFlightBoot = null;
                 bootPromise = null;
                 bootPhase = 'idle';
                 if (typeof console !== 'undefined' && typeof console.error === 'function') {
@@ -1075,7 +1092,7 @@ export function createChatWindowLaunchCoordinator(
         pendingDeferredIntent = null;
         pendingIntent = null;
         pendingNonTutorialIntent = null;
-        inFlightBootIntent = null;
+        inFlightBoot = null;
         bootPromise = null;
         if (bootPhase === 'booting') {
             bootPhase = openTransitionsCount > 0 ? 'ready' : 'idle';
