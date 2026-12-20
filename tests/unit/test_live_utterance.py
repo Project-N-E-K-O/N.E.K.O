@@ -851,3 +851,96 @@ async def test_shifted_caption_cannot_relabel_prior_audio_for_another_game(monke
         client.on_live_intent.assert_not_called()
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, ("game", "1", "a")])
+async def test_route_conflict_cannot_be_consumed_by_the_first_late_caption(monkeypatch, first):
+    client, _ = await open_client(monkeypatch)
+    route = first
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = ("game", "2", "b")
+        await _pcm(client, 8, loud=True)
+        for offset in (2500, 2700):
+            await live.handle(caption("old fragment", offset))
+            await live.dialogue.commit_input()
+            await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_awaited()
+        client.on_live_intent.assert_not_awaited()
+
+        await _pcm(client, 12, loud=False)
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("new question", 4600))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_awaited_once()
+        assert client.on_input_transcript_with_route.await_args.kwargs["source_game_route_identity"] == route
+        client.on_live_intent.assert_awaited_once_with("new question")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["reject", "accept", "interrupt", "expire"])
+async def test_delegation_between_silent_write_and_receipt(monkeypatch, outcome):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+    from tests.unit.test_voice_live_sessions import _live_receipt
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("pre-read"))
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        sent = sock.sent[-1]
+        assert sent["content"] == "pre-read"
+        await live.handle(delegation("requested"))
+        await asyncio.gather(*live.pending)
+        client.on_live_delegation.assert_awaited_once()
+        client.on_live_delegation.return_value = LiveResult("updated")
+        if outcome == "interrupt":
+            live.dialogue.interrupt()
+        if outcome == "expire":
+            loop = asyncio.get_running_loop()
+            later = loop.time() + 6
+            monkeypatch.setattr(loop, "time", lambda: later)
+        error = {"type": "error", "error": {
+            "type": "invalid_request_error", "client_event_id": sent["event_id"],
+        }}
+        await live.handle(_live_receipt(sent, 200) if outcome == "accept" else error)
+        await asyncio.gather(*live.pending)
+        if outcome == "reject":
+            assert sock.sent[-1]["delegation_id"] == "requested"
+            assert sock.sent[-1]["content"] == "updated"
+            error["error"]["client_event_id"] = sock.sent[-1]["event_id"]
+            await live.handle(error)
+            await asyncio.gather(*live.pending)
+        client.on_live_intent.assert_awaited_once()
+        assert client.on_live_delegation.await_count == 1 + int(outcome == "reject")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [None, ("game", "1", "a")])
+async def test_late_pieces_of_a_verified_span_keep_the_recorded_route(monkeypatch, route):
+    client, _ = await open_client(monkeypatch)
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    try:
+        await _pcm(client, 10, loud=True)
+        for offset in (100, 600):
+            await client.ws.handle(caption("part", offset))
+            await client.ws.dialogue.commit_input()
+        calls = client.on_input_transcript_with_route.await_args_list
+        assert [c.kwargs["source_game_route_identity"] for c in calls] == [route, route]
+    finally:
+        await client.close()

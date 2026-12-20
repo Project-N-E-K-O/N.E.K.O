@@ -210,7 +210,7 @@ class LiveDialogue:
         try:
             accepted = await client._deliver_input_transcript(
                 text, on_role_advice=readers.append,
-                source_game_route_identity=span.route if span is not None else Ellipsis,
+                claim_route=lambda captured: self.timeline.claim_route(span, captured),
             )
         finally:
             client._scoped_transcript_task = None

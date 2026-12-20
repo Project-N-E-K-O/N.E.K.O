@@ -11,6 +11,7 @@ from ._live_dialogue import LiveDelegation, LiveResult
 @dataclass(slots=True)
 class _FactWrite:
     # Each batch has its own marker. A late error cannot undo a newer write.
+    delegated: bool
     rejected: bool = False
 
 
@@ -25,10 +26,32 @@ class LiveJudgment:
         self.request = None
         self.read_lock = asyncio.Lock()
         self._last_fact = None
+        self._waiting_lookup = None
 
-    @property
-    def facts_submitted(self):
-        return self._last_fact is not None and not self._last_fact.rejected
+    def _covered(self, request, deadline):
+        write = self._last_fact
+        if write is None or write.rejected:
+            return False
+        if request and not write.delegated and self._waiting_lookup is None:
+            # A speculative write has no provider ID. Keep one real request
+            # until its original deadline, without extending voice standby.
+            self._waiting_lookup = request, deadline
+        return True
+
+    def fact_rejected(self, write):
+        if write is not self._last_fact or self._waiting_lookup is None:
+            return
+        request, deadline = self._waiting_lookup
+        self._waiting_lookup = None
+        if self.current() and asyncio.get_running_loop().time() < deadline:
+            self.live.track(asyncio.create_task(self._resume_lookup(request, deadline)))
+
+    async def _resume_lookup(self, request, deadline):
+        # Only the already requested lookup may proceed. Never replay the
+        # speculative payload or launch another intent decision.
+        if asyncio.get_running_loop().time() < deadline:
+            async with asyncio.timeout_at(deadline):
+                await self.read(request, deadline=deadline)
 
     def current(self):
         dialogue = self.live.dialogue
@@ -39,15 +62,15 @@ class LiveJudgment:
             and dialogue.committed_input_current()
         )
 
-    async def read(self, request=None):
+    async def read(self, request=None, *, deadline=None):
         """A provider lookup never waits for classification or needs its permission."""
-        if not self.current() or self.facts_submitted:
+        if not self.current() or self._covered(request, deadline):
             return
         if request is not None and self.request is None:
             # An explicit ID can still join a speculative read already in flight.
             self.request = request
         async with self.read_lock:
-            if self.facts_submitted or not self.current():
+            if not self.current() or self._covered(request, deadline):
                 return
             if request is None and self.request is not None:
                 return
@@ -62,7 +85,7 @@ class LiveJudgment:
                 return
             # A local submission deduplicates this fact, not proof of playback.
             # Empty/failed reads leave a later provider request free to retry.
-            write = _FactWrite()
+            write = _FactWrite(delegated=self.request is not None)
             if await self._submit(
                 result.content,
                 fact_write=write,

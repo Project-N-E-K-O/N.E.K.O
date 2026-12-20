@@ -20,6 +20,8 @@ class SpeechTimeline:
     def __init__(self, quiet_s):
         self.quiet_ms = round(quiet_s * 1000)
         self.spans = deque(maxlen=32)
+        self.claimed_through = 0
+        self.disputed_through = 0
         self.output_samples = 0
         self.caption_sample = 0
 
@@ -54,6 +56,30 @@ class SpeechTimeline:
             if span.start <= end:
                 return span
         return None
+
+    def claim_route(self, span, captured):
+        """Keep source evidence in upload order. Timing can veto but never grant a route."""
+        if span is None:
+            return True, None if captured is Ellipsis else captured
+        if span.first_sequence <= self.disputed_through:
+            return False, None
+        if captured is Ellipsis:
+            # Further fragments of the same proven span reuse its recorded owner.
+            if span.sequence == self.claimed_through:
+                return True, span.route
+            # A split consumed the shared ingress snapshot. Only the next
+            # unused recorded onset can supply another independent owner.
+            pending = next((s for s in self.spans if s.first_sequence > self.claimed_through), None)
+            if pending is not span:
+                return False, None
+            captured = pending.route
+        if captured != span.route:
+            # Consuming the ingress snapshot must not erase a conflict. No
+            # remaining fragment of this batch can prove a successor route.
+            self.disputed_through = self.claimed_through = self.spans[-1].sequence
+            return False, None
+        self.claimed_through = max(self.claimed_through, span.sequence)
+        return True, captured
 
     def separates(self, parts, start, end):
         # Overlap is an estimate, not clock synchronization. Require distinct

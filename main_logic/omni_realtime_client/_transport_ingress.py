@@ -410,18 +410,17 @@ class _TransportIngressMixin:
 
     async def _deliver_input_transcript(
         self, transcript: str, *, item_id: object = None, on_role_advice=None,
-        source_game_route_identity=Ellipsis,
+        claim_route=None,
     ) -> bool:
-        # A timestamp estimate must never overrule an observed audio owner.
-        # None is a captured no-game route, distinct from a missing snapshot.
-        have_owner = source_game_route_identity is not Ellipsis and (
-            self._input_route_identity_captured or self._input_route_identity_stream_armed
-        )
-        identity = self._take_input_route_identity(item_id)
-        if source_game_route_identity is not Ellipsis:
-            if have_owner and identity != source_game_route_identity:
+        if claim_route is None:
+            identity = self._take_input_route_identity(item_id)
+        else:
+            # None is a captured no-game route, distinct from an absent snapshot.
+            captured = self._input_route_identity_captured or self._input_route_identity_stream_armed
+            identity = self._take_input_route_identity(item_id)
+            accepted, identity = claim_route(identity if captured else Ellipsis)
+            if not accepted:
                 return False
-            identity = source_game_route_identity
         routed_callback = getattr(self, "on_input_transcript_with_route", None)
         if callable(routed_callback):
             result = await routed_callback(

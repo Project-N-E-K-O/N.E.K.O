@@ -355,6 +355,8 @@ class LiveUpdates:
         epoch, notice, fact_write = self.commands.pop(client_id)
         if fact_write is not None:
             fact_write.rejected = True
+            if self.live.judgment is not None:
+                self.live.judgment.fact_rejected(fact_write)
         if notice is not None and notice is self.notice:
             self.finish()
         if epoch == self.live.dialogue.input_epoch:
