@@ -1050,3 +1050,93 @@ async def test_pre_read_rejection_resumes_only_a_live_request_in_its_original_wi
         assert client.on_live_delegation.await_count == 1 + len(expected)
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("successor", [None, ("game", "2", "b")])
+async def test_disputed_audio_cannot_recover_by_silence_or_unmatched_caption(monkeypatch, successor):
+    client, _ = await open_client(monkeypatch)
+    route = ("game", "1", "a")
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = successor
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("shifted", 2500))
+        await live.dialogue.commit_input()
+        if successor is not None:
+            await _pcm(client, 1, loud=False)
+        await live.handle(caption("out of range", 3300))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_prior_tail_keeps_its_route_without_invalidating_next_game(monkeypatch):
+    client, _ = await open_client(monkeypatch)
+    first, second = ("game", "1", "a"), ("game", "2", "b")
+    route = first
+    client.get_input_route_identity = lambda: route
+    seen = []
+
+    async def accept(text, *, source_game_route_identity, **_):
+        seen.append((text, source_game_route_identity))
+        return source_game_route_identity == route
+
+    client.on_input_transcript_with_route = accept
+    live = client.ws
+    try:
+        await _pcm(client, 10, loud=True)
+        await live.handle(caption("one", 100))
+        await live.dialogue.commit_input()
+        await _pcm(client, 16, loud=False)
+        route = second
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("tail", 600))
+        await live.dialogue.commit_input()
+        await live.handle(caption("two", 2700))
+        await live.dialogue.commit_input()
+        assert seen == [("one", first), ("tail", first), ("two", second)]
+        assert live.dialogue.recent.text() == "two"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["changed", "noise", "no_game"])
+async def test_untranscribed_audio_before_a_caption_is_checked_by_source(monkeypatch, case):
+    client, _ = await open_client(monkeypatch)
+    first = None if case == "no_game" else ("game", "1", "a")
+    route = first
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        await _pcm(client, 8 if case == "changed" else 2, loud=True)
+        if case == "changed":
+            await live.handle(caption("one", 300))
+            await live.dialogue.commit_input()
+            route = ("game", "2", "b")
+        await _pcm(client, 16, loud=False)
+        await _pcm(client, 8, loud=True)
+        if case != "changed":
+            await live.handle(caption("one", 300))
+        await live.handle(caption("two", 4900 if case == "changed" else 4300))
+        await live.dialogue.commit_input()
+        calls = client.on_input_transcript_with_route.await_args_list
+        expected = ["one"] if case == "changed" else ["one", "two"]
+        assert [(c.args[0], c.kwargs["source_game_route_identity"]) for c in calls] == [
+            (text, first) for text in expected
+        ]
+    finally:
+        await client.close()

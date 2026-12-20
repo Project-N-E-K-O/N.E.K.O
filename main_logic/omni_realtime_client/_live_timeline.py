@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
+from typing import Literal
 
 
 @dataclass(slots=True)
@@ -12,7 +13,7 @@ class VoicedSpan:
     first_sequence: int
     voiced_ms: int
     route: tuple[str, str, str] | None
-    verified: bool = False
+    source_state: Literal["pending", "verified", "disputed"] = "pending"
 
 
 class SpeechTimeline:
@@ -21,8 +22,6 @@ class SpeechTimeline:
     def __init__(self, quiet_s):
         self.quiet_ms = round(quiet_s * 1000)
         self.spans = deque(maxlen=32)
-        self.claimed_through = 0
-        self.disputed_through = 0
         self.output_samples = 0
         self.caption_sample = 0
 
@@ -59,30 +58,37 @@ class SpeechTimeline:
         return None
 
     def claim_route(self, span, captured):
-        """Keep source evidence in upload order. Timing can veto but never grant a route."""
+        """A time estimate cannot override the sources recorded at upload."""
         if span is None:
-            return True, None if captured is Ellipsis else captured
-        if span.first_sequence <= self.disputed_through:
-            return False, None
-        if captured is Ellipsis:
-            # Verification belongs to this recording, not to the latest
-            # sequence number. More PCM or a later span can move that cursor.
-            if span.verified:
-                return True, span.route
-            # A split consumed the shared ingress snapshot. Only the next
-            # unused recorded onset can supply another independent owner.
-            pending = next((s for s in self.spans if s.first_sequence > self.claimed_through), None)
-            if pending is not span:
+            # Silence can refresh the ingress snapshot, but only a new voiced
+            # span can end a disputed batch. Do not consume pending evidence.
+            if self.spans and self.spans[-1].source_state == "disputed":
                 return False, None
-            captured = pending.route
-        if captured != span.route:
-            # Consuming the ingress snapshot must not erase a conflict. No
-            # remaining fragment of this batch can prove a successor route.
-            self.disputed_through = self.claimed_through = self.spans[-1].sequence
+            route = None if captured is Ellipsis else captured
+            if any(s.source_state == "pending" and s.route != route for s in self.spans):
+                return False, None
+            return True, route
+
+        if span.source_state == "disputed":
             return False, None
-        span.verified = True
-        self.claimed_through = max(self.claimed_through, span.sequence)
-        return True, captured
+        if span.source_state == "verified":
+            # The snapshot may already belong to the next game. Let the host
+            # check the old tail against its original route independently.
+            return True, span.route
+
+        # A cough can produce a local span without producing a caption. Check
+        # the entire unclaimed prefix even if fresh PCM supplied a snapshot.
+        pending = [s for s in self.spans if s.source_state == "pending"]
+        prefix = [s for s in pending if s.first_sequence <= span.first_sequence]
+        if (captured is not Ellipsis and captured != span.route) or any(
+            s.route != span.route for s in prefix
+        ):
+            for item in pending:
+                item.source_state = "disputed"
+            return False, None
+        for item in prefix:
+            item.source_state = "verified"
+        return True, span.route
 
     def separates(self, parts, start, end):
         # Overlap is an estimate, not clock synchronization. Require distinct
