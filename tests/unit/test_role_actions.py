@@ -101,7 +101,7 @@ def test_activity_and_promises_do_not_inherit_ambient_admission():
     assert explicit.initiative() == "quiet"
 
 
-@pytest.mark.parametrize("outcome", ["done", "accepted"])
+@pytest.mark.parametrize("outcome", ["done", "accepted", "unknown"])
 def test_request_isolated_by_role_capability_and_session(monkeypatch, outcome):
     now = 20.0
     monkeypatch.setattr(actions, "time", SimpleNamespace(monotonic=lambda: now))

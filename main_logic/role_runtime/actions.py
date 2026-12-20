@@ -14,7 +14,7 @@ from weakref import WeakValueDictionary
 from . import settings
 from .runtime import RoleRuntime, SessionScope, get_runtime, unavailable
 
-_SUCCESS = {"done", "accepted"}
+_SUPPRESS_REPLAY = {"done", "accepted", "unknown"}
 _RECEIPTS = 64
 _TTL = 60.0
 
@@ -47,7 +47,7 @@ class _Claims:
 
     def __init__(self):
         self.pending = WeakValueDictionary()
-        self.completed = OrderedDict()
+        self.recent = OrderedDict()
         self.session = None
         self.epoch = None
 
@@ -62,19 +62,19 @@ class _Claims:
                 self.epoch = object()
             epoch = self.epoch
         request = (ticket.generation, epoch, ticket.capability, key)
-        if request in self.pending or self.completed.get(request, 0) > time.monotonic():
+        if request in self.pending or self.recent.get(request, 0) > time.monotonic():
             return False
         self.pending[request] = ticket
         ticket._reservation = (self, request)
         return True
 
-    def release(self, request, success: bool) -> None:
+    def release(self, request, *, remember: bool) -> None:
         del self.pending[request]
-        if success:
-            self.completed[request] = time.monotonic() + _TTL
-            self.completed.move_to_end(request)
-            if len(self.completed) > _RECEIPTS:
-                self.completed.popitem(last=False)
+        if remember:
+            self.recent[request] = time.monotonic() + _TTL
+            self.recent.move_to_end(request)
+            if len(self.recent) > _RECEIPTS:
+                self.recent.popitem(last=False)
 
 
 class Ticket:
@@ -155,10 +155,10 @@ class Ticket:
         return True
 
     def finish(self, outcome: str) -> None:
-        """Release only this claim. A failed attempt leaves the request retryable."""
+        """Release this claim. Unknown delivery suppresses replay without implying success."""
         if self._reservation is not None:
             claims, request = self._reservation
-            claims.release(request, outcome in _SUCCESS)
+            claims.release(request, remember=outcome in _SUPPRESS_REPLAY)
             self._reservation = None
         self._finished = True
 

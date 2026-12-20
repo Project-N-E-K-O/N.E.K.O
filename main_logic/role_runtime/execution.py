@@ -58,6 +58,10 @@ async def dispatch_task(manager, body):
             outcome = "accepted"
         elif kind == "stopped":
             outcome = "done"
+        elif data is None and sent:
+            # The task may already be running. Keep the call ID briefly, but
+            # return the original uncertain response so the caller can query it.
+            outcome = "unknown"
         return data, sent
     finally:
         ticket.finish(outcome)
