@@ -850,14 +850,22 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
     }
 
     window._openSettingsWindows[url] = popup;
+    // 只接受本次创建绑定的窗口和角色。面板先关闭时，回执也能在模型页重载前撤销延迟回滚。
+    const onCardSaved = event => {
+        if (event.detail?.source === popup && receipt.popup === popup && event.detail.name === receipt.name) {
+            form._temporaryCatgirls.delete(receipt);
+        }
+    };
     if (receipt) {
         if (receipt.popup) observeTemporaryModelManager(form, receipt, receipt.popup);
         receipt.popup = popup;
+        window.addEventListener('neko:model-manager-card-saved', onCardSaved);
     }
     const timer = setInterval(() => {
         observeTemporaryModelManager(form, receipt, popup);
         if (!popup.closed) return;
         clearInterval(timer);
+        if (receipt) window.removeEventListener('neko:model-manager-card-saved', onCardSaved);
         if (window._openSettingsWindows[url] === popup) delete window._openSettingsWindows[url];
         if (receipt?.rollbackWhenClosed && !receipt.popup) {
             void rollbackAutoCreatedCatgirl(form, { only: receipt });

@@ -313,6 +313,7 @@ function captureModelManagerSaveContext(currentState = {}) {
         ? currentState.settingsSnapshot
         : captureSettingsSnapshot();
     return {
+        characterName: window._modelManagerLanlanName,
         modelType: currentState.modelType
             ?? (typeof currentModelType !== 'undefined' ? currentModelType : window._modelManagerCurrentAvatarType || ''),
         live3dSubType: currentState.live3dSubType
@@ -364,6 +365,16 @@ Object.assign(window, {
     _modelManagerLoadedFallbackModel: false,
     _suppressModelManagerChange: false,
 });
+
+// 页面立即重载时，异步 postMessage 到达前来源窗口可能已失效。只向同源角色面板同步交付。
+function notifyModelManagerCardSaved(name) {
+    if (!name || name !== window._modelManagerLanlanName) return;
+    try {
+        const opener = window.opener;
+        if (!opener || opener.closed || opener.location.origin !== window.location.origin) return;
+        opener.dispatchEvent(new CustomEvent('neko:model-manager-card-saved', { detail: { source: window, name } }));
+    } catch (_) { /* 父窗口已关闭或已导航到其他来源时不影响模型保存 */ }
+}
 
 function markModelChangedForCardFacePrompt() {
     if (window._suppressModelManagerChange) return;

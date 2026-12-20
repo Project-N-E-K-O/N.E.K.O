@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.frontend.test_stellar_chara_card import MOCK_CHARACTERS, _mount_character_card_manager
+from tests.frontend.test_stellar_chara_card import MOCK_CHARACTERS, TEMPLATES, _fulfill_static, _mount_character_card_manager
 
 
 def _mount_cards(page, *, profiles=None, files=(), conflict=False, creations=()):
@@ -353,3 +353,129 @@ def test_closing_panel_while_saving_a_temporary_profile(page: Page):
     assert writes == [("create", "A")]
     assert page.evaluate("async () => { window.completeSave(); return await window.savePending; }")
     assert writes == [("create", "A"), ("switch", "A")]
+
+
+@pytest.mark.parametrize(
+    "scenario,keep",
+    [
+        ("market", True),
+        ("saved_after_edit", True),
+        ("ordinary", True),
+        ("immediate_reload", True),
+        ("failed", False),
+        ("cancelled", False),
+        ("other_target", False),
+        ("other_window", False),
+        ("reload_only", False),
+    ],
+)
+def test_temporary_manager_save_survives_reload(page: Page, scenario, keep):
+    # Mount both production pages. The catalog, Market handoff, and every write stay inside the fixture.
+    manager = TEMPLATES.get_template("model_manager.html").render(
+        model_workshop_enabled=True,
+        static_asset_version="card-save",
+        vrm_defaults=dict(ambient=.25, main=.4, fill=.3, rim=.4, top=.2, bottom=.05,
+                          exposure=1, toneMapping=2, outlineWidthScale=1),
+    )
+    launch = "/api/model-market/launch"
+    task = launch + "/" + "R" * 32
+    calls = []
+    phase = "installed"
+
+    def child(route):
+        nonlocal phase
+        request = route.request
+        url = urlparse(request.url)
+        if url.hostname != "neko.test":
+            route.abort()
+            return
+        path = url.path
+        if _fulfill_static(route, path):
+            return
+        calls.append((request.method, path))
+        data = {"success": True}
+        if path == "/model_manager":
+            route.fulfill(content_type="text/html; charset=utf-8", body=manager)
+            return
+        if path == "/api/config/page_config":
+            data.update(lanlan_name="A", autostart_csrf_token="test")
+        elif path == "/api/characters":
+            data["猫娘"] = {"A": {"档案名": "A", "_reserved": {"character_uid": "a" * 32}}}
+            data["current_lanlan"] = "A"
+        elif path == "/api/model/vrm/models":
+            data["models"] = [{"name": "Test", "path": "/user_vrm/Test.vrm", "filename": "Test.vrm"}]
+        elif path.endswith("/models"):
+            data["models"] = []
+        elif path == launch:
+            data.update(request_id="R" * 32, character_name="A", url="https://example.invalid/")
+        elif path.startswith(task):
+            if path == task + "/apply":
+                if scenario == "saved_after_edit":
+                    editor.evaluate("window.hasUnsavedChanges = true")
+                phase = scenario if scenario in ("failed", "cancelled") else "saved"
+            target = "B" if scenario == "other_target" and phase == "saved" else "A"
+            data.update(request_id="R" * 32, operation_id="c" * 32, character_name=target,
+                        phase=phase, result={"model_format": "live2d"})
+        route.fulfill(json=data)
+
+    page.context.route("**/*", child)
+    writes = _mount_cards(page, creations=[{"character_name": "A", "character_uid": "a" * 32}])
+    page.locator(".chara-add-btn").click()
+    page.locator('#catgirl-panel-wrapper form [name="档案名"]').fill("A")
+    with page.expect_popup() as popup:
+        page.locator(".catgirl-panel-card-image").hover()
+        page.locator('[data-i18n="character.cardFaceModelSettings"]').click()
+    editor = popup.value
+    mounted = "document.querySelector('#model-workshop-panel')?.dataset.mounted === 'true'"
+    editor.wait_for_function(mounted)
+    if scenario == "immediate_reload":
+        # Closing the parent starts deferred cleanup. Chromium drops MessageEvent.source
+        # when the notifying document synchronously reloads in the same task.
+        page.evaluate("window.testClosingForm = document.querySelector('#catgirl-panel-wrapper form')")
+        page.locator(".panel-close-btn").click()
+        expect(page.locator(".catgirl-panel-overlay")).to_have_count(0)
+        with editor.expect_navigation(wait_until="commit"):
+            editor.evaluate("""() => {
+                notifyModelManagerCardSaved('A');
+                window.opener.pendingBeforeReload = window.opener.testClosingForm._temporaryCatgirls.size;
+                location.reload();
+            }""")
+        assert page.evaluate("window.pendingBeforeReload") == 0
+    elif scenario == "ordinary":
+        editor.locator('[data-model-type-tab="live3d"]').click()
+        editor.wait_for_function("document.querySelector('#vrm-model-select').value === '/user_vrm/Test.vrm'")
+        editor.locator("#save-position-btn").click()
+        editor.wait_for_function("window._modelManagerHasSaved === true")
+        assert ("PUT", "/api/characters/catgirl/l2d/A") in calls
+        editor.reload()
+        editor.wait_for_function(mounted)
+    elif scenario in ("other_window", "reload_only"):
+        if scenario == "other_window":
+            # Same role and origin but no relationship with this profile's model manager.
+            with page.expect_popup() as unrelated:
+                page.evaluate("() => {window.open('about:blank', '_blank');}")
+            unrelated.value.evaluate("""() => window.opener.dispatchEvent(new CustomEvent(
+                'neko:model-manager-card-saved', {detail: {source: window, name: 'A'}}
+            ))""")
+            unrelated.value.close()
+        editor.evaluate("sendMessageToMainPage('reload_model', {lanlan_name: 'A'})")
+        editor.reload()
+        editor.wait_for_function(mounted)
+    else:
+        # Prevent any real Market navigation. Launch, apply and ready still use the production state machine.
+        editor.evaluate("window.electronShell = {openExternal: async () => ({success:true})}")
+        stop = "/invalidate" if scenario in ("saved_after_edit", "other_target") else "/ready"
+        with editor.expect_response(lambda response: response.url.endswith(task + stop), timeout=12000):
+            editor.locator("#model-workshop-btn").click()
+        assert calls.count(("POST", task + "/apply")) == 1
+        assert calls.count(("GET", "/model_manager")) == (2 if scenario == "market" else 1)
+
+    editor.close()
+    page.wait_for_function("() => !Object.keys(window._openSettingsWindows).length")
+    if scenario != "immediate_reload":
+        page.locator(".panel-close-btn").click()
+        expect(page.locator(".catgirl-panel-overlay")).to_have_count(0)
+    expected = [("create", "A")]
+    if not keep:
+        expected.append(("DELETE", "/api/characters/catgirl/A", {"expected_character_uid": ["a" * 32]}))
+    assert writes == expected
