@@ -49,6 +49,7 @@ from .shared_state import get_session_manager, get_config_manager
 from .system_router._shared import _validate_local_mutation_request
 from config import TOOL_SERVER_PORT, USER_PLUGIN_BASE
 from main_logic import nekopower_enable
+from main_logic.role_runtime import action_confirm, actions
 from main_logic.activity.system_signals import is_remote_backend_deployment
 from utils.desktop_capture import native_wayland_capture_available
 
@@ -273,6 +274,14 @@ class _Unconfirmed:
 _unconfirmed = _Unconfirmed()
 
 
+def _supersede_enable_cards(managers, lanlan_name: str | None = None) -> None:
+    """Never delay an explicit switch (in particular OFF) on a page or old request."""
+    for name, question_id in nekopower_enable.supersede(lanlan_name):
+        manager = managers.get(name)
+        if manager is not None:
+            manager._fire_task(manager._close_enable_nekopower_card(question_id))
+
+
 async def force_disable_agent_for_character_switch(current_lanlan: str, previous_lanlan: str | None = None) -> bool:
     """Force-disable the agent (cat paw) after a character switch so stale global tool-service state cannot leak into the new character."""
     names = {
@@ -281,6 +290,8 @@ async def force_disable_agent_for_character_switch(current_lanlan: str, previous
         if str(name or "").strip()
     }
     session_manager = get_session_manager()
+    if current_lanlan:
+        _supersede_enable_cards(session_manager)
     for name in names:
         mgr = session_manager.get(name)
         if mgr:
@@ -402,7 +413,9 @@ async def update_agent_flags(request: Request):
         mgr = session_manager.get(lanlan)
         if not mgr:
             return JSONResponse({"success": False, "error": "lanlan not found"}, status_code=404)
-        # Update core flags first
+        # This route writes the manager's copy of the master flag only.
+        if isinstance(flags.get("agent_enabled"), bool):
+            _supersede_enable_cards(session_manager, lanlan)
         mgr.update_agent_flags(flags)
         _unconfirmed.written_elsewhere(mgr, flags)
         # Forward to tool server for Computer-Use/Browser-Use/Plugin flags
@@ -510,7 +523,9 @@ async def post_agent_command(request: Request):
             if mgr:
                 _unconfirmed.settle(mgr, mine, taken=False)
 
-        # Keep main_server core flags in sync with command path.
+        # The panel can switch the global agent off even without a live manager.
+        if command == "set_agent_enabled":
+            _supersede_enable_cards(session_manager)
         if mgr and command == "set_agent_enabled":
             enabled = bool(data.get("enabled"))
             if enabled:
@@ -546,9 +561,12 @@ async def post_agent_command(request: Request):
             take_back()
             logger.warning("[MainAgentTiming] request_id=%s upstream_status=%s proxy_ms=%s", request_id, r.status_code, proxy_ms)
             return JSONResponse({"success": False, "error": f"tool_server responded {r.status_code}"}, status_code=502)
+        payload = r.json()
+        if command == "set_agent_enabled" and isinstance(payload, dict) and payload.get("success") is False:
+            take_back()
+            return payload
         if mgr:
             _unconfirmed.settle(mgr, mine, taken=True)
-        payload = r.json()
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
         logger.info("[MainAgentTiming] request_id=%s proxy_ms=%s total_ms=%s", request_id or payload.get("request_id"), proxy_ms, total_ms)
         if isinstance(payload, dict):
@@ -1271,6 +1289,14 @@ def _waiting_self_settings_rows() -> list[dict]:
         return []
 
 
+def _confirmation_managers():
+    try:
+        return get_session_manager()
+    except RuntimeError:
+        # Shared state is not published during early startup.
+        return {}
+
+
 def _is_any_agent_enabled() -> bool:
     """Return True if any live session manager has NekoPower (agent_enabled) enabled.
 
@@ -1311,12 +1337,13 @@ async def proxy_questions(local_only: bool = False):
     A page that opens, or comes back after its connection was away, missed
     the questions put meanwhile; and a task agent's own task agent is not
     among the tasks of the HUD. Read from the agent process's
-    ``/console/questions``; the in-process cards of ``enable_nekopower`` and
+    ``/console/questions``; the in-process role confirmations and the cards of ``enable_nekopower`` and
     ``self_settings`` that wait are added, or a page that comes back would
     take them down. When ``local_only`` is true, return only those in-process
     cards without querying the agent process.
     """
     local_rows = nekopower_enable.waiting_rows() + _waiting_self_settings_rows()
+    local_rows += action_confirm.waiting_rows(_confirmation_managers())
     if local_only:
         return {"questions": local_rows}
 
@@ -1411,6 +1438,11 @@ async def _switch_nekopower_on(mgr, lanlan: str) -> str:
             timeout=8.0,
         )
         taken = r.is_success
+        if taken and hasattr(r, "json"):
+            payload = r.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("success"), bool):
+                return "unknown"
+            taken = payload["success"]
         return "" if taken else "refused"
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, InternalServiceSigningError):
         taken = False
@@ -1430,16 +1462,43 @@ async def _answer_enable_nekopower_card(task_id: str, payload: dict):
     if mgr is None or not isinstance(payload, dict):
         return not_taken
     text = str(payload.get("text") or payload.get("note") or "")
+    question_id = str(payload.get("question_id") or "")
+    ticket = nekopower_enable.confirmation_ticket(lanlan, question_id)
+    revision = nekopower_enable.revision(lanlan)
     outcome = await mgr.answer_enable_nekopower_card(
-        str(payload.get("question_id") or ""),
+        question_id,
         choice=str(payload.get("choice") or ""),
         text=text,
     )
     if outcome == nekopower_enable.STALE:
         return not_taken
     if outcome == nekopower_enable.ACCEPTED:
-        failure = await _switch_nekopower_on(mgr, lanlan)
-        mgr._fire_task(mgr.after_nekopower_enabled(failure, note=text))
+        # Closing the question yields to other windows, commands and reloads.
+        # No await separates the final check from writing the switches.
+        if (get_session_manager().get(lanlan) is not mgr
+                or revision != nekopower_enable.revision(lanlan)
+                or (ticket is not None and not ticket.claim(question_id))):
+            return not_taken
+        failure = "unknown"
+        try:
+            _supersede_enable_cards(get_session_manager())
+            applied = nekopower_enable.revision(lanlan)
+            # Enabling renews the provider session. Its receipt belongs to
+            # this role and decision, not to that old provider connection.
+            receipt = actions.capture(mgr, "enable_nekopower", scope="role", source="result")
+            failure = await _switch_nekopower_on(mgr, lanlan)
+        finally:
+            if ticket is not None:
+                ticket.finish("failed" if failure else "done")
+
+        def still_current():
+            return (receipt.current() and get_session_manager().get(lanlan) is mgr
+                    and applied == nekopower_enable.revision(lanlan))
+
+        if still_current():
+            # Managers offering an unbound legacy card have the original callback.
+            options = {"still_current": still_current} if ticket is not None else {}
+            mgr._fire_task(mgr.after_nekopower_enabled(failure, note=text, **options))
     return {"success": True, "outcome": outcome}
 
 
@@ -1500,9 +1559,17 @@ async def proxy_commission_answer(commission_id: str, payload: dict = Body(...))
     or replaced by another meanwhile. 502 says the answer never got there;
     504 that it was sent and nothing is known of what came of it.
 
-    In-process cards (``enable_nekopower`` and ``self_settings``) are no
+    In-process cards (role confirmations, ``enable_nekopower`` and ``self_settings``) are no
     commissions: they are answered here, in this process.
     """
+    if action_confirm.is_task_id(commission_id):
+        result = await action_confirm.answer(commission_id, payload, _confirmation_managers())
+        if result in ("applied", "declined"):
+            return {"success": True, "applied": result == "applied"}
+        return JSONResponse(
+            {"success": False, "detail": {"code": result}},
+            status_code=504 if result == "unknown" else 409,
+        )
     if nekopower_enable.is_task_id(commission_id):
         return await _answer_enable_nekopower_card(commission_id, payload)
     if _is_self_settings_task_id(commission_id):

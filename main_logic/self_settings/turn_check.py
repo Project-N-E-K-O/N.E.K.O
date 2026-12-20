@@ -50,6 +50,7 @@ from config.prompts.prompts_self_settings import (
     normalize_self_settings_lang,
 )
 from main_logic.agent_event_bus import publish_turn_check_fallback_reliably
+from main_logic.role_runtime import actions
 from main_logic.self_settings import cards, service
 from main_logic.self_settings.extractor import (
     EXTRACTION_STATUS_MATCHED,
@@ -541,7 +542,13 @@ async def handle_self_settings_turn_check(
         )
         return outcome
 
+    # Ordinary conversation can continue while a promise is checked. A replacement
+    # session, even on the same manager, cannot inherit its pending writes.
+    promise = actions.capture(mgr, "self_settings", scope="session") if verdict == "promised" else None
+
     def _abort_if_stale() -> bool:
+        if promise is not None and not promise.current():
+            return True
         if float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
             return True
         if service.get_settings_write_generation(lanlan_name) != gen0:
@@ -686,7 +693,8 @@ async def handle_self_settings_turn_check(
                 )
         else:
             assert extraction.intent is not None
-            res = await service.handle_self_settings_action(
+            res = await service.dispatch_settings_action(
+                source_id=(source_message_ref if isinstance(source_message_ref, str) else None) or resolved_event_id,
                 lanlan_name=lanlan_name,
                 lang=norm_lang,
                 action=extraction.intent.action,
@@ -1315,9 +1323,9 @@ async def run_local_self_settings_turn_check(
     norm_lang = normalize_self_settings_lang(lang)
     started_at = float(clock())
     resolve_mgr = session_manager_getter or _default_session_manager_getter
-    start_cid = str(conversation_id or "").strip() or (
-        get_live_conversation_id(resolve_mgr(lanlan_name)) or ""
-    )
+    start_mgr = resolve_mgr(lanlan_name)
+    start_cid = str(conversation_id or "").strip() or (get_live_conversation_id(start_mgr) or "")
+    pending = actions.capture(start_mgr, "self_settings", scope="session") if settings_gate else None
     has_initial_gen = (
         isinstance(initial_write_generation, int)
         and not isinstance(initial_write_generation, bool)
@@ -1411,6 +1419,13 @@ async def run_local_self_settings_turn_check(
             outcome=outcome,
         )
         return outcome
+
+    if verdict.kind == "promised" and pending is not None and (
+        resolve_mgr(lanlan_name) is not start_mgr or not pending.current()
+    ):
+        return SelfSettingsTurnCheckOutcome(
+            verdict=verdict.kind, reason="stale", model_calls=verdict.model_calls, aborted_stale=True,
+        )
 
     outcome = await handle_self_settings_turn_check(
         lanlan_name=lanlan_name,

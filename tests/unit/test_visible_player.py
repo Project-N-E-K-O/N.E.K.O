@@ -364,12 +364,21 @@ async def test_consent_lost_at_dispatch_retires_old_context(player):
     assert not p.calls and not p.budget.attempts
 
 
-async def test_never_retry_a_caption_first_seen_while_the_user_spoke(player):
+@pytest.mark.parametrize("signal", ["vad", "native", "independent", "reply"])
+async def test_never_retry_a_caption_first_seen_while_busy(player, signal):
     p = player
     p.send(0, p.a, "resume")
-    p.manager.session._client_vad_active = True
+    session = p.manager.session
+    p.manager._asr_route_mode = "independent" if signal == "independent" else "native"
+    session._client_vad_active = signal == "vad"
+    session._voice_handoff_input_open = signal == "native"
+    session._voice_handoff_input_generation = session._connection_generation = 1
+    session._response_arbiter = SimpleNamespace(is_busy=signal == "reply")
+    p.manager._independent_asr_user_turn_active = lambda: signal == "independent"
     p.send(0.5, p.b)
-    p.manager.session._client_vad_active = False
+    session._client_vad_active = session._response_arbiter.is_busy = False
+    session._connection_generation = 2
+    p.manager._independent_asr_user_turn_active = lambda: False
     p.manager.session._user_recent_activity_time = 1
     p.send(0.75, p.b)
     await asyncio.sleep(0)

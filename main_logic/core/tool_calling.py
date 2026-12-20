@@ -703,7 +703,9 @@ class ToolCallingMixin:
         websocket = getattr(self, "websocket", None)
         if websocket is None:
             return {"output": _loc(ENABLE_UNAVAILABLE, lang), "is_error": True}
-        outcome, question_id = nekopower_enable.ask(self.lanlan_name, lang=lang, name=self.lanlan_name)
+        outcome, question_id = nekopower_enable.ask(self.lanlan_name, lang=lang, name=self.lanlan_name, manager=self)
+        if outcome == nekopower_enable.STALE:
+            return {"output": _loc(ENABLE_UNAVAILABLE, lang), "is_error": True}
         if outcome == nekopower_enable.COOLING_DOWN:
             minutes = nekopower_enable.cooldown_minutes_left(self.lanlan_name)
             return {"output": _loc(ENABLE_COOLDOWN, lang).format(minutes=minutes), "is_error": True}
@@ -803,7 +805,7 @@ class ToolCallingMixin:
 
         On "yes" the caller switches NekoPower on, then calls ``after_nekopower_enabled``.
         """
-        outcome = nekopower_enable.answer(self.lanlan_name, question_id, choice=choice, text=text)
+        outcome = nekopower_enable.answer(self.lanlan_name, question_id, choice=choice, text=text, manager=self)
         if outcome == nekopower_enable.STALE:
             return outcome
         await self._close_enable_nekopower_card(question_id)
@@ -818,12 +820,14 @@ class ToolCallingMixin:
             self._report_enable_nekopower(_loc(ENABLE_REPORT_WORDS, lang).format(text=(text or "").strip()))
         return outcome
 
-    async def after_nekopower_enabled(self, failure: str = "", *, note: str = "") -> None:
+    async def after_nekopower_enabled(self, failure: str = "", *, note: str = "", still_current=None) -> None:
         """After a "yes": renew the session so it opens with NekoPower on, then tell her (owner, 2026-11-27).
 
         ``failure`` says why switching it on failed (a key of ``ENABLE_FAILURE_REASONS``);
         empty when it came on. ``note``: what the user typed beside the click.
         """
+        if still_current and not still_current():
+            return
         lang = self._enable_nekopower_lang()
         if failure:
             reason = _loc(ENABLE_FAILURE_REASONS.get(failure) or ENABLE_FAILURE_REASONS["unknown"], lang)
@@ -838,6 +842,8 @@ class ToolCallingMixin:
         # Waited for without taking on its fate: a renewal dropped because NekoPower went off
         # again is not this report's cancellation.
         await asyncio.wait({renewal}, timeout=nekopower_enable.RENEWAL_WAIT_SECONDS)
+        if still_current and not still_current():
+            return
         renewed = False
         if renewal.done() and not renewal.cancelled():
             if renewal.exception() is not None:
@@ -943,8 +949,10 @@ class ToolCallingMixin:
         if user_text is None:
             user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
         input_mode = str(getattr(self, "input_mode", "") or "").strip().lower()
-        data, may_have_arrived = await self._post_to_task_system(
-            "/nekopower/dispatch",
+        from main_logic.role_runtime.execution import dispatch_task
+
+        data, may_have_arrived = await dispatch_task(
+            self,
             {
                 "text": task,
                 "lanlan_name": self.lanlan_name,

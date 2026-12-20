@@ -13,7 +13,7 @@ import pytest
 
 from main_logic import hobby_preview
 from main_logic.hobby_ledger import HobbyLedger
-from main_logic.role_runtime import expression, install_life, install_work, runtime
+from main_logic.role_runtime import action_confirm, expression, install_life, install_work, runtime
 from tests.unit.test_installed_work import _role, _say
 
 
@@ -35,12 +35,25 @@ def desk(tmp_path, monkeypatch):
         owner = _role(key)
         owner.manager._config_manager = SimpleNamespace(app_docs_dir=root)
         owner.manager.render_chat_blocks = AsyncMock(return_value=True)
+        owner.manager.session = object()
+        owner.manager.websocket = SimpleNamespace(send_json=AsyncMock())
         install_life.install(owner)
         life = owner.component("life")
         life.today = lambda: day[0]
         return owner, life
 
     return open_role, settings, now, day
+
+
+async def _answer(owner, choice="yes"):
+    manager = owner.manager
+    managers = {manager.lanlan_name: manager}
+    await owner.component("life").settle()
+    await asyncio.sleep(0)  # Let the mock page receive the question.
+    frame, = action_confirm.waiting_rows(managers)
+    return await action_confirm.answer(frame["task_id"], {
+        "question_id": frame["question_id"], "choice": choice,
+    }, managers)
 
 
 async def _show(owner, text):
@@ -142,6 +155,199 @@ async def test_preference_queries_and_disabled_color_do_not_create_a_ledger(desk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["no_page", "decline", "interrupt", "reload", "off"])
+async def test_long_term_preference_is_not_written_without_current_approval(desk, case):
+    open_role, settings, *_ = desk
+    owner, studio = open_role()
+    try:
+        ledger = HobbyLedger(*studio.identity, create=False)
+        if case == "no_page":
+            owner.manager.websocket = None
+        read = _say(owner, "以后的歌单封面用薄荷绿吧")
+        await studio.settle()
+        assert not ledger.path.exists()
+        if case == "no_page":
+            assert not action_confirm.pending(owner)
+            assert json.loads(read())["studio"] == "not_applied"
+            return
+        assert action_confirm.pending(owner)
+        assert json.loads(read())["studio"] == "pending"
+        if case == "decline":
+            assert await _answer(owner, "no") == "declined"
+            assert json.loads(read())["studio"] == "not_applied"
+        elif case == "off":
+            settings["companionHobbies"] = False
+            assert await _answer(owner) == "not_taken"
+        elif case == "reload":
+            owner.manager._reload_generation = owner.reload_generation + 1
+        else:
+            runtime.interrupt(owner.manager)
+        assert not action_confirm.pending(owner)
+        assert not ledger.path.exists()
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_only_registered_commands_skip_preference_confirmation(desk):
+    open_role, *_ = desk
+    owner, studio = open_role()
+    book = HobbyLedger(*studio.identity)
+    try:
+        for command, expected in (
+            ("  /neko prefer palette orange  ", {"palette": "orange"}),
+            ("/neko prefer palette mint", {"palette": "mint"}),
+            ("/neko prefer palette clear", {}),
+            ("/neko cover blue", {"next_palette": "blue"}),
+            ("/neko cover mint", {"next_palette": "mint"}),
+            ("/neko prefer next clear", {}),
+            ("/neko cover mint", {"next_palette": "mint"}),
+            ("/neko cover clear", {}),
+            ("/neko prefer palette mint?", {}),
+            ("/neko prefer palette mint and clear", {}),
+        ):
+            _say(owner, command)
+            await studio.settle()
+            assert not action_confirm.pending(owner)
+            assert book.preferences() == expected
+        _say(owner, "以后的歌单封面用薄荷绿吧")
+        await studio.settle()
+        assert action_confirm.pending(owner)
+        assert book.preferences() == {}
+        assert await _answer(owner) == "applied"
+        assert book.preferences() == {"palette": "mint"}
+        _say(owner, "以后的歌单封面颜色你定吧")
+        assert await _answer(owner, "no") == "declined"
+        assert book.preferences() == {"palette": "mint"}
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_explicit_command_still_checks_session_after_settings_read(desk, monkeypatch):
+    open_role, *_ = desk
+    owner, studio = open_role()
+
+    async def replace_session(_):
+        owner.manager.session = object()
+        return True
+
+    try:
+        monkeypatch.setattr(install_work, "selected", replace_session)
+        _say(owner, "/neko prefer palette mint")
+        await studio.settle()
+        assert not action_confirm.pending(owner)
+        assert not HobbyLedger(*studio.identity, create=False).path.exists()
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["prior", "shelved", "changed"])
+async def test_next_color_only_changes_an_occupied_slot_after_confirmation(desk, kind):
+    open_role, _, _, day = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    try:
+        if kind == "shelved":
+            ledger.visit(day[0], choice="cover")
+            ledger.visit(day[0], choice="journal")
+        else:
+            ledger.prefer("next_palette", "blue")
+        before = ledger.preferences()
+        _say(owner, "这次的歌单封面用薄荷绿吧")
+        await studio.settle()
+        assert action_confirm.pending(owner)
+        assert ledger.preferences() == before
+        if kind == "changed":
+            ledger.prefer("next_palette", "orange")
+            assert await _answer(owner) == "not_taken"
+            assert ledger.preferences()["next_palette"] == "orange"
+            return
+        assert await _answer(owner) == "applied"
+        assert ledger.preferences()["next_palette"] == "mint"
+        _say(owner, "清除下一张封面的指定配色")
+        assert await _answer(owner, "no") == "declined"
+        assert ledger.preferences()["next_palette"] == "mint"
+        _say(owner, "清除下一张封面的指定配色")
+        assert await _answer(owner) == "applied"
+        assert "next_palette" not in ledger.preferences()
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("request_text", "field"), [
+    ("清除下一张封面的指定配色", "next_palette"),
+    ("这次的歌单封面用薄荷绿吧", "next_palette"),
+    ("以后的歌单封面颜色你定吧", "palette"),
+    ("以后的歌单封面用薄荷绿吧", "palette"),
+])
+async def test_stale_preference_card_cannot_clear_or_replace_a_later_choice(desk, request_text, field):
+    open_role, *_ = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    try:
+        assert ledger.prefer(field, "blue")
+        _say(owner, request_text)
+        await studio.settle()
+        assert action_confirm.pending(owner)
+        assert ledger.prefer(field, "orange")
+        assert await _answer(owner) == "not_taken"
+        assert ledger.preferences() == {field: "orange"}
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["cover", "journal"])
+async def test_only_a_changed_target_draft_invalidates_cover_approval(desk, kind):
+    open_role, _, _, day = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    try:
+        assert ledger.prefer("palette", "blue")
+        _say(owner, "以后的歌单封面用薄荷绿吧")
+        await studio.settle()
+        assert action_confirm.pending(owner)
+        ledger.visit(day[0], choice=kind)
+        if kind == "cover":
+            assert await _answer(owner) == "not_taken"
+            assert ledger.preferences() == {"palette": "blue"}
+        else:
+            assert await _answer(owner) == "applied"
+            assert ledger.preferences() == {"palette": "mint"}
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_compound_feedback_needs_one_click_for_both_scopes(desk):
+    open_role, _, _, day = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    try:
+        draft = ledger.visit(day[0], choice="cover")
+        ledger.advance(draft.id, seconds=2700, event_id=draft.id, selection=draft.selection)
+        for choice in ("no", "yes"):
+            await _show(owner, "/neko show cover")
+            _say(owner, "下次蓝色，字别挡猫脸，以后的歌单封面标题温柔一点")
+            await studio.settle()
+            assert not ledger.preferences()
+            question, = action_confirm.waiting_rows({owner.manager.lanlan_name: owner.manager})
+            body = question["question"]["question"]
+            assert "蓝色" in body and "温柔" in body
+            assert await _answer(owner, choice) == ("declined" if choice == "no" else "applied")
+        assert ledger.preferences() == {"cover_title": "gentle", "next_palette": "blue"}
+        _say(owner, "/neko prefer title clear")
+        await studio.settle()
+        assert not action_confirm.pending(owner)
+        assert ledger.preferences() == {"next_palette": "blue"}
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 async def test_feedback_is_per_original_and_next_cover_only(desk):
     open_role, _, now, day = desk
     owner, studio = open_role()
@@ -206,6 +412,7 @@ async def test_feedback_is_per_original_and_next_cover_only(desk):
     pair = await transcript(compare)
     assert json.loads(pair())["completed_works"] == recalled
     await act("以后的歌单封面用薄荷绿吧")
+    assert await _answer(owner) == "applied"
     assert pair() is None
     assert (await act("/neko preferences"))["preferences"] == {"palette": "mint"}
     assert (await act(compare))["completed_works"] == recalled

@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -13,6 +13,7 @@ from config.prompts.prompts_turn_context import TURN_CONTEXT_ROLE_HEADER
 from main_logic import game_hint_preferences
 from main_logic.role_runtime import composition, expression, install_game, install_life, runtime
 from tests.unit.game_route_test_helpers import gr_patch_all
+from tests.unit.test_game_library import answer
 from utils import game_route_state
 
 _HIDE = "这款游戏以后只陪我玩，不主动讲攻略"
@@ -27,6 +28,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
     monkeypatch.setattr(composition, "install", install_game.install)
     manager = SimpleNamespace(
         lanlan_name="A", user_language="zh-CN", send_status=AsyncMock(),
+        session=object(), websocket=Mock(send_json=AsyncMock()),
         lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}},
         _config_manager=SimpleNamespace(app_docs_dir=tmp_path),
     )
@@ -86,6 +88,8 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         assert say(_HIDE) is None
         assert owner.component("games").choice is None
         assert await command(_HIDE)
+        assert owner.component("games").choice is None
+        assert await answer(owner) == "applied"
         manager.send_status.assert_awaited_once()
         hidden = await aim()
         assert game_fact(hidden)["game_reaction"]["hints"] is False
@@ -105,6 +109,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         assert "badminton.startTutorial.charge" in say("怎么挥拍？")()
         assert await command("这局别剧透")
         assert await command(_DEFAULT)
+        assert await answer(owner) == "applied"
         if write := owner.component("games").choice.pending:
             await write
         assert game_hint_preferences.read(profile, "badminton") is False

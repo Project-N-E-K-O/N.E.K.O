@@ -7356,3 +7356,46 @@ async def test_persona_reload_expires_old_opening_if_end_session_fails(
         assert peer._reload_generation == 4 and not peer._reload_pending
     finally:
         await runtime.close_all([mgr, peer] if sm["Lanlan"] is mgr else [mgr, sm["Lanlan"], peer])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("key", "value"), [
+    ("user.profile", {"hobby": "music"}),
+    ("user.rename", "NewName"),
+    ("ui.language", "ja"),
+])
+async def test_role_settings_card_invalidated_during_ledger_begin(isolated_env, monkeypatch, key, value):
+    from main_logic.role_runtime import composition
+    from utils.config_manager.reserved_schema import set_reserved
+
+    env = isolated_env
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    mgr = env["mgr"]
+    profile = {}
+    set_reserved(profile, "character_uid", "a" * 32)
+    mgr.lanlan_basic_config = {"Lanlan": profile}
+    mgr.session = object()
+    original = copy.deepcopy(env["cm"].characters)
+    original_lang = env["prefs"].ui_language
+    _mock_extractor(monkeypatch, ExtractedIntent(action="set", key=key, value=value, user_requested_this_change=True))
+    result = await service.execute_tool_call(
+        lanlan_name="Lanlan", lang="en", arguments={"action": "set", "request": "change"},
+        raw_user_text="change", session_manager=env["sm"], return_result=True,
+    )
+    assert result["status"] == "card_sent"
+    ledger = env["ledger"]
+    begin = ledger.begin_change
+
+    async def switch_during_begin(**kwargs):
+        row = await begin(**kwargs)
+        mgr.session = object()
+        return row
+
+    monkeypatch.setattr(ledger, "begin_change", switch_during_begin)
+    answer = await cards.answer_card(result["card"].task_id, choice="once", session_manager=env["sm"])
+    assert answer["outcome"] == cards.STALE and not answer["success"]
+    assert env["cm"].characters == original and env["prefs"].ui_language == original_lang
+    assert not mgr.callbacks
+    assert not await ledger.list_changes()
+    assert not await ledger.has_pending_reconciliation()

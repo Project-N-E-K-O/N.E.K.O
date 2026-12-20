@@ -602,6 +602,28 @@ describe('the cards of the chat window', () => {
   const frame = (question: AgentQuestion | null, more: Partial<QuestionFrame> = {}): QuestionFrame =>
     ({ type: 'nekopower_question', task_id: 'c1', title: 'build the site', question, question_id: '', ...more });
 
+  it('keeps an opening role action retryable, then withdraws it on a local-only sync', async () => {
+    const taskId = 'role-action:opening';
+    const card = frame(confirmation, { task_id: taskId, question_id: 'q2', lanlan_name: 'Lan' });
+    let waiting = true;
+    reply = url => {
+      if (url.endsWith('/answer')) return { status: 409, body: { detail: { code: 'approval_conflict' } } };
+      if (url.endsWith('?local_only=1')) return { status: 200, body: { questions: waiting ? [card] : [] } };
+      return { status: 502, body: {} };
+    };
+    asks.receive(card);
+    asks.receive(frame(permission));
+    await asks.sync();
+    answerFromChat({ taskId, questionId: 'q2', choice: 'yes' });
+    await flush();
+    expect(block().state).toBe('pending');
+    expect(calls.filter(call => call.url.endsWith('/answer'))).toHaveLength(1);
+    waiting = false;
+    await asks.sync();
+    expect(block().state).toBe('closed');
+    expect(block(1).state).toBe('pending');
+  });
+
   it('shows a question as a message the chat can draw, once', () => {
     asks.receive(frame(permission, { route: 'plugin' }));
     asks.receive(frame(permission));

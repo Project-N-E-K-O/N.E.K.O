@@ -1,12 +1,14 @@
-"""Short, read-only task queries and messenger drafts for the current dialogue."""
+"""Tool admission, short task queries and messenger drafts for the current dialogue."""
 
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 
 from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
 from main_logic.tool_calling import ToolResult
 
+from . import actions
 from .partitions import Partition
 from .runtime import SessionScope, get_runtime, unavailable
 from .sessions import SessionError
@@ -17,6 +19,48 @@ _log = logging.getLogger(__name__)
 # timeout result to be returned and read, without extending the tool timeout.
 _QUERY = Partition("task_query", priority=75, ttl=TASK_TOOL_TIMEOUT_SECONDS + 1, max_bytes=8192, concurrency=2)
 _MESSENGER = Partition("messenger", priority=40, ttl=35, max_bytes=8192)
+
+
+# Host-only. A registry handler gets just the model's arguments, never this
+# identity. Pin it before the wait bubble and claim only at the actual effect.
+tool_action: ContextVar[tuple[actions.Ticket, str | None] | None] = ContextVar("tool_action", default=None)
+
+
+def capture_tool_action(manager, call, capability):
+    ticket = actions.capture(manager, capability)
+    call_id = call.call_id
+    # Offline clients synthesize call_0, call_1, ... afresh in every round.
+    # Those positions cannot distinguish two real actions in the same turn.
+    key = None
+    if isinstance(call_id, str) and call_id and not (
+        call_id.startswith("call_") and call_id[5:].isdecimal()
+    ):
+        revision = ticket.owner.input_revision if ticket.owner else 0
+        key = f"{revision}:{call_id}"
+    return ticket, key
+
+
+async def dispatch_task(manager, body):
+    """Claim one provider invocation. The task ledger still owns the work itself."""
+    action = tool_action.get()
+    if action is None:
+        return await manager._post_to_task_system("/nekopower/dispatch", body)
+    ticket, key = action
+    if not ticket.claim(key):
+        # A replay may arrive while the original POST is in flight. Preserve
+        # the existing "do not re-dispatch, query later" response in that case.
+        return None, ticket.current()
+    outcome = "failed"
+    try:
+        data, sent = await manager._post_to_task_system("/nekopower/dispatch", body)
+        kind = (data or {}).get("kind")
+        if kind in ("accepted", "received", "told", "answered", "duplicate"):
+            outcome = "accepted"
+        elif kind == "stopped":
+            outcome = "done"
+        return data, sent
+    finally:
+        ticket.finish(outcome)
 
 
 def _capture_current(host, current, *, allow_start=False, voice_tool=None):

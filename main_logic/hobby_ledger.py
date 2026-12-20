@@ -95,6 +95,26 @@ class WorkInfo:
         return ".svg" if self.kind == "cover" else ".md"
 
 
+@dataclass(frozen=True, slots=True)
+class PreferenceTarget:
+    """The exact field and affected unfinished works shown for confirmation."""
+
+    key: str
+    value: str | None = None
+    drafts: tuple[str, ...] = ()
+
+    @classmethod
+    def capture(cls, db: sqlite3.Connection, key: str) -> PreferenceTarget:
+        drafts = ()
+        if key != "favorite":
+            # A draft may be on the shelf while the other hobby is active.
+            kinds = _KINDS if key == "style" else ("journal" if key == "journal_style" else "cover",)
+            drafts = tuple(row["id"] for row in db.execute(
+                "SELECT id, kind FROM works WHERE seconds < ? ORDER BY id", (_FINISH,),
+            ) if row["kind"] in kinds)
+        return cls(key, _preferences(db).get(key), drafts)
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class CoverSample:
     """Local preconditions for one explicit reuse. Never store the SVG or emit these fields."""
@@ -1008,9 +1028,18 @@ class HobbyLedger:
         self._stage_changed()
         return True
 
+    def preference_target(self, key: str) -> PreferenceTarget:
+        """Capture without creating a book just to ask a question."""
+        if not valid_preference(key, None):
+            raise ValueError("unsupported hobby preference")
+        if not self.path.exists():
+            return PreferenceTarget(key)
+        with self._db() as db:
+            return PreferenceTarget.capture(db, key)
+
     def prefer(
         self, key: str, value: str | None, *, cover_target: str | CoverSample | None = None,
-        proposed_for: Work | None = None,
+        proposed_for: Work | None = None, expected: PreferenceTarget | None = None,
     ) -> bool:
         """Check proposal or one-use colour preconditions under the same writer lock."""
         if not valid_preference(key, value):
@@ -1024,6 +1053,8 @@ class HobbyLedger:
             raise ValueError("invalid cover target")
         reuse = None
         with self._db(write=True) as db:
+            if expected is not None and expected != PreferenceTarget.capture(db, key):
+                return False
             if proposed_for is not None:
                 # A displayed suggestion about this work can fill an empty
                 # setting. It cannot replace another host's explicit correction.

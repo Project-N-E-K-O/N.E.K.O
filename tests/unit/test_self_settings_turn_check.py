@@ -6403,3 +6403,204 @@ async def test_r16_1_ui_lang_sync_compensation_fence_and_prelock_cancel_cleanup(
     assert surviving is not None
     assert surviving.question_id == successor.question_id
     assert surviving.target_value == "Leda"
+
+
+@pytest.fixture
+def action_env(env, monkeypatch):
+    from main_logic.role_runtime import composition, runtime
+    from utils.config_manager.reserved_schema import set_reserved
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    profile = {}
+    set_reserved(profile, "character_uid", "a" * 32)
+    env.mgr.lanlan_basic_config = {"Lan": profile}
+    env.mgr.session = object()
+    assert runtime.get_runtime(env.mgr) is not None
+    return env
+
+
+async def _settings_tool(env, call_id, *, action="set", request="subtitles"):
+    from main_logic.role_runtime.execution import capture_tool_action, tool_action
+
+    ticket = capture_tool_action(env.mgr, SimpleNamespace(call_id=call_id), f"self_settings.{action}")
+    token = tool_action.set(ticket)
+    try:
+        return await service.execute_tool_call(
+            lanlan_name="Lan", lang="en", arguments={"action": action, "request": request},
+            raw_user_text=request, session_manager=env.managers, return_result=True,
+        )
+    finally:
+        tool_action.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_after_commit", [False, True])
+async def test_role_settings_redelivered_undo_cannot_revert_two_changes(action_env, monkeypatch, cancel_after_commit):
+    env = action_env
+    for index, value in enumerate((True, False)):
+        _mock_extractor_llm(monkeypatch, {
+            "action": "set", "key": "subtitleEnabled", "value": value, "user_requested_this_change": True,
+        })
+        assert (await _settings_tool(env, f"set-{index}"))["status"] == "applied"
+    _mock_extractor_llm(monkeypatch, {
+        "action": "undo", "key": "subtitleEnabled", "user_requested_this_change": True,
+    })
+    if cancel_after_commit:
+        notified = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def notify(*args, **kwargs):
+            notified.set()
+            await asyncio.wait_for(resume.wait(), 3)
+
+        monkeypatch.setattr(service, "_notify_settings_changed", notify)
+        task = asyncio.create_task(_settings_tool(env, "undo-1", action="undo"))
+        await asyncio.wait_for(notified.wait(), 3)
+        task.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        assert (await _settings_tool(env, "undo-1", action="undo"))["status"] == "rolled_back"
+    retry = await _settings_tool(env, "undo-1", action="undo")
+    assert retry["status"] == "stale" and not retry["acted"]
+    assert len(await env.ledger.list_changes()) == 3
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["subtitleEnabled"] is True
+    assert (await _settings_tool(env, "undo-2", action="undo"))["status"] == "rolled_back"
+
+
+@pytest.mark.asyncio
+async def test_role_settings_declined_card_not_reissued_by_replayed_sidecar(action_env, monkeypatch):
+    env = action_env
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True,
+    })
+
+    async def check(event_id, source):
+        return await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan", verdict="promised", task="disable automatic recall",
+            user_text="disable automatic recall", event_id=event_id, source_message_ref=source,
+            ledger=env.ledger, config_manager=env.cm,
+        )
+
+    assert (await check("ev-a", "chat_original:1")).action == "card_sent"
+    answer = await cards.answer_card(cards.waiting_rows()[0]["task_id"], choice="deny", session_manager=env.managers)
+    assert answer["outcome"] == cards.DECLINED
+    assert (await check("ev-b", "chat_original:1")).aborted_stale
+    assert cards.waiting_rows() == [] and len(env.mgr.passive_callbacks) == 1
+    assert (await check("ev-c", "chat_original:2")).action == "card_sent"
+    assert not await env.ledger.list_changes()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["send", "waiting", "accepted"])
+async def test_role_settings_confirmation_never_crosses_sessions(action_env, monkeypatch, when):
+    env = action_env
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True,
+    })
+    original = env.mgr.websocket.send_json
+
+    async def send(frame):
+        await original(frame)
+        if when == "send" and frame.get("question"):
+            env.mgr.session = object()
+
+    monkeypatch.setattr(env.mgr.websocket, "send_json", send)
+    result = await _settings_tool(env, "card-a")
+    task_id = env.mgr.websocket.sent[0]["task_id"]
+    if when == "send":
+        assert result["status"] == "stale" and not result["acted"]
+        assert env.mgr.websocket.sent[-1]["question"] is None
+    elif when == "waiting":
+        env.mgr.session = object()
+        assert not cards.waiting_rows() and not cards.card_frames_for("Lan")
+    else:
+        original_apply = service._apply_setting_mutation
+
+        async def swap(*args, **kwargs):
+            env.mgr.session = object()
+            return await original_apply(*args, **kwargs)
+
+        monkeypatch.setattr(service, "_apply_setting_mutation", swap)
+    answer = await cards.answer_card(task_id, choice="once", session_manager=env.managers)
+    assert answer["outcome"] == cards.STALE and not answer["success"]
+    assert not await env.ledger.list_changes()
+    assert not env.mgr.proactive_callbacks
+
+
+@pytest.mark.asyncio
+async def test_role_settings_card_survives_ordinary_input_and_only_executes_once(action_env, monkeypatch):
+    from main_logic.role_runtime import runtime
+
+    env = action_env
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True,
+    })
+    result = await _settings_tool(env, "card-a")
+    assert result["status"] == "card_sent" and not await env.ledger.list_changes()
+    runtime.interrupt(env.mgr)
+    task_id = cards.waiting_rows()[0]["task_id"]
+    assert (await cards.answer_card(task_id, choice="once", session_manager=env.managers))["outcome"] == cards.ACCEPTED
+    assert (await cards.answer_card(task_id, choice="once", session_manager=env.managers))["outcome"] == cards.STALE
+    assert len(await env.ledger.list_changes()) == 1
+
+
+@pytest.mark.asyncio
+async def test_role_settings_cancelled_before_commit_releases_request(action_env, monkeypatch):
+    env = action_env
+    started = asyncio.Event()
+
+    async def blocked(**kwargs):
+        started.set()
+        await asyncio.sleep(5)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "extract_self_settings_intent", blocked)
+        task = asyncio.create_task(_settings_tool(env, "retry-me"))
+        await asyncio.wait_for(started.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not await env.ledger.list_changes()
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+    })
+    assert (await _settings_tool(env, "retry-me"))["status"] == "applied"
+
+
+@pytest.mark.asyncio
+async def test_role_settings_sidecar_rechecks_session_after_extraction(action_env, monkeypatch):
+    env = action_env
+
+    def extract(kwargs):
+        env.mgr.session = object()
+        return {
+            "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+        }, "", False, kwargs["raw_user_text"]
+
+    _mock_extractor_llm(monkeypatch, extract)
+    outcome = await ss_turn_check.handle_self_settings_turn_check(
+        lanlan_name="Lan", verdict="promised", task="enable subtitles",
+        user_text="enable subtitles", event_id="ev-a", ledger=env.ledger, config_manager=env.cm,
+    )
+    assert outcome.aborted_stale and not outcome.action
+    assert not await env.ledger.list_changes()
+    assert not env.mgr.passive_callbacks and not env.mgr.proactive_callbacks
+
+
+@pytest.mark.asyncio
+async def test_role_settings_read_only_requests_skip_admission(action_env, monkeypatch):
+    from main_logic.role_runtime import actions
+
+    def unexpected_claim(*args, **kwargs):
+        pytest.fail("read-only actions must never claim a write")
+
+    monkeypatch.setattr(actions.Ticket, "claim", unexpected_claim)
+    for action, status in (("list", "listed"), ("get", "got")):
+        result = await service.execute_tool_call(
+            lanlan_name="Lan", lang="en", arguments={"action": action, "request": "subtitleEnabled"},
+            raw_user_text="subtitles", session_manager=action_env.managers, return_result=True,
+        )
+        assert result["status"] == status and not result["acted"]

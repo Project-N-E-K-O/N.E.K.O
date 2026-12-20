@@ -20,6 +20,7 @@ from typing import Literal
 
 from main_logic.media_session import Cue, Evidence, MediaSession, Playback, PlayedRows
 from main_logic.role_runtime import resources
+from main_logic.role_runtime.actions import user_input_idle
 from main_logic.role_runtime.sessions import cancel_on_change
 
 from .caption_text import (
@@ -362,29 +363,14 @@ class CaptionActivity:
         try:
             # Same local playback, goodbye, takeover and reply gate as plugin
             # results. The adapter separately verifies current control + grant.
-            active = getattr(manager, "_independent_asr_user_turn_active", None)
-            route = getattr(manager, "_asr_route_mode", None)
-            if route == "native":
-                # Local onset precedes server VAD. Unlike a hot swap, a later
-                # caption need not wait for a model reply to an empty utterance.
-                session = self._session
-                local_open = (
-                    getattr(session, "_voice_handoff_input_open", False)
-                    and getattr(session, "_voice_handoff_input_generation", None)
-                    == getattr(session, "_connection_generation", None)
-                )
-                if (
-                    local_open or getattr(session, "_audio_in_buffer", False)
-                    or getattr(getattr(session, "_response_arbiter", None), "is_busy", False)
-                ):
-                    return False
-            if route == "independent" and not callable(active):
+            if self._session is None or manager.session is not self._session:
+                return False
+            if (getattr(manager, "_asr_route_mode", None) == "native"
+                    and getattr(getattr(self._session, "_response_arbiter", None), "is_busy", False)):
                 return False
             return (
-                self._session is not None and manager.session is self._session
-                and self._authorised() is True and manager._can_release_proactive() is True
-                and not getattr(self._session, "_client_vad_active", False)
-                and not (callable(active) and active())
+                user_input_idle(manager) and self._authorised() is True
+                and manager._can_release_proactive() is True
             )
         except Exception:
             return False

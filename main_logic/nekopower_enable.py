@@ -43,6 +43,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from config.prompts.prompts_nekopower_enable import NEKOPOWER_NAME
 from config.prompts.prompts_sys import _loc
 from config.ws_events import WsEventType
+from main_logic.role_runtime import actions
 
 _ENABLE_CARD_TITLE_KEY = "agent.ask.enableNekoPowerTitle"
 _ENABLE_CARD_QUESTION_KEY = "agent.ask.enableNekoPowerQuestion"
@@ -75,6 +76,8 @@ class _Card:
     title_key: str
     question: Dict[str, Any]
     at: float
+    manager: object | None
+    ticket: actions.Ticket | None
 
 
 @dataclass
@@ -82,6 +85,7 @@ class _State:
     refusals: int = 0
     cooldown_until: float = 0.0
     card: Optional[_Card] = None
+    revision: int = 0
 
 
 _states: Dict[str, _State] = {}
@@ -123,19 +127,54 @@ def cooldown_minutes_left(lanlan_name: str, *, now: Optional[float] = None) -> i
     return max(1, int(-(-left // 60)))
 
 
+def _waiting(lanlan_name: str) -> _Card | None:
+    state = _state(lanlan_name)
+    card = state.card
+    if card and card.ticket and not card.ticket.current():
+        state.card = None
+    return state.card
+
+
+def revision(lanlan_name: str) -> int:
+    return _state(lanlan_name).revision
+
+
+def supersede(lanlan_name: str | None = None) -> list[tuple[str, str]]:
+    """Invalidate even a yes whose card is already closing on the page.
+
+    The agent process has one master switch. Local flag sync affects only its
+    own manager. Neither counts as a refusal or resets a character's cooldown.
+    """
+    closed = []
+    for name, state in _states.items():
+        if lanlan_name is None or name == lanlan_name:
+            state.revision += 1
+            if state.card:
+                closed.append((name, state.card.question_id))
+                state.card = None
+    return closed
+
+
 def waiting_card(lanlan_name: str) -> Optional[str]:
     """The question id of the card that waits for the user, if one does."""
-    card = _state(lanlan_name).card
+    card = _waiting(lanlan_name)
     return card.question_id if card else None
 
 
-def ask(lanlan_name: str, *, lang: str, name: str, now: Optional[float] = None) -> Tuple[str, Optional[str]]:
-    """Put up a card unless the rules say no: ``(ASKED, question_id)``, ``(WAITING, None)`` or ``(COOLING_DOWN, None)``."""
+def ask(
+    lanlan_name: str, *, lang: str, name: str, now: Optional[float] = None, manager=None,
+) -> Tuple[str, Optional[str]]:
+    """Offer at most one card to the current session, without enabling anything."""
     if cooling_down(lanlan_name, now=now):
         return COOLING_DOWN, None
     state = _state(lanlan_name)
-    if state.card is not None:
+    card = _waiting(lanlan_name)
+    if card and (card.manager is None or card.manager is manager):
         return WAITING, None
+    ticket = actions.capture(manager, "enable_nekopower", scope="session") if manager is not None else None
+    if ticket and not ticket.allowed():
+        return STALE, None
+    state.revision += 1
     del lang
     question_id = "enable-" + uuid.uuid4().hex[:12]
     safe_name = name or ""
@@ -152,6 +191,8 @@ def ask(lanlan_name: str, *, lang: str, name: str, now: Optional[float] = None) 
             "question_params": {"name": safe_name},
         },
         at=_now(now),
+        manager=manager,
+        ticket=ticket,
     )
     return ASKED, question_id
 
@@ -163,13 +204,18 @@ def answer(
     choice: str = "",
     text: str = "",
     now: Optional[float] = None,
+    manager=None,
 ) -> str:
     """Take the user's answer to the card ``question_id``: ACCEPTED, DECLINED, WORDS or STALE.
 
     The id must be the card's own: an answer that names no card answers none.
     """
     state = _state(lanlan_name)
-    if state.card is None or question_id != state.card.question_id:
+    card = _waiting(lanlan_name)
+    if not card or question_id != card.question_id or (card.manager is not None and card.manager is not manager):
+        return STALE
+    if _now(now) >= card.at + CARD_SECONDS:
+        state.card = None
         return STALE
     if choice == "yes":
         outcome = ACCEPTED
@@ -188,6 +234,12 @@ def answer(
     return outcome
 
 
+def confirmation_ticket(lanlan_name: str, question_id: str) -> actions.Ticket | None:
+    """Hold the original ticket across the await that removes a clicked card."""
+    card = _waiting(lanlan_name)
+    return card.ticket if card and card.question_id == question_id else None
+
+
 def withdraw(lanlan_name: str, question_id: Optional[str] = None) -> Optional[str]:
     """Take the card down (it expired, or NekoPower came on otherwise); its question id, if one was up."""
     state = _state(lanlan_name)
@@ -200,7 +252,7 @@ def withdraw(lanlan_name: str, question_id: Optional[str] = None) -> Optional[st
 
 def card_frame(lanlan_name: str) -> Optional[Dict[str, Any]]:
     """The ``nekopower_question`` frame that shows the waiting card on the page."""
-    card = _state(lanlan_name).card
+    card = _waiting(lanlan_name)
     if card is None:
         return None
     return WsEventType.NEKOPOWER_QUESTION.frame(
@@ -230,7 +282,7 @@ def waiting_rows() -> List[Dict[str, Any]]:
     """The cards that wait, as ``/api/agent/questions`` lists questions."""
     rows = []
     for lanlan_name, state in _states.items():
-        if state.card is None:
+        if _waiting(lanlan_name) is None:
             continue
         rows.append({
             "task_id": task_id_for(lanlan_name),

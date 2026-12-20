@@ -1,11 +1,14 @@
 """Public typed work commands, with a synthetic clock and originals."""
 
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from main_logic.hobby_ledger import HobbyLedger
-from main_logic.role_runtime import goal_pair, install_stage
+from main_logic.role_runtime import action_confirm, goal_pair, install_stage
+from tests.unit.test_installed_stage import answer_stage_offer
 from tests.unit.test_installed_life import desk  # noqa: F401
 from tests.unit.test_installed_work import _say
 
@@ -34,13 +37,17 @@ def test_only_whole_comparisons(ask, follow):
 
 
 @pytest.mark.asyncio
-async def test_adopt_both_compare_at_rest_and_cancel(desk):
+async def test_adopt_both_compare_at_rest_and_cancel(desk, monkeypatch):
     open_role, _, now, _ = desk
     owner, life = open_role()
+    owner.manager.session = object()
+    owner.manager.websocket = SimpleNamespace(send_json=AsyncMock())
+    monkeypatch.setattr(action_confirm, "is_remote_backend_deployment", lambda: False)
     install_stage.install(owner)
 
     async def ask(text):
         read = _say(owner, text)
+        await answer_stage_offer(owner)
         await owner.component("stage").settle()
         await life.settle()
         return json.loads(read())["role_observation"]

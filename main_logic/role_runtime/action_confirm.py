@@ -1,0 +1,192 @@
+"""One local, short-lived confirmation for a role action. No model or agent task."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
+from uuid import uuid4
+from weakref import WeakValueDictionary
+
+from main_logic.activity.system_signals import is_remote_backend_deployment
+
+from .actions import capture
+
+_PREFIX = "role-action:"
+CARD_SECONDS = 60.0
+
+
+def is_task_id(value: object) -> bool:
+    return isinstance(value, str) and value.startswith(_PREFIX)
+
+
+class _Inbox:
+    """Role lifecycle hooks withdraw only the original question."""
+
+    pending = None
+    revision = -1
+
+    def interrupt(self):
+        card, self.pending = self.pending, None
+        if card is not None:
+            card.ticket.finish("withdrawn")
+            card.close()
+            if not card.delivered:
+                card.job.cancel()
+
+    revoke = interrupt
+
+    def session_ended(self, session):
+        if self.pending is not None and self.pending.session is session:
+            self.interrupt()
+
+
+class _Question:
+    def __init__(self, owner, question, callback, current):
+        self.manager = manager = owner.manager
+        self.ticket = capture(manager, "confirmation")
+        self.name = manager.lanlan_name
+        self.language = getattr(manager, "user_language", None)
+        self.controller = manager.websocket
+        self.session = manager.session
+        self.task_id = _PREFIX + uuid4().hex
+        self.id = uuid4().hex
+        self.question = question
+        self.callback = callback
+        self.current = current
+        self.deadline = asyncio.get_running_loop().time() + CARD_SECONDS
+        self.closed = asyncio.Event()
+        self.delivered = False
+
+    def same_target(self) -> bool:
+        mgr = self.manager
+        try:
+            return (
+                self.ticket.current() and not is_remote_backend_deployment()
+                and getattr(mgr, "websocket", None) is self.controller
+                and getattr(mgr, "session", None) is self.session and mgr.lanlan_name == self.name
+                and getattr(mgr, "user_language", None) == self.language
+                and self.current() is True
+            )
+        except Exception:
+            return False
+
+    def frame(self, *, closed=False):
+        return {
+            "type": "nekopower_question", "task_id": self.task_id, "question_id": self.id,
+            "title": self.name, "lanlan_name": self.name,
+            "question": None if closed else {
+                "id": self.id, "kind": "confirmation", "title_key": "common.confirm",
+                "question": self.question,
+            },
+        }
+
+    def close(self):
+        _open.pop(self.task_id, None)
+        self.closed.set()
+
+    async def display(self, inbox, on_unavailable):
+        try:
+            if not self.same_target():
+                return
+            async with asyncio.timeout_at(self.deadline):
+                await self.controller.send_json(self.frame())
+                if self.same_target():
+                    self.delivered = True
+                    await self.closed.wait()
+        except Exception:
+            # On initial send failure the caller may show local instructions,
+            # never execute. An interrupted or expired offer stays silent.
+            failed = not self.delivered and not self.closed.is_set()
+            self.close()
+            if (failed and on_unavailable and asyncio.get_running_loop().time() < self.deadline
+                    and self.same_target()):
+                with suppress(Exception):
+                    await on_unavailable()
+        finally:
+            self.close()
+            with suppress(Exception):
+                async with asyncio.timeout(1):
+                    await self.controller.send_json(self.frame(closed=True))
+            if inbox.pending is self:
+                inbox.pending = None
+
+
+_open: WeakValueDictionary[str, _Question] = WeakValueDictionary()
+
+
+def offer(
+    owner, question: str, callback: Callable[[], Awaitable[bool]], *, current: Callable[[], bool],
+    on_unavailable: Callable[[], Awaitable[None]] | None = None,
+) -> bool:
+    """Queue a localized question without waiting on the input path.
+
+    Bind the exact operation and arguments in callback. The domain checks its
+    target in current(), rechecks after any await before committing, and owns
+    the execution receipt. True here means queued, never applied.
+    """
+    if (not owner.current() or not isinstance(question, str) or not question.strip()
+            or len(question) > 512 or getattr(owner.manager, "websocket", None) is None
+            or getattr(owner.manager, "session", None) is None):
+        return False
+    card = _Question(owner, question, callback, current)
+    if card.ticket.owner is not owner or not card.same_target():
+        return False
+    inbox = owner.component("action_confirmation") or owner.attach("action_confirmation", _Inbox())
+    if inbox.revision >= owner.input_revision:
+        return False
+    inbox.interrupt()
+    inbox.pending, inbox.revision = card, owner.input_revision
+    _open[card.task_id] = card
+    card.job = asyncio.create_task(card.display(inbox, on_unavailable))
+    return True
+
+
+def _pending(card: _Question) -> bool:
+    return (not card.closed.is_set() and card.job.get_loop().time() < card.deadline
+            and card.same_target())
+
+
+def pending(owner) -> bool:
+    """Is the original question still awaiting an answer on this turn?"""
+    inbox = owner.component("action_confirmation")
+    card = inbox.pending if inbox else None
+    return card is not None and _pending(card)
+
+
+def _waiting(card: _Question, managers) -> bool:
+    if not isinstance(managers, Mapping) or managers.get(card.name) is not card.manager or not _pending(card):
+        card.close()
+        return False
+    return not card.closed.is_set()
+
+
+def waiting_rows(managers) -> list[dict]:
+    # Include a frame still being written. Otherwise reconnect sync closes a
+    # question already visible to the page before its write completes.
+    return [card.frame() for card in list(_open.values()) if _waiting(card, managers)]
+
+
+async def answer(task_id: str, payload: dict, managers) -> str:
+    """Take the exact click once. No request text, arguments or retargeting."""
+    card = _open.get(task_id)
+    if card is None or payload.get("question_id") != card.id or not _waiting(card, managers):
+        return "not_taken"
+    if not card.delivered:
+        return "approval_conflict"
+    card.close()
+    choice = payload.get("choice")
+    if (payload.keys() - {"question_id", "choice", "text", "note"}
+            or any(payload.get(key, "") != "" for key in ("text", "note"))
+            or choice not in ("yes", "no")):
+        return "not_taken"
+    if choice == "no":
+        return "declined"
+    await card.job
+    if managers.get(card.name) is not card.manager or not card.same_target():
+        return "not_taken"
+    try:
+        return "applied" if await card.callback() is True else "not_taken"
+    except Exception:
+        # An exception can follow a write. Never claim success or retry.
+        return "unknown"
