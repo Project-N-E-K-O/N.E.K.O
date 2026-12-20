@@ -11,7 +11,8 @@ type Pointer = SessionIds & { chat_surface_mode?: ChatSurfaceMode };
 type Receipt = SessionIds & {
     revision: number; end_receipt_id: string; archive_request_id: string;
     // 这场演绎自己的角色：选剧页按它核对回执，而不是按页面当前的选角。
-    character_id?: string;
+    // 必填：任何一个生产点漏填，都会让回执在选角切走后被当成别的角色的。
+    character_id: string;
 };
 type TokenUsage = {
     input_tokens: number;
@@ -1872,7 +1873,8 @@ export function init(): void {
         if (snapshot.end_receipt_id) state.pendingEnd = {
             story_id: state.storyId, session_id: state.sessionId,
             revision: snapshot.end_receipt_revision != null ? snapshot.end_receipt_revision : state.revision,
-            end_receipt_id: snapshot.end_receipt_id, archive_request_id: snapshot.archive_request_id || ''
+            end_receipt_id: snapshot.end_receipt_id, archive_request_id: snapshot.archive_request_id || '',
+            character_id: String((snapshot.session && snapshot.session.character_id) || '')
         };
         state.active = true;
         rememberPointer();
@@ -2159,7 +2161,8 @@ export function init(): void {
                     state.pendingEnd = {
                         story_id: state.storyId, session_id: state.sessionId,
                         revision: refreshed.end_receipt_revision != null ? refreshed.end_receipt_revision : state.revision,
-                        end_receipt_id: refreshed.end_receipt_id, archive_request_id: refreshed.archive_request_id || ''
+                        end_receipt_id: refreshed.end_receipt_id, archive_request_id: refreshed.archive_request_id || '',
+                        character_id: String((refreshed.session && refreshed.session.character_id) || '')
                     };
                 }
                 state.errorMessage = state.sessionStatus === 'ended'
@@ -2182,7 +2185,8 @@ export function init(): void {
             session_id: state.sessionId,
             revision: result.end_receipt_revision != null ? result.end_receipt_revision : state.revision,
             end_receipt_id: result.end_receipt_id,
-            archive_request_id: result.archive_request_id || ''
+            archive_request_id: result.archive_request_id || '',
+            character_id: String((result.session && result.session.character_id) || '')
         };
         if (state.endInFlight) {
             // 玩家已确认结束：先行提交的回合只更新权威历史，不再开始播放；结束流程会按新 revision 收尾。

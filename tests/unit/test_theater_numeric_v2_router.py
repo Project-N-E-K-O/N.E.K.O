@@ -5601,6 +5601,41 @@ def test_numeric_public_archive_stage_can_commit_or_discard(tmp_path):
     assert not store._staged_archive_path(receipt["receipt_id"]).exists()
 
 
+def test_public_archive_backfill_tolerates_a_retention_marker_failure(tmp_path, monkeypatch):
+    """Retention cleanup runs after the archive is written, so its failure must not fail a restart backfill."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_backfill_retention",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+    session = SimpleNamespace(
+        story_package_id="story_backfill_retention",
+        session_id="session_backfill_retention",
+        revision=3,
+        catgirl_binding=binding,
+        opening_performance={"performance": "开场。"},
+        performance_history=(),
+    )
+
+    def failing_prune(self, **_kwargs):
+        raise OSError("retention directory unavailable")
+
+    def failing_marker(self, **_kwargs):
+        raise OSError("retention directory read-only")
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "prune_public_archives", failing_prune)
+    monkeypatch.setattr(NumericV2ArchiveStore, "_mark_retention_pending", failing_marker)
+
+    # The archive itself is written; only the maintenance cleanup fails, so the caller must still succeed.
+    result = store.write_public_archive(title="补建", session=session, ending=None)
+
+    assert store._public_archive_path(session.session_id).is_file()
+    assert store._read(store._public_archive_path(session.session_id))["revision"] == 3
+    assert getattr(result, "scan_complete", True) is False
+
+
 def test_unrelated_corrupt_archive_does_not_block_successor_receipt_creation(tmp_path):
     """Retention cleanup retries separately, so an unreadable unrelated archive cannot block saving later revisions."""
 

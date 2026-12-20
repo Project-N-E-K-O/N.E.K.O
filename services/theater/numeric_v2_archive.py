@@ -1074,11 +1074,28 @@ class NumericV2ArchiveStore:
             "pinned": previous.get("pinned") is True,
         })
         self._write(archive_path, archive)
-        return self._prune_public_archives_with_retry(
-            story_id=str(session.story_package_id),
-            character_id=str(session.catgirl_binding.get("character_id") or ""),
-            legacy_catgirl_name=str(session.catgirl_binding.get("catgirl_name") or ""),
-        )
+        try:
+            return self._prune_public_archives_with_retry(
+                story_id=str(session.story_package_id),
+                character_id=str(session.catgirl_binding.get("character_id") or ""),
+                legacy_catgirl_name=str(session.catgirl_binding.get("catgirl_name") or ""),
+            )
+        except (NumericV2ArchiveError, OSError):
+            # 公开档已经落盘并生效：保留清理只是这次写入的维护副作用，写不了重试标记时不得让
+            # 旧格式回执的重新开始失败（调用方会在替换会话前把它当成整体失败返回 400）。
+            # 先补记重试标记，下一次任意清理（发布、收藏、重启保留清理）再补做。
+            logger.warning("Numeric v2 cannot finish retention after writing a public archive", exc_info=True)
+            character_id = str(session.catgirl_binding.get("character_id") or "")
+            if character_id:
+                try:
+                    self._mark_retention_pending(
+                        story_id=str(session.story_package_id),
+                        character_id=character_id,
+                        legacy_catgirl_name=str(session.catgirl_binding.get("catgirl_name") or ""),
+                    )
+                except (NumericV2ArchiveError, OSError):
+                    pass
+            return _PruneResult(0, scan_complete=False)
 
     def stage_public_archive(
         self,
