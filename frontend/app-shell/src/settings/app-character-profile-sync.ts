@@ -209,145 +209,285 @@ export function init(): void {
         var close = document.createElement('button'); close.textContent = text('close'); close.type = 'button';
         close.className = 'chat-sync-button nk-btn nk-btn--ghost';
         close.addEventListener('click', function () { panel.close(); }); actions.appendChild(close);
-        try {
-            var roles = await api<CloudRolesResponse>('/cloud/characters');
-            state.textContent = roles.characters.length ? '' : text('cloudEmpty');
-            // Requests may complete after the user replaces the preview.
-            let previewRequest = 0;
-            let refreshPreview: (uid: string) => void;
-            roles.characters.forEach(function (role) {
-                let importing = false;
-                let imported = false;
-                let deleting = false;
-                let removed = false;
-                let loading = false;
-                var choose = document.createElement('button'); choose.type = 'button';
-                choose.textContent = role.locallyDeleted ? text('cloudRoleLocallyDeleted', {name: role.displayName}) : role.displayName;
-                choose.className = 'chat-sync-button nk-btn nk-btn--secondary';
-                choose.addEventListener('click', async function () {
-                    if (loading || deleting || removed || dialog !== panel) return;
-                    const request = ++previewRequest;
-                    loading = true;
-                    choose.disabled = true;
-                    try {
-                        var head = await api<CloudRevision>('/cloud/characters/' + role.characterSyncId + '/profile');
-                        // A closed dialog cannot issue a late import or delete request.
-                        if (dialog !== panel || removed || request !== previewRequest) return;
-                        var old = panel.querySelector('[data-profile-preview]'); if (old) old.remove();
-                        var section = document.createElement('section'); section.dataset.profilePreview = 'true'; panel.insertBefore(section, actions);
-                        let localDeletedHint: HTMLParagraphElement | undefined;
-                        if (role.locallyDeleted) {
-                            localDeletedHint = document.createElement('p');
-                            localDeletedHint.className = 'chat-sync-status';
-                            localDeletedHint.textContent = text('cloudLocallyDeletedHint');
-                            section.appendChild(localDeletedHint);
+        let recoverButton: HTMLButtonElement | null = null;
+        let recoverTargetUid: string | null = null;
+        let recovering = false;
+        let listGeneration = 0;
+
+        function clearChildren(node: HTMLElement) {
+            Array.from(node.children).forEach(function (child) { child.remove(); });
+        }
+
+        function clearRecoveryAction() {
+            if (recoverButton) {
+                recoverButton.remove();
+                recoverButton = null;
+            }
+            recoverTargetUid = null;
+        }
+
+        function showRecoveryAction(targetUid?: string | null) {
+            if (dialog !== panel) return;
+            listGeneration++;
+            const oldPreview = panel.querySelector('[data-profile-preview]');
+            if (oldPreview) oldPreview.remove();
+            clearChildren(rolesList);
+            state.textContent = text('writerRecoveryRequired');
+            recoverTargetUid = targetUid || null;
+            if (recoverButton) return;
+            const recover = document.createElement('button');
+            recover.type = 'button';
+            recover.dataset.syncAction = 'recover';
+            recover.className = 'chat-sync-button nk-btn nk-btn--primary';
+            recover.textContent = text('recoverWriter');
+            recover.addEventListener('click', async function () {
+                if (recovering || dialog !== panel) return;
+                recovering = true;
+                recover.disabled = true;
+                recover.setAttribute('aria-busy', 'true');
+                state.textContent = text('working');
+                var targetUid = recoverTargetUid;
+                try {
+                    if (targetUid) {
+                        var latestStatus = await api<Status>('/status');
+                        if (dialog !== panel) return;
+                        var targetRole = latestStatus.characters.find(function (item) {
+                            return item.characterSyncId === targetUid;
+                        });
+                        if (latestStatus.writerRecoveryRequired) {
+                            targetUid = null;
+                        } else if (!targetRole || !targetRole.binding || !targetRole.binding.writerRecoveryRequired) {
+                            clearRecoveryAction();
+                            await loadRoles();
+                            return;
                         }
-                        if (head.profile) {
-                            preview(section, head.profile);
-                        } else {
-                            var emptyNote = document.createElement('p');
-                            emptyNote.className = 'chat-sync-status';
-                            emptyNote.textContent = text('cloudProfileEmpty');
-                            section.appendChild(emptyNote);
-                        }
-                        var previewActions = document.createElement('div');
-                        previewActions.className = 'chat-sync-preview-actions';
-                        section.appendChild(previewActions);
-                        let create: HTMLButtonElement | null = null;
-                        var del = document.createElement('button'); del.type = 'button';
-                        del.textContent = text('cloudDeleteRole');
-                        del.dataset.cloudAction = 'delete';
-                        del.className = 'chat-sync-button nk-btn nk-btn--danger';
-                        refreshPreview = uid => {
-                            if (uid !== role.characterSyncId) return;
-                            if (removed) { section.remove(); return; }
-                            if (!role.locallyDeleted) localDeletedHint?.remove();
-                            del.disabled = deleting || importing || Boolean(role.boundLocally);
-                            if (create) create.disabled = deleting || importing || imported;
-                        };
-                        if (head.profile) {
-                            create = document.createElement('button'); create.type = 'button'; create.textContent = text('cloudCreate');
-                            create.className = 'chat-sync-button nk-btn nk-btn--primary';
-                            create.addEventListener('click', async function () {
-                                if (dialog !== panel || removed || deleting || importing || imported || !create) return;
-                                importing = true;
+                    }
+                    var path = targetUid
+                        ? '/characters/' + targetUid + '/recovery/preview'
+                        : '/recovery/preview';
+                    await api(path, undefined, 'POST');
+                    if (dialog !== panel) return;
+                    clearRecoveryAction();
+                    await loadRoles();
+                } catch (error) {
+                    if (dialog === panel) {
+                        state.textContent = window.nekoChatSync && typeof window.nekoChatSync.describeError === 'function'
+                            ? window.nekoChatSync.describeError(error) : text('profileSaveFailed');
+                    }
+                } finally {
+                    recovering = false;
+                    if (recoverButton === recover) {
+                        recover.disabled = false;
+                        recover.setAttribute('aria-busy', 'false');
+                    }
+                }
+            });
+            recoverButton = recover;
+            actions.appendChild(recover);
+        }
+
+        async function loadRoles() {
+            const currentList = ++listGeneration;
+            clearRecoveryAction();
+            const oldPreview = panel.querySelector('[data-profile-preview]');
+            if (oldPreview) oldPreview.remove();
+            clearChildren(rolesList);
+            state.textContent = text('working');
+            try {
+                var roles = await api<CloudRolesResponse>('/cloud/characters');
+                if (dialog !== panel || currentList !== listGeneration) return;
+                state.textContent = roles.characters.length ? '' : text('cloudEmpty');
+                // Requests may complete after the user replaces the preview.
+                let previewRequest = 0;
+                let refreshPreview: (uid: string) => void;
+                roles.characters.forEach(function (role) {
+                    let importing = false;
+                    let imported = false;
+                    let deleting = false;
+                    let removed = false;
+                    let loading = false;
+                    var choose = document.createElement('button'); choose.type = 'button';
+                    choose.textContent = role.locallyDeleted ? text('cloudRoleLocallyDeleted', {name: role.displayName}) : role.displayName;
+                    choose.className = 'chat-sync-button nk-btn nk-btn--secondary';
+                    choose.addEventListener('click', async function () {
+                        if (loading || deleting || removed || dialog !== panel || currentList !== listGeneration) return;
+                        const request = ++previewRequest;
+                        loading = true;
+                        choose.disabled = true;
+                        try {
+                            var head = await api<CloudRevision>('/cloud/characters/' + role.characterSyncId + '/profile');
+                            // A closed dialog cannot issue a late import or delete request.
+                            if (dialog !== panel || removed || request !== previewRequest || currentList !== listGeneration) return;
+                            var old = panel.querySelector('[data-profile-preview]'); if (old) old.remove();
+                            var section = document.createElement('section'); section.dataset.profilePreview = 'true'; panel.insertBefore(section, actions);
+                            let localDeletedHint: HTMLParagraphElement | undefined;
+                            if (role.locallyDeleted) {
+                                localDeletedHint = document.createElement('p');
+                                localDeletedHint.className = 'chat-sync-status';
+                                localDeletedHint.textContent = text('cloudLocallyDeletedHint');
+                                section.appendChild(localDeletedHint);
+                            }
+                            if (head.profile) {
+                                preview(section, head.profile);
+                            } else {
+                                var emptyNote = document.createElement('p');
+                                emptyNote.className = 'chat-sync-status';
+                                emptyNote.textContent = text('cloudProfileEmpty');
+                                section.appendChild(emptyNote);
+                            }
+                            var previewActions = document.createElement('div');
+                            previewActions.className = 'chat-sync-preview-actions';
+                            section.appendChild(previewActions);
+                            let create: HTMLButtonElement | null = null;
+                            var del = document.createElement('button'); del.type = 'button';
+                            del.textContent = text('cloudDeleteRole');
+                            del.dataset.cloudAction = 'delete';
+                            del.className = 'chat-sync-button nk-btn nk-btn--danger';
+                            refreshPreview = uid => {
+                                if (uid !== role.characterSyncId) return;
+                                if (removed) { section.remove(); return; }
+                                if (!role.locallyDeleted) localDeletedHint?.remove();
+                                del.disabled = deleting || importing || Boolean(role.boundLocally);
+                                if (create) create.disabled = deleting || importing || imported;
+                            };
+                            if (head.profile) {
+                                create = document.createElement('button'); create.type = 'button'; create.textContent = text('cloudCreate');
+                                create.className = 'chat-sync-button nk-btn nk-btn--primary';
+                                create.addEventListener('click', async function () {
+                                    if (dialog !== panel || removed || deleting || importing || imported || !create || currentList !== listGeneration) return;
+                                    importing = true;
+                                    refreshPreview(role.characterSyncId);
+                                    try {
+                                        var result = await api<{ existing: boolean; displayName: string }>('/cloud/characters/' + role.characterSyncId + '/import', {
+                                            revision: head.revision, profileHash: head.profileHash});
+                                        if (dialog === panel && currentList === listGeneration) {
+                                            state.textContent = text(result.existing ? 'cloudExisting' : 'cloudCreated', {name: result.displayName});
+                                            role.boundLocally = true;
+                                            role.locallyDeleted = false;
+                                            imported = true;
+                                            choose.textContent = role.displayName;
+                                            refreshPreview(role.characterSyncId);
+                                        }
+                                        // Refresh the existing local card list without selecting a role
+                                        // or invoking a conversation, even if the dialog closed mid-import.
+                                        if (typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
+                                    } catch (error) {
+                                        if (dialog !== panel || currentList !== listGeneration) return;
+                                        var importCode = (error as { message?: unknown } | null)?.message;
+                                        if (importCode === 'chat_sync_writer_recovery_required') {
+                                            let roleTarget: string | null = null;
+                                            let recoveredElsewhere = false;
+                                            let refreshLocalCards = false;
+                                            try {
+                                                var currentStatus = await api<Status>('/status');
+                                                if (dialog !== panel || currentList !== listGeneration) return;
+                                                var matchedRole = currentStatus.characters.find(function (item) {
+                                                    return item.characterSyncId === role.characterSyncId;
+                                                });
+                                                if (!currentStatus.writerRecoveryRequired) {
+                                                    if (matchedRole && matchedRole.binding && matchedRole.binding.writerRecoveryRequired) {
+                                                        roleTarget = role.characterSyncId;
+                                                        refreshLocalCards = true;
+                                                    } else {
+                                                        recoveredElsewhere = true;
+                                                        refreshLocalCards = Boolean(matchedRole);
+                                                    }
+                                                }
+                                            } catch (_) {
+                                                if (dialog !== panel || currentList !== listGeneration) return;
+                                            }
+                                            if (refreshLocalCards && typeof window.loadCharacterCards === 'function') {
+                                                await window.loadCharacterCards();
+                                                if (dialog !== panel || currentList !== listGeneration) return;
+                                            }
+                                            if (recoveredElsewhere) {
+                                                await loadRoles();
+                                                return;
+                                            }
+                                            showRecoveryAction(roleTarget);
+                                            return;
+                                        }
+                                        state.textContent = text(importCode === 'character_profile_name_conflict' ? 'cloudNameConflict' : 'profileChanged');
+                                    } finally {
+                                        importing = false;
+                                        refreshPreview(role.characterSyncId);
+                                    }
+                                });
+                                previewActions.appendChild(create);
+                            }
+                            refreshPreview(role.characterSyncId);
+                            del.addEventListener('click', async function () {
+                                if (dialog !== panel || removed || deleting || importing || role.boundLocally || currentList !== listGeneration) return;
+                                deleting = true;
+                                choose.disabled = true;
                                 refreshPreview(role.characterSyncId);
                                 try {
-                                    var result = await api<{ existing: boolean; displayName: string }>('/cloud/characters/' + role.characterSyncId + '/import', {
-                                        revision: head.revision, profileHash: head.profileHash});
-                                    state.textContent = text(result.existing ? 'cloudExisting' : 'cloudCreated', {name: result.displayName});
-                                    role.boundLocally = true;
-                                    role.locallyDeleted = false;
-                                    imported = true;
-                                    choose.textContent = role.displayName;
-                                    refreshPreview(role.characterSyncId);
-                                    // Refresh the existing local card list without
-                                    // selecting a role or invoking a conversation.
-                                    if (typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
+                                    var confirmed = await promptProfile(
+                                        text('cloudDeleteConfirmMessage', {name: role.displayName}),
+                                        true,
+                                        {titleKey: 'cloudDeleteConfirmTitle', confirmText: text('cloudDeleteConfirmAction'), danger: true}
+                                    );
+                                    if (!confirmed || dialog !== panel || currentList !== listGeneration) return;
+                                    state.textContent = text('working');
+                                    await api('/cloud/characters/' + role.characterSyncId, undefined, 'DELETE');
+                                    if (dialog !== panel || currentList !== listGeneration) return;
+                                    removed = true;
+                                    choose.remove();
+                                    state.textContent = text('cloudDeleted', {name: role.displayName});
                                 } catch (error) {
-                                    state.textContent = text((error as { message?: unknown } | null)?.message === 'character_profile_name_conflict' ? 'cloudNameConflict' : 'profileChanged');
+                                    if (dialog !== panel || currentList !== listGeneration) return;
+                                    var code = (error as { message?: unknown } | null)?.message;
+                                    if (code === 'chat_sync_writer_recovery_required') {
+                                        showRecoveryAction();
+                                        return;
+                                    }
+                                    if (code === 'chat_sync_delete_bound_forbidden') {
+                                        role.boundLocally = true;
+                                        state.textContent = text('cloudDeleteBoundForbidden');
+                                    } else if (code === 'chat_sync_login_required') {
+                                        state.textContent = text('loginRequired');
+                                    } else {
+                                        state.textContent = window.nekoChatSync && typeof window.nekoChatSync.describeError === 'function'
+                                            ? window.nekoChatSync.describeError(error) : text('cloudDeleteFailed');
+                                    }
                                 } finally {
-                                    importing = false;
+                                    deleting = false;
+                                    choose.disabled = loading || removed;
                                     refreshPreview(role.characterSyncId);
                                 }
                             });
-                            previewActions.appendChild(create);
-                        }
-                        refreshPreview(role.characterSyncId);
-                        del.addEventListener('click', async function () {
-                            if (dialog !== panel || removed || deleting || importing || role.boundLocally) return;
-                            deleting = true;
-                            choose.disabled = true;
-                            refreshPreview(role.characterSyncId);
-                            try {
-                                var confirmed = await promptProfile(
-                                    text('cloudDeleteConfirmMessage', {name: role.displayName}),
-                                    true,
-                                    {titleKey: 'cloudDeleteConfirmTitle', confirmText: text('cloudDeleteConfirmAction'), danger: true}
-                                );
-                                if (!confirmed || dialog !== panel) return;
-                                state.textContent = text('working');
-                                await api('/cloud/characters/' + role.characterSyncId, undefined, 'DELETE');
-                                if (dialog !== panel) return;
-                                removed = true;
-                                choose.remove();
-                                state.textContent = text('cloudDeleted', {name: role.displayName});
-                            } catch (error) {
-                                var code = (error as { message?: unknown } | null)?.message;
-                                if (code === 'chat_sync_delete_bound_forbidden') {
-                                    role.boundLocally = true;
-                                    state.textContent = text('cloudDeleteBoundForbidden');
-                                } else if (code === 'chat_sync_login_required') {
-                                    state.textContent = text('loginRequired');
-                                } else {
-                                    state.textContent = window.nekoChatSync && typeof window.nekoChatSync.describeError === 'function'
-                                        ? window.nekoChatSync.describeError(error) : text('cloudDeleteFailed');
-                                }
-                            } finally {
-                                deleting = false;
-                                choose.disabled = loading || removed;
-                                refreshPreview(role.characterSyncId);
+                            previewActions.appendChild(del);
+                            if (role.boundLocally) {
+                                var boundHint = document.createElement('p');
+                                boundHint.className = 'chat-sync-status';
+                                boundHint.textContent = text('cloudDeleteBoundForbidden');
+                                section.appendChild(boundHint);
                             }
-                        });
-                        previewActions.appendChild(del);
-                        if (role.boundLocally) {
-                            var boundHint = document.createElement('p');
-                            boundHint.className = 'chat-sync-status';
-                            boundHint.textContent = text('cloudDeleteBoundForbidden');
-                            section.appendChild(boundHint);
+                        } catch (error) {
+                            if (dialog === panel && !removed && !deleting && request === previewRequest && currentList === listGeneration) {
+                                if ((error as { message?: unknown } | null)?.message === 'chat_sync_writer_recovery_required') {
+                                    showRecoveryAction();
+                                } else {
+                                    state.textContent = text('profileSaveFailed');
+                                }
+                            }
+                        } finally {
+                            loading = false;
+                            choose.disabled = deleting || removed;
                         }
-                    } catch (_) {
-                        if (dialog === panel && !removed && !deleting && request === previewRequest) {
-                            state.textContent = text('profileSaveFailed');
-                        }
-                    } finally {
-                        loading = false;
-                        choose.disabled = deleting || removed;
-                    }
+                    });
+                    rolesList.appendChild(choose);
                 });
-                rolesList.appendChild(choose);
-            });
-        } catch (_) { state.textContent = text('profileSaveFailed'); }
+            } catch (error) {
+                if (dialog !== panel || currentList !== listGeneration) return;
+                if ((error as { message?: unknown } | null)?.message === 'chat_sync_writer_recovery_required') {
+                    showRecoveryAction();
+                } else {
+                    state.textContent = text('profileSaveFailed');
+                }
+            }
+        }
+        await loadRoles();
     }
     async function getSyncChoice(name: string) {
         const status = await api<Status>('/status');

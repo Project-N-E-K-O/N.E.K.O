@@ -521,3 +521,51 @@ def test_delete_cloud_character_enforces_local_access_uid_format_and_error_mappi
     conflict = client.delete(f"/api/chat-sync/cloud/characters/{UID}")
     assert conflict.status_code == 409
     assert conflict.json() == {"detail": "chat_sync_delete_bound_forbidden"}
+
+
+def test_installation_recovery_route_works_without_local_characters_and_maps_io_errors(local_client, monkeypatch):
+    """POST /api/chat-sync/recovery/preview works with zero local characters and enforces local/body gates."""
+    client, runtime = local_client
+    runtime.recover_writer_installation = AsyncMock(return_value={"deletions": {"count": 0}})
+
+    async def empty_characters():
+        return {"猫娘": {}}
+
+    monkeypatch.setattr(routes, "get_config_manager", lambda: SimpleNamespace(aload_characters=empty_characters))
+
+    # Cross-origin request is rejected with 403.
+    blocked = client.post("/api/chat-sync/recovery/preview", headers={"Origin": "https://evil.test"})
+    assert blocked.status_code == 403
+    assert blocked.headers["Cache-Control"] == "no-store"
+    runtime.recover_writer_installation.assert_not_awaited()
+
+    # Unexpected body is rejected with 422.
+    bad_body = client.post("/api/chat-sync/recovery/preview", json={"serviceUrl": "https://evil.test"})
+    assert bad_body.status_code == 422
+    runtime.recover_writer_installation.assert_not_awaited()
+
+    # Empty POST succeeds even when there are no local characters.
+    ok = client.post("/api/chat-sync/recovery/preview")
+    assert ok.status_code == 200
+    assert ok.headers["Cache-Control"] == "no-store"
+    assert ok.json() == {"deletions": {"count": 0}}
+    runtime.recover_writer_installation.assert_awaited_once_with()
+
+    # Storage errors map to 503 chat_sync_unavailable without leaking paths.
+    for exc in (OSError("private witness path"), sqlite3.OperationalError("locked db")):
+        runtime.recover_writer_installation = AsyncMock(side_effect=exc)
+        err = client.post("/api/chat-sync/recovery/preview")
+        assert err.status_code == 503
+        assert err.headers["Cache-Control"] == "no-store"
+        assert err.json() == {"detail": "chat_sync_unavailable"}
+
+
+def test_per_character_recovery_route_maps_storage_errors_to_503(local_client):
+    """Storage failures on per-character recovery map to 503 chat_sync_unavailable."""
+    client, runtime = local_client
+    for exc in (OSError("private path"), sqlite3.OperationalError("locked db")):
+        runtime.recover_writer_role = AsyncMock(side_effect=exc)
+        err = client.post(f"/api/chat-sync/characters/{UID}/recovery/preview")
+        assert err.status_code == 503
+        assert err.headers["Cache-Control"] == "no-store"
+        assert err.json() == {"detail": "chat_sync_unavailable"}

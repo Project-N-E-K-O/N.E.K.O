@@ -87,6 +87,7 @@ export function init(): void {
     let statusView: HTMLElement & { _shown?: string };
     let recoveryFooter: HTMLElement;
     var operationRunning = false;
+    var installationRecoveryRequired = false;
     var writerRecoveryRequired = false;
     var foregroundWakeRunning = false;
     let settingsEpoch = 0;
@@ -213,12 +214,17 @@ export function init(): void {
         }
     }
 
+    function canRecover() {
+        return !!(activeUid ? writerRecoveryRequired : installationRecoveryRequired);
+    }
+
     function updateControls() {
         const recover = dialog.querySelector<HTMLButtonElement>('[data-sync-action="recover"]')!;
-        recover.disabled = operationRunning || !writerRecoveryRequired || !activeUid;
+        const recoverable = canRecover();
+        recover.disabled = operationRunning || !recoverable;
         recover.setAttribute('aria-busy', String(operationRunning));
         // Nothing to recover: the action and its explanation leave with the footer.
-        recoveryFooter.hidden = !writerRecoveryRequired && !operationRunning;
+        recoveryFooter.hidden = !recoverable && !operationRunning;
     }
 
     function currentSettings(name: string, epoch: number) {
@@ -249,7 +255,8 @@ export function init(): void {
         if (activeUid !== (role ? role.characterSyncId : null)) actionError = '';
         activeUid = role ? role.characterSyncId : null;
         const binding = role && role.binding;
-        writerRecoveryRequired = !!(state.writerRecoveryRequired || (binding && binding.writerRecoveryRequired));
+        installationRecoveryRequired = !!state.writerRecoveryRequired;
+        writerRecoveryRequired = !!(installationRecoveryRequired || (binding && binding.writerRecoveryRequired));
         if (writerRecoveryRequired) recoveryNotice = '';
         const modelPanel = dialog.querySelector<HTMLElement & { _syncStatus?: string }>('[data-sync-model]');
         let modelStatus: ModelStatus = {};
@@ -377,17 +384,17 @@ export function init(): void {
     }
 
     async function recoverSync() {
-        if (operationRunning || !dialog.open || !writerRecoveryRequired || !activeUid) return;
+        if (operationRunning || !dialog.open || !canRecover()) return;
         var requestedName = characterName(), requestedUid = activeUid, epoch = settingsEpoch;
         operationRunning = true;
         actionError = ''; recoveryNotice = '';
         updateControls();
         try {
             if (!await refreshStatus() || !currentSettings(requestedName, epoch)
-                    || activeUid !== requestedUid || !writerRecoveryRequired) return;
+                    || activeUid !== requestedUid || !canRecover()) return;
             showStatus([text('working')]);
-            var path = '/characters/' + requestedUid;
-            var recovered = await api<{ deletions: { count: number } }>(path + '/recovery/preview', 'POST');
+            var path = requestedUid ? '/characters/' + requestedUid + '/recovery/preview' : '/recovery/preview';
+            var recovered = await api<{ deletions: { count: number } }>(path, 'POST');
             if (!currentSettings(requestedName, epoch) || activeUid !== requestedUid) return;
             var statusReadError = null;
             await refreshStatus(true).catch(function (error) { statusReadError = error; });
@@ -493,6 +500,8 @@ export function init(): void {
             var epoch = ++settingsEpoch;
             recoveryNotice = '';
             actionError = '';
+            installationRecoveryRequired = false;
+            writerRecoveryRequired = false;
             settingsCharacterName = name || null;
             if (!dialog) buildDialog();
             dialog.showModal();
