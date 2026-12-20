@@ -5932,6 +5932,84 @@ def test_numeric_receipt_gc_keeps_only_active_session_pointer(tmp_path):
     assert len(list(store.root.glob("session-*.json"))) == 1
 
 
+def test_numeric_receipt_gc_keeps_written_staged_archive_when_session_file_is_gone(tmp_path):
+    """Cold start must not delete a written receipt whose confirmed cold archive is only staged."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_gc_pending_publish",
+        session_id="gc_pending_publish_session",
+        revision=3,
+        catgirl_binding={
+            "character_id": "character_gc_pending",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(
+        receipt=receipt,
+        title="待发布",
+        session=session,
+        ending=None,
+    )
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    assert store.has_staged_public_archive(receipt_id)
+    assert not store._public_archive_path(session.session_id).is_file()
+
+    # The Session file is missing (crash, or a startup audit that dropped it). The written
+    # receipt still owns the only copy of the confirmed archive, so cleanup keeps the pointer,
+    # the receipt and the staged copy instead of dropping a performance already reported saved.
+    assert store.cleanup_receipts(set()) == {"receipts_removed": 0, "pointers_removed": 0}
+    assert store.load(receipt_id) is not None
+    assert store.has_staged_public_archive(receipt_id)
+    assert store.load_for_session(session.session_id) is not None
+
+    # Publishing clears the staged copy, and the next cold start then drops the orphan.
+    assert store.commit_staged_public_archive(receipt).status == "complete"
+    assert store._public_archive_path(session.session_id).is_file()
+    assert not store.has_staged_public_archive(receipt_id)
+    assert store.cleanup_receipts(set()) == {"receipts_removed": 1, "pointers_removed": 1}
+    assert store.load(receipt_id) is None
+
+
+def test_numeric_receipt_gc_keeps_staged_archive_when_the_pointer_is_lost(tmp_path):
+    """A written staged archive survives when both the Session file and its pointer are gone."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_gc_lost_pointer",
+        session_id="gc_lost_pointer_session",
+        revision=1,
+        catgirl_binding={
+            "character_id": "character_gc_lost_pointer",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(
+        receipt=receipt,
+        title="待发布",
+        session=session,
+        ending=None,
+    )
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    # A crash between the receipt write and the pointer watermark leaves no pointer behind,
+    # and the Session file itself is gone too: the receipt loop must still keep both files.
+    next(store.root.glob("session-*.json")).unlink()
+
+    assert store.cleanup_receipts(set()) == {"receipts_removed": 0, "pointers_removed": 0}
+    assert store.load(receipt_id) is not None
+    assert store.has_staged_public_archive(receipt_id)
+
+
 def test_numeric_session_survives_current_catgirl_rename(tmp_path, monkeypatch):
     """Character renaming changes display names only, preserving progress for the same character_id."""  # noqa: DOCSTRING_CJK
 
