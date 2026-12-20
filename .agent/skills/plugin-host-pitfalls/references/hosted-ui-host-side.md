@@ -76,9 +76,9 @@ uv run pytest plugin/tests/unit/server/test_plugin_ui_query_service.py -q
 
 surface 的 iframe 是 `sandbox="allow-scripts"`，没有 `allow-same-origin`，来源是不透明的。
 
-- **直接 `fetch('/runs')` 在浏览器里一定失败。** 请求带的是 `Origin: null`，而插件服务的 CORS 只放行配置的来源和 localhost，并且带凭据（`plugin/server/http_app.py`）。桌面端窗口里能不能通，取决于壳的窗口安全设置，不要依赖它。同一结论在 `.agent/skills/neko-plugin/references/hosted-ui-authoring.md` 的 What The Sandbox Does Not Have 一节也有。
+- **直接 `fetch('/runs')` 在浏览器里一定失败。** 请求带的是 `Origin: null`，而插件服务的 CORS 只放行配置的来源和 localhost，并且带凭据（`plugin/server/http_app.py`）。桌面端窗口里能不能通，取决于壳的窗口安全设置，不要依赖它。同一结论在 `.agent/skills/neko-plugin/references/hosted-ui-authoring.md` 的 What the Sandbox Blocks 一节也有。
 - **支持的路径是 `props.api.call(actionId, args)`。** 它经 `postMessage` 交给宿主页面，再打到 `POST /plugin/{id}/hosted-ui/action/{action_id}`。
-- 桥的后端（`ui_query_service.call_surface_action`）有授权门 `_resolve_authorized_action_entry_id`：只放行出现在这个 surface 的 UI context `actions` 列表里的 action。而 `actions` 列表由 `host._collect_ui_actions()` 生成，它**只收带 `@ui.action` 元数据的入口**。普通的 `@plugin_entry` 不在里面，调它得到 403 `PLUGIN_UI_ACTION_FORBIDDEN`。
+- 桥的后端（`ui_query_service.call_surface_action`）有授权门 `_resolve_authorized_action_entry_id`：只放行出现在这个 surface 的 UI context `actions` 列表里的 action。而 `actions` 列表由插件进程里的 `TenantCommandKernel.collect_ui_actions()`（`plugin/core/tenant_kernel.py`）生成，它**只收带 `@ui.action` 元数据的入口**。普通的 `@plugin_entry` 不在里面，调它得到 403 `PLUGIN_UI_ACTION_FORBIDDEN`。
 
 所以碰到「surface 想调一个普通入口」：
 
@@ -88,7 +88,7 @@ surface 的 iframe 是 `sandbox="allow-scripts"`，没有 `allow-same-origin`，
 
 ## 3. UI context 的 actions 和 provider 是解耦的
 
-`plugin/core/host.py` 的 `_handle_ui_context`：
+`plugin/core/tenant_kernel.py` 的 `TenantCommandKernel.handle_ui_context`（独立进程和共享进程共用）：
 
 - `actions` 只从 `@ui.action` 装饰器的元数据算出来，不执行插件写的任何代码。
 - 插件自己写的 `@ui.context` provider 缺失、抛错或超时，都**不能**把 `actions` 一起弄丢。这时返回 `actions` 加一个 `context_error` 字段，渲染路径把它变成一条 surface 警告。

@@ -343,63 +343,81 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
   const t = {
     en: {
       group: 'Plugin Development', overview: 'Overview',
-      agentStart: 'Build with Coding Agents',
-      journey: 'Getting Started', anatomy: 'Getting Started with Plugin Development', quick: 'Quick Start', cli: 'Publish a Plugin',
-      toml: 'Plugin Config (plugin.toml)',
-      entries: 'Entries & Parameters', router: 'Router (Code Splitting)',
-      sdk: 'Plugin Capabilities & SDK Reference', push: 'Message Delivery', migration: 'v0.9 Migration', dec: 'Decorators & Lifecycle', ex: 'Examples', adv: 'Adapters & Concurrency',
-      hosted: 'Hosted UI', themePackages: 'Theme packages', tool: 'LLM Tool Calling', best: 'Best Practices',
+      start: 'Start here', build: 'Build features', show: 'Show something', ship: 'Check and publish', reference: 'Reference',
+      agents: 'Build with an AI agent', quick: 'Quick start from source', runtime: 'How a plugin runs', rules: 'Rules and checklist',
+      entries: 'Entries and parameters', tools: 'Tools the character can call', push: 'Send messages', dialogue: 'Writing for the character',
+      tail: 'Images after a reply', storage: 'Settings, data and files', models: 'Call an AI model', permissions: 'Permissions', packages: 'Python packages',
+      hosted: 'Panels', cards: 'Chat cards', pages: 'Own web pages and services',
+      cli: 'Commands, checks and debugging', publish: 'Publish and update',
+      toml: 'plugin.toml', sdk: 'SDK', decorators: 'Lifecycle, timers and events', router: 'Split into files (PluginRouter)',
+      examples: 'Examples', adapters: 'Adapters', migration: 'Migrating older plugins', themes: 'Theme packages',
     },
     'zh-CN': {
       group: '插件开发', overview: '概览',
-      agentStart: '用 AI 零基础做插件',
-      journey: '旅程的起点', anatomy: '插件开发入门文档', quick: '快速开始', cli: '发布插件',
-      toml: '插件配置 (plugin.toml)',
-      entries: '入口与参数', router: 'Router（代码拆分）',
-      sdk: '插件能力与 SDK 参考', push: '消息推送与结果投递', migration: 'v0.9 迁移', dec: '装饰器与生命周期', ex: '示例', adv: 'Adapter 与并发编程',
-      hosted: 'Hosted UI', themePackages: '主题包（英文）', tool: 'LLM Tool Calling', best: '最佳实践',
+      start: '从这里开始', build: '做功能', show: '做界面', ship: '检查与发布', reference: '参考',
+      agents: '用 AI 零基础做插件', quick: '从源码快速开始', runtime: '插件怎么运行', rules: '规则和检查清单',
+      entries: '入口与参数', tools: '角色能调用的工具', push: '发消息', dialogue: '写给角色看的文字',
+      tail: '回复之后配图', storage: '设置、数据与文件', models: '调用 AI 模型', permissions: '权限', packages: 'Python 依赖',
+      hosted: '面板', cards: '聊天卡片', pages: '自己的网页和服务',
+      cli: '命令、检查与调试', publish: '发布和更新',
+      toml: 'plugin.toml', sdk: 'SDK', decorators: '生命周期、定时器与事件', router: '拆成多个文件（PluginRouter）',
+      examples: '示例', adapters: '适配器', migration: '迁移旧插件', themes: '主题包',
     },
     ja: {
       group: 'プラグイン開発', overview: '概要',
-      agentStart: 'AI エージェントで作る',
-      journey: 'はじめの一歩', anatomy: 'プラグイン開発入門ガイド', quick: 'クイックスタート', cli: 'プラグインを公開',
-      toml: 'プラグイン設定 (plugin.toml)',
-      entries: 'エントリーとパラメータ', router: 'Router（コード分割）',
-      sdk: 'プラグイン機能と SDK リファレンス', push: 'メッセージ配信', migration: 'v0.9 移行', dec: 'デコレーターとライフサイクル', ex: 'サンプル', adv: 'Adapter と並行処理',
-      hosted: 'Hosted UI', themePackages: 'テーマパック', tool: 'LLM ツール呼び出し', best: 'ベストプラクティス',
+      start: 'はじめに', build: '機能を作る', show: '画面を作る', ship: 'チェックと公開', reference: 'リファレンス',
+      agents: 'AI エージェントで作る', quick: 'ソースから始める', runtime: 'プラグインの動き方', rules: 'ルールとチェックリスト',
+      entries: 'エントリーとパラメーター', tools: 'キャラクターが呼べるツール', push: 'メッセージを送る', dialogue: 'キャラクターのための文章',
+      tail: '返信のあとに画像を出す', storage: '設定・データ・ファイル', models: 'AI モデルを呼ぶ', permissions: '権限', packages: 'Python パッケージ',
+      hosted: 'パネル', cards: 'チャットカード', pages: '自前のページとサービス',
+      cli: 'コマンド・チェック・デバッグ', publish: '公開と更新',
+      toml: 'plugin.toml', sdk: 'SDK', decorators: 'ライフサイクル・タイマー・イベント', router: 'ファイルを分ける（PluginRouter）',
+      examples: 'サンプル', adapters: 'アダプター', migration: '古いプラグインを移行する', themes: 'テーマパック',
     },
   }[lang]
-  const p = lang === 'en' ? '' : `/${lang}`
+  const base = `${lang === 'en' ? '' : `/${lang}`}/plugins`
+  const page = (text: string, name: string) => ({ text, link: `${base}/${name}` })
   return [
+    { text: t.group, items: [page(t.overview, '')] },
     {
-      text: t.group,
+      text: t.start,
       items: [
-        { text: t.overview, link: `${p}/plugins/` },
-        { text: t.agentStart, link: `${p}/plugins/coding-agents` },
-        {
-          text: t.journey,
-          collapsed: false,
-          items: [
-            { text: t.anatomy, link: `${p}/plugins/plugin-development` },
-            { text: t.quick, link: `${p}/plugins/quick-start` },
-            { text: t.cli, link: `${p}/plugins/cli` },
-            { text: t.toml, link: `${p}/plugins/plugin-toml` },
-            { text: t.entries, link: `${p}/plugins/entries` },
-            { text: t.router, link: `${p}/plugins/router` },
-          ],
-        },
-        { text: t.migration, link: `${p}/plugins/migration-v0.9` },
-        { text: t.sdk, link: `${p}/plugins/sdk-reference` },
-        { text: t.push, link: `${p}/plugins/push-message` },
-        { text: t.dec, link: `${p}/plugins/decorators` },
-        { text: t.tool, link: `${p}/plugins/tool-calling` },
-        ...(lang === 'ja' ? [] : [{ text: t.hosted, link: `${p}/plugins/hosted-ui` }]),
-        { text: t.themePackages, link: lang === 'ja' ? '/ja/plugins/theme-packages' : '/plugins/theme-packages' },
-        ...(lang === 'ja' ? [] : [{ text: lang === 'zh-CN' ? 'HTML 聊天卡片' : 'HTML Chat Cards', link: `${p}/plugins/chat-cards` }]),
-        ...(lang === 'en' ? [{ text: 'Workbench Python dependencies', link: '/plugins/project-python-packages' }] : []),
-        { text: t.ex, link: `${p}/plugins/examples` },
-        { text: t.adv, link: `${p}/plugins/advanced` },
-        { text: t.best, link: `${p}/plugins/best-practices` },
+        page(t.agents, 'coding-agents'),
+        page(t.quick, 'quick-start'),
+        page(t.runtime, 'runtime-model'),
+        page(t.rules, 'best-practices'),
+      ],
+    },
+    {
+      text: t.build,
+      items: [
+        page(t.entries, 'entries'),
+        page(t.tools, 'tool-calling'),
+        page(t.push, 'push-message'),
+        page(t.dialogue, 'character-dialogue'),
+        page(t.tail, 'reply-tail'),
+        page(t.storage, 'storage'),
+        page(t.models, 'models'),
+        page(t.permissions, 'permissions'),
+        page(t.packages, 'project-python-packages'),
+      ],
+    },
+    {
+      text: t.show,
+      items: [page(t.hosted, 'hosted-ui'), page(t.cards, 'chat-cards'), page(t.pages, 'static-ui')],
+    },
+    { text: t.ship, items: [page(t.cli, 'cli-reference'), page(t.publish, 'cli')] },
+    {
+      text: t.reference,
+      items: [
+        page(t.toml, 'plugin-toml'),
+        page(t.sdk, 'sdk-reference'),
+        page(t.decorators, 'decorators'),
+        page(t.router, 'router'),
+        page(t.examples, 'examples'),
+        page(t.adapters, 'advanced'),
+        page(t.migration, 'migration-v0.9'),
+        page(t.themes, 'theme-packages'),
       ],
     },
   ]
@@ -684,6 +702,14 @@ export default defineConfig({
         const slug = this.slugify!(title)
         return state.env.localeIndex === 'ko' ? slug.normalize('NFC') : slug
       },
+    },
+    config(md) {
+      // Vue evaluates {{ }} in the page, also inside inline code, where it is text to show.
+      const renderInlineCode = md.renderer.rules.code_inline!
+      md.renderer.rules.code_inline = (tokens, index, ...rest) => {
+        tokens[index].attrSet('v-pre', '')
+        return renderInlineCode(tokens, index, ...rest)
+      }
     },
   },
   sitemap: {

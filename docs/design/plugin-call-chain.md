@@ -1,6 +1,6 @@
 # 插件互调调用链与链上能力鉴权：实施计划
 
-> **文档性质：approved proposal（P0–P4 的实施计划），部分实施。** P0、P1 已随 #3780 落地（observe，只记录不拦）；P2–P4 截至 2026-12-03 都没有落地，宿主仍不拒绝任何调用。授权数据来源已从 `plugin_consents.json` 经 `plugin_permissions.json` 收敛至 `plugin_host_state.json`（`HostStateStore`），见文末「2026-12-03 状态」。其余阶段各自另开 PR，落地后在对应小节补「落地说明」。代码和测试是权威；本页和代码对不上时以代码为准。
+> **文档性质：approved proposal（P0–P4 的实施计划），部分实施。** P0、P1 已随 #3780 落地（observe，只记录不拦）；P2–P4 截至 2026-12-03 都没有落地，宿主仍不拒绝任何调用。授权数据来源已从 `plugin_consents.json` 经 `plugin_permissions.json` 收敛至 `plugin_host_state.json`（`HostStateStore`），见文末「2026-12-03 状态」。其余阶段各自另开 PR，落地后在对应小节补「落地说明」。代码和测试是权威；本页和代码对不上时以代码为准。插件作者请看 [Permissions](/plugins/permissions)。
 >
 > 设计 / 需求方：wislap（插件 SDK 负责人）。设计 v2 的判定规则、粒度、调用链、插件侧视图、Origin、开放问题的结论都是既定方向，本页只把它们落到文件和函数，不重新讨论。
 >
@@ -120,7 +120,7 @@ Origin 只存指针，不存原文；`speaker` 字段预留为 `None`。Origin �
 
 新模块 `plugin/core/capability_policy.py`（宿主和 SDK 共用，不 import 服务端代码）：
 
-```python
+```text
 def decide(capability: str, chain: tuple[str, ...], granted: Callable[[str], frozenset[str]]) -> Decision
 ```
 
@@ -357,7 +357,7 @@ P2 起如果 SDK 预检的拒绝原因要在界面显示、P3 的待确认通知
 
 **已落地：**
 
-- **授权存储已收敛至 `plugin_host_state.json`（`HostStateStore`）。** #3937 曾新增 `plugin_permissions.json`（`plugin/server/infrastructure/plugin_permissions.py`，`PluginPermissionStore`）并只读导入旧 `plugin_consents.json` 里的决定；现授权存储进一步收敛为统一的 `plugin_host_state.json`（`HostStateStore`，首次加载时由 `legacy_host_state_import` 一次性导入旧 `plugin_permissions.json` / `plugin_consents.json` 并归档，`PluginPermissionStore` 投影读写 `HostStateStore` 并在损坏时进入 `corrupt_locked` fail-closed）。#4074 起，判定入口 `capability_gate.granted_capabilities` 改读这份存储解析后的状态（`permission_service.resolved_states`，和下发给插件进程的是同一份），只有 `granted` 状态算数；读失败时用该插件上次读到的记录、审计标 `consent_unavailable`，5 秒退避不变。consent 弹窗的确认、拒绝、撤销也只写新存储，不再写 `plugin_consents.json` 或 `plugin_permissions.json`。所以 2.6、3.3 和英文摘要里「按 `plugin_consents.json` 的 `approved_capabilities` 判定」已不是现状；`_call_chain.rights` 也按新存储计算。
+- **授权存储已收敛至 `plugin_host_state.json`（`HostStateStore`）。** #3937 曾新增 `plugin_permissions.json`（`plugin/server/infrastructure/plugin_permissions.py`，`PluginPermissionStore`）并只读导入旧 `plugin_consents.json` 里的决定；现授权存储进一步收敛为统一的 `plugin_host_state.json`（`HostStateStore`，首次加载时由 `legacy_host_state_import` 一次性导入旧 `plugin_permissions.json` / `plugin_consents.json` 并归档，`PluginPermissionStore` 投影读写 `HostStateStore` 并在损坏时进入 `corrupt_locked` fail-closed）。#4074 起，判定入口 `capability_gate.granted_capabilities` 改读这份存储解析后的状态（`permission_service.resolved_states`，和下发给插件进程的是同一份），只有 `granted` 状态算数；读失败时用该插件上次读到的记录、审计标 `consent_unavailable`，5 秒退避不变。consent 弹窗的确认、拒绝、撤销也只写新存储，不再写 `plugin_consents.json` 或 `plugin_permissions.json`。所以 2.6、3.3 里「按 `plugin_consents.json` 的 `approved_capabilities` 判定」已不是现状；`_call_chain.rights` 也按新存储计算。
 - **安装来源变化时授权作废。** #3937 的存储按安装来源绑定，插件换了安装来源（例如从别的来源重新安装）就丢弃授权；#4074 用 `KEPT_ON_SOURCE_CHANGE` 统一规则：之前的批准作废，整插件的拒绝保留，判定入口、`ctx.permissions`、consent 弹窗和自启动都按这条走。
 - **插件可以直接读自己的授权。** #3961 把授权状态推给插件进程，插件用 `ctx.permissions.get` / `on_change` 读取和监听。它和 3.7 的 `ctx.call_chain` 是两套视图，后者只描述当前调用链。
 - **插件可在 `plugin.toml` 声明权限。** #3940 加了 `[permissions]` 表（`plugin/sdk/shared/permissions/declarations.py`），`neko-plugin check -r` 把声明和代码扫描结果对照。
@@ -371,4 +371,10 @@ P2 起如果 SDK 预检的拒绝原因要在界面显示、P3 的待确认通知
 
 ---
 
-**English summary.** This is the implementation plan for host-maintained call chains between plugins, capability checks along the chain, and an audit trail. When plugin B calls plugin A and A then reads memory, reads conversations or pushes a message, the host decides using its own registry (keyed by the connection-bound plugin id and the host-generated delivery id), never the plugin-supplied `_ctx` or `_rpc_*` fields: the use is allowed only if every plugin on the chain has that capability approved in `plugin_consents.json`. P0 pins context-propagation invariants with tests. P1 adds the registry, a read-only `ctx.call_chain` view, a ring buffer plus rolling JSONL audit, the shared decision function in observe mode (records `would_deny`, blocks nothing), the `PLUGIN_CAPABILITY_POLICY` switch (`off | observe | enforce`, recommended default `observe`), the `CAPABILITY_NOT_GRANTED` code (defined only), and a loopback-only read endpoint. P2 enforces anti-laundering, P3 enforces self-checks after runtime-observed capabilities join the consent flow, and P4 covers capabilities the host does not mediate. This does not defend against malicious plugins.
+**English summary.** This is the implementation plan for host-maintained call chains between plugins, permission checks along the chain, and an audit trail. Plugin authors read [Permissions](/plugins/permissions) and the [SDK reference](/plugins/sdk-reference) instead. When plugin B calls plugin A and A then reads memory, reads conversations or pushes a message, the host decides from its own registry (keyed by the connection-bound plugin id and the host-generated delivery id), never from the plugin-supplied `_ctx` or `_rpc_*` fields: the use is allowed only if the user granted that permission to every plugin on the chain. Grants are read from `plugin_host_state.json` (`HostStateStore`).
+
+- **Implemented:** P0 (tests that pin how the context travels) and P1 (the registry, the read-only `ctx.call_chain` view, a ring buffer plus rolling JSONL audit, the shared decision function, and a loopback-only read endpoint). Every use is judged and recorded, and none is refused: `capability_gate.REFUSES_CALLS` is `False`. Uses of `system.*` permissions inside the plugin process are recorded in the same audit and not refused either.
+- **The switch:** `NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED` only decides whether refusals are carried out. Of this plan, none exists yet. It also switches off the refusal of the web service proxy named below. The former `NEKO_PLUGIN_CAPABILITY_POLICY` (`off`, `observe`, `enforce`) is read as a deprecated alias.
+- **Not implemented:** P2 (enforce against borrowing another plugin's permission), P3 (enforce a plugin's own missing grants) and P4 (capabilities the host does not mediate).
+
+Two refusals exist outside this plan: the messenger bridge, and the proxy for a plugin's local web service when `system.network:listen` is denied. None of this defends against malicious plugins.

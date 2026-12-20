@@ -21,6 +21,7 @@ These documents preserve design intent and implementation context. They are grou
 - [Image-generation plugin contract and task-agent media loop](./image-gen-plugin-contract) — The vendor-neutral request/result schema for optional image-generation and editing plugins, and how task-agent image artifacts are validated and shown inline in chat (#4291).
 - [LLM prompt budget](./llm-prompt-budget)
 - [Local integration branch maintenance](./local-integration-maintenance) — Current contract for `scripts/maintain_local.py`: backing up, reviewing and merging upstream changes into a personal `local/…` branch. A checkout that never carries local commits can use `scripts/dev_launcher` instead: it fast-forwards the official branch, syncs dependencies, builds the frontends and starts the backend.
+- [Plugin local HTTP service and proxy](./plugin-service-proxy) — Chinese-only implemented record. Plugin authors read [static pages and the local service](/plugins/static-ui#local-http-service).
 - [Plugin model slots](./plugin-model-slots) — Current contract for plugin-only model settings (`config/plugin_models.json`), manifest-declared usage bindings, SDK access and the Plugin API page.
 - [Python role runtime preview](./role-runtime-preview.zh-CN) — Chinese instructions for trying the optional runtime and returning to the previous chat flow.
 - [Proactive reason-code guide](./proactive-reason-code-guide.zh-CN)

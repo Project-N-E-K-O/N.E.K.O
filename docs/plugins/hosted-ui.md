@@ -1,241 +1,81 @@
-# Hosted Plugin UI with TSX
+# Hosted UI: panels and guides
 
-> This guide is maintained in English and [Simplified Chinese](/zh-CN/plugins/hosted-ui). There is no Japanese mirror yet; Japanese readers should use this page as the current source.
+Hosted UI gives your plugin its own panel (buttons, forms, tables) and guide pages inside the plugin manager. You write the logic in Python and the panel in one TSX file. There is no build step and nothing to install.
 
-If your plugin needs a visible UI in the Plugin Manager, start here.
+## Which kind of UI
 
-Hosted UI is the recommended path for new plugin panels and guide pages. You keep the backend in Python, then describe the frontend as either:
+| You want | Use |
+|----------|-----|
+| Let the user change a few settings | A [settings form](./storage#settings-form). It needs no panel |
+| Buttons, forms, tables, status | A TSX panel (this page) |
+| A read-only guide | A [Markdown guide](#markdown-guides) (this page) |
+| A small card in the chat or in the task window | [Chat cards](./chat-cards) |
+| Your own HTML page with your own JavaScript or npm libraries | A [static page](./static-ui) |
+| A web app with its own HTTP, SSE or WebSocket server | A [local HTTP service](./static-ui#local-http-service) |
 
-- **Hosted TSX** for interactive panels.
-- **Markdown** for simple read-only docs.
+## The smallest panel
 
-You do not need to build a separate frontend bundle. TSX is loaded from the plugin directory and compiled by the Plugin Manager at runtime.
+The plugin in this example has the id `quick_notes`.
 
-## Current recommendation
-
-Use Hosted UI when your plugin needs:
-
-- a settings or management panel
-- buttons that call plugin entries
-- tables, forms, filters, and status cards
-- a quickstart or guide page
-- plugin-local i18n
-
-Keep static UI only when you need a fully custom legacy page or you already have a standalone HTML/CSS/JS UI.
-
-## Choose the right surface
-
-| Need | Recommended mode |
-|------|------------------|
-| Interactive settings or management panel | Hosted TSX |
-| Tool/server dashboard | Hosted TSX |
-| Read-only guide or documentation | Markdown |
-| Fully custom legacy page | Static UI |
-
-Hosted TSX is the preferred mode for new interactive plugin UI. Static UI remains available for compatibility.
-
-## Minimal example layout
-
-```text
-plugin/plugins/my_plugin/
-  plugin.toml
-  __init__.py
-  ui/panel.tsx
-  docs/quickstart.md
-  i18n/en.json
-  i18n/zh-CN.json
-```
-
-## 1. Declare surfaces in `plugin.toml`
+**1. Declare the panel in `plugin.toml`.**
 
 ```toml
-# Default plugin metadata. Required for every plugin, not specific to Hosted UI.
-[plugin]
-id = "my_plugin"
-name = "My Plugin"
-description = "A plugin with a hosted UI"
-version = "0.1.0"
-entry = "plugin.plugins.my_plugin:MyPlugin"
-
-# Recommended when UI text should be translated. Keep "en" as the baseline.
-[plugin.i18n]
-default_locale = "en"
-locales_dir = "i18n"
-
-# Hosted UI switch. Required only when this plugin exposes surfaces.
-[plugin.ui]
-enabled = true
-
-# Interactive panel. Required when the plugin needs buttons, forms, or tables.
 [[plugin.ui.panel]]
 id = "main"
-title = "My Plugin"
-# Required: .tsx selects Hosted TSX mode.
+title = "Quick Notes"
 entry = "ui/panel.tsx"
-# Required when the panel reads Python state. Must match @ui.context(id=...).
-context = "dashboard"
-# Required for action buttons. Remove action:call for read-only panels.
-# Add config:read if the panel needs props.config.
-permissions = ["state:read", "action:call"]
-
-# Optional guide page. Use Markdown when the page is just documentation.
-[[plugin.ui.guide]]
-id = "quickstart"
-title = "Quickstart"
-# Required: .md selects Markdown mode.
-entry = "docs/quickstart.md"
-permissions = ["state:read"]
 ```
 
-### What these fields mean
-
-| Field | Meaning |
-|-------|---------|
-| `panel` / `guide` / `docs` | Where the surface appears in the Plugin Manager |
-| `id` | Surface identifier, unique within its kind |
-| `title` | Display title |
-| `entry` | File path relative to the plugin directory |
-| `context` | Python `@ui.context(id=...)` provider used by this surface |
-| `permissions` | Surface capabilities, such as `state:read`, `config:read`, and `action:call` |
-
-Mode is inferred from the entry extension:
-
-| Extension | Mode |
-|-----------|------|
-| `.tsx`, `.jsx` | `hosted-tsx` |
-| `.md`, `.mdx` | `markdown` |
-| `.html`, `.htm` | `static` |
-
-A hosted static panel may declare `file:download` to enable browser downloads in
-its iframe. The browser or Electron host determines where the file is saved.
-This permission applies to static panels in the hosted frame.
-
-## 2. Provide context and actions in Python
+**2. Give it data and an action in `__init__.py`.**
 
 ```python
-from plugin.sdk.plugin import (
-    NekoPluginBase,  # Default plugin base class.
-    neko_plugin,     # Default decorator for plugin discovery.
-    plugin_entry,    # Default backend entry, callable by the Agent and other plugins.
-    ui,              # Hosted UI decorators: context and action.
-    tr,              # Recommended: plugin-local i18n reference.
-    Ok,              # Recommended result helper for successful entries.
-)
+from typing import Annotated
+
+from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry, ui
 
 
-# Required for a normal Python plugin.
 @neko_plugin
-class MyPlugin(NekoPluginBase):
-    # Hosted UI: required when a surface needs props.state.
-    # The id must match plugin.toml: context = "dashboard".
-    @ui.context(id="dashboard")
-    async def dashboard(self):
-        # This object becomes props.state in the TSX panel.
-        return {
-            "items": [
-                {"id": "demo", "status": "ready"},
-            ],
-        }
+class QuickNotesPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.notes = []
 
-    # Hosted UI: expose this plugin entry to the current surface.
-    # Recommended: use tr(...) so the same label can be translated in i18n/*.json.
-    @ui.action(
-        label=tr("actions.refresh.label", default="Refresh"),
-        tone="primary",
-        # Recommended for state-changing actions: refresh props.state after success.
-        refresh_context=True,
-    )
-    # Required for a callable backend entry. Hosted UI calls this entry.
-    @plugin_entry(
-        id="refresh_item",
-        name=tr("entries.refresh.name", default="Refresh Item"),
-        description=tr("entries.refresh.description", default="Refresh an item."),
-        # Recommended: schema drives forms and validation hints, and is published to callers.
-        input_schema={
-            "type": "object",
-            "properties": {
-                "item_id": {
-                    "type": "string",
-                    "description": tr("fields.itemId", default="Item ID"),
-                },
-            },
-            "required": ["item_id"],
-        },
-        # Optional: result fields the model reading the result sees.
-        llm_result_fields=["message"],
-    )
-    async def refresh_item(self, item_id: str, **_):
-        return Ok({"message": f"Refreshed {item_id}"})
+    @ui.context(id="main")
+    async def panel_state(self):
+        return {"notes": self.notes}
+
+    @ui.action(label="Add note")
+    @plugin_entry(id="add_note", description="Save one short note.")
+    async def add_note(self, text: Annotated[str, "Note"], **_):
+        self.notes.append({"id": len(self.notes) + 1, "text": text})
+        return Ok({"count": len(self.notes)})
 ```
 
-This gives the UI two things:
-
-- `@ui.context(id="dashboard")` returns the `props.state` payload.
-- `@ui.action(...)` exposes a backend entry as a UI action.
-- `@plugin_entry(...)` is still the callable backend entry; the Agent and other plugins can call it too. It is not a tool of the main dialogue model: see [Choosing between `@plugin_entry` and `@llm_tool`](/plugins/tool-calling#choosing-an-entry-type).
-- `llm_result_fields` limits which result fields the model reading the result sees; see [Controlling what the AI sees](./entries#controlling-what-the-ai-sees).
-- `tr(...)` declares a plugin-local i18n key with an English default.
-- `refresh_context=True` asks the hosted UI to refresh context after the action succeeds.
-
-## 3. Build a TSX panel
+**3. Write `ui/panel.tsx`.** The file must export a default function component.
 
 ```tsx
-// Hosted UI only: import components, hooks, and types from @neko/plugin-ui.
-// Do not import npm packages from a plugin TSX file.
-import {
-  Page,
-  Card,
-  Stack,
-  Text,
-  DataTable,
-  ActionButton,
-} from "@neko/plugin-ui"
-import type { HostedAction, PluginSurfaceProps } from "@neko/plugin-ui"
+import { ActionForm, Card, DataTable, Page, Stack, Text } from "@neko/plugin-ui"
+import type { PluginSurfaceProps } from "@neko/plugin-ui"
 
-// Recommended: type the Python context payload for safer TSX.
-type Item = {
-  id: string
-  status: string
-}
+type State = { notes?: Array<{ id: number; text: string }> }
 
-type State = {
-  items?: Item[]
-}
-
-// Required: Hosted TSX must export a default function component.
 export default function Panel(props: PluginSurfaceProps<State>) {
-  // Provided by Hosted UI:
-  // - t: plugin-local translator
-  // - state: result from @ui.context(...)
-  // - actions: entries exposed by @ui.action(...)
-  const { t, state, actions } = props
-
-  // Recommended: locate actions by id instead of hardcoding labels in TSX.
-  const refresh = actions.find((action) => action.id === "refresh_item") as HostedAction | undefined
+  const { state, actions } = props
+  const addNote = actions.find((action) => action.id === "add_note")
 
   return (
-    <Page title={props.plugin.name} subtitle={t("panel.subtitle")}>
-      <Card title={t("panel.items")}>
+    <Page title={props.plugin.name}>
+      <Card title="Notes">
         <Stack>
-          {/* Recommended UI Kit component for simple tabular state. */}
           <DataTable
-            data={state.items || []}
+            data={state.notes || []}
             rowKey="id"
-            columns={[
-              { key: "id", label: t("fields.itemId") },
-              { key: "status", label: t("fields.status") },
-            ]}
+            columns={[{ key: "text", label: "Note" }]}
+            emptyText="No notes yet"
           />
-
-          {/* Recommended shortcut. It calls the entry and refreshes context when
-              the action has refresh_context=true. */}
-          {refresh ? (
-            <ActionButton action={refresh} values={{ item_id: "demo" }}>
-              {t("actions.refresh.label")}
-            </ActionButton>
-          ) : (
-            <Text>{t("panel.noActions")}</Text>
-          )}
+          {addNote
+            ? <ActionForm action={addNote} successMessage="Saved" />
+            : <Text>Turn the plugin on to add notes.</Text>}
         </Stack>
       </Card>
     </Page>
@@ -243,347 +83,396 @@ export default function Panel(props: PluginSurfaceProps<State>) {
 }
 ```
 
-Hosted TSX is compiled online. Keep imports simple:
+**4. Open it.** Run `uv run neko-plugin check quick_notes`. Turn the plugin on, or use **More > Reload** if it is already on. Then open **Plugins > Installed**, your plugin, **Panel**. If there is no **Panel**, a warning on that page says what is wrong with the manifest.
 
-- Use `@neko/plugin-ui` for components, hooks, and types.
-- Do not import npm packages from plugin TSX.
-- Keep business logic in Python; use TSX for UI state and interaction.
+How the pieces connect:
 
-## 4. Add plugin i18n files
+- The value returned by `@ui.context` is `props.state` in the panel.
+- `@ui.action` makes an entry callable from the panel. An entry without it cannot be called from there.
+- `ActionForm` draws a form from the entry's parameters, runs the entry, then loads `props.state` again.
+- While the plugin is off, `props.state` is `{}` and `props.actions` has no `add_note`. Always handle that case, as above.
+- The notes live in memory and are gone after a reload. [Storage](./storage) shows how to keep them.
+- The Agent can use the entry too. To keep an entry for the panel only, add `metadata={"agent_hidden": True}` to `@plugin_entry`. See [Which entries the Agent can see](./entries#which-entries-the-agent-can-see).
 
-`i18n/en.json`:
+A plugin with a TSX panel is never put on standby. See [Start on demand](./runtime-model#start-on-demand).
 
-```json
-{
-  "panel.subtitle": "Manage plugin items.",
-  "panel.items": "Items",
-  "panel.noActions": "No actions exposed.",
-  "actions.refresh.label": "Refresh",
-  "entries.refresh.name": "Refresh Item",
-  "entries.refresh.description": "Refresh an item.",
-  "fields.itemId": "Item ID",
-  "fields.status": "Status"
-}
-```
+## While you edit
 
-`i18n/zh-CN.json`:
+| You changed | Do this |
+|-------------|---------|
+| The panel, a file it imports, a Markdown guide, `i18n/*.json` | Leave the plugin's page and open it again. Only texts from `self.i18n.t()` need a reload |
+| Python code | **More > Reload** on the plugin's page |
+| `plugin.toml` | **More > Reload**, then open the plugin's page again. If the plugin is off, use **Installed > More > Refresh** instead |
 
-```json
-{
-  "panel.subtitle": "管理插件项目。",
-  "panel.items": "项目",
-  "panel.noActions": "没有暴露可用动作。",
-  "actions.refresh.label": "刷新",
-  "entries.refresh.name": "刷新项目",
-  "entries.refresh.description": "刷新一个项目。",
-  "fields.itemId": "项目 ID",
-  "fields.status": "状态"
-}
-```
+[Hot reload](./runtime-model#hot-reload-while-developing) covers Python files and `plugin.toml` only.
 
-Use the same keys from Python and TSX:
+An error while the panel runs is shown above the panel. A syntax or import error is shown instead of the panel, with the file, line and column. `console.log()` goes to the browser's developer console.
+
+## The manifest
+
+A surface is one `[[plugin.ui.panel]]`, `[[plugin.ui.guide]]` or `[[plugin.ui.docs]]` table. Panels open under **Panel** on the plugin's page. `guide` and `docs` surfaces are listed together under **Details > Guide**; both can be Markdown or TSX.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `entry` | required | File path inside the plugin folder. If the file does not exist, a panel is left out and a guide is shown as unavailable. The plugin's page has a warning |
+| `id` | File name without extension; `main` for `index`, `panel` and `main` | Unique among surfaces of the same kind |
+| `title` | The `id` | A text, or `{ "$i18n" = "panel.title", default = "Quick Notes" }` |
+| `mode` | From the extension: `.tsx` / `.jsx` is `hosted-tsx`, `.md` / `.mdx` is `markdown`, `.html` / `.htm` is `static` | Write `mode = "service"` for a [local HTTP service](./static-ui#local-http-service). `auto` is accepted but shows nothing |
+| `context` | The `id` | Which `@ui.context(id=...)` fills `props.state` |
+| `permissions` | See below | What the surface may do. A list you write replaces the default |
+| `open_in` | none | Accepted, but the plugin's page always shows the surface in place |
+
+`[plugin.ui] enabled = false` hides every surface you declared.
+
+| Permission | On by default for | Effect |
+|------------|-------------------|--------|
+| `state:read` | panel, guide, docs | Fills `props.state` |
+| `config:read` | panel | Fills `props.config.value` with the plugin's whole configuration, secrets included |
+| `action:call` | panel | Fills `props.actions` and allows calls to them |
+| `document:parse` | none | Allows [`api.parseDocument()`](#read-a-pdf-or-docx) |
+| `file:download` | none | Allows downloads on [static and service pages](./static-ui) |
+
+`config:write`, `logs:read` and `runs:read` are accepted but have no effect. An unknown name is ignored with a warning. These permissions are not the ones in the top-level [`[permissions]` table](./permissions).
+
+If a setting of your plugin is secret, keep it out of the panel: write `permissions = ["state:read", "action:call"]`.
+
+## Python side
+
+### `@ui.context`
 
 ```python
-# Python declarations: use tr(...) in decorators and schemas.
-tr("actions.refresh.label", default="Refresh")
-
-# Python runtime: useful for messages produced by plugin code.
-self.i18n.t("messages.done", default="Done")
+@ui.context(id="main")
+async def panel_state(self):
+    return {"notes": self.notes}
 ```
 
-`self.i18n.t(...)` does not follow the viewer's language: without `locale=` it uses the plugin `default_locale`, then its base language (for example `fr` for `fr-CA`), then `en`, then the `default` argument or key name. Text that must appear in each user's language belongs in `tr(...)` declarations (resolved by the host per user) or in TSX `props.t(...)`.
+- `id` is `"main"` if you leave it out.
+- The method takes no arguments. Put it on the plugin class: one on a `PluginRouter` is not found.
+- Return a dict, a list or a Pydantic model. A model also fills `props.stateSchema`. Any other value arrives as `{"value": ...}`.
+- It runs when the panel opens, on every refresh, and before every action the panel calls. Keep it fast and free of side effects.
+- It has about 4 seconds. If it is too slow, raises or does not exist, `props.state` is `{}`, `props.warnings` contains the code `ui_context_failed`, and actions still work.
+
+### `@ui.action`
+
+Put it above `@plugin_entry`. The entry becomes callable from every panel of the plugin that has `action:call`, and from its [chat cards](./chat-cards).
+
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `id` | The entry id | Name used in the panel |
+| `label` | The entry's `name` | Button text. Accepts `tr(...)` |
+| `tone` | `"default"` | `primary`, `success`, `warning`, `danger`, `info`, `default` |
+| `confirm` | `False` | `True`, or your own question (a text or `tr(...)`). `ActionButton` and `ActionForm` ask it before they run the entry. `api.call()` does not |
+| `refresh_context` | `True` | `ActionButton` and `ActionForm` load `props.state` again after success. `api.call()` does not |
+| `group`, `order` | `None`, `0` | `props.actions` is sorted by group, order, label |
+| `icon` | `None` | Passed to the panel as it is |
+
+## Panel props
+
+| Prop | Content |
+|------|---------|
+| `state` | The value from `@ui.context` |
+| `actions` | Entries with `@ui.action`: `id`, `entry_id`, `label`, `description`, `input_schema`, `tone`, `confirm`, `refresh_context` |
+| `api` | `call()`, `refresh()`, `parseDocument()`, `display` |
+| `t(key, params?)`, `locale`, `i18n` | [Translation](#translate-a-panel) |
+| `config` | `{ schema, value, readonly }`. Read only: change settings in Python |
+| `plugin`, `surface`, `entries` | Information about the plugin, this surface, and all entries |
+| `stateSchema` | Schema of `state` when Python returned a Pydantic model |
+| `warnings` | `[{ path, code, message }]`: problems with the manifest or the state |
+| `useLocalState` | The same hook you can import |
+| `host` | `{ origin }` of N.E.K.O |
+
+## Call Python from the panel
+
+Use `ActionButton` or `ActionForm` when they fit. They show the running state, the error and the confirmation for you. Use `props.api` for everything else:
 
 ```tsx
-// TSX runtime: use props.t(...) for visible UI text.
-props.t("panel.subtitle")
-props.t("item.count", { count: 3 })
+import { Button, Page, useToast } from "@neko/plugin-ui"
+import type { PluginSurfaceProps } from "@neko/plugin-ui"
+
+export default function Panel(props: PluginSurfaceProps) {
+  const toast = useToast()
+
+  async function addNote() {
+    try {
+      const answer = await props.api.call("add_note", { text: "Buy milk" })
+      toast.success(`${answer.result.count} notes`)
+      await props.api.refresh()
+    } catch (error) {
+      toast.error((error as Error).message)
+    }
+  }
+
+  return (
+    <Page title={props.plugin.name}>
+      <Button onClick={addNote}>Add a note</Button>
+    </Page>
+  )
+}
 ```
 
-Fallback order:
+- `api.call(actionId, args?, options?)` resolves to `{ plugin_id, action_id, result }`. `result` is the value inside your `Ok(...)`. `onResult` of `ActionButton` and `ActionForm` gets the same object.
+- `api.call()` never reloads `props.state`. Call `await props.api.refresh()` after a call that changed something.
+- Options are `timeoutMs`, `signal` (an `AbortSignal`) and `userInitiated`.
+- A call made directly in a click, submit or change handler counts as started by the user. A call after an `await` does not. If the plugin is off, a call that does not count is retried silently for about 3 seconds before it fails. Pass `{ userInitiated: true }` when the user did start it.
+- `api.display` switches the panel to focus mode or fullscreen. See [Focus and fullscreen](./static-ui#focus-and-fullscreen).
 
-1. current locale
-2. base locale, such as `zh` from `zh-CN`
-3. plugin `default_locale`
-4. the `default` argument or key name
+### Time limits
 
-Only Chinese locales fall back to `zh-CN`; non-Chinese locales do not leak Chinese text by default.
+| What | Limit | Change it with |
+|------|-------|----------------|
+| `ActionButton`, `ActionForm` | 315 seconds | Cannot be changed |
+| `api.call()` | 315 seconds | `{ timeoutMs: 600000 }` |
+| The entry itself | 300 seconds | `@plugin_entry(timeout=600)` |
+| The dialog opened by `confirm` | 2 minutes, then the action is not run | Cannot be changed |
 
-## 5. Add a Markdown guide if needed
+When a call times out or is aborted, the running `async` entry is cancelled. Until then, the button stays busy. So for work that takes minutes, start a [background task](./runtime-model#background-work), return at once, and put the progress into the value of `@ui.context`. The panel sees it after each `props.api.refresh()`. `run_update()` and `export_push()` raise an error in an entry that a panel called: [only some calls are runs](./sdk-reference#run-update).
 
-For a read-only guide, use a Markdown file:
+### When a call fails
+
+The promise rejects with an `Error` that has `message`, `code`, `status` and `details`.
+
+| `code` | `status` | Cause |
+|--------|----------|-------|
+| `PLUGIN_NOT_RUNNING` | 409 | The plugin is off |
+| `PLUGIN_UI_ACTION_FORBIDDEN` | 403 | Wrong id, no `@ui.action` on the entry, or no `action:call` |
+| `PLUGIN_UI_ACTION_FAILED` | 500 | The entry returned `Err(...)`, raised, or ran out of time |
+| `PLUGIN_UI_ACTION_NOT_FOUND` | 404 | The plugin has no entries |
+| `PLUGIN_UI_SURFACE_NOT_FOUND` | 404 | The surface is no longer in the manifest. Open the page again |
+| `PLUGIN_UI_CONTEXT_QUERY_FAILED` | 500 | The plugin did not answer |
+| none | none | `message` is `Hosted surface request timed out`, or `name` is `AbortError` after your own `signal` |
+
+What `message` contains after `PLUGIN_UI_ACTION_FAILED`:
+
+| The entry | `message` |
+|-----------|-----------|
+| raised `ValueError("Disk is full")` | `Disk is full` |
+| returned `Err(SdkError("Disk is full"))` | `Plugin 'quick_notes' entry 'add_note' execution failed: Disk is full` |
+| reached its own time limit | `Failed to execute plugin UI action` |
+
+For status 409 and 500, N.E.K.O also shows the message at the top of its window, so the user may see yours and that one. A background call to a plugin that is off shows nothing.
+
+## Components
+
+Import everything from `@neko/plugin-ui`. [index.d.ts](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/sdk/hosted-ui/index.d.ts) lists every component with its exact props. A name that is not in that file does not exist.
+
+| Purpose | Components |
+|---------|------------|
+| Page frame | `Page`, `Card`, `Section`, `Heading`, `Divider` |
+| Arrange | `Stack` (vertical), `Inline` (horizontal), `Grid`, `Columns`, `Split`, `Container`, `ScrollArea`, `Toolbar`, `ToolbarGroup` |
+| Fold and switch | `Tabs`, `Accordion`, `Steps`, `Step` |
+| Text and status | `Text`, `TextBlock`, `StatusBadge`, `StatCard`, `Progress`, `Alert`, `Tip`, `Warning`, `Tooltip`, `InlineError`, `EmptyState` |
+| Show data | `DataTable`, `List`, `KeyValue`, `JsonView`, `CodeBlock`, `LogViewer`, `Markdown` |
+| Buttons | `Button`, `ButtonGroup`, `ActionButton`, `RefreshButton` |
+| Forms | `ActionForm`, `Form`, `FormSection`, `FormActions`, `Field` |
+| Inputs | `Input`, `NumberInput`, `PasswordInput`, `Textarea`, `Select`, `RadioGroup`, `SegmentedControl`, `Switch`, `Checkbox`, `CheckboxGroup`, `Slider`, `JsonEditorLite` |
+| Files and media | `ImageUpload`, `AudioUpload`, `VideoUpload`, `ImagePreview`, `AudioPlayer`, `VideoPlayer`, `Gallery`, `FileDownload` |
+| Results of mixed types | `ArtifactRenderer`, `ArtifactCard`, `ArtifactList` |
+| Dialogs and loading | `Modal`, `ConfirmDialog`, `AsyncBlock`, `ErrorBoundary` |
+
+Plain HTML tags work too, with `className`, and with `style` given as an object.
+
+Things that surprise people:
+
+- `onChange` of an input component receives the value, not an event. `Select` always gives a string. `NumberInput` gives a number, or `""` when empty.
+- `<Input type="file">` cannot give you the file. Use a plain `<input type="file">`, or an upload component. Its `onChange` receives `{ name, mime, size, dataUrl }`.
+- Pass `action={...}` to `ActionButton`, not only `actionId`. With `actionId` alone, the button does not know the action's `label`, `tone`, `confirm` and `refresh_context`.
+- `ActionForm` builds its fields from `input_schema`: `enum` is a select, boolean a switch, array a comma-separated list, object a JSON text, anything else a text input. The label is the parameter's `title`, else its `description`, else its name.
+- `ActionForm` turns `int` and `float` input into numbers. List items always arrive as text. So does a parameter typed `int | None` or `bool | None`: convert it in Python.
+- Give each `Tabs` its own `id`. Two without one switch together.
+- `Markdown` does not parse Markdown. It only styles a block of text.
+- `FileDownload` with `href` opens the address in the user's browser. With `path` it opens a local file or folder, only inside your plugin folder or its data folder, and only in the desktop app.
+- The built-in texts of the components follow the user's language, for example the empty text of `DataTable`, the label of `RefreshButton` and the field checks of `ActionForm`. Your own `emptyText`, `label`, `title` or `successMessage` takes the place of the built-in one. The field checks cannot be replaced. The `message` of an error stays English.
+
+## Hooks
+
+| Hook | Use |
+|------|-----|
+| `useState`, `useReducer`, `useEffect`, `useMemo`, `useCallback`, `useRef` | As in React |
+| `useLayoutEffect` | Runs at the same time as `useEffect` |
+| `useLocalState(key, initial)` | State stored under a name, for example for a part that you hide and show again. It is lost when the panel is closed |
+| `useForm(initial, { validate })` | Values, errors, `field(name)`, `checkbox(name)`, `handleSubmit(onValid)` |
+| `useAsync(loader, deps)` | `{ loading, error, data, reload }` |
+| `useToast()`, `useConfirm()` | Short messages; `await confirm("Delete it?")` gives `true` or `false` |
+| `useDebounce`, `useDebouncedState` | A value that follows after a delay |
+| `useI18n` | `{ t, locale }` inside your own components |
+| `useElementSize`, `useScrollIntoView`, `useScrollToBottom`, `useClipboard` | Size, scrolling, clipboard |
+
+Extra data that you load after the panel opened:
+
+```tsx
+const tools = useAsync(() => props.api.call("list_tools"), [])
+
+if (tools.loading) return <Text>Loading...</Text>
+if (tools.error) return <InlineError title="Could not load" error={tools.error} />
+return <DataTable data={tools.data.result.tools} emptyText="No tools" />
+```
+
+Panels use a small runtime that looks like React. Function components, fragments, keyed children, controlled inputs and the hooks above work. Class components, Context, portals, Suspense and `dangerouslySetInnerHTML` do not.
+
+## Read a PDF or DOCX
+
+`api.parseDocument(file)` gives you the text of a PDF or DOCX that the user picked. The user is asked first. Add the permission to the panel:
+
+```toml
+[[plugin.ui.panel]]
+id = "main"
+entry = "ui/panel.tsx"
+permissions = ["state:read", "action:call", "document:parse"]
+```
+
+```tsx
+import { Card, Page, Text, useState, useToast } from "@neko/plugin-ui"
+import type { HostedDocumentError, PluginSurfaceProps } from "@neko/plugin-ui"
+
+export default function Panel(props: PluginSurfaceProps) {
+  const [lines, setLines] = useState<string[]>([])
+  const toast = useToast()
+
+  async function readOne(file: File) {
+    try {
+      const doc = await props.api.parseDocument(file, { timeoutMs: 120000 })
+      setLines((previous) => [...previous, `${doc.name}: ${doc.chars} characters`])
+    } catch (error) {
+      toast.error(`${file.name}: ${(error as HostedDocumentError).code || "stopped"}`)
+    }
+  }
+
+  // Start every file here, before any await, so that they share one question.
+  function onPick(event: any) {
+    const files: File[] = Array.from(event.target.files || [])
+    files.forEach((file) => { void readOne(file) })
+  }
+
+  return (
+    <Page title={props.plugin.name}>
+      <Card title="Documents">
+        <input type="file" multiple accept=".pdf,.docx" onChange={onPick} />
+        {lines.map((line, index) => <Text key={index}>{line}</Text>)}
+      </Card>
+    </Page>
+  )
+}
+```
+
+The result is `{ name, sourceType, mime, originalSize, chars, encoding, truncated, content, meta? }`. `content` is the text.
+
+| Limit | Value |
+|-------|-------|
+| File size | 16 MiB |
+| Text | 32,000 characters, then cut; `truncated` is `true` |
+| PDF pages | 40, then cut; `truncated` is `true` |
+| Files waiting or being read in one panel | 20 |
+| Time, including the question and the queue | 30 seconds, change it with `timeoutMs` |
+
+Rules:
+
+- Call it directly in a click, change or drop handler. A call from a timer or after an `await` is rejected.
+- For several files, call it once per file in the same handler. Calls within about 100 ms share one question. Do not ask with `useConfirm()` first: that allows only one call.
+- Files are read two at a time. The others wait.
+- After `document_parse_busy`, wait for the user's next click or drop. Do not retry from code.
+
+| `error.code` | Cause |
+|--------------|-------|
+| `document_parse_permission_denied` | No `document:parse`, not started by the user, the user said no, or a `confirm` dialog is open |
+| `document_parse_busy` | The question is already on screen, or 20 files are waiting |
+| `document_parse_timeout` | Time is up |
+| `document_too_large`, `unsupported_document` | Over 16 MiB; not a PDF or DOCX |
+| `invalid_pdf`, `invalid_ooxml`, `encrypted_pdf_unsupported`, `legacy_office_unsupported`, `macro_document_unsupported`, `no_readable_text`, `garbled_text`, `document_parse_failed` | The file cannot be read |
+| none | `name` is `AbortError`: your own `signal` stopped it |
+
+## Split a panel into files
+
+Import other files of your plugin with a relative path:
+
+```tsx
+import { ItemTable } from "./ItemTable"
+import type { Item } from "./types"
+```
+
+- The files can be `.tsx`, `.ts`, `.jsx`, `.js`, or a folder with an `index` file. They must be inside the plugin folder. `.ts` files cannot contain JSX.
+- Only `@neko/plugin-ui` and your own files can be imported. npm packages, CSS files, images and `import()` at run time do not work.
+- Two files must not import each other. Use `import type` when you only need a type.
+- These exports are rejected: `export namespace`, `export const { a } = obj`, `export const a = 1, b = 2`.
+- Do not name anything at the top level `require`, `exports` or `module`.
+- The limit is 512 files and 4 MiB in total, not counting the entry file.
+
+A broken rule stops the panel with a message such as `Missing hosted TSX dependency: ./ItemTable (from ui/panel.tsx:3:27)`.
+
+## Translate a panel
+
+Put one JSON file per language into `i18n/`. `en.json` is the base.
+
+```json
+{
+  "panel.title": "Quick Notes",
+  "panel.count": "{count} notes",
+  "actions.add": "Add note"
+}
+```
+
+| Where | How |
+|-------|-----|
+| TSX | `props.t("panel.count", { count: 3 })`. A fallback text: `props.t("panel.count", { defaultValue: "Notes" })` |
+| `name`, `description`, `label` and `confirm` in decorators, descriptions inside `input_schema={...}`, and the value returned by `@ui.context` | `tr("actions.add", default="Add note")`, imported from `plugin.sdk.plugin`. It does not work in `Annotated[str, tr(...)]` |
+| `plugin.toml` surface title | `title = { "$i18n" = "panel.title", default = "Quick Notes" }` |
+| Text that Python builds itself | `self.i18n.t("panel.count", locale="ja", count=3)`. Python does not know the viewer's language: without `locale=` you get the plugin's default language |
+
+A key is looked up in this order: the user's language (`pt-BR`), its base (`pt`), `zh-CN` for Chinese variants only, the plugin's default language, `en`, the fallback text, the key itself.
+
+Each file maps keys to texts in one level; nested objects are not read. A file over 512 KiB or with broken JSON is ignored. If your folder is not `i18n` or your base language is not `en`, set `locales_dir` and `default_locale` in [`[plugin.i18n]`](./plugin-toml#plugin-i18n).
+
+When the user changes the language, an open TSX panel keeps the old one until the user clicks **Apply language and reload panel**.
+
+**A whole file per language.** A panel or guide can also have translated copies next to it, named `<name>.<language>.<extension>`:
+
+| File | Who sees it |
+|------|-------------|
+| `docs/quickstart.md` | Simplified Chinese users, and everyone who has no better file |
+| `docs/quickstart.en.md` | English users, and every other language without its own file |
+| `docs/quickstart.ja.md` | Japanese users |
+
+Here the file without a language is the **Simplified Chinese** one, unlike in `i18n/`. `quickstart.zh-CN.md` is never shown to Simplified Chinese users. If you write only one file, everyone sees it.
+
+## Markdown guides
 
 ```toml
 [[plugin.ui.guide]]
 id = "quickstart"
 title = "Quickstart"
-# .md selects the simple Markdown renderer. No Python context is required
-# unless this guide needs state from @ui.context(...).
 entry = "docs/quickstart.md"
-permissions = ["state:read"]
 ```
 
-Supported Markdown features:
+The guide can use `#`, `##` and `###` headings, paragraphs, flat `-` lists, `>` quotes, fenced code blocks, inline code, and `http` / `https` links. Nested lists become flat. Everything else appears as plain text: bold, italics, numbered lists, tables, images, deeper headings, relative links, HTML.
 
-- headings
-- paragraphs
-- unordered lists
-- blockquotes
-- fenced code blocks
-- inline code
-- `http` / `https` links
+The surface title is shown above the text, so do not repeat it as a `#` heading. Each line in the file becomes its own paragraph. For anything richer, use a `.tsx` file as the guide.
 
-Not supported:
+## What the sandbox blocks
 
-- inline HTML
-- scripts
-- MDX components
+TSX panels and guides run in a closed frame without access to the N.E.K.O page.
 
-## API quick reference: `PluginSurfaceProps`
+| Does not work | Use instead |
+|---------------|-------------|
+| `localStorage`, `sessionStorage` (they raise an error) | `useLocalState` for the view, Python and [storage](./storage) for data |
+| `alert()`, `confirm()`, `prompt()`, popups | `useToast()`, `useConfirm()`, `confirm` on the action |
+| `fetch()` to N.E.K.O | `props.api` |
+| In TSX: links (`<a>`) and `window.open()` to a website | `FileDownload` with `href`. It opens the address in the user's browser |
 
-| Prop | Type | Description |
-|------|------|-------------|
-| `plugin` | `Record<string, any>` | Plugin metadata |
-| `host` | `{ origin?: string }` | Optional host-origin metadata |
-| `surface` | `Record<string, any>` | Current surface metadata |
-| `state` | generic `State` | Context state from Python |
-| `stateSchema` | `JsonSchema \| null` | Optional schema for `state` |
-| `actions` | `HostedAction[]` | Actions exposed by `@ui.action` |
-| `entries` | `Record<string, any>[]` | Plugin entries |
-| `config` | `{ schema, value, readonly }` | Read-only plugin config snapshot when `config:read` is allowed |
-| `warnings` | `Array<{ path, code, message }>` | Surface warnings |
-| `locale` | `string` | Current UI locale |
-| `t` | `(key, params?) => string` | Plugin-local translator |
-| `i18n` | `HostedI18n` | Locale, default locale, and plugin-local message catalogs |
-| `api` | `HostedApi` | Action and refresh bridge |
-| `useLocalState` | hook | iframe-local state persisted across context refresh |
+Keep keys, secrets and network requests in Python.
 
-## API quick reference: `HostedApi`
+## Check your panel
 
-```ts
-type HostedApi = {
-  call(
-    actionId: string,
-    args?: Record<string, any>,
-    options?: { timeoutMs?: number; signal?: AbortSignal; userInitiated?: boolean },
-  ): Promise<any>
-  parseDocument(
-    file: File,
-    options?: { timeoutMs?: number; signal?: AbortSignal },
-  ): Promise<ParsedHostedDocument>
-  refresh(): Promise<any>
-  display: PluginDisplayApi
-}
-```
+`uv run neko-plugin check quick_notes` checks the manifest and that the entry files exist. It does not read the TSX.
 
-- `api.call()` calls a plugin entry exposed by `@ui.action`.
-- `api.parseDocument()` extracts text and metadata from a PDF or DOCX selected by the user. The current surface must declare the exact `document:parse` permission in `plugin.toml`:
-
-  ```toml
-  permissions = ["state:read", "document:parse"]
-  ```
-
-  Call it directly from a real user event handler, such as a file input's `onChange`, a click, or a drop. The Hosted UI runtime marks synchronous calls from those handlers as user initiated; a call made after unrelated asynchronous work is rejected.
-
-  Before uploading, the host asks the user to allow the plugin to parse the file. To handle several files, call `parseDocument()` once per file in the same handler: the host collects the calls that arrive within about 100 ms of the first one and then shows one dialog listing every one of those files. Once the dialog is shown its list does not grow: a call that arrives while it is open is rejected with `document_parse_busy` and is not covered by the user's answer. Accepting starts every listed file; cancelling rejects all of them with `document_parse_permission_denied`. Aborting one call through its `signal` removes only that file.
-
-  Accepted files are uploaded a few at a time (at most 2 across all panels of the same plugin manager page); the others wait in a queue and start in the order they arrived. This limits what the page sends; a file whose upload was aborted may still be finishing on the local parser. Each panel can have at most 20 files waiting for confirmation, queued, or being parsed; further calls are rejected with `document_parse_busy`. While an action confirmation (the `confirm` option of a button or form) is open, `parseDocument()` is rejected with `document_parse_permission_denied` instead, so do not treat that as busy. Do not retry a `document_parse_busy` rejection from a timer or another callback: a retry must come from a new user event, such as another click or drop, after the current files are answered. A retry from other asynchronous code is not user initiated and is rejected with `document_parse_permission_denied`. A `useConfirm()` the user accepted counts as user initiated only for the one call right after it: if you ask first and then call `parseDocument()` once per file, only the first file passes and the rest are rejected with `document_parse_permission_denied`. To parse several files, call `parseDocument()` for every file synchronously in the event handler itself, so they join one confirmation.
-
-  The time the user spends on the confirmation and the time a file waits in the queue count toward the timeout (30 seconds by default, measured from the call). Pass a larger `timeoutMs` if users may need longer to decide, if they parse several files at once, or if the documents are large.
-
-  Rejections carry `error.code`: `document_parse_permission_denied` (permission missing, not user initiated, or cancelled by the user), `document_parse_busy`, `document_parse_timeout`, `document_too_large` (over 16 MiB), `unsupported_document` (not a PDF or DOCX), or an error code from the parser. A call aborted through its own `signal` rejects with an error whose `name` is `"AbortError"` (the same name `fetch()` uses when aborted) and that has no `error.code`; check `error.name` for that case.
-- `api.refresh()` fetches the latest context and re-renders the surface.
-- If an action has `refresh_context=false`, it will not refresh automatically.
-
-## UI Kit quick reference
-
-### Layout
-
-| Component | Purpose |
-|-----------|---------|
-| `Page` | page shell |
-| `Card` | section card |
-| `Section` | generic section |
-| `Heading` | heading text |
-| `Stack` | vertical layout |
-| `Grid` | grid layout |
-| `Text` | paragraph text |
-| `Divider` | separator |
-
-### Data display
-
-| Component | Purpose |
-|-----------|---------|
-| `StatusBadge` | status label |
-| `StatCard` | metric card |
-| `KeyValue` | key-value rows |
-| `DataTable` | table |
-| `List` | list |
-| `JsonView` | JSON preview |
-| `CodeBlock` | code block |
-
-### Forms and actions
-
-| Component | Purpose |
-|-----------|---------|
-| `Field` | label/help/error wrapper |
-| `Input` | text input |
-| `Textarea` | multiline input |
-| `Select` | select input |
-| `Switch` | checkbox switch |
-| `Form` | form wrapper |
-| `ActionForm` | schema-driven action form |
-| `ActionButton` | button that calls an exposed action |
-| `RefreshButton` | button that calls `api.refresh()` |
-
-### Feedback and dialogs
-
-| Component | Purpose |
-|-----------|---------|
-| `Alert` | inline message |
-| `InlineError` | error block |
-| `EmptyState` | empty placeholder |
-| `Modal` | modal dialog |
-| `ConfirmDialog` | confirm dialog |
-| `AsyncBlock` | async loading/error/data block |
-| `Tip` | informational tip |
-| `Warning` | warning tip |
-
-The kit also includes layout, input, feedback, media, artifact, form, and
-navigation components. Use `plugin/sdk/hosted-ui/index.d.ts` for the complete
-export list and exact signatures.
-
-## Hooks quick reference
-
-| Hook | Use |
-|------|-----|
-| `useLocalState` | surface-local state that survives context refresh |
-| `useAsync` | async data with loading/error/reload |
-| `useForm` | form value helpers |
-| `useToast` | toast notifications |
-| `useConfirm` | promise-based confirm dialog |
-| `useDebounce` | debounced derived value |
-| `useDebouncedState` | state plus debounced state |
-| `useI18n` | translator and current locale |
-| `useElementSize`, `useScrollIntoView`, `useScrollToBottom`, `useClipboard` | element, scrolling, and clipboard helpers |
-| `useState`, `useEffect`, `useLayoutEffect`, `useMemo`, `useCallback`, `useRef`, `useReducer` | basic hosted runtime hooks |
-
-Example:
-
-```tsx
-// Recommended for extra data that is loaded after initial render.
-const tools = useAsync(() => props.api.call("list_tools"), [])
-
-if (tools.loading) return <Text>Loading...</Text>
-if (tools.error) return <InlineError error={tools.error} />
-
-return <DataTable data={tools.data?.tools || []} />
-```
-
-## Runtime limits
-
-Hosted TSX is not full React. It intentionally supports a smaller runtime:
-
-Supported:
-
-- function components
-- Fragment
-- keyed children
-- controlled inputs
-- hooks listed above
-- plugin-local i18n
-- action bridge
-
-Not supported:
-
-- class components
-- React Context
-- portals
-- Suspense or concurrent rendering
-- server components
-- npm package imports from plugin TSX
-- `dangerouslySetInnerHTML`
-
-`useLayoutEffect` currently behaves like `useEffect`; do not rely on pre-paint layout timing.
-
-## Testing
-
-Run the full hosted UI check:
+The TSX check finds type errors, wrong props and bad imports. It needs a source checkout with your plugin inside it, Node.js 22.12+ or 24+, and Python 3.11+. Run it from the repository root:
 
 ```bash
-# From the repository root: runs type checks, TSX checks, hosted tests,
-# browser E2E, Python compile checks, and relevant pytest cases.
-scripts/check-hosted-ui.sh
-```
-
-Useful subcommands:
-
-```bash
-# Run from the repository root. Install once after cloning or after a lockfile update.
 npm ci
-npm run check-hosted-tsx --workspace=frontend/plugin-manager -- plugin/plugins/my_plugin
-npm run test:hosted --workspace=frontend/plugin-manager
-npm run test:hosted:e2e --workspace=frontend/plugin-manager
+npm run check-hosted-tsx --workspace=frontend/plugin-manager -- plugin/plugins/quick_notes
 ```
 
-`check-hosted-tsx` verifies TSX syntax and types. The hosted tests cover the runtime, iframe execution, i18n coverage, and MCP Adapter panel fixture.
+`npm ci` is needed once. Without a checkout, open the panel: it reports syntax and import errors itself.
 
-## Complete example
+## Complete examples
 
-See the MCP Adapter:
-
-```text
-plugin/plugins/mcp_adapter/
-  __init__.py
-  plugin.toml
-  ui/panel.tsx
-  docs/quickstart.tsx
-  i18n/en.json
-  i18n/zh-CN.json
-```
-
-It demonstrates:
-
-- context state from Python
-- exposed actions
-- table and form UI
-- batch JSON import
-- toast and confirm dialog
-- plugin-local i18n
-- hosted TSX tests
-
-## Request focus mode or fullscreen
-
-Static UI and Hosted TSX share host confirmation for the visible panel; guides/docs are excluded.
-`focus` hides sidebar/page controls, and `fullscreen` fills the screen. The iframe stays mounted.
-
-```tsx
-const result = await props.api.display.requestMode("fullscreen") // or "focus"
-const state = await props.api.display.getState()
-const unsubscribe = props.api.display.onStateChange(state => { /* update UI */ })
-// Call unsubscribe in effect cleanup.
-await props.api.display.exit()
-```
-
-Static pages use the same API through `NekoPluginDisplay`:
-
-```html
-<script src="/plugin-ui-sdk/display.js"></script>
-<button id="expand">Expand panel</button>
-<script>
-document.getElementById("expand").onclick = () => NekoPluginDisplay.requestMode("focus")
-</script>
-```
-
-`getState()` returns `{ mode, supportedModes }`; mode is `normal`, `focus`, or `fullscreen`.
-Requests return `{ status, state, reason? }`. Status is `applied`, `declined`, `unsupported`,
-`cancelled`, `busy`, or `failed`. Repeating the current mode succeeds without another prompt.
-A static page opened without a parent host returns `unsupported`.
-
-- Host consent is required. Its confirmation click calls the Fullscreen API directly; no Python action is needed.
-- Confirmation has no ordinary action timeout; confirmation, dismissal, or document teardown finishes it.
-- Another fullscreen owner or an unfinished native transition returns `busy`; native failure returns `failed` without a mode fallback.
-- Exit restores the layout from before the session; an explicit host focus exit keeps the chosen normal layout.
-- The client waits for the host load handshake before sending requests; reconnecting refreshes state listeners, including cached-document restores.
-- Panel changes, navigation, and document replacement end the old session. Clients register/dispose on `pageshow` / `pagehide`; stale replies are ignored, and disposed `getState()` queries reject with `AbortError`.
-
-Desktop fullscreen requires matching Electron host support. Native window resize/maximize APIs are not exposed.
+- [MCP Adapter panel](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/plugins/mcp_adapter/ui/panel.tsx): tables, forms, JSON import, toasts, confirmation.
+- [LifeKit panel](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/plugins/lifekit/ui/panel.tsx): settings form, saved locations.
