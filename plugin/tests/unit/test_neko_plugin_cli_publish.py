@@ -1413,10 +1413,23 @@ def test_publish_takes_the_package_name_from_the_commit_it_tags(
         )
         return 0
 
+    clean_check = publish_cmd._ensure_clean_worktree
+    clean_checks: list[Path] = []
+
+    def clean_check_then_an_edit(directory: Path) -> None:
+        clean_check(directory)
+        clean_checks.append(directory)
+        if len(clean_checks) == 2:
+            (directory / ".github" / "workflows" / "release.yml").write_text(
+                render_release_workflow(PluginSpec(plugin_id="publish_demo"), package_name="edited.neko-plugin"),
+                encoding="utf-8",
+            )
+
     release_url = "https://github.com/neko/n.e.k.o_plugin_publish_demo/releases/tag/v1.2.0"
     client = _RecordingClient(_ready_release(release_url, package_name))
     monkeypatch.setattr(publish_cmd.httpx, "Client", lambda **_: client)
     monkeypatch.setattr(publish_cmd.release_cmd, "handle_release_check", checks_during_which_head_moves)
+    monkeypatch.setattr(publish_cmd, "_ensure_clean_worktree", clean_check_then_an_edit)
 
     assert neko_plugin_cli.main(["publish", "github", str(plugin_dir), "--timeout", "0"]) == 0
     assert _run_git(remote, "rev-parse", "v1.2.0") == _run_git(plugin_dir, "rev-parse", "HEAD")
@@ -1463,10 +1476,17 @@ def test_a_release_workflow_that_sets_no_package_name_keeps_the_default() -> Non
     for workflow in (
         standard,
         standard + "      # package-name: demo.neko-plugin\n",
+        standard + "      # optional: plugin-directory, package-name: demo.neko-plugin\n",
         # The word in a value is not the input.
         render_release_workflow(spec, plugin_directory="plugins/package-name-tool"),
+        standard.replace("name: Release N.E.K.O Plugin", "name: 'Release package-name: archive'"),
     ):
         assert release_package_name(workflow, "publish_demo") == "publish_demo.neko-plugin"
+
+
+def test_a_package_name_set_on_one_line_is_not_taken_for_the_default() -> None:
+    workflow = "    with: {plugin-id: publish_demo, package-name: demo.neko-plugin}\n"
+    assert release_package_name(workflow, "publish_demo") is None
 
 
 def test_release_workflow_hint_names_the_directory_behind_a_placeholder(

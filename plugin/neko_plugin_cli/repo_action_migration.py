@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from .repo_state import git_output
 from .templates.generator import (
     MARKET_ACTIONS_NEKO_REF,
     MARKET_ACTIONS_NEKO_REPOSITORY,
@@ -152,7 +153,7 @@ def migrate_github_actions(
 
 _PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.neko-plugin")
 # The key, bare or quoted, not a value that merely contains the word.
-_PACKAGE_NAME_KEY_RE = re.compile(r"""(?:^|[\s{,])["']?package-name["']?\s*:""")
+_PACKAGE_NAME_KEY_RE = re.compile(r"""(?:^|[{,])\s*["']?package-name["']?\s*:""")
 _YAML_SPECIAL_PREFIXES = ("&", "*", "!", "[", "]", "{", "}", ",", "|", ">", "%", "@", "`", "'", '"')
 
 
@@ -240,6 +241,18 @@ def read_release_package_name(plugin_dir: Path, plugin_id: str) -> str | None:
     except (OSError, UnicodeDecodeError):
         content = ""
     return release_package_name(content, plugin_id)
+
+
+def committed_release_package_name(
+    plugin_dir: Path, commit: str, plugin_id: str
+) -> str | None:
+    """:func:`release_package_name` at ``commit``, which is what GitHub builds.
+
+    The working tree or a local tag may say something else. None also when this
+    clone has no such commit, as for a Release made from another one.
+    """
+    content = git_output(plugin_dir, "show", f"{commit}:{RELEASE_WORKFLOW_PATH.as_posix()}")
+    return None if content is None else release_package_name(content, plugin_id)
 
 
 def _strip_preserved_workflow_inputs(content: str, spec: PluginSpec) -> str:

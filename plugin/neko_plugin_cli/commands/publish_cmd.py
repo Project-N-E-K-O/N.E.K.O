@@ -33,6 +33,7 @@ from ..paths import CliDefaults
 from ..repo_action_migration import (
     RELEASE_WORKFLOW_PATH,
     ActionFileStatus,
+    committed_release_package_name,
     migrate_github_actions,
     read_release_package_name,
 )
@@ -492,9 +493,9 @@ def _publish_github(
     _ensure_clean_worktree(plugin_dir)
 
     head = _git(plugin_dir, "rev-parse", "HEAD")
-    # Again, now that the slow checks are done: the workflow that names the
-    # package is the one in the commit that gets the tag.
-    package_name = _ensure_standard_release_workflow(plugin_dir, plugin_id=source.plugin_id)
+    package_name = committed_release_package_name(plugin_dir, head, source.plugin_id)
+    if package_name is None:
+        raise _unreadable_package_name(source.plugin_id)
     _ensure_head_pushed(plugin_dir, head=head)
     _ensure_release_ruff_passes(plugin_dir)
     headers = _github_headers()
@@ -511,26 +512,28 @@ def _publish_github(
     )
 
 
+def _unreadable_package_name(plugin_id: str) -> RuntimeError:
+    example = f"package-name: {plugin_id}-1.0.0.neko-plugin"
+    workflow = RELEASE_WORKFLOW_PATH.as_posix()
+    return RuntimeError(
+        _tri(
+            f"cannot read package-name in {workflow}; write it (and plugin-directory, if set) right below "
+            f"plugin-id as a plain value, such as {example}, without quotes, comments or expressions",
+            f"读不出 {workflow} 里的 package-name；请把它（以及设置了的 plugin-directory）写在 plugin-id 的正下方，"
+            f"直接写值，例如 {example}，不要加引号、注释或表达式",
+            f"{workflow} の package-name を読み取れません。package-name（設定している場合は plugin-directory も）を "
+            f"plugin-id のすぐ下に、{example} のように値をそのまま書いてください。引用符、コメント、式は使えません",
+        )
+    )
+
+
 def _ensure_standard_release_workflow(
     plugin_dir: Path,
     *,
     plugin_id: str,
-) -> str:
-    """Refuse a release.yml that is not the standard one; return the package's file name in the Release."""
-    package_name = read_release_package_name(plugin_dir, plugin_id)
-    if package_name is None:
-        example = f"package-name: {plugin_id}-1.0.0.neko-plugin"
-        workflow = RELEASE_WORKFLOW_PATH.as_posix()
-        raise RuntimeError(
-            _tri(
-                f"cannot read package-name in {workflow}; write it (and plugin-directory, if set) right below "
-                f"plugin-id as a plain value, such as {example}, without quotes, comments or expressions",
-                f"读不出 {workflow} 里的 package-name；请把它（以及设置了的 plugin-directory）写在 plugin-id 的正下方，"
-                f"直接写值，例如 {example}，不要加引号、注释或表达式",
-                f"{workflow} の package-name を読み取れません。package-name（設定している場合は plugin-directory も）を "
-                f"plugin-id のすぐ下に、{example} のように値をそのまま書いてください。引用符、コメント、式は使えません",
-            )
-        )
+) -> None:
+    if read_release_package_name(plugin_dir, plugin_id) is None:
+        raise _unreadable_package_name(plugin_id)
     changes = migrate_github_actions(
         PluginSpec(plugin_id=plugin_id),
         plugin_dir,
@@ -557,7 +560,6 @@ def _ensure_standard_release_workflow(
                 + (f"（プラグインディレクトリ：{fill_in}）" if fill_in else ""),
             )
         )
-    return package_name
 
 
 def _ensure_clean_worktree(plugin_dir: Path) -> None:

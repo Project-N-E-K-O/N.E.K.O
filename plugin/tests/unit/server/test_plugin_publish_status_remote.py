@@ -188,6 +188,8 @@ def test_release_is_checked_for_the_package_name_at_its_remote_tag(monkeypatch, 
     }
     _reset()
     _serve(monkeypatch, assets)
+    # Another clone, which cannot name the package, does not answer for this one.
+    assert _read()['release']['missing_assets'] == []
     assert _read(source_dir=tmp_path)['release']['missing_assets'] == [custom]
 
 

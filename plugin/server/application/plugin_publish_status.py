@@ -15,7 +15,7 @@ from typing import Literal, NamedTuple, TypedDict
 from urllib.parse import quote
 
 from plugin.neko_plugin_cli.core.plugin_source import load_plugin_source
-from plugin.neko_plugin_cli.repo_state import RepoState, git_output, read_repo_state, read_workspace_log
+from plugin.neko_plugin_cli.repo_state import RepoState, read_repo_state, read_workspace_log
 from plugin.server.application.plugins._env_budgets import env_seconds
 from plugin.server.domain.plugin_project_errors import ProjectErrorCode as Code
 from plugin.server.domain.plugin_project_errors import project_error
@@ -41,8 +41,8 @@ _CONNECT_TIMEOUT_SECONDS = 4.0
 # kept for a minute, answers that can still change for a few seconds, and an
 # answer GitHub did not give definitively (error, timeout) is never kept.
 # The value is (monotonic expiry, result).
-_cache: dict[tuple[str, str, str, str], tuple[float, RemoteGithubState]] = {}
-_inflight: dict[tuple[str, str, str, str], asyncio.Future[RemoteGithubState]] = {}
+_cache: dict[tuple[str, str, str, str, str], tuple[float, RemoteGithubState]] = {}
+_inflight: dict[tuple[str, str, str, str, str], asyncio.Future[RemoteGithubState]] = {}
 # Monotonic time until which GitHub said the quota is spent.
 _rate_limited_until = 0.0
 _rate_limit_credential: int | None = None
@@ -169,22 +169,6 @@ def read_local_status(project_id: str) -> LocalStatus:
     )
 
 
-def _built_package_name(source_dir: Path, commit: str, plugin_id: str) -> str | None:
-    """The package's file name in the Release GitHub built from ``commit``; None when not known here.
-
-    ``commit`` is the one the remote tag names. The working tree or a local tag
-    of the same name may say something else, and a Release made from another
-    clone may come from a commit this one does not have.
-    """
-    from plugin.neko_plugin_cli.repo_action_migration import (
-        RELEASE_WORKFLOW_PATH,
-        release_package_name,
-    )
-
-    workflow = git_output(source_dir, "show", f"{commit}:{RELEASE_WORKFLOW_PATH.as_posix()}")
-    return None if workflow is None else release_package_name(workflow, plugin_id)
-
-
 def _json_object(response) -> dict[str, object]:
     try:
         payload = response.json()
@@ -232,6 +216,9 @@ async def _read(
     repository: str, head: str | None, tag: str, plugin_id: str, source_dir: Path,
     *, headers: dict[str, str] | None = None,
 ) -> RemoteGithubState:
+    # Kept out of server startup; read_local_status has loaded it by now.
+    from plugin.neko_plugin_cli.repo_action_migration import committed_release_package_name
+
     httpx = await ensure_httpx()
     client = _shared_client(httpx)
     if headers is None:
@@ -303,7 +290,7 @@ async def _read(
         tag_commit = await tag_read
         if tag_commit:
             package_name = await asyncio.to_thread(
-                _built_package_name, source_dir, tag_commit, plugin_id
+                committed_release_package_name, source_dir, tag_commit, plugin_id
             )
             response = await get(
                 f"/repos/{repository}/actions/workflows/release.yml/runs?head_sha={tag_commit}"
@@ -349,7 +336,8 @@ async def _read(
     await asyncio.gather(*reads)
     if definitive:
         ttl = _CACHE_SECONDS if _is_final(result) else _CHANGING_CACHE_SECONDS
-        _cache[(repository.casefold(), head or "", tag, plugin_id)] = (time.monotonic() + ttl, result)
+        key = (repository.casefold(), head or "", tag, plugin_id, str(source_dir))
+        _cache[key] = (time.monotonic() + ttl, result)
     return result
 
 
@@ -364,7 +352,7 @@ async def read_remote_github(
     ``fresh`` skips the cache but still joins a read already in flight and
     still waits out a known rate limit.
     """
-    key = (repository.casefold(), head or "", tag, plugin_id)
+    key = (repository.casefold(), head or "", tag, plugin_id, str(source_dir))
     if not fresh:
         cached = _cache.get(key)
         if cached is not None and time.monotonic() < cached[0]:
