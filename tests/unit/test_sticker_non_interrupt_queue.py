@@ -243,6 +243,44 @@ async def test_deferred_sticker_photos_follow_their_websocket_turn(monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("speaking", "queued_owner"), [
+    (False, None), (True, "other:P"), (True, "chat:P"), (False, "chat:P"),
+])
+async def test_empty_sticker_retires_only_unclaimed_photos(monkeypatch, speaking, queued_owner):
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    empty = {
+        "input_type": "text", "input_kind": "sticker", "data": "", "sticker_items": [],
+        "request_id": "P", "_attachment_request_id": "chat:P",
+    }
+    for owner, size in (("other:P", 16), ("chat:P", 24)):
+        await manager.stream_data({
+            "input_type": "user_image", "data": _png_b64(size, size),
+            "request_id": "P", "_attachment_request_id": owner,
+        })
+    photos = dict(manager._request_staged_images)
+    assert set(photos) == {"other:P", "chat:P"}
+    if queued_owner:
+        session._is_responding = True
+        await manager.stream_data(dict(empty, sticker_items=["wave"], _attachment_request_id=queued_owner))
+    queued = list(getattr(manager, "_pending_sticker_items", ()))
+
+    session._is_responding = speaking
+    await manager.stream_data(empty)
+
+    if queued_owner != "chat:P":
+        del photos["chat:P"]
+    assert dict(manager._request_staged_images) == photos
+    assert session._pending_images == list(photos.values())
+    assert getattr(manager, "_pending_sticker_items", []) == queued
+    assert not session.requests
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["cancel", "error", "cached_cancel"])
 async def test_failed_sticker_resolution_preserves_queued_photos_for_one_retry(monkeypatch, stop):
     from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64

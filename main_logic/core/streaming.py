@@ -197,14 +197,14 @@ class StreamingMixin:
         self._pending_sticker_flush_scheduled = False
         self._pending_sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0) + 1
 
-    def _enqueue_deferred_stickers(self, message: dict) -> int:
+    def _enqueue_deferred_stickers(self, message: dict, *, items: list[dict] | None = None) -> int:
         """Merge a sticker batch into the non-interrupting queue while she speaks."""
         pending = getattr(self, "_pending_sticker_items", None)
         if not isinstance(pending, list):
             pending = []
             self._pending_sticker_items = pending
         previous = len(pending)
-        pending.extend(self._extract_sticker_items(message))
+        pending.extend(items if items is not None else self._extract_sticker_items(message))
         self._limit_sticker_batch(pending)
         if len(pending) == previous:
             return previous
@@ -1171,11 +1171,19 @@ class StreamingMixin:
                             or int(getattr(self, "_pending_sticker_epoch", 0) or 0) != sticker_epoch
                         )
 
-                    if is_sticker_msg and self._is_speaking_for_sticker(in_own_setup=True):
-                        await acknowledge_queued(self._enqueue_deferred_stickers(message))
-                        return
-
                     pending_stickers = getattr(self, "_pending_sticker_items", None)
+                    if is_sticker_msg:
+                        incoming = self._extract_sticker_items(message)
+                        if not incoming:
+                            # An empty caption ends its own request without taking
+                            # photos still owned by a queued sticker on this socket.
+                            if attachment_id and str(attachment_id) not in self._sticker_owners(pending_stickers or []):
+                                attachment_ids.add(str(attachment_id))
+                            return
+                        if self._is_speaking_for_sticker(in_own_setup=True):
+                            await acknowledge_queued(self._enqueue_deferred_stickers(message, items=incoming))
+                            return
+
                     absorbed = list(pending_stickers or ())
                     if absorbed:
                         borrowed_stickers = (absorbed, getattr(self, "_pending_sticker_meta", None) or {})
@@ -1184,7 +1192,7 @@ class StreamingMixin:
                         attachment_ids.update(self._sticker_owners(absorbed))
 
                     if is_sticker_msg:
-                        combined_items = absorbed + self._extract_sticker_items(message)
+                        combined_items = absorbed + incoming
                         # An automatic flush already took this batch out of
                         # the queue. A new client frame, by contrast, is not
                         # part of the previously queued prefix.
