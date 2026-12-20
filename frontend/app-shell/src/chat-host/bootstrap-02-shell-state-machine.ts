@@ -40,6 +40,8 @@ const SURFACE_MODES = ['full', 'compact', 'minimized'] as const;
 const RESTORABLE_SURFACE_MODES = ['full', 'compact'] as const;
 const COMPACT_CHAT_STATES = VALID_COMPACT_CHAT_STATES;
 const SNAPSHOT_EVENT_NAME = CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT;
+// Renew halfway through the desktop audio-message TTL (120s), only after a successful reply.
+const AUDIO_LEASE_RENEW_MS = 60_000;
 
 export const LEASE_PRIORITIES = Object.freeze({
     'tutorial': 90,
@@ -145,7 +147,8 @@ interface SnapshotSource {
     getLatestSnapshot?(): SnapshotInput | null;
     dispatchCommand?(command: ChatSurfaceCommand): ChatSurfaceCommandResult | Promise<ChatSurfaceCommandResult>;
 }
-type ShellWindow = Partial<Pick<Window, 'addEventListener' | 'document'>> & {
+type AudioLease = { leaseId: string; isCurrentHost: () => boolean; timer?: number };
+type ShellWindow = Partial<Pick<Window, 'addEventListener' | 'document' | 'setTimeout' | 'clearTimeout'>> & {
     reactChatWindowHost?: unknown;
     __LANLAN_IS_ELECTRON_PET__?: boolean;
     nekoDesktopHost?: { chatSurface?: SnapshotSource };
@@ -294,6 +297,8 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
     let isNotifying = false;
     let shimWarnedOnce = false;
     let snapshotBridgeInstalled = false;
+    let audioLease: AudioLease | null = null;
+    let audioDocumentActive = true;
 
     const state: ShellState = {
         surfaceMode: normalizeSurfaceMode(opts.initialSurfaceMode || 'compact'),
@@ -463,6 +468,9 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
     }
 
     function dispatchAuthoritativeCommand(command: ChatSurfaceCommand): Promise<ChatSurfaceCommandResult> {
+        const audio = command.owner === 'audio-message'
+            ? { lease: audioLease, isCurrentHost: audioLease?.isCurrentHost ?? audioHostGuard() }
+            : null;
         const dispatcher = typeof opts.dispatchCommand === 'function'
             ? opts.dispatchCommand
             : defaultDispatchDesktopCommand;
@@ -473,6 +481,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             return Promise.resolve({ accepted: false, error });
         }
         return resultPromise.then(function (response) {
+            if (audio && (audio.lease !== audioLease || !audio.isCurrentHost())) return response;
             // Contract A6.2: consume returned authoritative snapshot even when accepted === false.
             if (response && typeof response === 'object') {
                 if (response.snapshot && typeof response.snapshot === 'object') {
@@ -598,6 +607,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         const previousMode = getSurfaceMode();
         const previousVisible = state.visible;
         if (epochChanged && state.lastSnapshotEpoch) {
+            retireAudioLease();
             state.retiredSnapshotEpochs[state.lastSnapshotEpoch] = true;
         }
         state.lastSnapshotSeq = seq;
@@ -656,6 +666,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         state.hostDragActive = snapshot.hostDragActive === true;
 
         if (typeof snapshot.hostKind === 'string' && snapshot.hostKind) {
+            if (state.hostKindExplicit && snapshot.hostKind !== state.hostKind) retireAudioLease();
             state.hostKind = snapshot.hostKind;
             state.hostKindExplicit = true;
         }
@@ -692,6 +703,11 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         if (isElectronPetHostWindow(eventTarget)) return false;
         if (!eventTarget || typeof eventTarget.addEventListener !== 'function') return false;
         snapshotBridgeInstalled = true;
+        eventTarget.addEventListener('pagehide', () => {
+            audioDocumentActive = false;
+            retireAudioLease();
+        });
+        eventTarget.addEventListener('pageshow', () => { audioDocumentActive = true; });
         eventTarget.addEventListener(SNAPSHOT_EVENT_NAME, function (event: Event & { detail?: SnapshotInput }) {
             const detail = event && event.detail;
             if (detail && typeof detail === 'object') {
@@ -1127,15 +1143,71 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         };
     }
 
-    function syncAudioMessageLease(active: boolean, phase?: string): LeaseResult {
-        if (active === true) {
-            return acquireLease({
+    function audioHostGuard() {
+        const surface = defaultGetDesktopChatSurface();
+        const dispatch = surface?.dispatchCommand;
+        const document = targetWindow.document;
+        const parts = I;
+        const machine = I.shellStateMachine;
+        return () => audioDocumentActive && I === parts && I.shellStateMachine === machine && targetWindow.document === document
+            && defaultGetDesktopChatSurface() === surface && surface?.dispatchCommand === dispatch
+            && isAuthoritativeSnapshotDriven();
+    }
+
+    function retireAudioLease() {
+        if (audioLease?.timer !== undefined) targetWindow.clearTimeout?.(audioLease.timer);
+        audioLease = null;
+    }
+
+    function scheduleAudioRenewal(lease: AudioLease, reply: ChatSurfaceCommandResult) {
+        // A revoked lease (including explicit user minimize) must never be re-acquired here.
+        if (audioLease !== lease) return;
+        if (!lease.isCurrentHost() || reply?.reason === 'lease-not-found') return retireAudioLease();
+        if (reply?.accepted !== true) return;
+        lease.timer = targetWindow.setTimeout?.(() => {
+            lease.timer = undefined;
+            if (audioLease !== lease) return;
+            if (!lease.isCurrentHost()) return retireAudioLease();
+            void dispatchAuthoritativeCommand({
+                protocolVersion: 1,
+                clientSeq: nextClientSeq(),
+                rendererSession: state.rendererSession,
+                kind: 'renew-lease',
                 owner: 'audio-message',
-                leaseId: 'audio-message:' + String(phase || 'active'),
-                desiredPresentation: 'expanded',
-            });
+                leaseId: lease.leaseId,
+            }).then(result => scheduleAudioRenewal(lease, result));
+        }, AUDIO_LEASE_RENEW_MS);
+    }
+
+    function syncAudioMessageLease(active: boolean, phase?: string): LeaseResult {
+        const previous = audioLease;
+        retireAudioLease();
+        const phaseKey = 'audio-message:' + String(phase || 'active');
+        if (!isAuthoritativeSnapshotDriven()) {
+            return active === true
+                ? acquireLease({ owner: 'audio-message', leaseId: phaseKey, desiredPresentation: 'expanded' })
+                : releaseLease('audio-message');
         }
-        return releaseLease('audio-message');
+        // A sibling's initial idle report, or cleanup after navigation, does not own a lease.
+        if (active !== true || !audioDocumentActive) {
+            return previous?.isCurrentHost()
+                ? releaseLease('audio-message', { leaseId: previous.leaseId })
+                : { accepted: true, desiredPresentation: null };
+        }
+
+        // Desktop keys by owner, so scope renew/release to this renderer and acquisition.
+        const lease: AudioLease = {
+            leaseId: phaseKey + ':' + state.rendererSession + ':' + (state.clientSeq + 1),
+            isCurrentHost: audioHostGuard(),
+        };
+        audioLease = lease;
+        const result = acquireLease({
+            owner: 'audio-message',
+            leaseId: lease.leaseId,
+            desiredPresentation: 'expanded',
+        });
+        if ('promise' in result) void result.promise.then(reply => scheduleAudioRenewal(lease, reply));
+        return result;
     }
 
     function hasLease(owner: string): boolean {
@@ -1208,6 +1280,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         if (typeof I.coerceChatSurfaceModeForHost === 'function') {
             fallbackCoerceFn = I.coerceChatSurfaceModeForHost;
         }
+        if (I !== targetI) retireAudioLease();
         I = targetI;
         installMinimizedShim(targetI);
 
@@ -1335,6 +1408,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             if (typeof I.coerceChatSurfaceModeForHost === 'function') {
                 fallbackCoerceFn = I.coerceChatSurfaceModeForHost;
             }
+            if (I !== nextParts) retireAudioLease();
             I = nextParts;
         }
     });

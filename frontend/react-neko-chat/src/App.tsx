@@ -142,6 +142,22 @@ function getToolItemLabel(item: ToolIconItem): string {
   return getAvatarToolItemLabel(item);
 }
 
+// The root owns the draft even while the compact controls are folded away.
+// Retire the old host only on unmount or host replacement, not between phases.
+function useAudioMessageActivity(
+  audioComposer: ReturnType<typeof useAudioMessageComposer>,
+  onAudioMessageActiveChange: ChatWindowProps['onAudioMessageActiveChange'],
+) {
+  const reportedActive = useRef(false);
+  useEffect(() => {
+    reportedActive.current = audioComposer.active;
+    onAudioMessageActiveChange?.(audioComposer.active, audioComposer.phase);
+  }, [audioComposer.active, audioComposer.phase, onAudioMessageActiveChange]);
+  useEffect(() => () => {
+    if (reportedActive.current) onAudioMessageActiveChange?.(false, 'idle');
+  }, [onAudioMessageActiveChange]);
+}
+
 /**
  * Top-level dispatcher. The host mounts this as the chat window root. It routes
  * the `full` layout to {@link FullChatSurface} and the `compact`/`minimized`
@@ -184,12 +200,7 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
     onExportConversationClick: _fullOmitExportConversationClick,
     ...fullSurfaceRestProps
   } = surfaceProps;
-  // The host must know about a draft even while the folded compact surface
-  // has unmounted the control, so it reports activity from the root hook.
-  const onAudioMessageActiveChange = props.onAudioMessageActiveChange;
-  useEffect(() => {
-    onAudioMessageActiveChange?.(audioComposer.active, audioComposer.phase);
-  }, [audioComposer.active, audioComposer.phase, onAudioMessageActiveChange]);
+  useAudioMessageActivity(audioComposer, props.onAudioMessageActiveChange);
   useReplyTailPresentation(
     props.messages || [], false, undefined, false, '', '', true,
     props.chatSurfaceMode === 'full',
@@ -606,10 +617,7 @@ const StoreSurfaceDispatcher = memo(function StoreSurfaceDispatcher({
   const audioMessageControl = send && target
     ? <AudioMessageComposer composer={audioComposer} entryMic={dispatch.isFull} />
     : null;
-  const onAudioMessageActiveChange = dispatch.onAudioMessageActiveChange;
-  useEffect(() => {
-    onAudioMessageActiveChange?.(audioComposer.active, audioComposer.phase);
-  }, [audioComposer.active, audioComposer.phase, onAudioMessageActiveChange]);
+  useAudioMessageActivity(audioComposer, dispatch.onAudioMessageActiveChange);
 
   return dispatch.isFull
     ? (

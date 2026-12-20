@@ -269,6 +269,167 @@ test('reloaded folded ball beaten by theater open expands straight to bar with i
   assert.equal(page.galgameFetches, 1);
 });
 
+test('web and legacy desktop use a local audio lease without heartbeat timers', async (t) => {
+  for (const web of [true, false]) {
+    const page = await createHostPage(t, { web, sameWindow: false });
+    const timeout = page.w.setTimeout;
+    const scheduled = [];
+    page.w.setTimeout = (callback, delay) => {
+      scheduled.push(delay);
+      return timeout(callback, delay);
+    };
+    page.parts.handleAudioMessageActiveChange(true, 'preview');
+    await page.clock.advance(180000);
+    assert.equal(page.parts.shellStateMachine.hasLease('audio-message'), true);
+    assert.equal(scheduled.includes(60000), false);
+    page.parts.handleAudioMessageActiveChange(false, 'idle');
+    assert.equal(page.parts.shellStateMachine.hasLease('audio-message'), false);
+  }
+});
+
+function audioHostFixture(dispatch) {
+  const commands = [];
+  const desktopHost = {
+    chatSurface: {
+      supportsSurfaceSnapshot: true,
+      dispatchCommand(command) {
+        if (command.owner !== 'audio-message') return { accepted: true };
+        commands.push(command);
+        return dispatch?.(command) ?? { accepted: true };
+      },
+    },
+  };
+  return { commands, desktopHost };
+}
+
+for (const sameWindow of [true, false]) {
+  test(`active audio survives the desktop 120s TTL until completion (${sameWindow ? 'compact' : 'full'})`, async (t) => {
+    const { desktopHost, commands } = audioHostFixture();
+    const page = await createHostPage(t, { sameWindow, desktopHost, dataInitialMode: sameWindow ? 'compact' : 'full' });
+    const report = page.parts.handleAudioMessageActiveChange;
+    report(false, 'idle');
+    assert.deepEqual(commands, [], 'an idle sibling must never release another window’s lease');
+    report(true, 'recording');
+    await page.clock.advance(5000);
+    report(true, 'preview');
+    await page.clock.advance(180000);
+    const [record, preview, ...renewals] = commands;
+    assert.equal(preview.kind, 'acquire-lease');
+    assert.equal(preview.desiredPresentation, 'expanded');
+    assert.notEqual(record.leaseId, preview.leaseId);
+    assert.deepEqual(renewals.map(c => c.kind), Array(3).fill('renew-lease'));
+    assert.ok(renewals.every(c => c.leaseId === preview.leaseId && c.rendererSession === preview.rendererSession));
+    assert.deepEqual(commands.map(c => c.clientSeq), commands.map((_, i) => record.clientSeq + i));
+
+    report(true, 'sending');
+    await page.clock.advance(5000);
+    report(true, 'preview'); // send failed, the draft is still active
+    await page.clock.advance(60000);
+    const retry = commands.at(-2);
+    assert.notEqual(retry.leaseId, preview.leaseId);
+    assert.equal(commands.at(-1).kind, 'renew-lease');
+    assert.equal(commands.at(-1).leaseId, retry.leaseId);
+    report(false, 'idle');
+    report(false, 'idle');
+    await page.clock.advance(180000);
+    assert.deepEqual(commands.slice(-2).map(c => [c.kind, c.leaseId]), [
+      ['renew-lease', retry.leaseId], ['release-lease', retry.leaseId],
+    ]);
+  });
+}
+
+test('pending audio replies cannot start a second timer, cross a phase, or revive a released lease', async (t) => {
+  const acquisition = deferred();
+  const renewal = deferred();
+  const { desktopHost, commands } = audioHostFixture(command => {
+    if (command.kind === 'renew-lease') return renewal.promise;
+    if (command.kind === 'acquire-lease' && commands.length === 1) return acquisition.promise;
+  });
+  const page = await createHostPage(t, { desktopHost });
+  page.parts.handleAudioMessageActiveChange(true, 'recording');
+  page.parts.handleAudioMessageActiveChange(true, 'preview');
+  acquisition.resolve({ accepted: true });
+  await page.clock.advance(180000);
+  assert.deepEqual(commands.map(c => c.kind), ['acquire-lease', 'acquire-lease', 'renew-lease']);
+  assert.equal(commands.at(-1).leaseId, commands[1].leaseId);
+  page.parts.handleAudioMessageActiveChange(false, 'idle');
+  renewal.resolve({ accepted: true });
+  await page.clock.advance(180000);
+  assert.equal(commands.at(-1).kind, 'release-lease');
+  assert.equal(commands.length, 4);
+});
+
+test('audio heartbeat respects a desktop revocation and does not re-open a minimized surface', async (t) => {
+  const { desktopHost, commands } = audioHostFixture(command => {
+    if (command.kind === 'renew-lease') return { accepted: false, reason: 'lease-not-found' };
+  });
+  const page = await createHostPage(t, { desktopHost });
+  page.parts.handleAudioMessageActiveChange(true, 'preview');
+  await page.clock.advance(240000);
+  assert.deepEqual(commands.map(c => c.kind), ['acquire-lease', 'renew-lease']);
+});
+
+test('audio callbacks do not follow navigation or dispatch to a replacement desktop host', async (t) => {
+  for (const navigation of [true, false]) {
+    const { desktopHost, commands } = audioHostFixture();
+    const replacement = audioHostFixture();
+    const page = await createHostPage(t, { desktopHost });
+    page.parts.handleAudioMessageActiveChange(true, 'preview');
+    await page.clock.advance(50000);
+    if (navigation) page.w.dispatchEvent(new page.w.Event('pagehide'));
+    else page.w.nekoDesktopHost = replacement.desktopHost;
+    await page.clock.advance(140000);
+    page.parts.handleAudioMessageActiveChange(false, 'idle');
+    assert.deepEqual(commands.map(c => c.kind), ['acquire-lease']);
+    assert.deepEqual(replacement.commands, []);
+  }
+});
+
+test('late audio replies cannot apply snapshots to another desktop host', async (t) => {
+  for (const pendingKind of ['acquire-lease', 'renew-lease', 'release-lease']) {
+    const pending = deferred();
+    const { desktopHost, commands } = audioHostFixture(command => {
+      if (command.kind === pendingKind) return pending.promise;
+    });
+    const page = await createHostPage(t, { desktopHost });
+    const machine = page.parts.shellStateMachine;
+    page.parts.handleAudioMessageActiveChange(true, 'preview');
+    if (pendingKind === 'renew-lease') await page.clock.advance(60000);
+    if (pendingKind === 'release-lease') page.parts.handleAudioMessageActiveChange(false, 'idle');
+    assert.equal(commands.at(-1).kind, pendingKind);
+
+    const next = audioHostFixture();
+    page.w.nekoDesktopHost = next.desktopHost;
+    const oldSeq = machine.getState().lastSnapshotSeq;
+    pending.resolve({ accepted: true, snapshot: { protocolVersion: 1, seq: oldSeq + 10, surfaceMode: 'minimized' } });
+    await page.clock.advance(120000);
+    assert.equal(machine.getState().lastSnapshotSeq, oldSeq, pendingKind);
+    assert.deepEqual(next.commands, []);
+  }
+});
+
+test('desktop host session changes and failed acquisition retire audio renewal', async (t) => {
+  for (const change of ['hostSession', 'hostKind', 'failed']) {
+    const { desktopHost, commands } = audioHostFixture(() => {
+      if (change === 'failed') throw new Error('renderer destroyed');
+    });
+    const page = await createHostPage(t, { desktopHost });
+    const machine = page.parts.shellStateMachine;
+    const snapshot = { protocolVersion: 1, seq: 1, surfaceMode: 'compact', hostSession: 'a', hostKind: 'standalone' };
+    assert.ok(machine.applyAuthoritativeSnapshot(snapshot).applied);
+    assert.equal(machine.getState().hostKind, 'standalone');
+    page.parts.handleAudioMessageActiveChange(true, 'preview');
+    await page.clock.advance(50000);
+    if (change !== 'failed') {
+      const changed = { ...snapshot, seq: 2, [change]: change === 'hostKind' ? 'pet' : 'b' };
+      assert.ok(machine.applyAuthoritativeSnapshot(changed).applied);
+      assert.equal(machine.getState().hostKind, changed.hostKind);
+    }
+    await page.clock.advance(140000);
+    assert.deepEqual(commands.map(c => c.kind), ['acquire-lease'], change);
+  }
+});
+
 test('audio-message lease (prio 70) blocks game (50) and idle-dock (30) auto-collapse until released', async (t) => {
   const page = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'compact' });
   await page.w.reactChatWindowHost.openWindow({ source: 'user' });
