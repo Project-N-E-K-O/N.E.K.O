@@ -1608,7 +1608,8 @@ class _StreamingMixin:
                 _mark_turn_context(_ephemeral_context, "ephemeral")
             proposal = turn_context.proposal if isinstance(turn_context, TurnContext) else None
             if proposal is not None and (
-                not proposal.claim() or has_images or not _user_text or history_replacement_text
+                not proposal.claim(prefix_buffer_size=self._prefix_buffer_size)
+                or has_images or not _user_text or history_replacement_text
             ):
                 turn_context = replace(turn_context, proposal=None)
                 proposal = None
