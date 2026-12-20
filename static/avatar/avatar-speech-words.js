@@ -481,7 +481,7 @@
             let end = 0;
             line.text = text;
             line.ends = splitGraphemes(text).map((ch) => (end += ch.length));
-            if (line.count >= 0) line.rest.textContent = text.slice(line.count);
+            line.rest.textContent = text.slice(Math.max(0, line.count));      // 新加的行也先填上，量宽度时才算得到它
         }
 
         // 一轮里只长不缩

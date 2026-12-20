@@ -515,10 +515,28 @@ test('words that are on screen stay where they are while the reply is still comi
                 rows = now;
                 assert.ok(script.startsWith(turned + rows.join('')), `${where}${JSON.stringify(turned)} + ${JSON.stringify(rows)}`);
                 assert.ok(page.lines().length <= page.w.NekoSpeechWords.MAX_ROWS, page.lines().join('/'));
+                // The bubble is wide enough for every row on it, the ones just added included.
+                const room = parseFloat(page.w.document.querySelector('.avatar-speech-words-body').style.width);
+                const widest = Math.max(...page.lines().map((line) => line.length)) * 17;
+                assert.ok(room >= Math.min(widest, 248), `${where}${room} px for ${JSON.stringify(page.lines())}`);
             }
             assert.equal((turned + rows.join('')).trim(), script, where);
         }
     }
+});
+
+test('the bubble grows with a row that is added to the page on screen', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: 'Hi' });
+    await page.clock.run(500);
+    // The last update: a word too long for the first row.
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: 'Hi responsibility' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(1500);
+    assert.deepEqual(page.lines(), ['Hi ', 'responsibility']);
+    assert.ok(parseFloat(page.w.document.querySelector('.avatar-speech-words-body').style.width) >= 14 * 17);
 });
 
 test('a sentence ends at a full stop followed by a space, not inside a number or after the number of a list item', async (t) => {
