@@ -20,6 +20,17 @@ def test_reply_length_feedback_is_temporary(line):
     assert feedback.current(PACE_WINDOW_SECONDS) == (None, None)
 
 
+def test_feedback_counts_on_the_tick_it_was_given():
+    tick = 8102.2
+    assert (tick + PACE_WINDOW_SECONDS) - PACE_WINDOW_SECONDS > tick
+    feedback = Feedback()
+    assert feedback.accept("あなたは話しかけすぎる", tick)
+    assert feedback.accept("あなたの返信は長すぎる", tick)
+    assert feedback.current(tick) == ("quiet", "brief")
+    assert feedback.current(tick - 1) == (None, None)
+    assert feedback.current(tick + PACE_WINDOW_SECONDS) == (None, None)
+
+
 @pytest.mark.parametrize("line", [
     "あなたは話しかけすぎる", "あなたは割り込みすぎます。",
     "너는 너무 자주 말을 걸어", "너는 너무 자주 끼어들어요.",

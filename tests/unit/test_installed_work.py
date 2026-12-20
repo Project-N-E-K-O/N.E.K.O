@@ -63,6 +63,24 @@ def test_independent_modes_and_read_only_transcription(monkeypatch):
     assert latest() is None and a.current()
 
 
+# Adding 90 and taking it away again rounds above this reading.
+ROUNDED_TICK = 8102.2
+
+
+def test_a_disposition_counts_on_the_tick_it_was_observed(monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    assert (ROUNDED_TICK + 90.0) - 90.0 > ROUNDED_TICK
+    desk = _role().component("work")
+    now = [ROUNDED_TICK]
+    desk.clock = lambda: now[0]
+    desk.observe("playful")
+    assert desk.disposition() == "playful"
+    now[0] = ROUNDED_TICK - 1
+    assert desk.disposition() is None
+    now[0] = ROUNDED_TICK + 90.0
+    assert desk.disposition() is None
+
+
 @pytest.mark.asyncio
 async def test_timer_pauses_stops_and_publishes_only_one_notification(monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")

@@ -163,6 +163,7 @@ class Feedback:
 
     def __init__(self):
         self.level = self.length = None
+        self.level_from = self.length_from = 0.0
         self.level_until = self.length_until = 0.0
 
     def accept(self, text, now):
@@ -186,21 +187,22 @@ class Feedback:
         elif request in ("expanded", "less_expanded"):
             length = "expanded"
         if level:
-            self.level, self.level_until = level, now + PACE_WINDOW_SECONDS
+            self.level, self.level_from, self.level_until = level, now, now + PACE_WINDOW_SECONDS
         if length:
-            self.length, self.length_until = length, now + PACE_WINDOW_SECONDS
+            self.length, self.length_from, self.length_until = length, now, now + PACE_WINDOW_SECONDS
         return bool(pace or level or length)
 
     def clear_level(self):
         self.level = None
-        self.level_until = 0.0
+        self.level_from = self.level_until = 0.0
 
     def clear_length(self):
         self.length = None
-        self.length_until = 0.0
+        self.length_from = self.length_until = 0.0
 
     def current(self, now):
+        # The start is stored: (start + window) - window can round above start.
         return (
-            self.level if self.level_until - PACE_WINDOW_SECONDS <= now < self.level_until else None,
-            self.length if self.length_until - PACE_WINDOW_SECONDS <= now < self.length_until else None,
+            self.level if self.level_from <= now < self.level_until else None,
+            self.length if self.length_from <= now < self.length_until else None,
         )
