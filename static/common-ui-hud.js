@@ -32,6 +32,9 @@ function suppressAgentHudInChatMirror() {
     if (window.AgentHUD._updateRafId) cancelAnimationFrame(window.AgentHUD._updateRafId);
     if (window.AgentHUD._hideTimeout) clearTimeout(window.AgentHUD._hideTimeout);
     if (window.AgentHUD._lingerTimer) clearTimeout(window.AgentHUD._lingerTimer);
+    if (window.AgentHUD._noticeTimer) clearInterval(window.AgentHUD._noticeTimer);
+    window.AgentHUD._noticeTimer = null;
+    window.AgentHUD._notices = null;
     window.AgentHUD._updateRafId = null;
     window.AgentHUD._hideTimeout = null;
     window.AgentHUD._lingerTimer = null;
@@ -1792,13 +1795,144 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
     if (window.NekoPluginViews) window.NekoPluginViews.syncHud();
 };
 
-// 此刻的差事（悬浮窗认的形状）
+// 此刻的差事（悬浮窗认的形状），加上正要说的那一句
 window.AgentHUD._hudTasksNow = function () {
-    return (this._activeTasks || []).map(t => this._toHudTask(t));
+    return (this._activeTasks || []).map(t => this._toHudTask(t)).concat(this._hudNoticesNow());
 };
 window.AgentHUD._rerenderHud = function () {
     if (this._view) this._view.setTasks(this._hudTasksNow());
 };
+
+// ===== 只给悬浮窗的一句话 =====
+// 插件推给 HUD 的、程序自己的提醒（磁盘快满）：主服务认定用户在别处看不到的才带着来历过来（character_runtime.py 的
+// _hud_notice_source），不弹提示条，也不经过她。收起着时它自己冒一句再收回，展开着时列表里多一行，
+// 没有差事时悬浮窗出来说一句再收走（样子在 agent-hud-view.js）。这里只管说哪一句、说多久：
+// - 一次只说一句。同一来历只留最新的：正说着时来了新的，说完这一句再说最新的那句，中间的跳过
+// - 话多的插件一分钟最多自己冒出来三次，再来的先存着最新一句，到点再说；展开着的面板里不受这个限制
+// - 鼠标停在上面时不计时；气泡被别的占着（鼠标指着别的猫、正在回答问话）时也不计时
+// - 「显示悬浮窗」关着就不留；暂时看不到（变成猫、桌宠贴边探身、喵能力关着）时等着，十分钟还没机会说就算了
+const HUD_NOTICE_SAY_MS = 4000;
+const HUD_NOTICE_SAY_MAX_MS = 12000;
+const HUD_NOTICE_CHAR_MS = 110;
+const HUD_NOTICE_KEPT = 4;
+const HUD_NOTICE_POPS = 3;
+const HUD_NOTICE_POPS_MS = 60000;
+const HUD_NOTICE_WAIT_MS = 600000;
+const HUD_NOTICE_HOLD_MAX_MS = 60000;   // 鼠标一直停着也最多留这么久（桌面壳里鼠标去了别的窗口，页面收不到它离开）
+const HUD_NOTICE_TICK_MS = 250;
+
+// 一句话要多久看得完：汉字、假名、谚文一个算一个，字母算小半个
+function hudNoticeSayMs(text) {
+    let n = 0;
+    for (const ch of text) n += ch.codePointAt(0) > 0x2e7f || (ch >= '\u1100' && ch <= '\u11ff') ? 1 : .45;
+    return Math.min(HUD_NOTICE_SAY_MAX_MS, Math.max(HUD_NOTICE_SAY_MS, Math.round(n * HUD_NOTICE_CHAR_MS)));
+}
+const hudNoticeId = (n) => 'notice:' + n.key;
+
+// source：{ kind: 'plugin' | 'system', id, name }。返回 true 表示收下了（不等于已经露出来）
+window.AgentHUD.showNotice = function (source, text) {
+    const said = typeof text === 'string' ? text.trim() : '';
+    if (!said || !source || typeof source !== 'object') return false;
+    if (suppressAgentHudInChatMirror() || isStandaloneAgentHudPage()) return false;
+    if (!isAgentTaskHudVisiblePreferenceEnabled()) return false;
+    const kind = source.kind === 'plugin' ? 'plugin' : 'system';
+    const key = kind + ':' + String(source.id || '');
+    if (!this._notices) this._notices = [];
+    const list = this._notices;
+    const notice = {
+        key, kind, who: String(source.name || ''), text: said, at: Date.now(),
+        left: hudNoticeSayMs(said), rowLeft: this.TERMINAL_LINGER_MS, said: false, speaking: false, since: 0, next: null
+    };
+    const at = list.findIndex((n) => n.key === key);
+    if (at < 0) list.push(notice);
+    else if (list[at].speaking) list[at].next = notice;
+    else list[at] = notice;
+    if (list.length > HUD_NOTICE_KEPT) {
+        // 先挤掉最早的插件那句；程序自己的提醒（磁盘满了）留着
+        let drop = list.findIndex((n) => !n.speaking && n.kind === 'plugin');
+        if (drop < 0) drop = list.findIndex((n) => !n.speaking);
+        if (drop >= 0) list.splice(drop, 1);
+    }
+    this._noticeTick();
+    if (!this._noticeTimer && this._notices.length) this._noticeTimer = setInterval(() => this._noticeTick(), HUD_NOTICE_TICK_MS);
+    return true;
+};
+
+// 面板开着：每一句都占一行。收起着或者没有差事：只有正在说的那一句
+window.AgentHUD._hudNoticesNow = function () {
+    const view = this._view;
+    const open = !!view && view.isShown() && view.isOpen();
+    return (this._notices || []).filter((n) => open || n.speaking).map((n) => {
+        const who = n.who || (n.kind === 'plugin' ? agentHudWords('typeUserPlugin') || '用户插件' : agentHudWords('panelTitle') || '喵能力');
+        const late = Date.now() - n.at > 60000;
+        return {
+            id: hudNoticeId(n), kind: 'notice', role: '', who, whoFull: who, title: n.text, status: 'note',
+            icon: n.kind === 'plugin' ? 'puzzle' : 'bolt',
+            when: late ? new Date(n.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+            startTime: '', doing: '', note: '', detail: false, speaking: n.speaking
+        };
+    });
+};
+
+window.AgentHUD._noticeTick = function () {
+    const now = Date.now();
+    const passed = Math.min(1000, Math.max(0, now - (this._noticeTickAt || now)));
+    this._noticeTickAt = now;
+    let list = (this._notices || []).filter((n) => n.speaking || now - n.at < HUD_NOTICE_WAIT_MS);
+    if (!isAgentTaskHudVisiblePreferenceEnabled()) list = [];
+    if (list.length && (!this._view || !document.getElementById('agent-task-hud'))) this.createAgentTaskHUD();
+    const view = this._view;
+    const open = !!view && view.isShown() && view.isOpen();
+    if (view && this._hudAllowed && !document.hidden) {
+        const counts = !view.isHeld();
+        if (open) {
+            // 插件内容占着列表时这些行看不见，不计时。有差事在就和办完的差事留得一样久，没有就说完即收
+            const working = (this._activeTasks || []).length > 0;
+            list.forEach((n) => {
+                if (n.next) { Object.assign(n, n.next); }
+                n.speaking = false;
+                if (!counts || view.isContentMode()) return;
+                n.left -= passed;
+                n.rowLeft -= passed;
+                if (n.left <= 0) n.said = true;
+            });
+            list = list.filter((n) => (working ? n.rowLeft : n.left) > 0);
+        } else {
+            if (!this._noticePops) this._noticePops = new Map();
+            const pops = this._noticePops;
+            pops.forEach((times, key) => {
+                const recent = times.filter((t) => now - t < HUD_NOTICE_POPS_MS);
+                if (recent.length) pops.set(key, recent); else pops.delete(key);
+            });
+            list = list.filter((n) => !n.said);   // 展开着时已经看过的，收起后不再说一遍
+            const talking = list.find((n) => n.speaking);
+            if (talking) {
+                if (counts && view.isSaying(hudNoticeId(talking))) talking.left -= passed;
+                if (talking.left <= 0 || now - talking.since > HUD_NOTICE_HOLD_MAX_MS) {
+                    list = list.filter((n) => n !== talking).concat(talking.next ? [talking.next] : []);
+                }
+            }
+            if (!list.some((n) => n.speaking)) {
+                const turn = list.find((n) => (pops.get(n.key) || []).length < HUD_NOTICE_POPS);
+                if (turn) {
+                    turn.speaking = true;
+                    turn.since = now;
+                    pops.set(turn.key, (pops.get(turn.key) || []).concat(now));
+                }
+            }
+        }
+    }
+    this._notices = list;
+    if (!list.length && this._noticeTimer) { clearInterval(this._noticeTimer); this._noticeTimer = null; }
+    // 露着的有变化才重画
+    const shown = this._hudNoticesNow().map((n) => [n.id, n.title, n.when, n.speaking].join('|')).join('||');
+    if (shown === (this._noticesShown || '')) return;
+    this._noticesShown = shown;
+    if (!view) return;
+    this._rerenderHud();
+    this._applyHudPresence();
+};
+
 // 每秒刷新一次已用时间（app-agent.js 的 updateTaskRunningTimes 调）
 window.AgentHUD.tickTaskTimes = function () {
     if (this._view) this._view.tick();
@@ -1808,6 +1942,11 @@ window.AgentHUD.tickTaskTimes = function () {
 window.AgentHUD._stopHudTask = async function (vt) {
     const id = vt && vt.id;
     if (!id) return false;
+    if (vt.kind === 'notice') {
+        this._notices = (this._notices || []).filter((n) => hudNoticeId(n) !== id);
+        this._noticeTick();
+        return true;
+    }
     if (['done', 'failed', 'blocked', 'cancelled'].indexOf(vt.status) !== -1) {
         // 这一行可能是旧的（等回答结果时悬浮窗先不换行）：它其实又在办了，就不收走，按现在的样子重画
         const current = window._agentTaskMap && window._agentTaskMap.get(id);
@@ -1938,7 +2077,7 @@ window.AgentHUD.refreshHudI18n = function () {
     if (hud) hud.setAttribute('aria-label', titleText);
     if (!this._view) return;
     this._view.relayout(true);
-    if (this._activeTasks) this._rerenderHud();
+    if (this._activeTasks || (this._notices && this._notices.length)) this._rerenderHud();
 };
 
 window.addEventListener('localechange', function () {

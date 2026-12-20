@@ -228,6 +228,11 @@
 .nkh-who { color: var(--nk-ink); font-weight: 500; }
 /* 「谁」很长（插件名）时自己先截断，后面那句状态（第几步）留得住 */
 .nkh-l2__text > .nkh-who { display: inline-block; max-width: 6em; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+/* 只给悬浮窗的一句话：话本身就是全部内容，换行写全，不截断 */
+.nkh-row[data-kind="notice"] .nkh-title { white-space: pre-line; overflow: visible; overflow-wrap: anywhere; }
+/* 一两行写不完的用小一号的字（和气泡里一样），不把下面的差事都顶出去 */
+.nkh-row[data-kind="notice"][data-long="true"] .nkh-title { font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.nkh-row[data-kind="notice"] .nkh-who { max-width: 12em; }
 .nkh-l2 .nk-chip { flex: none; height: 20px; padding: 0 8px; font: var(--nk-type-note); font-weight: 500; letter-spacing: var(--nk-type-note-track); align-self: center; }
 .nkh-l3 { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: var(--nk-s-1); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
 .nkh-l3 > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -408,6 +413,7 @@
 .nkh-bubble__title { font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: var(--nk-s-1); }
 .nkh-bubble__title b { font-weight: 500; color: var(--nk-ink); }
 .nkh-bubble__say { font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); overflow-wrap: anywhere; }
+.nkh-bubble__say--note { white-space: pre-line; }
 .nkh-bubble__more { margin: 0; padding: 0; list-style: none; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); }
 .nkh-bubble__more li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nkm-bub__page .nkh-row { padding: 0; cursor: default; }
