@@ -29,7 +29,7 @@ docker build -f docker/Dockerfile -t neko:latest .
 docker build -f docker/Dockerfile.full -t neko:full .
 ```
 
-第一条命令只检查前端，后两条分别构建标准版和完整版。使用 BuildKit。首次安装需要能获取锁文件指定的 npm 包。安装层先复制根清单、根锁文件和五个工作区清单，在 `/src` 执行一次 `npm ci`。改动业务源码可以复用这一层。后续编译关闭网络，依次构建插件管理页、React 聊天和应用壳。
+第一条命令只检查前端，后两条分别构建标准版和完整版。使用 BuildKit。首次安装需要能获取锁文件指定的 npm 包。安装层先复制根清单、根锁文件和五个工作区清单，在 `/src` 执行一次 `npm ci`。改动业务源码可以复用这一层。后续编译关闭网络，在根目录运行 `npm run build`。应用壳、React 聊天与插件管理页都会执行类型检查和构建，插件管理页还需要工作区外的 `plugin/sdk/hosted-ui` 类型声明。
 
 运行镜像只从前端阶段接收 `frontend/plugin-manager/dist`、`static/react/neko-chat` 和 `static/dist/app-shell` 三份产物。宿主机的 `node_modules`、`.npmrc` 与旧产物由根目录 `.dockerignore` 排除。
 

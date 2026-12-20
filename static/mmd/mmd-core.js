@@ -278,7 +278,11 @@ class MMDCore {
             container.style.position = 'fixed';
             container.style.top = '0';
             container.style.left = '0';
-            container.style.setProperty('pointer-events', 'auto');
+            if (container.hasAttribute?.('data-neko-avatar-passthrough')) {
+                container.style.removeProperty('pointer-events');
+            } else {
+                container.style.setProperty('pointer-events', 'auto');
+            }
             // 【修复】确保 z-index 与 vrm-container 一致，作为 CSS 缺失时的后备
             container.style.zIndex = '10';
         }

@@ -29,7 +29,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { getChatHostContext, resolveChatHostContext } from './context';
+import { getChatHostContext, resolveChatHostContext, type ChatHostContext } from './context';
 
 const LEGACY_BALL_SIZE = 83;
 const LEGACY_BOUNDS_POLL_MS = 60;
@@ -40,7 +40,7 @@ const LEGACY_BOUNCE_DURATION_MS = 220;
 export interface LegacyDesktopShimConfig {
     window?: any;
     document?: any;
-    parts?: Record<string, any>;
+    parts?: ChatHostContext;
     surfaceProtocol?: any;
 }
 
@@ -84,7 +84,7 @@ export function createLegacyDesktopShim(config?: LegacyDesktopShimConfig): Legac
     var opts: LegacyDesktopShimConfig = config && typeof config === 'object' ? config : {};
     var targetWindow: any = opts.window || getDefaultWindow();
     var targetDocument: any = opts.document || getDefaultDocument(targetWindow);
-    var I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
+    var I = resolveChatHostContext(targetWindow, opts.parts);
 
     var initialized = false;
     var destroyed = false;

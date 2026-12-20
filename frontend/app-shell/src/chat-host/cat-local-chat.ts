@@ -5,7 +5,8 @@
  * the current temporary transcript. Standalone Chat pages only display the
  * snapshot delivered by the existing goodbye cross-window state channel.
  */
-import { getChatHostContext } from './context';
+import { getShellAssetVersion } from '../runtime-registry';
+import { getChatHostContext, requireBinding } from './context';
 import type { ChatSurfaceBounds, CompactChatState } from '@neko/shared-contracts/chat-surface-protocol';
 import type { ChatMessage, MessageBlock, ReactMessageHost } from '../chat/adapter-contracts';
 import type { DetailEvent } from '../media/app-buttons-contracts';
@@ -59,7 +60,7 @@ type SubmitInput = Partial<Omit<LocalTextSubmit, 'enteredAt'> & { enteredAt: num
 type LocalChatBlock = Extract<MessageBlock, { type: 'text' }>
     | (Extract<MessageBlock, { type: 'image' }> & { width?: number; height?: number });
 
-interface LocalChatHost extends Pick<ChatHostCoreParts,
+export interface LocalChatHost extends Pick<ChatHostCoreParts,
     'getCurrentChatSurfaceMode' | 'getEffectiveComposerAttachmentsVisible' |
     'getEffectiveGalgameEnabled' | 'applyGalgameBodyClass'> {
     idleDockTriggeredMinimize: boolean;
@@ -125,7 +126,7 @@ interface LocalChatItem {
 
 export function initCatLocalChat(): void {
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I = getChatHostContext(window) as LocalChatHost;
+    const I = getChatHostContext(window);
     var MAX_ITEMS = 40;
     var MAX_SEEN_REQUESTS = 128;
     var REPLY_DELAY_MIN_MS = 320;
@@ -149,13 +150,8 @@ export function initCatLocalChat(): void {
     var lastAppliedSnapshotAt = 0;
 
     function buildVersionedAssetUrl(path: string) {
-        try {
-            if (typeof document !== 'undefined' && document.currentScript && 'src' in document.currentScript && document.currentScript.src) {
-                var version = new URL(document.currentScript.src, window.location.href).searchParams.get('v');
-                if (version) return path + '?v=' + encodeURIComponent(version);
-            }
-        } catch (_) {}
-        return path;
+        const version = getShellAssetVersion();
+        return version ? path + '?v=' + encodeURIComponent(version) : path;
     }
 
     function normalizeTier(value: unknown): CatTier {
@@ -580,19 +576,19 @@ export function initCatLocalChat(): void {
                     height: item.imageHeight || undefined
                 });
             }
-            return I.normalizeMessage({
+            return requireBinding(I, 'normalizeMessage')({
                 id: item.id,
                 role: item.role,
                 createdAt: item.createdAt,
                 blocks: blocks,
                 status: 'sent'
-            }, I._sortKeySeq + index + 1);
+            }, requireBinding(I, '_sortKeySeq') + index + 1);
         }).filter(Boolean) as ChatMessage[];
     };
 
     I.submitCatLocalChatText = function submitCatLocalChatText(payload?: SubmitInput) {
         var text = payload && typeof payload.text === 'string' ? payload.text.trim() : '';
-        if (!I.isCatLocalChatActive() || !text) return false;
+        if (!requireBinding(I, 'isCatLocalChatActive')() || !text) return false;
         var requestId = payload && typeof payload.requestId === 'string' && payload.requestId
             ? payload.requestId
             : ('cat-local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));

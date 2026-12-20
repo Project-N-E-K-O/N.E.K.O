@@ -698,6 +698,162 @@ describe('looking for words in what was said', () => {
     ] })
   })
 
+  const entry = (at: number, text: string, cut = false) => ({
+    at, role: 'user', text, cut, calls: [], tool: null, failed: false, pictures: 0, time: null,
+  })
+  function holdTranscript(method: 'getTranscript' | 'searchTranscript' = 'getTranscript') {
+    let resolve!: (page: unknown) => void
+    let reject!: (error: unknown) => void
+    api[method].mockReturnValueOnce(new Promise((done, fail) => { resolve = done; reject = fail }))
+    return { resolve, reject }
+  }
+
+  for (const next of ['refresh', 'search', 'return to the same familiar']) {
+    it.each(['empty', 'other_runtime', 'error'])('ignores a late %s from a whole entry after ' + next, async reason => {
+      api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'old preview', true)] })
+      const { state } = await mount(TranscriptPane, { sessionId: 's1' })
+      const old = holdTranscript()
+      await click(document.querySelector('[data-whole="0"]'))
+      expect(api.getTranscript).toHaveBeenLastCalledWith('s1', { at: 0 })
+
+      if (next === 'search') {
+        api.searchTranscript.mockResolvedValueOnce({ readable: true, total: 1, whole: true, hits: [
+          { at: 120, role: 'user', tool: null, excerpt: 'fresh beans', time: null },
+        ] })
+        await type('transcript-query', 'beans')
+        await click(byTest('transcript-search'))
+      } else {
+        if (next !== 'refresh') {
+          state.props = { sessionId: 's2' }
+          await flush()
+          expect(api.getTranscript).toHaveBeenLastCalledWith('s2', { before: null })
+        }
+        api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'fresh beans')] })
+        if (next === 'refresh') await click(byTest('transcript-latest'))
+        else {
+          state.props = { sessionId: 's1' }
+          await flush()
+        }
+      }
+
+      const result = next === 'search' ? '[data-hit="120"]' : '[data-entry="0"]'
+      expect(document.querySelector(result)?.textContent).toContain('fresh beans')
+      if (reason === 'error') old.reject(refusal('record_unreadable'))
+      else old.resolve({ readable: false, reason, entries: [], before: null })
+      await flush()
+      expect(byTest('transcript-error')).toBeNull()
+      expect(byTest('transcript-unreadable')).toBeNull()
+      expect(document.querySelector(result)?.textContent).toContain('fresh beans')
+    })
+  }
+
+  it.each(['other_runtime', 'error'])('keeps the new search after a late %s from the page refresh', async reason => {
+    await mount(TranscriptPane, { sessionId: 's1' })
+    const old = holdTranscript()
+    await click(byTest('transcript-latest'))
+    expect(api.getTranscript).toHaveBeenCalledTimes(2)
+    api.searchTranscript.mockResolvedValueOnce({ readable: true, total: 1, whole: true, hits: [
+      { at: 120, role: 'user', tool: null, excerpt: 'fresh beans', time: null },
+    ] })
+    await type('transcript-query', 'beans')
+    await click(byTest('transcript-search'))
+    expect(document.querySelector('[data-hit="120"]')?.textContent).toContain('fresh beans')
+    if (reason === 'error') old.reject(refusal('record_unreadable'))
+    else old.resolve({ readable: false, reason, entries: [], before: null })
+    await flush()
+    expect(byTest('transcript-error')).toBeNull()
+    expect(byTest('transcript-unreadable')).toBeNull()
+    expect(document.querySelector('[data-hit="120"]')?.textContent).toContain('fresh beans')
+    await click(byTest('transcript-search-end'))
+    expect(byTest('transcript-latest')?.classList.contains('is-loading')).toBe(false)
+  })
+
+  it.each(['other_runtime', 'error'])('keeps the refreshed page after a late %s from the search', async reason => {
+    await mount(TranscriptPane, { sessionId: 's1' })
+    const old = holdTranscript('searchTranscript')
+    await type('transcript-query', 'beans')
+    await click(byTest('transcript-search'))
+    expect(api.searchTranscript).toHaveBeenCalledWith('s1', 'beans')
+    api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'fresh beans')] })
+    await click(byTest('transcript-latest'))
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('fresh beans')
+    if (reason === 'error') old.reject(refusal('record_unreadable'))
+    else old.resolve({ readable: false, reason, total: 0, hits: [], whole: true })
+    await flush()
+    expect(byTest('transcript-error')).toBeNull()
+    expect(byTest('transcript-unreadable')).toBeNull()
+    expect(byTest('transcript-found')).toBeNull()
+    expect(byTest('transcript-search')?.classList.contains('is-loading')).toBe(false)
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('fresh beans')
+  })
+
+  it('keeps a new detail at the same position pending when an old success arrives', async () => {
+    api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'old preview', true)] })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    const button = () => document.querySelector<HTMLButtonElement>('[data-whole="0"]')
+    const old = holdTranscript()
+    await click(button())
+    const refresh = holdTranscript()
+    await click(byTest('transcript-latest'))
+    expect(button()?.disabled).toBe(true)
+    refresh.resolve({ readable: true, before: null, entries: [entry(0, 'new preview', true)] })
+    await flush()
+    const current = holdTranscript()
+    await click(button())
+    old.resolve({ readable: true, before: null, entries: [entry(0, 'old whole')] })
+    await flush()
+    expect(button()?.classList.contains('is-loading')).toBe(true)
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('new preview')
+    current.resolve({ readable: true, before: null, entries: [entry(0, 'new whole')] })
+    await flush()
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('new whole')
+  })
+
+  it('keeps the second whole entry loading when the earlier request finishes', async () => {
+    api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [
+      entry(0, 'first preview', true), entry(120, 'second preview', true),
+    ] })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    const first = holdTranscript()
+    await click(document.querySelector('[data-whole="0"]'))
+    const second = holdTranscript()
+    await click(document.querySelector('[data-whole="120"]'))
+    expect(api.getTranscript).toHaveBeenLastCalledWith('s1', { at: 120 })
+    const loading = () => document.querySelector('[data-whole="120"]')?.classList.contains('is-loading')
+    expect(loading()).toBe(true)
+    expect(document.querySelector('[data-whole="0"]')?.classList.contains('is-loading')).toBe(true)
+    first.resolve({ readable: true, before: null, entries: [entry(0, 'first whole')] })
+    await flush()
+    expect(loading()).toBe(true)
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('first whole')
+    expect(document.querySelector('[data-entry="120"]')?.textContent).toContain('second preview')
+    second.resolve({ readable: true, before: null, entries: [entry(120, 'second whole')] })
+    await flush()
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('first whole')
+    expect(document.querySelector('[data-entry="120"]')?.textContent).toContain('second whole')
+  })
+
+  it('still reports an unavailable record when the current whole entry cannot be read', async () => {
+    api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'old preview', true)] })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    api.getTranscript.mockResolvedValueOnce({ readable: false, reason: 'other_runtime', entries: [], before: null })
+    await click(document.querySelector('[data-whole="0"]'))
+    expect(byTest('transcript-unreadable')?.textContent).toBe(words.transcript.inOtherRuntime)
+    expect(document.querySelector('[data-entry]')).toBeNull()
+  })
+
+  it('reports a transcript now held elsewhere instead of showing zero matching words', async () => {
+    api.searchTranscript.mockResolvedValueOnce({
+      readable: false, reason: 'other_runtime', total: 0, whole: true, hits: [],
+    })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    await type('transcript-query', 'beans')
+    await click(byTest('transcript-search'))
+    expect(byTest('transcript-unreadable')?.textContent).toBe(words.transcript.inOtherRuntime)
+    expect(byTest('transcript-found')).toBeNull()
+    expect(document.querySelector('[data-entry]')).toBeNull()
+  })
+
   it('names the places found, the latest first, and opens one whole', async () => {
     api.searchTranscript.mockResolvedValue({ readable: true, total: 60, whole: false, hits: [
       { at: 120, role: 'assistant', tool: null, excerpt: '…beans planted', time: null },

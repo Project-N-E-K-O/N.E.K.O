@@ -140,7 +140,7 @@ def test_vrm_direct_head_anchor_drives_reaction_bubble_position(mock_page: Page,
         timeout=10000,
     )
 
-    mock_page.evaluate(
+    first, second = mock_page.evaluate(
         """
         () => {
             const live2dContainer = document.getElementById('live2d-container');
@@ -149,6 +149,7 @@ def test_vrm_direct_head_anchor_drives_reaction_bubble_position(mock_page: Page,
 
             live2dContainer.style.display = 'none';
             mmdContainer.style.display = 'none';
+            vrmContainer.classList.remove('hidden', 'minimized');
             vrmContainer.style.display = 'block';
             vrmContainer.style.visibility = 'visible';
 
@@ -163,7 +164,7 @@ def test_vrm_direct_head_anchor_drives_reaction_bubble_position(mock_page: Page,
                 centerY: 370
             };
 
-            window.__testVrmHeadAnchor = { x: 262, y: 334 };
+            let head;
             window.live2dManager = null;
             window.mmdManager = null;
             window.vrmManager = {
@@ -171,7 +172,7 @@ def test_vrm_direct_head_anchor_drives_reaction_bubble_position(mock_page: Page,
                     return bounds;
                 },
                 getHeadDetectionGeometryInfo() {
-                    const p = window.__testVrmHeadAnchor;
+                    const p = head;
                     return {
                         type: 'vrm',
                         bounds,
@@ -188,50 +189,31 @@ def test_vrm_direct_head_anchor_drives_reaction_bubble_position(mock_page: Page,
                     };
                 },
                 getHeadScreenAnchor() {
-                    const p = window.__testVrmHeadAnchor;
+                    const p = head;
                     return { x: p.x, y: p.y };
                 }
             };
 
-            window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-                detail: { turnId: 'turn-vrm-head-anchor-1', timestamp: Date.now() }
-            }));
-        }
-        """
-    )
-
-    mock_page.wait_for_timeout(120)
-    first = mock_page.evaluate(
-        """
-        () => {
-            const s = window.avatarReactionBubble.getState();
-            return { anchorX: s.anchorX, anchorY: s.anchorY };
-        }
-        """
-    )
-
-    mock_page.evaluate(
-        """
-        () => {
-            window.__testVrmHeadAnchor = { x: 498, y: 176 };
-            window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-                detail: { turnId: 'turn-vrm-head-anchor-2', timestamp: Date.now() }
-            }));
-        }
-        """
-    )
-
-    mock_page.wait_for_timeout(120)
-    second = mock_page.evaluate(
-        """
-        () => {
-            const s = window.avatarReactionBubble.getState();
-            return { anchorX: s.anchorX, anchorY: s.anchorY };
+            // Turn-start positions the bubble synchronously. Sample both events
+            // before the page's asynchronous Live2D startup can hide the test VRM.
+            function anchorAfterTurn(turnId, position) {
+                head = position;
+                window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
+                    detail: { turnId, timestamp: Date.now() }
+                }));
+                const { anchorX, anchorY, lastAnchorType } = window.avatarReactionBubble.getState();
+                return { anchorX, anchorY, lastAnchorType };
+            }
+            return [
+                anchorAfterTurn('turn-vrm-head-anchor-1', { x: 262, y: 334 }),
+                anchorAfterTurn('turn-vrm-head-anchor-2', { x: 498, y: 176 })
+            ];
         }
         """
     )
 
     expect(mock_page.locator("#avatar-reaction-bubble")).to_have_attribute("aria-hidden", "false")
+    assert first["lastAnchorType"] == second["lastAnchorType"] == "vrm"
     assert abs(second["anchorX"] - first["anchorX"]) > 120
     assert first["anchorY"] - second["anchorY"] > 70
 

@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from utils.language_utils import is_supported_language_code, language_context, normalize_language_code
+from memory.external_import_target import ImportTargetChanged, resolve_import_target
 from memory.external_markdown_import import MAX_ENTRIES, MAX_ENTRY_CHARS
 from memory.persona.fusion import ExternalMemoryImportTooLargeError
 from .lifecycle_gate import CharacterWriteMode, character_write_policy
@@ -28,6 +29,7 @@ from . import routes as _routes
 
 class ExternalMemoryImportRequest(BaseModel):
     character_name: str
+    target_identity: str | None = None
     source_format: str
     imported_files: list[str]
     candidates: list[dict]
@@ -77,7 +79,8 @@ async def import_external_markdown(request: ExternalMemoryImportRequest):
     with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
         if not admitted:
             return JSONResponse(
-                {"status": "cancelled", "message": "character release in progress"},
+                {"status": "cancelled", "message": "character release in progress",
+                 "error_code": "character_publication_fenced"},
                 status_code=409,
             )
         progress: dict = {}
@@ -121,6 +124,16 @@ async def _import_external_markdown(
         raise HTTPException(status_code=400, detail="Invalid candidate count")
     if _routes.runtime.fact_store is None or _routes.runtime.persona_manager is None:
         raise HTTPException(status_code=503, detail="Memory components are not ready")
+    # Under the foreground lease, deletion must either wait for this import
+    # or retain the card. Validate against disk before any progress or writes,
+    # including for legacy callers which did not send an identity.
+    try:
+        await resolve_import_target(_routes.runtime._config_manager, name, request.target_identity)
+    except ImportTargetChanged:
+        return JSONResponse(
+            {"status": "cancelled", "error_code": "external_import_target_changed"},
+            status_code=409,
+        )
     _routes.assert_cloudsave_writable(
         _routes.runtime._config_manager,
         operation="import",

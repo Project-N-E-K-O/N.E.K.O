@@ -158,35 +158,41 @@ async function testEngineFramingOwnership(THREE) {
   const canvas = { id:'test-canvas' };
   const document = { getElementById:id=>id==='test-canvas'?canvas:container,
     createElement:()=>({getContext:()=>null}) };
-  const context = { window:engineWindow, document, console:{...console,error() {}}, performance };
-  for (const name of ['vrm/vrm-core.js','vrm/vrm-interaction.js','mmd/mmd-interaction.js']) {
+  const context = { window:engineWindow, document, console:{...console,error() {}}, performance,
+    localStorage: { getItem: () => null } };
+  for (const name of ['vrm/vrm-core.js','vrm/vrm-interaction.js','vrm/vrm-manager.js',
+      'mmd/mmd-interaction.js','mmd/mmd-manager.js']) {
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../../static',name),'utf8'),context);
   }
-  const manager = {};
-  const core = Object.create(engineWindow.VRMCore.prototype);
-  core.manager = manager;
-  core._ensureThreeReady = () => {};
+  // Both interaction caches consume the managers' near-clipped screen projection.
+  const manager = new engineWindow.VRMManager();
+  const { core, interaction } = manager;
   // Stop actual init at the WebGL availability check, after camera/ownership
   // setup. Bounds updates below use real Three.js geometry and camera math.
   await core.init('test-canvas','test-container',null,{embed:true,resizeMode:'fixed'});
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(.5,2,.1),new THREE.MeshBasicMaterial());
   manager.currentModel = {vrm:{scene:mesh}};
   manager.renderer = {domElement:{getBoundingClientRect:()=>({left:30,top:40,width:200,height:300})}};
-  const interaction = new engineWindow.VRMInteraction(manager);
   host.fitPerspectiveModel(THREE,mesh,manager.camera,{width:200,height:300},{mode:'height',padding:6});
   const lens = manager.camera.fov;
   const projection = manager.camera.projectionMatrix.elements.slice();
   for(let i=0;i<30;i++) interaction.updateModelBoundsCache();
   near(manager.camera.fov,lens);
   assert.deepEqual(manager.camera.projectionMatrix.elements,projection);
-  assert.ok(interaction._cachedBox && interaction._cachedScreenBounds,'embed still updates interaction bounds');
-  near(interaction._cachedScreenBounds.maxY-interaction._cachedScreenBounds.minY,288);
+  const bounds = interaction._cachedScreenBounds;
+  assert.ok(bounds, 'embed still updates interaction bounds');
+  near(bounds.maxY - bounds.minY, 288);
+  near(bounds.maxY, 40 + 300 - 6);
+  near((bounds.minX + bounds.maxX) / 2, 30 + 200 / 2);
   // Also suppress the delayed relaxation branch, not just FOV expansion.
   interaction._safeFramingBaselineFov=lens-5;
   interaction._safeFramingLastExpandedAt=0;
   mesh.scale.setScalar(.2);
   interaction.updateModelBoundsCache();
   near(manager.camera.fov,lens);
+  const smaller = interaction._cachedScreenBounds;
+  assert.ok(smaller && smaller.maxY - smaller.minY < 288, 'a changed pose must refresh embedded hit bounds');
+  assert.deepEqual(manager.camera.projectionMatrix.elements,projection);
   host.releasePerspectiveReference(mesh,manager.camera);
   mesh.scale.setScalar(1);
   // Reinitializing the same manager without embed must restore desktop policy.
@@ -204,12 +210,19 @@ async function testEngineFramingOwnership(THREE) {
   assert.ok(manager.camera.fov<expanded,'desktop still relaxes to its baseline');
   // MMD's corresponding bounds loop is already read-only for the camera.
   const MMDInteraction = vm.runInNewContext('MMDInteraction',context);
-  const mmd = Object.create(MMDInteraction.prototype);
-  mmd.manager={...manager,currentModel:{mesh}};
+  const mmdManager = Object.assign(new engineWindow.MMDManager(), {
+    camera: manager.camera, renderer: manager.renderer, currentModel: { mesh },
+  });
+  const mmd = new MMDInteraction(mmdManager);
   mmd._boundsUpdateInterval=0; mmd._lastBoundsUpdateTime=0;
   const mmdProjection=manager.camera.projectionMatrix.elements.slice();
   for(let i=0;i<30;i++) mmd.updateScreenBounds();
   assert.ok(mmd._cachedScreenBounds);
+  const screen = manager.getModelScreenBounds();
+  near(mmd._cachedScreenBounds.minX, screen.left);
+  near(mmd._cachedScreenBounds.maxX, screen.right);
+  near(mmd._cachedScreenBounds.minY, screen.top);
+  near(mmd._cachedScreenBounds.maxY, screen.bottom);
   assert.deepEqual(manager.camera.projectionMatrix.elements,mmdProjection);
   host.releasePerspectiveReference(mesh,manager.camera);
   mesh.geometry.dispose(); mesh.material.dispose();

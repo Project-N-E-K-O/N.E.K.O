@@ -1523,7 +1523,7 @@ class SchedulingMixin:
                 parts = [
                     *preset_notes(
                         told_as, now_as, template,
-                        in_dsh=self._runtimes.capabilities(runtime_name).native_actions is not None,
+                        in_dsh=self._runtimes.capabilities(runtime_name).preset_in_message,
                         # Whether what was said under the other preset is in the conversation
                         # that takes this message (not removed since, nor in the other runtime).
                         above=here and not session.cleared_before, opens=opens,

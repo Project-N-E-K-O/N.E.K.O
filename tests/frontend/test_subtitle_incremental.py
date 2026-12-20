@@ -2450,7 +2450,7 @@ def _open_subtitle_harness(
         f"**{path}",
         lambda route: route.fulfill(
             status=200,
-            content_type="text/html",
+            content_type="text/html; charset=utf-8",
             body=(
                 "<!doctype html><html><head></head>"
                 f"<body class=\"{body_class}\">{body_html}</body></html>"
@@ -2484,8 +2484,11 @@ def test_goodbye_temporarily_hides_subtitle_without_disabling_translation(
         """
         () => {
             window.localStorage.setItem('subtitleEnabled', 'true');
-            window.fetch = () => Promise.resolve({
-                json: () => Promise.resolve({ success: true, language: 'zh' }),
+            window.fetch = async (url, options) => ({
+                ok: true,
+                json: async () => url === '/api/translate'
+                    ? { success: true, translated_text: 'translated-' + JSON.parse(options.body).text, target_lang: 'zh' }
+                    : { success: true, language: 'zh' },
             });
         }
         """
@@ -2523,67 +2526,50 @@ def test_goodbye_temporarily_hides_subtitle_without_disabling_translation(
                     && text.textContent.length > 0,
                 'subtitle visible before goodbye'
             );
-            const before = {
-                enabled: shared.getSettings().subtitleEnabled,
-                renderEnabled: shared.getRenderState().subtitleEnabled,
-                visible: shared.getRenderState().visible,
-                hidden: display.classList.contains('hidden'),
-                text: text.textContent,
+            const snapshot = () => {
+                const state = shared.getRenderState();
+                return {
+                    enabled: shared.getSettings().subtitleEnabled,
+                    renderEnabled: state.subtitleEnabled,
+                    visible: state.visible,
+                    hidden: display.classList.contains('hidden'),
+                    text: text.textContent,
+                    renderText: state.text,
+                };
             };
+            const before = snapshot();
 
-            window.dispatchEvent(new CustomEvent('live2d-goodbye-click'));
-            await waitFor(
-                () => shared.getSettings().subtitleEnabled === true
-                    && shared.getRenderState().visible === false
-                    && display.classList.contains('hidden') === true,
-                'subtitle hidden during goodbye'
-            );
-            const duringGoodbye = {
-                enabled: shared.getSettings().subtitleEnabled,
-                renderEnabled: shared.getRenderState().subtitleEnabled,
-                visible: shared.getRenderState().visible,
-                hidden: display.classList.contains('hidden'),
-                text: text.textContent,
+            const checkRecovery = async (event, nextTurn) => {
+                window.dispatchEvent(new CustomEvent('live2d-goodbye-click'));
+                await waitFor(
+                    () => !shared.getRenderState().visible && display.classList.contains('hidden'),
+                    'subtitle hidden before ' + event.type
+                );
+                const duringGoodbye = snapshot();
+
+                window.dispatchEvent(event);
+                await waitFor(
+                    () => shared.getRenderState().visible && !display.classList.contains('hidden'),
+                    'subtitle visible after ' + event.type
+                );
+                const restored = snapshot();
+
+                // The window returns, but a late completion from the discarded turn must stay blank.
+                window.subtitleBridge.finalizeAsStructured();
+                const afterLateCompletion = snapshot();
+                window.subtitleBridge.beginTurn();
+                await window.subtitleBridge.finalizeTurnWithTranslation(nextTurn);
+                await waitFor(
+                    () => text.textContent === 'translated-' + nextTurn,
+                    'fresh translation after ' + event.type
+                );
+                return { duringGoodbye, restored, afterLateCompletion, next: snapshot() };
             };
-
-            window.dispatchEvent(new CustomEvent('live2d-return-click'));
-            await waitFor(
-                () => shared.getRenderState().visible === true
-                    && display.classList.contains('hidden') === false
-                    && text.textContent === before.text,
-                'subtitle restored after return'
-            );
-            const afterReturn = {
-                enabled: shared.getSettings().subtitleEnabled,
-                renderEnabled: shared.getRenderState().subtitleEnabled,
-                visible: shared.getRenderState().visible,
-                hidden: display.classList.contains('hidden'),
-                text: text.textContent,
-            };
-
-            window.dispatchEvent(new CustomEvent('live2d-goodbye-click'));
-            await waitFor(
-                () => shared.getRenderState().visible === false
-                    && display.classList.contains('hidden') === true,
-                'subtitle hidden before character switch clear'
-            );
-            window.dispatchEvent(new CustomEvent('neko:goodbye-state-cleared', {
+            const afterReturn = await checkRecovery(new CustomEvent('live2d-return-click'), 'return');
+            const afterCharacterSwitchClear = await checkRecovery(new CustomEvent('neko:goodbye-state-cleared', {
                 detail: { reason: 'character-switch' },
-            }));
-            await waitFor(
-                () => shared.getRenderState().visible === true
-                    && display.classList.contains('hidden') === false
-                    && text.textContent === before.text,
-                'subtitle restored after character switch clear'
-            );
-            const afterCharacterSwitchClear = {
-                enabled: shared.getSettings().subtitleEnabled,
-                renderEnabled: shared.getRenderState().subtitleEnabled,
-                visible: shared.getRenderState().visible,
-                hidden: display.classList.contains('hidden'),
-                text: text.textContent,
-            };
-            return { before, duringGoodbye, afterReturn, afterCharacterSwitchClear };
+            }), 'switch');
+            return { before, afterReturn, afterCharacterSwitchClear };
         }
         """
     )
@@ -2596,16 +2582,15 @@ def test_goodbye_temporarily_hides_subtitle_without_disabling_translation(
         "visible": True,
         "hidden": False,
         "text": subtitle_text,
+        "renderText": subtitle_text,
     }
-    assert result["duringGoodbye"] == {
-        "enabled": True,
-        "renderEnabled": True,
-        "visible": False,
-        "hidden": True,
-        "text": subtitle_text,
-    }
-    assert result["afterReturn"] == result["before"]
-    assert result["afterCharacterSwitchClear"] == result["before"]
+    restored = {**result["before"], "text": "", "renderText": ""}
+    for key, translation in (("afterReturn", "translated-return"), ("afterCharacterSwitchClear", "translated-switch")):
+        cycle = result[key]
+        assert cycle["duringGoodbye"] == {**restored, "visible": False, "hidden": True}
+        assert cycle["restored"] == restored
+        assert cycle["afterLateCompletion"] == restored
+        assert cycle["next"] == {**restored, "text": translation, "renderText": translation}
 
 
 @pytest.mark.frontend

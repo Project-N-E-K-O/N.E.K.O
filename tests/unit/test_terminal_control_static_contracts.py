@@ -16,6 +16,7 @@ from pathlib import Path
 
 from main_routers import terminal_control
 
+from tests.support.shell_template import expand_init_domains
 from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
 from tests.static_app_parts import production_frontend_script_paths
 
@@ -238,8 +239,7 @@ _INIT_DOMAIN_RE = re.compile(r"""\bdata-init-domain\s*=\s*["']([^"']+)""", re.I)
 def _scripts_in(html: str) -> list[str]:
     """The scripts a page really loads, in order (commented-out tags left out)."""
     scripts = []
-    uncommented = re.sub(r"<!--.*?-->", "", html, flags=re.S)
-    for tag in re.findall(r"<script\b[^>]*>", uncommented, re.I):
+    for tag in re.findall(r"<script\b[^>]*>", expand_init_domains(html), re.I):
         match = _SCRIPT_SRC_RE.search(tag)
         if match:
             src = match.group(1)

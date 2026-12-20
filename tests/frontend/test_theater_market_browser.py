@@ -280,6 +280,21 @@ def test_more_scripts_does_not_interrupt_an_import(page, running_server):
     expect(selector.locator('#theater-market-btn')).to_be_enabled()
 
 
+def _accept_theater_invite(page, session_id):
+    # The translated button can replace the initial payload label after i18n loads.
+    page.locator(f'[data-invite-session-id="{session_id}"] button[data-invite-choice="accept"]').click()
+
+
+def _wait_for_intercepted_request(page, pending):
+    # A busy indicator precedes the launch POST. Wait for the actual route
+    # to be intercepted before testing late replies or a non-accept outcome.
+    for _ in range(100):
+        if pending:
+            break
+        page.wait_for_timeout(20)
+    assert len(pending) == 1
+
+
 @pytest.mark.frontend
 def test_theater_invitation_names_the_reserved_window_for_native_controls(mock_page, running_server):
     pending = []
@@ -293,14 +308,10 @@ def test_theater_invitation_names_the_reserved_window_for_native_controls(mock_p
             options:[{choice:'accept',label:'接下邀约'},{choice:'decline',label:'暂不参加'}]});
     }""")
     with mock_page.expect_popup() as opened:
-        mock_page.get_by_role('button', name='接下邀约', exact=True).click()
+        _accept_theater_invite(mock_page, 'native-theater-test')
     popup = opened.value
     assert popup.evaluate('window.name') == 'neko_theater_market'
-    for _ in range(50):
-        if pending:
-            break
-        mock_page.wait_for_timeout(20)
-    assert pending
+    _wait_for_intercepted_request(mock_page, pending)
     with popup.expect_event('close'):
         pending[0].fulfill(json={'action': 'cooldown'})
     assert not mock_page.is_closed()
@@ -324,12 +335,8 @@ def test_theater_invitation_keeps_an_existing_market_window_on_non_accept_outcom
         window.reactChatWindowHost.setMiniGameInvitePrompt({sessionId:'existing-market-window',gameType:'theater',
             options:[{choice:'accept',label:'接下邀约'},{choice:'decline',label:'暂不参加'}]});
     }""")
-    mock_page.get_by_role('button', name='接下邀约', exact=True).click()
-    for _ in range(50):
-        if pending:
-            break
-        mock_page.wait_for_timeout(20)
-    assert pending
+    _accept_theater_invite(mock_page, 'existing-market-window')
+    _wait_for_intercepted_request(mock_page, pending)
     pending[0].fulfill(json={'action': 'cooldown'})
     mock_page.wait_for_timeout(400)
     # 旧窗口归用户：既不该被占位文本覆盖，也不该替他关掉。
@@ -495,7 +502,7 @@ def test_market_back_ignores_a_connection_that_succeeds_afterwards(page, running
     market = opened_market.value
     market.wait_for_function('() => document.readyState === "complete"')
     expect(market.locator('#theater-market-connection')).to_have_attribute('aria-busy', 'true')
-    assert len(pending) == 1
+    _wait_for_intercepted_request(market, pending)
     market.get_by_role('link', name='返回选择剧本').click()
     pending[0].fulfill(json={'ok': True, 'request_id': 'late-success', 'url': running_server + '/__market_success'})
     expect(market).to_have_url(running_server + '/theater')

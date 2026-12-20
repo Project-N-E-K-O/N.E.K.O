@@ -13,9 +13,14 @@ import multiprocessing
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from tests.fastapi_routes import effective_path, iter_routes
 
+
+# Always run against the mounted application, including changes reached by
+# dynamic router imports which cannot be inferred from the PR dependency graph.
+pytestmark = pytest.mark.frontend_contract
 
 CONTRACT_PATH = Path(__file__).resolve().parents[2] / "frontend/shared-contracts/desktop-contract.v1.json"
 _QUERY_PATHS = ("/api/game/route/active", "/api/token-usage")
@@ -70,6 +75,31 @@ def test_desktop_routes_exist_with_the_declared_method_and_path():
     for path in _QUERY_PATHS:
         declared = set(by_path[path]["query"])
         assert declared and declared <= queries[path], (path, declared, queries[path])
+
+
+@pytest.mark.unit
+def test_desktop_snapshot_wire_schema():
+    """The locked sample is emitted by the PC store and read by the real app-shell adapter."""
+    surface = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["surface"]
+    schema = surface["snapshotSchema"]
+    Draft202012Validator.check_schema(schema)
+    validate = Draft202012Validator(schema)
+    sample = surface["snapshotExample"]
+    validate.validate(sample)
+    validate.validate(dict(sample, surfaceMode="full", hostKind="standalone", displayId=None))
+    for name in surface["minimizedImplementations"] + surface["legacyMinimizedImplementations"]:
+        validate.validate(dict(sample, minimizedImplementation=name))
+
+    for field in schema["required"]:
+        assert not validate.is_valid({k: v for k, v in sample.items() if k != field}), field
+    for field, value in (
+        ("protocolVersion", surface["version"] + 1),
+        ("seq", "1"), ("epoch", True), ("viewportRevision", -1), ("hostDragActive", 0),
+        ("displayId", 123), ("displayId", {}), ("displayId", True), ("hostKind", "other"),
+        ("minimizedImplementation", "unknown"), ("suppressions", ["unsupported"]),
+        ("bounds", dict(sample["bounds"], width=0)), ("workArea", {}), ("zoomFactor", 0),
+    ):
+        assert not validate.is_valid(dict(sample, **{field: value})), (field, value)
 
 
 @pytest.mark.unit

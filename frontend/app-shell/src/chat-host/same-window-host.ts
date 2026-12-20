@@ -14,7 +14,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { getChatHostContext } from './context';
+import { getChatHostContext, requireBinding } from './context';
 
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
@@ -30,7 +30,7 @@ function getDefaultDocument(targetWindow: any): any {
 export function initSameWindowHost(targetWindow?: any, targetDocument?: any): void {
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
-    var I: any = getChatHostContext(window);
+    const I = getChatHostContext(window);
     var VIEW_SHIFT_EVENT = 'neko:same-window-chat-view-shift';
 
     function isSameWindow() {
@@ -49,7 +49,7 @@ export function initSameWindowHost(targetWindow?: any, targetDocument?: any): vo
             : (I.surfaceProtocol && typeof I.surfaceProtocol.getGeometry === 'function'
                 ? I.surfaceProtocol.getGeometry()
                 : null);
-        var z = geo && Number(geo.zoomFactor);
+        const z = Number(geo?.zoomFactor);
         return Number.isFinite(z) && z > 0 ? Math.max(0.25, Math.min(5, z)) : 1;
     }
 
@@ -80,6 +80,6 @@ export function initSameWindowHost(targetWindow?: any, targetDocument?: any): vo
         var detail = event && event.detail;
         if (!detail) return;
         var zoomFactor = readZoomFactor(detail);
-        I.applySameWindowViewShift(Number(detail.dx) / zoomFactor, Number(detail.dy) / zoomFactor);
+        requireBinding(I, 'applySameWindowViewShift')(Number(detail.dx) / zoomFactor, Number(detail.dy) / zoomFactor);
     });
 }

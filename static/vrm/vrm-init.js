@@ -986,15 +986,19 @@ window._stopVrmIdleRotation = _stopVrmIdleRotation;
 window._startVrmIdleRotation = _startVrmIdleRotation;
 window._restorePausedVrmIdleRotation = _restorePausedVrmIdleRotation;
 
+// Legacy model switches may leave an inline 'none'. Restore the stylesheet
+// default while keeping all independent NekoPointerGate reasons intact.
+function restoreVrmCanvasInput(canvas) {
+    if (canvas?.style?.pointerEvents === 'none') {
+        canvas.style.removeProperty?.('pointer-events');
+    }
+}
+
 // 添加强制解锁函数
 window.forceUnlockVRM = function () {
     if (window.vrmManager && window.vrmManager.interaction) {
         window.vrmManager.interaction.setLocked(false);
-
-        // 清理可能残留的 CSS 样式
-        if (window.vrmManager.canvas) {
-            window.vrmManager.canvas.style.pointerEvents = 'auto';
-        }
+        restoreVrmCanvasInput(window.vrmManager.canvas);
     }
 };
 
@@ -1390,7 +1394,7 @@ window.checkAndLoadVRM = async function () {
                     vrmCanvas.style.display = 'block';
                 }
                 vrmCanvas.style.visibility = 'visible';
-                vrmCanvas.style.pointerEvents = 'auto';
+                restoreVrmCanvasInput(vrmCanvas);
             }
             if (checkVrmManager.renderer?.domElement && checkVrmManager.renderer.domElement !== vrmCanvas
                 && checkVrmManager.renderer.domElement.style) {
@@ -1398,7 +1402,7 @@ window.checkAndLoadVRM = async function () {
                     checkVrmManager.renderer.domElement.style.display = 'block';
                 }
                 checkVrmManager.renderer.domElement.style.visibility = 'visible';
-                checkVrmManager.renderer.domElement.style.pointerEvents = 'auto';
+                restoreVrmCanvasInput(checkVrmManager.renderer.domElement);
             }
             // 空闲低频模式（_idleTickMode）下 _animationFrameId 亦为空，不得借 resumeRendering 打破空闲降帧
             if (!checkVrmManager._animationFrameId

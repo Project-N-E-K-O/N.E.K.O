@@ -2215,25 +2215,25 @@ def test_launch_is_invalidated_while_stopping_ordinary_voice(mock_page: Page, ru
 def test_bridge_hides_theater_options_without_a_registered_callback(mock_page: Page, running_server: str):
     # This exercises the React bridge without an inactive runtime overwriting
     # the deliberately injected presentation on a late localechange event.
-    def omit_theater(route):
-        response = route.fetch()
-
-        def without_theater(match):
-            domains = match.group(1).split(",")
-            return 'data-init-domain="' + ",".join(
-                domain for domain in domains if domain.strip() != "app-theater-runtime"
-            ) + '"'
-
-        html, count = re.subn(
-            r'data-init-domain="([^"]*\bapp-theater-runtime\b[^"]*)"',
-            without_theater,
-            response.text(),
-        )
-        assert count == 1
-        route.fulfill(response=response, body=html)
-
-    mock_page.route("**/chat", omit_theater)
+    # Keep chat-all and every real script in place. Once init.js has armed
+    # the startup plan, suppress just this one activation in the test page.
+    mock_page.add_init_script("""(() => {
+        document.addEventListener('load', event => {
+            if (event.target?.dataset?.initDomain !== 'chat-all') return;
+            const registry = window.__NEKO_APP_SHELL__;
+            window.__omittedTheaterCalls = 0;
+            window.__NEKO_APP_SHELL__ = Object.freeze({
+                ...registry,
+                initDomain(name) {
+                    if (name !== 'app-theater-runtime') return registry.initDomain(name);
+                    window.__omittedTheaterCalls++;
+                    return false;
+                }
+            });
+        }, true);
+    })()""")
     mock_page.goto(f'{running_server}/chat', wait_until='domcontentloaded')
+    assert mock_page.evaluate("window.__omittedTheaterCalls") == 1
     mock_page.wait_for_function('() => window.reactChatWindowHost')
     mock_page.evaluate('''() => {
         window.reactChatWindowHost.openWindow();

@@ -55,8 +55,7 @@ def _dependency_ready(repo: Path, directory: Path, name: str, packages: dict) ->
         part in ("", ".", "..") or "\\" in part or ":" in part for part in parts
     ):
         return False
-    # Match Node's nearest package, including a nested version when two
-    # workspaces use different Vite majors. A stale nearer copy shadows a hoist.
+    # Match Node's lookup order. An old nested dependency can shadow the root install.
     while True:
         modules = directory / "node_modules"
         package = modules / name

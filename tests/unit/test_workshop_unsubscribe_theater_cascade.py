@@ -593,9 +593,12 @@ async def test_unsubscribe_unconfirmed_release_keeps_characters_but_sends_steam_
     tokens = iter(("claim-lan", "claim-yu"))
     monkeypatch.setattr(characters_router, "create_derived_task_claim_token", lambda: next(tokens))
     release_tokens = {}
+    held_names = set()
 
     async def release(name, **kwargs):
         release_tokens[name] = kwargs["derived_task_claim_token"]
+        if kwargs.get("hold_derived_task_admission"):
+            held_names.add(name)
         if name == "Lan":
             return True
         if failure in {"timeout", "overall_timeout"}:
@@ -636,8 +639,10 @@ async def test_unsubscribe_unconfirmed_release_keeps_characters_but_sends_steam_
     assert summary["retained_characters"] == ["Lan", "Yu"]
     assert summary["release_warnings"] == (["Lan", "Yu"] if failure == "overall_timeout" else ["Yu"])
     assert release_tokens == {"Lan": "claim-lan", "Yu": "claim-yu"}
+    assert held_names == set(release_tokens)
     assert reload_memory.await_count == (2 if failure == "offline" else 1)
     for call in reload_memory.await_args_list:
+        assert call.kwargs["replay_released_outbox"] is True
         assert call.kwargs["release_derived_task_claims"] == {
             "Lan": ("claim-lan",), "Yu": ("claim-yu",),
         }

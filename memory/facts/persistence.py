@@ -312,12 +312,14 @@ class PersistenceMixin:
         rows: list[dict] = []
         paths = [self._facts_path(name)]
         if include_archive:
-            paths.extend(
-                fact_archive_file_paths(
+            try:
+                paths.extend(fact_archive_file_paths(
                     self._character_dir(name),
                     legacy_path=self._facts_archive_path(name),
-                )
-            )
+                    strict=True,
+                ))
+            except OSError as exc:
+                raise RuntimeError("facts_archive retirement could not be verified") from exc
         active_identities: set = set()
         archive_rows: list[dict] = []
         seen_archive_identities: dict[object, int] = {}

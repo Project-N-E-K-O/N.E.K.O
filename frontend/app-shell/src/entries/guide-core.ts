@@ -1,6 +1,7 @@
 // Classic tutorial pages do not all load pet-shell. Keep this IIFE independent
 // of both shell registration and the optional dashboard UI and audio resources.
 export { GUIDE_EVENTS } from '@neko/shared-yui-guide/protocol'
+export { playGuideSequence } from '@neko/shared-yui-guide/steps'
 export {
   createInterruptShakeMotion,
   getInterruptShakePoint,

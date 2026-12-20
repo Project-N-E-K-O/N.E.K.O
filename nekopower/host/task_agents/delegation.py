@@ -24,12 +24,14 @@ import asyncio
 import os
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from nekopower.host import task_agents as _task_agents_facade
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, PermissionDecision
+from nekopower.runtime_drivers import RUNTIME_BUILTIN, TranscriptReason, legacy_transcript_reason
 from .lifecycle import ActiveSetFence
 from .types import (
     logger,
@@ -1558,6 +1560,17 @@ class DelegationMixin:
     def session_dir_of(self, session: Any) -> Any:
         """Return where a session is kept (``session`` is a ``ledger.Session``). Blocking; see ``_session_dir_of``."""
         return self._session_dir_of(session)
+
+    def external_transcript_reason(self, session: Session, directory: Path) -> TranscriptReason | None:
+        """Explain a missing local record using the same receipt as resume. Blocking.
+
+        Local history takes priority for reading, including after fallback.
+        Older untagged sessions can still carry the shipped receipt.
+        """
+        if not session.runtime or session.runtime == RUNTIME_BUILTIN:
+            return legacy_transcript_reason(directory)
+        owner = self._runtimes.session_owner(session, directory, _task_agents_facade._begun_in)
+        return self._runtimes.capabilities(owner).transcript_reason if owner else None
 
     def hold_files(self, session_id: str, *, drop_idle_timer: bool = True) -> bool:
         """Claim a session's files for removal. False when the session is in use.

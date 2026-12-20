@@ -13,6 +13,7 @@ from tests.frontend.voice_popover_harness import (
     APP_AUDIO_CAPTURE,
     install_voice_popover_harness,
 )
+from tests.helpers.flat_domain_source import flat_domain_source
 
 HOVER = "var(--neko-popup-hover)"
 
@@ -462,7 +463,7 @@ def test_browser_panel_share_button_follows_the_share_state_while_open(page: Pag
 
 
 def _install_share_action(page: Page) -> None:
-    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    source = flat_domain_source(APP_AUDIO_CAPTURE)
     start = source.index("// ======================== DOM 辅助 ========================")
     end = source.index("// ======================== 游戏语音 STT Gate", start)
     page.set_content('<button id="screenButton" hidden></button>')

@@ -2,14 +2,21 @@
 
 from fastapi import HTTPException, Request
 
-from .route_lifecycle import _TAKEOVER_LEASE_KEY, _release_game_route_lease
+from services.game.runtime import startup as _startup
+from .route_lifecycle import _release_game_route_lease
 from utils.takeover_lease import (
     TakeoverConflictError,
     TakeoverKind,
-    TakeoverLease,
     bind_session_manager_takeover_lease,
     get_takeover_lease_registry,
 )
+
+
+def _new_takeover_inbox():
+    from main_logic.watch_together.live import LiveInbox
+
+    return LiveInbox()
+
 
 def _has_in_flight_exit_task(state: dict) -> bool:
     """Return True when ``state`` has an exit task that has not completed yet."""
@@ -259,44 +266,22 @@ async def _game_route_start_impl(game_type: str, request: Request):
                         session_id=session_id,
                         expected_state=state,
                     )
-                # Cannot raise TakeoverOwned: the re-check above refused any
-                # other owner and nothing has awaited since.
-                try:
-                    takeover_token = mgr.acquire_takeover("game", _takeover_dispatcher)
-                except Exception:
-                    _rt._deactivate_unstarted_route(state, "takeover_acquire_failed")
-                    _release_game_route_lease(state)
-                    raise
-                # Stored before any await so every exit path (route end,
-                # supersede, failed speech takeover) releases this exact token.
-                state[_rt._TAKEOVER_TOKEN_KEY] = takeover_token
-                route_lease = state.get(_TAKEOVER_LEASE_KEY)
-                if isinstance(route_lease, TakeoverLease):
-                    def _clear_bound_token(tok=takeover_token, st=state) -> None:
-                        if st.get(_rt._TAKEOVER_TOKEN_KEY) is tok:
-                            st.pop(_rt._TAKEOVER_TOKEN_KEY, None)
 
-                    bound = bind_session_manager_takeover_lease(
-                        mgr,
-                        takeover_token,
-                        route_lease,
-                        is_token_current=lambda tok, st=state: st.get(_rt._TAKEOVER_TOKEN_KEY) is tok,
-                        on_released=_clear_bound_token,
-                    )
-                    if not bound:
-                        _rt._deactivate_unstarted_route(state, "lease_terminated")
-                        state.pop(_TAKEOVER_LEASE_KEY, None)
-                        _rt._close_takeover_callback_inbox(state, mgr, handoff=False)
-                        return {"ok": False, "reason": "route_owned_by_external"}
-                if game_type in {"watch-together", "drawing_guess"}:
-                    # These routes speak plugin responses themselves, so respond
-                    # cues go to the route inbox instead of ordinary proactive.
-                    from main_logic.watch_together.live import LiveInbox
-                    inbox = LiveInbox()
-                    state[_rt._TAKEOVER_CALLBACK_INBOX_KEY] = inbox
-                    mgr.set_takeover_callback_sink(takeover_token, inbox.accept)
-                    if game_type == "watch-together":
-                        await _rt._start_watch_speech_takeover(state, mgr)
+                started = await _startup.start_takeover(
+                    state, mgr,
+                    game_type=game_type,
+                    dispatcher=_takeover_dispatcher,
+                    bind_lease=bind_session_manager_takeover_lease,
+                    deactivate=_rt._deactivate_unstarted_route,
+                    release_lease=_release_game_route_lease,
+                    release_takeover=_rt._release_route_takeover,
+                    new_inbox=_new_takeover_inbox,
+                    close_inbox=_rt._close_takeover_callback_inbox,
+                    start_watch_speech=_rt._start_watch_speech_takeover,
+                    log=_rt.logger,
+                )
+                if not started:
+                    return {"ok": False, "reason": "route_owned_by_external"}
             state["game_memory_tail_count"] = _rt._normalize_game_memory_tail_count(
                 data.get("game_memory_tail_count", data.get("gameMemoryTailCount"))
             )

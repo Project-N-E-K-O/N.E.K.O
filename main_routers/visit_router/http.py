@@ -68,7 +68,6 @@ from config.visit_settings import (
 )
 from main_logic.visit import char_lifecycle, local_chars, memory_bridge
 from main_logic.visit.limits import Blocklist
-from main_logic.visit.memory_commit import SIDE_RANK
 from main_logic.visit.recovery import pending_upload_owner, read_pending_upload_doc_sync
 from main_logic.visit.spool import VisitSpool
 from main_logic.visit.subjects import PeerRoster, derive_short_code
@@ -83,6 +82,7 @@ from main_routers.visit_router.local_context import (
     speaker_label,
 )
 from main_routers.visit_router.local_guard import http_denied, visit_enabled
+from services.visit import transcript_export
 from utils.logger_config import get_module_logger
 from utils.mirror_meta import build_mirror_meta
 from utils.tokenize import atruncate_to_tokens
@@ -116,7 +116,6 @@ _CAT_WORLD_INTENT_HTTP_FIELDS = CAT_WORLD_INTENT_FIELDS | {"visit_id", "_csrf_to
 _CAT_WORLD_POINTER_FIELDS = frozenset({"visit_id", "intent_id", "x_q16", "y_q16", "_csrf_token"})
 _CAT_WORLD_STATE_HTTP_FIELDS = CAT_WORLD_STATE_FIELDS | {"visit_id", "phase", "_csrf_token"}
 _VISIT_MODES = frozenset({"model", "cat"})
-_SPEAKER_KIND = {"own_cat": "cat", "peer_cat": "cat", "own_human": "human", "peer_human": "human"}
 
 
 def _error(status: int, code: str, **extra: Any) -> JSONResponse:
@@ -1156,18 +1155,6 @@ async def visit_state(request: Request, catgirl: str = ""):
     return JSONResponse({**snapshot, **release_info()})
 
 
-def _local_line(line_id: Any, record: Mapping[str, Any], frame: Optional[Mapping[str, Any]] = None) -> dict:
-    side = record.get("side")
-    return {
-        "line_id": line_id if isinstance(line_id, str) and line_id else f"{side}:{record.get('lp')}",
-        "lp": record.get("lp"), "side": side,
-        "speaker_kind": _SPEAKER_KIND.get(str(record.get("from") or "")),
-        # Persisted transcripts omit recipients/emitted-chunk counts, available only in still-resident push rows.
-        "addressee": (frame or {}).get("addressee"), "i_done": (frame or {}).get("i_done"),
-        "ts": record.get("ts"), "text": record.get("text"), "truncated": bool(record.get("truncated")),
-    }
-
-
 def _memory_runtime(visit_id: str) -> Optional[runtime.VisitRuntime]:
     return runtime.get_runtime_by_visit(visit_id) or runtime.recent_runtime(visit_id)
 
@@ -1190,23 +1177,9 @@ async def _peer_forgotten(config_dir: Path, visit_id: str) -> bool:
 
 
 async def _memory_transcript(config_dir: Path, rt: runtime.VisitRuntime) -> dict:
-    lines = []
-    for record in rt.transcript_records():
-        frame = rt.visit_line_payload_from_record(record)
-        lines.append(_local_line(frame.get("line_id"), record, frame))
-    # Just-ended visits still in memory also hide peer identity after forgetting this person.
-    peer = None if rt.peer is None or await _peer_forgotten(config_dir, rt.visit_id) else rt.peer
-    out = {
-        "visit_id": rt.visit_id,
-        "peer_short_id": peer.short_id if peer else None,
-        "peer_uid": peer.uid if peer else None,
-        "started_at": rt.started_at_wall,
-        "transport": rt.creds.transport if rt.creds else None,
-        "lines": lines, "anomalies": rt.anomaly_count(), "source": "memory",
-    }
-    if rt.ended_at_mono is not None:
-        out["ended_at"] = rt.wall() - max(0.0, rt.clock() - rt.ended_at_mono)
-    return out
+    return await transcript_export.memory_transcript(
+        rt, peer_forgotten=lambda: _peer_forgotten(config_dir, rt.visit_id),
+    )
 
 
 async def _spool_transcript(
@@ -1226,23 +1199,14 @@ async def _spool_transcript(
     if header is None or header.get("own_uid") != owner:
         # Visit belongs to another community account on shared computer: deny local copy, let cloud authorize participants.
         return None
-    peer_uid = header.get("peer_uid")
-    peer_uid = peer_uid if isinstance(peer_uid, str) and peer_uid else None  # Erased after forgetting this person.
     rt = _memory_runtime(visit_id)
-    transport = rt.creds.transport if rt is not None and rt.creds else None
-    if transport is None and pending is not None:
-        transport = pending[0].get("transport")
-    doc = {
-        "visit_id": visit_id,
-        "peer_short_id": derive_short_code(peer_uid) if peer_uid else None,
-        "peer_uid": peer_uid,
-        "started_at": header.get("started_at"),
-        "transport": transport,
-        "lines": [_local_line(line.get("ln"), line) for line in contents.lines],
-        "anomalies": (rt.anomaly_count() if rt is not None
-                      else await tu.visit_anomalies(config_dir, visit_id, owner)),
-        "source": "spool",
-    }
+    doc = transcript_export.spool_transcript(
+        visit_id, header, contents.lines,
+        short_code=derive_short_code,
+        transport=rt.creds.transport if rt is not None and rt.creds else None,
+        pending=pending,
+        anomalies=rt.anomaly_count() if rt is not None else await tu.visit_anomalies(config_dir, visit_id, owner),
+    )
     return doc, contents.dropped_lines
 
 
@@ -1254,72 +1218,32 @@ async def _pending_upload(config_dir: Path, visit_id: str) -> Optional[tuple[dic
         return None
 
 
-def _line_key(line: Mapping[str, Any]) -> tuple:
-    return line["lp"], line["side"]
-
-
-def _merge_lines(base: list, more: list, *, local_shape: bool) -> list:
-    """``base`` plus the rows of ``more`` whose ``(lp, side)`` it lacks, in ``(lp, side_rank)`` order.
-
-    ``more`` rows are compact (``{lp, side, from, ts, text, truncated}``); with
-    ``local_shape`` they are converted to the local full line shape first.
-    """
-    have = {_line_key(line) for line in base}
-    extra = [(_local_line(None, row) if local_shape else dict(row)) for row in more if _line_key(row) not in have]
-    if not extra:
-        return list(base)
-    return sorted(list(base) + extra, key=lambda line: (line["lp"], SIDE_RANK.get(line["side"], 2)))
-
-
 async def _local_transcript(
     config_dir: Path, visit_id: str, account: Optional[str], owner: Optional[str],
 ) -> tuple[Optional[dict], Optional[dict]]:
-    """``(complete local copy, partial local copy)`` of this account's transcript (either may be None).
+    """Supply only copies belonging to the current community account."""
 
-    The live / recent runtime wins (its journal is the most complete). Otherwise
-    the spool and the pending upload are merged by ``(lp, side)``: they are
-    written independently, so each may lack a line the other kept.
-    """
-    # Visit still in process: memory ledger is fullest (failed spool-row writes only log, keeping rows in ledger).
-    # Identify owner by community account, never block for temporarily unwritten account mapping still retrying in background.
-    rt = _memory_runtime(visit_id)
-    if rt is not None and account and rt.creds is not None and rt.creds.account == account:
-        return await _memory_transcript(config_dir, rt), None
-    if not owner:
-        return None, None
-    # Read pending upload once (crashed visits reconstruct possibly large ledgers); spool transport uses same copy.
-    pending = await _pending_upload(config_dir, visit_id)
-    # Older upload files omit owner: recover from state.json / ledger header, matching reupload rules.
-    if pending is not None and (pending[0].get("own_visit_uid")
-                                or await pending_upload_owner(config_dir, visit_id)) != owner:
-        pending = None
-    spooled = await _spool_transcript(config_dir, visit_id, owner, pending)
-    if spooled is not None:
-        doc, dropped = spooled
+    async def read_memory() -> dict | None:
+        # Account mapping may still be retrying while the live runtime already knows its account.
+        rt = _memory_runtime(visit_id)
+        if rt is not None and account and rt.creds is not None and rt.creds.account == account:
+            return await _memory_transcript(config_dir, rt)
+        return None
+
+    async def read_persisted() -> transcript_export.PersistedCopies:
+        if not owner:
+            return None, None
+        # Crash recovery can rebuild a large ledger. Share this one authorized read with the spool.
+        pending = await _pending_upload(config_dir, visit_id)
         if pending is not None:
-            # Spool/upload ledgers persist independently and may lose different rows (write failures only log); union by (lp, side).
-            # Unparseable dropped records cannot be identified/proven recovered from other side; report max dropped count.
-            upload_doc, upload_dropped = pending
-            doc = {**doc, "lines": _merge_lines(doc["lines"], upload_doc["request"]["lines"], local_shape=True)}
-            dropped = max(dropped, upload_dropped)
-        if dropped:
-            # Dropped partial/corrupt crash rows: prefer complete sources, falling back here only if unavailable.
-            return None, {**doc, "dropped_lines": dropped}
-        if pending is None:
-            # Pending upload gone (settled): spool failed writes leave logs, no corrupt rows, concealing omissions.
-            # Cloud copy is this side's upload ledger: compare/merge missing rows; if unavailable use spool alone.
-            return None, doc
-        return doc, None
-    if pending is not None:
-        upload_doc, dropped = pending
-        request_body = upload_doc["request"]
-        body = {"source": "upload", "visit_id": visit_id, "role": request_body["role"],
-                "lines": request_body["lines"]}
-        if not dropped:
-            return body, None
-        # Crashed ledger also reports dropped records: seek complete cloud copy first.
-        return None, {**body, "dropped_lines": dropped}
-    return None, None
+            upload_owner = pending[0].get("own_visit_uid") or await pending_upload_owner(config_dir, visit_id)
+            if upload_owner != owner:
+                pending = None
+        return await _spool_transcript(config_dir, visit_id, owner, pending), pending
+
+    return await transcript_export.local_transcript(
+        visit_id, read_memory=read_memory, read_persisted=read_persisted,
+    )
 
 
 @data_router.get("/transcript")
@@ -1368,15 +1292,8 @@ async def visit_transcript(request: Request, visit_id: str = ""):
     if cloud_epoch is None or runtime.account_epoch() != cloud_epoch:
         # Logout/account switch during cloud request/currently: result may belong to another session; return nothing.
         return _error(409, "VISIT_E_BUSY", reason="account_change")
-    if cloud is None:
-        return JSONResponse(partial) if partial is not None else failure
-    if partial is None:
-        return JSONResponse(cloud)
-    # Merge cloud rows into local copy but retain dropped count: independent writes lose rows; local drops lack identities,
-    # so extra cloud rows cannot prove recovery. If cloud contains all local rows, result count matches cloud, while metadata
-    # (peer/start/transport/error count/line_id) remains local, consistent with prior exports of same visit.
-    merged = _merge_lines(partial["lines"], cloud["lines"], local_shape=partial.get("source") == "spool")
-    return JSONResponse({**partial, "lines": merged})
+    result = transcript_export.merge_cloud(partial, cloud)
+    return JSONResponse(result) if result is not None else failure
 
 
 def _reset_for_tests() -> None:

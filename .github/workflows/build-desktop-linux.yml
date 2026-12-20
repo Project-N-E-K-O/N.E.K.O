@@ -510,7 +510,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          .venv/bin/python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins
+          uv run --no-sync python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins --frontend-source .
           .venv/bin/python scripts/check_frozen_media.py dist/Xiao8
 
       # 与 build-desktop.yml 的同名步骤对偶（#2898）。这个 workflow 只有 linux x64
