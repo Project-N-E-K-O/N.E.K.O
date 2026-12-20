@@ -34,7 +34,7 @@ def test_plan_and_revision_use_facade_word_aliases_and_system_prompt(monkeypatch
     monkeypatch.setattr(dg, "_word_aliases", lambda word: {f"sentinel-{word.id}"})
     monkeypatch.setattr(dg, "build_drawing_guess_plan_system_prompt", lambda **kwargs: "sentinel-system")
     word = dg.WORDS[0]
-    args = dict(word=word, locale="en", lanlan_name="test", master_name="player", character_prompt="")
+    args = dict(word=word, locale="en", character_name="test", master_name="player", character_prompt="")
     for system, payload in (
         dg._build_drawing_guess_plan_prompts(**args),
         dg._build_drawing_guess_plan_revision_prompts(**args, original_plan={}, review={}),

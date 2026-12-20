@@ -1511,7 +1511,7 @@ test('interaction takeover delegates external chat commands to the command bus b
     assert.doesNotMatch(source, /message\.lanlan_name = this\.resolveCharacterName\(\);/);
     assert.match(source, /postExternalChatCommand\(action,\s*payload,\s*options\) \{[\s\S]*this\.externalChatCommandBus\.post\(message,\s*normalizedOptions\)/);
     assert.match(source, /resolveCharacterName\(\) \{[\s\S]*this\.window\.appState[\s\S]*this\.window\.lanlan_config/);
-    assert.match(source, /if \(!message\.lanlan_name\) \{[\s\S]*const lanlanName = this\.resolveCharacterName\(\);[\s\S]*message\.lanlan_name = lanlanName;/);
+    assert.match(source, /if \(!message\.lanlan_name\) \{[\s\S]*const characterName = this\.resolveCharacterName\(\);[\s\S]*message\.lanlan_name = characterName;/);
     assert.match(source, /getExternalizedChatTutorialRunId\(\) \{/);
     assert.match(source, /getItem\('yuiGuidePcOverlayRunId'\)/);
     assert.match(source, /const tutorialRunId = this\.getExternalizedChatTutorialRunId\(\);/);

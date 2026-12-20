@@ -806,7 +806,7 @@ def call_select_callbacks_within_token_budget(
     plugin_guidance_split_at: int | None = None,
 ):
     """Forward budget parameters while supporting older two-argument test stubs."""
-    kwargs = {"lanlan_name": character_name, "master_name": master_name}
+    kwargs = {"character_name": character_name, "master_name": master_name}
     if plugin_guidance_split_at is not None:
         kwargs["plugin_guidance_split_at"] = plugin_guidance_split_at
     if selector is _select_callbacks_within_token_budget:

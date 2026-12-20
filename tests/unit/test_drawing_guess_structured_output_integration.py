@@ -22,7 +22,7 @@ def drawing_plan():
 
 
 async def generate(revision):
-    kwargs = {"word": game._WORD_BY_ID["banana"], "locale": "en", "lanlan_name": "YUI"}
+    kwargs = {"word": game._WORD_BY_ID["banana"], "locale": "en", "character_name": "YUI"}
     if revision:
         return await game._generate_model_drawing_revision(
             **kwargs, original_plan=drawing_plan(),

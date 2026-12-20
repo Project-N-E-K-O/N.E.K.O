@@ -2070,7 +2070,7 @@ async def test_invariant_4_card_reuse_keys_and_cas_409_rereads_fresh_value(isola
 
     # Card reuse requires matching (target_value, cas_revision, cas_hash, rollback_change_id).
     base_kwargs = dict(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",

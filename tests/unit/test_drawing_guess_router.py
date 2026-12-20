@@ -234,7 +234,7 @@ def test_drawing_prompt_watermark_is_independent_of_persona_and_locale(locale, s
     kwargs = {
         "word": dgr._WORD_BY_ID["banana"],
         "locale": locale,
-        "lanlan_name": "YUI",
+        "character_name": "YUI",
         "master_name": "player",
         "character_prompt": persona,
     }
@@ -610,7 +610,7 @@ async def test_drawing_guess_line_uses_one_local_game_slot(monkeypatch, case):
     _install_fake_character_llm(monkeypatch, json.dumps({"line": text}), on_response=receive)
     args = {
         "session": {"session_id": "line", "phase": "user_guessing", "ai_word_id": "train"},
-        "locale": "en", "lanlan_name": "YUI",
+        "locale": "en", "character_name": "YUI",
     }
     try:
         with pool.attempt("other", "proactive") if case == "busy" else nullcontext():
@@ -687,7 +687,7 @@ async def test_persona_line_stays_with_the_original_role(monkeypatch, boundary):
     monkeypatch.setattr(llm_client, "create_chat_llm_async", create)
     args = {
         "session": {"session_id": "line", "phase": "user_guessing", "ai_word_id": "train"},
-        "locale": "en", "lanlan_name": "YUI",
+        "locale": "en", "character_name": "YUI",
     }
     try:
         if boundary in ("reload", "queued_reload", "closing"):
@@ -880,7 +880,7 @@ async def test_persona_chat_discards_hidden_answer_alias(monkeypatch):
 async def test_persona_chat_reserves_success_for_backend_scored_turns(monkeypatch, locale, reply):
     _install_fake_character_llm(monkeypatch, json.dumps({"line": reply}))
     session = {"phase": "user_guessing", "ai_word_id": "computer"}
-    kwargs = dict(session=session, locale=locale, lanlan_name="YUI", user_text="hmm")
+    kwargs = dict(session=session, locale=locale, character_name="YUI", user_text="hmm")
 
     assert await dgr._generate_persona_chat_line(**kwargs, event="guessing_chat") is None
     # Once scoring really advanced the game, the same wording is legitimate.

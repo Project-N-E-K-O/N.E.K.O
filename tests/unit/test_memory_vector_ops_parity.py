@@ -917,7 +917,7 @@ def test_prepare_recall_pools_matches_inline_preparation(seed, scenario):
         include_legacy = True
     if "window" in scenario:
         window = (datetime(2026, 11, 8), datetime(2026, 11, 20))
-    kwargs = dict(lanlan_name="parity", subjects=subjects,
+    kwargs = dict(character_name="parity", subjects=subjects,
                   include_legacy_private=include_legacy, time_window=window)
     expected = _legacy_prepare_pools(facts, reflections, archive, persona, **kwargs)
     got = hr._prepare_recall_pools(facts, reflections, archive, persona, **kwargs)
@@ -1018,7 +1018,7 @@ def test_prepare_recall_pools_hand_written_expectations():
     def ids(pool):
         return [r["id"] for r in pool]
 
-    common = dict(lanlan_name="parity", include_legacy_private=None)
+    common = dict(character_name="parity", include_legacy_private=None)
     bm25, emb_pool = hr._prepare_recall_pools(
         facts, reflections, archive, persona, subjects=None, time_window=None, **common,
     )

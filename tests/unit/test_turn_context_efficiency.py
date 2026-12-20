@@ -460,7 +460,7 @@ async def test_a_newer_memory_request_supersedes_the_older_one(tmp_path):
 
     fact_store.aload_facts = AsyncMock(side_effect=slow_first)
     kwargs = dict(
-        lanlan_name="小天", fact_store=fact_store, reflection_engine=reflection_engine,
+        character_name="小天", fact_store=fact_store, reflection_engine=reflection_engine,
         persona_manager=persona_manager, config_manager=MagicMock(), language="zh",
     )
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())), \
@@ -482,7 +482,7 @@ async def test_a_newer_memory_request_supersedes_the_older_one(tmp_path):
 async def test_a_request_still_running_past_the_budget_reads_as_busy(tmp_path):
     fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=[_fact("f1", "海底捞")])
     kwargs = dict(
-        lanlan_name="小天", text="海底捞", fact_store=fact_store,
+        character_name="小天", text="海底捞", fact_store=fact_store,
         reflection_engine=reflection_engine, persona_manager=persona_manager,
         config_manager=MagicMock(), language="zh",
     )
@@ -514,7 +514,7 @@ async def test_a_cancelled_request_keeps_its_slot_until_its_thread_ends(tmp_path
 
     fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=[_fact("f1", "海底捞")])
     kwargs = dict(
-        lanlan_name="小天", text="海底捞", fact_store=fact_store,
+        character_name="小天", text="海底捞", fact_store=fact_store,
         reflection_engine=reflection_engine, persona_manager=persona_manager,
         config_manager=MagicMock(), language="zh",
     )
@@ -555,7 +555,7 @@ async def test_a_cancelled_embedding_keeps_the_slot_until_it_drains(tmp_path):
     # native thread exits; the slot must wait for that too.
     fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=[_fact("f1", "海底捞")])
     kwargs = dict(
-        lanlan_name="小天", text="海底捞", fact_store=fact_store,
+        character_name="小天", text="海底捞", fact_store=fact_store,
         reflection_engine=reflection_engine, persona_manager=persona_manager,
         config_manager=MagicMock(), language="zh",
     )
@@ -638,7 +638,7 @@ async def test_a_request_superseded_during_cosine_scoring_stops_there(tmp_path):
         tmp_path, facts=[_fact("f1", "用户最爱吃海底捞", vector=vector)],
     )
     kwargs = dict(
-        lanlan_name="小天", fact_store=fact_store, reflection_engine=reflection_engine,
+        character_name="小天", fact_store=fact_store, reflection_engine=reflection_engine,
         persona_manager=persona_manager, config_manager=MagicMock(), language="zh",
     )
     started, proceed = threading.Event(), threading.Event()
@@ -696,7 +696,7 @@ async def test_a_cancelled_pool_load_keeps_the_slot_until_it_ends(tmp_path):
 
     fact_store.aload_facts = AsyncMock(side_effect=load_facts)
     kwargs = dict(
-        lanlan_name="小天", text="海底捞", fact_store=fact_store,
+        character_name="小天", text="海底捞", fact_store=fact_store,
         reflection_engine=reflection_engine, persona_manager=persona_manager,
         config_manager=MagicMock(), language="zh",
     )

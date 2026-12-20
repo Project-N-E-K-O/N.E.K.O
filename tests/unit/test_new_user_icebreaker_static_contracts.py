@@ -453,7 +453,7 @@ def test_icebreaker_route_is_separate_from_game_route_active_state():
     game_router = "".join(q.read_text(encoding="utf-8") for q in sorted(GAME_ROUTER_DIR.glob("*.py")))
     icebreaker_router = ICEBREAKER_ROUTER_PATH.read_text(encoding="utf-8")
     window_open_guard = re.split(
-        r"mgr_for_ws\s*=\s*(?:_rt\.)?get_session_manager\(\)\.get\(lanlan_name\)",
+        r"mgr_for_ws\s*=\s*(?:_rt\.)?get_session_manager\(\)\.get\(character_name\)",
         game_router,
         maxsplit=1,
     )[1].split(

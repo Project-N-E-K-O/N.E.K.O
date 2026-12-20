@@ -3967,7 +3967,7 @@ async def dispatch_settings_action(
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Share admission between tool calls and structured sidecar decisions."""
-    options = dict(action=action, lanlan_name=character_name, session_manager=session_manager, via=via, **kwargs)
+    options = dict(action=action, character_name=character_name, session_manager=session_manager, via=via, **kwargs)
     if action not in ("set", "undo"):
         return await handle_self_settings_action(**options)
 

@@ -874,7 +874,7 @@ class _HostCapabilityEnabler:
         self,
         capability: str,
         *,
-        character_name: Optional[str] = None,
+        lanlan_name: Optional[str] = None,
         still_valid: Optional[Callable[[], bool]] = None,
         on_written: Optional[Callable[[], None]] = None,
     ) -> tuple[bool, str]:
@@ -898,7 +898,7 @@ class _HostCapabilityEnabler:
             group, flag = group_by_capability[capability]
             # ``_still_valid`` is looked at by the route at the moment it writes the switch, after the check
             # of this computer it awaits: the user's answer may have stopped standing by then.
-            request: Dict[str, Any] = {flag: True, "lanlan_name": character_name, "_persist_intent": False}
+            request: Dict[str, Any] = {flag: True, "lanlan_name": lanlan_name, "_persist_intent": False}
             if still_valid is not None:
                 request["_still_valid"] = still_valid
                 if on_written is not None:
@@ -908,12 +908,12 @@ class _HostCapabilityEnabler:
             ready, reason = _state(group)
             return (True, "") if ready else (False, reason or "not ready")
         if capability == "plugins":
-            return await self._enable_plugins(character_name, still_valid=still_valid, on_written=on_written)
+            return await self._enable_plugins(lanlan_name, still_valid=still_valid, on_written=on_written)
         return False, f"unknown capability {capability}"
 
     async def _enable_plugins(
         self,
-        character_name: Optional[str],
+        lanlan_name: Optional[str],
         *,
         still_valid: Optional[Callable[[], bool]] = None,
         on_written: Optional[Callable[[], None]] = None,
@@ -959,7 +959,7 @@ class _HostCapabilityEnabler:
             made: list[Any] = []
             request: Dict[str, Any] = {
                 "user_plugin_enabled": True,
-                "lanlan_name": character_name,
+                "lanlan_name": lanlan_name,
                 "_persist_intent": False,
                 "_on_plugin_task": made.append,
             }
@@ -1060,19 +1060,19 @@ class HttpMemoryBridge:
         return get_internal_http_client()
 
     @staticmethod
-    def _encode_name(character_name: str) -> str:
+    def _encode_name(lanlan_name: str) -> str:
         from urllib.parse import quote
 
-        return quote(str(character_name or "").strip(), safe="")
+        return quote(str(lanlan_name or "").strip(), safe="")
 
     async def get_persona(
         self,
-        character_name: str,
+        lanlan_name: str,
         *,
         policy: Any,
     ) -> Optional[Dict[str, Any]]:
         norm = policy.normalized()
-        encoded = self._encode_name(character_name)
+        encoded = self._encode_name(lanlan_name)
         if not encoded or norm.scope != "main":
             return None
         try:
@@ -1092,7 +1092,7 @@ class HttpMemoryBridge:
 
     async def query_memory(
         self,
-        character_name: str,
+        lanlan_name: str,
         query: str,
         *,
         time_spec: str = "",
@@ -1102,7 +1102,7 @@ class HttpMemoryBridge:
     ) -> Dict[str, Any]:
         empty: Dict[str, Any] = {"results": [], "query": query, "candidates_total": 0, "elapsed_ms": 0.0}
         norm = policy.normalized()
-        encoded = self._encode_name(character_name)
+        encoded = self._encode_name(lanlan_name)
         if not encoded or norm.scope == "none":
             return empty
         if norm.scope == "scoped" and not norm.subjects:
@@ -1136,7 +1136,7 @@ class HttpMemoryBridge:
 
     async def get_turn_context(
         self,
-        character_name: str,
+        lanlan_name: str,
         text: str,
         *,
         budget_ms: int = 800,
@@ -1146,7 +1146,7 @@ class HttpMemoryBridge:
     ) -> Dict[str, Any]:
         empty: Dict[str, Any] = {"result": "unavailable", "context": "", "memory_ids": [], "tokens": 0}
         norm = policy.normalized()
-        encoded = self._encode_name(character_name)
+        encoded = self._encode_name(lanlan_name)
         if not encoded or norm.scope != "main":
             return empty
         body: Dict[str, Any] = {
@@ -1175,7 +1175,7 @@ class HttpMemoryBridge:
 
     async def get_scoped_context(
         self,
-        character_name: str,
+        lanlan_name: str,
         *,
         language: Optional[str] = None,
         policy: Any,
@@ -1183,7 +1183,7 @@ class HttpMemoryBridge:
         cross_group_excluded_accounts: Sequence[str] = (),
     ) -> str:
         norm = policy.normalized()
-        encoded = self._encode_name(character_name)
+        encoded = self._encode_name(lanlan_name)
         if not encoded or norm.scope != "scoped" or not norm.subjects:
             return ""
         body: Dict[str, Any] = {"subjects": [item.to_dict() for item in norm.subjects]}
@@ -1211,7 +1211,7 @@ class HttpMemoryBridge:
 
     async def write_scoped_fact(
         self,
-        character_name: str,
+        lanlan_name: str,
         *,
         subject: Any,
         text: str,
@@ -1225,7 +1225,7 @@ class HttpMemoryBridge:
         from nekopower.host.memory_bridge import is_reserved_team_subject
 
         norm = policy.normalized()
-        encoded = self._encode_name(character_name)
+        encoded = self._encode_name(lanlan_name)
         clean_text = str(text or "").strip()
         if not encoded or not clean_text or norm.scope != "scoped":
             return {"status": "refused", "created": 0, "fact_ids": []}
@@ -1340,13 +1340,13 @@ class HttpMemoryBridge:
 
     async def get_followup_topics(
         self,
-        character_name: str,
+        lanlan_name: str,
         *,
         policy: Any,
     ) -> Dict[str, Any]:
         empty: Dict[str, Any] = {"topics": [], "commitment": None}
         norm = policy.normalized()
-        encoded = self._encode_name(character_name)
+        encoded = self._encode_name(lanlan_name)
         if not encoded or norm.scope != "main":
             return empty
         try:
@@ -1366,7 +1366,7 @@ class HttpMemoryBridge:
 
     async def write_channel_experience(
         self,
-        character_name: str,
+        lanlan_name: str,
         *,
         key: str,
         title: str,
@@ -1377,7 +1377,7 @@ class HttpMemoryBridge:
         event_end_at: Optional[str] = None,
         forget_keys: Sequence[str] = (),
     ) -> Dict[str, Any]:
-        encoded = self._encode_name(character_name)
+        encoded = self._encode_name(lanlan_name)
         clean_fkeys = [str(k).strip() for k in (forget_keys or ()) if str(k).strip()][:8]
         if not encoded or not key or not title or not clean_fkeys:
             return {"ok": False, "result": "invalid_request", "id": ""}
@@ -1413,7 +1413,7 @@ class HttpMemoryBridge:
 
     async def write_owner_dm_memo(
         self,
-        character_name: str,
+        lanlan_name: str,
         *,
         idempotency_key: str,
         memo_text: str,
@@ -1421,7 +1421,7 @@ class HttpMemoryBridge:
     ) -> Dict[str, Any]:
         import json as _json
 
-        encoded = self._encode_name(character_name)
+        encoded = self._encode_name(lanlan_name)
         clean_key = str(idempotency_key or "").strip()
         clean_memo = str(memo_text or "").strip()
         if not encoded or not clean_key.startswith("owner-dm-memo:") or not clean_memo:
@@ -1455,7 +1455,7 @@ class HttpMemoryBridge:
 
     async def extract_owner_dm_facts(
         self,
-        character_name: str,
+        lanlan_name: str,
         *,
         platform: str,
         sender_id: str,
@@ -1463,7 +1463,7 @@ class HttpMemoryBridge:
         message_provenance: Optional[Sequence[Dict[str, Any]]] = None,
         language: Optional[str] = None,
     ) -> Dict[str, Any]:
-        encoded = self._encode_name(character_name)
+        encoded = self._encode_name(lanlan_name)
         raw_prov = list(message_provenance) if message_provenance is not None else None
         clean_msgs: list[str] = []
         clean_prov: list[Dict[str, Any]] = []
@@ -1504,7 +1504,7 @@ class HttpMemoryBridge:
 
     async def ask_main_side_answer(
         self,
-        character_name: str,
+        lanlan_name: str,
         *,
         question: str,
         caller_label: str = "",
@@ -1512,7 +1512,7 @@ class HttpMemoryBridge:
     ) -> Dict[str, Any]:
         from config import MAIN_SERVER_PORT
 
-        clean_name = str(character_name or "").strip()
+        clean_name = str(lanlan_name or "").strip()
         clean_q = str(question or "").strip()
         if not clean_name or not clean_q:
             return {"ok": False, "answer": "", "reason": "invalid_request"}
