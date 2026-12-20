@@ -53,6 +53,7 @@ _OFFICIAL_DOMAIN_MOVE = ("https://sync.nekotech.cn", "https://sync.project-neko.
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _LOCAL_CA_ENV = "NEKO_CHAT_SYNC_LOCAL_CA_FILE"
 _RECENT_FALLBACK_SECONDS = 30
+_CLOUD_CLEANUP_RETRY_MS = 5 * 60_000
 # How long the sync panel says that the oldest evidence records were dropped.
 _EVIDENCE_TRIM_NOTICE_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -665,6 +666,7 @@ class DesktopChatSyncRuntime:
         self._retirement_check_at = 0
         self._retirement_identity_retry: tuple[str | None, int] | None = None
         self._cloud_cleanup_login: tuple[str, str] | None = None
+        self._cloud_cleanup_retry_at: dict[tuple[str, str], int] = {}
         self._orphan_migration_done = False
         # Injected HTTP tests stay offline unless they also supply a socket.
         self._notification_connect = notification_connect or (self._connect_notifications if http_client is None else None)
@@ -1298,6 +1300,38 @@ class DesktopChatSyncRuntime:
             self._orphan_migration_done = True
             return migrated
 
+    async def _due_cloud_cleanups(self, local_uids: set[str] | None):
+        """Filter confirmed operations locally before making an identity request."""
+        now = self.scheduler.clock()
+        self._cloud_cleanup_retry_at = {
+            key: deadline for key, deadline in self._cloud_cleanup_retry_at.items() if deadline > now
+        }
+        if local_uids is None:
+            return None, []
+        confirmed = await asyncio.to_thread(self.state.confirmed_cloud_deletions)
+        if not confirmed:
+            return None, []
+        presence = await self.session_presence_provider()
+        if not presence:
+            return None, []
+        login = self._cloud_cleanup_login
+        due = []
+        for row in confirmed:
+            uid = row["character_uid"]
+            key = (presence, row["operation_id"])
+            if uid in local_uids or key in self._cloud_cleanup_retry_at:
+                continue
+            # A cached mismatch can only suppress a request, never authorize a purge.
+            if login and login[0] == presence and login[1] != row["owner_id"]:
+                continue
+            try:
+                domain = ChatDomain(row["owner_id"], uid).key()
+                if await asyncio.to_thread(self.profiles.store.unfinished_import, domain) is None:
+                    due.append(row)
+            except (ValueError, OSError, sqlite3.Error):
+                self._cloud_cleanup_retry_at[key] = now + _CLOUD_CLEANUP_RETRY_MS
+        return presence, due
+
     async def reconcile_deleted_characters(self):
         """Accept only the pinned owner's explicit retirement, even for paused/noncurrent roles."""
         if self.profiles.adapter is None:
@@ -1377,22 +1411,15 @@ class DesktopChatSyncRuntime:
 
         # A confirmed DELETE can outlive both the remote listing and the last
         # local binding. Only finish the local purge; never replay DELETE here.
-        confirmed = await asyncio.to_thread(self.state.confirmed_cloud_deletions)
-        if confirmed and local_uids is not None:
-            presence = await self.session_presence_provider()
-            # A cached mismatch can only suppress a request, never authorize a purge.
-            login = self._cloud_cleanup_login
-            confirmed = [
-                row for row in confirmed if row["character_uid"] not in local_uids
-                and (not login or login[0] != presence or login[1] == row["owner_id"])
-            ]
-        else:
-            confirmed = []
+        presence, confirmed = await self._due_cloud_cleanups(local_uids)
         if confirmed:
             try:
                 epoch = await asyncio.to_thread(self.writer.epoch)
                 _, fingerprint, owner = await resolve_identity(presence)
             except (ValueError, OSError, sqlite3.Error):
+                retry_at = self.scheduler.clock() + _CLOUD_CLEANUP_RETRY_MS
+                for intent in confirmed:
+                    self._cloud_cleanup_retry_at[presence, intent["operation_id"]] = retry_at
                 confirmed = []
             for intent in confirmed:
                 if intent["owner_id"] != owner:
@@ -1401,7 +1428,9 @@ class DesktopChatSyncRuntime:
                 try:
                     async with self.profiles.lock, character_config_mutation_lock:
                         roster = await self._local_character_uids()
-                        if roster is None or uid in roster:
+                        if roster is None:
+                            raise ValueError("chat_sync_unavailable")
+                        if uid in roster:
                             continue
                         await self._same_session(fingerprint)
                         await to_thread_through_cancellation(
@@ -1409,7 +1438,9 @@ class DesktopChatSyncRuntime:
                             intent["operation_id"], fingerprint, epoch,
                         )
                 except (ValueError, OSError, sqlite3.Error):
-                    continue
+                    self._cloud_cleanup_retry_at[fingerprint, intent["operation_id"]] = (
+                        self.scheduler.clock() + _CLOUD_CLEANUP_RETRY_MS
+                    )
 
         for binding, orphan_tombstone in reconciled_bindings:
             uid = binding["character_uid"]

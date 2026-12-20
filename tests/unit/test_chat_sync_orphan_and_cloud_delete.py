@@ -759,6 +759,48 @@ async def test_unexpected_runtime_error_and_non_authoritative_disk_config_fail_c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["identity", "purge"])
+@pytest.mark.parametrize("resume", ["deadline", "new_login"])
+async def test_confirmed_cleanup_backs_off_before_identity_and_never_replays_delete(
+    tmp_path, config, monkeypatch, failure, resume,
+):
+    runtime, service, session = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        config.data["猫娘"].pop("Synthetic")
+        intent = runtime.state.get_or_create_cloud_deletion(OWNER, UID)
+        runtime.state.mark_cloud_deleted(OWNER, UID, intent["operation_id"])
+        identity = AsyncMock(wraps=runtime._identity)
+        monkeypatch.setattr(runtime, "_identity", identity)
+        with monkeypatch.context() as m:
+            if failure == "identity":
+                identity.side_effect = ValueError("chat_sync_network_unavailable")
+            else:
+                def locked(*args):
+                    raise sqlite3.OperationalError("locked")
+
+                m.setattr(runtime, "_purge_cloud_deleted_character", locked)
+            await runtime.reconcile_deleted_characters()
+            runtime.test_clock[0] += 30_000
+            await runtime.reconcile_deleted_characters()
+            assert identity.await_count == 1
+            assert runtime.state.confirmed_cloud_deletions()
+
+        identity.side_effect = None
+        if resume == "new_login":
+            session["snapshot"]["access_token"] = "fresh-token"
+        else:
+            runtime.test_clock[0] += 5 * 60_000
+        await runtime.reconcile_deleted_characters()
+        assert identity.await_count == 2
+        assert not runtime.state.confirmed_cloud_deletions()
+        assert not any(r.method == "DELETE" for r in service.requests)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_confirmed_unbound_delete_resumes_only_local_cleanup_for_matching_owner(tmp_path, config):
     runtime, service, session = setup_runtime(tmp_path, CloudDeleteService())
     runtime.profiles.adapter = DesktopProfileAdapter(config)
