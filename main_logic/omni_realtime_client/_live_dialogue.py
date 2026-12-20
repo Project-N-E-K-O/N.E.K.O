@@ -287,6 +287,11 @@ class LiveDialogue:
             self.client._close_realtime_conversation_observation(status)
 
     async def audio(self, pcm: bytes) -> bool:
+        self.observe_audio(pcm)
+        return await self.play_audio(pcm)
+
+    def observe_audio(self, pcm: bytes) -> None:
+        """Advance the receive clock before any playback filtering or buffering."""
         if pcm and not len(pcm) % 2:
             self.timeline.output_samples += len(pcm) // 2
             if self.input_deadline is not None:
@@ -297,6 +302,8 @@ class LiveDialogue:
                     self.input_limit + self.MAX_AUDIO_EXTENSION_S,
                     max(self.media_limit, self.clock() + self.MAX_AUDIO_EXTENSION_S),
                 )
+
+    async def play_audio(self, pcm: bytes) -> bool:
         if self.muted or not pcm or len(pcm) % 2 or not self.current():
             return False
         if not any(pcm):

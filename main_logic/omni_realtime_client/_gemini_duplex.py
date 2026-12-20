@@ -29,6 +29,40 @@ def _client(api_key):
     return genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
 
 
+def _argument_contract(schema):
+    """Ignore translated descriptions only on schema nodes, never property names."""
+    if not isinstance(schema, dict):
+        return schema
+    result = dict(schema)
+    result.pop("description", None)
+    if isinstance(result.get("properties"), dict):
+        result["properties"] = {
+            key: _argument_contract(value) for key, value in result["properties"].items()
+        }
+    if "items" in result:
+        result["items"] = _argument_contract(result["items"])
+    return result
+
+
+def _same_tool(advertised, current):
+    if advertised is current:
+        return True
+    # A language refresh rebuilds built-in definitions and their bound
+    # methods. A different handler, owner or plugin still requires reattachment.
+    if (advertised.metadata.get("source") != "builtin"
+            or current.metadata.get("source") != "builtin"):
+        return False
+    before, after = advertised.handler, current.handler
+    if before is None or after is None:
+        return False
+    same_handler = before is after or (
+        getattr(before, "__func__", None) is not None
+        and before.__func__ is getattr(after, "__func__", None)
+        and before.__self__ is after.__self__
+    )
+    return same_handler and _argument_contract(advertised.parameters) == _argument_contract(current.parameters)
+
+
 def _settings(client):
     # Minimal is not a valid Duplex level. No search, camera or second judge.
     config = {"thinking_level": "low", "audio_config": {"input_stream": "audio/pcm;rate=16000"}}
@@ -55,6 +89,7 @@ class DuplexConnection:
         self.queue = deque()
         self.queued_bytes = 0
         self.calls = set()
+        self.tools_paused = False
         self.tools = {
             tool.name: tool for tool in client._tool_definitions
         } if client.has_tools() else {}
@@ -163,31 +198,45 @@ class DuplexConnection:
         def valid():
             return self.current() and self.client._tool_task_owner_is_current(owner)
 
-        def allowed(_):
+        def allowed(candidate):
             return (
-                valid() and not self.dialogue.muted
+                candidate == name and valid() and not self.dialogue.muted and not self.tools_paused
                 and name in self.tools
-                and any(t is self.tools[name] for t in self.client._tool_definitions)
+                and any(t.name == name and _same_tool(self.tools[name], t)
+                        for t in self.client._tool_definitions)
             )
 
         failed, result = True, {"error": "tool unavailable"}
-        if self.dialogue.user.parts:
-            async with asyncio.timeout(5):
-                await self.dialogue.input_ready.wait()
+        timed_out = False
+        if self.dialogue.user.parts and not self.tools_paused:
+            try:
+                async with asyncio.timeout(5):
+                    await self.dialogue.input_ready.wait()
+            except TimeoutError:
+                timed_out = True
+                result = {"error": "input admission timed out", "retry": False}
         if not valid():
             return
         if args is None:
             args = {}
-        if (allowed(name) and self.dialogue.recent.text() and isinstance(args, dict)
+        if (not timed_out and allowed(name) and self.dialogue.recent.text() and isinstance(args, dict)
                 and self.client.on_tool_call is not None):
             call = ToolCall(name=name, arguments=args, call_id=call_id, may_run=allowed)
             reply = await self.client._execute_tool_call(call)
-            if not reply.is_error and not reply.images and allowed(name):
-                failed = False
+            if not reply.images and allowed(name):
+                failed = reply.is_error
                 result = reply.output if isinstance(reply.output, dict) else {"value": reply.output}
+                # The executor can wrap a raw Python exception as its only
+                # error. Do not publish that diagnostic to the model.
+                if failed and reply.error_message and set(result) == {"error"}:
+                    result = {"error": "tool failed", "retry": False}
         async with self.send_lock:
             if not valid():
                 return
+            if self.tools_paused:
+                failed, result = True, {"error": "tools paused after stop", "stop": True, "retry": False}
+            elif not allowed(name):
+                failed, result = True, {"error": "tool unavailable", "retry": False}
             await self.socket.send({
                 "event_type": "function_result", "call_id": call_id,
                 "name": name, "is_error": failed, "result": result,
@@ -201,6 +250,7 @@ class DuplexConnection:
         pcm = base64.b64decode(data, validate=True)
         if len(pcm) % 2 or self.queued_bytes + len(pcm) > _MAX_QUEUED:
             raise ValueError("Invalid or excessive Gemini Duplex audio")
+        self.dialogue.observe_audio(pcm)
         # Provider output may be seconds ahead. Keep it interruptible here,
         # rather than pushing the entire lead to the browser.
         for i in range(0, len(pcm), 4800):
@@ -215,7 +265,7 @@ class DuplexConnection:
         if self.queue and dialogue.play_until - now <= _LEAD - 0.100:
             pcm = self.queue.popleft()
             self.queued_bytes -= len(pcm)
-            await dialogue.audio(pcm)
+            await dialogue.play_audio(pcm)
         await dialogue.settle()
         deadlines = [t for t in [dialogue.input_deadline, dialogue.deadline] if t is not None]
         if self.queue:
@@ -282,6 +332,10 @@ class DuplexConnection:
             )
 
     def interrupt(self):
+        # Duplex function calls do not carry the originating input ID. A
+        # new transcript or a new socket on this interaction proves nothing
+        # about a late call. A fresh interaction gets a fresh tool scope.
+        self.tools_paused = True
         self.queue.clear()
         self.queued_bytes = 0
         self.streams.clear()

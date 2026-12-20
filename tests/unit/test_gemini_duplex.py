@@ -286,3 +286,138 @@ async def test_interactions_sdk_sends_tool_schema_and_no_history_storage(monkeyp
             }]
         finally:
             await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retired", [False, True])
+async def test_duplex_input_admission_timeout(monkeypatch, retired):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    client.on_tool_call = AsyncMock()
+    client.set_tools([ToolDefinition("timer", "minutes")])
+    await client.connect("test")
+    live = client.ws
+
+    async def timeout():
+        if retired:
+            live.interrupt()
+        raise TimeoutError
+
+    try:
+        live.dialogue.transcript({"delta": "read", "start_ms": 10, "end_ms": 20}, user=True)
+        monkeypatch.setattr(live.dialogue.input_ready, "wait", timeout)
+        owner = client._capture_tool_task_owner(live)
+        await live._answer_tool(owner, "a", "timer", {})
+        client.on_tool_call.assert_not_called()
+        if retired:
+            assert not sock.sent
+        else:
+            assert len(sock.sent) == 1
+            assert sock.sent[0]["is_error"] and sock.sent[0]["call_id"] == "a"
+            assert sock.sent[0]["result"]["retry"] is False
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["language", "new_param", "different_handler", "removed", "plugin", "limit"])
+async def test_duplex_tool_contract_and_error_receipt(monkeypatch, case):
+    from main_logic.core.tool_calling import ToolCallingMixin
+
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    host = ToolCallingMixin()
+
+    def definition(lang):
+        return ToolDefinition(
+            "recall_memory", lang,
+            {"type": "object", "properties": {"query": {"type": "string", "description": lang}}},
+            handler=host._handle_recall_memory_call, metadata={"source": "builtin"},
+        )
+
+    client.set_tools([definition("English")])
+    client.on_tool_call = AsyncMock(return_value=ToolResult("id", "recall_memory", "ok"))
+    await client.connect("test")
+    live = client.ws
+    try:
+        live.dialogue.transcript({"delta": "query", "start_ms": 10, "end_ms": 20}, user=True)
+        await live.dialogue.commit_input()
+        updated = definition("中文")
+        if case == "new_param":
+            updated.parameters["properties"]["query"]["type"] = "integer"
+        elif case == "different_handler":
+            updated.handler = ToolCallingMixin()._handle_recall_memory_call
+        elif case == "plugin":
+            updated.metadata["source"] = "plugin:other"
+        if case == "limit":
+            import time
+            client._recent_tool_call_times = [time.time()] * 4
+        else:
+            client.set_tools([] if case == "removed" else [updated])
+        await live._answer_tool(client._capture_tool_task_owner(live), "id", "recall_memory", {"query": "fact"})
+        assert len(sock.sent) == 1
+        receipt = sock.sent[0]
+        assert receipt["is_error"] == (case != "language")
+        if case == "language":
+            client.on_tool_call.assert_awaited_once()
+            assert receipt["result"] == {"value": "ok"}
+        else:
+            client.on_tool_call.assert_not_called()
+            if case == "limit":
+                assert receipt["result"]["stop"] and receipt["result"]["warning"]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_silence_advances_media_without_audible_output(monkeypatch):
+    client, _ = setup(monkeypatch, Socket())
+    await client.connect("test")
+    live = client.ws
+    now = 0.0
+    live.dialogue.clock = lambda: now
+    try:
+        live._buffer(base64.b64encode(b"\x01\x00" * 2400))
+        await live._pump()
+        live.dialogue.transcript({"delta": "ready", "start_ms": 0, "end_ms": 100}, user=True)
+        live._buffer(base64.b64encode(bytes(8 * 4800)))
+        now = live.dialogue.QUIET_S + 0.01
+        await live._pump()
+        client.on_input_transcript.assert_awaited_once_with("ready")
+        assert live.dialogue.timeline.output_samples == 9 * 2400
+        assert not live.queue and live.queued_bytes == 0
+        client.on_audio_delta.assert_awaited_once()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_blocks_late_duplex_tools_until_a_new_interaction(monkeypatch):
+    first, resumed, fresh = Socket(), Socket(), Socket()
+    client, api = setup(monkeypatch, first, resumed, fresh)
+    api.create.side_effect = [SimpleNamespace(id="original"), SimpleNamespace(id="new")]
+    client.set_tools([ToolDefinition("timer", "update timer")])
+    client.on_tool_call = AsyncMock(return_value=ToolResult("new", "timer", {"ok": True}))
+    await client.connect("test")
+    try:
+        await client.cancel_response()
+        live = client.ws
+        await live._reconnect()
+        live.dialogue.transcript({"delta": "new chat", "start_ms": 10, "end_ms": 20}, user=True)
+        await live.dialogue.commit_input()
+        client.on_input_transcript.assert_awaited_once_with("new chat")
+        await live._answer_tool(client._capture_tool_task_owner(live), "late", "timer", {})
+        client.on_tool_call.assert_not_called()
+        assert resumed.sent[0]["is_error"] and resumed.sent[0]["result"]["retry"] is False
+        api.create.assert_awaited_once()
+        await client.close()
+        await client.connect("test")
+        live = client.ws
+        live.dialogue.transcript({"delta": "set timer", "start_ms": 10, "end_ms": 20}, user=True)
+        await live.dialogue.commit_input()
+        await live._answer_tool(client._capture_tool_task_owner(live), "new", "timer", {})
+        client.on_tool_call.assert_awaited_once()
+        assert fresh.sent[0]["is_error"] is False
+        assert [c.args[0] for c in api.connect.call_args_list] == ["original", "original", "new"]
+    finally:
+        await client.close()
