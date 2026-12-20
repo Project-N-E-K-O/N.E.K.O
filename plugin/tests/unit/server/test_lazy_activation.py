@@ -2240,6 +2240,50 @@ async def test_unreadable_approvals_only_postpone_the_start(
     assert (await service.run_sweep_once(now_epoch=1010.0))["woken"] == ["outgrown"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_before", ["approval_check", "switch_check"])
+async def test_host_state_lost_just_before_the_start_does_not_use_up_the_attempt(
+    isolated_lazy_env, recorded_starts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost_before: str
+) -> None:
+    """The start was refused, not tried: the plugin is started once the state can be read again.
+
+    Approvals and the enabled / auto-start switches are read from the same file.
+    """
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+    from plugin.server.domain.errors import ServerDomainError
+
+    _store, service = isolated_lazy_env
+    plugin_dir = _put_in_standby(service, "outgrown", tmp_path)
+    _gain_llm_tool(service, "outgrown", plugin_dir)
+    readable = True
+    monkeypatch.setattr(
+        "plugin.server.application.runtime.lazy_activation_service.get_autostart_pending_snapshot_status",
+        lambda: (frozenset(), readable),
+    )
+    real_start = PluginLifecycleService.start_standby_plugin
+
+    async def _lost_before_approval_check(self: Any, *args: Any, **kwargs: Any) -> dict[str, object]:
+        nonlocal readable
+        readable = False
+        return await real_start(self, *args, **kwargs)
+
+    async def _lost_before_switch_check(_self: Any, *_args: Any, **_kwargs: Any) -> dict[str, object]:
+        nonlocal readable
+        readable = False
+        raise ServerDomainError(code="PLUGIN_DISABLED", message="Cannot confirm startup is enabled", status_code=400)
+
+    with monkeypatch.context() as patched:
+        if lost_before == "approval_check":
+            patched.setattr(PluginLifecycleService, "start_standby_plugin", _lost_before_approval_check)
+        else:
+            patched.setattr(PluginLifecycleService, "_start_plugin_under_lock", _lost_before_switch_check)
+        assert (await service.run_sweep_once(now_epoch=1000.0))["woken"] == []
+    assert recorded_starts == []
+
+    readable = True
+    assert (await service.run_sweep_once(now_epoch=1010.0))["woken"] == ["outgrown"]
+
+
 @pytest.mark.parametrize("asked_by", ["reconcile", "entry_call"])
 def test_withdrawn_approval_ends_standby(
     isolated_lazy_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked_by: str

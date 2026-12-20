@@ -1864,8 +1864,10 @@ class LazyActivationService:
             )
         except Exception:
             # As with startup autostart, a failed start is not retried: a plugin
-            # still marked asleep here would be started again by every sweep.
-            await asyncio.to_thread(self._registry.mark_standby_plugins, (), demote_ids=(plugin_id,))
+            # still marked asleep here would be started again by every sweep. One no
+            # longer due was refused, for example because approvals became unreadable.
+            if await asyncio.to_thread(self._outgrown_standby_ids_sync, (plugin_id,)):
+                await asyncio.to_thread(self._registry.mark_standby_plugins, (), demote_ids=(plugin_id,))
             raise
         self.record_standby_wake_completed(plugin_id)
         return True
