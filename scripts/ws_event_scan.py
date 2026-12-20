@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import json
+import operator
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -61,6 +62,10 @@ class _Invocation:
 _Bindings = dict[ast.arg | ast.Call | ast.For, ast.expr | int]
 _Mutation = ast.Call | ast.Dict | ast.Subscript | ast.AugAssign
 _ListEdit = _Mutation | _ListBranch | _Invocation
+_VALUE_COMPARISONS = {
+    ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+    ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
+}
 _LIST_METHODS = {"append", "clear", "extend", "insert", "pop", "remove", "reverse", "sort"}
 _LIST_READERS = {
     "all", "any", "bool", "enumerate", "frozenset", "iter", "len", "list", "max", "min",
@@ -304,6 +309,8 @@ class _Flow(ast.NodeVisitor):
         self.arguments: dict[ast.Call, _Bindings] = defaultdict(dict)
         self.coroutines: dict[ast.Call, ast.AsyncFunctionDef | None] = {}
         self.generators: set[_Function] = set()
+        self.pending_generators: set[ast.Call] = set()
+        self.class_names: set[str] = set()
         self.unbound: list[ast.Name] = []
         self.function: _Function | None = None
         self.calls: list[ast.Call] = []
@@ -975,11 +982,24 @@ class _Flow(ast.NodeVisitor):
 
     def visit_Compare(self, node: ast.Compare) -> None:
         self.comparisons.append((getattr(self.function, "name", ""), node))
-        # Only the first comparison always evaluates both operands. Every
-        # later operand can be skipped when an earlier comparison fails.
-        self.visit(node.left)
-        for i, operand in enumerate(node.comparators):
-            self._visit_expr(operand, optional=i > 0)
+        # Only a chain can short-circuit. Visit each middle operand once.
+        left = node.left
+        self.visit(left)
+        optional = False
+        for i, right in enumerate(node.comparators):
+            self._visit_expr(right, optional)
+            if i + 1 == len(node.comparators):
+                break
+            compare = _VALUE_COMPARISONS.get(type(node.ops[i]))
+            if compare and isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+                try:
+                    if not compare(left.value, right.value):
+                        break
+                except TypeError:
+                    break  # Incompatible literals raise before the next operand.
+            else:
+                optional = True
+            left = right
 
     def _list_reader(self, target: ast.AST) -> bool:
         name = _name(target)
@@ -1030,9 +1050,23 @@ class _Flow(ast.NodeVisitor):
                 self.sources.setdefault(node, []).append(site)
                 self._invoke(site, awaited=True)
 
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.class_names.add(node.name)
+        self.generic_visit(node)
+
     def visit_Call(self, node: ast.Call) -> None:
         self.generic_visit(node)
         self._invoke(node)
+        if (isinstance(node.func, ast.Name) and node.func.id in {"list", "tuple"}
+                and node.func.id not in self.env and node.func.id not in self.functions
+                and node.func.id not in self.class_names and len(node.args) == 1 and not node.keywords):
+            sources = list(self.origins(node.args[0]))
+            if len(sources) == 1 and sources[0] in self.pending_generators:
+                call = sources[0]
+                if self.owners[call] is self.function:
+                    self.pending_generators.remove(call)
+                    site = ast.copy_location(ast.Call(func=call.func, args=call.args, keywords=call.keywords), node)
+                    self._invoke(site, consumed=True)
 
     def _list_receivers(self, value: ast.expr) -> Iterator[ast.AST]:
         for origin in self.origins(value):
@@ -1042,13 +1076,14 @@ class _Flow(ast.NodeVisitor):
             index = self._index(origin.slice, None)
             for holder in self.origins(origin.value):
                 batches = self._list_snapshot(holder, origin, None)
-                if None in batches:
-                    # An opaque alternative can select another object entirely.
+                if origin in self.captured or None in batches:
+                    # A captured slot can change before the helper runs. Keep
+                    # the same unmodified alternative as for an opaque holder.
                     yield origin
                 for item, args in _members(batches, None if None in batches else index):
                     yield from self.origins(item, bindings=dict(args))
 
-    def _invoke(self, node: ast.Call, *, awaited: bool = False) -> None:
+    def _invoke(self, node: ast.Call, *, awaited: bool = False, consumed: bool = False) -> None:
         targets = list(self.origins(node.func))
         fn = targets[0] if len(targets) == 1 and isinstance(targets[0], ast.Lambda) else None
         if len(targets) == 1 and isinstance(targets[0], ast.Name):
@@ -1059,7 +1094,14 @@ class _Flow(ast.NodeVisitor):
             return
         self.calls.append(node)
         self.owners[node] = self.function
-        if fn in self.generators:
+        if fn in self.generators and not consumed:
+            # Only replay a straight-line prefix with a single terminal yield.
+            # A partial iterator or an early exit cannot establish later edits.
+            if (isinstance(fn, ast.FunctionDef) and not fn.decorator_list
+                    and isinstance(fn.body[-1], ast.Expr)
+                    and isinstance(fn.body[-1].value, (ast.Yield, ast.YieldFrom))
+                    and all(isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) for s in fn.body[:-1])):
+                self.pending_generators.add(node)
             return
         if not self._unconditional():
             self.conditional_calls.add(node)
@@ -1121,7 +1163,7 @@ class _Flow(ast.NodeVisitor):
                     continue
                 fn = functions[0]
                 self._link_arguments(call, fn)
-                if fn in self.generators:
+                if fn in self.generators and call not in self.arguments:
                     continue
                 self.callers[fn].append(call)
                 if self.returns[fn]:

@@ -1001,6 +1001,8 @@ def test_tag_candidates_start_at_the_last_definite_overwrite(final):
     pytest.param("def discard():\n    frames.clear()\n    yield None\npending = discard()", id="unconsumed-generator"),
     pytest.param("0 > 1 > frames.clear()", id="skipped-comparator"),
     pytest.param("frames = []\nholder = [frames]\nholder[0].append(1)", id="selected-receiver"),
+    pytest.param("holder = [frames]\ndef discard(): holder[0].clear()\nholder[0] = []\ndiscard()",
+                 id="captured-receiver-replaced-before-call"),
 ])
 def test_control_flow_can_leave_rows_for_a_later_send(body):
     events = _events(f'frames = [1]\n{body}\nfor row in frames: ws.send_json({{"type": "new_wire_value"}})')
@@ -1290,6 +1292,10 @@ def test_forwarded_patch_targets_the_row_selected_at_the_call(initial, edit, exp
     ("(0 for _ in (frames.clear(),))", False),
     ("True and frames.clear()", False),
     ("False or frames.clear()", False),
+    ("0 < 1 < (frames.clear() or 2)", False),
+    ("0 == 1 < (frames.clear() or 2)", True),
+    ("a < 1 < 2 < (frames.clear() or 3)", True),
+    ("1 <= 1 != 2 < (frames.clear() or 3)", False),
     ("False and frames.clear()", True),
     ("True or frames.clear()", True),
     ("frames.clear() if True else None", False),
@@ -1339,6 +1345,22 @@ def test_skipped_or_lazy_expression_only_prunes_on_a_definite_clear(expression, 
 ])
 def test_deferred_comprehension_edits_use_the_iterable_at_execution(source):
     assert not _events(dedent(source) + "\nfor row in frames: ws.send_json(row)")
+
+
+@pytest.mark.parametrize(("consumer", "sent"), [
+    ("list(discard())", False), ("tuple(discard())", False),
+    ("list = lambda items: items; list(discard())", True), ("iter(discard())", True),
+])
+def test_only_known_materializers_consume_generator_edits(consumer, sent):
+    events = _events(f"""
+        frames = [{{"type": "ordinary_business_record"}}]
+        def discard():
+            frames.clear()
+            yield None
+        {consumer}
+        for row in frames: ws.send_json(row)
+    """)
+    assert bool(events) is sent
 
 
 def test_lambda_reads_and_mutations_apply_at_calls():
