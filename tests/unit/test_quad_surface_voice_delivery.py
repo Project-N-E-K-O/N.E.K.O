@@ -39,6 +39,7 @@ from main_logic.core.turn import TurnMixin
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.watch_together import live as watch_live
+from utils.frontend_utils import TtsMarkdownStripper
 from nekopower.host.ledger import Ledger
 from nekopower.host.paths import HostPaths
 from nekopower.host.task_agents.callbacks import CallbacksMixin
@@ -551,6 +552,35 @@ async def test_handle_text_data_forwards_ui_tts_split_and_cutover_flags() -> Non
     assert mgr.sync_message_queue.qsize() == sync_count_before_summary
     assert mgr._current_ai_turn_text == ai_text_before_summary
     assert tts_enqueued[-1] == ("turn-42", "Short spoken summary.")
+
+    # 4. The reply was cut inside a code block, which is not spoken: the voice gets the closing fence
+    #    before the summary, whether the prefix was already sent or still waits; the page gets only the summary.
+    for ready in (True, False):
+        tts_enqueued.clear()
+        mgr.tts_ready = ready
+        mgr._tts_replay_chunks = [("turn-41", "```"), ("turn-42", "Here it is.\n```js\n")]
+        mgr.tts_pending_chunks = [] if ready else [("turn-42", "const a = 1;\n")]
+        await mgr.handle_text_data("It sets a.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
+        got = tts_enqueued if ready else mgr.tts_pending_chunks
+        assert got[-1] == ("turn-42", "\n```\nIt sets a.")
+        assert ws.sent[-1]["text"] == "It sets a."
+
+    # 5. What counts is whether the voice is inside a block, not how many fences went by.
+    mgr.tts_ready = True
+    mgr.tts_pending_chunks = []
+    for said, sent in [
+        ("```" + "x" * 300 + ".", "\n```\nSum."),
+        ("Say ```a``` and ```b```, then ```c```", "Sum."),
+        ("````md\n```\n", "\n````\nSum."),
+        # Cut on the closing or the opening fence itself, its line not ended yet.
+        ("Before.\n```py\nx = 1\n```", "\nSum."),
+        ("Before.\n```py", "\n```\nSum."),
+    ]:
+        mgr._tts_replay_chunks = [("turn-42", said)]
+        await mgr.handle_text_data("Sum.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
+        assert tts_enqueued[-1] == ("turn-42", sent)
+        stripper = TtsMarkdownStripper()
+        assert (stripper.feed(said) + stripper.feed(sent) + stripper.feed(" More.\nAnd more.")).endswith("Sum. More.\nAnd more.")
 
 
 @pytest.mark.asyncio

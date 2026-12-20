@@ -1,28 +1,28 @@
 """Every desktop method/path must be mounted exactly once.
 
-Field checks cover FastAPI query aliases for game routing and token usage,
-and successful Widget Mode requests and responses. Other field lists are
-documentation with shape checks only: handlers may read Request directly,
-return untyped dictionaries, or forward calls to a remote service.
+Query aliases, language settings and Widget Mode are exercised here. For
+other wire fields, the corresponding route tests use desktop_fields alongside
+their behavioral assertions (settings, screenshot and forwarding).
 """
 
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import json
 import multiprocessing
-from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from jsonschema import Draft202012Validator
 
 from tests.fastapi_routes import effective_path, iter_routes
+from tests.support.desktop_contract import CONTRACT_PATH, desktop_fields
 
 
 # Always run against the mounted application, including changes reached by
 # dynamic router imports which cannot be inferred from the PR dependency graph.
 pytestmark = pytest.mark.frontend_contract
 
-CONTRACT_PATH = Path(__file__).resolve().parents[2] / "frontend/shared-contracts/desktop-contract.v1.json"
 _QUERY_PATHS = ("/api/game/route/active", "/api/token-usage")
 
 
@@ -75,6 +75,86 @@ def test_desktop_routes_exist_with_the_declared_method_and_path():
     for path in _QUERY_PATHS:
         declared = set(by_path[path]["query"])
         assert declared and declared <= queries[path], (path, declared, queries[path])
+
+
+@pytest.mark.unit
+def test_desktop_character_query_selects_language(monkeypatch):
+    """The character route reads query_params directly, outside FastAPI's alias list."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from main_routers.characters_router import crud
+    from utils import language_utils
+
+    path = "/api/characters"
+    (key,) = desktop_fields(path, "query")
+    source = {"主人": {"昵称": "Fixture"}}
+    manager = SimpleNamespace(aload_characters=AsyncMock(return_value=source))
+    translator = SimpleNamespace(translate_dict=AsyncMock(return_value={"昵称": "Translated"}))
+    monkeypatch.setattr(crud, "get_config_manager", lambda: manager)
+    monkeypatch.setattr(language_utils, "get_translation_service", lambda _: translator)
+    app = FastAPI()
+    app.include_router(crud.router)
+    with TestClient(app) as client:
+        response = client.get(path, params={key: "ja"}, headers={"Accept-Language": "zh-CN"})
+    assert response.status_code == 200
+    assert response.json()["主人"]["昵称"] == "Translated"
+    assert translator.translate_dict.await_args.args[1] == "ja"
+
+
+@pytest.mark.unit
+def test_desktop_language_fields_round_trip(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from main_routers.characters_router import language_preference
+    from main_routers.config_router import language, page_config
+    from utils import language_utils
+
+    name = "Fixture"
+    roster = {"当前猫娘": name, "猫娘": {name: {"model_type": "pngtuber"}}}
+    manager = SimpleNamespace(aload_characters=AsyncMock(return_value=roster))
+    snapshot = (("Master", name, {}, roster["猫娘"]), name, 1, 0)
+    steam = SimpleNamespace(
+        Apps=SimpleNamespace(GetCurrentGameLanguage=lambda: "english"),
+        Utils=SimpleNamespace(GetIPCountry=lambda: ""),
+    )
+    sync = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(page_config, "get_config_manager", lambda: manager)
+    monkeypatch.setattr(page_config, "read_current_catgirl_snapshot", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(language, "get_config_manager", lambda: manager)
+    monkeypatch.setattr(language, "aload_ui_language_override", AsyncMock(return_value="ko"))
+    monkeypatch.setattr(language, "asave_ui_language_override", AsyncMock(return_value=True))
+    monkeypatch.setattr(language, "ensure_steamworks", lambda: steam)
+    monkeypatch.setattr(language.get_steam_language, "_logged", True, raising=False)
+    monkeypatch.setattr(language_utils, "get_global_language", lambda: "es")
+    monkeypatch.setattr(language_utils, "refresh_global_language", lambda _: None)
+    monkeypatch.setattr(language_preference, "apply_character_language_preference", sync)
+    app = FastAPI()
+    app.include_router(language.router)
+    with TestClient(app) as client:
+        def read(path, **expected):
+            response = client.get(path)
+            assert response.status_code == 200 and response.json()["success"] is True
+            assert desktop_fields(path, "response") == expected.keys()
+            payload = response.json()
+            for key, value in expected.items():
+                assert payload[key] == value
+            return payload
+
+        config = read("/api/config/page_config", autostart_csrf_token=page_config.AUTOSTART_CSRF_TOKEN)
+        read("/api/config/steam_language", success=True, uiLanguage="ko", i18n_language="en")
+        read("/api/config/user_language", success=True, language="es")
+        path = "/api/config/ui-language"
+        (key,) = desktop_fields(path, "request")
+        response = client.put(
+            path, json={key: "ja"},
+            headers={"Origin": "http://testserver", "X-CSRF-Token": config["autostart_csrf_token"]},
+        )
+    assert response.status_code == 200
+    assert {"success", "character_name"} <= desktop_fields(path, "response") <= response.json().keys()
+    assert response.json()["success"] is True and response.json()["character_name"] == name
+    sync.assert_awaited_once_with(name, "ja")
 
 
 @pytest.mark.unit

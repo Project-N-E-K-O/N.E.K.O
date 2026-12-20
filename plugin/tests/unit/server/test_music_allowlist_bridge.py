@@ -81,6 +81,31 @@ def test_a_hud_text_goes_with_the_name_the_user_knows_the_plugin_by(monkeypatch)
     assert (event["text"], "source_label" in event) == ("Windy tonight", False)
 
 
+def test_a_hud_text_from_the_old_silent_switch_says_so_to_main_server(monkeypatch) -> None:
+    from plugin.core import read_facade
+
+    def push(**extra) -> dict:
+        socket = _PushSocket()
+        ProactiveBridge()._dispatch(
+            {
+                "plugin_id": "weather",
+                "schema": "push_message.v2",
+                "visibility": ["hud"],
+                "ai_behavior": "blind",
+                "parts": [{"type": "text", "text": "Windy tonight"}],
+                **extra,
+            },
+            socket,
+        )
+        return socket.events[0]
+
+    monkeypatch.setattr(read_facade, "get_plugin_host_read_facade", _NamedPlugins)
+    assert push(legacy_silent=True)["legacy_silent"] is True
+    # Only a real True from the SDK counts.
+    assert "legacy_silent" not in push()
+    assert "legacy_silent" not in push(legacy_silent="yes")
+
+
 def test_proactive_bridge_forwards_plugin_event_ttl() -> None:
     socket = _PushSocket()
 

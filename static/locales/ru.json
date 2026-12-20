@@ -1056,6 +1056,7 @@
         "cardPreviewLabel": "[Карточка]",
         "copyCode": "Копировать",
         "codeCopied": "Скопировано",
+        "writtenInChat": "Смотри в чате",
         "ballBadgeWaitingCount": "Ожидают ответа: {{count}}",
         "ballBadgeFailedCount": "С ошибкой: {{count}}",
         "ballBadgeRunningCount": "Фамильяров в работе: {{count}}",

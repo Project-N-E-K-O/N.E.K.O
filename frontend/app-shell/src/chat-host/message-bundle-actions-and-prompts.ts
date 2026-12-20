@@ -943,7 +943,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                 var segText = normalizeHostCompactCaptionText(seg.text);
                 if (!segText) continue;
                 var segId: string = seg.segmentId ? String(seg.segmentId) : ('legacy-segment-' + clonedSegments.length);
-                clonedSegments.push({ segmentId: segId, text: segText });
+                clonedSegments.push({ segmentId: segId, text: segText, pauses: seg.pauses });
             }
             if (clonedSegments.length === 0) return null;
             var joined = normalizeHostCompactCaptionText(clonedSegments.map(function (s) { return s.text; }).join(' '));
@@ -965,7 +965,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                 return current || null;
             }
             var settledSegments = (Array.isArray(current.segments) && current.segments.length > 0)
-                ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+                ? current.segments.slice()
                 : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
             return {
                 turnId: turnId,
@@ -987,7 +987,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                 turnId: turnId,
                 segmentId: initialSegmentId,
                 lastSegmentText: text,
-                segments: [{ segmentId: initialSegmentId, text: text }],
+                segments: [{ segmentId: initialSegmentId, text: text, pauses: incoming.pauses }],
                 text: text,
                 isEnded: isEnded,
                 isTurnEnded: isEnded && incoming.isTurnEnded === true
@@ -995,7 +995,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
 
         var currentSegments = (Array.isArray(current.segments) && current.segments.length > 0)
-            ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+            ? current.segments.slice()
             : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
 
         var prevSegText = current.lastSegmentText || '';
@@ -1015,9 +1015,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
             }
         }
         if (existingIdx >= 0) {
-            currentSegments[existingIdx] = { segmentId: resolvedSegId, text: text };
+            currentSegments[existingIdx] = { segmentId: resolvedSegId, text: text, pauses: incoming.pauses };
         } else {
-            currentSegments.push({ segmentId: resolvedSegId, text: text });
+            currentSegments.push({ segmentId: resolvedSegId, text: text, pauses: incoming.pauses });
         }
         return {
             turnId: turnId,
@@ -1043,6 +1043,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                     turnId: turnId,
                     segmentId: caption.segmentId ? String(caption.segmentId) : null,
                     text: text,
+                    pauses: caption.pauses,
                     isEnded: caption.isEnded === true,
                     isTurnEnded: caption.isTurnEnded === true
                 };
@@ -1051,7 +1052,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
                 }
                 if (hasSegments && caption.segments) {
                     incoming.segments = caption.segments.map(function (seg) {
-                        return { segmentId: String(seg.segmentId || ''), text: String(seg.text || '') };
+                        return { segmentId: String(seg.segmentId || ''), text: String(seg.text || ''), pauses: seg.pauses };
                     });
                 }
                 if (typeof caption.lastSegmentText === 'string' && caption.lastSegmentText) {

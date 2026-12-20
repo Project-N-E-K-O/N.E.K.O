@@ -1056,6 +1056,7 @@
         "cardPreviewLabel": "[Card]",
         "copyCode": "Copy",
         "codeCopied": "Copied",
+        "writtenInChat": "It's in the chat",
         "ballBadgeWaitingCount": "{{count}} waiting for reply",
         "ballBadgeFailedCount": "{{count}} failed",
         "ballBadgeRunningCount": "{{count}} familiar(s) running",

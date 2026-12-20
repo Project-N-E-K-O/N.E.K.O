@@ -31,7 +31,7 @@ self.push_message(
 | `content="X"` | `parts=[{"type": "text", "text": "X"}]` |
 | `delivery="proactive"`, `reply=True` | Remove it. This is the default |
 | `delivery="passive"` | `ai_behavior="read"` |
-| `delivery="silent"`, `reply=False` | `visibility=["chat"], ai_behavior="blind"` if the user should see the text. The exact equivalent has `visibility=["hud"]`, but the user hardly ever sees that text |
+| `delivery="silent"`, `reply=False` | `visibility=["chat"], ai_behavior="blind"` if the user should see the text for good. `visibility=["hud"], ai_behavior="blind"` shows it as one line in the task HUD for a few seconds, which the old form does not: its text only reaches the status line of the NekoPower panel |
 | `binary_data=data, mime="image/png"` | `parts=[{"type": "image", "data": data, "mime": "image/png"}]` |
 | `binary_url="https://..."` with an image | Download the image, then use `data` as above, or `await self.ctx.images.upload(data)` for a large one. Website addresses are ignored |
 | `binary_data` or `binary_url` with audio or video | No replacement as a part: `audio` and `video` parts are accepted but never delivered. Play audio with the action `media_play_url` |
@@ -46,6 +46,6 @@ If one call mixes old and new parameters, the new ones win: `visibility` or `ai_
 
 ## Things to check after the change
 
-- `visibility` and `ai_behavior` are two separate settings. The old `delivery="silent"` did two things at once: it hid the message from her and wrote it into the HUD. The HUD text is easy to miss, see [The two axes](/plugins/push-message#the-two-axes).
+- `visibility` and `ai_behavior` are two separate settings. The old `delivery="silent"` did two things at once: it hid the message from her and wrote it into the status line of the NekoPower panel, where it is easy to miss. With `visibility=["hud"]` it also pops up in the task HUD, see [The two axes](/plugins/push-message#the-two-axes).
 - One push can now carry text and images together. Merge calls that only belonged together.
 - `push_message()` returns a dict. Look at `submitted` if you must know whether the push was sent. See [Submission result](/plugins/push-message#submission-result).

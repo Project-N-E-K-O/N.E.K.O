@@ -36,6 +36,7 @@ from config import (
 from main_logic.omni_realtime_client import RESPONSE_DONE_SID_ROTATION, OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
+from utils.frontend_utils import TtsMarkdownStripper
 from utils.game_route_state import get_active_game_route_generation_identity
 from utils.external_route_registry import is_route_slot_taken
 from main_logic.session_state import (
@@ -442,6 +443,25 @@ class TurnMixin:
         reset_manager_tts_done(self)
         self._tts_replay_done = False
 
+    def _end_code_block_before_summary(self, speech_id: str | None, summary: str) -> str:
+        """The summary as the TTS should get it: after a closing fence if the reply was cut inside a code block.
+
+        Code is not spoken, so without the fence the summary would be dropped as
+        more of the code. A fence only counts as a whole line, so the line the
+        reply was cut on is ended first. All of it is part of the chunk because
+        buffered and replayed chunks go through the stripper again. Read under
+        ``tts_cache_lock``.
+        """
+        stripper = TtsMarkdownStripper()
+        for sid, text in [*getattr(self, "_tts_replay_chunks", ()), *getattr(self, "tts_pending_chunks", ())]:
+            if sid == speech_id:
+                stripper.feed(text)
+        in_block = stripper.fence
+        stripper.feed("\n")
+        if stripper.fence:
+            return f"\n{stripper.fence}\n{summary}"
+        return f"\n{summary}" if in_block else summary
+
     async def handle_new_message(
         self, *, still_owned: Callable[[], bool] | None = None, asr_turn: _CoreMultimodalTurnRecord | None = None,
     ) -> bool:
@@ -781,17 +801,22 @@ class TurnMixin:
                     return
                 spoken_turn_id = input_sid
                 TurnMixin._begin_retry_audio_locked(self, input_sid, text)
+                tts_text = (
+                    TurnMixin._end_code_block_before_summary(self, input_sid, text)
+                    if tts_cutover
+                    else text
+                )
                 # Check TTS readiness.
                 if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                     # Ready: send directly.
                     try:
-                        self._enqueue_tts_text_chunk(spoken_turn_id, text)
+                        self._enqueue_tts_text_chunk(spoken_turn_id, tts_text)
                         tts_accepted = True
                     except Exception as e:
                         logger.warning(f"⚠️ 发送TTS请求失败: {e}")
                 else:
                     # Unready: buffer, deferring normalization to _flush_tts_pending_chunks.
-                    self.tts_pending_chunks.append((spoken_turn_id, text))
+                    self.tts_pending_chunks.append((spoken_turn_id, tts_text))
                     tts_accepted = True
                     if len(self.tts_pending_chunks) == 1:
                         logger.info("TTS未就绪，开始缓存文本chunk...")

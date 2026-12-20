@@ -68,7 +68,7 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
             if (typeof response.ui_language === 'string' && response.ui_language.trim()
                     && typeof window.changeLanguage === 'function') {
                 const incomingUiLangRev = Number.isInteger(response.ui_language_revision)
-                    ? response.ui_language_revision
+                    ? response.ui_language_revision!
                     : null;
                 let shouldApplyUiLang = false;
                 if (incomingUiLangRev !== null) {

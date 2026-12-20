@@ -877,6 +877,7 @@ export function initResizeDragAndApi(): void {
                     turnId: turnId,
                     segmentId: segmentId,
                     text: text,
+                    pauses: detail.pauses,
                     isEnded: isReplay ? detail.isEnded === true : false,
                     isTurnEnded: isReplay ? detail.isTurnEnded === true : false
                 });

@@ -271,6 +271,9 @@ def translate_push_message(
     # ---- visibility / ai_behavior ----
     final_visibility: list[str] = list(DEFAULT_VISIBILITY)
     final_ai_behavior: str = DEFAULT_AI_BEHAVIOR
+    # True when the axes come from the old ``delivery`` / ``reply`` switch
+    # rather than from ``visibility`` / ``ai_behavior``.
+    axes_from_legacy = False
 
     if visibility is not None or ai_behavior is not None:
         if visibility is not None:
@@ -297,8 +300,10 @@ def translate_push_message(
             final_ai_behavior = ai_behavior
     elif delivery is not None:
         final_visibility, final_ai_behavior = _delivery_to_axes(delivery)
+        axes_from_legacy = True
     elif reply is not None:
         final_visibility, final_ai_behavior = _delivery_to_axes(bool(reply))
+        axes_from_legacy = True
 
     # ---- parts ----
     final_parts: list[dict[str, Any]] = []
@@ -392,6 +397,11 @@ def translate_push_message(
         "metadata": md if md is not None else {},
         "target_lanlan": target_lanlan,
         "_legacy_call": legacy_used,
+        # The "hud" above comes from the old delivery="silent" / reply=False.
+        # Such a text only reaches the HUD status line: the task HUD does not
+        # pop it up, as it does for an explicit visibility=["hud"]. Authors of
+        # old plugins wrote it when that text was all but invisible.
+        "legacy_silent": axes_from_legacy and "hud" in final_visibility,
     }
     return payload
 
