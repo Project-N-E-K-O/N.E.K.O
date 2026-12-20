@@ -426,6 +426,27 @@ def test_a_profile_that_could_not_be_saved_says_so_once(mock_page: Page, running
 
 
 @pytest.mark.frontend
+def test_cancelling_a_profile_edit_saves_nothing(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    saves = []
+    mock_page.on("request", lambda request: saves.append(request.url)
+                 if request.method == "POST" and request.url.endswith("/api/characters/master") else None)
+    field = mock_page.locator("#master-form textarea[name='性别']")
+    field.fill("改了又不想要")
+    mock_page.locator("#cancel-master-btn").click()
+    mock_page.wait_for_function("() => document.querySelector(\"#master-form textarea[name='性别']\")?.value === '男'")
+    mock_page.wait_for_timeout(300)
+    assert saves == []
+    assert mock_page.evaluate("async () => (await (await fetch('/api/characters')).json())['主人']['性别']") == "男"
+
+    # Leaving the field for anywhere else still saves by itself.
+    field.fill("女")
+    with mock_page.expect_response(lambda response: response.url.endswith("/api/characters/master")):
+        field.evaluate("node => node.blur()")
+    assert len(saves) == 1
+
+
+@pytest.mark.frontend
 def test_cancel_unreadable_and_failed_saves_keep_the_current_avatar(mock_page: Page, running_server: str):
     _open_unset(mock_page, running_server)
     mock_page.locator("input[value=cartoon-boy]").check()

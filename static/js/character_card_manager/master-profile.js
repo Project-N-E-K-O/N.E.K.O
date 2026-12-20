@@ -285,10 +285,10 @@ function attachAutoSaveListener(input, type, catgirlName) {
     input.addEventListener('blur', function (e) {
         if (!hasInputChanged(input)) return;
         const relatedTarget = e.relatedTarget;
-        if (relatedTarget && (relatedTarget.closest('.btn.delete') || relatedTarget.closest('#cancel-button'))) return;
+        if (relatedTarget && (relatedTarget.closest('.btn.delete') || relatedTarget.closest('#cancel-button, #cancel-master-btn'))) return;
         setTimeout(() => {
             const activeEl = document.activeElement;
-            if (activeEl && (activeEl.closest('.btn.delete') || activeEl.closest('#cancel-button'))) return;
+            if (activeEl && (activeEl.closest('.btn.delete') || activeEl.closest('#cancel-button, #cancel-master-btn'))) return;
             if (hasInputChanged(input)) {
                 if (type === 'master') {
                     autoSaveMasterField(input);
