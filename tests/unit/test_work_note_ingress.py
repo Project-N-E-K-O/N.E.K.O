@@ -280,6 +280,28 @@ async def test_explicit_bookmark_command_without_note_stays_local(desk, op):
         await owner.aclose()
 
 
+@pytest.mark.parametrize("gap", ["\t", " \t  ", "\u3000", "\u00a0"])
+async def test_horizontal_bookmark_separator_keeps_commands_local(desk, gap):
+    owner, _ = desk
+    work = owner.component("work")
+    prefix = "/neko bookmark" + gap
+    body = "  Next step: Compare drafts\nKeep both  "
+    try:
+        await send(owner, prefix + "save " + body)
+        item = work.timer.bookmark
+        assert item is not None and item.body == body
+        await send(owner, prefix + "on-stuck")
+        assert item.on_stuck
+        await send(owner, prefix + "cancel")
+        assert not item.on_stuck and item.body == body
+        await send(owner, prefix + "clear")
+        assert work.timer.bookmark is None
+        owner.manager.session.stream_text.assert_not_awaited()
+        owner.manager._start_turn_context.assert_not_called()
+    finally:
+        await owner.aclose()
+
+
 async def test_bookmark_command_normalization_preserves_body(desk):
     owner, _ = desk
     body = "Next Step: Check MixedCase  One\n再核对一遍"
@@ -355,6 +377,7 @@ async def test_delayed_text_retirement_preserves_the_replacement_bookmark(desk):
     "删除思路书签？", "清除思路书签", "cancel this bookmark reminder?",
     "帮我夹一下，新一稿？", "我换任务了", "先别提示了？", "取消卡点提醒",
     "/neko bookmarkclear", "/neko bookmark\nclear", "/neko bookmark cancel?",
+    "/neko bookmark\t\r\n clear", "/neko bookmark\u2028clear", "/neko bookmark\tsave\tDraft",
 ])
 async def test_no_implicit_work_note_change(desk, text):
     owner, _ = desk

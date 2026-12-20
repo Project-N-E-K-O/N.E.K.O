@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -205,10 +206,14 @@ def parse(text, *, working: bool, bookmarked: bool = False) -> Command | None:
     text = text.lstrip()
     prefix = "/neko bookmark"
     if text[:len(prefix)].lower() == prefix:
-        tail = text[len(prefix):]
-        if not tail.startswith(" "):
+        # Require a same-line separator. Only scan the gap before the verb,
+        # never whitespace in the saved text.
+        start = len(prefix)
+        while start < len(text) and (text[start] == "\t" or unicodedata.category(text[start]) == "Zs"):
+            start += 1
+        if start == len(prefix):
             return Command("invalid", explicit=True)
-        tail = tail.lstrip(" ")
+        tail = text[start:]
         if tail[:5].lower() == "save ":
             return Command("save", tail[5:], explicit=True)
         op = tail.rstrip().lower()
