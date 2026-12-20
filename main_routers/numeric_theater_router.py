@@ -1496,6 +1496,12 @@ async def _start_numeric_session(request: Request):
                     return _error("numeric_replacement_session_id_must_differ", 400)
                 if existing.session.status != "ended":
                     return _error("numeric_active_session_cannot_restart", 409)
+            # The check before the model call ran without the final lock: another window can create a
+            # Session with this same id, archive it and replace it while the opening generates, so the
+            # storage check here only sees that the old Session file is gone. Recheck under the lock
+            # used for the commit, after the resume branches, before this opening may take the id.
+            if await asyncio.to_thread(_archive_store(config_manager).has_public_archive, session_id):
+                return _error("numeric_session_id_already_archived", 409)
 
             await _assert_numeric_writable(config_manager, "sessions")
             if existing is not None:
@@ -1703,11 +1709,10 @@ async def get_active_numeric_session(story_id: str, character_id: str = ""):
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
     except NumericV2ArchiveError as exc:
-        # Repairing the ending receipt is a maintenance step; an unreadable receipt store must not
-        # block reading an ended performance, and the repair is retried on the next load.
-        logger.warning("Numeric v2 cannot repair the ending receipt while loading the active session", exc_info=True)
-        receipt = None
-        archive_public_pending = False
+        # The ending receipt cannot be read, so the page cannot tell "no pending receipt" from
+        # "not known yet": answering without it clears the save/skip prompt until the next story
+        # switch. Report a retryable status and let the page keep its pending state.
+        return _error(_archive_scan_reason(exc), 503)
     except NumericV2StoreError as exc:
         return _error(str(exc), 422)
     except ValueError as exc:
@@ -1751,10 +1756,8 @@ async def get_numeric_session(request: Request, session_id: str, story_id: str, 
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
     except NumericV2ArchiveError as exc:
-        # Same as the active-session read: keep the performance readable and retry the repair later.
-        logger.warning("Numeric v2 cannot repair the ending receipt while reading a session", exc_info=True)
-        receipt = None
-        archive_public_pending = False
+        # Same as the active-session read: an unreadable receipt is unknown, not absent.
+        return _error(_archive_scan_reason(exc), 503)
     except NumericV2StoreError as exc:
         return _error(str(exc), 422)
     except ValueError as exc:

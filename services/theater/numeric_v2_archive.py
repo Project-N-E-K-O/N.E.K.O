@@ -831,6 +831,9 @@ class NumericV2ArchiveStore:
                 ended_revision = int(session.revision)
                 opening_performed_at = str(getattr(session, "opening_performed_at", "") or "")
                 recovered_through = -1
+                # Only a written receipt proves memory confirmed a version; the cold archive alone does
+                # not, because a legacy reopen backfills it from the whole Session before its replacement.
+                receipt_confirmed = -1
                 # A transient read failure is not "nothing published": crediting nothing would make the
                 # successor claim the archived range again, so abort and let the caller retry.
                 newest_written = self.newest_written_receipt_for_session(
@@ -846,7 +849,8 @@ class NumericV2ArchiveStore:
                         newest_written.get("revision"),
                     )
                     if isinstance(newest_through, int) and not isinstance(newest_through, bool):
-                        recovered_through = max(recovered_through, min(newest_through, ended_revision))
+                        receipt_confirmed = min(newest_through, ended_revision)
+                        recovered_through = max(recovered_through, receipt_confirmed)
                 try:
                     public_payload = self._read(self._public_archive_path(session_id))
                 except NumericV2ArchiveError as exc:
@@ -868,7 +872,13 @@ class NumericV2ArchiveStore:
                 ):
                     public_revision = public_payload.get("revision")
                     if isinstance(public_revision, int) and not isinstance(public_revision, bool):
-                        recovered_through = max(recovered_through, min(public_revision, ended_revision))
+                        archived_version = min(public_revision, ended_revision)
+                        if receipt_confirmed >= 0:
+                            # That legacy backfill can also hold turns memory never confirmed while a
+                            # written receipt stops at the version that was. Credit the archive only up
+                            # to that receipt, so the rest stays unarchived and the player can still save.
+                            archived_version = min(archived_version, receipt_confirmed)
+                        recovered_through = max(recovered_through, archived_version)
                 if recovered_through >= 0:
                     archived_through_revision = max(archived_through_revision, recovered_through)
             # The staged publication above may have advanced the watermark; the successor must be written
@@ -1269,12 +1279,20 @@ class NumericV2ArchiveStore:
             except FileNotFoundError:
                 pass
             return _CommitResult(0, status="superseded")
+        staged_opening = archive.get("opening")
+        staged_opening_performed_at = (
+            str(staged_opening.get("performed_at") or "") if isinstance(staged_opening, Mapping) else ""
+        )
         if (
             existing is not None
             and str(existing.get("session_id") or "") == session_id
             and str(existing.get("story_id") or "") == str(archive.get("story_id") or "")
             and "revision" in archive
             and existing.get("revision") == archive.get("revision")
+            # The same id, story and version may belong to another performance that reused the id.
+            # Reusing its body would consume this staged copy while the visible archive keeps the
+            # other performance, so this version would be reported as saved without ever being shown.
+            and self._same_performance(existing, staged_opening_performed_at)
         ):
             # A previous attempt already published this version and only retention or staged cleanup
             # failed. Keep the visible copy unchanged so later favorites and identity refreshes win;
@@ -1307,6 +1325,12 @@ class NumericV2ArchiveStore:
             staged_path.unlink()
         except FileNotFoundError:
             pass
+        except OSError:
+            # The visible copy is what readers see, so publication is complete; a staged file that
+            # cannot be deleted is leftover storage. Failing here would keep reporting this receipt as
+            # unpublished, and the successor would keep handing the pointer back to it instead of
+            # letting the next ending create its own receipt.
+            logger.warning("Numeric v2 cannot delete a published staged archive", exc_info=True)
         return _CommitResult(int(removed), status="complete")
 
     def has_staged_public_archive(self, receipt_id: str) -> bool:
@@ -2369,12 +2393,30 @@ class NumericV2ArchiveStore:
                 and str(payload.get("story_id") or "").strip() in blocked_stories
             )
 
+        # ``Path.glob`` reports an unlistable directory as empty, so reading "no receipt files" from a
+        # directory that was never listed would drop live receipts from ``kept_receipt_ids`` and queue
+        # their deletion a few lines later. List once, strictly, before anything is removed.
+        try:
+            with os.scandir(self.root) as entries:
+                file_names = [entry.name for entry in entries if entry.is_file()]
+        except OSError as exc:
+            raise NumericV2ArchiveError("numeric_end_receipt_read_failed") from exc
+        pointer_paths = [
+            self.root / name for name in sorted(file_names) if re.fullmatch(r"session-.*\.json", name)
+        ]
+        receipt_paths = [
+            self.root / name for name in sorted(file_names) if re.fullmatch(r"theater_end_.+\.json", name)
+        ]
+        staged_paths = [
+            self.root / name for name in sorted(file_names) if re.fullmatch(r"staged-theater_end_.+\.json", name)
+        ]
+
         kept_receipt_ids: set[str] = set()
         # Obligations a live receipt already inherited need no queue entry.
         carried_request_ids: set[str] = set()
         receipts_removed = 0
         pointers_removed = 0
-        for pointer_path in self.root.glob("session-*.json"):
+        for pointer_path in pointer_paths:
             try:
                 pointer = self._read(pointer_path)
             except NumericV2ArchiveError as exc:
@@ -2420,7 +2462,7 @@ class NumericV2ArchiveStore:
                     receipts_removed += 1
                 except FileNotFoundError:
                     pass
-        for receipt_path in self.root.glob("theater_end_*.json"):
+        for receipt_path in receipt_paths:
             if receipt_path.stem in kept_receipt_ids:
                 continue
             try:
@@ -2452,7 +2494,7 @@ class NumericV2ArchiveStore:
                 receipts_removed += 1
             except FileNotFoundError:
                 pass
-        for staged_path in self.root.glob("staged-theater_end_*.json"):
+        for staged_path in staged_paths:
             receipt_id = staged_path.stem.removeprefix("staged-")
             if receipt_id in kept_receipt_ids:
                 continue
