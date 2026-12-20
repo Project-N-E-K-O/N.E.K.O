@@ -925,7 +925,10 @@ class NumericV2ArchiveStore:
                 if (
                     previous_receipt is None
                     or previous_receipt.get("status") != "written"
-                    or previous_public_exists
+                    or (
+                        previous_public_exists
+                        and not self._bounds_a_backfilled_archive(previous_receipt)
+                    )
                 ):
                     for stale_path in (
                         self._receipt_path(previous_receipt_id),
@@ -1252,6 +1255,10 @@ class NumericV2ArchiveStore:
         session_id = str(receipt.get("session_id") or "")
         if str(archive.get("session_id") or "") != session_id:
             raise NumericV2ArchiveError("numeric_end_receipt_mismatch")
+        staged_opening = archive.get("opening")
+        staged_opening_performed_at = (
+            str(staged_opening.get("performed_at") or "") if isinstance(staged_opening, Mapping) else ""
+        )
         pointer = self._read(self._session_path(session_id)) or {}
         pointed_receipt_id = str(pointer.get("receipt_id") or "")
         if not allow_non_pointed and pointed_receipt_id and pointed_receipt_id != receipt_id:
@@ -1263,6 +1270,9 @@ class NumericV2ArchiveStore:
                     session_id=session_id,
                     story_id=str(archive.get("story_id") or ""),
                     revision=archive.get("revision"),
+                    character_id=str(archive.get("character_id") or ""),
+                    catgirl_name=str(archive.get("catgirl_name") or ""),
+                    opening_performed_at=staged_opening_performed_at,
                 )
             except NumericV2ArchiveError:
                 covered = False
@@ -1288,10 +1298,6 @@ class NumericV2ArchiveStore:
             # archive would publish nothing readable. Move it aside and publish the staged copy.
             self._quarantine_public_archive(public_path)
             existing = None
-        staged_opening = archive.get("opening")
-        staged_opening_performed_at = (
-            str(staged_opening.get("performed_at") or "") if isinstance(staged_opening, Mapping) else ""
-        )
         if (
             existing is not None
             and str(existing.get("session_id") or "") == session_id
@@ -1396,22 +1402,31 @@ class NumericV2ArchiveStore:
             # An unreadable version number cannot prove the visible archive covers it.
             return True
         try:
+            staged = self._read(self._staged_archive_path(receipt_id))
+        except NumericV2ArchiveError:
+            # An unreadable staged copy cannot prove publication; keep it for the retry.
+            return True
+        if staged is None:
+            return True
+        staged_opening = staged.get("opening")
+        staged_opening_performed_at = (
+            str(staged_opening.get("performed_at") or "") if isinstance(staged_opening, Mapping) else ""
+        )
+        try:
             covered = self.has_valid_public_archive(
                 session_id=str(receipt.get("session_id") or ""),
-                story_id=str(receipt.get("story_id") or ""),
+                story_id=str(staged.get("story_id") or receipt.get("story_id") or ""),
                 revision=through_revision,
+                character_id=str(staged.get("character_id") or receipt.get("character_id") or ""),
+                catgirl_name=str(staged.get("catgirl_name") or receipt.get("catgirl_name") or ""),
+                opening_performed_at=staged_opening_performed_at,
             )
         except NumericV2ArchiveError:
             # An unreadable public archive cannot prove publication either; keep the staged copy.
             return True
-        if not covered:
-            # The visible archive is older than this confirmed version, so the staged copy is its
-            # only cold copy even after a newer receipt took the pointer.
-            return True
-        # Publishing finished but its tail (retention cleanup) still holds the staged copy: keep
-        # reporting it as pending while this receipt still owns the pointer so the retry can finish.
-        pointer = self._read(self._session_path(str(receipt.get("session_id") or ""))) or {}
-        return str(pointer.get("receipt_id") or "") == receipt_id
+        # A newer copy of a reused Session id that belongs to another performance holds none of
+        # these turns, so it covers nothing here; the staged copy is still the only cold copy.
+        return not covered
 
     def _bounds_a_backfilled_archive(self, receipt: Mapping[str, Any]) -> bool:
         """Whether this written receipt is the only record of how far memory was confirmed.
@@ -1532,12 +1547,17 @@ class NumericV2ArchiveStore:
         session_id: str,
         story_id: str = "",
         revision: int | None = None,
+        character_id: str = "",
+        catgirl_name: str = "",
+        opening_performed_at: str = "",
     ) -> bool:
         """Whether a readable cold archive already covers the Session at the requested revision.
 
         Missing or corrupt archives return False so the caller can backfill them; transient
         I/O failures propagate so the caller aborts replacement instead of overwriting a
-        cold archive that may still be valid and only temporarily unreadable.
+        cold archive that may still be valid and only temporarily unreadable. A newer copy of
+        the same Session id may belong to another performance that reused the id, so callers
+        pass the receipt's owner and opening clock: a foreign copy covers nothing here.
         """
 
         normalized_session_id = str(session_id or "").strip()
@@ -1554,6 +1574,10 @@ class NumericV2ArchiveStore:
         if str(payload.get("session_id") or "") != normalized_session_id:
             return False
         if story_id and str(payload.get("story_id") or "") != str(story_id):
+            return False
+        if character_id and not self._matches_character(payload, character_id, catgirl_name):
+            return False
+        if opening_performed_at and not self._same_performance(payload, opening_performed_at):
             return False
         if isinstance(revision, int) and not isinstance(revision, bool):
             payload_revision = payload.get("revision")
@@ -2522,6 +2546,15 @@ class NumericV2ArchiveStore:
                 # still staged keeps both when its Session file is gone: cleanup would otherwise
                 # delete the staged copy and the receipt, dropping a performance the player was
                 # already told was saved (a written receipt queues no retraction).
+                kept_receipt_ids.add(receipt_id)
+                continue
+            if (
+                receipt is not None
+                and receipt.get("status") == "written"
+                and self._bounds_a_backfilled_archive(receipt)
+            ):
+                # Same evidence the receipt loop keeps: this receipt is the only record of how far
+                # memory was confirmed, so the pointer and it both survive the cleanup.
                 kept_receipt_ids.add(receipt_id)
                 continue
             try:

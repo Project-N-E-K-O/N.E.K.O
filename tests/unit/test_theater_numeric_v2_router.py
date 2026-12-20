@@ -9752,6 +9752,41 @@ def test_cleanup_receipts_keeps_an_active_pending_receipt_after_an_enumeration_r
     assert staged_path.is_file() is True
 
 
+def _boundary_store(tmp_path, session_id: str, character_id: str):
+    """A written receipt at revision 1 whose copy was published by an older build."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": character_id,
+        "catgirl_name": "小禾",
+        "player_address": "姐姐",
+    }
+    opening_performed_at = "2026-12-21T03:00:00+00:00"
+    story_id = f"story_{session_id}"
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id=story_id,
+            session_id=session_id,
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performed_at=opening_performed_at,
+            forgotten_through_revision=-1,
+            opening_performance={"performance": "本场开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": opening_performed_at,
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "本场第%d幕" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    return store, session, binding, story_id, opening_performed_at
+
+
 def test_numeric_successor_keeps_a_staged_receipt_the_visible_archive_does_not_hold(tmp_path):
     """The handoff must not delete a staged copy the visible archive does not contain."""
 
@@ -9928,3 +9963,118 @@ def test_restart_keeps_an_unpublished_staged_receipt_beyond_the_pointer(tmp_path
         assert blocked.status_code == 503, blocked.text
         assert blocked.json()["reason"] == "numeric_public_archive_pending"
         assert store.load(receipt_id) is not None
+
+
+def test_cleanup_receipts_keeps_the_only_confirmation_boundary(tmp_path):
+    """Pointer cleanup must keep the receipt that bounds a backfilled archive."""
+
+    session_id = "cleanup_boundary_without_staged"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_cleanup_boundary",
+    )
+    receipt = store.create_or_get(session(1))
+    receipt_id = str(receipt["receipt_id"])
+    store.update(receipt, status="written")
+    assert store.has_staged_public_archive(receipt_id) is False
+    # A pre-upgrade reopen backfilled the visible copy from a Session that reached revision 2.
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 2,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [],
+    })
+    assert store._bounds_a_backfilled_archive(store.load(receipt_id)) is True
+
+    result = store.cleanup_receipts(set())
+
+    # Deleting it would let the next recovery credit revision 2, which memory never confirmed.
+    assert result == {"receipts_removed": 0, "pointers_removed": 0}
+    assert store.load(receipt_id) is not None
+
+
+def test_successor_keeps_the_only_confirmation_boundary(tmp_path):
+    """The handoff must not delete that receipt either; the successor still takes the pointer."""
+
+    session_id = "successor_boundary_backfilled"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_successor_boundary",
+    )
+    receipt = store.create_or_get(session(1))
+    receipt_id = str(receipt["receipt_id"])
+    store.update(receipt, status="written")
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 2,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [],
+    })
+
+    successor = store.create_or_get(session(2))
+
+    assert successor["receipt_id"] != receipt_id
+    assert store._read(store._session_path(session_id))["receipt_id"] == successor["receipt_id"]
+    assert store.load(receipt_id) is not None
+
+
+def test_has_pending_public_archive_ignores_a_foreign_performances_newer_copy(tmp_path):
+    """A newer copy of a reused Session id holds none of these turns, so it covers nothing."""
+
+    session_id = "pending_foreign_performance"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_pending_foreign",
+    )
+    receipt = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=receipt, title="本场", session=session(1), ending=None)
+    receipt = store.update(receipt, status="written")
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 2,
+        "confirmed_revision": 2,
+        "opening": {"performed_at": "2026-12-19T00:00:00+00:00"},
+        "turns": [],
+    })
+
+    # The version-only rule would call this covered; the staged copy is still the only one.
+    assert store.has_valid_public_archive(session_id=session_id, story_id=story_id, revision=1) is True
+    assert store.has_pending_public_archive(receipt) is True
+
+
+def test_a_published_copy_with_a_leftover_staged_file_is_not_reported_as_pending(tmp_path):
+    """Publication finished; only the undeletable staged file remains, so the save is not pending."""
+
+    session_id = "published_with_leftover_staged"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_published_leftover",
+    )
+    receipt = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=receipt, title="本场", session=session(1), ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 1,
+        "confirmed_revision": 1,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [],
+    })
+
+    # The pointer still names this receipt, which used to be enough to report it as pending.
+    assert store._read(store._session_path(session_id))["receipt_id"] == receipt_id
+    assert store.has_staged_public_archive(receipt_id) is True
+    assert store.has_pending_public_archive(receipt) is False
