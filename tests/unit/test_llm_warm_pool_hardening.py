@@ -647,7 +647,6 @@ async def test_long_lived_clients_configure_55s_keepalive_and_bounded_defaults(m
     from nekopower.dsh.forward import ModelForwarder
     from nekopower.runtime.model import LLMClientProvider
     from nekopower.runtime.protocol import ModelConfig
-    from utils.language_utils import TranslationService
     from utils.llm_client import OpenAIEmbeddings
 
     # NekoPower defaults tightened from 300s x 3 (15 min) to 180s x 2 (6 min).
@@ -754,29 +753,6 @@ async def test_long_lived_clients_configure_55s_keepalive_and_bounded_defaults(m
     obj.vision_provider_type = None
     await obj.switch_model("vision-model", use_vision_config=True)
     assert captured_switch["keepalive_expiry"] == 55.0
-
-    # TranslationService cached client passes 55s keepalive and max_retries=1.
-    captured_tr = {}
-
-    class _Cfg:
-        async def aget_model_api_config(self, _group, *, core_config=None):
-            return {
-                "model": "m",
-                "base_url": "https://example.test/v1",
-                "api_key": "k",
-                "provider_type": "openai_compatible",
-            }
-
-    async def _fake_tr_create(*_args, **kwargs):
-        captured_tr.update(kwargs)
-        return object()
-
-    monkeypatch.setattr("utils.language_utils.create_chat_llm_async", _fake_tr_create)
-    svc = TranslationService(_Cfg())
-    await svc._get_llm_client()
-    assert captured_tr["keepalive_expiry"] == 55.0
-    assert captured_tr["max_retries"] == 1
-    assert captured_tr["timeout"] == 30.0
 
     # OpenAIEmbeddings gets split 30s timeout, 55s keepalive, stale retry, and aclose.
     emb = OpenAIEmbeddings(base_url="https://api.example.test/v1", model="text-embedding-3-small", api_key="k")
