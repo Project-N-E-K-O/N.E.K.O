@@ -1453,7 +1453,9 @@ class TtsPipelineCoordinator(SessionCollaborator):
                     return
                 if sent:
                     if (sent is True and isinstance(data, (bytes, bytearray)) and data
-                            and isinstance(expected_sid, str) and expected_sid):
+                            and isinstance(expected_sid, str) and expected_sid
+                            and owner is getattr(host, "session", None)
+                            and expected_sid == owner.pending_tts_speech_id):
                         raw_delivery = (owner, expected_sid)
                     bridge.GAME_SPEECH_AUDIO_CACHE.append_unscoped_capture(
                         host, implicit_speech_id, data

@@ -1704,6 +1704,13 @@ class LifecycleMixin:
         from .live_activation import defer_live_start
 
         try:
+            if getattr(new_session, "_is_openai_live", False) is True:
+                from main_logic.omni_realtime_client._openai_live import remote_plaintext
+
+                # Once per user-started session, not on every voice wake.
+                if remote_plaintext(new_session.base_url):
+                    await self.send_status(json.dumps({"code": "LIVE_PLAINTEXT_CONNECTION"}))
+                    self._check_start_operation()
             if defer_live_start(self, new_session, initial_prompt, native_audio=not self.use_tts):
                 self._register_connection(new_session)
             else:

@@ -36,6 +36,14 @@ from ._transport_contract import (
 )
 
 
+def remote_plaintext(base_url):
+    """Only warn on an explicitly configured non-loopback plaintext endpoint."""
+    from utils.loopback import is_loopback_peer_host
+
+    parsed = urlsplit(base_url)
+    return parsed.scheme == "ws" and not is_loopback_peer_host(parsed.hostname)
+
+
 def _endpoint(base_url):
     # Keep the configured host and reverse-proxy prefix. Live takes no model query.
     parsed = urlsplit(base_url)
@@ -177,7 +185,7 @@ class LiveConnection:
         if kind in ("session.usage.updated", "session.closed"):
             self._usage(event)
             if kind == "session.closed":
-                self.updates.finish()
+                self.updates.disconnected()
                 self.closed.set()
             return
         if not self.current():
@@ -228,10 +236,29 @@ class LiveConnection:
         elif kind == "error" and not self.updates.reject(event):
             raise ConnectionError("Live session returned an error")
 
+    async def read_prime_receipts(self, done):
+        """No listener yet. Process control frames only, never pre-promote audio."""
+        while not done.done() and self.current():
+            event = json.loads(await self.socket.recv())
+            if not isinstance(event, dict) or event.get("type") not in (
+                "session.thinking.appended",
+                "session.commentary.appended",
+                "session.usage.updated",
+                "session.closed",
+                "error",
+            ):
+                raise ConnectionError("Unexpected output while priming Live context")
+            await self.handle(event)
+        if not done.done():
+            done.set_result(False)
+
     async def run(self):
-        if self.receiver is not None:
-            raise RuntimeError("Live already has an event consumer")
-        self.receiver = asyncio.current_task()
+        async with self.updates.prime_lock:
+            if self.receiver is not None:
+                raise RuntimeError("Live already has an event consumer")
+            if not self.current():
+                return
+            self.receiver = asyncio.current_task()
         try:
             while self.current():
                 deadline = self.dialogue.input_deadline or self.dialogue.deadline
@@ -257,7 +284,7 @@ class LiveConnection:
             # Do not log raw provider frames or callback exception contents.
             logger.warning("Live receive loop failed (%s)", type(exc).__name__)
         finally:
-            self.updates.finish()
+            self.updates.disconnected()
             self.receiver = None
         if self.client.ws is self and not self.closing:
             self.dialogue.close_observation("unknown")
@@ -270,7 +297,7 @@ class LiveConnection:
 
     async def close(self):
         self.closing = True
-        self.updates.finish()
+        self.updates.disconnected()
         self.dialogue.close_observation("unknown")
         for task in tuple(self.pending):
             task.cancel()
@@ -282,8 +309,9 @@ class LiveConnection:
                     # that event until it returns or the host cancels it.
                     if self.receiver and self.receiver is not asyncio.current_task():
                         await asyncio.wait({self.receiver})
-                    while not self.closed.is_set():
-                        await self.handle(json.loads(await self.socket.recv()))
+                    async with self.updates.prime_lock:
+                        while not self.closed.is_set():
+                            await self.handle(json.loads(await self.socket.recv()))
         except (TimeoutError, OSError, ValueError, ConnectionClosed):
             # Never turn partial usage into a confirmed final bill.
             pass

@@ -25,6 +25,7 @@ from uuid import uuid4
 # upper bound without loading an encoder or splitting a Unicode character.
 _MAX_BYTES = 500
 _SPEECH_TIMEOUT = 12.0
+_CONTEXT_TIMEOUT = 5.0
 
 
 def _parts(text, limit):
@@ -83,19 +84,49 @@ class LiveUpdates:
         # Shared with PCM only while submitting the ordered update batch.
         self.lock = live.client._ensure_turn_admission_lock()
         self.commands = OrderedDict()
+        # The listener is only installed after a hot-swap candidate is primed.
+        # Serialize that handover with the temporary control-frame reader.
+        self.prime_lock = asyncio.Lock()
+        self._context_ids = set()
+        self._context_done = None
         self.typed_id = None
         self.notice = None
         self.notice_id = None
         self.notice_start = None
         self.notice_guard = None
         self.tts_sid = None
+        self._expired_tts_sid = None
         self._audio_turn = self._caption_turn = None
+
+    async def prime(self, text):
+        """All segments must be accepted by this connection before promotion."""
+        live = self.live
+        if live.receiver is asyncio.current_task():
+            # A receive callback cannot wait on its own event loop.
+            return False
+        async with asyncio.timeout(_CONTEXT_TIMEOUT), self.prime_lock:
+            self._context_done = asyncio.get_running_loop().create_future()
+            try:
+                if not await self.submit(text, confirm=True):
+                    return False
+                if live.receiver is None:
+                    await live.read_prime_receipts(self._context_done)
+                return await self._context_done and live.current()
+            finally:
+                self._context_ids.clear()
+                self._context_done = None
+
+    def disconnected(self):
+        self.finish()
+        if self._context_done is not None and not self._context_done.done():
+            self._context_done.set_result(False)
 
     def output_caption(self, start, speech_id):
         if self.notice_start is None or start < self.notice_start:
             return
         if not self.live.client._native_audio:
-            self.tts_sid = speech_id
+            if speech_id and speech_id != self._expired_tts_sid:
+                self.tts_sid = speech_id
             return
         self._caption_turn = self.live.client._turn_epoch
         if self._audio_turn == self._caption_turn:
@@ -130,6 +161,7 @@ class LiveUpdates:
         delegation_id=None,
         guard=None,
         notice=False,
+        confirm=False,
     ):
         live = self.live
         if not isinstance(text, str) or not text.strip() or not live.current():
@@ -144,16 +176,23 @@ class LiveUpdates:
                 dialogue.interrupt()
                 live.client.note_user_turn_started()
                 revision = dialogue.revision
-            parts = list(_updates(text, typed=typed, announce=announce))
-            for index, (spoken, content) in enumerate(parts):
+            parts = [
+                (uuid4().hex, spoken, content)
+                for spoken, content in _updates(text, typed=typed, announce=announce)
+            ]
+            if confirm:
+                # An early acknowledgement must not settle the unsent tail.
+                self._context_ids.update(key for key, _, _ in parts)
+            for index, (event_id, spoken, content) in enumerate(parts):
                 if (
                     not live.current()
                     or dialogue.revision != revision
                     or (notice and self.notice.done())
+                    or (confirm and self._context_done.done())
                     or (guard is not None and not guard())
                 ):
                     return False
-                event_id = uuid4().hex
+                # Keep even a cancelled write identifiable for a late rejection.
                 self.commands[event_id] = (
                     dialogue.input_epoch if typed else None,
                     self.notice if notice else None,
@@ -193,6 +232,10 @@ class LiveUpdates:
                     return False
                 return await self.notice and live.current() and guard()
         except TimeoutError:
+            # A continuous reply can outlive its notice. A subsequent
+            # notification needs a fresh host turn before claiming TTS.
+            if self.tts_sid:
+                self._expired_tts_sid = self.tts_sid
             return False
         finally:
             self.notice = self.notice_id = self.notice_start = None
@@ -204,7 +247,16 @@ class LiveUpdates:
         end = event.get("end_ms")
         if not client_id or type(end) is not int or end < 0:
             return
-        if not isinstance(client_id, str) or client_id not in self.commands:
+        if not isinstance(client_id, str):
+            return
+        if client_id in self._context_ids:
+            if event["type"] == "session.thinking.appended":
+                self.commands.pop(client_id, None)
+                self._context_ids.remove(client_id)
+                if not self._context_ids and not self._context_done.done():
+                    self._context_done.set_result(True)
+            return
+        if client_id not in self.commands:
             return
         del self.commands[client_id]
         dialogue = self.live.dialogue
@@ -235,7 +287,14 @@ class LiveUpdates:
         if not isinstance(error, dict) or error.get("type") != "invalid_request_error":
             return False
         client_id = error.get("client_event_id") or event.get("client_event_id")
-        if not isinstance(client_id, str) or client_id not in self.commands:
+        if not isinstance(client_id, str):
+            return False
+        if client_id in self._context_ids:
+            self.commands.pop(client_id, None)
+            if not self._context_done.done():
+                self._context_done.set_result(False)
+            return True
+        if client_id not in self.commands:
             return False
         epoch, notice = self.commands.pop(client_id)
         if notice is not None and notice is self.notice:

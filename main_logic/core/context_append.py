@@ -400,7 +400,9 @@ class ContextAppendMixin:
 
         return consumed_count
 
-    async def _append_context_to_targets(self, payload: dict) -> ContextAppendResult:
+    async def _append_context_to_targets(
+        self, payload: dict, *, require_current: bool = False
+    ) -> ContextAppendResult:
         role = payload["role"]
         content = payload["text"]
         audience = payload["audience"]
@@ -483,7 +485,8 @@ class ContextAppendMixin:
         current_session_delivery_required = (
             current_session_required
             and (
-                not bool(getattr(self, "is_preparing_new_session", False))
+                require_current
+                or not bool(getattr(self, "is_preparing_new_session", False))
                 or bool(getattr(self, "_require_context_append_current_delivery", False))
             )
         )
@@ -660,7 +663,7 @@ class ContextAppendMixin:
             for payload in sorted(pending[offset:end], key=self._context_append_order):
                 if not current() or self.pending_context_appends is not pending:
                     return False
-                result = await self._append_context_to_targets(payload)
+                result = await self._append_context_to_targets(payload, require_current=True)
                 if not result.appended:
                     return False
             if not current() or self.pending_context_appends is not pending:

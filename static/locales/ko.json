@@ -755,6 +755,7 @@
         "ERROR_1007_ARREARS": "참고: 1007 오류가 감지되었습니다. 잔액 부족이 원인일 가능성이 높습니다.",
         "IMAGE_BLOCKED": "이미지 콘텐츠가 검토 시스템에 의해 차단되었습니다. 다른 이미지나 콘텐츠를 시도하세요.",
         "TURN_IMAGES_TRIMMED": "이번 메시지에 이미지가 너무 많아 일부를 축소하거나 생략했습니다 ({{original_count}}장 → {{final_count}}장).",
+        "LIVE_PLAINTEXT_CONNECTION": "GPT-Live가 암호화되지 않은 ws://를 사용 중입니다. API 키와 음성이 노출될 수 있으니 wss:// 사용을 권장합니다.",
         "SERVER_BUSY_THROTTLE": "서버가 바쁩니다. 전송 속도를 자동 조절 중...",
         "ASR_INGRESS_BACKPRESSURE": "음성 처리가 지연되고 있습니다. 다시 말씀해 주세요.",
         "ASR_MULTIMODAL_TURN_FAILED": "이 음성을 이미지와 함께 보내지 못했습니다. 다시 말씀해 주세요.",

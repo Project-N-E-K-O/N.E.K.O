@@ -166,6 +166,8 @@ class _ResponseMixin(
 
         Behaviour depends on the skipped parameter and the provider:
 
+        - GPT-Live: silent updates wait for each timeline receipt. They
+          belong to this connection only and do not change instructions.
         - ``skipped=True`` (or Qwen): appended to the system instructions
           via ``session.update``, without triggering a model response.
         - ``skipped=False`` (GPT/GLM/Step): injects a one-shot user message
@@ -188,8 +190,14 @@ class _ResponseMixin(
             return
 
         if getattr(self, "_is_openai_live", False) is True:
-            if self.ws is None or not await self.ws.append(text, announce=not skipped):
-                raise RuntimeError("Live context unavailable or too long for one update")
+            connection = self.ws
+            if connection is None:
+                raise RuntimeError("Live context unavailable")
+            if skipped:
+                if not await connection.updates.prime(text):
+                    raise RuntimeError("Live context was not accepted")
+            elif not await connection.append(text, announce=True):
+                raise RuntimeError("Live announcement unavailable")
             return
         if self._is_gemini:
             if skipped and self.model.removeprefix("models/") == "gemini-live-1":

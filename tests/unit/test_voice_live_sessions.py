@@ -39,6 +39,8 @@ class Socket:
     async def send(self, raw):
         event = json.loads(raw)
         self.sent.append(event)
+        if event["type"] == "session.thinking.append":
+            self.incoming.put_nowait(_live_receipt(event, 100))
         if event["type"] == "session.close":
             self.incoming.put_nowait(
                 {"type": "session.closed", "usage": {"seconds": 15}}
@@ -1041,3 +1043,51 @@ async def test_live_plugin_observation_closes_only_visible_reply(monkeypatch, en
         assert facts[0][1]["origin"] is None
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base", "warn"),
+    [
+        ("wss://example.invalid/v1/realtime", False),
+        ("ws://127.0.0.1:8000/v1/realtime", False),
+        ("ws://localhost/v1/realtime", False),
+        ("ws://[::1]/v1/realtime", False),
+        ("ws://192.168.1.30/v1/realtime", True),
+        ("ws://example.invalid/v1/realtime", True),
+    ],
+)
+async def test_live_plaintext_notice_at_voice_start(monkeypatch, base, warn):
+    from main_logic.core import lifecycle
+    from tests.unit.test_session_llm_start_paths import _make_manager, _new_dialog_task
+
+    host = _make_manager(monkeypatch, input_mode="audio")
+    monkeypatch.setattr(lifecycle, "OmniRealtimeClient", OmniRealtimeClient)
+    host.core_api_type = "openai"
+    host._config_manager._model_configs["realtime"].update(
+        model="gpt-live-1.2",
+        api_type="openai",
+        base_url=base,
+    )
+    host.send_status = AsyncMock()
+    sock = Socket()
+    dial = AsyncMock(return_value=sock)
+    monkeypatch.setattr(_openai_live.websockets, "connect", dial)
+    await host._start_session_start_llm(
+        "audio",
+        await host._config_manager.aget_core_config(),
+        await host._config_manager.aget_model_api_config("realtime"),
+        asyncio.create_task(_new_dialog_task()),
+        0.0,
+    )
+    try:
+        dial.assert_awaited_once()
+        assert (
+            dial.await_args.args[0] == base.removesuffix("/realtime") + "/live/sessions"
+        )
+        notices = [
+            json.loads(call.args[0]) for call in host.send_status.await_args_list
+        ]
+        assert notices == ([{"code": "LIVE_PLAINTEXT_CONNECTION"}] if warn else [])
+    finally:
+        await host._close_owned_session(host.session)

@@ -31,6 +31,21 @@ from tests.unit.test_voice_live_sessions import (
 )
 
 
+def _observe_drain(client):
+    """Signal only when the actual parking loop sees a pending reply."""
+    entered = asyncio.Event()
+    pending = client.live_reply_pending
+
+    def probe():
+        result = pending()
+        if result:
+            entered.set()
+        return result
+
+    client.live_reply_pending = probe
+    return entered
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
 async def test_live_standby_waits_for_the_current_reply_without_blocking_reactivation(
@@ -47,6 +62,13 @@ async def test_live_standby_waits_for_the_current_reply_without_blocking_reactiv
         await client.ws.handle(caption("first", user=False))
     else:
         assert _gemini_support._ensure_gemini_sdk()
+        from main_logic.omni_realtime_client import _responses
+
+        now = [100.0]
+        clock = Mock(wraps=_responses.time)
+        clock.time = lambda: now[0]
+        monkeypatch.setattr(_responses, "time", clock)
+        monkeypatch.setattr(_gemini_support, "time", clock)
         client = make_client("gemini-live-1", "gemini")
         client.on_text_delta = client.on_output_transcript
         sock = AsyncMock()
@@ -63,12 +85,13 @@ async def test_live_standby_waits_for_the_current_reply_without_blocking_reactiv
         _capture_voice_session_activation_generation=lambda: 1,
         _core_voice_session_swap_lock=asyncio.Lock(),
     )
+    draining = _observe_drain(client)
     task = asyncio.create_task(
         park_live(host, client, 1, runtime, client._connection_generation)
     )
     try:
         assert client.is_active_response()
-        await asyncio.sleep(0)
+        await asyncio.wait_for(draining.wait(), 1)
         assert not client.waiting_for_voice_activation
         assert not host._core_voice_session_swap_lock.locked()
         if provider == "openai":
@@ -77,10 +100,10 @@ async def test_live_standby_waits_for_the_current_reply_without_blocking_reactiv
             await client.ws.dialogue.settle()
         else:
             await _dispatch(client, sock, _event(text=" last"))
-            client._ai_recent_activity_window = 0.3
             await _dispatch(client, sock, _event(complete=True))
-            assert client.live_reply_pending()
-            await asyncio.sleep(0.06)
+            draining.clear()
+            await asyncio.wait_for(draining.wait(), 1)
+            now[0] += client._ai_recent_activity_window / 2
             assert client.ws is sock
             late = _event()
             late.server_content.model_turn = SimpleNamespace(
@@ -88,6 +111,10 @@ async def test_live_standby_waits_for_the_current_reply_without_blocking_reactiv
             )
             await _dispatch(client, sock, late)
             client.on_audio_delta.assert_awaited_once_with(b"ab")
+            now[0] += client._ai_recent_activity_window * 0.75
+            draining.clear()
+            await asyncio.wait_for(draining.wait(), 1)
+            now[0] += client._ai_recent_activity_window
         await asyncio.wait_for(task, 1)
         assert client.waiting_for_voice_activation and client.ws is None
         assert (
@@ -553,7 +580,8 @@ async def test_live_local_registration_does_not_claim_remote_tools(monkeypatch):
 async def test_old_append_rejection_cannot_cancel_a_new_live_nudge(monkeypatch):
     client, sock = await open_client(monkeypatch)
     try:
-        await client.prime_context("previous", skipped=True)
+        # A fire-and-forget delegate can be rejected while a notice is pending.
+        assert await client.ws.append("previous", delegation_id="earlier")
         old = sock.sent[-1]
         pending = asyncio.create_task(client.prompt_ephemeral("now"))
         await asyncio.sleep(0)
@@ -701,8 +729,9 @@ async def test_native_delivery_result_requires_a_successful_frame(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("lifetime", ["current_session", "session_family"])
 async def test_live_wake_drains_context_before_pcm_and_replays_failed_batch(
-    monkeypatch, retry
+    monkeypatch, retry, lifetime
 ):
     from main_logic.core.context_append import ContextAppendMixin
     from main_logic.core.live_activation import defer_live_start, resume_live
@@ -725,7 +754,13 @@ async def test_live_wake_drains_context_before_pcm_and_replays_failed_batch(
     monkeypatch.setattr(
         _openai_live.websockets, "connect", AsyncMock(side_effect=[sock, replacement])
     )
-    kwargs = dict(source="game.realtime_context", role="system", timing="when_ready")
+    host.is_preparing_new_session = True
+    kwargs = dict(
+        source="game.realtime_context",
+        role="system",
+        timing="when_ready",
+        lifetime=lifetime,
+    )
     original_prime = client.prime_context
 
     async def prime(text, **options):
@@ -761,6 +796,12 @@ async def test_live_wake_drains_context_before_pcm_and_replays_failed_batch(
         ] * 3 + ["session.input_audio.append"]
         assert [e["content"] for e in sent[1:-1]] == ["first", "second", "during"]
         assert not host.pending_context_appends
+        if lifetime == "session_family":
+            assert [entry["text"] for entry in host.next_session_context_messages] == [
+                "first",
+                "second",
+                "during",
+            ]
         assert (
             await host.append_context(**kwargs, text="first", request_id="1")
         ).deduped
@@ -783,14 +824,23 @@ async def test_live_standby_waits_for_notice_but_releases_after_rejection(monkey
         _capture_voice_session_activation_generation=lambda: 1,
         _core_voice_session_swap_lock=asyncio.Lock(),
     )
+    draining = _observe_drain(client)
+    submitted = asyncio.Event()
+    original_send = sock.send
+
+    async def signal_sent(raw):
+        await original_send(raw)
+        submitted.set()
+
+    sock.send = signal_sent
     notice = asyncio.create_task(client.prompt_ephemeral("notice"))
-    await asyncio.sleep(0)
+    await asyncio.wait_for(submitted.wait(), 1)
     task = asyncio.create_task(
         park_live(host, client, 1, runtime, client._connection_generation)
     )
     try:
-        await asyncio.sleep(0.06)
-        assert not task.done() and client.live_reply_pending()
+        await asyncio.wait_for(draining.wait(), 1)
+        assert not task.done()
         client.ws.updates.finish(False)
         assert not await asyncio.wait_for(notice, 1)
         await asyncio.wait_for(task, 1)
@@ -1028,3 +1078,176 @@ async def test_live_reply_finishing_in_standby_parks_promoted_session(
         await _drain_task(manager.message_handler_task)
         await target.close()
         await source.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("outcome", ["accepted", "rejected", "cancelled"])
+async def test_live_passive_context_must_accept_every_segment(
+    monkeypatch, running, outcome
+):
+    client, sock = await open_client(monkeypatch)
+    sent = asyncio.Event()
+    written = []
+
+    async def send(raw):
+        event = json.loads(raw)
+        if event["type"] == "session.close":
+            sock.incoming.put_nowait(
+                {"type": "session.closed", "usage": {"seconds": 1}}
+            )
+        else:
+            written.append(event)
+            if len(written) == 2:
+                sent.set()
+
+    sock.send = send
+    reader = asyncio.create_task(client.ws.run()) if running else None
+    task = asyncio.create_task(client.prime_context("a" * 501, skipped=True))
+    try:
+        await asyncio.wait_for(sent.wait(), 1)
+        assert not task.done()
+        sock.incoming.put_nowait(_live_receipt(written[1], 2))
+        error = {
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "client_event_id": written[0]["event_id"],
+            },
+        }
+        if outcome == "accepted":
+            sock.incoming.put_nowait(_live_receipt(written[0], 1))
+            await asyncio.wait_for(task, 1)
+        elif outcome == "cancelled":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await client.ws.handle(error)
+        else:
+            sock.incoming.put_nowait(error)
+            with pytest.raises(RuntimeError):
+                await asyncio.wait_for(task, 1)
+        client.on_audio_delta.assert_not_called()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await client.close()
+        if reader:
+            await asyncio.wait_for(reader, 2)
+
+
+@pytest.mark.asyncio
+async def test_live_rejected_passive_swap_keeps_callback(monkeypatch):
+    from tests.unit.test_hot_swap_cancellation import (
+        _FakeSession,
+        _drain_task,
+        _make_swap_manager,
+        _passive_callback,
+    )
+    from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY
+
+    manager = _make_swap_manager()
+    manager.session = original = _FakeSession("old")
+    manager.pending_agent_callbacks = []
+    target, sock = await open_client(monkeypatch)
+    manager.pending_session = target
+    manager.is_hot_swap_imminent = True
+    ack = asyncio.get_running_loop().create_future()
+    callback = _passive_callback("unique passive fact")
+    callback[DELIVERY_ACK_FUTURE_KEY] = ack
+    manager.enqueue_agent_callback(callback)
+    assert callback in manager.pending_agent_callbacks
+
+    async def send(raw):
+        event = json.loads(raw)
+        sock.sent.append(event)
+        if event["type"] == "session.close":
+            sock.incoming.put_nowait(
+                {"type": "session.closed", "usage": {"seconds": 1}}
+            )
+        elif "unique passive fact" in event["content"]:
+            sock.incoming.put_nowait(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "invalid_request_error",
+                        "client_event_id": event["event_id"],
+                    },
+                }
+            )
+        else:
+            sock.incoming.put_nowait(_live_receipt(event, 100))
+
+    sock.send = send
+    try:
+        manager.final_swap_task = asyncio.create_task(
+            manager._perform_final_swap_sequence()
+        )
+        await asyncio.wait_for(manager.final_swap_task, 2)
+        assert any("unique passive fact" in e.get("content", "") for e in sock.sent)
+        assert manager.session is original and not original.closed
+        assert sock.closed and callback in manager.pending_agent_callbacks
+        assert not ack.done()
+    finally:
+        await _drain_task(manager.message_handler_task)
+        await target.close()
+
+
+@pytest.mark.asyncio
+async def test_live_timed_out_tts_id_cannot_confirm_following_notice(monkeypatch):
+    from main_logic.omni_realtime_client import _live_updates
+
+    client, sock = await open_client(monkeypatch)
+    client._native_audio = False
+    client.get_host_turn_id = lambda: "same-speech"
+    live = client.ws
+    sent = asyncio.Queue()
+    original_send = sock.send
+
+    async def signal(raw):
+        await original_send(raw)
+        sent.put_nowait(sock.sent[-1])
+
+    sock.send = signal
+    requests = []
+    try:
+        # Drive the timeout explicitly once A has bound its TTS speech id.
+        deadline = asyncio.timeout(None)
+        monkeypatch.setattr(
+            _live_updates,
+            "asyncio",
+            Mock(wraps=asyncio, timeout=Mock(return_value=deadline)),
+        )
+        requests.append(
+            asyncio.create_task(live.updates.announce("first", lambda: True))
+        )
+        await live.handle(_live_receipt(await asyncio.wait_for(sent.get(), 1), 100))
+        await live.handle(caption("first", 110, user=False))
+        assert client.pending_tts_speech_id == "same-speech"
+        deadline.reschedule(asyncio.get_running_loop().time())
+        assert not await asyncio.wait_for(requests[0], 1)
+        assert live.dialogue.speaking
+        monkeypatch.setattr(_live_updates, "asyncio", asyncio)
+        requests.append(
+            asyncio.create_task(live.updates.announce("second", lambda: True))
+        )
+        await live.handle(_live_receipt(await asyncio.wait_for(sent.get(), 1), 300))
+        await live.handle(caption("second", 310, user=False))
+        client.confirm_tts_audio("same-speech")
+        assert not live.updates.notice.done()
+        assert client.pending_tts_speech_id is None
+        await client.handle_interruption()
+        assert not await asyncio.wait_for(requests[1], 1)
+        client.get_host_turn_id = lambda: "fresh-speech"
+        requests.append(
+            asyncio.create_task(live.updates.announce("next", lambda: True))
+        )
+        await live.handle(_live_receipt(await asyncio.wait_for(sent.get(), 1), 500))
+        await live.handle(caption("fresh", 510, user=False))
+        client.confirm_tts_audio("fresh-speech")
+        assert await asyncio.wait_for(requests[-1], 1)
+    finally:
+        for request in requests:
+            request.cancel()
+        await asyncio.gather(*requests, return_exceptions=True)
+        await client.close()
