@@ -711,7 +711,8 @@
 
     function handleCaption(detail) {
         var turnId = normalizeTurnId(detail && detail.turnId);
-        var text = detail && typeof detail.text === 'string' ? detail.text.trim() : '';
+        // 换行和连着的空白并成一个空格，和聊天条一样（app-chat-adapter.ts 的 _cleanCompactCaptionText）
+        var text = detail && typeof detail.text === 'string' ? detail.text.replace(/\s+/g, ' ').trim() : '';
         if (!turnId || !text) {
             return;
         }

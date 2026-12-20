@@ -661,7 +661,7 @@
             },
             /** 一段话到目前为止的全文。 */
             setText(turnId, segmentId, text) {
-                const clean = typeof text === 'string' ? text.trim() : '';
+                const clean = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';      // 一行就是一行：里面不留换行
                 if (!st.active || String(turnId) !== st.turnId || !clean) return;
                 const id = segmentId === undefined || segmentId === null || segmentId === '' ? '' : String(segmentId);
                 const known = st.segments.find((segment) => segment.id === id);

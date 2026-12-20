@@ -709,19 +709,21 @@ test('white space alone is nothing new for a bubble that is being put away', asy
     assert.equal(page.visible(), false);
 });
 
-test('a text with line breaks in it is written to its end', async (t) => {
+test('a text with line breaks in it is written to its end, three rows at a time like any other', async (t) => {
     const page = await ready(t);
-    const text = '第一行\n第二行\n第三行\n第四行';
+    const items = ['米', '盐', '鸡蛋', '番茄', '牛奶', '面包', '苹果', '茶', '纸巾', '猫粮'];
     page.fire('neko-assistant-turn-start', { turnId: 't1' });
     page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
-    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: items.join('\n') });
     page.fire('neko-assistant-turn-end', { turnId: 't1' });
     let said = '';
-    for (let i = 0; i < 60 && !page.bubble().classList.contains('is-fading'); i += 1) {
+    for (let i = 0; i < 120 && !page.bubble().classList.contains('is-fading'); i += 1) {
         await page.clock.run(50);
+        const rows = page.lines().flatMap((line) => line.split('\n'));
+        assert.ok(rows.length <= page.w.NekoSpeechWords.MAX_ROWS, JSON.stringify(rows));
         said = page.said() || said;
     }
-    assert.ok(said.endsWith('第四行'), JSON.stringify(said));
+    assert.ok(said.endsWith(items.at(-1)), JSON.stringify(said));
 });
 
 test('switching the mood off in another window takes the face off at once and keeps the words', async (t) => {
