@@ -8,7 +8,7 @@
 
 | 方法和路径 | 用途 |
 |---|---|
-| `GET /api/characters` | 列出角色档案；可根据请求语言本地化可编辑字段名。 |
+| `GET /api/characters` | 列出角色档案，返回存着的原文。字段内容不做翻译，读到的档案可以原样存回去。 |
 | `POST /api/characters/catgirl` | 从 JSON 档案创建角色。 |
 | `PUT /api/characters/catgirl/{name}` | 更新现有角色的可变字段。 |
 | `DELETE /api/characters/catgirl/{name}` | 按安全路径名删除角色。 |

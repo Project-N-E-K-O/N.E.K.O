@@ -601,10 +601,10 @@ test('split app-music-dispatch.js and app-chat-adapter.js preserve all live symb
     assert.match(h.window.getCurrentTimeString(), /^\d{2}:\d{2}:\d{2}$/);
     assert.equal(typeof h.window.appChat.dispatchMusicPlay, 'function');
 
-    // ensureUserDisplayName keeps /api/characters?language=zh-CN contract
+    // ensureUserDisplayName reads the stored nickname
     const name = await h.window.appChat.ensureUserDisplayName();
     assert.equal(name, '星辉');
-    assert.deepEqual(fetchedUrls, ['/api/characters?language=zh-CN']);
+    assert.deepEqual(fetchedUrls, ['/api/characters']);
 
     // Achievement tracking works after adapter merge
     assert.equal(h.window.appChat.isFirstUserInput(), true);

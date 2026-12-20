@@ -1671,7 +1671,7 @@ async function handleMoliliArchiveImport(file) {
         let characterName = choice.name;
         let targetIdentity = choice.identity;
         if (choice.masterOverwrite && hasMasterFields) {
-            const listResponse = await fetch('/api/characters?language=zh-CN');
+            const listResponse = await fetch('/api/characters');
             if (!listResponse.ok) {
                 throw new Error(`HTTP ${listResponse.status}`);
             }
@@ -1740,7 +1740,7 @@ async function handleMoliliArchiveImport(file) {
             // 会被整批删掉）。旧版整块"设定"若与本次解析全文一致（= 上次导入
             // 写入的），不传该字段（PUT 会删除它），避免与分节字段重复占
             // persona 预算；用户改过则原样保留。
-            const listResponse = await fetch('/api/characters?language=zh-CN');
+            const listResponse = await fetch('/api/characters');
             if (!listResponse.ok) {
                 throw new Error(`HTTP ${listResponse.status}`);
             }

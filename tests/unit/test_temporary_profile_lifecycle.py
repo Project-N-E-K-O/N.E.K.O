@@ -237,7 +237,7 @@ async def test_only_a_saved_legacy_role_refreshes_the_delete_confirmation(lifecy
             await manager.asave_characters(registry)
 
         async def selected():
-            response = await editor.get("/api/characters", params={"language": "zh-CN"})
+            response = await editor.get("/api/characters")
             return response.json()["猫娘"]["A"]["_reserved"]
 
         before = await selected()
@@ -285,7 +285,7 @@ async def test_editor_save_chain_keeps_delete_confirmation_current(lifecycle, mo
         await manager.asave_characters(registry)
 
         async def selected():
-            response = await editor.get("/api/characters", params={"language": "zh-CN"})
+            response = await editor.get("/api/characters")
             assert response.status_code == 200
             return response.json()["猫娘"]["A"]["_reserved"]
 

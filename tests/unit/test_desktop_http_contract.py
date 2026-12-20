@@ -78,28 +78,29 @@ def test_desktop_routes_exist_with_the_declared_method_and_path():
 
 
 @pytest.mark.unit
-def test_desktop_character_query_selects_language(monkeypatch):
-    """The character route reads query_params directly, outside FastAPI's alias list."""
+def test_characters_come_back_as_stored_in_every_language(monkeypatch):
+    """The desktop still sends a language. Forms save back what they read, so it must not change the text."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from main_routers.characters_router import crud
-    from utils import language_utils
+    from utils.language_utils import TranslationService
 
     path = "/api/characters"
     (key,) = desktop_fields(path, "query")
-    source = {"主人": {"昵称": "Fixture"}}
+    source = {"主人": {"昵称": "阿澄"}, "猫娘": {"小满": {"昵称": "花花", "性别": "女"}}}
     manager = SimpleNamespace(aload_characters=AsyncMock(return_value=source))
-    translator = SimpleNamespace(translate_dict=AsyncMock(return_value={"昵称": "Translated"}))
     monkeypatch.setattr(crud, "get_config_manager", lambda: manager)
-    monkeypatch.setattr(language_utils, "get_translation_service", lambda _: translator)
+    monkeypatch.setattr(TranslationService, "translate_text_robust", AsyncMock(return_value="Translated"))
     app = FastAPI()
     app.include_router(crud.router)
     with TestClient(app) as client:
-        response = client.get(path, params={key: "ja"}, headers={"Accept-Language": "zh-CN"})
+        plain = client.get(path).json()
+        response = client.get(path, params={key: "ja"}, headers={"Accept-Language": "en-US"})
     assert response.status_code == 200
-    assert response.json()["主人"]["昵称"] == "Translated"
-    assert translator.translate_dict.await_args.args[1] == "ja"
+    assert response.json() == plain
+    assert plain["主人"] == source["主人"]
+    assert source["猫娘"]["小满"].items() <= plain["猫娘"]["小满"].items()
 
 
 @pytest.mark.unit

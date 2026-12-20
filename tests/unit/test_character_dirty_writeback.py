@@ -181,8 +181,8 @@ def legacy_api(registry, monkeypatch):
     )
 
 
-async def _legacy_card(client, language="zh-CN"):
-    response = await client.get("/api/characters", params={"language": language})
+async def _legacy_card(client):
+    response = await client.get("/api/characters")
     assert response.status_code == 200
     role = response.json()["猫娘"]["Legacy"]
     assert not get_reserved(role, "character_uid")
@@ -263,19 +263,3 @@ async def test_checked_delete_after_another_window_persists_the_pending_id(legac
         target = api.delete.await_args.args[1]["猫娘"]["Legacy"]
         assert target["nickname"] == ("replacement" if edited == "Legacy" else "before")
         assert get_reserved(target, "delete_revision") is None
-
-
-@pytest.mark.asyncio
-async def test_legacy_delete_revision_is_issued_before_persona_translation(legacy_api, monkeypatch):
-    async def translate(data, *_args, **_kwargs):
-        return {**data, "nickname": "translated"}
-
-    monkeypatch.setattr("utils.language_utils.get_translation_service", lambda _: SimpleNamespace(translate_dict=translate))
-    async with legacy_api.client as client:
-        original = await _legacy_card(client)
-        translated = await _legacy_card(client, "en")
-        assert original["nickname"] == "before" and translated["nickname"] == "translated"
-        assert _confirmation(original) == _confirmation(translated)
-        response = await client.post(_CHECKED_DELETE, json=_confirmation(translated))
-        assert response.status_code == 200
-        legacy_api.delete.assert_awaited_once()
