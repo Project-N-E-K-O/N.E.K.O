@@ -53,8 +53,9 @@
             if (pageHidden || (isChat && remoteStopped)) return { reason: 'failed' };
             const steps = api.chatSteps(chat);
             if (steps[resume?.startIndex]?.id === 'restore') {
-                if (chat.lease) await chat.lease.setPresentation('minimized');
-                else root.reactChatWindowHost.setChatSurfaceMode('minimized');
+                if (chat.lease) {
+                    if (!await chat.lease.setPresentation('minimized')) return { reason: 'failed' };
+                } else root.reactChatWindowHost.setChatSurfaceMode('minimized');
                 await api.waitUntil(() => root.reactChatWindowHost.getChatSurfaceMode() === 'minimized',
                     chat.signal, 3000);
             }

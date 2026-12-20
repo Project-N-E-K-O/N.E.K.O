@@ -1042,8 +1042,8 @@ test('chapter progress counts visited lessons without evaluating future conditio
 });
 
 for (const id of ['screenshot', 'minimize']) {
-    for (const stopEarly of [true, false]) {
-        test(`chat guide back to ${id} ${stopEarly ? 'ignores late expansion after stop' : 'updates the drawer after expansion'}`, async t => {
+    for (const outcome of ['stopped', 'denied', 'accepted']) {
+        test(`chat guide back to ${id} handles ${outcome} expansion`, async t => {
             const { dom, api, doc } = setup();
             const root = dom.window;
             t.after(() => root.close());
@@ -1086,19 +1086,50 @@ for (const id of ['screenshot', 'minimize']) {
             await delay(0);
             assert.equal(requested, 'expanded');
             assert.deepEqual(writes, [], 'step waits for the expansion');
-            if (stopEarly) {
+            if (outcome === 'stopped') {
                 await guide.stop('skipped');
                 assert.ok(writes.includes('drawer'), 'stop restores the original drawer before the reply');
             }
-            const restored = [...writes];
+            const beforeReply = [...writes];
             mode = 'compact';
-            expansion.resolve(true);
+            expansion.resolve(outcome !== 'denied');
             await delay(0);
-            if (stopEarly) assert.deepEqual(writes, restored, 'no step writes after cleanup');
-            assert.equal(drawer.dataset.compactInputToolDrawerOpen, String(stopEarly ? initiallyOpen : !initiallyOpen));
+            if (outcome !== 'accepted') assert.deepEqual(writes, beforeReply, 'only a live grant allows UI writes');
+            assert.equal(drawer.dataset.compactInputToolDrawerOpen, String(outcome === 'accepted' ? !initiallyOpen : initiallyOpen));
             await guide.stop('skipped');
         });
     }
+}
+
+for (const id of ['minimize', 'restore']) {
+    test(`chat guide ${id} does not advance on a denied request even if the surface matches`, async t => {
+        const { dom, api, doc, target } = setup();
+        const root = dom.window;
+        t.after(() => root.close());
+        root.t = key => key;
+        root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
+        target.id = 'react-chat-window-shell';
+        target.className = id === 'minimize' ? 'compact-chat-minimize-ball' : 'is-minimized';
+        let mode = id === 'minimize' ? 'compact' : 'minimized';
+        root.reactChatWindowHost = {
+            getChatSurfaceMode: () => mode,
+            setAvatarToolMenuOpen() {}, deactivateAvatarTool() {}, setCompactHistoryOpen() {}, setCompactToolDrawerOpen() {}
+        };
+        const requests = [];
+        const lease = {
+            async setPresentation(desired) { requests.push(desired); mode = 'minimized'; return false; },
+            async release() { requests.push('release'); mode = 'compact'; return false; }
+        };
+        const step = api.chatSteps({ lease }).find(step => step.id === id);
+        const guide = api.createRunner({ labels, steps: [step, { title: 'Next' }] });
+        await guide.start();
+        target.click();
+        await delay(10);
+        assert.deepEqual(requests, [id === 'minimize' ? 'minimized' : 'release']);
+        assert.equal(guide.index, 0);
+        assert.equal(doc.querySelector('.click-guide-status').textContent, labels.unavailable);
+        await guide.stop('skipped');
+    });
 }
 
 test('each highlighted chat tool advances without executing its action', async () => {
@@ -2493,6 +2524,30 @@ test('direct model prediction projects stale manual intent without saving unsync
     assert.equal(progress.manualResetRound, 3);
     assert.equal(progress.pendingRound, 3);
     dom.window.close();
+});
+
+test('compact chat declines a denied resume even if another owner already minimized the window', async t => {
+    const { dom, api } = setup();
+    const root = dom.window;
+    t.after(() => root.close());
+    root.history.replaceState(null, '', '/chat');
+    root.t = key => key;
+    const calls = [];
+    root.nekoTutorialOverlay = { relayToPet: ({ type, reason }) => calls.push(reason || type) };
+    root.reactChatWindowHost = { getChatSurfaceMode: () => 'minimized' };
+    api.prepareChat = async chat => {
+        chat.lease = { async setPresentation(desired) { calls.push(desired); return false; } };
+        return () => calls.push('restored');
+    };
+    api.chatSteps = () => [{ id: 'restore' }];
+    api.createNativePresentation = () => null;
+    root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home.js'), 'utf8'));
+    root.dispatchEvent(new root.CustomEvent('neko:tutorial-overlay-relay', {
+        detail: { action: 'click_guide', type: 'start', runId: 'resume-denied', resume: { startIndex: 0 } }
+    }));
+    await delay(0);
+    assert.deepEqual(calls, ['minimized', 'restored', 'failed']);
+    assert.equal(root.isNekoClickGuideActive, false);
 });
 
 test('only compact chat receives the shared start while full chat stays passive', async () => {

@@ -216,8 +216,9 @@
                 cardAvoid: chatGlassRect,
                 async enter(signal) {
                     if (host().getChatSurfaceMode() === 'minimized') {
-                        if (lease) await lease.setPresentation('expanded');
-                        else host().setChatSurfaceMode('compact');
+                        if (lease) {
+                            if (!await lease.setPresentation('expanded')) return;
+                        } else host().setChatSurfaceMode('compact');
                     }
                     if (signal?.aborted) return;
                     host().setAvatarToolMenuOpen(false, 'click-guide');
@@ -233,13 +234,16 @@
         items.push({ ...click('minimize', '.compact-chat-minimize-ball', () => host().getChatSurfaceMode() === 'minimized'),
             // This demonstration must not change the saved presentation or override a game round.
             consumeTargetClick: !!lease,
-            onAdvance({ by }) {
-                if (by === 'target') return lease?.setPresentation('minimized');
+            async onAdvance({ by }) {
+                if (by === 'target' && lease && !await lease.setPresentation('minimized')) {
+                    throw new Error('native_chat_not_ready');
+                }
             },
             async enter(signal) {
                 if (host().getChatSurfaceMode() === 'minimized') {
-                    if (lease) await lease.setPresentation('expanded');
-                    else host().setChatSurfaceMode('compact');
+                    if (lease) {
+                        if (!await lease.setPresentation('expanded')) return;
+                    } else host().setChatSurfaceMode('compact');
                 }
                 if (signal?.aborted) return;
                 host().setAvatarToolMenuOpen(false, 'click-guide');
@@ -250,7 +254,11 @@
         items.push({ ...click('restore', '#react-chat-window-shell.is-minimized', () => host().getChatSurfaceMode() === 'compact'),
             when: () => host().getChatSurfaceMode() === 'minimized',
             // The actual ball click belongs to the user. Stop overriding their requested surface.
-            onAdvance({ by }) { if (by === 'target') lease?.release(); },
+            async onAdvance({ by }) {
+                if (by === 'target' && lease && !await lease.release()) {
+                    throw new Error('native_chat_release_unconfirmed');
+                }
+            },
             nativeTarget: 'minimizedBall', shape: 'circle' });
         return items;
     };

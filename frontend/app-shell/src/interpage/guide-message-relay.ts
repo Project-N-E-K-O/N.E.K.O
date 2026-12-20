@@ -46,6 +46,7 @@ const YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS = 4500;
 const TUTORIAL_LEASE_TTL_MS = 30000;
 const TUTORIAL_RELEASE_ACK_TIMEOUT_MS = 1000;
 const TUTORIAL_LEASE_RENEW_MS = TUTORIAL_LEASE_TTL_MS / 2;
+const TUTORIAL_RENEW_RETRY_MS = [1000, 3000] as const;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_RETRY_DELAY_MS = 50;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_RETRIES = 40;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_WAIT_MS = 2000;
@@ -1812,7 +1813,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         let releasing: Promise<boolean> | undefined;
         let pending = true;
         let requested = false;
-        let lastGrant = Date.now();
+        let lastGrant = 0;
         let timer = 0;
         const lease: DesktopGuideLease = { kind, release, setPresentation };
         activeGuide = lease;
@@ -1861,29 +1862,49 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         async function setPresentation(desiredPresentation: 'expanded' | 'minimized') {
             // The click guide demonstrates folding using this same temporary slot.
             // Never reacquire a lease that the desktop has since revoked.
-            if (!host.acquireLease || (requested && !ownsPresentation())) return false;
+            const sentAt = Date.now();
+            if (!host.acquireLease || (requested && (!ownsPresentation()
+                || sentAt >= lastGrant + TUTORIAL_LEASE_TTL_MS))) return false;
             requested = true;
-            lastGrant = Date.now();
             const grant = host.acquireLease({ owner: 'tutorial', leaseId, desiredPresentation });
             const result = 'promise' in grant ? await grant.promise : grant;
-            return result.accepted === true && ownsPresentation();
+            if (result.accepted !== true || !ownsPresentation()) return false;
+            lastGrant = Math.max(lastGrant, sentAt);
+            if (!pending) scheduleRenewal();
+            return true;
         }
         function scheduleRenewal() {
-            // IPC round trips and native animations consume part of the host TTL.
+            // A confirmed presentation change supersedes any in-flight renewal.
+            resources.clearTimeout(timer);
             const delay = Math.max(0, lastGrant + TUTORIAL_LEASE_RENEW_MS - Date.now());
             timer = resources.setTimeout(renew, delay);
         }
-        async function renew() {
+        async function renew(attempt = 0) {
             if (activeGuide !== lease) return;
+            const sentAt = Date.now();
+            const deadline = lastGrant + TUTORIAL_LEASE_TTL_MS;
+            if (!ownsPresentation() || sentAt >= deadline) return release();
+            // A dropped reply cannot leave a local owner behind after the host TTL.
+            const expiry = timer = resources.setTimeout(release, deadline - sentAt);
+            let result;
             try {
-                const sentAt = Date.now();
-                if (!ownsPresentation() || sentAt >= lastGrant + TUTORIAL_LEASE_TTL_MS) return release();
-                const result = await host.renewLease?.('tutorial', leaseId);
-                if (!result?.accepted || !ownsPresentation()) return release();
+                result = await host.renewLease?.('tutorial', leaseId);
+            } catch (error) {
+                result = { accepted: false, error };
+            }
+            if (activeGuide !== lease || timer !== expiry) return;
+            if (!ownsPresentation()) return release();
+            if (result?.accepted === true) {
                 lastGrant = sentAt;
-                scheduleRenewal();
-            } catch {
-                release();
+                return scheduleRenewal();
+            }
+            if (result?.error == null || result.reason) return release();
+            // Retry transport failures only inside the last confirmed grant.
+            // If retries run out, leave the original expiry armed.
+            const wait = TUTORIAL_RENEW_RETRY_MS[attempt];
+            if (wait !== undefined && Date.now() + wait < deadline) {
+                resources.clearTimeout(expiry);
+                timer = resources.setTimeout(() => renew(attempt + 1), wait);
             }
         }
         function finish(ready: boolean, nativeCollapsed = false) {
@@ -1917,7 +1938,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             // Only a confirmed native transition may supersede that early snapshot.
             const openConfirmed = opened?.opened === true
                 || (native?.ready === true && opened?.response?.accepted === true);
-            finish(nativeReady && openConfirmed && !opened.cancelled && opened.accepted !== false
+            finish(nativeReady && openConfirmed && !opened?.cancelled && opened?.accepted !== false
                 && ownsPresentation() && state?.visible === true && state.surfaceMode === 'compact',
                 native?.wasCollapsed === true);
         } catch {

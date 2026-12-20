@@ -734,6 +734,92 @@ describe('interpage app-shell domain contract', () => {
     expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'request-open', 'release-lease']);
   });
 
+  it('recovers from a transient renewal failure without folding the guide or reacquiring', async () => {
+    const { env, host, prepare, commands } = desktopTutorial();
+    const renew = vi.spyOn(host, 'renewLease').mockResolvedValueOnce({ accepted: false, error: 'busy' });
+    prepare();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(renew).toHaveBeenCalledOnce();
+    expect(commands.at(-1)?.kind).toBe('request-open');
+    env.advanceTimersByTime(1000);
+    await settle();
+    expect(renew.mock.calls).toEqual(Array(2).fill(['tutorial', 'tutorial:prep-one']));
+    expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'request-open', 'renew-lease']);
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(renew).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['lost', 'rejected'])('does not extend the original deadline on %s renewal responses', async failure => {
+    const { env, host, commands, prepare } = desktopTutorial();
+    const renew = vi.spyOn(host, 'renewLease');
+    if (failure === 'lost') renew.mockImplementation(() => new Promise(() => {}));
+    else renew.mockRejectedValue(new Error('offline'));
+    prepare();
+    await settle();
+    for (const ms of [15000, 1000, 3000, 10999]) {
+      env.advanceTimersByTime(ms);
+      await settle();
+      expect(commands.at(-1)?.kind).toBe('request-open');
+    }
+    env.advanceTimersByTime(1);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-one' });
+    expect(renew).toHaveBeenCalledTimes(failure === 'lost' ? 1 : 3);
+  });
+
+  it('does not extend the deadline when a click demonstration is rejected', async () => {
+    const { env, host, commands } = desktopTutorial();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const lease = await api.prepareClickGuideChat('click-denied', new AbortController().signal);
+    env.advanceNow(28000);
+    vi.spyOn(host, 'acquireLease').mockReturnValueOnce({ accepted: false, reason: 'denied' });
+    await expect(lease!.setPresentation('minimized')).resolves.toBe(false);
+    env.advanceNow(3000);
+    env.runDueTimers();
+    await settle();
+    expect(commands.slice(2)).toMatchObject([{ kind: 'release-lease', leaseId: 'tutorial:click-denied' }]);
+  });
+
+  it('ignores a stale renewal once the host confirms a click demonstration in the same slot', async () => {
+    const { env, host, commands } = desktopTutorial();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const lease = await api.prepareClickGuideChat('click-reshow', new AbortController().signal);
+    let reject!: () => void;
+    vi.spyOn(host, 'renewLease').mockImplementationOnce(() => new Promise(resolve => {
+      reject = () => resolve({ accepted: false, reason: 'lease-not-found' });
+    }));
+    env.advanceTimersByTime(15000);
+    await expect(lease!.setPresentation('minimized')).resolves.toBe(true);
+    reject();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.slice(2)).toMatchObject([
+      { kind: 'acquire-lease', desiredPresentation: 'minimized' },
+      { kind: 'renew-lease', leaseId: 'tutorial:click-reshow' },
+    ]);
+  });
+
+  it('stops a pending retry on a scoped lifecycle end and never releases the next guide', async () => {
+    const { env, host, prepare, commands, send } = desktopTutorial();
+    const renew = vi.spyOn(host, 'renewLease').mockResolvedValueOnce({ accepted: false, error: 'busy' });
+    prepare();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    send('tutorial_lifecycle_ended', 'one', true, { reason: 'pagehide' });
+    send('tutorial_lifecycle_started', 'two');
+    prepare('two');
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(renew.mock.calls).toEqual([['tutorial', 'tutorial:prep-one'], ['tutorial', 'tutorial:prep-two']]);
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:prep-one' }]);
+  });
+
   it('ignores the full renderer and never opens through drawing-guess suppression', async () => {
     const full = desktopTutorial('/chat_full');
     full.prepare();
