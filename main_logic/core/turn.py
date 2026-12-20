@@ -597,6 +597,10 @@ class TurnMixin:
             # Only when a response ended: a proactive inject rotating to
             # start its own turn continues nothing.
             if RESPONSE_DONE_SID_ROTATION.get():
+                # An ordinary terminal rotates too, but must not grant tool lineage.
+                ReplyTurnCoordinator.for_manager(self).response_done_rotation = (
+                    previous_speech_id, self.current_speech_id,
+                )
                 self._link_tool_continuation(previous_speech_id, self.current_speech_id)
 
     async def _send_spoken_only_delta_frame(
@@ -2154,7 +2158,18 @@ class TurnMixin:
         confirmed_speech_ids.add(speech_id)
         self._remember_recent_ai_voice_echo(pending_echo_text)
 
-    def _discard_pending_ai_voice_echo(self) -> None:
+    def _discard_pending_ai_voice_echo(self, *, speech_id: str | None = None) -> None:
+        if speech_id is not None:
+            pending = getattr(self, "_pending_ai_voice_echo_chunks", None)
+            if pending:
+                kept = [item for item in pending if self._pending_ai_voice_echo_item_speech_id(item) != speech_id]
+                pending.clear()
+                pending.extend(kept)
+                self._sync_pending_ai_voice_echo_text()
+            confirmed = getattr(self, "_confirmed_ai_voice_echo_audio_speech_ids", None)
+            if confirmed is not None:
+                confirmed.discard(speech_id)
+            return
         self._pending_ai_voice_echo_text = ''
         pending_chunks = getattr(self, "_pending_ai_voice_echo_chunks", None)
         if pending_chunks is not None:
@@ -2327,6 +2342,7 @@ class TurnMixin:
             await coordinator.abandon_superseded_input(request_id)
             return
         speech_id = self.current_speech_id
+        speech_current = coordinator.mini_game_speech_guard()
         await self.mirror_user_input(
             data,
             metadata={
@@ -2336,7 +2352,7 @@ class TurnMixin:
             },
             request_id=request_id,
         )
-        if not coordinator.same_reply_speech(speech_id):
+        if not speech_current(speech_id):
             await coordinator.abandon_superseded_input(request_id)
             return
         await self._emit_agent_callback_turn_end(request_id)

@@ -262,7 +262,9 @@ async def test_accepted_end_owns_promoted_slot_before_its_cleanup_task_runs(fail
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("exit_path", ["end", "reset", "success", "surviving", "successor", "reconnect", "new_generation"])
+@pytest.mark.parametrize("exit_path", [
+    "end", "preserve_input", "reset", "success", "surviving", "successor", "reconnect", "new_generation",
+])
 async def test_swap_returns_only_unspoken_entries_from_its_own_promotion(exit_path):
     from tests.unit.test_hot_swap_cancellation import _FakeSession, _drain_task
 
@@ -282,8 +284,18 @@ async def test_swap_returns_only_unspoken_entries_from_its_own_promotion(exit_pa
         await asyncio.wait_for(promoted.wait(), 5)
         assert host.session is target
         assert not host.pending_extra_replies and not host.pending_agent_callbacks
-        if exit_path == "end":
-            await asyncio.wait_for(host.end_session(by_server=True, expected_session=target), 3)
+        if exit_path in ("end", "preserve_input"):
+            if exit_path == "preserve_input":
+                # Realtime to Offline keeps inputs buffered during teardown.
+                buffered = {"input_type": "text", "data": "next input"}
+                expected = [*host.pending_input_data, buffered]
+                host.pending_input_data.append(buffered)
+                await asyncio.wait_for(host.end_session(
+                    by_server=True, reset_starting_count=False, preserve_pending_input=True,
+                ), 3)
+                assert host.pending_input_data == expected
+            else:
+                await asyncio.wait_for(host.end_session(by_server=True, expected_session=target), 3)
             assert host.session is None and target.closed and not host.is_active
             assert host.message_handler_task is None
             host.send_status.assert_not_awaited()
@@ -304,7 +316,7 @@ async def test_swap_returns_only_unspoken_entries_from_its_own_promotion(exit_pa
         if exit_path == "success":
             # Later teardown of an already completed swap must not replay it.
             await asyncio.wait_for(host.end_session(by_server=True, expected_session=target), 3)
-        if exit_path in ("end", "reset"):
+        if exit_path in ("end", "preserve_input", "reset"):
             assert host.pending_extra_replies == [extra] and host.pending_extra_replies[0] is extra
             assert host.pending_agent_callbacks == [passive] and host.pending_agent_callbacks[0] is passive
         else:
@@ -610,3 +622,171 @@ def test_live_passive_delivery_runs_after_swap_claims_are_released(monkeypatch, 
         delivery.assert_called_once_with(host)
     else:
         delivery.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_source_reconnect_during_final_prime_cannot_replay_the_same_candidate():
+    from tests.unit.test_hot_swap_cancellation import (
+        _FakeSession, _drain_task, _make_fake_realtime_session, _make_swap_manager,
+    )
+
+    host = _make_swap_manager()
+    host._init_asr_runtime_state()
+    host._voice_lease_owner = "core"
+    host._ingress_token_matches = Mock(return_value=True)
+    host._begin_core_multimodal_turn = Mock()
+    host.handle_new_message = AsyncMock()
+    host.is_active = host.is_preparing_new_session = True
+    host.pending_agent_callbacks = []
+    host.pending_session_warmed_up_event = asyncio.Event()
+    host.pending_session_warmed_up_event.set()
+    source = host.session = _make_fake_realtime_session("source")
+    source._is_gemini = True
+    source._connection_generation = 1
+    source._ensure_turn_admission_lock = asyncio.Lock
+    source.bind_external_turn_pause_guard = Mock(return_value=False)
+    source._start_gemini_external_submit_quarantine = Mock()
+    source._cancel_gemini_proactive_submit = AsyncMock()
+    source._await_gemini_proactive_quarantine = AsyncMock()
+    source.note_user_turn_started = Mock()
+    source.handle_interruption = AsyncMock()
+    old_listener = host.message_handler_task = asyncio.create_task(source.handle_messages())
+    target = host.pending_session = _FakeSession("pending")
+    cache = host.message_cache_for_new_session = [{"role": "Master", "text": "delta"}]
+    host._convert_cache_to_str = Mock(return_value="delta")
+    priming = asyncio.Event()
+    release = asyncio.Event()
+
+    async def reconnect():
+        source._connection_generation += 1
+
+    async def prime(text, *, skipped):
+        target.prime_calls.append((text, skipped))
+        priming.set()
+        await release.wait()
+
+    source._await_gemini_external_quarantine = reconnect
+    target.prime_context = prime
+    try:
+        await host._finalize_turn_after_emit()
+        swap = host.final_swap_task
+        await asyncio.wait_for(priming.wait(), 3)
+        token = SimpleNamespace(ingress=SimpleNamespace(session_epoch=1), turn_id=1)
+        assert await host._prepare_core_voice_turn(token, session_ref=source)
+        listener = host.message_handler_task
+        assert old_listener.done() and listener is not old_listener
+        cache.append({"role": "Master", "text": "late"})
+        release.set()
+        await asyncio.wait_for(swap, 3)
+        await host._finalize_turn_after_emit()
+        if host.final_swap_task is not None:
+            await asyncio.wait_for(host.final_swap_task, 3)
+        assert len(target.prime_calls) == 1 and "delta" in target.prime_calls[0][0]
+        assert target.closed and host.pending_session is None
+        assert host.session is source and not source.closed
+        assert host.message_handler_task is listener and not listener.done()
+        assert host.message_cache_for_new_session is cache and len(cache) == 2
+    finally:
+        release.set()
+        await _drain_task(host.final_swap_task)
+        await _drain_task(host.message_handler_task)
+        await _drain_task(old_listener)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takeover", ["candidate", "reconnect", "promoted", "preparation"])
+async def test_late_prime_cannot_close_or_signal_a_successor(takeover):
+    from tests.unit.test_hot_swap_cancellation import _FakeSession, _make_swap_manager
+
+    host = _make_swap_manager()
+    host.session = _FakeSession("source")
+    candidate = host.pending_session = _FakeSession("candidate")
+    candidate._connection_generation = 1
+    host.pending_agent_callbacks = []
+    host.is_hot_swap_imminent = host.is_active = True
+    warmed = host.pending_session_warmed_up_event = asyncio.Event()
+    warmed.set()
+    complete = host.pending_session_final_prime_complete_event = asyncio.Event()
+    current = _FakeSession("successor") if takeover == "candidate" else candidate
+
+    async def take_over(*_args, **_kwargs):
+        if takeover == "candidate":
+            host.pending_session = current
+        elif takeover == "reconnect":
+            candidate._connection_generation += 1
+        elif takeover == "promoted":
+            host.session, host.pending_session = candidate, None
+        else:
+            host.pending_session_final_prime_complete_event = asyncio.Event()
+        host.message_cache_for_new_session = [{"role": "Master", "text": "late"}]
+
+    candidate.prime_context = take_over
+    await host._perform_final_swap_sequence()
+    assert not candidate.closed and not current.closed
+    assert host.pending_session is (None if takeover == "promoted" else current)
+    assert host.pending_session_warmed_up_event is warmed and warmed.is_set()
+    assert not complete.is_set() and not host.pending_session_final_prime_complete_event.is_set()
+    assert host.message_cache_for_new_session == [{"role": "Master", "text": "late"}]
+
+
+@pytest.mark.asyncio
+async def test_end_accepted_during_rejected_media_close_owns_the_terminal_notification(monkeypatch):
+    host, target, _, _ = _swap_with_real_retirement()
+    host._init_session_lifecycle_state()
+    host.session, host.pending_session = target, None
+    host.send_session_ended_by_server = AsyncMock()
+    host._close_independent_asr = AsyncMock()
+    listener = host.message_handler_task = asyncio.create_task(target.handle_messages())
+    shutdown = host.session_shutdown_coordinator
+    close = shutdown.retire_replacement_session
+    ending = None
+
+    async def close_then_end(self, *args, **kwargs):
+        nonlocal ending
+        await close(*args, **kwargs)
+        ending = host.request_end_session(by_server=True, expected_session=target)
+
+    monkeypatch.setattr(type(shutdown), "retire_replacement_session", close_then_end)
+    await shutdown.retire_rejected_media(target, listener, {}, handoff_ticket=None, start_timeout=1)
+    assert ending is not None
+    await asyncio.wait_for(ending, 3)
+    assert host.session is None and host.message_handler_task is None and target.closed
+    host.send_status.assert_not_awaited()
+    host.send_session_ended_by_server.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reconnected_promotion_does_not_retry_an_empty_warmed_slot_on_next_turn():
+    from tests.unit.test_hot_swap_cancellation import _drain_task
+
+    host, target, _, _ = _swap_with_real_retirement()
+    host.pending_extra_replies = []
+    host.pending_agent_callbacks = []
+    host.is_preparing_new_session = True
+    host.summary_triggered_time = None
+    host.pending_session_warmed_up_event = asyncio.Event()
+    host.pending_session_warmed_up_event.set()
+    late = [{"role": "Master", "text": "next input"}]
+    listener = None
+
+    async def reconnect_during_route_change():
+        nonlocal listener
+        target._connection_generation += 1
+        await host._restart_message_handler_after_session_reconnect(target)
+        listener = host.message_handler_task
+        host.message_cache_for_new_session = late
+
+    host._apply_pending_tts_route_after_swap = reconnect_during_route_change
+    try:
+        swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
+        await asyncio.wait_for(swap, 3)
+        assert host.session is target and host.pending_session is None
+        assert listener is not None and host.message_handler_task is listener and not listener.done()
+        await host._finalize_turn_after_emit()
+        if host.final_swap_task is not None:
+            await asyncio.wait_for(host.final_swap_task, 3)
+        assert host.message_cache_for_new_session is late
+        assert host.message_handler_task is listener and not listener.done()
+        host.send_status.assert_not_awaited()
+    finally:
+        await _drain_task(host.message_handler_task)

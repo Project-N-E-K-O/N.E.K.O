@@ -871,6 +871,7 @@ class _StreamingMixin:
         *,
         system_prefix: str | None = None,
         system_prefix_images: Optional[list[str]] = None,
+        reserved_image_ids: frozenset[int] = frozenset(),
         turn_images: Optional[Sequence[str]] = None,
         # Capture channel for this turn's turn_images ("screen" / "camera"). Independent ASR frames
         # arrive here as base64 strings with no visible screen/camera distinction; without metadata,
@@ -989,6 +990,11 @@ class _StreamingMixin:
         # later prefix deletion could then remove someone else's queue entries.
         if own_images:
             attachment_images = []
+        elif reserved_image_ids:
+            # Another request staged these exact objects and still owns them.
+            # Equal image contents need not belong to the same request.
+            attachment_images = [image for image in self._pending_images if id(image) not in reserved_image_ids]
+            self._pending_images[:] = [image for image in self._pending_images if id(image) in reserved_image_ids]
         else:
             attachment_images = list(self._pending_images)
             del self._pending_images[:len(attachment_images)]

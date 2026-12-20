@@ -2756,6 +2756,10 @@ class LifecycleMixin:
         old_main_message_handler_task = recovery_listener = self.message_handler_task
         listener_operation = self._start_operation
         recovery_pending = self.pending_session
+        pending_owner = SessionIdentity.capture(self, recovery_pending)
+        warmed = self.pending_session_warmed_up_event
+        prime_complete = self.pending_session_final_prime_complete_event
+        primed = False
 
         def _owns_recovery_slot() -> bool:
             return (
@@ -2765,6 +2769,28 @@ class LifecycleMixin:
                 and not shutdown.has_accepted_end(recovery_owner)
                 and (self.pending_session is None or self.pending_session is recovery_pending)
             )
+
+        async def _abort_stale_prime() -> bool:
+            # A takeover can replace the candidate or reconnect the same object.
+            # Only the original preparation may be invalidated by this attempt.
+            if (
+                not pending_owner.is_current(self, pending=True)
+                or self.session is recovery_pending
+                or self._start_operation is not listener_operation
+                or self.pending_session_warmed_up_event is not warmed
+                or self.pending_session_final_prime_complete_event is not prime_complete
+            ):
+                return True
+            if _owns_recovery_slot():
+                return False
+            if primed:
+                # A source reconnect replaced its receiver while this candidate
+                # was being primed. Let the next turn warm a fresh client using
+                # the original summary boundary and all cache entries.
+                self.pending_session_warmed_up_event = None
+                self.pending_session_final_prime_complete_event = None
+                await self._cleanup_pending_session_resources()
+            return True
 
         # The close registry belongs to this attempt, including errors before promotion.
         replacement_closes: dict[int, asyncio.Task] = {}
@@ -2836,6 +2862,8 @@ class LifecycleMixin:
             # pickup (see _inject_pending_user_directives), so a pickup already
             # rendering finishes its write first.
             await self._inject_pending_user_directives()
+            if await _abort_stale_prime():
+                return
             next_session_context_messages = getattr(self, "next_session_context_messages", []) or []
             incremental_next_session_context = next_session_context_messages[
                 self.initial_next_session_context_snapshot_len:
@@ -2963,7 +2991,8 @@ class LifecycleMixin:
                 # without extras.
                 _extras_for_budget = _selected
                 try:
-                    await self.pending_session.prime_context(final_prime_text, skipped=False)
+                    primed = True
+                    await recovery_pending.prime_context(final_prime_text, skipped=False)
                 except (
                     web_exceptions.ConnectionClosed,
                     AttributeError,
@@ -2971,6 +3000,8 @@ class LifecycleMixin:
                     RuntimeError,
                     asyncio.TimeoutError,
                 ) as e:
+                    if await _abort_stale_prime():
+                        return
                     # pending_session connection closed or WebSocket None: abandon the entire swap.
                     # skipped=False prime uses create_response -> response arbiter;
                     # ticket failures surface as ConnectionError / RuntimeError / TimeoutError
@@ -3030,6 +3061,9 @@ class LifecycleMixin:
                         _passive_sel,
                         self.pending_session,
                     )
+                    primed = primed or bool(_passive_media_outcome.get("native_prefix_committed"))
+                    if await _abort_stale_prime():
+                        return
                     if not _passive_media_outcome["safe_to_continue"]:
                         logger.warning(
                             "Final Swap Sequence: passive native media staging became partial/rejected; abandoning pending session"
@@ -3053,7 +3087,8 @@ class LifecycleMixin:
                         final_prime_text += "\n" + _passive_swap_text
                 try:
                     if final_prime_text:
-                        await self.pending_session.prime_context(final_prime_text, skipped=True)
+                        primed = True
+                        await recovery_pending.prime_context(final_prime_text, skipped=True)
                 except (
                     web_exceptions.ConnectionClosed,
                     AttributeError,
@@ -3061,6 +3096,8 @@ class LifecycleMixin:
                     RuntimeError,
                     asyncio.TimeoutError,
                 ) as e:
+                    if await _abort_stale_prime():
+                        return
                     # Mirror the skipped=False branch's narrow-then-broaden pattern: Gemini's
                     # skipped=True prime uses SDK send, likewise surfacing RuntimeError /
                     # ConnectionError; benign swap abandonment must not reach outer fallback.
@@ -3073,6 +3110,9 @@ class LifecycleMixin:
                 # The unified injection point runs only for sessions supporting separate instructions priming.
                 if _passive_swap_text:
                     _prime_selected_passive_cbs = _passive_sel
+
+            if await _abort_stale_prime():
+                return
 
             # Unified passive-read piggyback injection point for sessions supporting separate
             # instructions-channel priming; turn-based prime sessions merge a single turn in the
@@ -3108,6 +3148,9 @@ class LifecycleMixin:
                     _passive_sel,
                     self.pending_session,
                 )
+                primed = primed or bool(_passive_media_outcome.get("native_prefix_committed"))
+                if await _abort_stale_prime():
+                    return
                 if not _passive_media_outcome["safe_to_continue"]:
                     logger.warning(
                         "Final Swap Sequence: passive native media staging became partial/rejected; abandoning pending session"
@@ -3133,9 +3176,12 @@ class LifecycleMixin:
                     _passive_sel = []
                 elif _passive_swap_text:
                     try:
-                        await self.pending_session.prime_context(_passive_swap_text, skipped=True)
+                        primed = True
+                        await recovery_pending.prime_context(_passive_swap_text, skipped=True)
                         _prime_selected_passive_cbs = _passive_sel
                     except Exception as e:
+                        if await _abort_stale_prime():
+                            return
                         logger.warning(
                             f"Final Swap Sequence: passive ride-along prime failed; abandoning pending session: {e}"
                         )
@@ -3144,6 +3190,8 @@ class LifecycleMixin:
                         set_manager_hot_swap_imminent(self, False)
                         return
 
+            if await _abort_stale_prime():
+                return
             _abort_if_passive_claim_retracted("during prime")
 
             # 2. Start temporary listener for PENDING session's *second* ignored response
@@ -3152,8 +3200,6 @@ class LifecycleMixin:
 
             # --- PERFORM ACTUAL HOT SWAP ---
             logger.info("Final Swap Sequence: Starting actual session swap...")
-            if not _owns_recovery_slot() or self.pending_session is not recovery_pending:
-                return
 
             begin_voice_handoff = getattr(
                 self,
@@ -3289,6 +3335,11 @@ class LifecycleMixin:
             # self.pending_session and would close the new session's WebSocket unless cleared first.
             new_session = self.pending_session
             self.pending_session = recovery_pending = None
+            # Readiness belongs to the candidate, not to a later connection
+            # on the same client. Consume it when this swap takes the client,
+            # even if a reconnect will own the listener before our reset.
+            if self.pending_session_warmed_up_event is warmed:
+                self.pending_session_warmed_up_event = None
 
             # ── Step 1: stop the old listener first ──
             # Complete before old_main_session.close(): ws.close() performs a closing handshake
@@ -3578,9 +3629,10 @@ class LifecycleMixin:
                     and not _passive_media_outcome["rejected"]
                 )
                 if not media_prefix_committed or not _owns_recovery_slot():
-                    logger.warning(
-                        "Final Swap Sequence: passive native media was rejected or its session-update barrier timed out; retiring promoted replacement before callback ACK"
-                    )
+                    if not media_prefix_committed:
+                        logger.warning("Final Swap Sequence: passive native media rejected or update barrier timed out")
+                    else:
+                        logger.info("Final Swap Sequence: session changed after passive media acknowledgement")
                     await shutdown.retire_rejected_media(
                         new_session, replacement_listener, replacement_closes, owns_slot=_owns_recovery_slot,
                         handoff_ticket=voice_handoff_ticket, start_timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS,

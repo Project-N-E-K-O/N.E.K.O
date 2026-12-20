@@ -1083,7 +1083,8 @@ class StreamingMixin:
                 if isinstance(data, str):
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     combined_items: list[dict] = []
-                    had_queued_stickers = False
+                    absorbed = []
+                    absorbed_meta = None
                     sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0)
 
                     def _sticker_turn_invalidated() -> bool:
@@ -1159,7 +1160,7 @@ class StreamingMixin:
                         # so chronological order is preserved inside one turn.
                         pending_stickers = getattr(self, "_pending_sticker_items", None)
                         if isinstance(pending_stickers, list) and pending_stickers:
-                            had_queued_stickers = True
+                            absorbed_meta = getattr(self, "_pending_sticker_meta", None)
                             absorbed = list(pending_stickers)
                             pending_stickers.clear()
                             self._pending_sticker_meta = None
@@ -1200,7 +1201,7 @@ class StreamingMixin:
                         # A local original is a system card, not a prompt. Keep mixed
                         # submissions on the normal path so their attachments are consumed.
                         if (
-                            not is_sticker_msg and not had_queued_stickers
+                            not is_sticker_msg and not absorbed
                             and message.get("input_kind") in (None, "", "text")
                             and record_data == data and data == message.get("data")
                             and not message.get("attachments")
@@ -1281,12 +1282,26 @@ class StreamingMixin:
 
                     if not is_sticker_msg:
                         coordinator = ReplyTurnCoordinator.for_manager(self)
+                        text_order = coordinator.next_text_input()
+
+                        async def abandon_text(reply=None):
+                            # Only the stickers are reusable. Discard this request's
+                            # attachments, including any still being validated.
+                            if absorbed:
+                                self._requeue_deferred_stickers_front(
+                                    absorbed, absorbed_meta or message, expected_epoch=sticker_epoch,
+                                )
+                            request_id = message.get("request_id")
+                            self._discard_request_staged_images(request_id)
+                            self._mark_magic_command_image_drop_request(request_id)
+                            await coordinator.abandon_superseded_input(
+                                request_id, context_job=_turn_context_job, reply_turn=reply,
+                            )
+
                         if not await coordinator.interrupt_for_text_input(
                             still_owned=_same_read_turn if local_read else None,
                         ):
-                            await coordinator.abandon_superseded_input(
-                                message.get("request_id"), context_job=_turn_context_job,
-                            )
+                            await abandon_text()
                             return
 
                     if local_read:
@@ -1299,7 +1314,7 @@ class StreamingMixin:
                     sticker_discarded = False
                     speech_before_claim = self.current_speech_id
                     async with self.lock:
-                        superseded = not is_sticker_msg and not coordinator.same_reply_speech(speech_before_claim)
+                        superseded = not is_sticker_msg and not coordinator.input_can_replace_speech(speech_before_claim)
                         if is_sticker_msg and _sticker_turn_invalidated():
                             sticker_discarded = True
                         elif is_sticker_msg and self._is_speaking_for_sticker(in_own_setup=True):
@@ -1312,14 +1327,14 @@ class StreamingMixin:
                             sticker_requeued = True
                         elif not superseded:
                             new_user_sid = rotate_manager_speech_id(self, str(uuid4()))
+                            if not is_sticker_msg:
+                                coordinator.note_text_speech(new_user_sid)
                             # Like handle_new_message: synchronously flip _preempted in the same critical section
                             # as writing sid, preventing prepare_proactive_delivery from intervening between lock
                             # release and fire() to overwrite the new user sid.
                             self.state.mark_user_input_preempt()
                     if superseded:
-                        await coordinator.abandon_superseded_input(
-                            message.get("request_id"), context_job=_turn_context_job,
-                        )
+                        await abandon_text()
                         return
                     if sticker_discarded:
                         logger.debug(
@@ -1467,6 +1482,9 @@ class StreamingMixin:
                     reply_turn = None
                     try:
                         text_request_id = message.get("request_id")
+                        if not is_sticker_msg and not coordinator.can_submit_text(text_order, new_user_sid):
+                            await abandon_text()
+                            return
                         self._active_text_request_id = text_request_id
                         # Snapshot for this response: its discard / completion callback may run much later
                         # (close()-truncated responses finalize only when a stalled tool or backoff returns),
@@ -1640,6 +1658,9 @@ class StreamingMixin:
                                 len(combined_items),
                             )
                             return
+                        if not is_sticker_msg and not coordinator.can_submit_text(text_order, new_user_sid):
+                            await abandon_text(reply_turn)
+                            return
                         try:
                             if _focus_thinking:
                                 # Focused-cognition turns enable thinking: pulse the frontend in advance so
@@ -1683,6 +1704,14 @@ class StreamingMixin:
                                     len(combined_items),
                                 )
                                 return
+                            # The thinking indicator can yield one last time. A stale
+                            # input never advances the pending-input dispatch cursor.
+                            superseded = not is_sticker_msg and not coordinator.can_submit_text(
+                                text_order, new_user_sid,
+                            )
+                            if superseded:
+                                await abandon_text(reply_turn)
+                                return
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,
@@ -1714,15 +1743,35 @@ class StreamingMixin:
                                 from main_logic.reply_tail import reply_tail_registry
 
                                 reply_tail_registry.prepare_reply(self, reply_turn, user_text=record_data)
+                            # Another input can still be preparing its text. Never let
+                            # this invocation take those images from the shared queue.
+                            staged = tuple(getattr(self, "_request_staged_images", ()) or ())
+                            reserved = frozenset(
+                                id(image) for rid, image in staged if rid != text_request_id
+                            )
+                            if reserved:
+                                stream_text_kwargs["reserved_image_ids"] = reserved
                             observation_token = _reply_observation_owner.set(reply_turn)
                             # The page's listening observation for this message,
                             # read only if the reply calls toolkit music.status.
                             listening_token = bind_listening_packet(message)
                             try:
+                                if not is_sticker_msg:
+                                    coordinator.note_text_submission(text_order)
                                 await self.session.stream_text(data, **stream_text_kwargs)
                             finally:
                                 reset_listening_packet(listening_token)
                                 _reply_observation_owner.reset(observation_token)
+                                if staged and self.session is reply_turn.session:
+                                    # A failed vision switch restores its claimed frames.
+                                    # A concurrent prune may have retired their ledger entries.
+                                    for rid, image in staged:
+                                        if (
+                                            rid == text_request_id
+                                            and any(item is image for item in self.session._pending_images)
+                                            and not any(item is image for _, item in self._request_staged_images)
+                                        ):
+                                            self._record_request_staged_image(rid, image)
                         finally:
                             # stream_text claims the staged attachments (or puts them
                             # back on failure); release ledger entries for claimed ones.
@@ -1732,7 +1781,8 @@ class StreamingMixin:
                             # on _focus_thinking would leave it stuck on tool-only / empty
                             # / error turns. _push_focus_thinking is idempotent, so a no-op
                             # clear when nothing pulsed costs nothing.
-                            await self._push_focus_thinking(False)
+                            if not superseded:
+                                await self._push_focus_thinking(False)
                     finally:
                         # Cover **every** await between drain and history insertion,
                         # not just stream_text: teardown can cancel this input task inside

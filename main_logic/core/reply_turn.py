@@ -30,7 +30,10 @@ from ._shared import _ReplyTurn, logger
 class ReplyTurnCoordinator(SessionCollaborator):
     """Reply ownership, continuation links and deferred turn completion."""
 
-    __slots__ = ("open_reply", "wrap_up_owed", "setup_depth", "continuations")
+    __slots__ = (
+        "open_reply", "wrap_up_owed", "setup_depth", "continuations",
+        "_text_arrivals", "_submitted_text", "_text_speech_id", "response_done_rotation",
+    )
     _slot = "_reply_turn"
 
     def __init__(self, host) -> None:
@@ -41,6 +44,72 @@ class ReplyTurnCoordinator(SessionCollaborator):
         self.wrap_up_owed = False
         self.setup_depth = 0
         self.continuations: dict[str, str] = {}
+        self._text_arrivals = 0
+        self._submitted_text = 0
+        self._text_speech_id: str | None = None
+        self.response_done_rotation: tuple[str | None, str] | None = None
+
+    def next_text_input(self) -> int:
+        """Order inputs before any interrupt awaits, independently of sid claim order."""
+        self._text_arrivals += 1
+        return self._text_arrivals
+
+    def note_text_speech(self, speech_id: str) -> None:
+        self._text_speech_id = speech_id
+
+    def can_submit_text(self, order: int, speech_id: str) -> bool:
+        # A second text can claim its id first and still be preparing. The
+        # earlier text may start until the later one actually reaches the
+        # client. Speech taken by a non-text turn is never ours to replace.
+        return order > self._submitted_text and (
+            self.same_reply_speech(speech_id)
+            or (self._text_speech_id is not None and self.same_reply_speech(self._text_speech_id))
+        )
+
+    def note_text_submission(self, order: int) -> None:
+        self._submitted_text = order
+
+    def input_can_replace_speech(self, speech_id: str | None) -> bool:
+        """An assistant-initiated greeting or proactive turn yields to user input."""
+        current = self._host.current_speech_id
+        return self.same_reply_speech(speech_id) or (
+            bool(current) and current == getattr(self._host, "_assistant_turn_speech_id", None)
+        )
+
+    def mini_game_speech_guard(self) -> Callable[[str | None], bool]:
+        """A no-VAD response terminal reserves a fresh id without starting another turn."""
+        from . import turn
+        from main_logic.session_state import session_reply_in_progress
+
+        host = self._host
+        session = host.session
+        if not isinstance(session, turn.OmniRealtimeClient):
+            return self.input_can_replace_speech
+        before = host.current_speech_id
+        user_turn = getattr(host, "_user_turn_serial", 0)
+        voice_input = getattr(session, "_voice_handoff_input_sequence", 0)
+
+        def current(speech_id):
+            if (
+                session is not host.session
+                or user_turn != getattr(host, "_user_turn_serial", 0)
+                or voice_input != getattr(session, "_voice_handoff_input_sequence", 0)
+            ):
+                return False
+            current_id = host.current_speech_id
+            if self.response_done_rotation != (before, current_id):
+                return self.input_can_replace_speech(speech_id)
+            # Once the next response starts using the reserved id the
+            # command must not seal its bubble, even without another rotation.
+            return not (
+                session_reply_in_progress(session)
+                or getattr(host, "_current_ai_turn_id", None) == current_id
+                or getattr(host, "_tts_done_queued_for_turn", False)
+                or getattr(host, "_tts_done_pending_until_ready", False)
+                or any(chunk[0] == current_id for chunk in getattr(host, "tts_pending_chunks", ()))
+            )
+
+        return current
 
     def defer_wrap_up(self) -> None:
         """Mark a skipped completion for the next live, idle owner."""
@@ -69,6 +138,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         async with host.lock:
             interrupted_speech_id = host.current_speech_id
 
+        speech_current = self.mini_game_speech_guard() if mini_game_command else self.input_can_replace_speech
         if still_owned is not None and not still_owned():
             return False
         # Stop the producer before rotating the speech id. Otherwise late
@@ -95,7 +165,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
             return False
         # The producer can yield while sending its own close. Do not even
         # begin a TTS interrupt if another input has already taken over.
-        if not self.same_reply_speech(interrupted_speech_id):
+        if not speech_current(interrupted_speech_id):
             return False
         host.audio_resampler.clear()
         # TTS protects audio by physical speech id. A changed id can
@@ -105,21 +175,26 @@ class ReplyTurnCoordinator(SessionCollaborator):
             cleared = await host._clear_tts_pipeline()
         else:
             cleared = await host._clear_tts_pipeline(still_owned=still_owned)
-        if cleared is False and (
-            host.current_speech_id == before_clear or not self.same_reply_speech(before_clear)
-        ):
+        if cleared is False and host.current_speech_id == before_clear:
+            return False
+        if (cleared is False or mini_game_command) and not speech_current(before_clear):
             return False
         if still_owned is not None and not still_owned():
             return False
         speech_id = host.current_speech_id
         await host.send_user_activity(interrupted_speech_id)
-        return self.same_reply_speech(speech_id) and (still_owned is None or still_owned())
+        return speech_current(speech_id) and (still_owned is None or still_owned())
 
-    async def abandon_superseded_input(self, request_id, *, context_job=None) -> None:
+    async def abandon_superseded_input(self, request_id, *, context_job=None, reply_turn=None) -> None:
         """Release only the displaced input. A turn end would seal the newer bubble."""
         host = self._host
         if context_job is not None:
             context_job.cancel()
+        if (
+            reply_turn is not None and getattr(host, "_open_reply_turn", None) is reply_turn
+            and getattr(host, "_active_text_request_id", None) == request_id
+        ):
+            host._active_text_request_id = None
         if request_id and request_id != getattr(host, "_active_text_request_id", None):
             await host._send_turn_abandoned(request_id)
 

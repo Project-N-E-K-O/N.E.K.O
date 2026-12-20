@@ -689,7 +689,8 @@ class SessionShutdownCoordinator(SessionCollaborator):
         def owns_pair():
             return (
                 owner.is_current(host) and host.message_handler_task is listener
-                and host._start_operation is operation and (owns_slot is None or owns_slot())
+                and host._start_operation is operation and not self.has_accepted_end(owner)
+                and (owns_slot is None or owns_slot())
             )
 
         await self.abort_voice_handoff(handoff_ticket, reason="passive_media_barrier_failed")
@@ -712,8 +713,9 @@ class SessionShutdownCoordinator(SessionCollaborator):
         # Cancellation and close both yield. Revalidate the pair under the lock.
         async with host.lock:
             if (not owned or host.session is not session or host.message_handler_task is not listener
-                    or host._session_generation != owner.generation or host._start_operation is not operation):
-                logger.info("Final Swap Sequence: preserving concurrent session after passive media rejection")
+                    or host._session_generation != owner.generation or host._start_operation is not operation
+                    or self.has_accepted_end(owner)):
+                logger.info("Final Swap Sequence: preserving concurrent session or retirement after media barrier")
                 return
             host.session = None
             host.message_handler_task = None
