@@ -656,6 +656,9 @@
             return;
         }
         if (want) {
+            if (wordsDoneTurnId === state.turnId) {
+                return;      // 这一轮已经在头边写过了
+            }
             startWords(state.turnId, true);
             applyVisualState();
             return;
@@ -3078,8 +3081,8 @@
             return;
         }
 
-        // 这几句已经在头边写完收好了，声音才来：不再从头写一遍
-        if (!state.visible && wordsDoneTurnId === turnId) {
+        // 这几句已经在头边写完收好了，声音才来：不再从头写一遍。聊天条展开着时本来就不写字，照平常出表情气泡
+        if (!state.visible && wordsDoneTurnId === turnId && shouldWriteWords()) {
             return;
         }
 

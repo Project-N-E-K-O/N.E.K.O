@@ -735,6 +735,30 @@ test('a voice that comes after the words have gone does not write them again', a
     }
 });
 
+test('with the chat open again, a late voice brings the mood bubble, and folding it does not write the words again', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(4500);
+    assert.equal(page.visible(), false);
+    page.fold(false);
+    await page.clock.run(100);
+    page.speak('t1', 3);
+    await page.clock.run(600);
+    assert.deepEqual([page.visible(), page.writing()], [true, false]);
+    const told = page.announced.length;
+    page.fold(true);
+    for (let i = 0; i < 10; i += 1) {
+        await page.clock.run(100);
+        assert.equal(page.writing(), false);
+    }
+    assert.equal(page.visible(), true);
+    await page.clock.run(4000);
+    assert.equal(page.visible(), false);
+    assert.equal(page.announced.length, told);
+});
+
 test('a pause in the middle of a turn does not end it; what comes after is written too', async (t) => {
     for (const pause of [15000, 45000]) {
         const page = await ready(t);
