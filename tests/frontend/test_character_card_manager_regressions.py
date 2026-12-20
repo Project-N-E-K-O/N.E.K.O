@@ -3234,6 +3234,38 @@ def test_companion_keeps_what_the_user_changed_while_it_waited(mock_page: Page, 
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("chosen_again", [True, False])
+def test_idle_motion_counts_as_saved_only_if_it_is_still_the_chosen_one(
+    mock_page: Page,
+    running_server: str,
+    chosen_again: bool,
+):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    motions = []
+    mock_page.route("**/api/characters/catgirl/l2d/*", lambda route: motions.append(route))
+    mock_page.wait_for_selector("#preview-motion-select", state="attached")
+    panel.locator("form").evaluate("""form => {
+        Object.assign(form, { _modelType: 'live2d', _live2dModel: 'Synthetic' });
+        const select = document.getElementById('preview-motion-select');
+        select.replaceChildren(new Option('A', 'a.motion3.json', true, true), new Option('B', 'b.motion3.json'));
+        select.disabled = false;
+        select.dataset.userChanged = 'true';
+    }""")
+    panel.locator("textarea[name='性格']").fill("活泼")
+    old_form = panel.locator("form").element_handle()
+    panel.locator("#save-button").click()
+    _wait_for_save(mock_page, held, 1)
+    held.store(held[0])
+    _wait_for_save(mock_page, motions, 1)
+    if chosen_again:
+        mock_page.evaluate("() => { document.getElementById('preview-motion-select').value = 'b.motion3.json'; }")
+    motions[0].fulfill(json={"success": True})
+    mock_page.wait_for_function("form => form.dataset.submitting === 'false'", arg=old_form)
+    assert mock_page.evaluate("document.getElementById('preview-motion-select').dataset.userChanged") == str(chosen_again).lower()
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("changed", ["motion", "motion_and_voice", "nothing"])
 def test_save_button_says_when_the_idle_motion_was_not_saved(mock_page: Page, running_server: str, changed: str):
     held = _open_card_and_hold_its_saves(mock_page, running_server)

@@ -3099,7 +3099,8 @@ async function saveCatgirlFromPanel(form, originalName, isNew, options = {}) {
                             throw new Error(l2dResult.error || (l2dResp.status + ' ' + l2dResp.statusText));
                         }
                         panelSave.accept(l2dResult);
-                        motionSelect.dataset.userChanged = 'false';
+                        // 等的时候又换了一个的话，新选的还没存
+                        if ((motionSelect.value || '') === idleAnimation) motionSelect.dataset.userChanged = 'false';
                     } catch (l2dErr) {
                         console.warn('[saveCatgirlFromPanel] 保存待机动作失败:', l2dErr);
                         // 没动过动作的话，存着的还是原来那个，不用打扰
