@@ -169,7 +169,7 @@ function buildCharacterCardEntry(name, data, id) {
 
 function findCharacterCardIndexByName(name) {
     const cards = Array.isArray(window.characterCards) ? window.characterCards : [];
-    return cards.findIndex(card => String(card?.originalName || card?.name || '') === String(name));
+    return cards.findIndex(card => card?.originalName === name);
 }
 
 function getNextCharacterCardId() {
@@ -196,7 +196,7 @@ function buildLocalCatgirlRawData(catgirlName, submittedData, fieldOrder) {
     // 通用编辑接口会保留系统字段，但会用本次提交的普通字段整体替换旧普通字段。
     Object.keys(previousRawData).forEach(key => {
         if (allReservedFields.includes(key)) {
-            nextRawData[key] = previousRawData[key];
+            nextRawData[key] = key === '_reserved' ? { ...previousRawData[key] } : previousRawData[key];
         }
     });
     Object.entries(submittedData || {}).forEach(([key, value]) => {
@@ -763,19 +763,16 @@ function handleExternalCardFaceUpdated(data) {
 })();
 
 async function openModelManagerForCharacterForm(form, fallbackName) {
+    if (form?._cardPanelClosed || form?._creatingTemporary || form?.dataset?.submitting === 'true') return;
     let catgirlName = getProfileNameFromCharacterForm(form, fallbackName);
     if (!catgirlName) {
         await showProfileNameRequiredDialog();
         return;
     }
     const nameInput = form?.querySelector?.('[name="档案名"]');
-    const shouldCreateCharacter = form && form._isNew && (!form._autoCreated || form._autoCreatedName !== catgirlName);
+    const shouldCreateCharacter = form?._isNew && form._autoCreated?.name !== catgirlName;
     if (shouldCreateCharacter) {
-        if (form._autoCreated && form._autoCreatedName !== catgirlName) {
-            form._autoCreatedDetachedName = form._autoCreatedName;
-            form._autoCreated = false;
-            form._autoCreatedName = '';
-        }
+        form._autoCreated = null;
         if (!(await ensureValidCharacterProfileName(catgirlName, nameInput))) {
             return;
         }
@@ -783,21 +780,29 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
         return;
     }
 
+    if (form?._cardPanelClosed || form?._creatingTemporary || form?.dataset?.submitting === 'true') return;
     if (shouldCreateCharacter) {
+        form._creatingTemporary = true;
         try {
             const tmpResp = await fetch('/api/characters/catgirl', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'X-Neko-Temporary-Profile': '1' },
                 body: JSON.stringify({ '档案名': catgirlName })
             });
             if (tmpResp.ok) {
                 const tmpResult = await tmpResp.json().catch(() => ({}));
-                const createdName = tmpResult.character_name || catgirlName;
-                const nameInput = form.querySelector?.('[name="档案名"]');
-                if (nameInput) nameInput.value = createdName;
-                catgirlName = createdName;
-                form._autoCreated = true;
-                form._autoCreatedName = createdName;
+                const receipt = { name: tmpResult.character_name || catgirlName, uid: tmpResult.character_uid };
+                form._temporaryCatgirls ??= new Set();
+                form._temporaryCatgirls.add(receipt);
+                // 用户可能已取消或改名。迟到的回执只清理自己，不能重开模型窗口。
+                if (form._cardPanelClosed || form.isConnected === false || form.dataset?.submitting === 'true'
+                        || (nameInput && nameInput.value.trim() !== catgirlName)) {
+                    await rollbackAutoCreatedCatgirl(form, { only: receipt });
+                    return;
+                }
+                catgirlName = receipt.name;
+                if (nameInput) nameInput.value = catgirlName;
+                form._autoCreated = receipt;
             } else {
                 const errData = await tmpResp.json().catch(() => ({}));
                 showMessage((window.t ? window.t('character.tempSaveFailed', { error: errData.error || '' }) : '临时保存失败: ' + (errData.error || '')), 'error');
@@ -806,17 +811,19 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
         } catch (e) {
             showMessage((window.t ? window.t('character.tempSaveFailed', { error: e.message }) : '临时保存失败: ' + e.message), 'error');
             return;
+        } finally {
+            form._creatingTemporary = false;
         }
     }
 
+    const receipt = form?._autoCreated;
     const url = '/model_manager?lanlan_name=' + encodeURIComponent(catgirlName);
     if (!window._openSettingsWindows) window._openSettingsWindows = {};
     const existingWindow = window._openSettingsWindows[url];
     if (existingWindow && !existingWindow.closed) {
-        if (form && form._autoCreatedDetachedName) {
-            await rollbackAutoCreatedCatgirl(form, form._autoCreatedDetachedName);
-        }
-        if (form && form._autoCreated) form._autoCreatedDependentPopup = existingWindow;
+        // 命中同名旧窗口不代表它持有这次新建的 UID，不能把它的保存状态移交给新卡。
+        if (receipt && receipt.popup !== existingWindow) form._temporaryCatgirls.delete(receipt);
+        await rollbackAutoCreatedCatgirl(form, { except: receipt });
         if (typeof window.requestOpenedWindowRestoreIfMinimized === 'function') {
             window.requestOpenedWindowRestoreIfMinimized(existingWindow);
         }
@@ -834,32 +841,34 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
         : window.open(url, 'neko_model_manager_singleton', modelManagerFeatures);
     if (!popup) {
         if (typeof showAlert === 'function') await showAlert(window.t ? window.t('character.allowPopups') : '请允许弹窗！');
-        // 弹窗被拦截：回滚本次及此前重命名遗留的 detached 临时角色，避免用户直接刷新/关页时残留空记录
-        if (form && (form._autoCreated || form._autoCreatedDetachedName)) {
-            await rollbackAutoCreatedCatgirl(form);
-        }
+        await rollbackAutoCreatedCatgirl(form);
         return;
     }
     if (reusedModelManagerWindow) {
-        if (form && (form._autoCreated || form._autoCreatedDetachedName)) {
-            await rollbackAutoCreatedCatgirl(form);
-        }
+        await rollbackAutoCreatedCatgirl(form);
         return;
     }
 
     window._openSettingsWindows[url] = popup;
-    if (form && form._autoCreated) form._autoCreatedDependentPopup = popup;
-    const timer = setInterval(() => {
-        if (!popup.closed) {
-            if (form && popup._modelManagerHasSaved) form._autoCreatedDependentPopupSaved = true;
-            return;
+    // 只接受本次创建绑定的窗口和角色。面板先关闭时，回执也能在模型页重载前撤销延迟回滚。
+    const onCardSaved = event => {
+        if (event.detail?.source === popup && receipt.popup === popup && event.detail.name === receipt.name) {
+            form._temporaryCatgirls.delete(receipt);
         }
+    };
+    if (receipt) {
+        if (receipt.popup) observeTemporaryModelManager(form, receipt, receipt.popup);
+        receipt.popup = popup;
+        window.addEventListener('neko:model-manager-card-saved', onCardSaved);
+    }
+    const timer = setInterval(() => {
+        observeTemporaryModelManager(form, receipt, popup);
+        if (!popup.closed) return;
         clearInterval(timer);
+        if (receipt) window.removeEventListener('neko:model-manager-card-saved', onCardSaved);
         if (window._openSettingsWindows[url] === popup) delete window._openSettingsWindows[url];
-        if (form && popup._modelManagerHasSaved) form._autoCreatedDependentPopupSaved = true;
-        if (form && form._autoCreatedDependentPopup === popup) form._autoCreatedDependentPopup = null;
-        if (form && form._autoCreatedRollbackWhenDependentCloses && !form._autoCreatedDependentPopupSaved) {
-            rollbackAutoCreatedCatgirl(form).catch(e => console.warn('[角色面板] 延迟回滚临时角色失败:', e));
+        if (receipt?.rollbackWhenClosed && !receipt.popup) {
+            void rollbackAutoCreatedCatgirl(form, { only: receipt });
         }
         if (typeof loadCharacterCards === 'function') {
             loadCharacterCards().catch(e => console.warn('刷新角色列表失败:', e));

@@ -6703,6 +6703,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             const modelPartialAndPositionFailedMessage = `${partialMessage}；${positionSaveFailedSuffix}`;
             const modelSavedAtLeastPartially = modelStatus === 'ok' || modelStatus === 'partial';
 
+            if (positionSuccess || modelSavedAtLeastPartially) {
+                window._modelManagerHasSaved = true;
+                notifyModelManagerCardSaved(saveContext.characterName);
+            }
+
             const saveContextStillCurrent = isModelManagerSaveContextCurrent(saveContext, {
                 modelType: currentModelType,
                 live3dSubType: currentLive3dSubType,
@@ -6720,11 +6725,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                         window.hasUnsavedChanges = false;
                         window._savedModelSnapshot = captureSettingsSnapshot();
                     }
-                    window._modelManagerHasSaved = true;
                 } else if (modelStatus === 'partial') {
                     showStatus(partialMessage, 3000);
                     showModelManagerToast(partialMessage, 3200, 'warning');
-                    window._modelManagerHasSaved = true;
                 } else {
                     const message = modelMessage || t('live2d.saveFailedGeneral', '保存失败!');
                     showStatus(message, 2000);
@@ -6740,11 +6743,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                         window.hasUnsavedChanges = false;
                         window._savedModelSnapshot = captureSettingsSnapshot();
                     }
-                    window._modelManagerHasSaved = true;
                 } else if (modelStatus === 'partial') {
                     showStatus(partialMessage, 3000);
                     showModelManagerToast(partialMessage, 3200, 'warning');
-                    window._modelManagerHasSaved = true;
                 } else {
                     const message = modelMessage || t('live2d.saveFailedGeneral', '保存失败!');
                     showStatus(message, 2000);
@@ -6760,23 +6761,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                         window.hasUnsavedChanges = false; // 保存成功后重置标志
                         window._savedModelSnapshot = captureSettingsSnapshot();
                     }
-                    window._modelManagerHasSaved = true;
-                    // 不在保存时立即通知主页，而是在返回主页时通知
-                    // sendMessageToMainPage('reload_model');
                 } else if (positionSuccess && modelStatus === 'partial') {
                     showStatus(modelMessage, 3000);
                     showModelManagerToast(partialMessage, 3200, 'warning');
-                    window._modelManagerHasSaved = true;
                 } else if (positionSuccess) {
                     const message = t('live2d.positionSavedModelFailed', '位置保存成功，模型设置保存失败!');
                     showStatus(message, 2000);
                     showModelManagerToast(message, 3200, 'warning');
-                    // 位置偏好已保存，主界面如触发重载可恢复位置；但仅在用户退出时才通知
-                    window._modelManagerHasSaved = true;
                 } else if (modelStatus === 'partial') {
                     showStatus(modelPartialAndPositionFailedMessage, 3000);
                     showModelManagerToast(modelPartialAndPositionFailedMessage, 3600, 'warning');
-                    window._modelManagerHasSaved = true;
                 } else if (modelSavedAtLeastPartially) {
                     const message = t('live2d.modelSavedPositionFailed', '模型设置保存成功，位置保存失败!');
                     showStatus(message, 2000);
@@ -6786,9 +6780,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                             window._savedModelSnapshot = captureSettingsSnapshot();
                         }
                     }
-                    window._modelManagerHasSaved = true;
-                    // 不在保存时立即通知主页，而是在返回主页时通知
-                    // sendMessageToMainPage('reload_model');
                 } else {
                     const message = modelMessage || t('live2d.saveFailedGeneral', '保存失败!');
                     showStatus(message, 2000);
@@ -9117,6 +9108,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     && snapshotsEqual(context.settings, captureSettingsSnapshot());
             },
             applied: (data, clean) => {
+                // Market 已提交的结果即使与本地编辑交错也要保留；主界面仍只接收原有重载通知。
+                if (data.phase === 'saved') notifyModelManagerCardSaved(data.character_name);
                 // Use the established role-filtered notification, then the page's
                 // original startup loader. No form fields or second save are sent.
                 sendMessageToMainPage('reload_model', { lanlan_name: data.character_name });

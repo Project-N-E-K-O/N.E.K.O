@@ -1501,3 +1501,228 @@ async def test_local_tombstone_cleanup_error_does_not_block_independent_410_reti
         assert runtime.state.binding(UID) is None
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_enable_finishes_pending_delete_cleanup_for_restored_character_and_keeps_guards(tmp_path, config, monkeypatch):
+    """Restored same-UID roles can re-enable after interrupted delete cleanup without weakening guards."""
+    service = ProfileService()
+    runtime, _, session = setup_runtime(tmp_path, service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    runtime.current_character_uid_provider = AsyncMock(return_value=UID)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        saved_card = dict(config.data["猫娘"]["Synthetic"])
+
+        fail_forget = {"flag": True}
+        forget_calls = []
+
+        def flaky_forget(uid):
+            forget_calls.append(uid)
+            if fail_forget["flag"]:
+                raise OSError("locked long-term snapshot")
+
+        runtime.long_term_memory = SimpleNamespace(adapter=SimpleNamespace(forget=flaky_forget))
+        config.data["猫娘"].pop("Synthetic")
+        with pytest.raises(OSError, match="locked long-term snapshot"):
+            await runtime.on_character_deleted(UID)
+        assert runtime.state.binding(UID)["delete_cleanup_pending"] == 1
+        assert len(forget_calls) == 1
+
+        # 1) While the local character is still absent, enable() refuses and does not clear pending cleanup.
+        with pytest.raises(ValueError, match="chat_sync_binding_changed"):
+            await runtime.enable(UID, "Synthetic")
+        assert runtime.state.binding(UID)["delete_cleanup_pending"] == 1
+        assert len(forget_calls) == 1
+
+        # 2) Restore local card from backup; while forget() still fails, enable() aborts without quarantining.
+        config.data["猫娘"]["Synthetic"] = dict(saved_card)
+        with pytest.raises(OSError, match="locked long-term snapshot"):
+            await runtime.enable(UID, "Synthetic")
+        assert runtime.state.binding(UID)["delete_cleanup_pending"] == 1
+        assert runtime.state.binding(UID)["enabled"] == 0
+        assert len(forget_calls) == 2
+        runtime.writer.check()
+
+        # 3) Mismatched account cannot clear pending cleanup or call forget().
+        other_owner = "00000000-0000-4000-8000-000000000099"
+        real_identity = runtime._identity
+        monkeypatch.setattr(runtime, "_identity", AsyncMock(return_value=other_owner))
+        with pytest.raises(ValueError, match="chat_sync_account_mismatch"):
+            await runtime.enable(UID, "Synthetic")
+        assert runtime.state.binding(UID)["delete_cleanup_pending"] == 1
+        assert len(forget_calls) == 2
+        monkeypatch.setattr(runtime, "_identity", real_identity)
+
+        # 4) Save sync choice ON, clear forget() fault, fail PUT once with ConnectError, then retry:
+        #    clear_delete_cleanup_pending advances sync_new_roles.resumeGeneration so the retry succeeds.
+        fail_forget["flag"] = False
+        await runtime.save_character_sync_choice(UID, "Synthetic", True, include_history=True)
+        pending_request = runtime.state.new_role(UID)
+        assert pending_request["resumeGeneration"] == runtime.state.binding(UID)["generation"]
+        presence = await runtime.session_presence_provider()
+
+        fail_put_once = {"flag": True}
+        real_request = runtime._request
+
+        async def flaky_put(method, path, token, **kwargs):
+            if method == "PUT" and path.endswith(f"/characters/{UID}") and fail_put_once["flag"]:
+                fail_put_once["flag"] = False
+                raise ValueError("chat_sync_network_unavailable")
+            return await real_request(method, path, token, **kwargs)
+
+        monkeypatch.setattr(runtime, "_request", flaky_put)
+        await runtime._consume_sync_choice(UID, runtime.state.new_role(UID), presence)
+        mid_binding = runtime.state.binding(UID)
+        assert mid_binding["delete_cleanup_pending"] == 0
+        assert mid_binding["enabled"] == 0
+        retried_request = runtime.state.new_role(UID)
+        assert retried_request is not None
+        assert retried_request["resumeGeneration"] == mid_binding["generation"]
+
+        # Retry succeeds now that the transient network error cleared.
+        await runtime._consume_sync_choice(UID, retried_request, presence)
+        final_binding = runtime.state.binding(UID)
+        assert final_binding["enabled"] == 1
+        assert final_binding["delete_cleanup_pending"] == 0
+        assert runtime.state.new_role(UID) is None
+
+        # 5) Direct enable() on a restored role with delete_cleanup_pending=1 also finishes cleanup cleanly.
+        fail_forget["flag"] = True
+        config.data["猫娘"].pop("Synthetic")
+        with pytest.raises(OSError, match="locked long-term snapshot"):
+            await runtime.on_character_deleted(UID)
+        assert runtime.state.binding(UID)["delete_cleanup_pending"] == 1
+        config.data["猫娘"]["Synthetic"] = dict(saved_card)
+        fail_forget["flag"] = False
+        direct = await runtime.enable(UID, "Synthetic")
+        assert direct["enabled"] == 1
+        assert direct["delete_cleanup_pending"] == 0
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_enable_pending_delete_cleanup_respects_concurrent_pause(tmp_path, config, monkeypatch):
+    """A concurrent pause before or after pending delete cleanup must block stale enable() from re-enabling."""
+    service = ProfileService()
+    runtime, _, _session = setup_runtime(tmp_path, service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        saved_card = dict(config.data["猫娘"]["Synthetic"])
+
+        fail_forget = {"flag": True}
+
+        def flaky_forget(_uid):
+            if fail_forget["flag"]:
+                raise OSError("locked long-term snapshot")
+
+        runtime.long_term_memory = SimpleNamespace(adapter=SimpleNamespace(forget=flaky_forget))
+        config.data["猫娘"].pop("Synthetic")
+        with pytest.raises(OSError, match="locked long-term snapshot"):
+            await runtime.on_character_deleted(UID)
+        assert runtime.state.binding(UID)["delete_cleanup_pending"] == 1
+
+        # Restore card from backup and clear the forget() fault.
+        config.data["猫娘"]["Synthetic"] = dict(saved_card)
+        fail_forget["flag"] = False
+
+        # 1) User pauses AFTER enable() reads the pending binding and BEFORE cleanup acquires _commit_lock.
+        real_has_local = runtime.profiles.adapter.has_local_character
+        pause_before_cleanup = {"armed": True}
+
+        async def pause_during_local_check(uid, **kwargs):
+            result = await real_has_local(uid, **kwargs)
+            if pause_before_cleanup["armed"]:
+                pause_before_cleanup["armed"] = False
+                await runtime.pause(uid)
+            return result
+
+        monkeypatch.setattr(runtime.profiles.adapter, "has_local_character", pause_during_local_check)
+        with pytest.raises(ValueError, match="chat_sync_binding_changed"):
+            await runtime.enable(UID, "Synthetic")
+        after_first = runtime.state.binding(UID)
+        assert after_first["enabled"] == 0
+        assert after_first["delete_cleanup_pending"] == 1
+
+        # 2) User pauses AFTER cleanup clears delete_cleanup_pending and BEFORE activate().
+        real_request = runtime._request
+        pause_after_cleanup = {"armed": True}
+
+        async def pause_during_put(method, path, token, **kwargs):
+            if pause_after_cleanup["armed"] and method == "PUT" and path.endswith(f"/characters/{UID}"):
+                pause_after_cleanup["armed"] = False
+                await runtime.pause(UID)
+            return await real_request(method, path, token, **kwargs)
+
+        monkeypatch.setattr(runtime, "_request", pause_during_put)
+        with pytest.raises(ValueError, match="chat_sync_binding_changed"):
+            await runtime.enable(UID, "Synthetic")
+        after_second = runtime.state.binding(UID)
+        assert after_second["enabled"] == 0
+        assert after_second["delete_cleanup_pending"] == 0
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_import_role_completes_when_paused_during_init_but_rejects_silent_local_delete(tmp_path, config, monkeypatch):
+    """Manual pause during init_one_catgirl completes import with enabled=False; silent local delete still fails."""
+    from services.chat_sync import host as chat_sync_host
+    from tests.unit.test_character_profile_sync import Config, head
+
+    # 1) User manually pauses sync during init_one_catgirl -> import completes cleanly with enabled=False.
+    service = ProfileService()
+    runtime, _, _session = setup_runtime(tmp_path / "paused", service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        config.data["猫娘"].pop("Synthetic")
+        service.head = head(
+            {"schemaVersion": 1, "name": "Synthetic", "nickname": "N", "systemPrompt": "P", "fields": [], "persona": None},
+            1,
+        )
+
+        async def pause_during_init(_name, is_new=False):
+            await runtime.pause(UID)
+
+        monkeypatch.setattr(chat_sync_host, "get_init_one_catgirl", lambda: pause_during_init)
+        result = await runtime.profiles.import_role(UID, service.head["revision"], service.head["profileHash"])
+        assert result["characterSyncId"] == UID
+        assert result["enabled"] is False
+        assert runtime.state.binding(UID)["enabled"] == 0
+        assert runtime.profiles.store.unfinished_import(DOMAIN.key()) is None
+
+        # Re-importing the already imported, paused role keeps it paused instead of silently re-enabling.
+        again = await runtime.profiles.import_role(UID, service.head["revision"], service.head["profileHash"])
+        assert again["existing"] is True
+        assert again["enabled"] is False
+        assert runtime.state.binding(UID)["enabled"] == 0
+    finally:
+        await runtime.close()
+
+    # 2) Local delete during init_one_catgirl WITHOUT on_character_deleted firing must still fail finalize_import.
+    silent_config = Config()
+    silent_config.data["猫娘"].pop("Synthetic")
+    silent_service = ProfileService()
+    silent_service.head = head(
+        {"schemaVersion": 1, "name": "Vanished", "nickname": "V", "systemPrompt": "P", "fields": [], "persona": None},
+        1,
+    )
+    silent_runtime, _, _silent_session = setup_runtime(tmp_path / "silent_delete", silent_service)
+    silent_runtime.profiles.adapter = DesktopProfileAdapter(silent_config)
+    try:
+        await silent_runtime.configure("https://sync.test")
+
+        async def silent_delete_during_init(name, is_new=False):
+            silent_config.data["猫娘"].pop(name, None)
+
+        monkeypatch.setattr(chat_sync_host, "get_init_one_catgirl", lambda: silent_delete_during_init)
+        with pytest.raises(ValueError, match="chat_sync_binding_changed"):
+            await silent_runtime.profiles.import_role(UID, silent_service.head["revision"], silent_service.head["profileHash"])
+        assert silent_runtime.profiles.store.unfinished_import(DOMAIN.key()) is not None
+    finally:
+        await silent_runtime.close()

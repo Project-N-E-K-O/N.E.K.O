@@ -307,7 +307,7 @@ function buildSteamTabContent(name, rawData, card, container) {
         const cardForExpand = {
             id: card.id || card.name || name,
             name: name,
-            originalName: card.originalName || name,
+            originalName: card.originalName,
             rawData: rawData,
             tags: card.tags || [],
             description: card.description || ''

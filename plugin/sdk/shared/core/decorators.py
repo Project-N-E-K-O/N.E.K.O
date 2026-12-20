@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import sys
 import types
+import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Mapping, TypeVar, Union, cast, get_args, get_origin, get_type_hints
 
@@ -692,6 +693,23 @@ def custom_event(
 _Narrowing = list[str] | tuple[str, ...] | None
 
 
+def _warn_unexecuted_hook(*, timing: str, target: str, narrowed: tuple[str, ...] | None) -> None:
+    if narrowed is None:
+        message = (
+            f"@hook(timing={timing!r}, target={target!r}) is not executed by the current runtime; "
+            "it only records hook metadata, and omitting permissions= widens every matching entry "
+            "to all permissions declared in plugin.toml (see permissions/narrowing.py)."
+        )
+    else:
+        message = (
+            f"@hook(timing={timing!r}, target={target!r}) is not executed by the current runtime; "
+            "it only records hook metadata. Its permissions= are still joined into matching entries "
+            "during permission narrowing (see permissions/narrowing.py), and omitting permissions= "
+            "would widen matching entries to all declared permissions."
+        )
+    warnings.warn(message, UserWarning, stacklevel=3)
+
+
 def hook(
     *,
     target: str = "*",
@@ -702,16 +720,19 @@ def hook(
 ) -> Callable[[F], F]:
     """Mark an entry hook.
 
-    ``permissions`` narrows the hook like a component; it is joined into
-    every entry ``target`` matches. Left out, the hook needs every declared
-    permission, so the entries it targets inherit everything as well: one
-    such hook on ``target="*"`` cancels the narrowing of every entry.
+    Note: The current plugin runtime does not execute entry hooks; this
+    decorator only attaches hook metadata and emits a ``UserWarning``.
+    ``permissions`` still participates in narrowing like a component and is
+    joined into every entry ``target`` matches. Left out, the hook needs every
+    declared permission, so the entries it targets inherit everything as well:
+    one such hook on ``target="*"`` cancels the narrowing of every entry.
     """
     if timing not in {"before", "after", "around", "replace"}:
         raise ValueError("timing must be one of: before, after, around, replace")
     narrowed = normalize_narrowing(permissions, where="@hook")
 
     def _decorator(fn: F) -> F:
+        _warn_unexecuted_hook(timing=timing, target=target, narrowed=narrowed)
         return _attach_hook_meta(
             fn,
             HookDecoratorMeta(

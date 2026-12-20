@@ -19,7 +19,9 @@ l2d update, touch set, lighting and MMD settings.
 Split out of the former monolithic ``main_routers/characters_router.py``.
 """
 
+from ._card_identity import legacy_card_identity, legacy_delete_receipt
 from ._shared import logger, router
+from ._temporary_profiles import protect_model_selection
 from .voice_providers import _config_value_is_enabled
 
 import asyncio
@@ -773,6 +775,7 @@ async def update_catgirl_l2d(name: str, request: Request):
                         'applied_runtime': False,
                     })
 
+                before = legacy_card_identity(catgirl)
                 set_reserved(
                     catgirl,
                     'avatar',
@@ -780,7 +783,9 @@ async def update_catgirl_l2d(name: str, request: Request):
                     'idle_animation',
                     live2d_idle_animation,
                 )
+                protect_model_selection(catgirl)
                 _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
+                delete_receipt = legacy_delete_receipt(before, catgirl)
 
             applied_runtime = await _finish_catgirl_runtime_refresh(
                 name,
@@ -791,6 +796,7 @@ async def update_catgirl_l2d(name: str, request: Request):
             return JSONResponse(content={
                 'success': True,
                 'idle_animation_updated': True,
+                **delete_receipt,
                 'applied_runtime': applied_runtime,
             })
 
@@ -1176,6 +1182,7 @@ async def update_catgirl_l2d(name: str, request: Request):
                     logger.debug(f"已保存角色 {name} 的模型 {live2d_model}，asset_source={resolved_asset_source or 'local_imported'}")
 
             # Save the configuration.
+            protect_model_selection(characters['猫娘'][name])
             _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
             # The connected import distinguishes persistence from a later
             # runtime-refresh failure; external HTTP callers have no callback.

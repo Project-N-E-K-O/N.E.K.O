@@ -86,7 +86,7 @@ class ToolboxPlugin(NekoPluginBase):
 | `include_router()` | エントリーは一覧に出ますが、呼び出しはすべて「not found」のエラーになります |
 | `__routers__` | エントリーは実行できますが、ユーザーと Agent からは見えません。パネルのアクションから見つからないことがあります。[reply-tail](./reply-tail) の対象にできません。30 秒を超える `timeout` は効きません |
 
-`plugin.toml` の `[plugin].entry` には必ずメインクラスを書きます。ルーターは書けません。ルーターの `on_mount` と `on_unmount` は、一度も呼ばれません。
+`plugin.toml` の `[plugin].entry` には必ずメインクラスを書きます。ルーターは書けません。`include_router()` はルーターをバインドした後に `on_mount()` を同期的に呼び出し、`exclude_router()` はアンバインド前に `on_unmount()` を同期的に呼び出します。どちらも同期メソッドである必要があり、`async def` フックは await されず警告が出ます。
 
 ## ルーターの中で使えるデコレーター {#what-works-in-a-router}
 

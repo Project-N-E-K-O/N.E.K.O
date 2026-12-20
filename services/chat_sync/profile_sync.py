@@ -933,19 +933,38 @@ class DesktopProfileSync:
             from utils.character_memory import character_config_mutation_lock
             async with character_config_mutation_lock:
                 await self.runtime._same_session(fingerprint)
+                if hasattr(self.adapter, "has_local_character"):
+                    try:
+                        has_local = await self.adapter.has_local_character(uid, allow_corrupt_siblings=True)
+                    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                        raise ValueError("chat_sync_unavailable") from exc
+                    if not has_local:
+                        raise ValueError("chat_sync_binding_changed")
+
                 def finalize_import():
                     with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
                         self.runtime.writer.require_epoch(writer_epoch)
                         if self.runtime._closing:
                             raise ValueError("chat_sync_closing")
                         current_binding = self.runtime.state.binding(uid)
-                        if (not self.runtime.state.same_binding(current_binding, activated)
-                                or not current_binding or not current_binding["enabled"]
-                                or current_binding.get("local_deleted_at") is not None):
+                        same_grant = (
+                            current_binding is not None
+                            and all(
+                                current_binding.get(key) == activated.get(key)
+                                for key in ("character_uid", "owner_id", "request_id", "binding_id")
+                            )
+                            and current_binding.get("activation_state") == "confirmed"
+                            and current_binding.get("generation", 0) >= activated["generation"]
+                            and current_binding.get("local_deleted_at") is None
+                            and not current_binding.get("delete_cleanup_pending")
+                        )
+                        if not same_grant:
                             raise ValueError("chat_sync_binding_changed")
                         self.store.complete_import(domain)
-                await to_thread_through_cancellation(finalize_import)
-            return {"characterSyncId": uid, "displayName": name, "existing": existing, "enabled": True,
+                        return bool(current_binding["enabled"])
+
+                final_enabled = await to_thread_through_cancellation(finalize_import)
+            return {"characterSyncId": uid, "displayName": name, "existing": existing, "enabled": final_enabled,
                     "profileHash": local["local_hash"]}
 
     async def delete_cloud_role(self, uid):

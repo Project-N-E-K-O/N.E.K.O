@@ -1,4 +1,4 @@
-// 与插件管理（PluginCardMotif.vue）共享同一份 30 款双态贴纸目录（frontend/shared/plugin-motifs）。
+// 与插件管理（PluginCardMotif.vue）共享同一份双态贴纸目录（frontend/shared/plugin-motifs）。
 // 通过 --nk-refract-opacity 纯 CSS 联动晴窗（双色瓷感纸雕）与星辉（星图手绘细线），不写硬编码色值。
 import { useId } from 'react';
 import {

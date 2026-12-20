@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 量贴纸摆正要挪多少：30 款贴纸原来是给卡片右上角画的，画面在格子里普遍偏右。
+ * 量贴纸摆正要挪多少：这些贴纸原来是给卡片右上角画的，画面在格子里普遍偏右。
  * 单独摆在一块地方正中时（nk-sticker--stage）要按这里量出来的数挪回来。
  *
  *   node docs/design/ui-overhaul/tools/sticker-center.cjs           量一遍，写 sticker-centers.json；再跑 sticker-build.cjs 生成脚本
