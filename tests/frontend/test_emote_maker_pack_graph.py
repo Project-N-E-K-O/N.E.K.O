@@ -196,11 +196,21 @@ def test_export_has_a_single_bake_path(page: Page, running_server: str) -> None:
     assert "bakeNodeGraphStates" not in source, "重复的第二条烘焙路径应当已合并"
     assert "bakeGraphStates(" not in source, "重复的第二条烘焙路径应当已合并"
     assert source.count("async function bakePackJobs(") == 1, "应当只剩一条采集路径"
+    assert source.count("async function bakePackJobsNow(") == 1
     assert source.count("async function buildPngtuberPackage(") == 1
-    assert re.search(r"await\s+bakePackJobs\(\s*jobs(?:\s*,\s*\{[^}]*\})?\s*\)", source), \
-        "导出必须经由唯一的采集函数，可携带固定的格式选项"
+    assert source.count("async function buildPngtuberPackageNow(") == 1
+    # Export already owns the capture queue. Calling the public, queued
+    # preview wrapper from inside the job would wait on its own completion.
+    preview, _ = source.split("async function bakePackJobs(", 1)[1].split("\n    }", 1)
+    begin, _ = source.split("async function buildPngtuberPackage(", 1)[1].split("\n    }", 1)
+    export, _ = source.split("async function buildPngtuberPackageNow(", 1)[1].split("\n    }", 1)
+    assert "queueStageCapture(" in preview and "bakePackJobsNow(jobs, preview)" in preview
+    assert re.search(r"queueStageCapture\([^;]*?['\"]export['\"],\s*buildPngtuberPackageNow\)", begin)
+    assert len(re.findall(r"\bbakePackJobsNow\(", export)) == 1
+    assert re.search(r"await\s+bakePackJobsNow\(\s*jobs,\s*\{\s*format:\s*packFormat\s*\}\s*\)", export)
+    assert "bakePackJobs(" not in export and "queueStageCapture(" not in export
     assert "function basicGraph(" in source, "基础模式应编译成图"
-    assert "currentBakeGraph()" in source, "两种编辑方式应汇流到同一张图"
+    assert "currentBakeGraph()" in export, "两种编辑方式应汇流到同一张图"
 
 def test_page_loads_every_emote_module_it_needs(page: Page, running_server: str) -> None:
     """Load editor dependencies through the page itself rather than injecting them only in tests."""

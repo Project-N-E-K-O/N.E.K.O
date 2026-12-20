@@ -1,6 +1,8 @@
 # 合并模式下的记忆写入传输
 
-同步连接器默认复用本机 HTTP 连接池。设置 `NEKO_MEMORY_TRANSPORT=inprocess` 后，`/cache` 和 `/settle` 可以直接进入同一事件循环上的 Memory ASGI 应用。取消该变量或设置为 `http` 可恢复原路径。其他取值也使用 HTTP。此开关不改变 WebSocket、记忆读取和其他服务调用。
+> 本页记录当时的默认行为。合并服务现已默认直连，详见[后续业务实测与适用范围](./merged-service-transport-2026-12-19.md)。
+
+在 12 月 18 日的受测版本中，同步连接器默认复用本机 HTTP 连接池。设置 `NEKO_MEMORY_TRANSPORT=inprocess` 后，`/cache` 和 `/settle` 可以直接进入同一事件循环上的 Memory ASGI 应用。取消该变量或设置为 `http` 可恢复原路径。其他取值也使用 HTTP。此开关不改变 WebSocket、记忆读取和其他服务调用。
 
 ## 如何确定一条写入的归属
 

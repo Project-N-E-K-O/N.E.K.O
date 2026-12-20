@@ -588,7 +588,7 @@ def test_capsule_runtime_confirms_end_without_clearing_on_cancel():
 
 def test_theater_assets_are_scoped_to_selector_and_main_chat_hosts():
     selector = _source("templates/theater.html")
-    index = _source("templates/index.html")
+    index = expand_init_domains(_source("templates/index.html"))
     chat = expand_init_domains(_source("templates/chat.html"))
     transport_path = "/static/js/theater_transport.js"
     assert chat.count('data-init-domain="app-chat-adapter"') == 1

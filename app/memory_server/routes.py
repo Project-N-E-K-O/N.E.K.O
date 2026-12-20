@@ -2766,10 +2766,25 @@ async def _prompt_locale_io(operation, *args, **kwargs):
 async def get_prompt_locale_preference(lanlan_name: str):
     """Return the durable internal-template locale for one character."""
     name = validate_lanlan_name(lanlan_name)
+    identity = _locale_identity(name)
+
+    def require_current_publication():
+        # The locale cache is keyed by name. Main may have published a new
+        # card while Memory is still waiting for its reload notification.
+        # Reads need no writer lease, but must never serve the old owner's
+        # cached preference or a result produced across a publication.
+        if review.is_character_publication_held(name) or _locale_identity(name) != identity:
+            raise HTTPException(
+                status_code=409,
+                detail={"error_code": "language_preference_superseded"},
+            )
+
+    require_current_publication()
     language, order = await _prompt_locale_io(
         locale_state.get_character_prompt_locale_state,
         name,
     )
+    require_current_publication()
     return {
         "success": True,
         "language": language,

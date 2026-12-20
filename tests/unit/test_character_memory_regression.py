@@ -19,6 +19,16 @@ from main_routers.shared_state import init_shared_state
 
 
 @contextmanager
+def _memory_http_clients(client):
+    """Cover both the shared release/replay client and the separate reload client."""
+    with (
+        patch("utils.internal_http_client.get_internal_http_client", return_value=client),
+        patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=client),
+    ):
+        yield
+
+
+@contextmanager
 def _isolated_sidecar_stores(memory_dir):
     """Swap the three sidecar singletons for FRESH instances.
 
@@ -2415,7 +2425,7 @@ async def test_character_management_and_recent_save_regression():
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 add_result = await characters_router_module.add_catgirl(
                     _DummyRequest({"档案名": "测试角色"})
                 )
@@ -2548,7 +2558,7 @@ async def test_character_management_and_recent_save_regression():
                 assert recent_path.read_bytes() == original_recent
             numeric_session_path.write_bytes(original_session)
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 delete_result = await characters_router_module.delete_catgirl("测试角色")
             assert delete_result["success"] is True
             assert "测试角色" not in cm.load_characters().get("猫娘", {})
@@ -3024,7 +3034,7 @@ async def test_rename_catgirl_moves_runtime_and_legacy_memory_storage(monkeypatc
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 add_result = await characters_router_module.add_catgirl(
                     _DummyRequest({"档案名": "旧角色"})
                 )
@@ -3100,7 +3110,7 @@ async def test_rename_catgirl_moves_runtime_and_legacy_memory_storage(monkeypatc
 
             outbox_replay = AsyncMock(side_effect=record_replay)
             with (
-                patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client),
+                _memory_http_clients(fake_client),
                 patch.object(characters_router_module, "get_session_manager", return_value=sessions),
                 patch.object(characters_router_module, "finalize_character_recent_rename", record_finalize),
                 patch.object(characters_router_module, "notify_memory_server_outbox_replay", outbox_replay),
@@ -3391,7 +3401,7 @@ async def test_rename_catgirl_rolls_back_memory_and_suppresses_switch_notice_on_
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 add_result = await characters_router_module.add_catgirl(
                     _DummyRequest({"档案名": "旧角色"})
                 )
@@ -3428,7 +3438,7 @@ async def test_rename_catgirl_rolls_back_memory_and_suppresses_switch_notice_on_
                     bypass_write_fence=bypass_write_fence,
                 )
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client), patch.object(
+            with _memory_http_clients(fake_client), patch.object(
                 cm,
                 "save_characters",
                 side_effect=_fail_primary_save,
@@ -3497,7 +3507,7 @@ async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_r
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 add_result = await characters_router_module.add_catgirl(
                     _DummyRequest({"档案名": "旧角色"})
                 )
@@ -3769,6 +3779,7 @@ async def test_workshop_sync_imports_legacy_dotted_name_but_rejects_unsafe_names
             reload_memory.assert_awaited_once_with(
                 reason="创意工坊角色卡同步",
                 resume_derived_task_names=["N.E.K.O"],
+                workshop_publication_uids={"N.E.K.O": current_catgirls["N.E.K.O"]["_reserved"]["character_uid"]},
             )
 
 
@@ -3815,7 +3826,7 @@ async def test_deleted_workshop_character_casefold_variant_is_not_restored_by_st
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 delete_result = await characters_router_module.delete_catgirl("N.E.K.O")
             assert delete_result["success"] is True
             assert "N.E.K.O" not in cm.load_characters().get("猫娘", {})
@@ -3967,7 +3978,7 @@ async def test_delete_catgirl_skips_tombstone_state_when_cloudsave_local_state_i
 
             monkeypatch.setenv(CLOUDSAVE_DISABLED_ENV, "local_state_unavailable")
             with (
-                patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client),
+                _memory_http_clients(fake_client),
                 patch.object(
                     cm,
                     "load_character_tombstones_state",
@@ -5590,7 +5601,7 @@ async def test_delete_catgirl_returns_error_when_memory_cleanup_fails():
             fake_client.post.return_value = fake_response
 
             with (
-                patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client),
+                _memory_http_clients(fake_client),
                 patch(
                     "main_routers.characters_router.crud.delete_character_memory_storage",
                     side_effect=OSError("time_indexed.db is locked"),
@@ -5741,7 +5752,7 @@ async def test_delete_catgirl_rolls_back_tombstone_and_memory_when_persist_failu
                     bypass_write_fence=bypass_write_fence,
                 )
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client), patch.object(
+            with _memory_http_clients(fake_client), patch.object(
                 cm,
                 "save_characters",
                 side_effect=_fail_primary_save,
@@ -5845,7 +5856,7 @@ async def test_delete_catgirl_erases_quarantined_public_archives_inside_snapshot
                     bypass_write_fence=bypass_write_fence,
                 )
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client), patch.object(
+            with _memory_http_clients(fake_client), patch.object(
                 cm,
                 "save_characters",
                 side_effect=_save_characters,

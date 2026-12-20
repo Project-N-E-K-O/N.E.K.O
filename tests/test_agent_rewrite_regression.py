@@ -1742,12 +1742,12 @@ def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     assert "typeof window.showLive2d === 'function'" in interpage_source
     assert "if (!deferRevealPrepared && typeof window.showLive2d === 'function')" in interpage_source
     live2d_show_block = interpage_source.split("if (!deferRevealPrepared && typeof window.showLive2d === 'function')", 1)[0].rsplit(
-        "await window.live2dManager.loadModel(newModelPath,",
+        "trackModelLoad(() => live2dManager.loadModel(newModelPath,",
         1,
     )[1]
     assert "window.lanlan_config.model_type = newModelType;" in live2d_show_block
     assert "window.lanlan_config.live3d_sub_type = live3dSubType;" in live2d_show_block
-    assert "window.live2dManager.resumeRendering();" in interpage_source
+    assert "setAvatarRendering('live2d', true);" in interpage_source
     assert "function ensureLive2DRenderActive(reason" in interpage_source
     assert "ensureLive2DRenderActive('model-reload-live2d');" in interpage_source
     assert "function scheduleLive2DRenderActivation(reason" in interpage_source
@@ -2225,7 +2225,8 @@ def test_tutorial_lifecycle_modules_export_reusable_controllers():
     assert "CSS.escape(value)" in ensure_styles_block
     assert "`#${escapeCssId(this.buttonId)}`" in ensure_styles_block
     assert "${selector}:hover" in ensure_styles_block
-    assert "html[data-theme='dark'] ${selector}" in ensure_styles_block
+    # Colours come from the design tokens, so one rule serves both themes.
+    assert "var(--nk-surface-solid)" in ensure_styles_block
     assert "#neko-tutorial-skip-btn:hover" not in ensure_styles_block
 
     for expected in (

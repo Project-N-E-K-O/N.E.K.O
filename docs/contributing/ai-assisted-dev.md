@@ -27,6 +27,6 @@ Do not instruct an agent to read nonexistent `CLAUDE.md`, copy rules into untrac
 
 ## Prompt starter
 
-> Read `.agent/rules/neko-guide.md`. Then inspect `.agent/skills/` for a skill matching this task and follow it. Trace the current implementation and tests before editing. Use `uv run` for every Python command, update all eight locale files for i18n changes, preserve the system-prompt watermark, and validate only claims supported by the current repository.
+> Read `.agent/rules/neko-guide.md`. Then inspect `.agent/skills/` for a skill matching this task and follow it. Trace the current implementation and tests before editing. Use `uv run` for every Python command, update all eight locale files for i18n changes, and validate only claims supported by the current repository.
 
 AI-generated changes receive the same review as human-written changes. The author remains responsible for privacy, security, licensing, correctness, and test evidence.

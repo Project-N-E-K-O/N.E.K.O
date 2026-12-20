@@ -1901,7 +1901,9 @@ function readJsParts(directory, options = {}) {
         })
         .join('\n');
     if (options.contractView === false) return source;
+    // Match tests/static_app_parts.py for identifier-level assertions only.
     return source
+        .replace(/\brequireBinding\(\s*I\s*,\s*(['"])([A-Za-z_$][\w$]*)\1\s*\)/g, '$2')
         .replace(/\bI\.([A-Za-z_$][\w$]*)\s*=\s*async function\s+\1\s*\(/g, 'async function $1(')
         .replace(/\bI\.([A-Za-z_$][\w$]*)\s*=\s*function\s+\1\s*\(/g, 'function $1(')
         .replace(/^(\s*)I\.([A-Za-z_$][\w$]*)\s*=/gm, '$1var $2 =')

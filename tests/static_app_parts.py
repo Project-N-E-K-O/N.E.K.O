@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -309,6 +310,11 @@ def read_js_parts(
         # Parts share promoted bindings through a closure-captured `I` object.
         # Static contracts continue to assert the original identifier-level
         # behavior; runtime harnesses load the real files via add_js_parts().
+        source = re.sub(
+            r"""\brequireBinding\(\s*I\s*,\s*(['"])([A-Za-z_$][\w$]*)\1\s*\)""",
+            r"\2",
+            source,
+        )
         return source.replace("I.", "")
     return source
 

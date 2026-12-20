@@ -12,6 +12,7 @@
  * DOM-scraping and in-place marquee selection removed and replaced by a
  * modal-driven selection UX that consumes the React ChatMessage schema.
  */
+import { getShellInitScript } from '../runtime-registry';
 import type {
     ChatExport, ExportBlock, ExportChoice, ExportFormat, ExportMessage, ExportReaction, ExportRole,
     FileFormat, ImageFormat, ImageStyle, InlineExportOptions, InlinePreview, LinkBlock,
@@ -199,7 +200,7 @@ export function init(): void {
 
     function getCurrentExportAssetVersion() {
         try {
-            let script = document.currentScript as HTMLScriptElement | null | undefined;
+            let script: HTMLScriptElement | null | undefined = getShellInitScript();
             if (!script || !script.src) {
                 script = Array.from(document.querySelectorAll<HTMLScriptElement>('script[data-init-domain]')).find(function (node) {
                     return (node.getAttribute('data-init-domain') || '').split(',').some(function (name) {

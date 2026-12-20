@@ -6,7 +6,7 @@
 
 The agent server is an internal loopback service. It owns the NekoPower host (task brain, task agents, capability gateway), the task view shown in the HUD, the built-in keyboard-and-mouse and dual-track browser tools, and the embedded plugin service. The main server exposes the supported browser-facing subset under `/api/agent`; callers outside the local process group should use that proxy instead of these routes.
 
-The agent server also exchanges asynchronous session and task events with the main server over ZeroMQ. HTTP is therefore the control/query plane, while ZeroMQ is the event plane; the service does not use ZeroMQ *instead of* HTTP.
+Main and Agent use HTTP for control and queries and ZeroMQ for events in separate processes. In [merged mode](/architecture/three-servers), eligible requests go directly to the same ASGI routes and the event bridges deliver locally.
 
 ## HTTP endpoint inventory
 

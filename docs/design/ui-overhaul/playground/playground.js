@@ -342,7 +342,7 @@
         allowInterrupt: true, mergeMessagesEnabled: false, textGuardMaxLength: 300,
         focusCognitionEnabled: true, autoMemoryRecallEnabled: true, slopFilterEnabled: true, activityContextPromptEnabled: true,
         proactiveVisionEnabled: true, proactiveVisionInterval: 15, captureSelfUiMaskEnabled: true,
-        avatarReactionBubbleEnabled: true, mouseTrackingEnabled: true, live2dFullscreenTrackingEnabled: false,
+        avatarReactionBubbleEnabled: true, avatarBubbleTextEnabled: true, mouseTrackingEnabled: true, live2dFullscreenTrackingEnabled: false,
         lockedHoverFadeEnabled: true, modelClickShakeEnabled: true, renderQuality: 'medium', targetFrameRate: 60,
         autoCatEnabled: true, gravityCatEnabled: false, catAudioEnabled: true,
         speakerVolume: 100, speakerMuted: false, sfxVolume: 100, sfxMuted: false, spatialAudioEnabled: true,

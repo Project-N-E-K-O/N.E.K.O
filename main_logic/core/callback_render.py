@@ -31,6 +31,11 @@ from config.prompts.prompts_sys import (
     SYSTEM_NOTIFICATION_TASK_PASSIVE,
     SYSTEM_NOTIFICATION_EVENT_ACTIVE,
     SYSTEM_NOTIFICATION_EVENT_PASSIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_NO_TOOLS_ACTIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_OWN_TOOLS_ACTIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL,
     SOURCE_DESCRIPTORS,
     TASK_STATUS_PHRASES,
     TASK_ACTION_PHRASES,
@@ -40,6 +45,7 @@ from config.prompts.prompts_sys import (
     normalize_sys_prompt_locale,
 )
 
+from . import push_scope
 from ._shared import logger
 
 
@@ -355,6 +361,15 @@ def _plugin_callback_guidance(callbacks: list, lang: str) -> str:
     return ""
 
 
+# How a push turn is told about its tools (``push_scope.push_scope``).
+_PUSH_HEADERS = {
+    push_scope.OPEN: SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE,
+    push_scope.OWN_TOOLS: SYSTEM_NOTIFICATION_PLUGIN_OWN_TOOLS_ACTIVE,
+    push_scope.NO_TOOLS: SYSTEM_NOTIFICATION_PLUGIN_NO_TOOLS_ACTIVE,
+    push_scope.SPEECH_ONLY: SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE,
+}
+
+
 def _build_callback_instruction(
     callbacks,
     *,
@@ -364,6 +379,7 @@ def _build_callback_instruction(
     passive: bool = False,
     spoken: bool = False,
     include_plugin_guidance: bool = True,
+    tool_scope: str | None = None,
 ) -> str:
     """Render a list of agent_task_callbacks into the LLM injection string.
 
@@ -394,6 +410,14 @@ def _build_callback_instruction(
     |              | ("new msg, respond") | ("message")                 |
     +--------------+----------------------+-----------------------------+
 
+    ``tool_scope`` is the ``PushScope.kind`` of a turn that answers nothing but
+    these callbacks, None for any other. An active event a plugin pushed on its
+    own (``plugin_push``) then gets the header of that scope, and a speech-only
+    turn a closing line too. They steer tool use, so a
+    batch that rides along with the user's message must not set it: the limit
+    would hold back what the user asked for. Neither does a voice inject, which
+    stays in the provider's conversation and would limit later turns too.
+
     Unknown origin defaults to ``"event"`` + warning. Rationale: rather
     have the AI naturally react than fabricate "I completed a task".
 
@@ -415,6 +439,8 @@ def _build_callback_instruction(
 
     lang = normalize_sys_prompt_locale(lang)
 
+    speech_only = tool_scope == push_scope.SPEECH_ONLY and not passive
+
     grouped: "OrderedDict[tuple, list]" = OrderedDict()
     for cb in callbacks:
         # passive=True call = drain path; treat all as passive regardless
@@ -435,11 +461,12 @@ def _build_callback_instruction(
             cb.get("status") or "completed",
             cb.get("source_kind") or "unknown",
             (cb.get("source_name") or ""),
+            tool_scope is not None and cb.get("plugin_push") is True,
         )
         grouped.setdefault(key, []).append(cb)
 
     parts: list[str] = []
-    for (cb_passive, origin, status, _src_kind, _src_name), cbs in grouped.items():
+    for (cb_passive, origin, status, _src_kind, _src_name, plugin_push), cbs in grouped.items():
         source_text = _format_callback_source(cbs[0], lang)
         if origin == "task_result":
             if cb_passive:
@@ -464,7 +491,10 @@ def _build_callback_instruction(
             if cb_passive:
                 header = _loc(SYSTEM_NOTIFICATION_EVENT_PASSIVE, lang).format(source=source_text)
             else:
-                header = _loc(SYSTEM_NOTIFICATION_EVENT_ACTIVE, lang).format(
+                template = SYSTEM_NOTIFICATION_EVENT_ACTIVE
+                if plugin_push:
+                    template = _PUSH_HEADERS[tool_scope]
+                header = _loc(template, lang).format(
                     source=source_text,
                     name=lanlan_name,
                     master=master_name,
@@ -487,8 +517,13 @@ def _build_callback_instruction(
     if include_plugin_guidance:
         rendered = _plugin_callback_guidance(callbacks, lang) + rendered
     # Total input budget: many callbacks accumulating must not blow up the turn.
-    from utils.tokenize import truncate_to_tokens
+    from utils.tokenize import count_tokens, truncate_to_tokens
     from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
+    if speech_only:
+        # Last line of the request, so a long message cannot truncate it away.
+        tail = "\n" + _loc(SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL, lang)
+        budget = max(0, AGENT_CALLBACK_TOTAL_MAX_TOKENS - count_tokens(tail))
+        return truncate_to_tokens(rendered, budget) + tail
     return truncate_to_tokens(rendered, AGENT_CALLBACK_TOTAL_MAX_TOKENS)
 
 

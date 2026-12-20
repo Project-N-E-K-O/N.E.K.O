@@ -44,8 +44,13 @@ function run(pathname, order, {
     });
     const image = stub();
     const status = {textContent: ''};
+    const note = {textContent: ''};
+    const refresh = new EventTarget();
     const nodes = {
-        'chat-avatar-preview-popup': stub(),
+        'chat-avatar-preview-note': note,
+        chatAvatarPreviewRefreshButton: refresh,
+        chatAvatarPreviewCloseButton: new EventTarget(),
+        'chat-avatar-preview-popup': Object.assign(new EventTarget(), stub()),
         'chat-avatar-preview-image': image,
         'chat-avatar-preview-image-shell': stub(),
         'chat-avatar-preview-placeholder': stub(),
@@ -60,6 +65,7 @@ function run(pathname, order, {
         vrmModel: ipcBootstrap ? undefined : '/A.vrm',
         pngtuberManager: pngtuber && !ipcBootstrap ? {config: {idle_image: '/idle.png', talking_image: '/idle.png'}} : null,
         requestAnimationFrame(handler) { handler(); },
+        setTimeout(fn, delay) { timers.set(++nextTimer, {fn, delay}); return nextTimer; },
         addEventListener(type, handler) {
             if (!listeners.has(type)) listeners.set(type, []);
             listeners.get(type).push(handler);
@@ -87,7 +93,7 @@ function run(pathname, order, {
     }
     vm.runInNewContext(source, {
         window,
-        document: {getElementById: id => nodes[id] ?? null},
+        document: {getElementById: id => nodes[id] ?? null, addEventListener() {}},
         CustomEvent: class { constructor(type, {detail} = {}) { Object.assign(this, {type, detail}); } },
         setTimeout(fn, delay) { timers.set(++nextTimer, {fn, delay}); return nextTimer; },
         clearTimeout(id) { timers.delete(id); },
@@ -119,7 +125,7 @@ function run(pathname, order, {
     if (order === 'after init') window.appChatAvatar.setExternalAvatar(mirrored, modelType);
     if (autoload) window.dispatchEvent({type: 'vrm-model-loaded'});
     return {
-        image, status, writes, stored, network, seen, scopes, window, putOwner, timers, namedReads,
+        image, status, note, refresh, writes, stored, network, seen, scopes, window, putOwner, timers, namedReads,
         requestCount: () => requests,
         complete: (...args) => { assert.ok(releaseCapture); releaseCapture(...args); },
         fireCapture() {
@@ -182,6 +188,262 @@ test('canonical Pet window still publishes, and follower can still display the p
 });
 
 const tick = () => new Promise(setImmediate);
+
+// Use the actual refresh button and the channel's requestId contract. A normal
+// capture and the manual source request are different operations on desktop.
+for (const pathname of ['/chat', '/chat_full']) {
+    for (const [scenario, reply, expected] of [
+        ['oversized source', {error: true, reason: 'source-payload-too-large'}, 'chat.avatarPreviewCropSourceTooLarge'],
+        ['missing source', {dataUrl: captured}, 'chat.avatarPreviewCropSourceUnavailable'],
+        ['other capture error', {error: true, reason: 'capture-failed'}, 'chat.avatarPreviewCropSourceUnavailable'],
+    ]) {
+        test(pathname + ': manual crop preserves the current preview on ' + scenario, async () => {
+            const h = run(pathname, 'after init', {autoload: false, transport: 'ipc'});
+            const w = h.window, avatar = w.appChatAvatar;
+            const notices = [];
+            w.showStatusToast = message => notices.push(message);
+            w.safeT = key => key;
+
+            // Seed a window-local preview newer than the mirrored portrait.
+            const ordinary = avatar.showPopup(null, {forceRefresh: true});
+            assert.equal(h.requestCount(), 1);
+            const localPreview = 'data:image/png;base64,bG9jYWw=';
+            h.complete(localPreview);
+            await ordinary;
+            const previous = avatar.getCachedPreview();
+            const seen = h.seen.length;
+            assert.equal(previous.dataUrl, localPreview);
+
+            const channel = new EventTarget();
+            const requests = [];
+            channel.postMessage = message => requests.push(message);
+            w.appInterpage = {nekoBroadcastChannel: channel};
+            const deliver = requestId => channel.dispatchEvent(new MessageEvent('message', {
+                data: {action: 'avatar_capture_result', requestId, ...reply},
+            }));
+            h.refresh.dispatchEvent(new Event('click'));
+            assert.equal(requests.length, 1);
+            assert.equal(requests[0].action, 'request_avatar_capture');
+            assert.equal(requests[0].includeSourceDataUrl, true);
+            // Preload first pushes the uncorrelated startup portrait, then
+            // announces the same IPC reply to any waiting thumbnail request.
+            avatar.setExternalAvatar(captured, 'vrm');
+            h.complete(captured);
+            assert.equal(avatar.getCurrentAvatarDataUrl(), localPreview);
+            assert.equal(h.refresh.disabled, true);
+            deliver('unrelated');
+            await tick();
+            assert.equal(h.refresh.disabled, true);
+            assert.deepEqual(notices, []);
+            deliver(requests[0].requestId);
+            await tick();
+            assert.equal(h.requestCount(), 1, 'failed source request must not issue a thumbnail IPC');
+            assert.equal(h.refresh.disabled, false);
+            const rejectedStatus = h.status.textContent;
+            for (const thumbnail of [captured, mirrored]) {
+                avatar.setExternalAvatar(thumbnail, 'vrm');
+                h.complete(thumbnail);
+                await tick();
+                assert.equal(h.status.textContent, rejectedStatus);
+                assert.equal(h.note.textContent, expected);
+            }
+            assert.ok(notices.some(message => message.includes(expected)));
+            assert.equal(h.image.src, localPreview);
+            assert.equal(avatar.getCurrentAvatarDataUrl(), localPreview);
+            assert.deepEqual(avatar.getCachedPreview(), previous);
+            assert.equal(h.seen.length, seen);
+            assert.deepEqual(h.writes, []);
+            assert.deepEqual(h.network, []);
+        });
+    }
+
+    test(pathname + ': manual feedback belongs only to this popup, character and request', async () => {
+        const h = run(pathname, 'after init', {autoload: false, transport: 'ipc'});
+        const peer = run(pathname === '/chat' ? '/chat_full' : '/chat', 'no IPC', {autoload: false, transport: 'ipc'});
+        const avatar = h.window.appChatAvatar;
+        h.window.safeT = key => key;
+        const channel = new EventTarget();
+        const requests = [];
+        channel.postMessage = message => requests.push(message);
+        h.window.appInterpage = {nekoBroadcastChannel: channel};
+        const reject = (requestId, reason) => channel.dispatchEvent(new MessageEvent('message', {
+            data: {action: 'avatar_capture_result', requestId, error: true, reason},
+        }));
+
+        for (const reason of ['source-payload-too-large', 'capture-failed']) {
+            h.refresh.dispatchEvent(new Event('click'));
+            const current = requests.at(-1);
+            assert.equal(current.includeSourceDataUrl, true);
+            if (requests.length > 1) {
+                assert.notEqual(current.requestId, requests[0].requestId);
+                reject(requests[0].requestId, 'source-payload-too-large');
+                await tick();
+                assert.equal(h.refresh.disabled, true);
+            }
+            reject(current.requestId, reason);
+            await tick();
+            avatar.setExternalAvatar(captured, 'vrm');
+            h.complete(captured);
+            assert.equal(h.note.textContent, reason === 'source-payload-too-large'
+                ? 'chat.avatarPreviewCropSourceTooLarge' : 'chat.avatarPreviewCropSourceUnavailable');
+            assert.equal(avatar.getCachedPreview().dataUrl, mirrored);
+            assert.equal(avatar.getExternalAvatar().dataUrl, mirrored);
+        }
+        assert.equal(requests.length, 2);
+        assert.equal(h.requestCount(), 0);
+        peer.window.appChatAvatar.setExternalAvatar(captured, 'vrm');
+        assert.equal(peer.window.appChatAvatar.getCurrentAvatarDataUrl(), captured);
+
+        await avatar.onCharacterScopeCommitted('A', 83);
+        const scope = h.scopes.at(-1);
+        avatar.setScopedExternalAvatar(owner, 'vrm', {...scope, revision: 82});
+        assert.equal(avatar.getCurrentAvatarDataUrl(), mirrored);
+        avatar.setScopedExternalAvatar(owner, 'vrm', scope);
+        assert.equal(avatar.getCurrentAvatarDataUrl(), owner);
+        assert.equal(h.note.textContent, 'chat.avatarPreviewCropSourceUnavailable');
+
+        avatar.hidePopup();
+        avatar.setExternalAvatar(captured, 'vrm');
+        assert.equal(avatar.getCurrentAvatarDataUrl(), captured);
+        await avatar.showPopup();
+        assert.equal(h.image.src, captured);
+        assert.equal(h.note.textContent, 'chat.avatarPreviewCachedHint');
+
+        h.refresh.dispatchEvent(new Event('click'));
+        reject(requests.at(-1).requestId, 'source-payload-too-large');
+        await tick();
+        h.window.lanlan_config = {lanlan_name: 'B', model_type: 'vrm', switch_revision: 84};
+        avatar.setExternalAvatar(owner, 'vrm');
+        assert.equal(h.image.src, owner);
+        assert.equal(avatar.getCachedPreview().dataUrl, owner);
+        assert.equal(h.note.textContent, 'chat.avatarPreviewReadyHint');
+        assert.deepEqual(h.writes, []);
+    });
+
+    for (const hasStartupReply of [true, false]) {
+        test(pathname + ': cold startup ' + (hasStartupReply ? 'fills a missing preview without erasing the crop error'
+            : 'resumes after the manual popup closes'), async () => {
+            const h = run(pathname, 'no IPC', {autoload: false, transport: 'ipc', cold: true});
+            h.window.safeT = key => key;
+            const channel = new EventTarget();
+            channel.postMessage = ({requestId}) => channel.dispatchEvent(new MessageEvent('message', {
+                data: {action: 'avatar_capture_result', requestId, error: true, reason: 'source-payload-too-large'},
+            }));
+            h.window.appInterpage = {nekoBroadcastChannel: channel};
+            h.refresh.dispatchEvent(new Event('click'));
+            await tick();
+            const rejectedStatus = h.status.textContent;
+            const entry = [...h.timers].find(([, timer]) => timer.delay === 180);
+            assert.ok(entry);
+            h.timers.delete(entry[0]);
+            entry[1].fn();
+            assert.equal(h.requestCount(), 0);
+            const avatar = h.window.appChatAvatar;
+            let retry;
+            if (hasStartupReply) {
+                avatar.setExternalAvatar(captured, 'vrm');
+                h.complete(captured);
+                await tick();
+                assert.equal(avatar.getCachedPreview().dataUrl, captured);
+                assert.equal(h.image.src, captured);
+                assert.equal(h.note.textContent, 'chat.avatarPreviewCropSourceTooLarge');
+                assert.equal(h.status.textContent, rejectedStatus);
+                assert.equal(h.refresh.disabled, false);
+                retry = avatar.showPopup(null, {forceRefresh: true});
+            } else {
+                avatar.hidePopup();
+                h.fireCapture();
+            }
+            assert.equal(h.requestCount(), 1);
+            avatar.setExternalAvatar(owner, 'vrm');
+            h.complete(owner);
+            await retry;
+            await tick();
+            assert.equal(avatar.getCachedPreview().dataUrl, owner);
+            assert.equal(h.note.textContent, 'chat.avatarPreviewReadyHint');
+            assert.equal(h.refresh.disabled, false);
+            assert.deepEqual(h.writes, []);
+        });
+    }
+
+    test(pathname + ': a failed manual crop send immediately frees the listener and refresh button', async () => {
+        for (const failure of ['refused', 'thrown']) {
+            const h = run(pathname, 'after init', {autoload: false, transport: 'ipc'});
+            const channel = new EventTarget();
+            let requestId;
+            channel.postMessage = message => {
+                requestId = message.requestId;
+                if (failure === 'thrown') throw Error('closed');
+                return {ok: false, reason: 'bus-destroyed'};
+            };
+            h.window.appInterpage = {nekoBroadcastChannel: channel};
+            h.refresh.dispatchEvent(new Event('click'));
+            await tick();
+            assert.ok(requestId);
+            assert.equal(h.refresh.disabled, false);
+            assert.equal(h.requestCount(), 0);
+            assert.equal(require('node:events').getEventListeners(channel, 'message').length, 0);
+            assert.equal([...h.timers.values()].some(timer => timer.delay === 15000), false);
+            channel.dispatchEvent(new MessageEvent('message', {
+                data: {action: 'avatar_capture_result', requestId, dataUrl: captured},
+            }));
+            await tick();
+            assert.equal(h.image.src, mirrored);
+        }
+    });
+
+    test(pathname + ': oversized crop never replaces a saved custom avatar or its underlying model preview', async () => {
+        const h = run(pathname, 'after init', {autoload: false, transport: 'ipc'});
+        const w = h.window, avatar = w.appChatAvatar;
+        const custom = 'data:image/png;base64,Y3VzdG9t';
+        w.appChatAvatarState = {getDataUrl: () => custom, refresh: async () => {}};
+        const notices = [];
+        w.showStatusToast = message => notices.push(message);
+        const channel = new EventTarget();
+        channel.postMessage = ({requestId}) => channel.dispatchEvent(new MessageEvent('message', {
+            data: {action: 'avatar_capture_result', requestId, error: true, reason: 'source-payload-too-large'},
+        }));
+        w.appInterpage = {nekoBroadcastChannel: channel};
+        avatar.refreshDisplayedAvatar();
+        const previous = avatar.getCachedPreview();
+        h.refresh.dispatchEvent(new Event('click'));
+        await tick();
+        assert.equal(h.requestCount(), 0);
+        assert.equal(avatar.getCurrentAvatarDataUrl(), custom);
+        assert.equal(h.image.src, custom);
+        assert.deepEqual(avatar.getCachedPreview(), previous);
+        assert.equal(h.note.hidden, true);
+        assert.match(notices[0], /原图过大/);
+        assert.deepEqual(h.writes, []);
+        assert.deepEqual(h.network, []);
+    });
+
+    test(pathname + ': old IPC-only shell labels a thumbnail when manual cropping is unavailable', async () => {
+        const h = run(pathname, 'after init', {autoload: false, transport: 'ipc'});
+        h.window.safeT = key => key;
+        h.refresh.dispatchEvent(new Event('click'));
+        await tick();
+        assert.equal(h.requestCount(), 1);
+        h.complete(captured);
+        await tick();
+        assert.equal(h.image.src, captured);
+        assert.equal(h.note.textContent, 'chat.avatarPreviewCropSourceUnavailable');
+        assert.equal(h.refresh.disabled, false);
+
+        // With no source channel, both in-flight replies are plain thumbnails.
+        // Keep displaying them, without claiming a crop was possible.
+        h.window.appChatAvatar.setExternalAvatar(owner, 'vrm');
+        h.complete(owner);
+        await tick();
+        assert.equal(h.image.src, owner);
+        assert.equal(h.note.textContent, 'chat.avatarPreviewCropSourceUnavailable');
+        h.window.appChatAvatar.hidePopup();
+        h.window.appChatAvatar.setExternalAvatar(mirrored, 'vrm');
+        assert.equal(h.image.src, mirrored);
+        assert.equal(h.note.textContent, 'chat.avatarPreviewReadyHint');
+        assert.deepEqual(h.writes, []);
+    });
+}
 for (const pathname of ['/chat', '/chat_full']) {
     for (const phase of ['queued', 'in-flight']) {
         test(pathname + ': ' + phase + ' cold capture may display but must not store its result', async () => {

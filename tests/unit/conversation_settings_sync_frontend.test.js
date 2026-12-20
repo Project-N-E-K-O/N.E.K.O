@@ -668,18 +668,23 @@ test('avatar-ui-popup-config re-syncs open settings popup controls on hydrated e
   assert.equal(checkboxes['#live2d-merge-messages'].checked, false);
 });
 
-function createI18nEnv({ isEditorPage = false, changeImpl } = {}) {
+function createI18nEnv({ isEditorPage = false, changeImpl, initImpl, observeTimer, serverPreferences = {}, configureWindow } = {}) {
   const store = new Map();
   const listeners = new Map();
   const i18nEvents = new Map();
   const startedLoads = [];
   const committedLoads = [];
+  const events = [];
 
   const mockI18next = {
     language: 'zh-CN',
     isInitialized: true,
     use() { return this; },
-    init(_opts, cb) { cb(null, (k) => k); },
+    init(options, cb) {
+      this.language = options.lng;
+      if (initImpl) initImpl(options, cb);
+      else cb(null, (k) => k);
+    },
     hasResourceBundle() { return true; },
     getResourceBundle() { return {}; },
     t(k) { return k; },
@@ -706,10 +711,15 @@ function createI18nEnv({ isEditorPage = false, changeImpl } = {}) {
 
   const sandbox = {
     console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
-    CustomEvent: class { constructor(type) { this.type = type; } },
+    CustomEvent: class extends Event {
+      constructor(type, options = {}) { super(type, options); this.detail = options.detail; }
+    },
+    AbortSignal,
+    URLSearchParams,
     HTMLImageElement: class {},
     MutationObserver: class { observe() {} disconnect() {} },
     setTimeout(fn, ms) {
+      observeTimer?.(fn, ms);
       const t = setTimeout(fn, ms);
       if (t && typeof t.unref === 'function') t.unref();
       return t;
@@ -721,7 +731,7 @@ function createI18nEnv({ isEditorPage = false, changeImpl } = {}) {
       removeItem(k) { store.delete(k); },
     },
     navigator: { language: 'zh-CN' },
-    fetch: () => Promise.resolve({ ok: true, json: async () => ({}) }),
+    fetch: () => Promise.resolve({ ok: true, json: async () => serverPreferences }),
     i18next: mockI18next,
     i18nextHttpBackend: {},
     i18nextBrowserLanguageDetector: {},
@@ -746,13 +756,243 @@ function createI18nEnv({ isEditorPage = false, changeImpl } = {}) {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type).add(fn);
     },
-    removeEventListener() {},
-    dispatchEvent() { return true; },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    dispatchEvent(event) {
+      events.push(event);
+      for (const handler of (listeners.get(event.type) || [])) handler(event);
+      return !event.defaultPrevented;
+    },
   };
+  configureWindow?.(sandbox.window, sandbox.CustomEvent);
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(I18N_PATH, 'utf8'), sandbox);
-  return { sandbox, mockI18next, store, listeners, startedLoads, committedLoads };
+  const dispatchLanguage = (detail, cancelable = true) => sandbox.window.dispatchEvent(
+    new sandbox.CustomEvent('neko:interface-language', { detail, cancelable }),
+  );
+  const send = (language, characterName) => dispatchLanguage(JSON.stringify({ language, characterName }));
+  return { sandbox, mockI18next, store, listeners, startedLoads, committedLoads, events, dispatchLanguage, send };
 }
+
+const flushI18n = () => new Promise(resolve => setImmediate(resolve));
+
+function languagePage({ opener = null, bridge = false, url = '/chat', ...options } = {}) {
+  return createI18nEnv({
+    ...options,
+    configureWindow(win, CustomEvent) {
+      win.location = new URL(url, 'https://desktop.invalid');
+      win.CustomEvent = CustomEvent;
+      win.top = win;
+      win.opener = opener;
+      if (bridge) win.addEventListener('neko:has-interface-language-bridge', event => event.preventDefault());
+    },
+  });
+}
+
+test('a desktop opener relays only the newest interface language to its unbridged game', async () => {
+  let finish;
+  const chat = languagePage({ bridge: true, url: '/chat_full' });
+  const game = languagePage({
+    opener: chat.sandbox.window, url: '/watch_together',
+    initImpl(_opts, done) { finish = () => done(null); },
+    serverPreferences: { uiLanguage: 'en' },
+  });
+  await flushI18n();
+  assert.equal(chat.send('ja', 'Parent only'), false);
+  assert.equal(chat.send('zh-TW', 'Parent only'), false);
+  assert.equal(chat.send('zh-TW', 'Parent only'), false);
+  assert.deepEqual(game.startedLoads, []);
+  finish();
+  await flushI18n();
+  assert.deepEqual(game.committedLoads, ['zh-TW']);
+  assert.equal(game.sandbox.window.getExplicitConversationLanguagePreference('Parent only'), '');
+  assert.deepEqual(chat.events.filter(e => e.type === 'neko:opener-interface-language').map(e => e.detail),
+    ['ja', 'zh-TW', 'zh-TW']);
+  assert.equal(game.events.some(e => e.type === 'neko:opener-interface-language'), false);
+
+  chat.send('zh-TW');
+  chat.send('es');
+  chat.send('es');
+  await flushI18n();
+  assert.deepEqual(game.committedLoads, ['zh-TW', 'es']);
+  await chat.sandbox.window.changeLanguage('ko');
+  assert.deepEqual(game.committedLoads, ['zh-TW', 'es'], 'local language edits never relay');
+});
+
+test('ordinary web, cross-origin, feed and directly bridged children never subscribe to the opener', async () => {
+  const owner = languagePage({ bridge: true });
+  const browser = languagePage();
+  const feed = languagePage({ bridge: true, url: '/feed/friends' });
+  const pages = [
+    languagePage({ opener: browser.sandbox.window }),
+    languagePage({ opener: owner.sandbox.window, url: 'https://other.invalid/game' }),
+    languagePage({ opener: owner.sandbox.window, url: '/feed' }),
+    languagePage({ opener: feed.sandbox.window }),
+    languagePage({ opener: owner.sandbox.window, bridge: true }),
+    languagePage({ opener: { get top() { throw new Error('cross-origin'); } } }),
+  ];
+  await flushI18n();
+  for (const env of [owner, browser, feed]) assert.equal(env.listeners.has('neko:opener-interface-language'), false);
+  owner.send('pt');
+  browser.send('pt');
+  assert.equal(feed.send('pt'), true);
+  await flushI18n();
+  for (const page of pages) assert.deepEqual(page.startedLoads, []);
+});
+
+test('the game detaches on pagehide, rebinds once and rejects a changed opener or invalid detail', async () => {
+  const owner = languagePage({ bridge: true });
+  const win = owner.sandbox.window;
+  const game = languagePage({ opener: win, url: '/soccer_demo' });
+  await flushI18n();
+  const listeners = owner.listeners.get('neko:opener-interface-language');
+  assert.equal(listeners.size, 1);
+  game.sandbox.window.dispatchEvent(new Event('pagehide'));
+  assert.equal(listeners.size, 0);
+  owner.send('ru');
+  game.sandbox.window.dispatchEvent(new Event('pageshow'));
+  game.sandbox.window.dispatchEvent(new Event('pageshow'));
+  assert.equal(listeners.size, 1);
+  for (const detail of ['unsupported', { language: 'pt', characterName: 'Other' }]) {
+    win.dispatchEvent(new win.CustomEvent('neko:opener-interface-language', { detail }));
+  }
+  owner.send('ko');
+  await flushI18n();
+  assert.deepEqual(game.committedLoads, ['ko']);
+  win.location = new URL('https://other.invalid/');
+  owner.send('ja');
+  await flushI18n();
+  assert.deepEqual(game.committedLoads, ['ko']);
+});
+
+test('desktop interface events acknowledge only supported JSON and update just the named conversation', async () => {
+  const env = createI18nEnv();
+  const win = env.sandbox.window;
+  win.lanlan_config = { lanlan_name: 'Current' };
+  env.store.set('userLanguage', 'en');
+  env.store.set('subtitleEnabled', 'true');
+  await flushI18n();
+  for (const detail of [
+    null, { language: 'ko' }, '{', 'null', '[]', '{}',
+    '{"language":"en-US"}', '{"language":"ja","characterName":7}',
+    '{"language":"ja","handler":"other"}', '{"language":"xx"}',
+  ]) {
+    assert.equal(env.dispatchLanguage(detail), true);
+  }
+  assert.equal(env.dispatchLanguage('{"language":"ja"}', false), true);
+  assert.deepEqual(env.startedLoads, []);
+  assert.equal(env.store.has('i18nextLng'), false);
+
+  const name = 'Other / 猫';
+  assert.equal(env.send('ja', name), false, 'synchronous acknowledgement suppresses preload fallback');
+  assert.equal(win.getExplicitConversationLanguagePreference(name), 'ja');
+  const changed = env.events.filter(event => event.type === 'neko:conversation-language-changed');
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0].detail.character_name, name);
+  assert.equal(changed[0].detail.source, 'interface-language');
+  await flushI18n();
+  assert.deepEqual(env.committedLoads, ['ja']);
+  assert.equal(env.sandbox.document.documentElement.lang, 'ja');
+  for (const language of ['zh-CN', 'zh-TW', 'en', 'ko', 'ru', 'es', 'pt']) {
+    assert.equal(env.send(language, null), false);
+    await flushI18n();
+  }
+  assert.equal(win.getExplicitConversationLanguagePreference('Current'), '');
+  assert.equal(win.getExplicitConversationLanguagePreference(name), 'ja');
+  assert.equal(env.store.get('i18nextLng'), 'pt');
+  assert.equal(env.store.get('userLanguage'), 'en');
+  assert.equal(env.store.get('subtitleEnabled'), 'true');
+});
+
+test('a selection during startup supersedes old server preferences and waits for resources once', async () => {
+  let finish;
+  const env = createI18nEnv({
+    serverPreferences: { uiLanguage: 'ja' },
+    initImpl(options, cb) { finish = () => cb(null); },
+  });
+  assert.equal(env.send('en', 'First'), false);
+  assert.equal(env.send('ko', 'Second'), false);
+  await flushI18n();
+  assert.equal(env.mockI18next.language, 'ko');
+  assert.equal(env.send('es'), false);
+  assert.equal(env.send('pt'), false);
+  assert.deepEqual(env.startedLoads, []);
+  assert.equal(env.events.some(event => event.type === 'localechange'), false);
+  finish();
+  await flushI18n();
+  assert.deepEqual(env.committedLoads, ['pt']);
+  assert.equal(env.store.get('i18nextLng'), 'pt');
+  assert.equal(env.store.get('nekoConversationLanguage:First'), 'en');
+  assert.equal(env.store.get('nekoConversationLanguage:Second'), 'ko');
+  assert.equal(env.events.filter(event => event.type === 'localechange').length, 1);
+});
+
+test('desktop and manual language requests share one queue, including rejection and manual supersession', async () => {
+  let release;
+  const env = createI18nEnv({ changeImpl: async (language) => {
+    if (language === 'ja') {
+      await new Promise(resolve => { release = resolve; });
+      throw new Error('resource load failed');
+    }
+  } });
+  await flushI18n();
+  const win = env.sandbox.window;
+  assert.equal(env.send('ja'), false);
+  assert.equal(env.send('ko'), false);
+  const manual = win.changeLanguage('es');
+  assert.deepEqual(env.startedLoads, ['ja']);
+  release();
+  await manual;
+  assert.deepEqual(env.startedLoads, ['ja', 'es']);
+  assert.deepEqual(env.committedLoads, ['es']);
+  assert.equal(env.store.get('i18nextLng'), 'es');
+  env.sandbox.localStorage.setItem = () => { throw new Error('storage disabled'); };
+  assert.equal(env.send('ru', 'Other'), false);
+  await flushI18n();
+  assert.equal(win.getExplicitConversationLanguagePreference('Other'), 'ru');
+  assert.equal(env.sandbox.document.documentElement.lang, 'ru');
+});
+
+test('a slow language swap cannot suppress the normal startup deadline or discard the working bundle', async () => {
+  let finish, release, deadline;
+  const env = createI18nEnv({
+    initImpl(options, cb) { finish = () => cb(null); },
+    observeTimer(fn, ms) { if (ms === 30000) deadline = fn; },
+    changeImpl: () => new Promise(resolve => { release = resolve; }),
+  });
+  await flushI18n();
+  assert.equal(env.send('ja'), false);
+  finish();
+  assert.equal(env.events.filter(event => event.type === 'localechange').length, 0);
+  deadline();
+  assert.equal(env.events.filter(event => event.type === 'localechange').length, 1);
+  assert.equal(env.sandbox.window.i18n, env.mockI18next);
+  release();
+  await flushI18n();
+  assert.equal(env.mockI18next.language, 'ja');
+  assert.equal(env.events.filter(event => event.type === 'localechange').length, 2);
+});
+
+test('desktop updates remain observable after failed initialization and rejected startup changes', async () => {
+  const fallback = createI18nEnv({ initImpl(options, cb) { cb(new Error('unavailable')); } });
+  await flushI18n();
+  assert.equal(fallback.send('zh-TW'), false);
+  assert.equal(fallback.sandbox.window.i18n.language, 'zh-TW');
+  assert.equal(fallback.events.at(-1).type, 'localechange');
+  assert.equal(fallback.events.at(-1).detail.source, 'interface-language');
+  assert.deepEqual(fallback.startedLoads, []);
+
+  let finish;
+  const pending = createI18nEnv({
+    initImpl(options, cb) { finish = () => cb(null); },
+    changeImpl: async () => { throw new Error('resource load failed'); },
+  });
+  await flushI18n();
+  assert.equal(pending.send('ru'), false);
+  finish();
+  await flushI18n();
+  assert.equal(pending.events.filter(event => event.type === 'localechange').length, 1);
+  assert.deepEqual(pending.committedLoads, []);
+});
 
 test('i18n-i18next serializes overlapping changeLanguage calls so latest requested language always wins once', async () => {
   let releaseFirstLoad = null;

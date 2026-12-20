@@ -420,6 +420,18 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
     return rendered
 
 
+async def _turn_check_text(value: str, budget: int) -> str:
+    from utils.tokenize import atruncate_to_tokens, truncate_to_tokens
+
+    text = " ".join(str(value or "").split())
+    # The ACK has only been scheduled at this point. Encoding a long paste
+    # synchronously can stall that ACK and every other role on the loop.
+    # Length selects the executor only. Both paths apply the same token cap.
+    if len(text) > budget:
+        return await atruncate_to_tokens(text, budget)
+    return truncate_to_tokens(text, budget)
+
+
 class _CancelNotTaken(RuntimeError):
     """The plugin server did not take the cancel of every run of a stopped commission (the next stop asks again)."""
 
@@ -2584,11 +2596,14 @@ class TaskBrain:
         settings_write_generation: int | None = None,
         user_turn_serial: int | None = None,
         builtin_toolkit: bool = True,
+        before_text: str = "",
     ) -> TurnCheck:
         """Check a finished turn in which she called no task tool.
 
         ``external_intent`` is the score the input-time model gave the user's
-        sentence, or None when there is none. See the module docstring.
+        sentence, or None when there is none. ``before_text`` is what she had
+        said before that sentence, which may be a mere "go ahead" to it. See
+        the module docstring.
         """
         from config.nekopower_settings import (
             SELF_SETTINGS_TURN_CHECK_TTL_SECONDS,
@@ -2597,7 +2612,6 @@ class TaskBrain:
             TURN_CHECK_STATUS_ANSWER_SECONDS,
             TURN_CHECK_USER_TEXT_MAX_TOKENS,
         )
-        from utils.tokenize import truncate_to_tokens
         from utils.turn_check import (
             looks_like_builtin_request,
             looks_like_settings_request,
@@ -2613,8 +2627,12 @@ class TaskBrain:
             return TurnCheck("skipped", skipped="disabled")
         # As of the turn that is being checked; see the "promised" verdict below.
         generation = self._dispatch_generation
-        user_text = truncate_to_tokens(" ".join(str(user_text or "").split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
-        reply_text = truncate_to_tokens(" ".join(str(reply_text or "").split()), TURN_CHECK_REPLY_MAX_TOKENS)
+        user_text = await _turn_check_text(user_text, TURN_CHECK_USER_TEXT_MAX_TOKENS)
+        reply_text = await _turn_check_text(reply_text, TURN_CHECK_REPLY_MAX_TOKENS)
+        # Long inputs yield before the first lookup. The host may have
+        # closed its ledger or been disabled while the tokenizer ran.
+        if not self._is_enabled():
+            return TurnCheck("skipped", skipped="disabled")
         if not user_text or not reply_text:
             return TurnCheck("skipped", skipped="empty")
         request = await self._request(user_text, "", lanlan_name, lang)
@@ -2638,7 +2656,7 @@ class TaskBrain:
         if has_external_cap and not external_gate_passed and not settings_candidate and not builtin_candidate:
             return TurnCheck("skipped", skipped="gate")
 
-        verdict = await self._decision.judge_turn(user_text, reply_text, lang)
+        verdict = await self._decision.judge_turn(user_text, reply_text, lang, before_text=before_text)
         if verdict.kind == "none":
             return TurnCheck("none", task="", model_calls=verdict.model_calls, scope="", raw_scope="")
 

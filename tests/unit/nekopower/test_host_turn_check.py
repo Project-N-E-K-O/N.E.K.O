@@ -725,6 +725,55 @@ async def test_what_she_is_told_is_in_the_sessions_language(server, hosts, tmp_p
     assert text == TURN_CHECK_TEXTS[lang]["can_do"].format(task="weather tomorrow")
 
 
+@pytest.mark.parametrize("action", ["disable", "close"])
+async def test_shutdown_during_long_turn_clipping_stops_before_lookup(server, hosts, tmp_path, monkeypatch, action):
+    from unittest.mock import AsyncMock
+
+    from utils import tokenize
+
+    enabled = True
+    llm = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, llm, enabled=lambda: enabled)
+    lookup = AsyncMock(wraps=host.brain._request)
+    monkeypatch.setattr(host.brain, "_request", lookup)
+
+    async def stop_while_clipping(*_):
+        nonlocal enabled
+        if action == "close":
+            await host.brain.close()
+        else:
+            enabled = False
+        return "天气"
+
+    monkeypatch.setattr(tokenize, "atruncate_to_tokens", stop_while_clipping)
+    result = await _check(host, "天气" * 1024, "好的，我去查", external_intent=0.8)
+    lookup.assert_not_awaited()
+    assert result.skipped == "disabled" and not llm.calls
+
+
+async def test_long_turn_tokenization_keeps_the_receipt_loop_available(server, hosts, tmp_path, monkeypatch):
+    import threading
+
+    from utils import tokenize
+
+    _weather(server)
+    llm = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, llm)
+    long = "天气 " + " ".join(f"词{n}" for n in range(3000))
+    owner = threading.get_ident()
+    off_loop = []
+    truncate = tokenize.truncate_to_tokens
+
+    def observe(text, *args, **kwargs):
+        if text == long:
+            off_loop.append(threading.get_ident() != owner)
+        return truncate(text, *args, **kwargs)
+
+    monkeypatch.setattr(tokenize, "truncate_to_tokens", observe)
+    await _check(host, long, long, external_intent=0.8)
+    assert off_loop == [True, True]
+
+
 async def test_both_sentences_are_capped_in_tokens_before_the_model_sees_them(server, hosts, tmp_path):
     from config.nekopower_settings import TURN_CHECK_REPLY_MAX_TOKENS, TURN_CHECK_USER_TEXT_MAX_TOKENS
     from utils.tokenize import count_tokens

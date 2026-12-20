@@ -552,7 +552,8 @@ test('chat window adapter is exported from a standalone module and re-exported b
     assert.match(adapterSource, /root\.TutorialChatWindowAdapter = api/);
     assert.match(adapterSource, /function createReactChatTutorialHostAdapter\(options\)/);
     assert.match(adapterSource, /function createChatWindowAdapter\(options\)/);
-    assert.match(adapterSource, /rotateExternalizedChatCompactToolWheel/);
+    assert.match(adapterSource, /setExternalizedChatCompactToolFanOpen/);
+    assert.doesNotMatch(adapterSource, /CompactToolWheel/);
     assert.match(commonSource, /require\('\.\.\/core\/chat-window-adapter\.js'\)/);
     assert.match(commonSource, /tutorialChatWindowAdapterApi\.createReactChatTutorialHostAdapter\(options\)/);
     assert.match(commonSource, /tutorialChatWindowAdapterApi\.createChatWindowAdapter\(options\)/);
@@ -813,12 +814,6 @@ test('target geometry registry and chat window adapter expose phase two boundari
             },
             setCompactHistoryOpen(open, reason) {
                 hostCalls.push(['history', open, reason]);
-            },
-            rotateCompactToolWheel(direction, stepCount, reason) {
-                hostCalls.push(['rotate', direction, stepCount, reason]);
-            },
-            setCompactToolWheelIndex(index, reason) {
-                hostCalls.push(['wheelIndex', index, reason]);
             }
         }
     });
@@ -837,16 +832,14 @@ test('target geometry registry and chat window adapter expose phase two boundari
     assert.equal(localAdapter.setAvatarToolMenuOpen(true, 'phase2-local'), true);
     assert.equal(localAdapter.setCompactToolFanOpen(true, 'phase2-local'), true);
     assert.equal(localAdapter.setCompactHistoryOpen(true, 'phase2-local'), true);
-    assert.equal(localAdapter.rotateCompactToolWheel(-1, 2, 'phase2-local'), true);
-    assert.equal(localAdapter.setCompactToolWheelIndex(3, 'phase2-local'), true);
+    assert.equal(localAdapter.rotateCompactToolWheel, undefined);
+    assert.equal(localAdapter.setCompactToolWheelIndex, undefined);
     assert.deepEqual(hostCalls, [
         ['lockInput', true, 'phase2-local'],
         ['buttons', true, 'phase2-local'],
         ['avatarMenu', true, 'phase2-local'],
         ['toolFan', true, 'phase2-local'],
-        ['history', true, 'phase2-local'],
-        ['rotate', -1, 2, 'phase2-local'],
-        ['wheelIndex', 3, 'phase2-local']
+        ['history', true, 'phase2-local']
     ]);
 
     const externalCalls = [];
@@ -874,12 +867,6 @@ test('target geometry registry and chat window adapter expose phase two boundari
             },
             setExternalizedChatCompactHistoryOpen(open, reason) {
                 externalCalls.push(['history', open, reason]);
-            },
-            rotateExternalizedChatCompactToolWheel(direction, stepCount, reason) {
-                externalCalls.push(['rotate', direction, stepCount, reason]);
-            },
-            setExternalizedChatCompactToolWheelIndex(index, reason) {
-                externalCalls.push(['wheelIndex', index, reason]);
             }
         },
         beforeExternalizedSpotlight(kind) {
@@ -894,8 +881,8 @@ test('target geometry registry and chat window adapter expose phase two boundari
     assert.equal(externalAdapter.setAvatarToolMenuOpen(true, 'phase2-test'), true);
     assert.equal(externalAdapter.setCompactToolFanOpen(true, 'phase2-test'), true);
     assert.equal(externalAdapter.setCompactHistoryOpen(true, 'phase2-test'), true);
-    assert.equal(externalAdapter.rotateCompactToolWheel(1, 2, 'phase2-test'), true);
-    assert.equal(externalAdapter.setCompactToolWheelIndex(4, 'phase2-test'), true);
+    assert.equal(externalAdapter.rotateCompactToolWheel, undefined);
+    assert.equal(externalAdapter.setCompactToolWheelIndex, undefined);
     assert.deepEqual(externalCalls, [
         ['beforeSpotlight', 'capsule-input'],
         ['spotlight', 'capsule-input'],
@@ -904,9 +891,7 @@ test('target geometry registry and chat window adapter expose phase two boundari
         ['buttons', true],
         ['avatarMenu', true, 'phase2-test'],
         ['toolFan', true, 'phase2-test'],
-        ['history', true, 'phase2-test'],
-        ['rotate', 1, 2, 'phase2-test'],
-        ['wheelIndex', 4, 'phase2-test']
+        ['history', true, 'phase2-test']
     ]);
 
     const hookErrorCalls = [];
@@ -2216,7 +2201,7 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /async runOpenScreenPopup\(primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runOpenMicPopup\(primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runOpenCompactHistoryDuringNarration\(scene,\s*narrationStartedAt\) \{/);
-    assert.match(operationRegistryBlock, /async runOpenCompactToolFan\(primaryTarget\) \{/);
+    assert.match(operationRegistryBlock, /async runOpenCompactToolDrawer\(primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runOpenAvatarToolMenu\(scene,\s*primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runShowAvatarToolsThenHideAfterNarration\(scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise\) \{/);
     assert.match(operationRegistryBlock, /async runToggleAvatarToolAfterNarration\(scene,\s*narrationStartedAt\) \{/);
@@ -2286,7 +2271,7 @@ test('day2 Galgame guide moves straight to the drawer tool and holds the target 
     assert.match(day2EntryBlock, /cursorTarget:\s*'chat-galgame'/);
     assert.match(day2EntryBlock, /cursorAction:\s*'move'/);
     assert.doesNotMatch(day2EntryBlock, /operation:/);
-    assert.match(prepareBlock, /scene\.target === 'chat-galgame' \|\| scene\.cursorTarget === 'chat-galgame'[\s\S]*this\.setCompactToolFanOpen\(true, 'avatar-floating-guide-prepare-galgame'\)/);
+    assert.match(prepareBlock, /scene\.target === 'chat-galgame' \|\| scene\.cursorTarget === 'chat-galgame'[\s\S]*this\.setCompactToolDrawerOpen\(true, 'avatar-floating-guide-prepare-galgame'\)/);
 
     assert.doesNotMatch(externalizedSetCursorBlock, /isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(externalizedSetCursorBlock, /cancelYuiGuideChatCursorArcForCommand/);
@@ -3375,7 +3360,7 @@ test('director consumes phase two target registry and chat adapter boundaries', 
         '        clickChatAvatarToolButton',
         1
     )[0];
-    const toolFanBlock = source.split('        setCompactToolFanOpen(open, reason) {')[1].split(
+    const drawerBlock = source.split('        setCompactToolDrawerOpen(open, reason) {')[1].split(
         '        setCompactHistoryOpen(open, reason) {',
         1
     )[0];
@@ -3401,13 +3386,14 @@ test('director consumes phase two target registry and chat adapter boundaries', 
     assert.match(avatarMenuBlock, /this\.chatWindowAdapter\.setAvatarToolMenuOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(avatarMenuBlock, /this\.interactionTakeover\.setExternalizedChatAvatarToolMenuOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(avatarMenuBlock, /reactHost\.setAvatarToolMenuOpen\(desiredOpen,\s*actionReason\)/);
-    assert.match(toolFanBlock, /const desiredOpen = open === true;/);
-    assert.match(toolFanBlock, /this\.chatWindowAdapter\.setCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
-    assert.match(toolFanBlock, /this\.interactionTakeover\.setExternalizedChatCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
-    assert.match(toolFanBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
-    // 工具抽屉没有槽位、不能转：导演不再转轮盘，开关抽屉只走 setCompactToolFanOpen
+    assert.match(drawerBlock, /const desiredOpen = open === true;/);
+    assert.match(drawerBlock, /this\.chatWindowAdapter\?\.setCompactToolDrawerOpen\s*\?\? this\.chatWindowAdapter\?\.setCompactToolFanOpen/);
+    assert.match(drawerBlock, /command\?\.call\(this\.chatWindowAdapter, desiredOpen, actionReason\)/);
+    assert.match(drawerBlock, /this\.interactionTakeover\?\.setExternalizedChatCompactToolDrawerOpen\s*\?\? this\.interactionTakeover\?\.setExternalizedChatCompactToolFanOpen/);
+    assert.match(drawerBlock, /send\.call\(this\.interactionTakeover, desiredOpen, actionReason\)/);
+    assert.match(drawerBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
     assert.doesNotMatch(source, /rotateCompactToolWheelForGuide|setCompactToolWheelIndexForGuide/);
-    assert.doesNotMatch(toolFanBlock, /window\.reactChatWindowHost/);
+    assert.doesNotMatch(drawerBlock, /window\.reactChatWindowHost/);
     assert.match(historyBlock, /this\.chatWindowAdapter\.setCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.interactionTakeover\.setExternalizedChatCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.resolveAvatarFloatingSelector\('chat-history-handle'\)/);
@@ -3552,7 +3538,6 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         return source.slice(blockStart + 1, blockEnd);
     };
     const yuiSkipRule = getRuleBody(yuiGuideCss, '#neko-tutorial-skip-btn');
-    const tutorialSkipRule = getRuleBody(tutorialStylesCss, '#neko-tutorial-skip-btn');
     const pageSkipRule = getRuleBody(tutorialStylesCss, '.neko-page-tutorial-skip-btn');
     const statusToastRule = getRuleBody(noticesCss, '#status-toast {');
 
@@ -3568,14 +3553,8 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         yuiSkipRule,
         /top: calc\(max\(14px, env\(safe-area-inset-top\)\) \+ var\(--neko-tutorial-crop-safe-area-top\)\);/
     );
-    assert.match(
-        tutorialSkipRule,
-        /--neko-tutorial-crop-safe-area-top: max\(var\(--neko-tutorial-safe-area-top, 0px\), calc\(var\(--neko-niri-pet-crop-offset-y, 0\) \* 1px\)\);/
-    );
-    assert.match(
-        tutorialSkipRule,
-        /top: calc\(max\(14px, env\(safe-area-inset-top\)\) \+ var\(--neko-tutorial-crop-safe-area-top\)\);/
-    );
+    // skip-controller.js writes this button's look itself. A second copy here outranked it in the dark theme.
+    assert.equal(tutorialStylesCss.includes('#neko-tutorial-skip-btn'), false);
     assert.match(
         pageSkipRule,
         /--neko-tutorial-crop-safe-area-top: max\(var\(--neko-tutorial-safe-area-top, 0px\), calc\(var\(--neko-niri-pet-crop-offset-y, 0\) \* 1px\)\);/
@@ -3593,7 +3572,6 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         /top: calc\(20px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/
     );
     assert.doesNotMatch(yuiSkipRule, /top: max\(14px, env\(safe-area-inset-top\)\);/);
-    assert.doesNotMatch(tutorialSkipRule, /top: max\(14px, env\(safe-area-inset-top\)\);/);
     assert.doesNotMatch(pageSkipRule, /top: 18px;/);
     assert.doesNotMatch(statusToastRule, /top: 20px;/);
     assert.match(noticesCss, /top: calc\(10px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/);

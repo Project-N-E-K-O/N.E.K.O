@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from enum import Enum
 import importlib
 import sys
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
@@ -45,6 +45,17 @@ from ._shared import logger, validate_lanlan_name
 
 _UNSET = object()
 DEFAULT_RELEASED_CLAIM_TOKEN_LIMIT = 4096
+
+
+class WorkshopPublicationHold(NamedTuple):
+    """A Workshop deletion outlives Main's process-local generation counter."""
+
+    held: bool
+    generation: int | None
+    character_uid: str
+
+
+AdmissionClaim = tuple[bool, int | None] | WorkshopPublicationHold
 
 
 def track_detached_background_task(
@@ -266,7 +277,7 @@ class CharacterTaskRegistry:
         self._owned_spawn_locks: dict[str, asyncio.Lock] = {}
         self._owned_retired_names: set[str] = set()
         self._owned_publication_held_names: set[str] = set()
-        self._owned_admission_claims: dict[str, dict[str, tuple[bool, int | None]]] = {}
+        self._owned_admission_claims: dict[str, dict[str, AdmissionClaim]] = {}
         self._owned_released_claim_tokens: OrderedDict[tuple[str, str], None] = (
             OrderedDict()
         )
@@ -420,7 +431,7 @@ class CharacterTaskRegistry:
             return self._publication_held_names_binding.get()
         return self._owned_publication_held_names
 
-    def admission_claims(self) -> dict[str, dict[str, tuple[bool, int | None]]]:
+    def admission_claims(self) -> dict[str, dict[str, AdmissionClaim]]:
         """Return the active per-character lifecycle claim map."""
         if self._admission_claims_binding is not None:
             return self._admission_claims_binding.get()
@@ -657,6 +668,14 @@ class CharacterTaskRegistry:
         claims = self.admission_claims().get(lanlan_name)
         return bool(claims and claim_token in claims)
 
+    def workshop_holds(self, name: str) -> dict[str, str]:
+        """Snapshot only the explicit Workshop claims, keyed by their owner tokens."""
+        return {
+            token: claim.character_uid
+            for token, claim in self.admission_claims().get(name, {}).items()
+            if isinstance(claim, WorkshopPublicationHold)
+        }
+
     def recompute_admission_unlocked(self, lanlan_name: str) -> None:
         """Recompute retired and publication-held sets from active claims."""
         all_claims = self.admission_claims()
@@ -665,7 +684,7 @@ class CharacterTaskRegistry:
         claims = all_claims.get(lanlan_name)
         if claims:
             retired.add(lanlan_name)
-            if any(hold for hold, _ in claims.values()):
+            if any(claim[0] for claim in claims.values()):
                 held.add(lanlan_name)
             else:
                 held.discard(lanlan_name)
@@ -784,6 +803,7 @@ class CharacterTaskRegistry:
         hold_until_publication: bool = False,
         claim_token: str | None = None,
         claim_generation: int | None = None,
+        workshop_character_uid: str | None = None,
     ) -> int | None:
         """Retire derived-task admission under the spawn lock, then cancel and drain."""
         async with self.get_spawn_lock(lanlan_name):
@@ -795,16 +815,16 @@ class CharacterTaskRegistry:
                     return None
                 claims = self.admission_claims().setdefault(lanlan_name, {})
                 previous = claims.get(claim_token)
-                claims[claim_token] = (
-                    bool((previous and previous[0]) or hold_until_publication),
-                    previous[1]
-                    if previous
-                    else (
-                        claim_generation
-                        if claim_generation is not None
-                        else self._capture_generation(lanlan_name)
-                    ),
-                )
+                if workshop_character_uid is not None:
+                    claim = WorkshopPublicationHold(True, claim_generation, workshop_character_uid)
+                    if previous is not None and previous != claim:
+                        return None
+                    claims[claim_token] = claim
+                elif not isinstance(previous, WorkshopPublicationHold):
+                    generation = previous[1] if previous else claim_generation
+                    if not previous and generation is None:
+                        generation = self._capture_generation(lanlan_name)
+                    claims[claim_token] = (bool((previous and previous[0]) or hold_until_publication), generation)
             self.retired_names().add(lanlan_name)
             if hold_until_publication:
                 self.publication_held_names().add(lanlan_name)
@@ -827,6 +847,19 @@ class CharacterTaskRegistry:
             claims.pop(claim_token)
             self.recompute_admission_unlocked(lanlan_name)
 
+    def _resume_generation_unlocked(self, name: str, generation: int | None) -> None:
+        # A restarted Main can reuse the same counter for a different UID
+        # or reset it for the same UID. Only the roster check in /reload
+        # can supersede a Workshop hold. Ordinary holds keep their contract.
+        claims = self.admission_claims().get(name)
+        if claims:
+            for token, claim in list(claims.items()):
+                if not isinstance(claim, WorkshopPublicationHold) and (
+                    generation is None or claim[1] != generation
+                ):
+                    claims.pop(token, None)
+        self.recompute_admission_unlocked(name)
+
     async def resume_admission(
         self,
         lanlan_name: str,
@@ -839,12 +872,7 @@ class CharacterTaskRegistry:
                 if published_generation is not None
                 else self._capture_generation(lanlan_name)
             )
-            claims = self.admission_claims().get(lanlan_name)
-            if claims:
-                for token, (_, claim_generation) in list(claims.items()):
-                    if generation is None or claim_generation != generation:
-                        claims.pop(token, None)
-            self.recompute_admission_unlocked(lanlan_name)
+            self._resume_generation_unlocked(lanlan_name, generation)
 
     async def reconcile_admission(
         self,
@@ -861,12 +889,7 @@ class CharacterTaskRegistry:
                     generation = (resume_generations or {}).get(name)
                     if generation is None:
                         generation = self._capture_generation(name)
-                    claims = self.admission_claims().get(name)
-                    if claims:
-                        for token, (_, claim_generation) in list(claims.items()):
-                            if generation is None or claim_generation != generation:
-                                claims.pop(token, None)
-                    self.recompute_admission_unlocked(name)
+                    self._resume_generation_unlocked(name, generation)
                     continue
                 if self.admission_claims().get(name):
                     continue

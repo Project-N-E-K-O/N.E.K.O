@@ -21,8 +21,8 @@ logger = get_logger("sdk.plugin.settings")
 class PluginSettings(BaseModel):
     """Base class for plugin business configuration.
 
-    Plugin developers subclass it to declare configuration fields; the framework extracts
-    the matching toml_section from effective_config and constructs an instance automatically.
+    A Pydantic model with defaults for plugin settings. The host does not fill it:
+    validate it with a section of ``self.config``, e.g. ``MySettings(**section)``.
 
     Example::
 

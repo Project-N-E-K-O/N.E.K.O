@@ -2124,7 +2124,8 @@ body.nk-standalone-page,
   background: transparent; color: var(--nk-ink-2); cursor: pointer;
   transition: background-color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
 }
-.nk-popup__close > .nk-icon { width: 16px; height: 16px; }
+.nk-popup__close > .nk-icon { grid-area: 1 / 1; width: 16px; height: 16px; }
+.nk-popup__close:has(> svg:empty)::before { content: "\d7"; grid-area: 1 / 1; font: 400 20px/1 var(--nk-font); }   /* 图标占位没被填上时的后备 */
 .nk-popup__close:hover { background: var(--nk-glass-raise); border-color: var(--nk-line); color: var(--nk-ink); box-shadow: var(--nk-hover-ring); }
 .nk-popup__close:active { transform: scale(var(--nk-press-sm)); }
 :root .nk-popup__close:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; box-shadow: none; }
@@ -2356,12 +2357,12 @@ body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-w
 body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-success { color: var(--nk-ok); }
 body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-muted { color: var(--nk-ink-3); }
 
-/* 开机自启的询问（autostart-retention 皮肤）：卡片上方 Yui 的托腮贴纸和排版是它自己的（居中、大按钮、右下角一行小字），
+/* 开机自启的询问（autostart-retention 皮肤）：卡片上方 Yui 的托腮贴纸和排版是它自己的（居中、大按钮、按钮正下方一行小字），
    这里把被通用规则改掉的排版写回来；底、字、按钮跟通用弹窗走。皮肤自己的夜间规则比通用规则写得重，颜色要在这里再点一遍 */
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog.modal-dialog-autostart-retention {
-  min-width: 0;
-  width: min(620px, calc(100vw - 72px));
-  max-width: min(620px, calc(100vw - 72px));
+  width: fit-content;
+  min-width: min(520px, calc(100vw - 72px));
+  max-width: min(690px, calc(100vw - 72px));
   -webkit-backdrop-filter: none;
           backdrop-filter: none;
 }
@@ -2372,7 +2373,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
 }
 
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-title {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   color: var(--nk-ink);
   font: var(--nk-type-page-title);
   letter-spacing: var(--nk-type-page-title-track);
@@ -2390,8 +2391,8 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
 }
 
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-footer {
-  padding: 38px 0 34px;
-  gap: 22px;
+  padding: 30px 0 0;
+  gap: 12px 18px;
   border-top: 0;
 }
 
@@ -2427,14 +2428,13 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
   box-shadow: var(--nk-hover-ring);
 }
 
-/* 右下角那一行小字（「不再提示」）：只有字 */
+/* 按钮正下方那一行小字（「不再提示」）：只有字 */
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link {
   min-width: 0;
   min-height: 0;
   height: auto;
-  padding: 4px 2px;
+  padding: 6px 14px;
   border: 0;
-  border-radius: 0;
   background: none;
   color: var(--nk-ink-2);
   font: var(--nk-type-hint);
@@ -2451,15 +2451,16 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
   transform: none;
 }
 
+/* 窄窗口里按钮一颗一行（网格那一半写在脚本里），上下隔开一点，放得下焦点框 */
+@media (max-width: 760px) {
+  body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-footer {
+    row-gap: 16px;
+  }
+}
+
 @media (max-width: 560px) {
   body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link) {
-    width: 100%;
     min-width: 0;
-  }
-
-  /* 窄窗口里这行小字是靠位移居中的，按下时不能把位移丢掉 */
-  body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link:active {
-    transform: translateX(50%);
   }
 }
 

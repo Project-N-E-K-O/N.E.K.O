@@ -532,7 +532,11 @@ class VRMCore {
             this.manager.container.style.position = 'fixed';
             this.manager.container.style.top = '0';
             this.manager.container.style.left = '0';
-            this.manager.container.style.setProperty('pointer-events', 'auto');
+            if (this.manager.container.hasAttribute?.('data-neko-avatar-passthrough')) {
+                this.manager.container.style.removeProperty('pointer-events');
+            } else {
+                this.manager.container.style.setProperty('pointer-events', 'auto');
+            }
         }
 
         this.manager.clock = new THREE.Clock();

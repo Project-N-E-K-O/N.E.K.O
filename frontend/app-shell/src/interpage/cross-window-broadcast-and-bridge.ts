@@ -1486,22 +1486,11 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 rt.applyYuiGuideCompactHistoryOpen(message.open === true, message.reason || '');
                 return true;
             }
+            case 'yui_guide_set_compact_tool_drawer_open':
             case 'yui_guide_set_compact_tool_fan_open': {
                 if (!rt.isStandaloneChatPage()) return true;
                 rt.ensureYuiGuideExternalChatExpanded();
-                rt.applyYuiGuideCompactToolFanOpen(message.open === true, message.reason || '');
-                return true;
-            }
-            case 'yui_guide_rotate_compact_tool_wheel': {
-                if (!rt.isStandaloneChatPage()) return true;
-                rt.ensureYuiGuideExternalChatExpanded();
-                rt.applyYuiGuideCompactToolWheelRotate(message);
-                return true;
-            }
-            case 'yui_guide_set_compact_tool_wheel_index': {
-                if (!rt.isStandaloneChatPage()) return true;
-                rt.ensureYuiGuideExternalChatExpanded();
-                rt.applyYuiGuideCompactToolWheelIndex(message);
+                rt.applyYuiGuideCompactToolDrawerOpen(message.open === true, message.reason || '');
                 return true;
             }
             case 'yui_guide_drag_chat_cursor': {

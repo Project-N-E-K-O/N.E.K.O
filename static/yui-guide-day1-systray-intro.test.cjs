@@ -99,11 +99,11 @@ test('Day1 system tray intro modal combines the tray location and menu guidance'
   assert.match(universalManagerSource, /neko-day1-systray-intro-modal/);
   assert.match(
     universalManagerSource,
-    /class="neko-day1-systray-media"[\s\S]*tutorial\.systray\.location\.title[\s\S]*class="neko-day1-systray-content"[\s\S]*tutorial\.systray\.menu\.title/
+    /tutorial\.systray\.location\.title[\s\S]*class="neko-day1-systray-media"[\s\S]*class="neko-day1-systray-content"[\s\S]*tutorial\.systray\.menu\.title/
   );
   assert.match(
     universalManagerSource,
-    /class="neko-day1-systray-location-copy"[\s\S]*tutorial\.systray\.location\.title[\s\S]*\/static\/assets\/tutorial\/systray\/stray_intro\.png/
+    /class="neko-day1-systray-location-copy"[\s\S]*tutorial\.systray\.location\.desc[\s\S]*\/static\/assets\/tutorial\/systray\/stray_intro\.png/
   );
   assert.match(universalManagerSource, /t\('common\.confirm', '确认'\)/);
   assert.doesNotMatch(universalManagerSource, /neko-day1-systray-primary" type="button">\$\{this\.safeEscapeHtml\(t\('common\.ok'/);

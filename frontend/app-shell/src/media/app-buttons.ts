@@ -5003,6 +5003,9 @@ export function init(): void {
                         if (hideRes && Array.isArray(hideRes.hiddenIds)) {
                             fallbackHiddenIds = hideRes.hiddenIds;
                         }
+                        // A hosted Pet shares the window, outside this page's DOM.
+                        // Never sample a frame after its owner refused the mask.
+                        if (hideRes && hideRes.success === false) return null;
                     } catch (e) {
                         console.warn('[隐藏NEKO][fallback] hide 卫星窗口失败:', e);
                     }

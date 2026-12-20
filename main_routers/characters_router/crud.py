@@ -2621,6 +2621,7 @@ async def add_catgirl(request: Request):
         response: dict = {
             "success": True,
             "character_name": key,
+            "character_uid": get_character_uid(catgirl_data),
             "memory_server_reloaded": memory_server_reloaded,
         }
         if not pending_mark_ok:
@@ -2685,6 +2686,18 @@ async def update_catgirl(name: str, request: Request):
         characters = await _config_manager.aload_characters()
         if name not in characters.get('猫娘', {}):
             return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
+        # Molili merges profile sections before forwarding the diary. Check
+        # the selection inside the same lock as this read/modify/write.
+        import_target = getattr(request, "headers", {}).get("X-Neko-Import-Target")
+        if isinstance(import_target, str):
+            from memory.external_import_target import ImportTargetChanged, import_target_identity
+
+            try:
+                import_target_identity(characters['猫娘'][name], import_target)
+            except ImportTargetChanged:
+                return JSONResponse(
+                    {"success": False, "error_code": "external_import_target_changed"}, status_code=409,
+                )
         previous_catgirl_data = copy.deepcopy(characters['猫娘'][name])
 
         old_voice_id = read_legacy_voice_id(get_reserved(characters['猫娘'][name], 'voice_id', default='', legacy_keys=('voice_id',)))

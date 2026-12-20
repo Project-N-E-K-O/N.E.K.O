@@ -35,6 +35,7 @@ def _write(path: Path, value: dict) -> None:
 def workspace(tmp_path: Path) -> Path:
     packages = {"": {"workspaces": list(FRONTEND_WORKSPACES)}}
     _write(tmp_path / "package.json", packages[""])
+    # Simulate a pre-upgrade install with a nested Vite to keep the shadowing check covered.
     for project in FRONTEND_WORKSPACES:
         manifest = {"name": Path(project).name, "version": "0.0.1"}
         if not project.startswith("frontend/shared-"):
@@ -113,6 +114,30 @@ def test_workspace_identity_drift_requires_install(workspace, fault):
         data[fault] = "renamed" if fault == "name" else "2.0.0"
         _write(member, data)
     assert frontend.node_install_needed(workspace / REACT)
+
+
+def test_frontend_workspaces_share_the_locked_build_toolchain():
+    repo = Path(__file__).resolve().parents[2]
+    root = json.loads((repo / "package.json").read_text(encoding="utf-8"))
+    packages = json.loads((repo / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    assert root["scripts"]["build"] == "npm run build --workspaces --if-present"
+    apps = ["frontend/app-shell", REACT, PLUGIN]
+    manifests = {app: json.loads((repo / app / "package.json").read_text(encoding="utf-8")) for app in apps}
+    for app, manifest in manifests.items():
+        assert manifest["scripts"]["build"]
+        check = "type-check" if app == PLUGIN else "typecheck"
+        assert check in manifest["scripts"]
+        assert f"npm run {check} --workspace={app}" in root["scripts"]["typecheck"].split(" && ")
+        assert manifest["devDependencies"] == packages[app]["devDependencies"]
+        assert manifest["dependencies"] == packages[app]["dependencies"]
+    assert "type-check" in manifests[PLUGIN]["scripts"]["build"]
+    assert "@neko/shared-contracts" in manifests[REACT]["dependencies"]
+    assert "esbuild" in manifests["frontend/app-shell"]["devDependencies"]
+    for tool in ("vite", "vitest", "typescript", "@types/node"):
+        specs = {m["devDependencies"][tool] for m in manifests.values() if tool in m["devDependencies"]}
+        assert len(specs) == 1, (tool, specs)
+        assert packages[f"node_modules/{tool}"]["version"]
+        assert all(f"{app}/node_modules/{tool}" not in packages for app in apps)
 
 
 def test_frontend_workspaces_have_one_lockfile():
@@ -237,13 +262,13 @@ def _build_outputs(repo: Path) -> None:
             _write(repo / directory / name, {})
 
 
-def test_distribution_script_installs_once_and_returns_failure(tmp_path):
-    # Run the actual platform wrapper. On Windows a nested batch command can
-    # report an error to the console but lose the exit code after popd.
+@pytest.fixture
+def distribution_build(tmp_path):
+    # Run the actual platform wrapper with prebuilt outputs and a stub npm.
     repo = tmp_path / "source tree"
     _build_outputs(repo)
     for project in FRONTEND_WORKSPACES:
-        (repo / project).mkdir(parents=True, exist_ok=True)
+        _write(repo / project / "package.json", {})
     for model in ("yui-origin", "yui-lolita", "yui-sister"):
         archive = repo / "assets" / f"{model}.tar.gz"
         files = (".moc3", ".model3.json", ".physics3.json", ".vtube.json", ".4096/texture_00.png")
@@ -265,7 +290,7 @@ def test_distribution_script_installs_once_and_returns_failure(tmp_path):
     script_name = "build_frontend.bat" if os.name == "nt" else "build_frontend.sh"
     script = repo / script_name
     shutil.copyfile(Path(__file__).resolve().parents[2] / script_name, script)
-    env = {**os.environ, "NEKO_FRONTEND_DEPS_READY": "1"}
+    env = {**os.environ, "NEKO_FRONTEND_DEPS_READY": "1", "CI_RC": "0", "BUILD_RC": "0"}
     if os.name == "nt":
         uv = shutil.which("uv.exe")
         if not uv:
@@ -278,34 +303,62 @@ def test_distribution_script_installs_once_and_returns_failure(tmp_path):
         env.update(UV_OFFLINE="1", UV_PYTHON=sys.executable, UV_NO_SYNC="1")
         env["PATH"] = os.pathsep.join([str(repo), str(Path(uv).parent), str(Path(os.environ["SystemRoot"]) / "System32")])
         (repo / "npm.cmd").write_text(
-            '@echo off\necho %*>>npm.log\nif "%1"=="ci" exit /b %CI_RC%\nexit /b 0\n', encoding="ascii"
+            '@echo off\necho %*>>npm.log\nif "%1"=="ci" exit /b %CI_RC%\nexit /b %BUILD_RC%\n', encoding="ascii"
         )
         command = ["cmd", "/d", "/c", str(script)]
     else:
         (repo / "uv").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
         (repo / "npm").write_text(
-            '#!/bin/sh\necho "$*" >>npm.log\nif [ "$1" = ci ]; then exit "$CI_RC"; fi\n', encoding="ascii"
+            '#!/bin/sh\necho "$*" >>npm.log\nif [ "$1" = ci ]; then exit "$CI_RC"; fi\nexit "$BUILD_RC"\n', encoding="ascii"
         )
         for tool in ("uv", "npm"):
             (repo / tool).chmod(0o755)
         env["PATH"] = os.pathsep.join([str(repo), os.defpath])
         command = ["bash", str(script)]
 
-    builds = [
-        "run build-only --workspace=frontend/plugin-manager",
-        "run build --workspace=frontend/react-neko-chat",
-        "run build --workspace=frontend/app-shell",
-    ]
-    for args, exit_code, expected in (([], 0, ["ci", *builds]), (["--deps-ready"], 0, builds), ([], 9, ["ci"])):
+    return repo, command, env
+
+
+def test_distribution_script_installs_once_and_returns_failure(tmp_path, distribution_build):
+    # On Windows a nested batch command can report an error to the console
+    # but lose the exit code after popd.
+    repo, command, env = distribution_build
+    for args, ci_rc, build_rc, expected in (
+        ([], 0, 0, ["ci", "run build"]),
+        (["--deps-ready"], 0, 0, ["run build"]),
+        ([], 9, 0, ["ci"]),
+        ([], 0, 7, ["ci", "run build"]),
+    ):
         log = repo / "npm.log"
         log.write_bytes(b"")
         completed = subprocess.run(
-            [*command, *args], cwd=tmp_path, env={**env, "CI_RC": str(exit_code)}, capture_output=True, timeout=30
+            [*command, *args], cwd=tmp_path, env={**env, "CI_RC": str(ci_rc), "BUILD_RC": str(build_rc)},
+            capture_output=True, timeout=30,
         )
-        assert bool(completed.returncode) == bool(exit_code), completed
+        assert bool(completed.returncode) == bool(ci_rc or build_rc), completed
         assert log.read_text(encoding="ascii").splitlines() == expected
         if os.name == "nt":
             assert (repo / "static/yui-origin/expressions/表情.exp3.json").read_bytes() == b"{}"
+
+
+@pytest.mark.parametrize("kind", ["missing", "empty", "directory"])
+def test_distribution_script_rejects_invalid_plugin_output(tmp_path, distribution_build, kind):
+    repo, command, env = distribution_build
+    output = repo / PLUGIN / "dist/index.html"
+    output.unlink()
+    if kind == "empty":
+        output.touch()
+    elif kind == "directory":
+        output.mkdir()
+
+    completed = subprocess.run(
+        [*command, "--deps-ready"], cwd=tmp_path, env=env, capture_output=True, timeout=30
+    )
+    assert completed.returncode != 0, completed
+    assert b"index.html" in completed.stdout + completed.stderr, completed
+    assert (repo / "npm.log").read_text(encoding="ascii").splitlines() == [
+        "run build"
+    ]
 
 
 def test_local_build_installs_once_and_validates_outputs(tmp_path, monkeypatch):
@@ -324,9 +377,7 @@ def test_local_build_installs_once_and_validates_outputs(tmp_path, monkeypatch):
     maintain_local.build(tmp_path)
     assert calls == [
         ["ci", "--no-audit", "--no-fund"],
-        ["run", "build-only", "--workspace=frontend/plugin-manager"],
-        ["run", "build", "--workspace=frontend/react-neko-chat"],
-        ["run", "build", "--workspace=frontend/app-shell"],
+        ["run", "build"],
     ]
     assert (tmp_path / ".state/build.json").is_file()
     for relative in (

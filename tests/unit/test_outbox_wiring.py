@@ -1062,7 +1062,7 @@ async def test_lifecycle_recovery_replays_outbox_when_reload_fails(tmp_path, mon
     client_factory = httpx.AsyncClient
     monkeypatch.setattr(
         httpx, "AsyncClient",
-        lambda **kwargs: client_factory(transport=httpx.ASGITransport(app=app), **kwargs),
+        lambda **kwargs: client_factory(**{**kwargs, "transport": httpx.ASGITransport(app=app)}),
     )
     monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
     monkeypatch.setattr(runtime, "_reload_lock", asyncio.Lock())
@@ -1216,7 +1216,7 @@ async def test_nonholding_release_rechecks_volatile_repair_without_another_repla
             assert not worker.done()
         elif outcome == "replaced":
             monkeypatch.setattr(review, "_capture_character_admission_generation", lambda _: 12345)
-        # An aborted unsubscribe only releases the claim, without replaying the ledger.
+        # A non-holding caller can release its claim without replaying the ledger.
         await review.release_character_derived_task_admission_claim(name, token)
         finish_read.set()
         await asyncio.wait_for(worker, 3)

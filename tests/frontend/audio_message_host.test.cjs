@@ -343,7 +343,15 @@ test('the shared text send re-checks the character right before sending', () => 
 });
 
 // Voice messages during a visit are covered in audio_message_visit.test.cjs.
-const { readMigratedPartSource, transpileTsSource } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
+const { chatHostContext, readMigratedPartSource, runMigratedPartInContext } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
+
+function audioActivityHost(state) {
+  const context = vm.createContext({ window: {}, document: {} });
+  const host = chatHostContext(context, { state });
+  runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', context)
+    .initMessageBundleActionsAndPrompts();
+  return host;
+}
 
 test('chat-window host: reports draft activity back from the chat window', () => {
   const props = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js');
@@ -356,22 +364,11 @@ test('chat-window host: draft activity comes from the chat state, not only the D
   const body = dock.slice(start, dock.indexOf('}', dock.indexOf('querySelector', start)));
   assert.ok(body.indexOf('I.state.audioMessageActive') > 0
     && body.indexOf('I.state.audioMessageActive') < body.indexOf('querySelector'));
-  const handlers = readMigratedPartSource('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
-  const sandbox = { I: { state: { audioMessageActive: false } } };
-  vm.runInNewContext(
-    transpileTsSource(
-      handlers.slice(
-        handlers.indexOf('    I.handleAudioMessageActiveChange = '),
-        handlers.indexOf('    I.handleComposerScreenshot = '),
-      ),
-      'message-bundle-actions-and-prompts.ts',
-    ),
-    sandbox,
-  );
-  sandbox.I.handleAudioMessageActiveChange(true);
-  assert.equal(sandbox.I.state.audioMessageActive, true);
-  sandbox.I.handleAudioMessageActiveChange('yes');
-  assert.equal(sandbox.I.state.audioMessageActive, false);
+  const host = audioActivityHost({ audioMessageActive: false });
+  host.handleAudioMessageActiveChange(true);
+  assert.equal(host.state.audioMessageActive, true);
+  host.handleAudioMessageActiveChange('yes');
+  assert.equal(host.state.audioMessageActive, false);
 });
 
 function deferredQueueHarness(sendHandler) {
@@ -469,8 +466,10 @@ test('chat-window host: only a capturing draft is stopped for realtime voice', (
   const run = (state, target, options, active) => {
     const I = { state: Object.assign({ audioMessageTarget: 'Neko', deferredAudioMessageTarget: null }, state),
       isAudioMessageActive: () => active, renderWindow() {} };
-    const sandbox = { I };
-    vm.runInNewContext(transpileTsSource(`globalThis.setter = { ${setter.trim().replace(/,$/, '')} }.setAudioMessageTarget;`, 'resize-drag-and-api.ts'), sandbox);
+    const sandbox = vm.createContext({ I });
+    const { requireBinding, requireHostFields } = runMigratedPartInContext('frontend/app-shell/src/chat-host/context.ts', sandbox);
+    Object.assign(sandbox, { requireBinding, requireHostFields });
+    vm.runInContext(transpileTsSource(`globalThis.setter = { ${setter.trim().replace(/,$/, '')} }.setAudioMessageTarget;`, 'resize-drag-and-api.ts'), sandbox);
     return { applied: sandbox.setter(target, options), I };
   };
   assert.equal(run({ audioMessagePhase: 'recording' }, '', { stopCapture: true }, true).applied, true);
@@ -483,22 +482,14 @@ test('chat-window host: only a capturing draft is stopped for realtime voice', (
 });
 
 test('chat-window host: a deferred hide applies the moment the draft ends', () => {
-  const handlers = readMigratedPartSource('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
   let renders = 0;
-  const sandbox = { I: { state: { audioMessageActive: true, audioMessageTarget: 'Neko', deferredAudioMessageTarget: '' },
-    renderWindow() { renders += 1; } } };
-  vm.runInNewContext(
-    transpileTsSource(
-      handlers.slice(handlers.indexOf('    I.handleAudioMessageActiveChange = '), handlers.indexOf('    I.handleComposerScreenshot = ')),
-      'message-bundle-actions-and-prompts.ts',
-    ),
-    sandbox,
-  );
-  sandbox.I.handleAudioMessageActiveChange(true, 'sending');
-  assert.equal(sandbox.I.state.audioMessageTarget, 'Neko');
-  sandbox.I.handleAudioMessageActiveChange(false, 'idle');
-  assert.equal(sandbox.I.state.audioMessageTarget, '');
-  assert.equal(sandbox.I.state.deferredAudioMessageTarget, null);
+  const host = audioActivityHost({ audioMessageActive: true, audioMessageTarget: 'Neko', deferredAudioMessageTarget: '' });
+  host.renderWindow = () => { renders += 1; };
+  host.handleAudioMessageActiveChange(true, 'sending');
+  assert.equal(host.state.audioMessageTarget, 'Neko');
+  host.handleAudioMessageActiveChange(false, 'idle');
+  assert.equal(host.state.audioMessageTarget, '');
+  assert.equal(host.state.deferredAudioMessageTarget, null);
   assert.equal(renders, 1);
 });
 

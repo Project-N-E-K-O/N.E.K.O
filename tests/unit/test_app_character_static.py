@@ -110,13 +110,23 @@ def test_character_model_switch_repeated_paths_keep_only_model_entities_interact
 
     assert "window.pngtuberManager.image.style.pointerEvents = 'auto';" in source
     assert "live2dCanvas2.style.pointerEvents = 'auto';" in interpage_source
-    assert "vrmCanvas.style.pointerEvents = 'auto';" in interpage_source
+    # The main surface gives input to the canvas via CSS. Inline auto on the
+    # full-screen parent would still intercept clicks when the canvas is blocked.
+    css = INDEX_CSS_PATH.read_text(encoding="utf-8")
+    template = (INDEX_CSS_PATH.parents[2] / "templates" / "index.html").read_text(encoding="utf-8")
+    for kind in ("vrm", "mmd"):
+        assert re.search(rf'<div\b[^>]*\bid="{kind}-container"[^>]*\bdata-neko-avatar-passthrough\b', template)
+        assert re.search(rf"#{kind}-container\s*\{{[^}}]*pointer-events:\s*none;", css)
+    assert re.search(r"#vrm-canvas\s*\{[^}]*pointer-events:\s*auto;", css)
+    assert "vrmCanvas.style.removeProperty('pointer-events');" in interpage_source
+    assert "vrmContainer.style.removeProperty('pointer-events');" in source
     assert "vrmContainer.style.removeProperty('pointer-events');" in interpage_source
     assert "mmdContainerShow.style.removeProperty('pointer-events');" in source
 
     for target in (
         "live2dContainer.style.pointerEvents = 'auto';",
         "live2dContainer2.style.pointerEvents = 'auto';",
+        "vrmContainer.style.pointerEvents = 'auto';",
         "pngtuberContainer.style.pointerEvents = 'auto';",
         "oldPngtuberContainer.style.pointerEvents = 'auto';",
     ):

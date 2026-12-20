@@ -141,16 +141,16 @@ class RecipeRouter(PluginRouter):
         # Push cards, showing details for the first only.
         first = top[0]
         blocks = [
-            {"type": "text", "text": f"📖 {_format_recipe_summary(first)}"},
+            {"type": "text", "text": f"{_format_recipe_summary(first)}"},
         ]
         if first.ingredients:
-            blocks.append({"type": "text", "text": f"🥘 {i18n.t('recipe.ingredients')}:\n{_format_ingredients(first.ingredients)}"})
+            blocks.append({"type": "text", "text": f"{i18n.t('recipe.ingredients')}:\n{_format_ingredients(first.ingredients)}"})
         if first.instructions:
             # Limit to the first 200 characters.
             steps = first.instructions[:200]
             if len(first.instructions) > 200:
                 steps += "…"
-            blocks.append({"type": "text", "text": f"👨‍🍳 {i18n.t('recipe.instructions')}:\n{steps}"})
+            blocks.append({"type": "text", "text": f"{i18n.t('recipe.instructions')}:\n{steps}"})
         if first.thumbnail:
             blocks.append({"type": "image", "url": first.thumbnail, "alt": first.name})
 
@@ -205,12 +205,12 @@ class RecipeRouter(PluginRouter):
             {"type": "text", "text": i18n.t("recipe.today_try", recipe=_format_recipe_summary(meal))},
         ]
         if meal.ingredients:
-            blocks.append({"type": "text", "text": f"🥘 {i18n.t('recipe.ingredients')}:\n{_format_ingredients(meal.ingredients)}"})
+            blocks.append({"type": "text", "text": f"{i18n.t('recipe.ingredients')}:\n{_format_ingredients(meal.ingredients)}"})
         if meal.instructions:
             steps = meal.instructions[:200]
             if len(meal.instructions) > 200:
                 steps += "…"
-            blocks.append({"type": "text", "text": f"👨‍🍳 {i18n.t('recipe.instructions')}:\n{steps}"})
+            blocks.append({"type": "text", "text": f"{i18n.t('recipe.instructions')}:\n{steps}"})
         if meal.thumbnail:
             blocks.append({"type": "image", "url": meal.thumbnail, "alt": meal.name})
 

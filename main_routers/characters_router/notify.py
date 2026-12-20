@@ -105,14 +105,16 @@ async def notify_memory_server_reload(
     resume_derived_task_names: list[str] | tuple[str, ...] = (),
     release_derived_task_claims: dict[str, list[str] | tuple[str, ...]] | None = None,
     replay_released_outbox: bool = False,
+    workshop_publication_uids: dict[str, str] | None = None,
 ) -> bool:
     try:
-        from utils.internal_http_client import internal_service_event_hooks
+        from utils.internal_http_client import internal_service_event_hooks, internal_service_transport
 
         resume_names = sorted(set(resume_derived_task_names))
         async with httpx.AsyncClient(
             proxy=None,
             trust_env=False,
+            transport=internal_service_transport(trust_env=False),
             event_hooks=internal_service_event_hooks(),
         ) as client:
             response = await client.post(
@@ -129,6 +131,7 @@ async def notify_memory_server_reload(
                         if name and tokens
                     },
                     "replay_released_outbox": replay_released_outbox,
+                    **({"workshop_publication_uids": workshop_publication_uids} if workshop_publication_uids else {}),
                 },
                 timeout=5.0,
             )
@@ -190,9 +193,16 @@ async def release_memory_server_character(
     hold_derived_task_admission: bool = False,
     derived_task_claim_token: str | None = None,
     flush_recent_pending: bool = False,
+    workshop_character_uid: str | None = None,
 ) -> bool:
     from urllib.parse import quote
+    from utils.config_manager import is_valid_character_uid
     from utils.internal_http_client import get_internal_http_client
+
+    # Older Memory servers may ignore the Workshop UID but still acquire a
+    # hold. Never send a claim that cannot be reconciled after a restart.
+    if workshop_character_uid is not None and not is_valid_character_uid(workshop_character_uid):
+        return False
 
     try:
         claim_token = derived_task_claim_token or create_derived_task_claim_token()
@@ -211,6 +221,7 @@ async def release_memory_server_character(
                 "derived_task_claim_token": claim_token,
                 "derived_task_claim_generation": claim_generation,
                 **({"flush_recent_pending": "true"} if flush_recent_pending else {}),
+                **({"workshop_character_uid": workshop_character_uid} if workshop_character_uid is not None else {}),
             },
             timeout=5.0,
         )
@@ -227,6 +238,11 @@ async def release_memory_server_character(
         # An older Memory Server can ignore the query parameter and still return success.
         if payload.get("status") == "success" and (
             not flush_recent_pending or payload.get("recent_pending_flushed") is True
+        ) and (
+            workshop_character_uid is None or (
+                bool(workshop_character_uid)
+                and payload.get("workshop_character_uid") == workshop_character_uid
+            )
         ):
             logger.info("✅ 已释放角色 %s 的记忆服务器句柄（%s）", character_name, reason or "角色文件操作前")
             return True

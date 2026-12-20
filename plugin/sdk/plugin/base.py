@@ -368,11 +368,14 @@ class NekoPluginBase(_SharedNekoPluginBase):
         return await self.ctx.export_push(**kwargs)
 
     async def finish(self, **kwargs: Any) -> Any:
-        """Mark the current task done and hand a summary back to the host.
+        """Build the result of the current call; the entry has to return it.
 
-        ``summary`` and ``detail`` may contain ``{MASTER_NAME}`` and
-        ``{LANLAN_NAME}``. In callbacks to the conversation model, the host
-        expands each token whose corresponding name is set. Other tokens
+        When the Agent made the call, the conversation model gets the fields
+        of ``data`` that the entry lists in ``llm_result_fields``, or
+        ``data["reply"]`` when it lists none, or else the run's message.
+
+        Those texts may contain ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. In
+        callbacks to the conversation model, the host expands each token whose corresponding name is set. Other tokens
         remain literal. Task-agent tool results, task HUD summaries and card
         highlights can show the literal tokens.
 
@@ -387,10 +390,9 @@ class NekoPluginBase(_SharedNekoPluginBase):
     def push_message(self, **kwargs: Any) -> PushMessageResult:
         """Stream a message from the plugin into the dialog channel.
 
-        Role-aware text contract: ``text`` / ``summary`` / ``detail`` (and
-        any text in ``parts``) MAY contain ``{MASTER_NAME}`` /
-        ``{LANLAN_NAME}`` placeholders; the host substitutes them at the
-        injection boundary, per session. See :meth:`finish` for the rationale
+        Role-aware text contract: the text in ``parts`` MAY contain
+        ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders; the host
+        substitutes them at the injection boundary, per session. See :meth:`finish` for the rationale
         and docs/plugins/push-message.md ("Role-aware text") for the
         full guide.
 
@@ -459,7 +461,7 @@ class NekoPluginBase(_SharedNekoPluginBase):
             "entry_id": entry_id,
         })
 
-    def register_static_ui(self, directory: str = "static", *, index_file: str = "index.html", cache_control: str = "public, max-age=3600") -> bool:
+    def register_static_ui(self, directory: str = "static", *, index_file: str = "index.html", cache_control: str = "no-cache") -> bool:
         static_dir = self.config_dir / directory
         index_path = static_dir / index_file
         if not static_dir.is_dir() or not index_path.is_file():
@@ -977,7 +979,8 @@ class NekoPluginBase(_SharedNekoPluginBase):
             Callable invoked when the LLM picks the tool. Receives the
             parsed JSON arguments as kwargs.
         timeout:
-            Per-call timeout in seconds. Capped at 300s server-side.
+            Per-call timeout in seconds, at most 300: main_server refuses
+            a larger one and the tool is not registered.
         role:
             Optional role/character to scope to. ``None`` is global.
         permissions:
@@ -1380,7 +1383,7 @@ class NekoPluginBase(_SharedNekoPluginBase):
 
         Idempotent across calls — the second invocation is a no-op
         because ``self._llm_tools`` already holds the registrations.
-        Called automatically from the SDK's startup lifecycle hook.
+        Called automatically at the end of ``__init__``.
         Returns the number of tools registered on this call.
         """
         if self._llm_tools_auto_registered:

@@ -12,6 +12,15 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const { readAvatarPartSource } = require(path.join(REPO_ROOT, 'tests/frontend/_avatar_base_vm_helper.cjs'));
 const { createSessionControlStore, ACTIONS } = sessionControlModule();
 
+function installScreenReader(context) {
+    const control = context.window.nekoSessionControl;
+    // Avoid mounting the optional legacy DOM mirror in this reader-only fixture.
+    context.window.nekoSessionControl ??= {};
+    vm.runInContext(foundationScript('session-control-store'), context);
+    // Exercise the same late binding used when a window replaces its store.
+    context.window.nekoSessionControl = control;
+}
+
 const OUTER_SEVEN_FILES = Object.freeze([
     'static/app/app-readonly-lock.js',
     'static/app/app-settings.js',
@@ -240,7 +249,7 @@ test('static guard: all 7 outer WEB-PR-1b production files have zero references 
     for (const rel of storeConsumers) {
         const src = readRepoFile(rel);
         assert.equal(
-            src.includes('window.nekoSessionControl'),
+            src.includes('window.nekoSessionControl') || src.includes('window.nekoReadSessionScreenSharing'),
             true,
             `${rel} must read session control state from window.nekoSessionControl`
         );
@@ -334,6 +343,27 @@ test('1. app-readonly-lock allows [id$="-btn-mic"], rejects legacy #micButton, a
     assert.deepEqual(doc.queriedLegacyIds, []);
 });
 
+test('C5 uses one screen reader for settings, floating buttons and desktop shortcuts', () => {
+    for (const file of [OUTER_SEVEN_FILES[1], OUTER_SEVEN_FILES[2], 'static/common_ui.js']) {
+        const source = readRepoFile(file);
+        assert.match(source, /window\.nekoReadSessionScreenSharing\b/, file);
+        assert.doesNotMatch(source, /\b(?:sessionControl|controlState)\.(?:isScreenSharing|getState)\(/, file);
+    }
+    const context = vm.createContext({ window: {} });
+    installScreenReader(context);
+    const { window: win } = context;
+    const read = win.nekoReadSessionScreenSharing;
+    assert.equal(read(), false);
+    win.nekoSessionControl = { getState: () => ({ screen: { active: true } }) };
+    assert.equal(read(), true);
+    win.nekoSessionControl = { isScreenSharing: () => false, getState: () => ({ screenSharing: true }) };
+    assert.equal(read(), false, 'a direct negative result wins over an outdated snapshot');
+    win.nekoSessionControl = { getState: () => { throw new Error('window closed'); } };
+    assert.equal(read(), false);
+    win.nekoSessionControl = { isScreenSharing: () => { throw new Error('store replaced'); } };
+    assert.equal(read(), false);
+});
+
 test('2. app-settings isManualScreenShareActive reads SessionControlStore without #screenButton DOM and degrades safely', () => {
     const settingsSource = readRepoFile('static/app/app-settings.js');
     const fnSource = extractBalancedBlock(settingsSource, 'function isManualScreenShareActive()');
@@ -341,6 +371,7 @@ test('2. app-settings isManualScreenShareActive reads SessionControlStore withou
     function loadReader(win, doc) {
         const ctx = { window: win, document: doc };
         vm.createContext(ctx);
+        installScreenReader(ctx);
         return vm.runInContext(`(function () { ${fnSource}\n return isManualScreenShareActive; })()`, ctx, {
             filename: 'static/app/app-settings.js',
         });
@@ -394,6 +425,7 @@ test('3. avatar-ui-buttons methods-state-and-cleanup syncs quick & mobile screen
             Array,
         };
         vm.createContext(ctx);
+        installScreenReader(ctx);
         vm.runInContext(stateSource, ctx, {
             filename: 'static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js',
         });
@@ -654,6 +686,7 @@ test('6. common_ui toggleScreenShare reads SessionControlStore without #screenBu
             Boolean,
         };
         vm.createContext(ctx);
+        installScreenReader(ctx);
         vm.runInContext(slice, ctx, { filename: 'static/common_ui.js' });
         return { win, toasts, queriedLegacyIds: doc.queriedLegacyIds };
     }

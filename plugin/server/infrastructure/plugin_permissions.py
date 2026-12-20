@@ -139,6 +139,13 @@ KEPT_ON_SOURCE_CHANGE: frozenset[str] = frozenset(
     {LEGACY_DENIED, LEGACY_DENIAL_SUPERSEDED}
 )
 
+# There when the user lets the plugin's pushes use every tool (see
+# ``application.plugins.push_tool_scope``): the source that was said of, ``{}``
+# when it had none. The record's own source will not do, as it stays the last
+# known one. Kept here so that it goes when the grants go; no plugin can ask for
+# it, so it is no permission of the vocabulary.
+PUSH_EVERY_TOOL = "push_every_tool"
+
 GRANTS_RESET = "grants_reset"
 LEGACY_DECIDED_AT = "legacy_decided_at"
 RESET_SOURCE_CHANGED = "source_changed"
@@ -323,6 +330,7 @@ def _restore_legacy_denial(record: dict, took_back_grant: bool) -> None:
 
 def _drop_for_source_change(record: dict) -> None:
     record["permissions"] = {}
+    record.pop(PUSH_EVERY_TOOL, None)
     for marker in _PLUGIN_MARKERS:
         if marker not in KEPT_ON_SOURCE_CHANGE:
             record.pop(marker, None)
@@ -743,6 +751,10 @@ class PluginPermissionStore:
                 _mark_reset(record, now)
             _drop_for_source_change(record)
             record["source_changed_at"] = now
+        else:
+            # Given while the source was not known (a workbench project has
+            # none): whoever holds the id by now need not be the same plugin.
+            record.pop(PUSH_EVERY_TOOL, None)
         record["source"] = current.to_dict()
         record["updated_at"] = now
         return True
@@ -799,6 +811,48 @@ class PluginPermissionStore:
                 store, _apply, changed_ids=frozenset({plugin_id})
             )
             return copy.deepcopy(result)
+
+    def pushes_every_tool(self, plugin_id: str, *, source: PluginSource | None) -> bool:
+        """Whether ``PUSH_EVERY_TOOL`` was given to the plugin as it comes from ``source``."""
+        given = self.read(plugin_id).get(PUSH_EVERY_TOOL)
+        return given == (source.to_dict() if source is not None else {})
+
+    def set_push_every_tool(
+        self, plugin_id: str, value: bool, *, source: PluginSource | None
+    ) -> None:
+        """Give the plugin ``PUSH_EVERY_TOOL``, or take it away."""
+        if not plugin_id:
+            raise ValueError("plugin_id is required")
+        with self._lock:
+            store = self._ensure_ready()
+
+            def _apply(draft: dict[str, Any]) -> None:
+                record = copy.deepcopy(self._record_from_snapshot(draft, plugin_id))
+                if value:
+                    record = record or make_default_permissions_entry()
+                    self._apply_source(record, source)
+                    record[PUSH_EVERY_TOOL] = source.to_dict() if source is not None else {}
+                    record["updated_at"] = _now()
+                elif record is None or record.pop(PUSH_EVERY_TOOL, None) is None:
+                    return
+                # Taking it away leaves ``updated_at``: the record of a plugin
+                # that is gone must not look newer than its removal.
+                self._write_record_into_draft(draft, plugin_id, record)
+
+            self._mutate_store(
+                store, _apply, changed_ids=frozenset({plugin_id}), skip_if_unchanged=True
+            )
+
+    def push_every_tool_ids(self) -> list[str]:
+        """Plugins whose record has ``PUSH_EVERY_TOOL``, whatever their source is now."""
+        with self._lock:
+            plugins = self._ensure_ready().snapshot()["plugins"]
+        return [
+            plugin_id
+            for plugin_id, entry in plugins.items()
+            if isinstance(entry, dict)
+            and PUSH_EVERY_TOOL in (entry.get("permissions") or {})
+        ]
 
     def clear(
         self,

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.shell_template import expand_init_domains
 from tests.support.websocket_source_harness import read_websocket_source
 from tests.static_app_parts import read_path_or_parts
 
@@ -227,7 +228,7 @@ def test_proactive_music_reuses_one_card_scope_and_only_shortens_intermediate_at
     assert "cardScopeId: 'recommendation:' + id" in controller
     assert "const MUSIC_MEDIA_LOAD_TIMEOUT_MS = 10000" in player_source
     for template in MUSIC_PLAYER_TEMPLATES:
-        assert 'data-init-domain="app-recommendations"' in template.read_text(encoding="utf-8")
+        assert 'data-init-domain="app-recommendations"' in expand_init_domains(template.read_text(encoding="utf-8"))
 
 
 def test_music_candidate_fallback_preserves_and_finalizes_only_the_matching_card_scope():

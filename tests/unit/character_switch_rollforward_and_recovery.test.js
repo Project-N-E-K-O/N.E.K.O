@@ -366,10 +366,50 @@ test('window role opens a pinned card without switching the default in either la
         assert.deepEqual(opened.splice(0), ['A', name].map(role =>
             '/?' + new URLSearchParams({ lanlan_name: role, pin_role: '1' })));
         assert.deepEqual(switched, []);
+        // The grid leaves the current card without the buttons it cannot use; the list still shows a disabled one.
         const switches = root.querySelectorAll('.switch-btn');
-        assert.equal(switches[0].disabled, true);
-        switches[1].onclick({ stopPropagation() {} });
+        const usable = switches.filter(button => !button.disabled);
+        assert.equal(switches.length, render === ctx.renderCharaCardsGrid ? 1 : 2);
+        assert.equal(usable.length, 1);
+        usable[0].onclick({ stopPropagation() {} });
         assert.deepEqual(switched.splice(0), [name]);
+    }
+});
+
+test('the card grid leads with the current character and gives it a switch button only while a failed switch can be retried', () => {
+    const switched = [];
+    let retryable = '';
+    const ctx = vm.createContext({
+        window: { document: {documentElement: {dataset: {}}} }, document: { createElement: createFakeElement },
+        workshopSwitchCatgirl: name => switched.push(name), isCatgirlSwitchRetryable: name => name === retryable,
+    });
+    const start = CARD_LIST_SOURCE.indexOf('function appendPinnedCharacterWindowButton(');
+    vm.runInContext(CARD_LIST_SOURCE.slice(start, CARD_LIST_SOURCE.indexOf('let _catgirlPanelOpen', start)), ctx);
+    const render = () => {
+        const root = createFakeElement();
+        ctx.renderCharaCardsGrid(root, [{ name: 'A' }, { name: 'B' }, { name: 'C' }], 'B', []);
+        return root;
+    };
+    const names = root => root.querySelectorAll('.card-name').map(node => node.textContent);
+    assert.deepEqual(names(render()), ['B', 'A', 'C']);
+    assert.equal(render().querySelectorAll('.card-crown').length, 1);
+    assert.equal(render().querySelectorAll('.card-frame').length, 3);
+
+    const lead = root => root.querySelectorAll('.chara-card-item')[0];
+    assert.equal(lead(render()).querySelectorAll('.card-action-btn').length, 0);
+    retryable = 'B';
+    const buttons = lead(render()).querySelectorAll('.card-action-btn');
+    assert.equal(buttons.length, 1, 'retry only: the character in use cannot be deleted');
+    assert.equal(buttons[0].disabled, false);
+    buttons[0].onclick({ stopPropagation() {} });
+    assert.deepEqual(switched, ['B']);
+
+    for (const target of ['B', '']) {
+        retryable = target;
+        const list = createFakeElement();
+        ctx.renderCharaCardsList(list, [{ name: 'A' }, { name: 'B' }], 'B', []);
+        assert.deepEqual(list.querySelectorAll('.list-name').map(node => node.textContent), ['A', 'B'], 'the list keeps its own order');
+        assert.equal(list.querySelectorAll('.switch-btn')[1].disabled, target !== 'B', 'the list button comes alive for a retry too');
     }
 });
 
@@ -1426,11 +1466,6 @@ test('3A-甲 card manager: same-window model failure returns false, keeps button
     assert.equal(h.win.appCharacter.needsModelRecovery('CatB'), false);
     assert.equal(h.ctx.isCatgirlSwitchRetryable('CatB'), false);
     assert.equal(panelSwitchBtn.disabled, true);
-});
-
-test('3A-甲 card list views honor isCatgirlSwitchRetryable in both grid and list rendering', () => {
-    const matches = CARD_LIST_SOURCE.match(/switchBtn\.disabled = isCurrent && !\(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable\(name\)\);/g) || [];
-    assert.equal(matches.length, 2, 'both card grid and list views must allow retrying when isCatgirlSwitchRetryable(name) is true');
 });
 
 test('cloud-pr-review #1: recovery retry uses catgirl_switch_recovery_retry and never triggers theater clear', async () => {

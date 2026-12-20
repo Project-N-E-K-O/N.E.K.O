@@ -20,6 +20,7 @@ import functools
 import inspect
 import time
 import uuid
+from collections import Counter
 
 from main_logic.agent_event_bus import (
     conversation_reply_observation,
@@ -643,6 +644,8 @@ class _LifecycleMixin:
         completion_mode: str = "proactive",
         persist_response: bool = True,
         allow_tools: bool = True,
+        may_call: Optional[Callable[[str], bool]] = None,
+        lookup_tools: frozenset = frozenset(),
         on_committed: Optional[Callable[[], None]] = None,
         on_committed_text: Optional[Callable[[str], None]] = None,
         response_done_callback: Optional[Callable[[], Awaitable[None]]] = None,
@@ -685,6 +688,16 @@ class _LifecycleMixin:
         - ``on_committed_text``:
           Called at the same commit boundary with the sanitized visible text
           (nonverbal directives removed). Callback failures never fail the turn.
+
+        ``may_call`` limits the turn to the tools it answers True for, by name.
+        It is asked again as each call runs, as the name can change hands.
+        The request still declares every tool, so the prompt cache stays valid
+        (which ``allow_tools=False`` gives up), but any other call the model
+        makes is neither run nor saved: no result is sent back, and later turns
+        have no call to imitate. A reply that held such calls and no speech is
+        asked for once more; if none comes then either, the turn still counts
+        as delivered. It is not asked for again once a tool ran, as that is what
+        came of the turn, except for ``lookup_tools``, which only fetch.
 
         Returns True if any user-visible text was generated, False if aborted
         or only nonverbal directives were emitted.
@@ -964,6 +977,21 @@ class _LifecycleMixin:
         # last sentinel reported (see stream_text).
         _turn_tool_rounds: list = []
         segment_round = None
+        # Names of the calls ``may_call`` turned away, per attempt.
+        _dropped_tool_calls: list = []
+        # Names of those it let through that never ran: the tool had gone when
+        # their turn came. They stay in history, answered with that.
+        _never_ran: list = []
+        _asked_again_for_speech = False
+
+        def _acted() -> bool:
+            """Whether a tool ran that did more than look something up."""
+            called = Counter(
+                call["function"]["name"]
+                for round_ in _turn_tool_rounds for call in round_.get("tool_calls") or ()
+            )
+            called.subtract(_never_ran)
+            return any(times > 0 and name not in lookup_tools for name, times in called.items())
 
         # A non-user reply never begins over another reply that is live,
         # guard-paused or waiting on its completion: it would displace (cut)
@@ -1083,6 +1111,8 @@ class _LifecycleMixin:
                 prefix_checked = not bool(self._prefix_buffer_size)
                 emitted_any = False  # Whether this attempt already emitted frontend text.
                 delivered_delta_chunks = []
+                _dropped_tool_calls.clear()
+                rounds_before = len(_turn_tool_rounds)
 
                 # close() alone sets self.llm to None. If it occurs during retry sleep after
                 # APIConnectionError (mode switch / disconnection / session circuit breaking),
@@ -1108,7 +1138,14 @@ class _LifecycleMixin:
                         _turn_messages,
                         _instruction=_ephemeral_msg,
                         _allow_tools=allow_tools,
-                        **({"_before_request": _before_request} if _before_request is not None else {}),
+                        **({"_call_gate": (may_call, _dropped_tool_calls, _never_ran)} if may_call is not None else {}),
+                        **({
+                            # Before the attempt, not between its tool rounds, and
+                            # not any more once a tool acted.
+                            "_before_request": lambda: (
+                                len(_turn_tool_rounds) > rounds_before or _acted() or _before_request()
+                            ),
+                        } if _before_request is not None else {}),
                         _tool_rounds=_turn_tool_rounds,
                         # Like stream_text, survive across attempts and release centrally in finally
                         # below.
@@ -1228,6 +1265,20 @@ class _LifecycleMixin:
                     ):
                         observation_failed = True
                         break
+                    if (
+                        _dropped_tool_calls
+                        and not _acted()
+                        and not emitted_any
+                        and observation_completed
+                        and not _asked_again_for_speech
+                        and attempt < max_retries - 1
+                    ):
+                        # Only calls, no speech. Nothing of that answer was
+                        # saved, so the same request is asked once more. Not
+                        # after any output, a lone [play_music:...] included:
+                        # it already took effect and would run twice.
+                        _asked_again_for_speech = True
+                        continue
                     break  # Stream ended normally; leave retry loop.
 
                 except _llm_retry_error_types() as e:
@@ -1378,6 +1429,22 @@ class _LifecycleMixin:
                 _find_by_identity(_turn_messages, -1, round_) >= 0
                 for round_ in _turn_tool_rounds
             )
+            # So is a push answered to the end with nothing but dropped calls,
+            # or with a directive beside them. The plugin asked for a line and
+            # none came; asked again on every later trigger, the model would
+            # mostly call again, and a [play_music:...] it sent would run twice.
+            # (The second answer may hold neither: it did come, unlike one whose
+            # request was held back because the push had expired meanwhile.)
+            only_dropped_calls = (
+                bool(
+                    _dropped_tool_calls
+                    or (_asked_again_for_speech and getattr(self, "_last_finish_reason", None))
+                )
+                and observation_completed
+                and not observation_failed
+                and not response_cancelled
+                and not task_cancelled
+            )
             # Visible ephemeral replies (greeting / agent callbacks / avatar quips) constitute
             # new AI turns users answer next, invalidating screenshots staged for the prior next-user
             # reply. Clear them. persist_response=False replies, e.g. avatar quips, never enter
@@ -1425,7 +1492,7 @@ class _LifecycleMixin:
                         "block_reason": block_reason,
                         "prompt_tokens": getattr(self, "_last_prompt_tokens", None),
                     }
-            if (content_committed or tool_round_kept) and on_committed:
+            if (content_committed or tool_round_kept or only_dropped_calls) and on_committed:
                 try:
                     on_committed()
                 except Exception:
@@ -1559,7 +1626,7 @@ class _LifecycleMixin:
                 # completion (the avatar path's turn meta) check it themselves.
                 # Error paths fall through to here too, their text dropped: a tool
                 # round that already ran still makes the turn count as delivered.
-                reported_committed = (content_committed or tool_round_kept) and not (
+                reported_committed = (content_committed or tool_round_kept or only_dropped_calls) and not (
                     completion_mode == "response" and response_cancelled
                 )
                 if task_cancelled or response_cancelled:

@@ -1,8 +1,7 @@
-"""Optional merged-loop handoff for turn checks and Agent → Main messages.
+"""Local delivery for services on a common launcher loop.
 
-Session PUB/SUB stays on ZeroMQ: other subscribers can still listen and
-large frames are decoded off the main loop. The plugin process independently
-uses Main's PULL socket. Neither lane is replicated onto this channel.
+Main also publishes session events to independent ZeroMQ subscribers and
+accepts plugin messages on its PULL socket. The local Agent listens only once.
 """
 
 from __future__ import annotations
@@ -11,7 +10,9 @@ import asyncio
 from collections.abc import Callable, Coroutine
 import concurrent.futures
 import contextvars
+from functools import partial
 import logging
+import math
 import os
 import threading
 from typing import Any, Literal
@@ -31,6 +32,37 @@ _WORKER_TIMEOUT_S = 1.0
 _Role = Literal["main", "agent"]
 Submit = Callable[[Coroutine[Any, Any, None]], asyncio.Task[None]]
 _Receive = Callable[[dict[str, Any], Submit], bool]
+
+
+def _snapshot(event: dict[str, Any], wire: bytes | None = None) -> dict[str, Any] | bytes:
+    """Keep scalar envelopes independent without copying immutable text.
+
+    A turn check can carry many KiB of text. Encoding then decoding that text
+    on the shared loop costs time proportional to its size. For other shapes
+    retain the exact JSON conversion, including tuples, timestamps and NaN.
+    Broadcasts already have a serialized copy for external subscribers.
+    """
+    if type(event) is dict:
+        snapshot = event.copy()
+        for key, value in snapshot.items():
+            if type(key) is not str:
+                break
+            if wire is None and not key.isascii():
+                key.encode("utf-8")  # Reject lone surrogates just like orjson.
+            if type(value) is str:
+                if wire is None and not value.isascii():
+                    value.encode("utf-8")
+            elif value is None or type(value) is bool:
+                continue
+            elif type(value) is int and -(1 << 63) <= value < (1 << 64):
+                continue
+            elif type(value) is float and math.isfinite(value):
+                continue
+            else:
+                break
+        else:
+            return snapshot
+    return wire if wire is not None else orjson.dumps(event)
 
 
 class InProcessEventBus:
@@ -54,15 +86,19 @@ class InProcessEndpoint:
         self.bus = bus
         self.role = role
         self.receive = receive
+        # The old SUB and PULL sockets had independent watermarks. A burst
+        # of best-effort broadcasts cannot consume the reliable request slots.
         self._pending: set[asyncio.Task[None]] = set()
+        self._broadcasts: set[asyncio.Task[None]] = set()
         self._worker_slots = threading.BoundedSemaphore(_MAX_PENDING)
 
     def _settled(self, task: asyncio.Task[None]) -> None:
         self._pending.discard(task)
+        self._broadcasts.discard(task)
         if not task.cancelled() and (error := task.exception()) is not None:
             logger.debug("Merged %s handler failed (%s)", self.role, type(error).__name__)
 
-    def _schedule(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    def _schedule(self, coro: Coroutine[Any, Any, None], *, broadcast: bool = False) -> asyncio.Task[None]:
         # The loop's ready queue preserves per-sender dispatch order. Do not
         # await a receiver inline: a turn-check handler may itself send an ACK.
         try:
@@ -81,43 +117,44 @@ class InProcessEndpoint:
         if not register_merged_request(self.role, app=app, port=port, task=task):
             task.cancel()
             raise RuntimeError("Merged service no longer accepting events")
-        self._pending.add(task)
+        (self._broadcasts if broadcast else self._pending).add(task)
         task.add_done_callback(self._settled)
         return task
 
-    def _enqueue(self, payload: bytes) -> bool:
+    def _enqueue(self, payload: dict[str, Any] | bytes, *, broadcast: bool) -> bool:
         runtime = self.bus.runtime()
         if runtime is None or not runtime.tasks or current_merged_runtime() is not runtime:
             return False
         if self.bus.endpoints.get(self.role) is not self:
             return False
         peer = self.bus.endpoints.get("agent" if self.role == "main" else "main")
-        if peer is None or len(peer._pending) >= _MAX_PENDING:
+        if peer is None or len(peer._broadcasts if broadcast else peer._pending) >= _MAX_PENDING:
             return False
         try:
-            event = orjson.loads(payload)
+            event = orjson.loads(payload) if isinstance(payload, bytes) else payload
             if not isinstance(event, dict):
                 return False
             # A receiver must not inherit the speaker, trace or tool context
             # of its sender. The old receiver thread supplied a clean context.
-            return contextvars.Context().run(peer.receive, event, peer._schedule)
+            schedule = peer._schedule
+            if broadcast:
+                schedule = partial(schedule, broadcast=True)
+            return contextvars.Context().run(peer.receive, event, schedule)
         except Exception as exc:
             logger.debug("Merged event admission failed (%s)", type(exc).__name__)
             return False
 
-    async def send(self, event: dict[str, Any]) -> bool:
+    async def send(self, event: dict[str, Any], *, wire: bytes | None = None) -> bool:
         runtime = self.bus.runtime()
         if runtime is None or runtime.pid != os.getpid():
             return False
         try:
-            # Preserve the exact wire snapshot and reject unserializable
-            # values, including nested objects, before crossing loops.
-            payload = orjson.dumps(event)
+            payload = _snapshot(event, wire)
         except Exception:
             return False
         loop = self.bus.loop
         if asyncio.get_running_loop() is loop:
-            return self._enqueue(payload)
+            return self._enqueue(payload, broadcast=wire is not None)
         if not loop.is_running() or not self._worker_slots.acquire(blocking=False):
             return False
 
@@ -129,7 +166,7 @@ class InProcessEndpoint:
             try:
                 running = accepted.set_running_or_notify_cancel()
                 if running:
-                    result = self._enqueue(payload)
+                    result = self._enqueue(payload, broadcast=wire is not None)
             except BaseException as exc:
                 if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)):
                     raise
@@ -177,6 +214,6 @@ def merged_event_bus() -> InProcessEventBus | None:
     if runtime is None or not {"main", "agent"}.issubset(runtime.services):
         return None
     if runtime not in _buses:
-        mode = os.getenv("NEKO_AGENT_EVENT_TRANSPORT", "zmq").strip().lower()
-        _buses[runtime] = InProcessEventBus(runtime) if mode == "inprocess" else None
+        mode = os.getenv("NEKO_AGENT_EVENT_TRANSPORT", "auto").strip().lower()
+        _buses[runtime] = InProcessEventBus(runtime) if mode in {"", "auto", "inprocess"} else None
     return _buses[runtime]

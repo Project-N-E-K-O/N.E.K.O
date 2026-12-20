@@ -621,6 +621,10 @@ async def finish(rt: rtm.VisitRuntime, clock: Optional[FakeClock] = None, *, tim
 
 async def teardown(*sides: Side, wire: Optional[Wire] = None, clock: Optional[FakeClock] = None) -> None:
     """Finish every runtime still alive (no files or tasks left behind)."""
+    # A reply still held back would be waited for until the close wait runs out (8 s).
+    for side in sides:
+        if side.replies.gate is not None:
+            side.replies.gate.set()
     for side in sides:
         rt = side.rt
         if rt is None:

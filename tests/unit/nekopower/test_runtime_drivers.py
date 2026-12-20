@@ -222,6 +222,133 @@ async def test_side_ask_refuses_private_transcripts_before_selecting_a_model(tmp
     driver.create.assert_not_called()
 
 
+async def test_transcript_receipt_controls_console_and_task_feedback(monkeypatch, tmp_path):
+    import threading
+
+    import httpx
+    from fastapi import FastAPI
+
+    from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+    from config.prompts import prompts_nekopower_sessions as words
+    from nekopower import runtime_drivers
+    from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
+    from nekopower.host.task_agents import _begun_in
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    loop_thread = threading.get_ident()
+    probes = []
+    unavailable = False
+
+    def has_receipt(folder):
+        probes.append(threading.get_ident())
+        if unavailable:
+            raise OSError("receipt temporarily unreadable")
+        return (folder / "standin.session").is_file()
+
+    driver, _ = _driver()
+    driver.capabilities = RuntimeCapabilities(owns_transcript=True, has_transcript=has_receipt)
+    driver.installation = object()
+    driver.bind_plugin_restart = Mock()
+    driver.forget_session = Mock()
+    driver.close_plugins = AsyncMock()
+    monkeypatch.setattr(runtime_drivers, "installation_driver", Mock(return_value=driver))
+    host = make_host(tmp_path, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False)
+    try:
+        manager = host.task_agents
+        session = await host.ledger.create_session(kind="single", name="Garden", lanlan_name="Lan", runtime=driver.name)
+        folder = manager.session_dir_of(session)
+        folder.mkdir(parents=True, exist_ok=True)
+        app = FastAPI()
+        app.include_router(build_console_router(AsyncMock(return_value=host), lambda: "test"))
+        path = f"/console/familiars/{session.id}/transcript"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://agent.test", headers={TOKEN_HEADER: "test"},
+        ) as client:
+            async def assert_reason(expected):
+                for suffix in ("", "/search?q=beans"):
+                    response = await client.get(path + suffix)
+                    assert response.status_code == 200
+                    page = response.json()
+                    assert (page["readable"], page.get("reason")) == (expected is None, expected)
+
+            await assert_reason("empty")
+            # A leftover receipt from another driver does not establish ownership.
+            (folder / DSH_SESSION_NAME).write_text("{}", encoding="utf-8")
+            await assert_reason("empty")
+            (folder / "standin.session").write_text("ready", encoding="utf-8")
+            assert await asyncio.to_thread(manager._runtimes.session_owner, session, folder, _begun_in) == driver.name
+            await assert_reason("other_runtime")
+            # An empty local file is not a conversation, and a failed probe isn't evidence of absence.
+            (folder / TRANSCRIPT_NAME).touch()
+            await assert_reason("other_runtime")
+            unavailable = True
+            for suffix in ("", "/search?q=beans"):
+                response = await client.get(path + suffix)
+                assert response.status_code == 409 and response.json()["detail"]["code"] == "record_unreadable"
+            unavailable = False
+
+            caller = SimpleNamespace(session_id="sender", parent_id=None, lanlan_name="Lan")
+            monkeypatch.setattr(manager, "_caller", AsyncMock(return_value=caller))
+            monkeypatch.setattr(manager, "available", AsyncMock(return_value=(True, "")))
+            for runtime, reason in ((driver.name, "other_runtime"), (RUNTIME_DSH, "dsh")):
+                await host.ledger.update_session(session.id, runtime=runtime)
+                await assert_reason(reason)
+                for what in ("read", "search"):
+                    note = await manager._cb_session_read(
+                        "sender", {"session": session.id, "what": what, "query": "beans"},
+                    )
+                    assert note == {"text": words.RECORD_UNAVAILABLE[reason]}
+                with pytest.raises(RuntimeError) as refused:
+                    await manager._cb_session_ask("sender", {"session": session.id, "question": "When?"})
+                assert str(refused.value) == words.ASK_REFUSALS[reason].format(name=session.name)
+
+            # Existing built-in history remains readable even if either receipt survives.
+            (folder / TRANSCRIPT_NAME).write_text(
+                '{"type":"message","message":{"role":"user","content":"hello"}}\n', encoding="utf-8",
+            )
+            unavailable = True  # Reading available local history must not require another driver's probe.
+            for runtime in (RUNTIME_DSH, driver.name, RUNTIME_BUILTIN):
+                await host.ledger.update_session(session.id, runtime=runtime)
+                await assert_reason(None)
+        assert probes and loop_thread not in probes
+        driver.create.assert_not_called()
+    finally:
+        await host.shutdown()
+
+
+def test_transcript_and_preset_policy_are_independent_of_runtime_names():
+    from nekopower.runtime_drivers import NativeActions
+
+    # Access to native actions does not imply a shared process-wide role prompt.
+    other = RuntimeCapabilities(owns_transcript=True, native_actions=NativeActions("audit", "scope", tuple))
+    assert not other.preset_in_message and other.transcript_reason == "other_runtime"
+    shipped = recorded_capabilities(RUNTIME_DSH)
+    assert shipped.preset_in_message and shipped.transcript_reason == "dsh"
+
+
+def test_task_and_console_transcript_readers_do_not_branch_on_driver_names():
+    root = Path(__file__).resolve().parents[3] / "nekopower" / "host"
+    violations = []
+    for path in (root / "service.py", *(root / "task_agents").glob("*.py")):
+        tree = ast.parse(path.read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == "DSH_SESSION_NAME" and path.name == "service.py":
+                violations.append((path.name, node.lineno))
+            if isinstance(node, ast.Compare):
+                operands = [node.left, *node.comparators]
+            elif isinstance(node, ast.Subscript):
+                operands = [node.slice]
+            else:
+                continue
+            if any(
+                (isinstance(value, ast.Constant) and value.value == RUNTIME_DSH)
+                or (isinstance(value, ast.Name) and value.id == "RUNTIME_DSH")
+                for value in operands
+            ):
+                violations.append((path.name, node.lineno))
+    assert not violations
+
+
 async def test_a_replacement_driver_never_inherits_a_previous_providers_sessions():
     driver, _ = _driver()
     registry = _registry(driver)

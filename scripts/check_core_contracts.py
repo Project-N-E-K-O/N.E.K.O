@@ -158,8 +158,14 @@ from __future__ import annotations
 import argparse
 import ast
 import importlib.util
+import re
 import sys
 from pathlib import Path
+
+try:
+    from scripts.source_words import decode_source, spelled_out
+except ImportError:  # run as a file: only its own directory is on the path
+    from source_words import decode_source, spelled_out
 
 FACADE_MODULE_ALIAS = "_core_facade"
 ASR_BRIDGE_OWNER_SUBMODULES = (
@@ -190,6 +196,7 @@ OWNER_SUBMODULES = {
     "game_speech_audio_cache",
     "multimodal_turn",
     "notices",
+    "push_scope",
     "session_records",
     "tts_records",
     # Producer control is owned by the ASR bridge, outside the mixin MRO.
@@ -257,7 +264,18 @@ def collect_patch_targets(tests_dir: Path):
     def add(name, path, node, exempt):
         targets.setdefault(name, []).append((path, node.lineno, exempt))
 
+    # Every rebind form below spells out the package, ``core`` (in the dotted
+    # string, an import or an attribute) and one of these calls. The thousands
+    # of test files without all three need no tree.
     for path in sorted(tests_dir.rglob("*.py")):
+        try:
+            text = spelled_out(decode_source(path.read_bytes()))
+        except (SyntaxError, ValueError):
+            continue
+        if "main_logic" not in text or not re.search(r"\bcore\b", text):
+            continue
+        if not any(word in text for word in PATCH_CALL_NAMES):
+            continue
         try:
             tree = parse(path)
         except (SyntaxError, ValueError):

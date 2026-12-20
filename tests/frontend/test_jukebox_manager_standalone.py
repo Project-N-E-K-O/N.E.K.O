@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.frontend.test_stellar_jukebox import _mount_jukebox_manager
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANAGER_TEMPLATE = (REPO_ROOT / "templates" / "jukebox_manager.html").read_text(encoding="utf-8")
@@ -171,7 +173,12 @@ def test_jukebox_manager_standalone_uses_native_drag_regions():
     assert re.search(r"body\s+\.jukebox-sam-panel\s+\.sam-header\s*\{[\s\S]*?cursor:\s*grab\s*!important", MANAGER_TEMPLATE)
     assert "padding: 0 !important;" in MANAGER_TEMPLATE
     assert "padding: 12px 12px 10px 16px !important;" in MANAGER_TEMPLATE
-    assert "document.head.appendChild(standaloneStyle)" in MANAGER_TEMPLATE
+    # Standalone rules must win over the base panel and precede the page and theme styles.
+    assert (
+        MANAGER_TEMPLATE.index("_insertBeforeThemePackage(style)")
+        < MANAGER_TEMPLATE.index("_insertBeforeThemePackage(standaloneStyle)")
+        < MANAGER_TEMPLATE.index("_promoteStellarManagerStylesheet();")
+    )
     assert "neko-jukebox-manager-bridge-drag" in MANAGER_TEMPLATE
     assert "function _selectManagerDragBridge()" in MANAGER_TEMPLATE
     assert "var candidates = [window.nekoJukeboxBridge, window.nekoJukeboxManagerBridge];" in MANAGER_TEMPLATE
@@ -187,6 +194,59 @@ def test_jukebox_manager_standalone_uses_native_drag_regions():
     for source in (MANAGER_TEMPLATE, JUKEBOX_STANDALONE_SCRIPT, JUKEBOX_SCRIPT):
         assert "_bindManagerStandaloneDrag" not in source
         assert "neko-jukebox-manager-standalone-dragging" not in source
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("bridge", [False, True], ids=["native", "desktop-bridge"])
+def test_jukebox_manager_drag_regions_and_header_gestures(page: Page, bridge: bool):
+    if bridge:
+        page.add_init_script(
+            """window.dragEvents = [];
+            window.nekoJukeboxManagerBridge = {
+                dragStart(x, y) { window.dragEvents.push(['start', x, y]); },
+                dragStop() { window.dragEvents.push(['stop']); }
+            };"""
+        )
+    _mount_jukebox_manager(page)
+    panel = page.locator(".jukebox-sam-panel")
+    regions = panel.evaluate(
+        """panel => {
+            const region = el => {
+                const css = getComputedStyle(el);
+                return css.getPropertyValue('-webkit-app-region') || css.getPropertyValue('app-region');
+            };
+            return {
+                panel: region(panel),
+                header: region(panel.querySelector('.sam-header')),
+                title: region(panel.querySelector('.sam-title')),
+                fill: region(panel.querySelector('.sam-drag-fill')),
+                close: region(panel.querySelector('.sam-close-btn')),
+                tab: region(panel.querySelector('.sam-tab')),
+                cursor: getComputedStyle(panel.querySelector('.sam-header')).cursor,
+                bridge: document.body.classList.contains('neko-jukebox-manager-bridge-drag')
+            };
+        }"""
+    )
+    header_region = "no-drag" if bridge else "drag"
+    assert regions == {
+        "panel": "no-drag",
+        "header": header_region,
+        "title": header_region,
+        "fill": header_region,
+        "close": "no-drag",
+        "tab": "no-drag",
+        "cursor": "grab",
+        "bridge": bridge,
+    }
+    if bridge:
+        panel.locator(".sam-tab").first.click()
+        assert page.evaluate("window.dragEvents") == []
+        panel.locator(".sam-title").hover()
+        page.mouse.down()
+        page.mouse.up()
+        start, stop = page.evaluate("window.dragEvents")
+        assert start[0] == "start" and all(isinstance(v, (int, float)) for v in start[1:])
+        assert stop == ["stop"]
 
 
 @pytest.mark.frontend
@@ -286,7 +346,7 @@ def test_jukebox_web_manager_drag_starts_only_from_header(mock_page: Page):
 
 @pytest.mark.frontend
 def test_jukebox_manager_popup_requests_browser_resizable():
-    assert "'width=480,height=600,resizable=yes'" in JUKEBOX_SCRIPT
+    assert "`width=${width},height=${height},resizable=yes`" in JUKEBOX_SCRIPT
 
 
 @pytest.mark.frontend

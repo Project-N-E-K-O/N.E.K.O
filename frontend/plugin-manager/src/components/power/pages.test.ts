@@ -366,6 +366,14 @@ describe('what was said in a familiar', () => {
     expect(document.body.textContent).not.toContain('the first of A')
   })
 
+  it('distinguishes another runtime holding a transcript from dsh and from an empty session', async () => {
+    api.getTranscript.mockResolvedValueOnce({ readable: false, reason: 'other_runtime', entries: [], before: null })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    expect(byTest('transcript-unreadable')?.textContent).toBe(words.transcript.inOtherRuntime)
+    expect(byTest('transcript-latest')).toBeNull()
+    expect(byTest('transcript-query')).toBeNull()
+  })
+
   it('says why there is nothing to read of a session dsh holds, and of one nothing was said in', async () => {
     api.getTranscript.mockResolvedValueOnce({ readable: false, reason: 'dsh', entries: [], before: null })
     const { state } = await mount(TranscriptPane, { sessionId: 's1' })

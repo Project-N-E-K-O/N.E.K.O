@@ -1496,10 +1496,16 @@ function _moliliReadRetryTargets() {
     }
 }
 
-function _moliliRememberRetryTarget(preview, characterName) {
+function _moliliTargetIdentity(card) {
+    const reserved = card?._reserved;
+    const uid = reserved?.character_uid;
+    return /^[0-9a-f]{32}$/.test(uid) ? uid : reserved?.character_id;
+}
+
+function _moliliRememberRetryTarget(preview, characterName, identity) {
     try {
         const targets = _moliliReadRetryTargets();
-        targets[_moliliRetryKey(preview)] = characterName;
+        targets[_moliliRetryKey(preview)] = { name: characterName, identity };
         window.sessionStorage.setItem(MOLILI_RETRY_TARGETS_KEY, JSON.stringify(targets));
     } catch (_) { /* 存不下只是重试时不预选 */ }
 }
@@ -1654,6 +1660,7 @@ async function handleMoliliArchiveImport(file) {
 
     try {
         let characterName = choice.name;
+        let targetIdentity = choice.identity;
         if (choice.masterOverwrite && hasMasterFields) {
             const listResponse = await fetch('/api/characters?language=zh-CN');
             if (!listResponse.ok) {
@@ -1710,6 +1717,7 @@ async function handleMoliliArchiveImport(file) {
             }
             // 重名时后端自动加后缀（如 言叶(1)）：记忆必须导进实际建出的角色
             characterName = created.character_name || choice.name;
+            targetIdentity = created.character_uid;
             // 兜底复核服务端实际给的名字（名单可能在确认后又多了同名角色）：超长就
             // 停在这里，不去调必然失败的 commit
             if (Number(preview.candidate_count) > 0 && !_moliliNameFitsMemory(characterName)) {
@@ -1729,6 +1737,9 @@ async function handleMoliliArchiveImport(file) {
             }
             const list = await listResponse.json();
             const targetCard = (list && list['猫娘'] && list['猫娘'][characterName]) || {};
+            if (targetIdentity && _moliliTargetIdentity(targetCard) !== targetIdentity) {
+                throw new Error(_moliliT('character.moliliPickExisting', '请选择要导入的现有角色'));
+            }
             // 只回写可编辑字段，过滤口径与角色卡编辑器一致（isCharacterReservedFieldName）：
             // 保留字段由后端自行保留（PUT 不会删它们）；voice_id / model_type 一出现在
             // 请求体里就会被当成「要改音色/模型」去校验（音色暂不可用时整次导入 400）；
@@ -1748,10 +1759,16 @@ async function handleMoliliArchiveImport(file) {
             }
             const settingResponse = await fetch(`/api/characters/catgirl/${encodeURIComponent(characterName)}`, {
                 method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(targetIdentity ? { 'X-Neko-Import-Target': targetIdentity } : {}),
+                },
                 body: JSON.stringify(updates),
             });
             const saved = await settingResponse.json().catch(() => ({}));
+            if (saved.error_code === 'external_import_target_changed') {
+                throw new Error(_moliliT('character.moliliPickExisting', '请选择要导入的现有角色'));
+            }
             if (!settingResponse.ok || saved.success === false) {
                 throw new Error(saved.error || `HTTP ${settingResponse.status}`);
             }
@@ -1873,7 +1890,7 @@ async function handleMoliliArchiveImport(file) {
 
         // 记下本次的导入目标（新建或现有角色都记）：commit 超时/部分失败后重开
         // 同一份归档，默认导回这个角色；整次成功后才清掉。
-        _moliliRememberRetryTarget(preview, characterName);
+        _moliliRememberRetryTarget(preview, characterName, targetIdentity);
         let commit;
         try {
             const controller = new AbortController();
@@ -1885,6 +1902,7 @@ async function handleMoliliArchiveImport(file) {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         character_name: characterName,
+                        target_identity: targetIdentity,
                         archive_b64: archiveB64,
                         source_format: 'molili',
                         acknowledge_warnings: true,
@@ -1894,6 +1912,10 @@ async function handleMoliliArchiveImport(file) {
                 commit = await commitResponse.json().catch(() => ({}));
                 if (!commitResponse.ok || commit.status !== 'success') {
                     const outcome = commit.error_code;
+                    if (outcome === 'external_import_target_changed') {
+                        _moliliForgetRetryTarget(preview);
+                        throw new Error(_moliliT('character.moliliPickExisting', '请选择要导入的现有角色'));
+                    }
                     if (outcome === 'external_import_timeout') {
                         // 后端转发窗口到点：与前端 AbortController 超时同一种处理
                         const timeoutError = new Error(commit.error || 'timed out');
@@ -1972,6 +1994,7 @@ function _showMoliliImportDialog(preview, archiveB64) {
         const hasMemoryToImport = Number(preview.candidate_count) > 0;
         // 角色名单加载后填入，用于按后端重名规则推算新建角色的最终名字
         let knownCharacterNames = [];
+        const targetIdentities = new Map();
         let characterNamesState = 'loading';
 
         const overlay = document.createElement('div');
@@ -2100,7 +2123,7 @@ function _showMoliliImportDialog(preview, archiveB64) {
         nameInput.type = 'text';
         nameInput.value = suggestedName;
         nameInput.maxLength = 50;
-        nameInput.className = 'ccm-modal-input nk-input';
+        nameInput.className = 'ccm-modal-input nk-field';
         nameInput.addEventListener('focus', () => { createRadio.checked = true; });
         createLabel.appendChild(nameInput);
 
@@ -2138,15 +2161,18 @@ function _showMoliliImportDialog(preview, archiveB64) {
             knownCharacterNames = names;
             characterNamesState = 'loaded';
             existingSelect.innerHTML = '';
-            names.forEach(name => existingSelect.appendChild(new Option(name, name)));
+            names.forEach(name => {
+                targetIdentities.set(name, _moliliTargetIdentity(data['猫娘'][name]));
+                existingSelect.appendChild(new Option(name, name));
+            });
             if (!names.length) {
                 existingSelect.appendChild(new Option(_moliliT('character.moliliNoCharacters', '（暂无角色）'), ''));
             }
             // 上次用这份归档新建的角色还在 → 默认导回它（重试收尾），不再新建
             const retryTarget = _moliliReadRetryTargets()[_moliliRetryKey(preview)];
-            if (retryTarget && names.includes(retryTarget)) {
+            if (retryTarget?.identity && targetIdentities.get(retryTarget.name) === retryTarget.identity) {
                 existingRadio.checked = true;
-                existingSelect.value = retryTarget;
+                existingSelect.value = retryTarget.name;
                 nameInput.disabled = true;
                 existingSelect.disabled = false;
             }
@@ -2206,7 +2232,7 @@ function _showMoliliImportDialog(preview, archiveB64) {
                     return;
                 }
                 if (hasMemoryToImport && !_moliliNameFitsMemory(name)) return;
-                close({ mode: 'existing', name, masterOverwrite });
+                close({ mode: 'existing', name, identity: targetIdentities.get(name), masterOverwrite });
             }
         };
         footer.append(cancelBtn, confirmBtn);

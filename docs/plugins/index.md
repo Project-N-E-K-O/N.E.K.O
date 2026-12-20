@@ -1,77 +1,120 @@
-# Plugin System Overview
+# Plugin overview
 
-The N.E.K.O. plugin system is a Python-based plugin framework built on **process isolation** and **async IPC**. It has two package types: **Plugin** for product features and **Adapter** for external protocol bridges. The former **Extension** package type has been removed; `PluginRouter` remains available inside a normal Plugin.
+A plugin teaches N.E.K.O something new: a tool the character uses in chat, a reminder she speaks, a panel in the app. This page says what a plugin is made of and which page to read next.
 
-## Architecture
+## Pick your path
 
-```
-┌────────────────────────────────────────────────────┐
-│              Main Process (Host)                   │
-│  ┌──────────────────────────────────────────────┐  │
-│  │   Plugin Host (core/)                        │  │
-│  │   - Plugin lifecycle management              │  │
-│  │   - Bus system (memory, events, messages)    │  │
-│  │   - ZMQ IPC transport                        │  │
-│  └──────────────────────────────────────────────┘  │
-│  ┌──────────────────────────────────────────────┐  │
-│  │   Plugin Server (server/)                    │  │
-│  │   - HTTP API endpoints (FastAPI)             │  │
-│  │   - Plugin registry                          │  │
-│  │   - Message queue                            │  │
-│  └──────────────────────────────────────────────┘  │
-└────────────────────┬───────────────────────────────┘
-                     │ ZMQ IPC
-      ┌──────────────┼──────────────┐
-      ▼              ▼              ▼
-  Plugin A       Plugin B       Adapter D
-  (process)      (process)      (process)
+| You | Start here |
+| --- | --- |
+| Do not write code, or want an AI agent to write it | [Build plugins with coding agents](./coding-agents) |
+| Write Python yourself | [Quick start](./quick-start), from a source checkout |
+| Know the basics and need one topic | [The table below](#i-want-to) |
+| Have a plugin written for an older N.E.K.O | [Migrating older plugins](./migration-v0.9) |
+
+Read the [best practices](./best-practices) before you publish. They hold the hard rules and a checklist.
+
+If you are a coding agent, read `AGENTS.md` in the plugin folder first. N.E.K.O writes it into every new plugin.
+
+## What a plugin is
+
+A plugin is a small Python project. Two files matter at first:
+
+```text
+hello_world/
+├── plugin.toml   # what the plugin is: ID, name, version, Python class
+└── __init__.py   # what the plugin does
 ```
 
-## Package types
+This `plugin.toml` and this `__init__.py` are a complete plugin:
 
-| Paradigm | Import from | Use case | How it runs |
-|----------|------------|----------|-------------|
-| **Plugin** | `plugin.sdk.plugin` | Independent features (search, reminders, etc.) | Separate process |
-| **Adapter** | `plugin.sdk.adapter` | Bridge external protocols (MCP, NoneBot) to internal plugin calls | Separate process with gateway pipeline |
+```toml
+[plugin]
+id = "hello_world"
+name = "Hello World"
+description = "Say hello to someone by name."
+version = "0.1.0"
+type = "plugin"
+entry = "plugin.plugins.hello_world:HelloWorldPlugin"
 
-### When to use which?
+[plugin.sdk]
+supported = ">=0.1.0,<0.3.0"
+```
 
-- **"I want to add a new standalone feature"** → use **Plugin**
-- **"I want to add commands around an existing feature"** → use a normal **Plugin**, or add a `PluginRouter` inside the existing host when you own it
-- **"I want to accept MCP/NoneBot/external protocol calls and route them to plugins"** → use **Adapter**
+```python
+from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry
 
-> Start with **Plugin**. Migrate a former Extension by merging its Router into the owning Plugin or converting it into a standalone Plugin.
 
-## Start developing
+@neko_plugin
+class HelloWorldPlugin(NekoPluginBase):
+    @plugin_entry(id="hello", name="Hello", description="Say hello")
+    async def hello(self, name: str = "World", **_):
+        return Ok({"message": f"Hello, {name}!"})
+```
 
-### Capability disclosure and start confirmation
+You do not need to write these files by hand. `neko-plugin init` and the **New plugin** button of the Plugin forge create them, together with tests, a guide for coding agents and a Git repository.
 
-When capability analysis completes and finds nothing sensitive, a plugin can start directly and the Permissions tab shows that no calls reading conversations or memory, or sending content to N.E.K.O, were found. When a plugin has unconfirmed capabilities, a manual start (start button, context menu, batch start, or the Permissions tab) opens a confirmation dialog listing exactly the unconfirmed capabilities; the plugin starts only after approval. The decision — approve or deny — is saved in the user data directory and reused for later starts, reloads, and normal upgrades.
+N.E.K.O reads `plugin.toml` and shows the plugin in its list. When the user turns the plugin on, N.E.K.O loads the class. The plugin then waits for calls. Each call runs one `async` function and returns `Ok(...)` or `Err(...)`.
 
-Autostart, upgrade restarts, install-source-switch restarts, uninstall-rollback restarts, hot reload, and reload/reloadAll are never blocked by confirmation. The only exception: plugins the user explicitly denied are skipped by autostart until the user starts them manually and approves. The autostart switch itself is unaffected.
+The Agent is the part of N.E.K.O that carries out tasks for the character. It calls a plugin directly, or hands the task to a familiar (N.E.K.O's task agent). NekoPower is the app window for all this, with a main switch. While NekoPower is off, no plugin runs.
 
-Each time the plugin manager is opened, a notice lists running plugins that still have unconfirmed capabilities (for example autostarted, bypass-started, or upgraded plugins that gained new capabilities). Each row shows the plugin name and its unconfirmed capabilities — marked "Added after upgrade" for previously approved plugins — with Approve and Deny buttons. Denying stops the plugin and persists the denial. Ignoring or closing the notice decides nothing; it reappears on the next open.
+The word "entry" has two meanings:
 
-If a manual start is clicked while analysis is still unfinished (queued, running, or unavailable), the click is warned and blocked; a second click on the same plugin within 30 seconds starts it directly without recording a decision. If analysis finishes meanwhile and finds unconfirmed capabilities, the confirmation dialog is shown instead. When analysis finished but failed or was partial and the plugin is unconfirmed, the dialog shows an "analysis incomplete" warning; approving still starts it.
+- `[plugin].entry` in `plugin.toml` names the Python class that N.E.K.O loads.
+- `@plugin_entry(id="hello")` declares one feature that others can call. The user, the Agent, a panel and other plugins all call it by this ID.
 
-After a successful install, the platform analyzes the plugin's own Python sources on a dedicated single worker thread, detecting conversation reads, memory reads, and content pushes, and shows capabilities with code locations under the Permissions tab. The scan neither imports nor executes plugin code. Installation and startup proceed without waiting for the analysis to finish. Existing plugins are analyzed in the background at server startup or when their Permissions tab is first opened. A successful reload of an individual plugin schedules another scan if the Python source revision changed. You can also reanalyze from the Permissions tab.
+A plugin runs outside the main program, in its own process or in one it shares with other plugins. See [How a plugin runs](./runtime-model).
 
-Static analysis reports possible use without determining whether a code path actually runs. Calls made through objects imported from another plugin-owned module may be missed. A failed scan neither disables the plugin nor revokes a saved decision. Decisions and analysis reports are stored separately; the analysis service is only notified after an install transaction commits, so a rollback never publishes a new report. The Permissions tab can revoke a saved decision at any time, returning the plugin to unconfirmed.
+### Plugin or adapter
 
-Read [Build Plugins with Coding Agents](./coding-agents) if you want an AI coding agent (such as Codex, DeepSeek Harness, Trae, Claude Code, or Cursor) to scaffold and validate your first plugin automatically. To understand the package structure and manual workflow directly, read [Getting Started with Plugin Development](./plugin-development), follow the [Quick Start](./quick-start), and consult the [Plugin Capabilities and SDK Reference](./sdk-reference) while implementing features.
+`type` in `plugin.toml` has two values:
 
-## Quick Links
+| `type` | Use it for | Import from |
+| --- | --- | --- |
+| `plugin` | Almost everything | `plugin.sdk.plugin` |
+| `adapter` | Accepting calls from an outside protocol and passing them on to plugins | also `plugin.sdk.adapter`, see [Adapters](./advanced) |
 
-- [Build Plugins with Coding Agents](./coding-agents) — Create a project in Plugin studio and let an AI coding agent build it for you
-- [Getting Started with Plugin Development](./plugin-development) — Understand what a plugin contains and how to build one
-- [Quick Start](./quick-start) — Create your first plugin step by step
-- [Publish a Plugin](/plugins/cli) — Upload to GitHub, submit for review, and publish new versions
-- [v0.9 Migration](./migration-v0.9) — Removed surfaces and exact replacements
-- [SDK Reference](./sdk-reference) — Base classes, context API, Result types
-- [Message Delivery](./push-message) — `push_message` / `finish` delivery semantics, size limits, and role placeholders
-- [Decorators](./decorators) — All available decorators
-- [Hosted UI](./hosted-ui) — Build TSX panels and Markdown guides
-- [Examples](./examples) — Complete working examples
-- [Adapters & Concurrency](./advanced) — Adapter gateways, async entries, and thread safety
-- [LLM Tool Calling](./tool-calling) — Register plugin functions for the LLM to invoke during conversations
-- [Best Practices](./best-practices) — Error handling, code organization
+## I want to...
+
+### Build a feature
+
+| I want to... | Read |
+| --- | --- |
+| Let the user, the Agent or another plugin call my code | [Entries and parameters](./entries) |
+| Give her a tool she calls herself during a chat | [Tools the character can call](./tool-calling) |
+| Choose between an entry and a tool | [Choosing an entry type](./tool-calling#choosing-an-entry-type) |
+| Make her say something, or send her a message | [Message delivery](./push-message) |
+| Write text she will say, with the right names | [Writing for the character](./character-dialogue) |
+| Run code on a timer, at startup or at shutdown | [Decorators](./decorators) |
+| Save settings, data or files | [Settings, data and files](./storage) |
+| Call an AI model | [Call an AI model](./models) |
+| Read chat messages or memory, or call another plugin | [SDK reference](./sdk-reference) |
+| Declare what my plugin may do | [Permissions](./permissions) |
+| Use a Python library | [Use Python packages in a plugin](./project-python-packages) |
+| Know how long my code may run, and when it is stopped | [How a plugin runs](./runtime-model) |
+
+### Show something
+
+| I want to... | Read |
+| --- | --- |
+| Add a panel or a guide page to the app | [Hosted UI](./hosted-ui) |
+| Put a card with buttons into the chat, or a view into the task window | [Chat cards and views](./chat-cards) |
+| Use my own HTML page, or run a local web service | [Static pages and local service](./static-ui) |
+| Send an image after one of her replies | [Images after a reply](./reply-tail) |
+
+### Check and publish
+
+| I want to... | Read |
+| --- | --- |
+| Run checks and tests, or find out why something fails | [CLI reference](./cli-reference) |
+| Publish a plugin or a new version | [Publish and update a plugin](./cli) |
+
+### Look something up
+
+| I want to... | Read |
+| --- | --- |
+| Find a key of `plugin.toml` | [plugin.toml](./plugin-toml) |
+| Find a method of the SDK | [SDK reference](./sdk-reference) |
+| Split a large plugin into several files | [Router](./router) |
+| Copy a working example | [Examples](./examples) |
+
+[Theme packages](./theme-packages) change how the chat looks. They are not plugins and need no code.

@@ -1110,8 +1110,10 @@ test('hover preview opens with zero chat text when tasks_preview is non-empty an
     // Screen-reader accessible status distinguishes running vs completed even when line is empty
     const rows = oldFrame.querySelectorAll('.neko-minimized-task-item');
     assert.equal(rows.length, 2);
-    assert.equal(rows[0].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
-    assert.equal(rows[1].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
+    assert.equal(rows[0].querySelector('.neko-minimized-task-mark').getAttribute('aria-hidden'), 'true');
+    assert.equal(rows[1].querySelector('.neko-minimized-task-mark').getAttribute('aria-hidden'), 'true');
+    // With nothing to add, the second line says the state itself, so the two rows read differently on screen too.
+    assert.notEqual(rows[0].querySelector('.neko-minimized-task-detail').textContent, rows[1].querySelector('.neko-minimized-task-detail').textContent);
     const runSr = rows[0].querySelector('.neko-minimized-task-status-sr').textContent;
     const doneSr = rows[1].querySelector('.neko-minimized-task-status-sr').textContent;
     assert.ok(runSr && doneSr && runSr !== doneSr, 'sr status labels must be non-empty and distinct');
@@ -2034,6 +2036,31 @@ test('a same-window reply stays unread when its deferred preview is dismissed be
     assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true, 'still waiting to open');
     viewportCatchesUp();
     assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), false, 'read once actually shown');
+});
+
+test('the ball keeps its unread star dark while the same words are being written beside her head', () => {
+    const h = loadBallAndPreview({ electron: false });
+    const unread = () => h.shell.hasAttribute('data-minimized-message-unread');
+    const say = (phase, turnId) => h.win.dispatchEvent({ type: 'neko-head-words', detail: { phase, turnId } });
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t0', text: '上一条还没看' });
+    assert.equal(unread(), true);
+    // She has started the next turn, but the ball still holds the one before it.
+    say('speaking', 't1');
+    assert.equal(unread(), true);
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t1', text: '新的回复' });
+    assert.equal(unread(), false);
+    // The end of an earlier turn says nothing about this one.
+    say('end', 't0');
+    assert.equal(unread(), false);
+    say('end', 't1');
+    assert.equal(unread(), true, 'she is done: the star lights up');
+
+    // Her page went away without saying so.
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t2', text: '再下一条' });
+    say('speaking', 't2');
+    assert.equal(unread(), false);
+    h.timers.filter((t) => !t.cleared && t.ms === 8000).at(-1).fn();
+    assert.equal(unread(), true);
 });
 
 test('a same-window task replaced while the preview waited to open stays unread', () => {

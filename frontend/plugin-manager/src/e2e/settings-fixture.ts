@@ -18,6 +18,11 @@ export async function installSettingsFixture(page: Page, over: Record<string, un
         'plugin_entry', 'managed_delivery', 'github_pr', 'other', 'open_session', 'open_beside', 'plugin_run',
       ].map((category) => ({ category, mode: 'auto', auto: 'first_ask' })),
     },
+    '/plugins': { plugins: [
+      { id: 'memo_reminder', name: 'Memo reminder', description: '', version: '1.0.0', type: 'plugin', entries: [] },
+      { id: 'mood_diary', name: 'Mood diary', description: '', version: '1.0.0', type: 'plugin', entries: [] },
+    ], message: '' },
+    '/plugin-push/tool-scope': { own_tools_only: true, exempt: ['memo_reminder'] },
     '/console/usage-limit': { tokens: 500_000, set: null, default: 500_000, min: 100_000, max: 5_000_000 },
     '/console/storage': {
       disk: null, total_bytes: 1024, total_whole: true, reclaimable_bytes: 0, categories: [], places: [],

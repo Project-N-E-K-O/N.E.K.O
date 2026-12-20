@@ -299,7 +299,7 @@ def _saved_receipts(rows, pending_sources):
 class SynthesisMixin:
     @staticmethod
     def _synthesis_locale_text(facts: list[dict]) -> str:
-        """Return raw fact text without importance labels or watermarks."""
+        """Return raw fact text without importance labels or block delimiters."""
         return "\n".join(
             str(fact.get('text', ''))
             for fact in facts

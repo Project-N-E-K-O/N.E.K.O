@@ -850,7 +850,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         rt.applyYuiGuideCompactChatFixedLayout(false);
         rt.applyYuiGuideAvatarToolMenuOpen(false, rawReason);
         rt.applyYuiGuideCompactHistoryOpen(false, rawReason);
-        rt.applyYuiGuideCompactToolFanOpen(false, rawReason);
+        rt.applyYuiGuideCompactToolDrawerOpen(false, rawReason);
         rt.clearYuiGuideChatMessages();
         if (
             window.nekoTutorialOverlay
