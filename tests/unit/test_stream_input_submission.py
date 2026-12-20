@@ -128,7 +128,10 @@ async def test_two_texts_interrupting_the_same_speech_keep_the_newer_request(mon
     assert manager._open_reply_turn is None
 
 
-async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch):
+@pytest.mark.parametrize(("queued_sticker", "boundary"), [
+    (False, "fit"), (True, "fit"), (True, "transcript"),
+])
+async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, queued_sticker, boundary):
     from main_logic.omni_offline_client import _streaming
     from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
     from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
@@ -140,15 +143,19 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch):
     manager._start_turn_context = Mock(return_value=None)
     manager._focus_inline_decision = AsyncMock(return_value=False)
     monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
-    fitting, resume_fit = asyncio.Event(), asyncio.Event()
+    paused, resume_input = asyncio.Event(), asyncio.Event()
     streaming, finish = asyncio.Event(), asyncio.Event()
-    fit = _streaming.fit_images_to_turn_budget
+    target, method = (
+        (_streaming, "fit_images_to_turn_budget") if boundary == "fit"
+        else (manager, "handle_input_transcript")
+    )
+    original = getattr(target, method)
 
-    async def delay_first_photo(*args, **kwargs):
-        if not fitting.is_set():
-            fitting.set()
-            await resume_fit.wait()
-        return await fit(*args, **kwargs)
+    async def pause_first_input(*args, **kwargs):
+        if not paused.is_set():
+            paused.set()
+            await resume_input.wait()
+        return await original(*args, **kwargs)
 
     async def pause_reply():
         streaming.set()
@@ -158,14 +165,24 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch):
         await manager.stream_data({"input_type": "user_image", "request_id": request, "data": _png_b64(size, size)})
         await manager.stream_data({"input_type": "text", "request_id": request, "data": request})
 
-    monkeypatch.setattr(_streaming, "fit_images_to_turn_budget", delay_first_photo)
+    monkeypatch.setattr(target, method, pause_first_input)
+    if queued_sticker:
+        # Hold automatic replay so the next ordinary text can consume the restored sticker.
+        manager._schedule_deferred_sticker_flush = Mock()
+        manager._resolve_sticker_items_text = AsyncMock(return_value=("wave", "wave", 1))
+        sticker_photo = _png_b64(32, 32)
+        sticker = {"request_id": "S", "_attachment_request_id": "socket:S"}
+        await manager.stream_data({**sticker, "input_type": "user_image", "data": sticker_photo})
+        manager._enqueue_deferred_stickers({**sticker, "sticker_items": ["wave"]})
     session.script = [
         [_text("answer B first "), pause_reply, _text("and last"), _text("", "stop")],
-        [_text("stale A"), _text("", "stop")],
+        [_text("answer C"), _text("", "stop")],
     ]
     async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
         first = tasks.create_task(submit("A", 16))
-        await fitting.wait()
+        await paused.wait()
+        if queued_sticker:
+            assert not manager._pending_sticker_items and not session._pending_images
         tasks.create_task(submit("B", 24))
         await streaming.wait()
         second_sid = manager.current_speech_id
@@ -173,20 +190,35 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch):
             m["type"] == "gemini_response" and m["request_id"] == "B" and m["text"]
             for m in manager.websocket.sent
         )
-        resume_fit.set()
+        resume_input.set()
         await first
         finish.set()
 
     assert len(session.requests) == 1
     assert [_decode(image).size for image in _attached_b64(session.requests)] == [(24, 24)]
     assert [part["text"] for part in session.requests[0][-1].content if part["type"] == "text"] == ["B"]
-    assert not session._pending_images
     frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
     assert {(m["request_id"], m["turn_id"]) for m in frames} == {("B", second_sid)}
     assert "".join(m["text"] for m in frames) == "answer B first and last"
     assert {sid for sid, _ in manager.tts_pending_chunks} == {second_sid}
     assert "".join(text for _, text in manager.tts_pending_chunks) == "answer B first and last"
     assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A"), ("turn end", "B")]
+
+    if queued_sticker and boundary == "transcript":
+        # History already owns the sticker even though A never began generating.
+        assert not manager._pending_sticker_items
+        await manager.stream_data({"input_type": "text", "request_id": "C", "data": "C"})
+        assert session.requests[1][-1].content == "C"
+    elif queued_sticker:
+        assert [item["id"] for item in manager._pending_sticker_items] == ["wave"]
+        assert list(manager._request_staged_images) == [("socket:S", sticker_photo)]
+        await manager.stream_data({"input_type": "text", "request_id": "C", "data": "C"})
+        assert len(session.requests) == 2
+        assert [_decode(image).size for image in _attached_b64(session.requests[1:])] == [(32, 32)]
+        content = session.requests[1][-1].content
+        assert [part["text"] for part in content if part["type"] == "text"] == ["wave\nC"]
+        assert not manager._pending_sticker_items
+    assert not session._pending_images and not manager._request_staged_images
 
 
 @pytest.mark.parametrize("boundary", ["_inject_pending_user_directives", "_focus_inline_decision",

@@ -350,6 +350,71 @@ async def test_failed_sticker_resolution_preserves_queued_photos_for_one_retry(m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reset", [False, True])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_absorbed_sticker_photos_survive_failed_image_preparation(monkeypatch, reset, cancel):
+    from main_logic.omni_offline_client import _streaming
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager._schedule_deferred_sticker_flush = Mock()
+    manager.send_status = AsyncMock()
+    manager._resolve_sticker_items_text = AsyncMock(return_value=("stickers", "stickers", 1))
+    fitting, release = asyncio.Event(), asyncio.Event()
+
+    def stage(request, size, sticker=None):
+        owner = f"socket:{request}"
+        photo = _png_b64(size, size)
+        session._pending_images.append(photo)
+        manager._record_request_staged_image(owner, photo)
+        if sticker:
+            manager._enqueue_deferred_stickers({
+                "request_id": request, "_attachment_request_id": owner, "sticker_items": [sticker],
+            })
+        return owner, photo
+
+    async def fail_fit(*args):
+        fitting.set()
+        await release.wait()
+        raise RuntimeError("image preparation failed")
+
+    old = stage("S", 16, "old")
+    stage("A", 20)
+    with monkeypatch.context() as patch:
+        patch.setattr(_streaming, "fit_images_to_turn_budget", fail_fit)
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            task = tasks.create_task(manager.stream_data({
+                "input_type": "text", "request_id": "A", "_attachment_request_id": "socket:A", "data": "A",
+            }))
+            await fitting.wait()
+            assert not session._pending_images and not manager._pending_sticker_items
+            if reset:
+                manager._clear_pending_stickers()
+            # Staging while A holds the pictures prunes their ownership records.
+            new = stage("S" if reset else "T", 24, "new")
+            assert list(manager._request_staged_images) == [new]
+            if cancel:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                release.set()
+
+    kept = [new] if reset else [old, new]
+    assert not session.requests
+    assert [item["id"] for item in manager._pending_sticker_items] == (["new"] if reset else ["old", "new"])
+    assert session._pending_images == [image for _, image in kept]
+    assert sorted(manager._request_staged_images) == kept
+    assert all(not manager._should_drop_magic_command_image(owner) for owner, _ in kept)
+
+    session.script = [[_text("ok"), _text("", "stop")]]
+    await manager.stream_data({"input_type": "text", "request_id": "C", "data": "C"})
+    assert [_decode(image).width for image in _attached_b64(session.requests)] == ([24] if reset else [16, 24])
+    assert not manager._pending_sticker_items and not manager._request_staged_images and not session._pending_images
+
+
+@pytest.mark.asyncio
 async def test_an_empty_resolved_batch_is_terminal_and_a_retired_flush_cannot_consume_the_next_queue(monkeypatch):
     from tests.unit.test_offline_reply_ownership import _wire_text_path
 

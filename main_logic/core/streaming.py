@@ -1149,6 +1149,24 @@ class StreamingMixin:
                             attachment_ids.difference_update(self._sticker_owners(items))
                         return count
 
+                    def restore_borrowed_stickers(staged=()):
+                        if not borrowed_stickers:
+                            return
+                        if message.get("_internal_sticker_batch") is _INTERNAL_STICKER_BATCH_TOKEN:
+                            message["_stickers_restored"] = True
+                        items, meta = borrowed_stickers
+                        if not requeue_stickers(items, meta) or not staged or not stream_owner.is_current(self):
+                            return
+                        # The client puts the photos back. Another input may have
+                        # pruned their reservations while they were out of the queue.
+                        owners = self._sticker_owners(items)
+                        pending = {id(image) for image in self.session._pending_images}
+                        tracked = {id(image) for _, image in self._request_staged_images}
+                        for rid, image in staged:
+                            if rid in owners and id(image) in pending and id(image) not in tracked:
+                                self._record_request_staged_image(rid, image)
+                                tracked.add(id(image))
+
                     async def acknowledge_queued(count):
                         nonlocal replay_on_cancel
                         # The sticker queue already owns this input, even if
@@ -1357,10 +1375,9 @@ class StreamingMixin:
                                 replay_on_cancel = False
                             # Only the stickers are reusable. Discard this request's
                             # attachments, including any still being validated.
-                            if borrowed_stickers:
-                                requeue_stickers(*borrowed_stickers)
+                            restore_borrowed_stickers()
                             request_id = message.get("request_id")
-                            if stream_owner.is_current(self):
+                            if str(attachment_id) in attachment_ids and stream_owner.is_current(self):
                                 self.discard_text_attachments(attachment_id)
                             await coordinator.abandon_superseded_input(
                                 request_id, context_job=_turn_context_job, reply_turn=reply,
@@ -1658,19 +1675,17 @@ class StreamingMixin:
                             stream_text_kwargs["on_generation_started"] = (
                                 lambda: _release_deferred_pending_flush(schedule_async=True)
                             )
-                        def _mark_cb_turn_committed() -> None:
-                            nonlocal _cb_turn_committed
+                        def _mark_turn_committed() -> None:
+                            nonlocal _cb_turn_committed, borrowed_stickers
                             _cb_turn_committed = True
+                            borrowed_stickers = None
 
                         if _agent_cb_images:
                             stream_text_kwargs["system_prefix_images"] = _agent_cb_images
-                        if _agent_cb_drained:
-                            # Use this request's commit notification for both
-                            # text-only and image callbacks. Another request's
-                            # history growth cannot establish this one's delivery.
-                            stream_text_kwargs["on_turn_committed"] = (
-                                _mark_cb_turn_committed
-                            )
+                        if _agent_cb_drained or borrowed_stickers:
+                            # Only this request's history insertion commits its
+                            # callbacks and borrowed stickers. Image preparation can yield.
+                            stream_text_kwargs["on_turn_committed"] = _mark_turn_committed
                         if input_transcript_callback:
                             stream_text_kwargs["input_transcript_callback"] = input_transcript_callback
                         if memory_text:
@@ -1762,7 +1777,6 @@ class StreamingMixin:
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
                                 replay_on_cancel = False
-                            borrowed_stickers = None
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,
                             # without further awaits, and omit context if session changed or this turn was superseded.
                             if "turn_context" in stream_text_kwargs and not (
@@ -1810,14 +1824,21 @@ class StreamingMixin:
                                         text_order, reply_turn,
                                     )
                                 await self.session.stream_text(data, **stream_text_kwargs)
+                                borrowed_stickers = None
                                 attachment_ids.clear()
                             except (asyncio.CancelledError, Exception) as exc:
+                                restore_borrowed_stickers(staged)
                                 # A failed vision switch restores dequeued images. Drop
                                 # this request's originals before yielding, even if a
                                 # concurrent prune removed them from the live ledger.
                                 if staged and stream_owner.is_current(self):
                                     for owner_id in attachment_ids:
                                         self._discard_request_staged_images(owner_id, staged=staged)
+                                    # A reset queue may already contain a fresh batch
+                                    # under the same request id. Leave its new photos alone.
+                                    attachment_ids.difference_update(self._sticker_owners(
+                                        getattr(self, "_pending_sticker_items", None) or []
+                                    ))
                                 if isinstance(exc, TextSubmissionSuperseded):
                                     superseded = True
                                     await abandon_text(reply_turn)
@@ -2072,9 +2093,7 @@ class StreamingMixin:
             await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {"msg": error_message}}))
         finally:
             if borrowed_stickers:
-                if message.get("_internal_sticker_batch") is _INTERNAL_STICKER_BATCH_TOKEN:
-                    message["_stickers_restored"] = True
-                requeue_stickers(*borrowed_stickers)
+                restore_borrowed_stickers()
             if attachment_ids and stream_owner is not None and stream_owner.is_current(self):
                 for owner_id in attachment_ids:
                     self.discard_text_attachments(owner_id)
