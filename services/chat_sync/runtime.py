@@ -29,6 +29,7 @@ from uuid import uuid4
 
 import httpx
 
+from config.ws_events import WsEventType
 from services.chat_sync import host as _host
 from services.chat_sync.ledger import ChatDomain, ChatSyncLedger
 from services.chat_sync.protocol import validate_sync_domain
@@ -2688,8 +2689,10 @@ async def get_desktop_chat_sync_runtime(config_manager=None) -> DesktopChatSyncR
                         manager = _host.get_session_manager().get(name)
                         socket = getattr(manager, "websocket", None)
                         if socket is not None:
-                            await socket.send_json({"type": "chat_sync_history_changed", "characterSyncId": character_uid,
-                                                    **({"memoryEditedName": name} if runtime.recent_memory is not None else {})})
+                            hint = WsEventType.CHAT_SYNC_HISTORY_CHANGED.frame(characterSyncId=character_uid)
+                            if runtime.recent_memory is not None:
+                                hint["memoryEditedName"] = name
+                            await socket.send_json(hint)
                         return
 
             async def current_character_uid():

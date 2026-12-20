@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from fastapi import WebSocket, WebSocketDisconnect
 from starlette.requests import HTTPConnection
 
+from config.ws_events import WsEventType
 from main_logic.role_runtime import resources, settings
 from main_logic.role_runtime.viewing_branch import ViewingBranch
 from main_logic.watch_together.caption_activity import ReadingBudget
@@ -436,7 +437,7 @@ async def _notify(controller, *, request_id=None, **fields):
     # A dedicated, unmirrored message. Never put a pairing into chat history.
     try:
         async with asyncio.timeout(1):
-            await controller.send_json({"type": "browser_pairing", **fields})
+            await controller.send_json(WsEventType.BROWSER_PAIRING.frame(**fields))
     except (TimeoutError, WebSocketDisconnect, RuntimeError, OSError):
         # The user can check pairing status after reopening their controller.
         return

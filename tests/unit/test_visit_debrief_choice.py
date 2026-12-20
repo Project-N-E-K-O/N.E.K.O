@@ -42,6 +42,15 @@ GOOD_REPLY = json.dumps({
 }, ensure_ascii=False)
 
 
+def test_state_frame_uses_the_current_timestamp_even_for_replayed_fields(monkeypatch):
+    monkeypatch.setattr(debrief, "_now", lambda: 123.0)
+    frame = debrief._state_frame("visit-A", "chosen", "chip-A", choice="forget", ts=10.0)
+    assert frame == {
+        "type": "visit_debrief", "visit_id": "visit-A", "phase": "chosen",
+        "request_id": "chip-A", "choice": "forget", "ts": 123.0,
+    }
+
+
 class Host:
     """``VisitHost`` double recording chat blocks and frames."""
 

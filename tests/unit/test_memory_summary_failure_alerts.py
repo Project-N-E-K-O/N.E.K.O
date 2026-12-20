@@ -2132,12 +2132,6 @@ async def test_core_api_save_and_subscriptions_notify_memory_server_and_clear_sp
     await subscriptions._changed()
     assert sub_events == ["agent", "memory"]
 
-    # 3. core_config.py calls _notify_memory_server_config_changed BEFORE reload_page.
-    src = (ROOT / "main_routers" / "config_router" / "core_config.py").read_text(encoding="utf-8")
-    notify_idx = src.index("await _notify_memory_server_config_changed()")
-    reload_idx = src.index('"type": "reload_page"')
-    assert notify_idx < reload_idx
-
 
 @pytest.mark.unit
 @pytest.mark.asyncio

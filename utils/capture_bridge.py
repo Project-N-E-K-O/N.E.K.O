@@ -48,6 +48,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -323,13 +324,12 @@ async def request_capture_screenshot(
         future: asyncio.Future = loop.create_future()
         _pending_by_client.setdefault(client.lanlan_name, {})[request_id] = future
 
-        request_payload: dict[str, Any] = {
-            "type": "capture_bridge_request",
-            "request_id": request_id,
-            "target_id": target_id,
-            "pid": pid,
-            "title": title,
-        }
+        request_payload = WsEventType.CAPTURE_BRIDGE_REQUEST.frame(
+            request_id=request_id,
+            target_id=target_id,
+            pid=pid,
+            title=title,
+        )
 
         try:
             await client.websocket.send_text(_dumps(request_payload))
@@ -365,10 +365,8 @@ async def request_computer_use_screenshot(*, timeout: float = 25.0) -> dict[str,
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         _pending_by_client.setdefault(client.lanlan_name, {})[request_id] = future
         try:
-            await client.websocket.send_text(_dumps({
-                "type": "capture_bridge_computer_use_request",
-                "request_id": request_id,
-            }))
+            request_payload = WsEventType.CAPTURE_BRIDGE_COMPUTER_USE_REQUEST.frame(request_id=request_id)
+            await client.websocket.send_text(_dumps(request_payload))
             try:
                 response = await asyncio.wait_for(future, timeout=timeout)
             except asyncio.TimeoutError as exc:
@@ -430,13 +428,12 @@ async def request_capture_region(
             overlay_started_at = loop.time()
             future: asyncio.Future = loop.create_future()
             _pending_by_client.setdefault(client.lanlan_name, {})[request_id] = future
-            request_payload: dict[str, Any] = {
-                "type": "capture_bridge_region_request",
-                "request_id": request_id,
-                "selection_only": selection_only,
-                "copy_to_clipboard": copy_to_clipboard,
-                "session_timeout_ms": session_timeout_ms,
-            }
+            request_payload = WsEventType.CAPTURE_BRIDGE_REGION_REQUEST.frame(
+                request_id=request_id,
+                selection_only=selection_only,
+                copy_to_clipboard=copy_to_clipboard,
+                session_timeout_ms=session_timeout_ms,
+            )
 
             def retain_busy_until_renderer_stops() -> None:
                 nonlocal release_on_return
