@@ -194,6 +194,14 @@ def test_voice_owner_notice_and_visit_replay_detect_wire_name_drift(name, source
             frames.clear()
     ws.send_json(make())
     """,
+    """
+    frames = [1]
+    try:
+        operation()
+        frames.clear()
+    finally:
+        for row in frames: ws.send_json({"type": "new_wire_value"})
+    """,
 ])
 def test_batch_discriminator_reaches_the_existing_wire_guard(source):
     assert may_send(source.encode())
@@ -569,6 +577,24 @@ def test_only_the_first_row_can_reach_a_send_before_guaranteed_break(exit_code):
     source = 'frames = [{"type": "pong"}, {"type": "ordinary_business_record"}]\n'
     source += 'for row in frames:\n    ws.send_json(row)\n    ' + exit_code.replace("\n", "\n    ")
     assert {event.name for event in _events(source)} == {"pong"}
+
+
+@pytest.mark.parametrize("manager", ["with lock", "async with lock"])
+def test_context_manager_preserves_loop_exits(manager):
+    events = _events(f"""
+        async def emit(ws, lock):
+            for row in [{{"type": "first"}}, {{"type": "second"}}]:
+                {manager}:
+                    break
+            await ws.send_json(row)
+            for item in (1,):
+                {manager}:
+                    continue
+                await ws.send_json({{"type": "not_sent"}})
+            else:
+                await ws.send_json({{"type": "exhausted"}})
+    """)
+    assert {e.name for e in events} == {"first", "exhausted"}
 
 
 def test_conditional_break_or_continue_can_reach_later_rows():
@@ -1034,6 +1060,14 @@ def test_tag_candidates_start_at_the_last_definite_overwrite(final):
     pytest.param("def discard():\n    frames.clear()\n    yield None\npending = discard()", id="unconsumed-generator"),
     pytest.param("0 > 1 > frames.clear()", id="skipped-comparator"),
     pytest.param("assert condition, frames.clear()", id="skipped-assert-message"),
+    pytest.param("class Options: frames = []", id="class-local-binding"),
+    pytest.param("def skip(fn): return lambda rows: None\n@skip\ndef discard(rows): rows.clear()\ndiscard(frames)",
+                 id="skipped-decorated-argument"),
+    pytest.param("from functools import lru_cache\n@lru_cache(maxsize=None)\ndef discard(): frames.clear()\n"
+                 "discard()\nframes.append(1)\ndiscard()", id="cached-helper"),
+    pytest.param("frames = []\ndef get_frames(): return frames\nget_frames().append(1)", id="returned-list"),
+    pytest.param("frames = []\ndef get_frames(): return frames\nalias = get_frames()\nalias.append(1)",
+                 id="returned-list-alias"),
     pytest.param("frames = []\nholder = [frames]\ndef fill(rows): rows.append(1)\nfill(holder[0])",
                  id="selected-argument"),
     pytest.param("frames = [1, 2]\nfor row in frames: frames.pop()", id="shrinking-iterable"),
@@ -1082,6 +1116,7 @@ def test_selected_augmented_add_reads_the_receiver_before_the_rhs_replaces_its_s
 
 @pytest.mark.parametrize(("initial", "edit"), [
     ("[1]", "holder[-1] *= 0"),
+    ("[1]", "class Options: holder[0].clear()"),
     ("[]", "holder[0] = []\nholder[0] += [1]"),
     ("[1]", "(alias,) = holder\nholder[0] = []\nalias.clear()"),
 ])
@@ -1132,6 +1167,42 @@ def test_factory_finally_can_mutate_but_not_rebind_the_returned_list(cleanup, ex
                 {cleanup}
         for row in make():
             ws.send_json(row)
+    """)
+    assert {e.name for e in events} == expected
+
+
+def test_finally_retains_named_frame_when_try_and_handler_both_return():
+    events = _events("""
+        async def emit(ws):
+            done = {"type": "new_wire_value"}
+            try:
+                return await run()
+            except Exception:
+                return None
+            finally:
+                await ws.send_json(done)
+            await ws.send_json({"type": "not_sent"})
+    """)
+    (event,) = events
+    assert "WS_UNKNOWN_TYPE WsEventType.new_wire_value" in validate_event(REGISTRY, SOURCE, event)
+
+
+@pytest.mark.parametrize(("final", "after", "expected"), [
+    ("ws.send_json(done)", "pass", {"returning", "continuing"}),
+    ("pass", "ws.send_json(done)", {"continuing"}),
+])
+def test_finally_sees_returning_bindings_without_leaking_them_to_the_continuation(final, after, expected):
+    events = _events(f"""
+        def emit():
+            try:
+                run()
+                done = {{"type": "returning"}}
+                return
+            except Exception:
+                done = {{"type": "continuing"}}
+            finally:
+                {final}
+            {after}
     """)
     assert {e.name for e in events} == expected
 
@@ -1480,21 +1551,26 @@ def test_repeated_materialization_consumes_a_shared_generator_once(body):
     assert {e.name for e in events} == {"new_wire_value"}
 
 
-def test_consuming_a_generator_on_an_exiting_path_does_not_exhaust_it_on_the_other_path():
-    events = _events("""
+@pytest.mark.parametrize(("exit_path", "after", "expected"), [
+    ("return", "pass", {"new_wire_value"}),
+    ("pass", "frames.pop()", set()),
+])
+def test_conditional_generator_consumption_tracks_the_surviving_rows(exit_path, after, expected):
+    events = _events(f"""
         def emit(flag):
             frames = []
             def fill():
-                frames.append({"type": "new_wire_value"})
+                frames.append({{"type": "new_wire_value"}})
                 yield 0
             pending = fill()
             if flag:
                 list(pending)
-                return
+                {exit_path}
             list(pending)
+            {after}
             for row in frames: ws.send_json(row)
     """)
-    assert {e.name for e in events} == {"new_wire_value"}
+    assert {e.name for e in events} == expected
 
 
 def test_advancing_a_generator_once_does_not_repeat_its_prefix_at_materialization():
@@ -1648,12 +1724,16 @@ def test_finally_updates_survive_loop_exit(exit_kind):
     assert {event.name for event in events} == {"new_wire_value"}
 
 
-def test_an_uncalled_helper_cannot_patch_a_captured_member():
-    events = _events("""
-        frame = {"type": "new_wire_value"}
-        frames = [frame]
+@pytest.mark.parametrize(("setup", "write"), [
+    ("frames = [frame]", 'frames[0].update(type="pong")'),
+    ("holder = (frame,); (alias,) = holder", 'alias["type"] = "pong"'),
+])
+def test_an_uncalled_helper_cannot_patch_a_captured_member(setup, write):
+    events = _events(f"""
+        frame = {{"type": "new_wire_value"}}
+        {setup}
         def retag():
-            frames[0].update(type="pong")
+            {write}
         ws.send_json(frame)
     """)
     assert {e.name for e in events} == {"new_wire_value"}

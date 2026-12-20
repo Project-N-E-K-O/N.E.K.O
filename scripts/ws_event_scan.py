@@ -308,12 +308,14 @@ class _Flow(ast.NodeVisitor):
         self.functions: dict[str, list[_NamedFunction]] = defaultdict(list)
         self.returns: dict[_Function, list[ast.expr]] = defaultdict(list)
         self.arguments: dict[ast.Call, _Bindings] = defaultdict(dict)
+        self.returned_lists: dict[ast.Call, ast.List | ast.arg] = {}
         self.coroutines: dict[ast.Call, ast.AsyncFunctionDef | None] = {}
         self.generators: set[_Function] = set()
         # True when the prefix is still pending on every continuing path.
         self.pending_generators: dict[ast.Call, bool] = {}
         self.shared_consumers: dict[ast.Call, ast.Call] = {}
         self.class_names: set[str] = set()
+        self.class_parent: _Env | None = None
         self.unbound: list[ast.Name] = []
         self.function: _Function | None = None
         self.calls: list[ast.Call] = []
@@ -334,7 +336,10 @@ class _Flow(ast.NodeVisitor):
         if not isinstance(node, ast.Lambda):
             self.functions[node.name].append(node)
         outer, self.function = self.function, node
-        env, self.env = self.env, self.env.copy()
+        # Defaults see the class namespace, but methods close over its parent.
+        local, parent = self.env, self.class_parent
+        env = local if parent is None else parent
+        self.env, self.class_parent = env.copy(), None
         pending = len(self.unbound)
         for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
             self.owners[arg] = node
@@ -372,7 +377,7 @@ class _Flow(ast.NodeVisitor):
                      and isinstance(e.func.value, ast.Name) else None for e in edits}
             if len(names) == 1 and (name := names.pop()) and env.get(name) == [batch] and self.env.get(name) is env[name]:
                 self.capture_names[node, batch] = name
-        self.env, self.function = env, outer
+        self.env, self.class_parent, self.function = local, parent, outer
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
@@ -425,33 +430,40 @@ class _Flow(ast.NodeVisitor):
             self.pending_finally.append(self.function)
             returned = self.returns[self.function] if self.function else []
             start = len(returned)
-        normal = self._try_paths(node)
+        exited: list[_Env] = []
+        normal = self._try_paths(node, exited)
         if node.finalbody:
             self.pending_finally.pop()
             # Return selects the object now. The caller sees its contents
             # after the enclosing finalizers, just as on break or continue.
             for value in returned[start:]:
                 self.exit_finalizers[value].append(node)
-        if not loop or (len(loop.exits) == exits and len(loop.resumes) == resumes):
+        else:
+            return normal
+        pending = []
+        if loop:
+            end_exits, end_resumes = len(loop.exits), len(loop.resumes)
+            pending = loop.exits[exits:] + loop.resumes[resumes:]
+        if not pending and not exited:
             return self._suite(node.finalbody) and normal
 
-        # Run the finalizer once on the available inputs. Only its changes
-        # flow back to this try's pending exits, preserving unrelated bindings.
-        end_exits, end_resumes = len(loop.exits), len(loop.resumes)
-        pending = loop.exits[exits:] + loop.resumes[resumes:]
+        # A returning arm reaches finally, but never the following statement.
+        # Only finalizer writes flow back to the continuing and loop paths.
         current = self.env
-        incoming = self._join_paths([current, *pending])
+        incoming = self._join_paths([current, *pending, *exited])
         self.env = incoming.copy()
         if not self._suite(node.finalbody):
             # A new transfer in finally replaces the interrupted transfers.
-            del loop.exits[exits:end_exits]
-            del loop.resumes[resumes:end_resumes]
-            del loop.stops[exits + resumes:end_exits + end_resumes]
+            if loop:
+                del loop.exits[exits:end_exits]
+                del loop.resumes[resumes:end_resumes]
+                del loop.stops[exits + resumes:end_exits + end_resumes]
             return False
         # List edits use a separate history. The exit skips the rest of the
         # loop body, but still runs every enclosing finally suite.
-        for stop in loop.stops[exits + resumes:end_exits + end_resumes]:
-            self.exit_finalizers[stop].append(node)
+        if loop:
+            for stop in loop.stops[exits + resumes:end_exits + end_resumes]:
+                self.exit_finalizers[stop].append(node)
         changed = {k: v for k, v in self.env.items() if v != incoming.get(k)}
         for path in [current, *pending]:
             path.update(changed)
@@ -460,9 +472,21 @@ class _Flow(ast.NodeVisitor):
         self.env = current
         return normal
 
-    def _try_paths(self, node: ast.Try | ast.TryStar) -> bool:
+    def _try_paths(self, node: ast.Try | ast.TryStar, exited: list[_Env]) -> bool:
         if not node.handlers:
-            return self._suite(node.body)
+            if len(node.body) == 1:
+                return self._suite(node.body)
+            # Group only this suite's edits without making a write on the
+            # normal path conditional merely because there is a finally.
+            histories = self.scopes[self.function].edits
+            offsets = {batch: len(edits) for batch, edits in histories.items()}
+            normal = self._suite(node.body)
+            stops = tuple(node.body[1:])
+            for batch, edits in histories.items():
+                start = offsets.get(batch, 0)
+                if len(edits) > start:
+                    edits[start:] = [_ListBranch(node, edits[start:], [], True, stops)]
+            return normal
 
         # A handler may be reached before the first edit, or after a prefix.
         before = self.env.copy()
@@ -472,7 +496,8 @@ class _Flow(ast.NodeVisitor):
         edits, normal = self._branch_edits(node.body + node.orelse)
         scope.assertion_stops.pop()
         incoming = self._join_paths([before, self.env, *messages.values()])
-        paths = [self.env] if normal else []
+        paths = []
+        (paths if normal else exited).append(self.env)
         # Make interrupted prefixes visible before a handler can prune its
         # loops. Reuse this history in the final join, without replaying it twice.
         scope.offsets.append({})
@@ -485,10 +510,9 @@ class _Flow(ast.NodeVisitor):
             self.env = incoming.copy()
             changes, alive = self._branch_edits(handler.body)
             handlers.append(changes)
-            if alive:
-                paths.append(self.env)
+            (paths if alive else exited).append(self.env)
         prefixes = scope.end_arm()
-        self.env = self._join_paths(paths)
+        self.env = self._join_paths(paths or [incoming, *exited])
         for batch in set(edits).union(*handlers):
             body = edits.get(batch, [])
             failed = handlers[0].get(batch, [])
@@ -900,6 +924,13 @@ class _Flow(ast.NodeVisitor):
         if isinstance(node.ctx, ast.Load) and (symbol := _binding(node)) in self.env:
             self.sources[node] = self.env[symbol]
 
+    def visit_With(self, node: ast.With | ast.AsyncWith) -> bool:
+        for item in node.items:
+            self.visit(item)
+        return self._suite(node.body)
+
+    visit_AsyncWith = visit_With
+
     def visit_withitem(self, node: ast.withitem) -> None:
         self.visit(node.context_expr)
         if node.optional_vars:
@@ -985,10 +1016,19 @@ class _Flow(ast.NodeVisitor):
                 return
             batches = self._list_snapshot(holder, value, None)
             if batches.keys() == {len(target.elts)}:
-                for part, slot in zip(target.elts, batches[len(target.elts)]):
-                    self.env[part.id] = [
+                for index, (part, slot) in enumerate(zip(target.elts, batches[len(target.elts)])):
+                    origins = [
                         obj for item, args in slot for obj in self.origins(item, bindings=dict(args))
                     ]
+                    # Route mapping writes through the same call-site tracking
+                    # as alias = holder[index]. Lists keep their object identity.
+                    if len(origins) == 1 and isinstance(origins[0], ast.Dict):
+                        selection = ast.copy_location(ast.Subscript(
+                            value=value, slice=ast.Constant(index), ctx=ast.Load(),
+                        ), value)
+                        self.owners[selection] = self.function
+                        origins = [selection]
+                    self.env[part.id] = origins
 
     def visit_Delete(self, node: ast.Delete) -> None:
         self.generic_visit(node)
@@ -1128,8 +1168,16 @@ class _Flow(ast.NodeVisitor):
                 self._invoke(site, awaited=True)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for expr in (*node.decorator_list, *node.bases, *node.keywords):
+            self.visit(expr)
         self.class_names.add(node.name)
-        self.generic_visit(node)
+        # Attribute assignments are private to the class. Mutations of a
+        # list referenced from the parent still affect that same object.
+        local, parent = self.env, self.class_parent
+        self.class_parent = local if parent is None else parent
+        self.env = self.class_parent.copy()
+        self._suite(node.body)
+        self.env, self.class_parent = local, parent
 
     def visit_Call(self, node: ast.Call) -> None:
         self.generic_visit(node)
@@ -1152,7 +1200,51 @@ class _Flow(ast.NodeVisitor):
                     self._invoke(site, consumed=True)
                     if not fresh:
                         for batch, edits in scope.end_arm().items():
-                            self._record_list_edit(batch, _ListBranch(node, edits, [], None))
+                            arm = self._pending_arm(scope, batch, call)
+                            if arm is None:
+                                self._record_list_edit(batch, _ListBranch(node, edits, [], None))
+                            else:
+                                arm.extend(edits)
+
+    @staticmethod
+    def _pending_arm(scope: _BatchScope, batch: ast.AST, call: ast.Call) -> list[_ListEdit] | None:
+        # Only pair adjacent edits in the same arm. The cloned call keeps
+        # the generator's func object and the second consumer's location.
+        history = scope.edits[batch]
+        if not history or (scope.offsets and batch not in scope.offsets[-1]):
+            return None
+        branch = history[-1]
+        if (isinstance(branch, _ListBranch) and isinstance(branch.statement, ast.If)
+                and branch.outside is None and branch.repetitions == 1):
+            for used, pending in ((branch.yes, branch.no), (branch.no, branch.yes)):
+                if any(isinstance(e, _Invocation) and e.statement.func is call.func for e in used):
+                    return pending
+        return None
+
+    def _bind_returned_list(self, call: ast.Call, fn: _Function) -> None:
+        """A direct getter keeps the list it read at this call, even after rebinding."""
+        if (not isinstance(fn, ast.FunctionDef) or fn.decorator_list or fn.args.vararg or fn.args.kwarg
+                or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return)
+                or not isinstance(name := fn.body[0].value, ast.Name)):
+            return
+        targets = list(self.origins(name))
+        if len(targets) != 1:
+            return
+        target = targets[0]
+        if isinstance(target, ast.arg) and self.owners.get(target) is fn:
+            value = self.arguments[call].get(target)
+            if not isinstance(value, ast.expr):
+                return
+            targets = list(self.origins(value))
+        elif self.owners.get(target) is self.function:
+            current = self.env.get(name.id, ())
+            if len(current) != 1:
+                return
+            targets = list(self.origins(current[0]))
+        # A factory's own list must stay distinct for every invocation.
+        if (len(targets) == 1 and isinstance(targets[0], (ast.List, ast.arg))
+                and self.owners.get(targets[0]) is not fn):
+            self.returned_lists[call] = targets[0]
 
     def _list_receivers(self, value: ast.expr, site: ast.Call | None = None) -> Iterator[ast.AST]:
         for origin in self.origins(value):
@@ -1197,11 +1289,18 @@ class _Flow(ast.NodeVisitor):
                     and all(isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) for s in fn.body[:-1])):
                 self.pending_generators[node] = True
             return
+        # A wrapper (for example a cache hit) may skip the body. Capture
+        # parameter and free-list edits together as one optional invocation.
+        guarded = bool(getattr(fn, "decorator_list", ()))
+        if guarded:
+            scope = self.scopes[self.function]
+            scope.offsets.append({})
         if not self._unconditional():
             self.conditional_calls.add(node)
         unmatched = {*node.args, *(kw.value for kw in node.keywords)}
         if fn in self.effects:
             self.arguments[node] = self._arguments(node, fn, unmatched)
+            self._bind_returned_list(node, fn)
             if unmatched and (fn.args.vararg or fn.args.kwarg) and not getattr(fn, "decorator_list", ()):
                 # A local helper that neither reads its variadics nor calls
                 # other code cannot mutate a batch through those arguments.
@@ -1248,6 +1347,9 @@ class _Flow(ast.NodeVisitor):
                     for origin in receivers:
                         self._record_list_edit(origin, invocation if len(receivers) == 1
                                                else _ListBranch(node, [invocation], [], None))
+        if guarded:
+            for batch, changes in scope.end_arm().items():
+                self._record_list_edit(batch, _ListBranch(node, changes, [], None))
         if isinstance(node.func, ast.Attribute) and node.func.attr in {"update", "setdefault"}:
             patches = list(node.args)
             if node.func.attr == "setdefault":
@@ -1360,6 +1462,9 @@ class _Flow(ast.NodeVisitor):
         seen = set()
         while pending:
             item, site = pending.pop()
+            # Resolve a borrowed list before applying factory-specific cutoffs.
+            if isinstance(item, ast.Call) and item in self.returned_lists:
+                item = self.returned_lists[item]
             if (item, site) in seen:
                 continue
             seen.add((item, site))
@@ -1629,7 +1734,13 @@ class _Flow(ast.NodeVisitor):
                     inside = next((n for n in (until, batch) if n and start <= (n.lineno, n.col_offset) < end), None)
                     entering = batches
                     side = edit.outside
-                    if isinstance(branch, ast.expr):
+                    stops = edit.stops
+                    if isinstance(branch, (ast.Try, ast.TryStar)) and not branch.handlers:
+                        if until and branch.finalbody[0].lineno <= until.lineno <= branch.end_lineno:
+                            inside = None  # Include interrupted prefixes only in the finalizer.
+                        else:
+                            stops = ()
+                    elif isinstance(branch, ast.expr):
                         # A read later on this line is outside the expression.
                         if until and (until.lineno, until.col_offset) < (branch.end_lineno, branch.end_col_offset):
                             side = not (isinstance(branch, ast.IfExp)
@@ -1701,10 +1812,10 @@ class _Flow(ast.NodeVisitor):
                         # the original offsets intact.
                         batches = dict(batches)
                         _merge_batches(batches, apply(edit.no, entering, until, active, caller))
-                    if edit.stops and not inside:
+                    if stops and not inside:
                         # Replay the prefix and any mandatory finalizers.
                         batches = dict(batches)
-                        for stop in edit.stops:
+                        for stop in stops:
                             remaining -= 1
                             if remaining < 0:
                                 _merge_batches(batches, entering)
