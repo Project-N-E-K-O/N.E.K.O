@@ -335,6 +335,83 @@ describe('desktop role confirmation routing', () => {
     }
   });
 
+  it.each(['/chat', '/chat_full'])('retires a still unanswered lookup when %s explicitly reconnects', async path => {
+    vi.useFakeTimers();
+    const previous = window.location.href;
+    window.history.replaceState(null, '', path);
+    const requests: string[] = [];
+    const bus = desktopBus((topic, value) => {
+      const query = value as { request: string };
+      requests.push(query.request);
+      const first = requests.length === 1;
+      const reply = () => bus.deliver({
+        topic, senderRole: 'pet', targetScope: 'chat',
+        payload: { ...query, action_scope: first ? 'retired' : 'pet-Lan' },
+      });
+      if (first) setTimeout(reply, 700);
+      else reply();
+      return { ok: true };
+    });
+    try {
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      waiting = true;
+      const original = asks.sync();
+      expect(requests).toHaveLength(1);
+      // No cached result. The user reopens the same character on another pet
+      // before the first IPC reply arrives. Only the latest pet has this card.
+      const reconnect = asks.sync();
+      await vi.advanceTimersByTimeAsync(800);
+      await Promise.all([original, reconnect]);
+      expect(new Set(requests).size).toBe(2);
+      expect(messages.map(m => m.blocks[0].state)).toEqual(['pending']);
+      await asks.answer(taskId, 'q2', { choice: 'yes' });
+      expect(calls[calls.length - 1].headers['X-Neko-Action-Scope']).toBe('pet-Lan');
+      expect(calls.some(c => c.headers['X-Neko-Action-Scope'] === 'retired')).toBe(false);
+      expect(requests).toHaveLength(2);
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it('coalesces explicit recoveries during backoff into one retry that an old reply cannot undo', async () => {
+    vi.useFakeTimers();
+    const previous = window.location.href;
+    window.history.replaceState(null, '', '/chat');
+    const publish = vi.fn<HostBus['publish']>((topic, value) => {
+      const first = publish.mock.calls.length === 1;
+      const reply = () => bus.deliver({
+        topic, senderRole: 'pet', targetScope: 'chat',
+        payload: { ...(value as object), action_scope: first ? 'retired' : 'pet-Lan' },
+      });
+      if (first) setTimeout(reply, 700);
+      else reply();
+      return { ok: true };
+    });
+    const bus = desktopBus(publish);
+    try {
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      waiting = true;
+      const first = asks.sync();
+      await vi.advanceTimersByTimeAsync(500);
+      await first;
+      await asks.sync();
+      await asks.sync();
+      await vi.advanceTimersByTimeAsync(9499);
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(calls.some(c => c.headers['X-Neko-Action-Scope'] === 'retired')).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(messages.map(m => m.blocks[0].state)).toEqual(['pending']);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(publish).toHaveBeenCalledTimes(2);
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
   it('shares a missed desktop lookup across question polls and retries on a later sync', async () => {
     vi.useFakeTimers();
     const previous = window.location.href;
