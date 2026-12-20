@@ -112,26 +112,51 @@ class CallbackDelivery:
             if consumed:
                 callback["_task_outcome_sink_owned"] = True
                 return
-        # Mark older queued cues for the exact same commission as superseded ONLY
-        # when the incoming callback also carries a replacement companion card.
-        if _key and bridge.ProactiveMixin._callback_has_task_outcome(callback):
+        has_card = bridge.ProactiveMixin._callback_has_task_outcome(callback)
+        replaced_cue = None
+        if _key and has_card:
             for queued_cue in getattr(host.proactive_manager, "_queue", ()) or ():
                 old_cb = getattr(queued_cue, "callback", None)
                 if (
                     getattr(queued_cue, "coalesce_key", None) == _key
                     and bridge.ProactiveMixin._is_same_commission_card_replacement(old_cb, callback)
                 ):
-                    old_cb["_task_outcome_superseded"] = True
+                    replaced_cue = queued_cue
+                    break
         bridge.ProactiveDeliveryCoordinator.for_manager(host).bind_callback_action(callback)
+        action = callback.get(bridge.CALLBACK_ACTION_KEY)
+        options = {}
+        if (
+            has_card and not callback.get("_task_outcome_committed")
+            and action is not None and action.scope == "role"
+        ):
+            # A role result outlives the pacing TTL. Give just its card a
+            # one-shot fallback without settling the speech acknowledgement.
+            options["on_wait_timeout"] = lambda: self._recover_waiting_card(callback)
         evicted_keys = host.proactive_manager.submit(
-            callback, priority=priority, coalesce_key=coalesce_key
+            callback, priority=priority, coalesce_key=coalesce_key, **options
         )
+        # An already-expired replacement leaves the original in the queue.
+        if replaced_cue is not None and replaced_cue not in host.proactive_manager._queue:
+            replaced_cue.callback["_task_outcome_superseded"] = True
         # The manager coalesces on submit, so an over-budget eviction can drop
         # the very cue that just displaced an older same-key one. Without this
         # the key's recorded seq still points at the evicted cue and retracts
         # the survivor too, losing both.
         for evicted_key in (evicted_keys or ()):
             host._recompute_coalesce_latest(evicted_key)
+
+    def _recover_waiting_card(self, callback: dict) -> None:
+        """Use normal card commit, supersession and reconnect handling while speech waits."""
+        from . import proactive as bridge
+
+        host = self._host
+        action = callback[bridge.CALLBACK_ACTION_KEY]
+        if (action.owner is not None and action.owner.manager is not host) or not action.current():
+            return
+        if bridge.ProactiveMixin._is_task_outcome_superseded_by_newer_card(host, callback):
+            callback["_task_outcome_superseded"] = True
+        bridge.ProactiveMixin._schedule_callback_task_outcome_commit(host, callback, mode="auto")
 
     def _watch_task_outcome_ack(self, callback: dict) -> None:
         """Observe a companion card once, even if a sink resolves it during submit."""
