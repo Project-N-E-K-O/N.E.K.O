@@ -35,10 +35,10 @@ def player(monkeypatch):
     owner.revoke()
 
 
-async def _speak(game, event, request="one"):
+async def _speak(game, event, request="one", **options):
     return await games.game_project_speak(game, _FakeRequest({
         "line": "Go!", "lanlan_name": "Lan", "session_id": "match",
-        "request_id": request, "event": event, "interrupt_audio": True,
+        "request_id": request, "event": event, "interrupt_audio": True, **options,
     }))
 
 
@@ -80,6 +80,118 @@ async def test_game_queued_before_new_input_cannot_interrupt(player):
     assert not (await pending)["ok"]
     assert not player.spoken
     assert (await _speak("soccer", {"kind": "goal"}, "two"))["audio_sent"]
+
+
+@pytest.mark.parametrize("stage", [
+    "lock", "cleanup", "activity", "text", "published", "queue", "cache", "writer", "play",
+    "partial", "replaced",
+])
+async def test_game_rechecks_at_mirror_output(monkeypatch, stage):
+    from main_logic.core.game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
+    from .test_core_game_route_memory_contract import _FakeAliveThread, _FakeConnectedWebSocket, _make_manager
+
+    manager = _make_manager()
+    owner = _enable(manager, monkeypatch)
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_append_game_session_debug_log", lambda *a, **k: None)
+    manager.tts_thread = _FakeAliveThread()
+    manager.websocket = _FakeConnectedWebSocket()
+    manager.websocket.send_bytes = AsyncMock()
+    manager._speech_output_total = 0
+    manager._clear_tts_pipeline = AsyncMock()
+    manager.emit_mirror_turn_end = AsyncMock()
+    manager.game_speech_audio_cache_identity = lambda text: ("key", "runtime")
+    manager._wait_for_game_speech_completion = AsyncMock(return_value=True)
+    partial = stage in ("partial", "replaced")
+    cached = partial or stage in ("cache", "writer", "play")
+    frames = (b"first", b"second") if partial else (b"sound",)
+    monkeypatch.setattr(GAME_SPEECH_AUDIO_CACHE, "get", lambda key: frames if cached else None)
+
+    async def user_speaks(*args, **kwargs):
+        await asyncio.sleep(0)
+        manager.session._client_vad_active = True
+
+    class QuietOnEntry:
+        async def __aenter__(self):
+            await asyncio.sleep(0)
+            owner.component("work").quiet = True
+
+        async def __aexit__(self, *exc):
+            pass
+
+    if stage == "lock":
+        manager.lock = QuietOnEntry()
+    elif stage == "cleanup":
+        manager._clear_tts_pipeline = user_speaks
+    elif stage == "activity":
+        manager.send_user_activity = user_speaks
+    elif stage == "text":
+        del manager.send_lanlan_response
+        manager._push_focus_thinking = user_speaks
+    elif stage == "published":
+        manager.ensure_tts_pipeline_alive = user_speaks
+    elif stage == "queue":
+        manager.tts_cache_lock = QuietOnEntry()
+    elif partial:
+        send = manager.websocket.send_json
+
+        async def after_header(message):
+            await send(message)
+            if message["type"] == "audio_chunk":
+                owner.component("work").quiet = True
+                if stage == "replaced":
+                    manager.current_speech_id = "new-user-turn"
+
+        manager.websocket.send_json = after_header
+    elif stage == "cache":
+        manager._ensure_audio_frame_send_lock = QuietOnEntry
+    elif stage == "writer":
+        original_header = manager._audio_chunk_header
+
+        def header(speech_id):
+            asyncio.get_running_loop().call_soon(setattr, manager.session, "_client_vad_active", True)
+            return original_header(speech_id)
+
+        manager._audio_chunk_header = header
+
+    try:
+        with reset_game_route_state():
+            games._activate_game_route("air-basketball", "match", "Lan")
+            result = await _speak(
+                "air-basketball", {"kind": "match_result"},
+                mirror_text=stage in ("cleanup", "activity", "text", "published"),
+                reuse_synthesized_audio=cached, wait_for_audio_completion=stage == "queue",
+                sdk_speech_correlation_id="game-1", playback_gain=0.6,
+            )
+        assert result.get("reason") != "project_tts_exception", result
+        assert len(manager.sent_responses) == int(stage == "published")
+        assert not manager.sync_message_queue.messages
+        if stage == "lock":
+            manager._clear_tts_pipeline.assert_not_awaited()
+        if stage in ("lock", "cleanup", "activity"):
+            assert manager.current_speech_id == "old-speech"
+            assert not manager.state.events
+            assert not manager.user_activity
+        if partial:
+            assert not result["ok"] and not result["audio_sent"]
+            manager.websocket.send_bytes.assert_awaited_once_with(b"first")
+            header, done = manager.websocket.sent
+            assert done["type"] == "audio_done" and done["speech_id"] == header["speech_id"]
+            assert manager.emit_mirror_turn_end.await_count == int(stage != "replaced")
+        elif stage == "play":
+            assert result["audio_sent"]
+            manager.websocket.send_bytes.assert_awaited_once()
+        else:
+            assert not result["ok"] and not result["audio_sent"]
+            assert not manager.tts_pending_chunks
+            assert not manager.websocket.sent
+            manager.websocket.send_bytes.assert_not_awaited()
+            assert manager.emit_mirror_turn_end.await_count == int(stage == "published")
+        assert not getattr(manager, "_game_speech_completion_waiter", None)
+        assert not getattr(manager, "_game_speech_correlation", None)
+        assert not getattr(manager, "_speech_playback_gains", None)
+    finally:
+        owner.revoke()
 
 
 async def test_failed_speech_is_retryable(player):

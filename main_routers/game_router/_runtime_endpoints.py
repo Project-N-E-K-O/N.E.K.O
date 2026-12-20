@@ -592,6 +592,8 @@ async def _game_project_speak_impl(game_type: str, request: Request):
         # Creating the worker yields once more after taking the speech lock.
         if ticket is not None and not ticket.can_speak():
             return skipped
+        if ticket is not None and ticket.owner is not None:
+            kwargs["speech_guard"] = ticket.can_speak
         return await _rt._speak_game_line_via_project_tts(*args, **kwargs)
 
     speech_lock = getattr(mgr, "_sdk_game_speech_output_lock", None)

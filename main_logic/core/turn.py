@@ -3366,7 +3366,7 @@ class TurnMixin:
                 pass
         await self.send_user_activity(interrupted_speech_id)
 
-    async def interrupt_mirror_speech(self) -> None:
+    async def interrupt_mirror_speech(self, *, still_owned: Callable[[], bool] | None = None) -> None:
         """Cut whatever the character is saying before a mirrored line takes over.
 
         The ``interrupt_audio`` prelude of :meth:`mirror_assistant_speech`,
@@ -3376,14 +3376,21 @@ class TurnMixin:
         the page which speech id was interrupted.
         """
         async with self.lock:
+            if still_owned is not None and not still_owned():
+                return
             interrupted_speech_id = self.current_speech_id
         self.audio_resampler.clear()
         # Mirror channel feeds the project TTS pipeline regardless of
         # ``self.use_tts``, so always clear it on interrupt — the inner
         # liveness gate inside ``_clear_tts_pipeline`` makes this safe
         # when no worker is actually running.
-        await self._clear_tts_pipeline()
+        if still_owned is None:
+            await self._clear_tts_pipeline()
+        else:
+            await self._clear_tts_pipeline(still_owned=still_owned)
         self.release_speech_playback_gain(interrupted_speech_id)
+        if still_owned is not None and not still_owned():
+            return
         # Realtime native voice: also tell the provider to stop generating
         # so further audio.delta / output_audio.delta won't keep streaming
         # past the interruption point.  Local takeover guards drop these
@@ -3397,7 +3404,8 @@ class TurnMixin:
                     "[%s] mirror_assistant_speech: realtime cancel_response skipped/failed: %s",
                     self.lanlan_name, cancel_exc,
                 )
-        await self.send_user_activity(interrupted_speech_id)
+        if still_owned is None or still_owned():
+            await self.send_user_activity(interrupted_speech_id)
 
     async def _interrupt_mirror_stream(self, speech_id: str) -> None:
         """``MirrorSpeechStream.abort``: interrupt only while ``speech_id`` is still the current speech."""
@@ -3455,6 +3463,7 @@ class TurnMixin:
         wait_for_audio_completion: bool = False,
         audio_completion_timeout: float = 45.0,
         speech_correlation_id: str = "",
+        speech_guard: Callable[[], bool] | None = None,
         proactive_guard: Callable[[], bool] | None = None,
         on_published: Callable[[float], None] | None = None,
     ) -> dict:
@@ -3483,13 +3492,30 @@ class TurnMixin:
             interrupt_audio or not mirror_text or reuse_synthesized_audio or wait_for_audio_completion
         ):
             raise ValueError("A proactive mirror requires ordinary, non-interrupting text delivery")
+        # A game line may request interruption, but must not take over a newer
+        # speech or keep talking after its caller loses permission.
+        previous_id = self.current_speech_id
+
+        def may_take_over():
+            return speech_guard is None or (self.current_speech_id == previous_id and speech_guard())
+
         if interrupt_audio:
-            await self.interrupt_mirror_speech()
+            if speech_guard is None:
+                await self.interrupt_mirror_speech()
+            else:
+                await self.interrupt_mirror_speech(still_owned=may_take_over)
+
+        turn_id = None
 
         def preempted(*, published=False):
+            if turn_id is not None:
+                self.release_speech_playback_gain(turn_id)
+                self._clear_game_speech_correlation(turn_id)
             return {"ok": False, "reason": "preempted", "audio_sent": False, "delivered": published}
 
         async with self.lock:
+            if speech_guard is not None and not may_take_over():
+                return preempted()
             if proactive_guard is None:
                 turn_id = rotate_manager_speech_id(self, str(uuid4()))
                 self.state.mark_user_input_preempt()
@@ -3507,10 +3533,29 @@ class TurnMixin:
         def may_publish():
             return (
                 self.current_speech_id == turn_id
-                and not self.state.is_proactive_preempted(turn_id)
-                and proactive_guard()
+                and (speech_guard is None or speech_guard())
+                and (proactive_guard is None or (
+                    not self.state.is_proactive_preempted(turn_id) and proactive_guard()
+                ))
             )
 
+        async def finish_turn(context):
+            if not emit_turn_end_after or (speech_guard is not None and self.current_speech_id != turn_id):
+                return False
+            await self.emit_mirror_turn_end(metadata=metadata, request_id=request_id, log_context=context)
+            return True
+
+        async def stop_delivery(published):
+            result = preempted(published=published)
+            # An already visible fragment needs its own end marker, even when
+            # quiet now suppresses the rest. Never close a successor's turn.
+            if published and speech_guard is not None:
+                result["turn_end_emitted"] = await finish_turn("interrupted game speech")
+            return result
+
+        guarded = speech_guard is not None or proactive_guard is not None
+        if guarded and not may_publish():
+            return preempted()
         if mirror_text:
             sent = await self.send_lanlan_response(
                 clean,
@@ -3521,13 +3566,13 @@ class TurnMixin:
                 track_ai_turn=False,
                 cache_for_new_session=False,
                 **({"publish_if": may_publish, "on_published": on_published}
-                   if proactive_guard is not None else {}),
+                   if guarded else {}),
             )
-            if proactive_guard is not None:
+            if guarded:
                 if sent is None:
                     return preempted()
                 if not may_publish():
-                    return preempted(published=True)
+                    return await stop_delivery(True)
 
         if cached_chunks is not None:
             self._remember_game_speech_correlation(turn_id, speech_correlation_id)
@@ -3536,14 +3581,12 @@ class TurnMixin:
             # frontend schedules decoded chunks in arrival order.
             audio_sent, done_sent = await self.send_cached_speech_batch(
                 cached_chunks, turn_id,
+                **({"publish_if": may_publish} if guarded else {}),
             )
+            if guarded and not audio_sent and (done_sent or not may_publish()):
+                return await stop_delivery(mirror_text or done_sent)
             audio_sent = audio_sent and bool(done_sent)
-            if emit_turn_end_after:
-                await self.emit_mirror_turn_end(
-                    metadata=metadata,
-                    request_id=request_id,
-                    log_context="mirror cached speech",
-                )
+            turn_end_emitted = await finish_turn("mirror cached speech")
             # Cached audio is handed straight to the websocket, so there is no
             # worker completion sentinel to await and no client acknowledgement
             # to wait on. Report that honestly instead of claiming a completion
@@ -3568,7 +3611,7 @@ class TurnMixin:
                     {"completion_note": "cache_hit_completion_not_observable"}
                     if wait_for_audio_completion else {}
                 ),
-                "turn_end_emitted": bool(emit_turn_end_after),
+                "turn_end_emitted": turn_end_emitted,
                 "interrupt_audio": bool(interrupt_audio),
                 "playback_gain": normalized_playback_gain,
                 "voice_source": {
@@ -3579,8 +3622,8 @@ class TurnMixin:
             }
 
         await self.ensure_tts_pipeline_alive()
-        if proactive_guard is not None and not may_publish():
-            return preempted(published=True)
+        if guarded and not may_publish():
+            return await stop_delivery(mirror_text)
         self._remember_game_speech_correlation(turn_id, speech_correlation_id)
         audio_queued = False
         capture_started = False
@@ -3593,38 +3636,30 @@ class TurnMixin:
         effective_wait_for_audio_completion = (
             wait_for_audio_completion and completion_supported
         )
-        completion_future = (
-            self._begin_game_speech_completion_wait(turn_id)
-            if effective_wait_for_audio_completion
-            else None
-        )
+        completion_future = None
         try:
-            if reuse_synthesized_audio:
-                capture_started = GAME_SPEECH_AUDIO_CACHE.begin_capture(
-                    self,
-                    turn_id,
-                    cache_key,
-                    runtime_signature,
-                )
             if audio_output_supported and self.tts_thread and self.tts_thread.is_alive():
                 async with self.tts_cache_lock:
-                    if proactive_guard is not None and not may_publish():
-                        self._clear_game_speech_correlation(turn_id)
-                        return preempted(published=True)
-                    if self.tts_ready:
-                        self._enqueue_tts_text_chunk(turn_id, clean)
-                    else:
-                        self.tts_pending_chunks.append((turn_id, clean))
-                    status = self._request_tts_done_locked()
-                    audio_queued = status in {"queued", "deferred", "already"}
+                    rejected = guarded and not may_publish()
+                    if not rejected:
+                        # Allocate worker bookkeeping only once the lock is ours.
+                        if effective_wait_for_audio_completion:
+                            completion_future = self._begin_game_speech_completion_wait(turn_id)
+                        if reuse_synthesized_audio:
+                            capture_started = GAME_SPEECH_AUDIO_CACHE.begin_capture(
+                                self, turn_id, cache_key, runtime_signature,
+                            )
+                        if self.tts_ready:
+                            self._enqueue_tts_text_chunk(turn_id, clean)
+                        else:
+                            self.tts_pending_chunks.append((turn_id, clean))
+                        status = self._request_tts_done_locked()
+                        audio_queued = status in {"queued", "deferred", "already"}
+                if rejected:
+                    return await stop_delivery(mirror_text)
             if capture_started and not audio_queued:
                 GAME_SPEECH_AUDIO_CACHE.fail_capture(self, turn_id)
-            if emit_turn_end_after:
-                await self.emit_mirror_turn_end(
-                    metadata=metadata,
-                    request_id=request_id,
-                    log_context="mirror speech",
-                )
+            turn_end_emitted = await finish_turn("mirror speech")
         except BaseException:
             if completion_future is not None:
                 self._cancel_game_speech_completion_wait()
@@ -3686,7 +3721,7 @@ class TurnMixin:
             "audio_queued": audio_queued,
             "audio_completed": audio_completed if effective_wait_for_audio_completion else None,
             "audio_completion_supported": completion_supported,
-            "turn_end_emitted": bool(emit_turn_end_after),
+            "turn_end_emitted": turn_end_emitted,
             "interrupt_audio": bool(interrupt_audio),
             "playback_gain": normalized_playback_gain,
             "voice_source": {

@@ -124,6 +124,7 @@ async def _speak_game_line_via_project_tts(
     wait_for_audio_completion: bool = False,
     event: dict | None = None,
     speech_correlation_id: str = "",
+    speech_guard: Callable[[], bool] | None = None,
     mirror_meta_fn: Callable[..., dict],
 ) -> Dict[str, Any]:
     speak = getattr(mgr, "mirror_assistant_speech", None)
@@ -149,6 +150,7 @@ async def _speak_game_line_via_project_tts(
             wait_for_audio_completion=wait_for_audio_completion,
             audio_completion_timeout=45.0,
             speech_correlation_id=speech_correlation_id,
+            **({"speech_guard": speech_guard} if speech_guard is not None else {}),
         )
     except Exception as exc:
         return {
