@@ -10,6 +10,10 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import type { createChatShellStateMachine } from '../chat-host/bootstrap-02-shell-state-machine';
+
+type GuideSurfaceMachine = ReturnType<typeof createChatShellStateMachine>;
+
 export interface InterpageScopedResources {
     addEventListener(
         target: EventTarget | null | undefined,
@@ -103,7 +107,16 @@ export interface InterpageAppState {
     [key: string]: any;
 }
 
+export interface DesktopGuideLease {
+    kind: 'yui' | 'click';
+    /** Aborted only on involuntary loss, never on the guide's own release. */
+    readonly lost: AbortSignal;
+    release(): Promise<boolean>;
+    setPresentation(desired: 'expanded' | 'minimized'): Promise<boolean>;
+}
+
 export interface InterpagePublicApi {
+    prepareClickGuideChat: (runId: string, signal: AbortSignal) => Promise<DesktopGuideLease | null>;
     nekoBroadcastChannel: InterpageChannelLike | null;
     handleModelReload: (
         targetLanlanName?: string,
@@ -180,6 +193,10 @@ export interface InterpageRuntime {
     yuiGuideCompactChatPrepareRequestId: string;
     yuiGuideCompactChatPrepareWasCollapsed: boolean;
     yuiGuideCompactChatRestoreRequestId: string;
+    prepareClickGuideChat: InterpagePublicApi['prepareClickGuideChat'];
+    cancelDesktopGuideChat: () => void;
+    releaseYuiGuideCompactChatLease: () => Promise<boolean>;
+    noteYuiGuideHeartbeat: (message: Record<string, any>) => void;
 
     // Guide spotlight / PC overlay state
     yuiGuideChatSpotlightKind: string;
@@ -332,7 +349,7 @@ export interface InterpageRuntime {
         message: Record<string, any> | null | undefined,
         hostRetryAttempt?: number,
     ) => boolean;
-    restoreYuiGuideCompactChatSurface: (message: Record<string, any> | null | undefined) => boolean;
+    restoreYuiGuideCompactChatSurface: (message: Record<string, any> | null | undefined) => boolean | Promise<boolean>;
     applyYuiGuideChatInputLocked: (locked: boolean, reason?: string) => void;
     applyYuiGuideCompactChatFixedLayout: (fixed: boolean) => void;
     applyYuiGuideCompactHistoryOpen: (open: boolean, reason?: string) => void;
@@ -445,7 +462,7 @@ declare global {
             createTutorialTargetGeometryRegistry?: () => any;
             [key: string]: any;
         };
-        reactChatWindowHost?: {
+        reactChatWindowHost?: Partial<Pick<GuideSurfaceMachine, 'acquireLease' | 'renewLease' | 'releaseLease'>> & {
             setComposerHidden?: (hidden: boolean) => void;
             setGoodbyeComposerHidden?: (hidden: boolean, reason?: string) => void;
             republishCompactSurfaceLayoutChange?: (reason?: string) => void;
@@ -458,12 +475,14 @@ declare global {
                 auto?: boolean;
                 requireExpanded?: boolean;
                 desiredCompactState?: string;
+                tutorialLease?: import('../chat-host/bootstrap-03-launch-coordinator').NormalizedLaunchIntent['tutorialLease'];
             }) => any;
             setIcebreakerChoicePrompt?: (prompt: any) => void;
             clearIcebreakerChoicePrompt?: (sessionId: string) => void;
             clearChoicePromptBySource?: (source: string, reason?: string) => void;
             isMounted?: () => boolean;
             getChatSurfaceMode?: () => string;
+            getShellState?: GuideSurfaceMachine['getState'];
             setChatSurfaceMode?: (mode: string) => void;
             setHomeTutorialInputLocked?: (locked: boolean, reason?: string) => void;
             setCompactHistoryOpen?: (open: boolean, reason?: string) => void;
@@ -756,7 +775,11 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
     }
 
     function shouldBypassYuiGuideMessageDedup(action: string, message?: Record<string, any> | null): boolean {
+        // Starts are ordered by run ID and sender time, including same-ms
+        // replacements. A rejected end cannot consume the matching end's time.
         return !!(message && message.bypassDedup === true)
+            || rt.isYuiGuideLifecycleStartAction(action)
+            || (action === 'yui_guide_tutorial_lifecycle_ended' && !rt.isYuiGuideMessageForCurrentLifecycle(message))
             || action === 'yui_guide_set_chat_spotlight'
             || action === 'yui_guide_set_chat_cursor'
             || action === 'yui_guide_set_chat_buttons_disabled'

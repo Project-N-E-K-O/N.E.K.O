@@ -1,6 +1,11 @@
 import vm from 'node:vm';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { readBuiltShell } from '../../test/built-shell';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import type { ChatSurfaceCommand, ChatSurfaceSnapshot } from '@neko/shared-contracts';
+import { createChatShellStateMachine } from '../chat-host/bootstrap-02-shell-state-machine';
+import { createChatWindowLaunchCoordinator } from '../chat-host/bootstrap-03-launch-coordinator';
+import { readFileSync } from 'node:fs';
+import { readBuiltShell, repoPath } from '../../test/built-shell';
+import type { InterpagePublicApi } from './bootstrap-resources-and-model-reload';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
 import {
@@ -348,6 +353,7 @@ function createInterpageSandbox(options?: {
     CustomEvent: FakeCustomEvent,
     ...(options?.enableMutationObserver ? { MutationObserver: FakeMutationObserver } : {}),
     URLSearchParams,
+    AbortController,
     Date: FakeDate,
     Math,
     Object,
@@ -603,6 +609,847 @@ describe('interpage app-shell domain contract', () => {
     const apiRef = env.win.appInterpage;
     vm.runInContext(initCode, env.context);
     expect(env.win.appInterpage).toBe(apiRef);
+  });
+
+  // Exercise the built relay through both production transports and the actual
+  // coordinator/state machine. Only the desktop command replies are synthetic.
+  function desktopTutorial(pathname = '/chat', ensureBundleLoaded = () => Promise.resolve()) {
+    const env = createInterpageSandbox({ pathname, initialNowMs: 100000 });
+    const game = { owner: 'game', leaseId: 'game:round1', desiredPresentation: 'minimized' };
+    const snapshot: ChatSurfaceSnapshot = {
+      seq: 1, visible: true, surfaceMode: 'compact', effectiveSurfaceMode: 'minimized',
+      ownerLease: game, basePresentation: 'minimized', suppressions: [],
+      activeGameRoute: { gameType: 'soccer', roundKey: 'round1', active: true },
+    };
+    const commands: ChatSurfaceCommand[] = [];
+    const machine = createChatShellStateMachine({
+      parts: {}, window: {}, supportsSurfaceSnapshot: true,
+      dispatchCommand(command) {
+        commands.push(command);
+        if (command.kind === 'acquire-lease') {
+          const desiredPresentation = String(command.desiredPresentation);
+          snapshot.ownerLease = { owner: 'tutorial', leaseId: String(command.leaseId), desiredPresentation };
+          snapshot.effectiveSurfaceMode = desiredPresentation === 'expanded' ? 'compact' : 'minimized';
+        }
+        if (command.kind === 'release-lease' && command.leaseId === snapshot.ownerLease?.leaseId) {
+          snapshot.ownerLease = game;
+          snapshot.effectiveSurfaceMode = 'minimized';
+        }
+        snapshot.seq++;
+        return { accepted: true, snapshot: { ...snapshot } };
+      },
+    });
+    machine.applyAuthoritativeSnapshot(snapshot);
+    const coordinator = createChatWindowLaunchCoordinator({
+      parts: {}, shellStateMachine: machine, getOverlay: () => ({ hidden: false }),
+      ensureBundleLoaded, isMounted: () => true, isElectronChatWindow: () => true,
+    });
+    const host = {
+      appendMessage: vi.fn(() => true), getChatSurfaceMode: machine.getSurfaceMode, getShellState: machine.getState,
+      openWindow: coordinator.openWindow, acquireLease: machine.acquireLease, renewLease: machine.renewLease,
+      releaseLease: machine.releaseLease,
+    };
+    const native = {
+      prepareExpandedForTutorial: vi.fn(async () => ({ ready: true })),
+      restoreCollapsedAfterTutorial: vi.fn(),
+    };
+    env.win.reactChatWindowHost = host;
+    env.win.nekoChatWindow = native;
+    env.win.__NEKO_DESKTOP_RUNTIME__ = true;
+    vm.runInContext(chatCode, env.context);
+    env.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, env.context);
+    let timestamp = 100000;
+    const dispatch = env.win.dispatchEvent as (event: unknown) => boolean;
+    function send(action: string, run = 'one', relay = false, data = {}) {
+      const detail = { action: 'yui_guide_' + action, tutorialRunId: run, timestamp: ++timestamp, ...data };
+      if (relay) dispatch({ type: 'neko:tutorial-overlay-relay', detail });
+      else env.bus.emitIncoming('interpage', detail);
+    }
+    const prepare = (run = 'one', relay = false) => send('prepare_compact_chat', run, relay, { requestId: 'prep-' + run });
+    const ready = () => env.bus.published.map(item => item.payload as Record<string, unknown>)
+      .filter(item => item.action === 'yui_guide_compact_chat_ready');
+    const update = (patch: Partial<ChatSurfaceSnapshot>) => {
+      Object.assign(snapshot, patch);
+      snapshot.seq++;
+      machine.applyAuthoritativeSnapshot(snapshot);
+    };
+    return { env, host, native, machine, commands, dispatch, prepare, send, ready, update };
+  }
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+  it('keeps a normal game folded for hints, expands for one preparation and renews only until restore', async () => {
+    const { env, commands, host, native, machine, prepare, send, ready } = desktopTutorial();
+    send('tutorial_lifecycle_started');
+    send('append_chat_message', 'one', true, { message: { id: 'hint' } });
+    env.runDueTimers();
+    await settle();
+    expect(host.appendMessage).toHaveBeenCalledOnce();
+    expect(commands).toEqual([]);
+    prepare();
+    prepare('one', true);
+    await settle();
+    expect(commands).toMatchObject([
+      { kind: 'acquire-lease', owner: 'tutorial', leaseId: 'tutorial:prep-one', desiredPresentation: 'expanded' },
+      { kind: 'request-open', source: 'tutorial', requireExpanded: true },
+    ]);
+    expect(native.prepareExpandedForTutorial).toHaveBeenCalledOnce();
+    expect(ready()).toMatchObject([{ ready: true, wasCollapsed: true }]);
+    // The native completion echoes compact. Only a real user action may persist that change.
+    machine.requestSurfaceMode('compact');
+    expect(commands).toHaveLength(2);
+    machine.requestSurfaceMode('compact', { source: 'user-ball-click' });
+    expect(commands.at(-1)).toMatchObject({ kind: 'request-surface-mode', source: 'user-ball-click' });
+    for (const ms of [15000, 16000]) {
+      env.advanceTimersByTime(ms);
+      await settle();
+    }
+    expect(commands.slice(3)).toMatchObject(Array(2).fill({ kind: 'renew-lease', leaseId: 'tutorial:prep-one' }));
+    send('restore_compact_chat', '', true, { requestId: 'prep-one', wasCollapsed: true });
+    send('tutorial_lifecycle_ended');
+    await settle();
+    env.advanceTimersByTime(31000);
+    expect(commands.slice(5)).toMatchObject([{ kind: 'release-lease', owner: 'tutorial', leaseId: 'tutorial:prep-one' }]);
+    expect(machine.getState().ownerLease?.owner).toBe('game');
+    expect(native.restoreCollapsedAfterTutorial).not.toHaveBeenCalled();
+    expect(ready()).toHaveLength(1);
+  });
+
+  it.each(['restore + end', 'end only', 'offline', 'next run', 'revoked', 'non-authoritative'])(
+    'makes one bounded Yui release retry after two undelivered requests: %s', async scenario => {
+      const { env, host, prepare, send, ready, update } = desktopTutorial();
+      send('tutorial_lifecycle_started');
+      prepare();
+      await settle();
+      expect(ready()).toMatchObject([{ requestId: 'prep-one', ready: true }]);
+      const dropped = (): ReturnType<typeof host.releaseLease> => ({
+        accepted: false, delegatedToHost: true, command: { kind: 'release-lease' },
+        promise: Promise.reject(new Error('offline')),
+      });
+      const release = vi.spyOn(host, 'releaseLease').mockImplementationOnce(dropped).mockImplementationOnce(dropped);
+      if (scenario === 'offline') release.mockImplementation(dropped);
+      if (scenario !== 'end only') send('restore_compact_chat', 'one', true, { requestId: 'prep-one', wasCollapsed: true });
+      send('tutorial_lifecycle_ended');
+      await settle();
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-one');
+      expect(host.getChatSurfaceMode()).toBe('compact');
+      env.advanceTimersByTime(999);
+      if (scenario === 'next run') {
+        send('tutorial_lifecycle_started', 'two');
+        prepare('two');
+      } else if (scenario === 'revoked') update({ ownerLease: null });
+      else if (scenario === 'non-authoritative') {
+        vi.spyOn(host, 'getShellState').mockReturnValue({ ...host.getShellState(), authoritativeSnapshotActive: false });
+      }
+      if (scenario !== 'end only') {
+        for (let i = 0; i < 20; i++) {
+          send('restore_compact_chat', 'one', true, { requestId: 'prep-one', wasCollapsed: true });
+          send('tutorial_lifecycle_ended', 'one');
+        }
+      }
+      await settle();
+      expect(release).toHaveBeenCalledTimes(2);
+      env.advanceTimersByTime(1);
+      await settle();
+      if (scenario === 'restore + end' || scenario === 'end only') {
+        expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+        expect(host.getChatSurfaceMode()).toBe('minimized');
+      }
+      const attempts = ['next run', 'revoked', 'non-authoritative'].includes(scenario) ? 2 : 3;
+      expect(release.mock.calls).toEqual(Array(attempts).fill(['tutorial', { leaseId: 'tutorial:prep-one' }]));
+      for (const ms of [15000, 16000]) {
+        env.advanceTimersByTime(ms);
+        await settle();
+      }
+      expect(release).toHaveBeenCalledTimes(attempts);
+      if (scenario === 'next run') expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-two');
+    },
+  );
+
+  it('waits for the chat host despite an early native bridge, then stops on a failed renewal', async () => {
+    const { env, prepare, commands, native, host, ready } = desktopTutorial();
+    const chatReady = env.bus.published.find(item =>
+      (item.payload as Record<string, unknown>).action === 'yui_guide_chat_ready');
+    expect(chatReady?.payload).toMatchObject({ supportsTutorialLease: true });
+    delete env.win.reactChatWindowHost;
+    prepare();
+    env.advanceTimersByTime(100);
+    expect(native.prepareExpandedForTutorial).not.toHaveBeenCalled();
+    const renew = vi.fn(async () => ({ accepted: false, reason: 'lease-not-found' }));
+    env.win.reactChatWindowHost = { ...host, renewLease: renew };
+    env.advanceTimersByTime(50);
+    await settle();
+    expect(ready()).toMatchObject([{ ready: true }]);
+    env.advanceTimersByTime(15000);
+    await settle();
+    env.advanceTimersByTime(30000);
+    expect(renew).toHaveBeenCalledOnce();
+    expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'request-open', 'release-lease']);
+  });
+
+  it('delivers native withdrawals without adopting a stale run on the home page', () => {
+    const env = createInterpageSandbox();
+    vm.runInContext(petCode, env.context);
+    env.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, env.context);
+    const home = env.win as unknown as Window;
+    home.localStorage.setItem('yuiGuidePcOverlayRunId', 'current');
+    const detail = { action: 'yui_guide_compact_chat_ready', requestId: 'old', tutorialRunId: 'previous', ready: false };
+    const received = vi.fn();
+    home.addEventListener('neko:yui-guide:compact-chat-ready', received);
+    (env.win.dispatchEvent as (event: unknown) => boolean)({ type: 'neko:tutorial-overlay-relay', detail });
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({ detail }));
+    expect(home.localStorage.getItem('yuiGuidePcOverlayRunId')).toBe('current');
+  });
+
+  it.each(['revoked', 'expired', 'pagehide'])('withdraws a ready guide on %s with the same run and request', async loss => {
+    const { env, host, prepare, send, ready, commands, dispatch } = desktopTutorial();
+    if (loss === 'revoked') vi.spyOn(host, 'renewLease').mockResolvedValue({ accepted: false, reason: 'lease-not-found' });
+    if (loss === 'expired') vi.spyOn(host, 'renewLease').mockImplementation(() => new Promise(() => {}));
+    prepare();
+    await settle();
+    send('set_compact_chat_fixed_layout', 'one', true, { fixed: true });
+    if (loss === 'pagehide') dispatch({ type: 'pagehide' });
+    else env.advanceTimersByTime(loss === 'expired' ? 30000 : 15000);
+    await settle();
+    expect(ready()).toMatchObject([
+      { ready: true, tutorialRunId: 'one', requestId: 'prep-one' },
+      { ready: false, tutorialRunId: 'one', requestId: 'prep-one' },
+    ]);
+    expect(commands.slice(2)).toMatchObject([{ kind: 'release-lease', leaseId: 'tutorial:prep-one' }]);
+    expect((env.doc.body as HTMLElement).classList.contains('yui-guide-compact-chat-fixed')).toBe(false);
+  });
+
+  it('recovers from a transient renewal failure without folding the guide or reacquiring', async () => {
+    const { env, host, prepare, commands } = desktopTutorial();
+    const renew = vi.spyOn(host, 'renewLease').mockResolvedValueOnce({ accepted: false, error: 'busy' });
+    prepare();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(renew).toHaveBeenCalledOnce();
+    expect(commands.at(-1)?.kind).toBe('request-open');
+    env.advanceTimersByTime(1000);
+    await settle();
+    expect(renew.mock.calls).toEqual(Array(2).fill(['tutorial', 'tutorial:prep-one']));
+    expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'request-open', 'renew-lease']);
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(renew).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['lost', 'rejected'])('does not extend the original deadline on %s renewal responses', async failure => {
+    const { env, host, commands, prepare } = desktopTutorial();
+    const renew = vi.spyOn(host, 'renewLease');
+    if (failure === 'lost') renew.mockImplementation(() => new Promise(() => {}));
+    else renew.mockRejectedValue(new Error('offline'));
+    prepare();
+    await settle();
+    for (const ms of [15000, 1000, 3000, 10999]) {
+      env.advanceTimersByTime(ms);
+      await settle();
+      expect(commands.at(-1)?.kind).toBe('request-open');
+    }
+    env.advanceTimersByTime(1);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-one' });
+    expect(renew).toHaveBeenCalledTimes(failure === 'lost' ? 1 : 3);
+  });
+
+  it.each(['denied', 'expired', 'taken-over', 'pagehide'])(
+    'notifies the click runner once on involuntary loss (%s), even if release succeeds',
+    async failure => {
+      const { env, host, commands, update, dispatch } = desktopTutorial();
+      const api = env.win.appInterpage as InterpagePublicApi;
+      const lease = await api.prepareClickGuideChat('click-lost', new AbortController().signal);
+      const lost = vi.fn();
+      lease!.lost.addEventListener('abort', lost);
+      if (failure === 'pagehide') {
+        dispatch({ type: 'pagehide' });
+      } else if (failure === 'taken-over') {
+        update({ ownerLease: null });
+        await expect(lease!.setPresentation('expanded')).resolves.toBe(false);
+      } else {
+        const renew = vi.spyOn(host, 'renewLease');
+        if (failure === 'expired') renew.mockImplementation(() => new Promise(() => {}));
+        else renew.mockResolvedValueOnce({ accepted: false, reason: 'lease-not-found' });
+        env.advanceTimersByTime(15000);
+        await settle();
+        if (failure === 'expired') {
+          expect(lost).not.toHaveBeenCalled();
+          env.advanceTimersByTime(15000);
+        }
+      }
+      expect(lost).toHaveBeenCalledOnce();
+      await expect(lease!.release()).resolves.toBe(true);
+      env.advanceTimersByTime(31000);
+      expect(lost).toHaveBeenCalledOnce();
+      expect(commands.filter(cmd => cmd.kind === 'release-lease')).toHaveLength(1);
+    },
+  );
+
+  it('keeps a voluntary release and its late renewal separate from the next click run', async () => {
+    const { env, host } = desktopTutorial();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const first = await api.prepareClickGuideChat('first', new AbortController().signal);
+    let deny!: () => void;
+    vi.spyOn(host, 'renewLease').mockImplementationOnce(() => new Promise(resolve => {
+      deny = () => resolve({ accepted: false, reason: 'lease-not-found' });
+    }));
+    env.advanceTimersByTime(15000);
+    await first!.release();
+    const next = await api.prepareClickGuideChat('second', new AbortController().signal);
+    deny();
+    await settle();
+    expect(first!.lost.aborted).toBe(false);
+    expect(next!.lost.aborted).toBe(false);
+    expect(await next!.setPresentation('minimized')).toBe(true);
+    await next!.release();
+  });
+
+  it('does not extend the deadline when a click demonstration is rejected', async () => {
+    const { env, host, commands } = desktopTutorial();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const lease = await api.prepareClickGuideChat('click-denied', new AbortController().signal);
+    env.advanceNow(28000);
+    vi.spyOn(host, 'acquireLease').mockReturnValueOnce({ accepted: false, reason: 'denied' });
+    await expect(lease!.setPresentation('minimized')).resolves.toBe(false);
+    env.advanceNow(3000);
+    env.runDueTimers();
+    await settle();
+    expect(commands.slice(2)).toMatchObject([{ kind: 'release-lease', leaseId: 'tutorial:click-denied' }]);
+  });
+
+  it('ignores a stale renewal once the host confirms a click demonstration in the same slot', async () => {
+    const { env, host, commands } = desktopTutorial();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const lease = await api.prepareClickGuideChat('click-reshow', new AbortController().signal);
+    let reject!: () => void;
+    vi.spyOn(host, 'renewLease').mockImplementationOnce(() => new Promise(resolve => {
+      reject = () => resolve({ accepted: false, reason: 'lease-not-found' });
+    }));
+    env.advanceTimersByTime(15000);
+    await expect(lease!.setPresentation('minimized')).resolves.toBe(true);
+    reject();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.slice(2)).toMatchObject([
+      { kind: 'acquire-lease', desiredPresentation: 'minimized' },
+      { kind: 'renew-lease', leaseId: 'tutorial:click-reshow' },
+    ]);
+  });
+
+  it.each([false, true])('keeps the active lease when an older start arrives on the other transport (native=%s)', async relay => {
+    const { env, host, send, prepare, commands } = desktopTutorial();
+    const { localStorage } = env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    // Cover both a normal start and a cold chat that received the preparation first.
+    if (!relay) send('tutorial_lifecycle_started', 'current', !relay);
+    prepare('current', !relay);
+    await settle();
+    env.advanceTimersByTime(6000); // well past delivery deduplication
+    send('tutorial_lifecycle_started', 'old', relay, { timestamp: 99999 });
+    expect(localStorage.getItem(key)).not.toBe('old');
+    send('tutorial_lifecycle_started', 'old', relay, { timestamp: undefined });
+    send('tutorial_lifecycle_ended', 'old', !relay);
+    env.advanceTimersByTime(9000);
+    await settle();
+    expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-current');
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toHaveLength(0);
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-current' });
+
+    send('tutorial_lifecycle_started', 'next', !relay);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:prep-current' }]);
+  });
+
+  it.each([false, true])('accepts a published restart after clock rollback and ignores delayed starts (native=%s)', async relay => {
+    const { env, host, send, prepare, ready, commands } = desktopTutorial();
+    const { localStorage } = env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    // Bind the first run from cold preparation and retire it via a replacement.
+    prepare('superseded', relay);
+    await settle();
+    send('tutorial_lifecycle_started', 'ended', !relay);
+    send('tutorial_lifecycle_ended', 'ended', relay);
+    localStorage.setItem(key, 'current');
+    send('tutorial_lifecycle_started', 'current', relay, { timestamp: 90000 });
+    send('prepare_compact_chat', 'current', !relay, { timestamp: 90001, requestId: 'prep-current' });
+    await settle();
+    expect(ready().at(-1)).toMatchObject({ requestId: 'prep-current', ready: true });
+    env.advanceTimersByTime(6000);
+    for (const run of ['superseded', 'ended']) {
+      // Even a second start sent later by the old publisher predates the clock change.
+      send('tutorial_lifecycle_started', run, !relay, { timestamp: 100010 });
+      send('tutorial_lifecycle_ended', run, relay);
+    }
+    env.advanceTimersByTime(9000);
+    await settle();
+    expect(localStorage.getItem(key)).toBe('current');
+    expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-current');
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:prep-superseded' }]);
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-current' });
+  });
+
+  it('remembers a retired run even if the cold renderer only saw its end', async () => {
+    const { env, send, prepare, commands } = desktopTutorial();
+    send('tutorial_lifecycle_ended', 'ended', true);
+    (env.win as unknown as Window).localStorage.setItem('yuiGuidePcOverlayRunId', 'current');
+    send('tutorial_lifecycle_started', 'current', false, { timestamp: 90000 });
+    prepare('current');
+    await settle();
+    send('tutorial_lifecycle_started', 'ended', true, { timestamp: 100000 });
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-current' });
+  });
+
+  it('falls back to sender time when shared storage is unavailable', async () => {
+    const { env, host, send, prepare, commands } = desktopTutorial();
+    Object.defineProperty(env.win, 'localStorage', { get() { throw new Error('storage unavailable'); } });
+    prepare('one');
+    await settle();
+    send('tutorial_lifecycle_started', 'older', true, { timestamp: 99999 });
+    send('tutorial_lifecycle_started', 'tie', false, { timestamp: 100001 });
+    expect(commands.some(cmd => cmd.kind === 'release-lease')).toBe(false);
+    send('tutorial_lifecycle_started', 'next', true);
+    prepare('next');
+    await settle();
+    expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-next');
+  });
+
+  it('requires the published run ID to disambiguate a same-millisecond replacement', async () => {
+    const { env, send, prepare, commands } = desktopTutorial();
+    const { localStorage } = env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    const stamp = { timestamp: 100001 };
+    localStorage.setItem(key, 'current');
+    send('tutorial_lifecycle_started', 'current', false, stamp);
+    prepare('current');
+    await settle();
+    send('tutorial_lifecycle_started', 'old', true, stamp);
+    expect(commands.some(cmd => cmd.kind === 'release-lease')).toBe(false);
+    localStorage.setItem(key, 'next');
+    // A second transport may replay the old start just as the publisher switches.
+    send('tutorial_lifecycle_started', 'current', true, stamp);
+    expect(localStorage.getItem(key)).toBe('next');
+    send('tutorial_lifecycle_started', 'next', true, stamp);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-current' });
+    expect(localStorage.getItem(key)).toBe('next');
+  });
+
+  it.each([false, true])('stops the old retry but ignores a late unscoped end on the next guide (native=%s)', async relay => {
+    const { env, host, prepare, commands, send } = desktopTutorial();
+    const renew = vi.spyOn(host, 'renewLease').mockResolvedValueOnce({ accepted: false, error: 'busy' });
+    prepare();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    const { localStorage } = env.win as unknown as Window;
+    localStorage.setItem('yuiGuidePcOverlayRunId', 'one');
+    send('tutorial_lifecycle_ended', 'one', relay, { reason: 'pagehide' });
+    expect(localStorage.getItem('yuiGuidePcOverlayRunId')).toBeNull();
+    send('tutorial_lifecycle_started', 'two');
+    prepare('two');
+    await settle();
+    env.advanceTimersByTime(14999);
+    expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-two');
+    // Keep both ends inside the five-second deduplication window, with a renewal in between.
+    const timestamp = 130000;
+    localStorage.setItem('yuiGuidePcOverlayRunId', 'two');
+    send('tutorial_lifecycle_ended', '', relay, { timestamp });
+    await settle();
+    expect(localStorage.getItem('yuiGuidePcOverlayRunId')).toBe('two');
+    env.advanceTimersByTime(1);
+    await settle();
+    expect(renew.mock.calls).toEqual([['tutorial', 'tutorial:prep-one'], ['tutorial', 'tutorial:prep-two']]);
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:prep-one' }]);
+    // The next Pet run can publish its ID before its start reaches the chat renderer.
+    localStorage.setItem('yuiGuidePcOverlayRunId', 'three');
+    const cleared: Array<string | undefined> = [];
+    env.win.nekoTutorialOverlay = {
+      async clear({ tutorialRunId }: { tutorialRunId?: string }) {
+        cleared.push(tutorialRunId);
+        if (relay) throw new Error('transport');
+        return { stale: true };
+      },
+    };
+    send('tutorial_lifecycle_ended', 'two', relay, { timestamp });
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-two' });
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+    expect(cleared).toEqual(relay ? ['two', 'two'] : ['two']);
+    expect(localStorage.getItem('yuiGuidePcOverlayRunId')).toBe('three');
+  });
+
+  it.each([false, true])('stops renewing when the home page disappears without restore or end (native=%s)', async relay => {
+    const { env, host, commands, send, ready } = desktopTutorial();
+    const { localStorage } = env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    const requestId = 'watch-home';
+    send('tutorial_lifecycle_started', 'current', !relay);
+    send('prepare_compact_chat', 'current', relay, { requestId, ownerHeartbeat: true });
+    await settle();
+    expect(ready()).toMatchObject([{ requestId, ready: true, ownerHeartbeat: true }]);
+    send('compact_chat_heartbeat', 'current', relay, { requestId, sequence: 1 });
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:watch-home' });
+
+    // Neither a replay on the other transport nor a different owner can prolong the grant.
+    localStorage.setItem(key, 'successor');
+    send('compact_chat_heartbeat', 'current', !relay, { requestId, sequence: 1 });
+    send('compact_chat_heartbeat', 'old', relay, { requestId, sequence: 2 });
+    send('compact_chat_heartbeat', 'current', relay, { requestId: 'old', sequence: 2 });
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+    expect(ready().at(-1)).toMatchObject({ requestId, tutorialRunId: 'current', ready: false });
+    expect(localStorage.getItem(key)).toBe('successor');
+    send('compact_chat_heartbeat', 'current', relay, { requestId, sequence: 3 });
+    env.advanceTimersByTime(45000);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toHaveLength(1);
+    expect(commands.filter(cmd => cmd.kind === 'renew-lease')).toHaveLength(1);
+    expect(localStorage.getItem(key)).toBe('successor');
+  });
+
+  it('does not renew an orphaned preparation if the home page never received ready', async () => {
+    const { env, host, commands, send, ready } = desktopTutorial();
+    send('prepare_compact_chat', 'cold', true, { requestId: 'lost-ready', ownerHeartbeat: true });
+    await settle();
+    expect(ready()).toMatchObject([{ ready: true, ownerHeartbeat: true }]);
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'renew-lease')).toHaveLength(0);
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:lost-ready' });
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+    expect(ready().at(-1)).toMatchObject({ requestId: 'lost-ready', ready: false });
+  });
+
+  it.each([false, true])('accepts an unscoped end for a legacy guide without a run ID (native=%s)', async relay => {
+    const { send, host, ready, commands } = desktopTutorial();
+    send('tutorial_lifecycle_started', '', relay);
+    send('prepare_compact_chat', '', relay, { requestId: 'legacy' });
+    await settle();
+    expect(ready()).toMatchObject([{ requestId: 'legacy', ready: true }]);
+    send('tutorial_lifecycle_ended', '', relay);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:legacy' });
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+  });
+
+  it('ignores the full renderer and never opens through drawing-guess suppression', async () => {
+    const full = desktopTutorial('/chat_full');
+    full.prepare();
+    const game = desktopTutorial();
+    game.update({ visible: false, suppressions: ['drawing-guess'], activeGameRoute: { active: true, gameType: 'drawing_guess' } });
+    game.prepare();
+    await settle();
+    expect(full.commands).toEqual([]);
+    expect(full.ready()).toEqual([]);
+    expect(game.ready()).toMatchObject([{ ready: false }]);
+    expect(game.commands).toEqual([]);
+    expect(game.native.prepareExpandedForTutorial).not.toHaveBeenCalled();
+  });
+
+  it('does not reopen user-closed chat when another hint arrives during the tutorial', async () => {
+    const { env, prepare, send, update, commands, host } = desktopTutorial();
+    prepare();
+    await settle();
+    update({ visible: false, suppressions: ['user-closed'] });
+    send('append_chat_message', 'one', false, { message: { id: 'after-close' } });
+    env.runDueTimers();
+    await settle();
+    expect(host.appendMessage).toHaveBeenCalledOnce();
+    expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'request-open']);
+    env.advanceTimersByTime(15000);
+    expect(commands.at(-1)?.kind).toBe('release-lease');
+  });
+
+  it('invalidates a pending preparation on replacement and releases the latest on navigation', async () => {
+    const { env, native, prepare, send, commands, ready, dispatch } = desktopTutorial();
+    let complete!: (result: { ready: boolean }) => void;
+    native.prepareExpandedForTutorial.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    prepare('one', true);
+    await settle();
+    send('tutorial_lifecycle_started', 'two');
+    prepare('two');
+    await settle();
+    complete({ ready: true });
+    send('tutorial_lifecycle_ended', 'one', true);
+    send('restore_compact_chat', '', false, { requestId: 'prep-one', wasCollapsed: true });
+    await settle();
+    expect(ready()).toMatchObject([{ requestId: 'prep-two', ready: true }]);
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-two' });
+    dispatch({ type: 'pagehide' });
+    env.advanceTimersByTime(31000);
+    expect(commands.slice(-1)).toMatchObject([{ kind: 'release-lease', leaseId: 'tutorial:prep-two' }]);
+    expect(commands.filter(command => command.kind === 'release-lease')).toHaveLength(2);
+  });
+
+  it.each(['rejected', 'timed-out', 'minimized'])('fails and releases on %s preparation', async (failure) => {
+    const { env, native, prepare, ready, commands, update } = desktopTutorial();
+    if (failure === 'rejected') native.prepareExpandedForTutorial.mockRejectedValueOnce(new Error('unavailable'));
+    if (failure === 'timed-out') native.prepareExpandedForTutorial.mockImplementationOnce(() => new Promise(() => {}));
+    if (failure === 'minimized') native.prepareExpandedForTutorial.mockImplementationOnce(async () => {
+      update({ effectiveSurfaceMode: 'minimized' });
+      return { ready: true };
+    });
+    prepare();
+    await settle();
+    env.advanceTimersByTime(31000);
+    expect(ready()).toMatchObject([{ ready: false }]);
+    expect(commands.slice(2)).toMatchObject([{ kind: 'release-lease', leaseId: 'tutorial:prep-one' }]);
+  });
+
+  function desktopClickGuide() {
+    const desktop = desktopTutorial();
+    const { env, host } = desktop;
+    const setMode = vi.fn();
+    Object.assign(host, {
+      getState: () => ({ mounted: true, composerHidden: true, compactChatState: 'input' }),
+      setChatSurfaceMode: setMode, setCompactChatState: vi.fn(), setAvatarToolMenuOpen: vi.fn(),
+      deactivateAvatarTool: vi.fn(), setCompactHistoryOpen: vi.fn(), setCompactToolDrawerOpen: vi.fn(),
+    });
+    env.win.t = (key: string) => key;
+    env.win.NekoClickGuide = {
+      resolveTarget: () => null,
+      waitUntil: async (predicate: () => boolean) => { expect(predicate()).toBeTruthy(); },
+    };
+    vm.runInContext(readFileSync(repoPath('static/tutorial/click-guide/home-steps.js'), 'utf8'), env.context);
+    const guide = env.win.NekoClickGuide as {
+      prepareChat(context: object): Promise<() => Promise<void>>;
+      chatSteps(context: object): Array<{ id: string; enter(): Promise<void>; onAdvance(event: object): Promise<void> }>;
+    };
+    const context = { runId: 'click-one', signal: new AbortController().signal };
+    return { ...desktop, guide, context, setMode };
+  }
+
+  it.each(['timeout', 'abort', 'release'])('bounds a pending click fold despite successful renewal (%s)', async end => {
+    const { env, host, commands, guide } = desktopClickGuide();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const controller = new AbortController();
+    const first = await api.prepareClickGuideChat('first', controller.signal);
+    const fold = guide.chatSteps({ lease: first }).find(step => step.id === 'minimize')!;
+    // The host applies the fold and continues to renew, but its grant reply is delayed.
+    let deliver!: () => void;
+    const held = new Promise<void>(resolve => { deliver = resolve; });
+    const acquire = host.acquireLease;
+    vi.spyOn(host, 'acquireLease').mockImplementationOnce(input => {
+      const grant = acquire(input);
+      return 'promise' in grant ? { ...grant, promise: held.then(() => grant.promise) } : grant;
+    });
+    env.advanceTimersByTime(14000);
+    const failed = vi.fn();
+    void fold.onAdvance({ by: 'target' }).catch(failed);
+    env.advanceTimersByTime(1000);
+    await settle();
+    expect(commands.slice(2)).toMatchObject([
+      { kind: 'acquire-lease', desiredPresentation: 'minimized' },
+      { kind: 'renew-lease', leaseId: 'tutorial:first' },
+    ]);
+    if (end === 'timeout') {
+      env.advanceTimersByTime(3499);
+      await settle();
+      expect(failed).not.toHaveBeenCalled();
+      env.advanceTimersByTime(1);
+    } else if (end === 'abort') controller.abort();
+    else await first!.release();
+    await settle();
+    expect(failed).toHaveBeenCalledWith(expect.objectContaining({ message: 'native_chat_not_ready' }));
+    expect(first!.lost.aborted).toBe(end === 'timeout');
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:first' });
+
+    const next = await api.prepareClickGuideChat('next', new AbortController().signal);
+    deliver();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toHaveLength(1);
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:next' });
+    expect(next!.lost.aborted).toBe(false);
+    await next!.release();
+  });
+
+  it('does not report click completion after two unconfirmed handoffs', async () => {
+    const { env, guide, host, context } = desktopClickGuide();
+    const restore = await guide.prepareChat(context);
+    const release = vi.spyOn(host, 'releaseLease').mockImplementation(() => ({
+      accepted: false, delegatedToHost: true, command: { kind: 'release-lease' },
+      promise: new Promise(() => {}),
+    }));
+    const failed = expect(restore()).rejects.toThrow('native_chat_release_unconfirmed');
+    env.advanceTimersByTime(1000);
+    await settle();
+    env.advanceTimersByTime(1000);
+    await failed;
+    env.advanceTimersByTime(31000);
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares the lease with the click guide, including its fold demonstration and back navigation', async () => {
+    const { host, commands, prepare, ready, send, guide, context, setMode } = desktopClickGuide();
+    const restore = await guide.prepareChat(context);
+    prepare('conflict');
+    send('tutorial_lifecycle_ended', 'conflict');
+    expect(ready()).toMatchObject([{ ready: false }]);
+    const steps = guide.chatSteps(context);
+    const minimize = steps.find(step => step.id === 'minimize')!;
+    await minimize.onAdvance({ by: 'target' });
+    expect(host.getChatSurfaceMode()).toBe('minimized');
+    await minimize.enter();
+    expect(host.getChatSurfaceMode()).toBe('compact');
+    await minimize.onAdvance({ by: 'target' });
+    await steps.find(step => step.id === 'restore')!.onAdvance({ by: 'target' });
+    await restore();
+    expect(setMode).not.toHaveBeenCalled();
+    expect(commands.filter(cmd => cmd.kind === 'acquire-lease').map(cmd => cmd.desiredPresentation))
+      .toEqual(['expanded', 'minimized', 'expanded', 'minimized']);
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:click-one' }]);
+  });
+
+  it('cancels a click guide during native preparation without touching the next run', async () => {
+    const { env, native, prepare, ready, commands } = desktopTutorial();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const controller = new AbortController();
+    native.prepareExpandedForTutorial.mockImplementationOnce(() => new Promise(() => {}));
+    const pending = api.prepareClickGuideChat('click-cancel', controller.signal);
+    await settle();
+    controller.abort();
+    await expect(pending).resolves.toBeNull();
+    prepare();
+    await settle();
+    expect(ready()).toMatchObject([{ ready: true }]);
+    await expect(api.prepareClickGuideChat('click-conflict', new AbortController().signal)).resolves.toBeNull();
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:click-cancel' }]);
+    expect(commands.filter(cmd => cmd.kind === 'acquire-lease')).toHaveLength(2);
+  });
+
+  it.each(['none', 'replacement'])('drops a cancelled guide launch after loading under %s ownership', async owner => {
+    let loaded!: () => void;
+    const bundle = new Promise<void>(resolve => { loaded = resolve; });
+    const { prepare, send, update, commands } = desktopTutorial('/chat', () => bundle);
+    prepare();
+    await settle();
+    send('tutorial_lifecycle_ended');
+    await settle();
+    update({ activeGameRoute: null, ownerLease: owner === 'none' ? null
+      : { owner: 'tutorial', leaseId: 'successor', desiredPresentation: 'expanded' } });
+    loaded();
+    await settle();
+    expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'release-lease']);
+  });
+
+  it('keeps a merged user open independent of a cancelled tutorial', async () => {
+    let loaded!: () => void;
+    const bundle = new Promise<void>(resolve => { loaded = resolve; });
+    const { prepare, send, commands, host } = desktopTutorial('/chat', () => bundle);
+    prepare();
+    await settle();
+    const user = host.openWindow({ source: 'user' });
+    send('tutorial_lifecycle_ended');
+    loaded();
+    await user;
+    expect(commands.filter(command => command.kind === 'request-open')).toMatchObject([{ source: 'user' }]);
+  });
+
+  it('retries the exact lease once after a transport failure, sharing the result with click cleanup', async () => {
+    const { env, host, commands } = desktopTutorial();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const lease = await api.prepareClickGuideChat('clicked', new AbortController().signal);
+    const release = vi.spyOn(host, 'releaseLease').mockImplementationOnce(() => ({
+      accepted: false, delegatedToHost: true, command: { kind: 'release-lease' },
+      promise: Promise.reject(new Error('transport')),
+    }));
+    expect(await Promise.all([lease!.release(), lease!.release()])).toEqual([true, true]);
+    expect(release.mock.calls).toEqual(Array(2).fill(['tutorial', { leaseId: 'tutorial:clicked' }]));
+    expect(commands.at(-1)?.kind).toBe('release-lease');
+  });
+
+  it('stops retrying a failed release once another run owns the slot', async () => {
+    const { env, host, prepare, send, ready } = desktopTutorial();
+    let reject!: (result: { accepted: false }) => void;
+    const release = vi.spyOn(host, 'releaseLease').mockImplementationOnce(() => ({
+      accepted: false, delegatedToHost: true, command: { kind: 'release-lease' },
+      promise: new Promise(resolve => { reject = resolve; }),
+    }));
+    prepare();
+    await settle();
+    send('tutorial_lifecycle_started', 'second');
+    prepare('second');
+    await settle();
+    reject({ accepted: false });
+    await settle();
+    expect(release).toHaveBeenCalledOnce();
+    expect(ready().at(-1)).toMatchObject({ ready: true, requestId: 'prep-second' });
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-second');
+  });
+
+  it.each([false, true])('handles a failed ready ACK with native relay accepted=%s', async nativeAccepted => {
+    const { env, commands, prepare } = desktopTutorial();
+    env.win.nekoTutorialOverlay = { relayToPet: () => nativeAccepted };
+    vi.spyOn(env.bus, 'publish').mockImplementation((_topic, payload) =>
+      (payload as Record<string, unknown>).action === 'yui_guide_compact_chat_ready'
+        ? { ok: true, ack: Promise.resolve({ ok: false, reason: 'ipc-publish-failed' }) }
+        : { ok: true });
+    prepare();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(env.bus.publish).toHaveBeenCalledWith(
+      'interpage',
+      expect.objectContaining({ action: 'yui_guide_compact_chat_ready', requestId: 'prep-one' }),
+      { targetScope: 'pet' },
+    );
+    expect(commands.at(-1)?.kind).toBe(nativeAccepted ? 'renew-lease' : 'release-lease');
+  });
+
+  it('ignores the first guide’s rejected ready ACK after its successor opens', async () => {
+    const { env, commands, prepare, send } = desktopTutorial();
+    let fail!: () => void;
+    const ack = new Promise<{ ok: false }>(resolve => { fail = () => resolve({ ok: false }); });
+    vi.spyOn(env.bus, 'publish').mockImplementation((_topic, payload) =>
+      (payload as Record<string, unknown>).requestId === 'prep-one' ? { ok: true, ack } : { ok: true });
+    prepare();
+    await settle();
+    send('tutorial_lifecycle_started', 'two');
+    prepare('two');
+    await settle();
+    fail();
+    await settle();
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:prep-one' }]);
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-two' });
+  });
+
+  it('accepts an explicitly acknowledged open once the native transition reaches compact', async () => {
+    const { native, host, prepare, ready, update } = desktopTutorial();
+    let finish!: () => void;
+    native.prepareExpandedForTutorial.mockImplementationOnce(() => {
+      update({ effectiveSurfaceMode: 'minimized' });
+      return new Promise(resolve => {
+        finish = () => {
+          update({ effectiveSurfaceMode: 'compact' });
+          resolve({ ready: true });
+        };
+      });
+    });
+    const open = vi.spyOn(host, 'openWindow');
+    prepare();
+    await settle();
+    await expect(open.mock.results[0].value).resolves.toMatchObject({ opened: false, accepted: true });
+    finish();
+    await settle();
+    expect(ready()).toMatchObject([{ ready: true }]);
   });
 
   it('C4 site 1: flushPendingYuiGuideChatMessages opens chat window with explicit { source: "tutorial" }', () => {

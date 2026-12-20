@@ -11,6 +11,7 @@
 
 import { blockGuideInteraction, setGuideCaptureListeners } from '@neko/shared-yui-guide/interaction';
 import type {
+    DesktopGuideLease,
     InterpageChannelLike,
     InterpageRuntime,
 } from './bootstrap-resources-and-model-reload';
@@ -41,6 +42,11 @@ const YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS: readonly string[] = Object
 const YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_DELAY_MS = 50;
 // 主页面等待 ready 的上限是 4.5 秒；最多重试 4 秒，为明确失败回执预留传输时间。
 const YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT = 80;
+const YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS = 4500;
+const TUTORIAL_LEASE_TTL_MS = 30000;
+const TUTORIAL_RELEASE_ACK_TIMEOUT_MS = 1000;
+const TUTORIAL_LEASE_RENEW_MS = TUTORIAL_LEASE_TTL_MS / 2;
+const TUTORIAL_RENEW_RETRY_MS = [1000, 3000] as const;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_RETRY_DELAY_MS = 50;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_RETRIES = 40;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_WAIT_MS = 2000;
@@ -367,8 +373,12 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                     return;
                 }
 
-                if (rt.isYuiGuideLifecycleStartAction(message.action)) {
-                    rt.openYuiGuidePcOverlayLifecycle(message);
+                if (message.action === 'yui_guide_compact_chat_heartbeat') {
+                    rt.noteYuiGuideHeartbeat(message);
+                    return;
+                }
+                if (rt.isYuiGuideLifecycleStartAction(message.action) && !rt.openYuiGuidePcOverlayLifecycle(message)) {
+                    return;
                 }
                 if (
                     rt.yuiGuidePcOverlayLifecycleClosed
@@ -991,7 +1001,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         return window.reactChatWindowHost || null;
     }
 
-    function invokeYuiGuideExternalChatOpen(): {
+    function invokeYuiGuideExternalChatOpen(tutorialLease?: { leaseId: string; cancelled: boolean }): {
         invoked: boolean;
         hostMissing: boolean;
         threw: boolean;
@@ -1009,7 +1019,9 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             };
         }
         try {
-            const result = host.openWindow({ source: 'tutorial' });
+            const result = tutorialLease
+                ? host.openWindow({ source: 'tutorial', tutorialLease })
+                : host.openWindow({ source: 'tutorial' });
             const promise = result && typeof result.then === 'function' ? result : null;
             return {
                 invoked: true,
@@ -1774,12 +1786,261 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         return startAvatarToolOpenForWaiter(waiter);
     }
 
+    // Both guide types use the same desktop slot. The lease object also guards
+    // callbacks from a previous run, including native replies delivered after a skip.
+    let activeGuide: (DesktopGuideLease & {
+        invalidate(): void;
+        heartbeat(message: Record<string, any>): void;
+    }) | null = null;
+    rt.noteYuiGuideHeartbeat = message => activeGuide?.heartbeat(message);
+    let yuiRelease: Promise<boolean> | undefined;
+    rt.releaseYuiGuideCompactChatLease = () => activeGuide?.kind === 'yui'
+        ? activeGuide.release() : yuiRelease ?? Promise.resolve(true);
+    rt.cancelDesktopGuideChat = () => {
+        activeGuide?.invalidate();
+        rt.yuiGuideCompactChatPrepareRequestId = '';
+    };
+
+    rt.prepareClickGuideChat = (runId, signal) => new Promise(resolve => {
+        const host = getReactChatWindowHost();
+        if (!runId || signal.aborted || !host?.getShellState?.()?.authoritativeSnapshotActive) return resolve(null);
+        void prepareDesktopGuideChat(host, runId, 'click', resolve, signal);
+    });
+
+    async function prepareDesktopGuideChat(
+        host: NonNullable<Window['reactChatWindowHost']>,
+        requestId: string,
+        kind: DesktopGuideLease['kind'],
+        onReady: (lease: DesktopGuideLease | null, nativeCollapsed?: boolean) => void,
+        signal?: AbortSignal,
+        ownerRunId = '',
+    ): Promise<void> {
+        if (activeGuide) return onReady(null);
+        const resources = rt.yuiGuideInterpageResources;
+        const leaseId = 'tutorial:' + requestId;
+        const authorization = { leaseId, cancelled: false };
+        let releasing: Promise<boolean> | undefined;
+        let pending = true;
+        let requested = false;
+        let lastGrant = 0;
+        let cancelChange: (() => void) | undefined;
+        let timer = 0;
+        const loss = new AbortController();
+        let lastHeartbeat = 0;
+        let renewedThrough = 0;
+        function heartbeat(message: Record<string, any>) {
+            if (ownerRunId && message.tutorialRunId === ownerRunId && message.requestId === requestId
+                && Number.isSafeInteger(message.sequence) && message.sequence > lastHeartbeat) {
+                lastHeartbeat = message.sequence;
+            }
+        }
+        const lease = { kind, lost: loss.signal, release, setPresentation, invalidate, heartbeat };
+        activeGuide = lease;
+
+        // Both transports share this release. The seven-day guide can send
+        // its final lifecycle event before either immediate attempt settles.
+        async function confirmRelease(): Promise<boolean> {
+            if (!requested) return true;
+            const delays = kind === 'yui' && !pending ? [0, 0, 1000] : [0, 0];
+            for (const delay of delays) {
+                if (delay) {
+                    if (resources.isDestroyed() || Date.now() + delay >= lastGrant + TUTORIAL_LEASE_TTL_MS) return false;
+                    await new Promise<void>(resolve => resources.setTimeout(resolve, delay));
+                    if (activeGuide || host !== window.reactChatWindowHost
+                        || rt.yuiGuideCompactChatPrepareRequestId !== requestId
+                        || Date.now() >= lastGrant + TUTORIAL_LEASE_TTL_MS) return false;
+                    const state = host.getShellState?.();
+                    if (!state?.authoritativeSnapshotActive || state.ownerLease?.owner !== 'tutorial'
+                        || state.ownerLease.leaseId !== leaseId) return false;
+                }
+                let timeout = 0;
+                try {
+                    const release = host.releaseLease?.('tutorial', { leaseId });
+                    const reply = release && 'promise' in release
+                        ? await Promise.race([release.promise, new Promise<null>(resolve => {
+                            timeout = resources.setTimeout(() => resolve(null), TUTORIAL_RELEASE_ACK_TIMEOUT_MS);
+                        })]) : release;
+                    if (reply?.accepted === true || reply?.reason === 'lease-id-mismatch') return true;
+                } catch {
+                    // Check the current owner before retrying a rejected transport promise.
+                } finally {
+                    if (timeout) resources.clearTimeout(timeout);
+                }
+                if (host !== window.reactChatWindowHost) return false;
+                const owner = host.getShellState?.()?.ownerLease;
+                if (owner?.owner === 'tutorial' && owner.leaseId !== leaseId) return true;
+            }
+            return false;
+        }
+        function release(): Promise<boolean> {
+            if (releasing) return releasing;
+            authorization.cancelled = true;
+            activeGuide = null;
+            cancelChange?.();
+            resources.clearTimeout(timer);
+            signal?.removeEventListener('abort', release);
+            releasing = confirmRelease();
+            if (kind === 'yui') yuiRelease = releasing;
+            if (pending && kind === 'click') onReady(null);
+            return releasing;
+        }
+        function invalidate() {
+            if (activeGuide !== lease) return;
+            void release();
+            // The click runner may already be waiting on a step after its ready
+            // promise resolved. Only the holder of this particular lease is notified.
+            loss.abort();
+            // Withdrawal is only for involuntary loss after ready. Normal restore
+            // and replacement already came from the home page.
+            if (kind === 'yui' && !pending && rt.yuiGuideCompactChatPrepareRequestId === requestId) {
+                rt.applyYuiGuideCompactChatFixedLayout(false);
+                onReady(null);
+            }
+        }
+        function ownsPresentation() {
+            const state = host.getShellState?.();
+            return activeGuide === lease && host === window.reactChatWindowHost && state?.authoritativeSnapshotActive === true
+                && state.ownerLease?.owner === 'tutorial' && state.ownerLease.leaseId === leaseId
+                && !state.suppressions.includes('drawing-guess') && !state.suppressions.includes('user-closed');
+        }
+        async function setPresentation(desiredPresentation: 'expanded' | 'minimized') {
+            // The click guide demonstrates folding using this same temporary slot.
+            // Never reacquire a lease that the desktop has since revoked.
+            const sentAt = Date.now();
+            if (!host.acquireLease || (requested && (!ownsPresentation()
+                || sentAt >= lastGrant + TUTORIAL_LEASE_TTL_MS))) {
+                if (!pending) invalidate();
+                return false;
+            }
+            requested = true;
+            cancelChange?.();
+            const grant = host.acquireLease({ owner: 'tutorial', leaseId, desiredPresentation });
+            let result;
+            if (!pending && 'promise' in grant) {
+                // Preparation already has a timeout. Later demonstration steps need
+                // their own deadline: a renewal does not acknowledge a mode change.
+                const deadline = Math.min(sentAt + YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS,
+                    lastGrant + TUTORIAL_LEASE_TTL_MS);
+                let cancel!: () => void;
+                const cancelled = new Promise<null>(resolve => { cancel = () => resolve(null); });
+                cancelChange = cancel;
+                const timeout = resources.setTimeout(invalidate, Math.max(0, deadline - Date.now()));
+                try {
+                    result = await Promise.race([grant.promise, cancelled]);
+                    if (!result || cancelChange !== cancel) return false;
+                    if (Date.now() >= deadline) {
+                        invalidate();
+                        return false;
+                    }
+                } finally {
+                    resources.clearTimeout(timeout);
+                    if (cancelChange === cancel) cancelChange = undefined;
+                }
+            } else {
+                result = 'promise' in grant ? await grant.promise : grant;
+            }
+            if (!ownsPresentation()) {
+                if (!pending) invalidate();
+                return false;
+            }
+            if (result.accepted !== true) return false;
+            lastGrant = Math.max(lastGrant, sentAt);
+            if (!pending) scheduleRenewal();
+            return true;
+        }
+        function scheduleRenewal() {
+            // A confirmed presentation change supersedes any in-flight renewal.
+            resources.clearTimeout(timer);
+            const delay = Math.max(0, lastGrant + TUTORIAL_LEASE_RENEW_MS - Date.now());
+            timer = resources.setTimeout(renew, delay);
+        }
+        async function renew(attempt = 0) {
+            if (activeGuide !== lease) return;
+            const sentAt = Date.now();
+            const deadline = lastGrant + TUTORIAL_LEASE_TTL_MS;
+            if (!ownsPresentation() || sentAt >= deadline) return invalidate();
+            // The host can still grant renewals after home has exited. Require
+            // fresh proof per interval, not per retry of one renewal.
+            if (ownerRunId && attempt === 0) {
+                if (lastHeartbeat === renewedThrough) {
+                    invalidate();
+                    if (rt.getYuiGuidePcOverlayLifecycleRunId() === ownerRunId
+                        && rt.yuiGuideCompactChatPrepareRequestId === requestId) {
+                        rt.clearYuiGuidePcOverlayBridgeState('home-heartbeat-lost', ownerRunId);
+                    }
+                    return;
+                }
+                renewedThrough = lastHeartbeat;
+            }
+            // A dropped reply cannot leave a local owner behind after the host TTL.
+            const expiry = timer = resources.setTimeout(invalidate, deadline - sentAt);
+            let result;
+            try {
+                result = await host.renewLease?.('tutorial', leaseId);
+            } catch (error) {
+                result = { accepted: false, error };
+            }
+            if (activeGuide !== lease || timer !== expiry) return;
+            if (!ownsPresentation()) return invalidate();
+            if (result?.accepted === true) {
+                lastGrant = sentAt;
+                return scheduleRenewal();
+            }
+            if (result?.error == null || result.reason) return invalidate();
+            // Retry transport failures only inside the last confirmed grant.
+            // If retries run out, leave the original expiry armed.
+            const wait = TUTORIAL_RENEW_RETRY_MS[attempt];
+            if (wait !== undefined && Date.now() + wait < deadline) {
+                resources.clearTimeout(expiry);
+                timer = resources.setTimeout(() => renew(attempt + 1), wait);
+            }
+        }
+        function finish(ready: boolean, nativeCollapsed = false) {
+            if (!pending || activeGuide !== lease) return;
+            pending = false;
+            resources.clearTimeout(timer);
+            if (ready) scheduleRenewal();
+            else release();
+            onReady(ready ? lease : null, nativeCollapsed);
+        }
+
+        signal?.addEventListener('abort', release, { once: true });
+        timer = resources.setTimeout(() => finish(false), YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS);
+        try {
+            const stateBefore = host.getShellState?.();
+            if (!host.releaseLease || !host.renewLease || stateBefore?.suppressions.includes('drawing-guess')
+                || stateBefore?.suppressions.includes('user-closed')) return finish(false);
+            if (!await setPresentation('expanded')) return finish(false);
+            if (activeGuide !== lease) return;
+
+            const bridge = window.nekoChatWindow;
+            const preparation = bridge?.prepareExpandedForTutorial
+                ? bridge.prepareExpandedForTutorial()
+                : bridge?.ensureExpandedForTutorial?.();
+            const open = invokeYuiGuideExternalChatOpen(authorization);
+            const [native, opened] = await Promise.all([preparation, open.promise ?? open.value]);
+            if (activeGuide !== lease) return;
+            const state = host.getShellState?.();
+            const nativeReady = !bridge?.prepareExpandedForTutorial || native?.ready === true;
+            // A busy carrier can reach compact after an accepted open reply.
+            // Only a confirmed native transition may supersede that early snapshot.
+            const openConfirmed = opened?.opened === true
+                || (native?.ready === true && opened?.response?.accepted === true);
+            finish(nativeReady && openConfirmed && !opened?.cancelled && opened?.accepted !== false
+                && ownsPresentation() && state?.visible === true && state.surfaceMode === 'compact',
+                native?.wasCollapsed === true);
+        } catch {
+            finish(false);
+        }
+    }
+
     function prepareYuiGuideCompactChatSurface(
         message: Record<string, any> | null | undefined,
         hostRetryAttempt?: number,
     ): boolean {
         const requestId = message && message.requestId ? String(message.requestId) : '';
-        if (!requestId) return false;
+        // The full renderer also receives the broadcast. Only /chat owns the native capsule.
+        if (!requestId || window.location.pathname.startsWith('/chat_full')) return false;
 
         const retryAttempt = Number.isFinite(Number(hostRetryAttempt))
             ? Math.max(0, Number(hostRetryAttempt))
@@ -1787,6 +2048,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         if (retryAttempt > 0) {
             if (
                 rt.yuiGuideCompactChatPrepareRequestId !== requestId
+                || rt.yuiGuideCompactChatRestoreRequestId === requestId
                 || rt.yuiGuidePcOverlayLifecycleClosed
                 || !rt.isYuiGuideMessageForCurrentLifecycle(message)
             ) {
@@ -1797,6 +2059,13 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             // 同一请求可能同时经 BroadcastChannel 与原生 relay 到达；只保留一条准备/重试链。
             return true;
         } else {
+            // Cold /chat can receive the queued prepare before lifecycle_started.
+            if (message?.tutorialRunId && !rt.getYuiGuidePcOverlayLifecycleRunId()
+                && !rt.openYuiGuidePcOverlayLifecycle(message)) {
+                return false;
+            }
+            rt.releaseYuiGuideCompactChatLease();
+            yuiRelease = undefined;
             rt.yuiGuideCompactChatPrepareRequestId = requestId;
             // host 尚未安装时无法读取折叠态；先清空旧请求快照，准备成功后再记录真实状态。
             rt.yuiGuideCompactChatPrepareWasCollapsed = false;
@@ -1804,17 +2073,18 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
 
         const host = getReactChatWindowHost();
         const nativeBridge = window.nekoChatWindow || null;
-        const hasNativePreparation = !!(
-            nativeBridge
-            && (
-                typeof nativeBridge.prepareExpandedForTutorial === 'function'
-                || typeof nativeBridge.ensureExpandedForTutorial === 'function'
-            )
-        );
         const hasReadyHost = !!(
             host
             && typeof host.openWindow === 'function'
             && typeof host.getChatSurfaceMode === 'function'
+        );
+        const hasNativePreparation = !!(
+            nativeBridge
+            && (hasReadyHost || !window.__NEKO_DESKTOP_RUNTIME__)
+            && (
+                typeof nativeBridge.prepareExpandedForTutorial === 'function'
+                || typeof nativeBridge.ensureExpandedForTutorial === 'function'
+            )
         );
         if (!hasNativePreparation && !hasReadyHost) {
             if (retryAttempt < YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT) {
@@ -1843,6 +2113,22 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         // 主页超时后已无法收到 ready 回执；按 request 保存真实初始形态，后续取消请求
         // 才能只恢复原本的毛球，而不把原本展开的胶囊错误折叠。
         rt.yuiGuideCompactChatPrepareWasCollapsed = wasCollapsed;
+        if (host?.getShellState?.()?.authoritativeSnapshotActive) {
+            // Restore is derived from the base presentation and remaining leases.
+            // A second native minimize could overwrite a newer user choice.
+            rt.yuiGuideCompactChatRestoreRequestId = requestId;
+            const tutorialRunId = rt.getYuiGuidePcOverlayLifecycleRunId();
+            const ownerRunId = message?.ownerHeartbeat === true ? tutorialRunId : '';
+            void prepareDesktopGuideChat(host, requestId, 'yui', (lease, nativeCollapsed) => {
+                const posted = rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
+                    requestId, tutorialRunId, ready: !!lease, ownerHeartbeat: !!ownerRunId,
+                    wasCollapsed: wasCollapsed || nativeCollapsed === true,
+                    timestamp: Date.now()
+                }, { bypassDedup: !lease, onAsyncFailure: () => { void lease?.release(); } });
+                if (!posted) lease?.release();
+            }, undefined, ownerRunId);
+            return true;
+        }
 
         let nativePreparation: any = null;
         if (nativeBridge && typeof nativeBridge.prepareExpandedForTutorial === 'function') {
@@ -1897,7 +2183,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         return true;
     }
 
-    function restoreYuiGuideCompactChatSurface(message: Record<string, any> | null | undefined): boolean {
+    function restoreYuiGuideCompactChatSurface(message: Record<string, any> | null | undefined): boolean | Promise<boolean> {
         if (!message) return false;
         const requestId = message.requestId ? String(message.requestId) : '';
         // restore 必须属于当前最近一次 prepare；快速重启教程时，旧 run 的迟到恢复
@@ -1905,6 +2191,11 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         if (!requestId || rt.yuiGuideCompactChatPrepareRequestId !== requestId) {
             return false;
         }
+        if (rt.yuiGuideCompactChatRestoreRequestId === requestId) {
+            return rt.releaseYuiGuideCompactChatLease();
+        }
+        // Even a restore with no collapse snapshot cancels any outstanding host retry.
+        rt.yuiGuideCompactChatRestoreRequestId = requestId;
         let shouldRestoreCollapsed = message.wasCollapsed === true;
         if (message.restoreFromPrepareSnapshot === true) {
             // 超时恢复只信任当前 prepare 在聊天窗捕获的真实状态；主页的未知状态不能
@@ -1912,11 +2203,6 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             shouldRestoreCollapsed = rt.yuiGuideCompactChatPrepareWasCollapsed === true;
         }
         if (!shouldRestoreCollapsed) return false;
-        if (requestId && rt.yuiGuideCompactChatRestoreRequestId === requestId) {
-            return true;
-        }
-        // BroadcastChannel 与原生 relay 可能各送一次；恢复动画同样只允许启动一次。
-        rt.yuiGuideCompactChatRestoreRequestId = requestId;
 
         const nativeBridge = window.nekoChatWindow || null;
         if (nativeBridge && typeof nativeBridge.restoreCollapsedAfterTutorial === 'function') {

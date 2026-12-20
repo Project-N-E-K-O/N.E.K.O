@@ -1644,6 +1644,10 @@ export function initResizeDragAndApi(): void {
         acquireLease: function (leaseInput: LeaseInput) {
             return I.shellStateMachine ? I.shellStateMachine.acquireLease(leaseInput) : { accepted: false, reason: 'missing-state-machine' };
         },
+        renewLease: function (owner: string, leaseId: string) {
+            return I.shellStateMachine?.renewLease(owner, leaseId)
+                ?? Promise.resolve({ accepted: false, reason: 'missing-state-machine' });
+        },
         releaseLease: function (owner: string, options?: LeaseRelease) {
             return I.shellStateMachine ? I.shellStateMachine.releaseLease(owner, options) : { accepted: false, reason: 'missing-state-machine' };
         },

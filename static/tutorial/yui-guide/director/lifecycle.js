@@ -166,7 +166,9 @@
                 window.YuiGuideCommon
                 && typeof window.YuiGuideCommon.syncPcSystemCursorHidden === 'function'
             ) {
-                window.YuiGuideCommon.syncPcSystemCursorHidden(hidden === true, reason);
+                window.YuiGuideCommon.syncPcSystemCursorHidden(hidden === true, reason, {
+                    tutorialRunId: this.options?.tutorialRunId
+                });
             }
         },
 
@@ -184,7 +186,9 @@
                 window.YuiGuideCommon
                 && typeof window.YuiGuideCommon.syncPcSystemCursorTemporaryReveal === 'function'
             ) {
-                window.YuiGuideCommon.syncPcSystemCursorTemporaryReveal(normalizedDurationMs, reason);
+                window.YuiGuideCommon.syncPcSystemCursorTemporaryReveal(normalizedDurationMs, reason, {
+                    tutorialRunId: this.options?.tutorialRunId
+                });
             }
             this.resistanceCursorTimer = window.setTimeout(() => {
                 this.resistanceCursorTimer = null;

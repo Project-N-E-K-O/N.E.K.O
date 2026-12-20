@@ -1032,6 +1032,13 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         const previousMode = getSurfaceMode();
 
         if (isAuthoritativeSnapshotDriven()) {
+            // The native tutorial expansion animation echoes setChatSurfaceMode('compact').
+            // The lease already expanded the capsule. A second mode command would persist that
+            // temporary presentation as the user's base preference.
+            if (target === 'compact' && previousMode === target && !reqOpts.source && !reqOpts.userAction
+                && state.ownerLease?.owner === 'tutorial') {
+                return { accepted: true, changed: false, previousMode, mode: target, state: getState() };
+            }
             // Desktop's button override removes the winning audio lease. Never
             // grant it to automatic collapse or a sibling with a different draft.
             const buttonLease = target === 'minimized' && reqOpts.fromCompactMinimizeButton === true
@@ -1186,6 +1193,20 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             desiredPresentation: derived.desired,
             effective: !!(derived.ownerLease && derived.ownerLease.owner === owner),
         };
+    }
+
+    function renewLease(owner: string, leaseId: string): Promise<ChatSurfaceCommandResult> {
+        if (!isAuthoritativeSnapshotDriven() || !leaseId || !isLeaseOwner(owner)) {
+            return Promise.resolve({ accepted: false, reason: 'invalid-renewal' });
+        }
+        return dispatchAuthoritativeCommand({
+            protocolVersion: 1,
+            clientSeq: nextClientSeq(),
+            rendererSession: state.rendererSession,
+            kind: 'renew-lease',
+            owner,
+            leaseId,
+        });
     }
 
     function releaseLease(owner: string, options?: LeaseRelease): LeaseResult {
@@ -1362,14 +1383,8 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
             const now = nowFn();
             if (!lease.isCurrentHost()) return retireAudioLease();
             if (now >= validUntil || otherAudioOwner(lease)) return retireAudioLease('revoked');
-            void dispatchAuthoritativeCommand({
-                protocolVersion: 1,
-                clientSeq: nextClientSeq(),
-                rendererSession: state.rendererSession,
-                kind: 'renew-lease',
-                owner: 'audio-message',
-                leaseId: lease.leaseId,
-            }).then(result => scheduleAudioRenewal(lease, result, now, retries));
+            void renewLease('audio-message', lease.leaseId)
+                .then(result => scheduleAudioRenewal(lease, result, now, retries));
         }, delay);
     }
 
@@ -1623,6 +1638,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         commitLocalSurfaceMode,
         requestSurfaceMode,
         acquireLease,
+        renewLease,
         releaseLease,
         syncAudioMessageLease,
         captureAudioHandoff,
