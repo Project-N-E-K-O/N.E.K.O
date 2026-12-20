@@ -21,7 +21,7 @@
 
 **推送（`push_message`）**
 
-- 推送触发的那一轮，她默认只能用**你自己插件**注册的工具，外加两个只读的内置查询（[#5046](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5046)）。如果你的插件指望她在推送那一轮去调用别的插件，就得改成在代码里直接调用 `self.plugins.call_entry(...)`，再把结果推给她。用户可以在设置里放行某个插件，但插件不能自己申请放行。详见[推送能用哪些工具](/zh-CN/plugins/push-message#which-tools-a-push-may-use)。
+- 推送触发的那一轮，她默认只能用**你自己插件**注册的工具，外加两个只读的内置查询（[#5046](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5046)）。如果你的插件指望她在推送那一轮去调用别的插件，就得改成在代码里直接调用 `self.plugins.call_entry(...)`，再把结果推给她。用户可以在设置里放行某个插件，但插件不能自己申请放行。实时语音等几种情况不受这项限制，详见[推送能用哪些工具](/zh-CN/plugins/push-message#which-tools-a-push-may-use)。
 - 新增 `metadata={"speech_only": True}`（[#5035](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5035)）：这一轮她只说话，不执行任何工具。转述弹幕、群消息、对局播报这类推送建议加上。详见[只开口说话](/zh-CN/plugins/push-message#speech-only-speech-only)。
 - 推送里的文字由角色用自己的话转述，不保证逐字照念；过长的文字会被截断（[#4637](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4637)、[#4687](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4687)）。要让用户原样看到的内容，用 `visibility=["chat", "hud"], ai_behavior="blind"` 直接显示，另推一条简短的事实给她。长度上限见[大小限制](/zh-CN/plugins/push-message#size-limits)。
 
@@ -40,16 +40,16 @@
 | 如果你的插件…… | 怎么改 | PR |
 |---|---|---|
 | 有写成同步 `def` 的 `startup` / `freeze` / `unfreeze` 钩子 | 改成 `async def` | [#4886](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4886) |
-| 有写成同步 `def` 的 `@plugin_entry` 或 `@llm_tool`，或者 `@llm_tool(timeout=...)` 超过 300 | 改成 `async def`；`timeout` 最多 300。`neko-plugin check` 和市场的 Verify 现在会把这些报成错误 | [#5058](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5058) |
-| 指望她在推送那一轮去调用别的插件的工具 | 在代码里用 `self.plugins.call_entry(...)` 调用，做完再推送结果 | [#5046](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5046) |
-| 让别的插件或宿主**按方法名**调用你的方法，而这个方法没有声明成入口（包括 `entry_<id>` 别名、以 `_` 开头的名字、property） | 给方法加 `@plugin_entry(id=...)`，或者在 `plugin.toml` 里写 `[[plugin.entries]] id = "<方法名>"`。没声明的公开方法这一版还能调用（`async` 的会打弃用警告），下一版就不行了 | [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) |
+| 有写成同步 `def` 的 `@plugin_entry` 或 `@llm_tool`，或者 `@llm_tool(timeout=...)` 超过 300 | 改成 `async def`；`timeout` 最多 300。`neko-plugin check` 和 GitHub 上的 Verify 现在会把这些报成错误 | [#5058](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5058) |
+| 指望她在推送那一轮去调用别的插件的工具 | 在代码里用 `self.plugins.call_entry(...)` 调用，做完再推送结果。不受限制的几种情况见[推送能用哪些工具](/zh-CN/plugins/push-message#which-tools-a-push-may-use) | [#5046](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5046) |
+| 让别的插件或宿主**按方法名**调用你的方法，而这个方法没有声明成入口（包括 `entry_<id>` 别名、以 `_` 开头的名字、property） | 给方法加 `@plugin_entry(id=...)`，或者在 `plugin.toml` 里写 `[[plugin.entries]] id = "<方法名>"`。没声明的公开方法这一版还能调用（`async` 的会打弃用警告，提示以后的版本会拒绝） | [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) |
 | 用 `ctx.reply_tail.subscribe(entry_id)` 订阅回复结束回调，而目标不是已登记的公开入口 | 让目标成为 `@plugin_entry`、`__routers__` 里的入口、`[[plugin.entries]]` 声明的方法，或者 `register_dynamic_entry()` 注册的入口 | [#4009](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4009) |
 | 跨插件用 `plugins.call` / `call_event` 去触发别的插件的 `lifecycle`、`timer`、`message` 类处理器 | 要给别人调用的功能写成 `@plugin_entry`（调用方用 `call_entry`），或者写成 `@custom_event`（调用方用 `call_event`） | [#4574](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4574) |
 | `plugin.toml` 的 `[plugin] dependencies` 里写的不是纯插件 id 字符串，或者写了空串、写了自己 | `dependencies` 只写插件 id 字符串；要带版本要求，就改用 `[[plugin.dependency]]`（不带 `conflicts = true` 时必须写 `untested`） | [#4089](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4089) |
 | 调用或依赖了已清退的内置插件：`game_agent_minecraft`、`claude_companion`、`netease_music`、`music_pusher`、`jukebox_controller`、`app_launcher` | 删掉这些调用和依赖，或者改成可选的 | [#4131](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4131) |
 | 托管面板里的 `FileDownload` 打开插件目录和数据目录以外的路径 | 只打开插件目录或 `self.data_path()` 下的文件；别处的文件先复制到数据目录，或者改用 `href` / `dataUrl`。写了 `confirm` 的按钮和表单现在会真的弹确认框，要重新测一遍 | [#4125](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4125) |
 | 自己发 HTTP 请求去注册聊天工具（自己起服务器接收回调） | 改用 `@llm_tool`，或者 `self.register_llm_tool(...)` / `register_llm_tool_async(...)`。详见 [`@llm_tool` 变更说明](/changelog/plugin-llm-tool-sdk) | [#4353](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4353) |
-| **准备上架插件市场**，但 `plugin.toml` 里没有 `[permissions]`，或者没写全 | 在 `[permissions.require]` / `[permissions.ask]` 里如实声明用到的权限，每条写 `reason`。有这张表却漏了声明，`neko-plugin check` 会报错，发布就过不去 | [#3940](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3940) |
+| `plugin.toml` 里有 `[permissions]` 表，但漏了代码里用到的权限 | 在 `[permissions.require]` / `[permissions.ask]` 里补全，每条写 `reason`。漏了声明时 `neko-plugin check` 会报错，发布就过不去。完全没有这张表的插件见下面「建议改」 | [#3940](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3940) |
 
 改同步钩子的例子：
 
@@ -88,12 +88,12 @@ untested = ">=1.0.0,<3.0.0"
 |---|---|---|
 | 从市场安装，并且在 `async` 代码里做阻塞调用（`time.sleep`、`requests`、`subprocess.run`、读写大文件、长时间计算） | 从市场安装的插件可能和别的插件共用一个进程、一个事件循环。阻塞调用改成 `await asyncio.to_thread(...)`，或者在 `[plugin]` 里写 `isolation = "dedicated"`。经常阻塞的插件会被移回独立进程。详见[插件在哪里运行](/zh-CN/plugins/runtime-model#where-your-plugin-runs) | [#4714](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4714) |
 | 有入口没写 `timeout`，又指望它在 30 秒左右被截断 | 没写 `timeout` 的入口，从界面、面板、卡片调用时，上限从 30 秒改成了 300 秒。需要别的上限就显式写 `@plugin_entry(timeout=...)` | [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) |
-| 用了 `asyncio.create_subprocess_*`，或者把 `self.plugins.require_enabled()` 当成「插件存在」来判断 | 用了前者的插件会固定在独立进程里运行；尽量改用 `asyncio.to_thread(subprocess.run, ...)`。`require_enabled()` 对已停用的插件现在会返回错误 | [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) |
+| 用了 `asyncio.create_subprocess_*`，或者把 `self.plugins.require_enabled()` 当成「插件存在」来判断，或者用 `self.plugins.list(enabled=...)` 筛插件 | 用了前者的插件会固定在独立进程里运行；尽量改用 `asyncio.to_thread(subprocess.run, ...)`。`require_enabled()` 对已停用的插件现在会返回错误；`list(enabled=...)` 现在按真实的启用状态过滤 | [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) |
 | 缓存了插件代码目录的绝对路径，或者在运行时改代码目录里的 `plugin.toml` | 安装和升级后代码目录每个版本都不一样。资源路径用 `self.plugin_dir` 或 `Path(__file__).parent` 现拼；要长期保存的东西放 `self.data_path()`；读写配置用 `ctx.get_own_config()` / `update_own_config()` 这一组方法。`config_change` 处理函数要能处理 `mode="sync"`（此时收到的是完整配置） | [#4510](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4510) |
 | 用了 `ctx.query_memory`，并且按以前返回的占位文字判断「没有记忆」 | 现在返回真实的召回内容，没有命中时是空串。还要处理新的 `MEMORY_QUERY_NOT_READY` 和 `BUSY` 错误 | [#3799](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3799) |
-| 用到记忆、对话、模型、网络、文件、子进程等需要权限的能力 | 在 `[permissions]` 里如实声明。在定时器、启动阶段、后台线程里用到的 `ask` 项加上 `background = true` 和 `background_reason`。处理被拒绝的情况：`PermissionDeniedError`，以及网络、文件、进程调用抛出的 `PermissionError`。测试里用 `FakePermissions` 模拟拒绝。详见[权限](/zh-CN/plugins/permissions) | [#3938](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3938)、[#3961](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3961)、[#4126](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4126)、[#4219](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4219) |
+| 用到记忆、对话、模型、网络、文件、子进程等需要权限的能力（包括还没有 `[permissions]` 表的插件） | 在 `[permissions]` 里如实声明。没有这张表时 `neko-plugin check` 会给出告警，用户启动时也会看到未声明的项。在定时器、启动阶段、后台线程里用到的 `ask` 项加上 `background = true` 和 `background_reason`。处理被拒绝的情况（`PermissionDeniedError`、`PermissionError`），写法见[处理拒绝](/zh-CN/plugins/permissions#handle-a-refusal)。测试里用 `FakePermissions` 模拟拒绝 | [#3938](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3938)、[#3961](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3961)、[#4126](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4126)、[#4219](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4219) |
 | 在顶层入口里调用别的插件，或者入口里 `create_task` 出去的任务在入口返回前就发请求 | 这些嵌套调用最多只能用到入口剩下的时间，超时返回 `DEADLINE_EXCEEDED`。真需要长时间运行的，把入口的 `timeout` 设大（`0` 表示不限） | [#3952](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3952) |
-| 在 `[plugin_state]` 里写了 `persist_mode = "always"` / `"disabled"`，或者 `enabled` 写成了字符串 | `persist_mode` 只认 `"auto"`、`"manual"`、`"off"`；`[plugin.database]` / `[plugin.store]` 的 `enabled` 写成布尔值；删掉旧表 `[plugin_checkpoint]` | [#3850](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3850)、[#3887](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3887) |
+| 在 `[plugin_state]` 里写了 `persist_mode = "always"` / `"disabled"`，或者 `enabled` 写成了字符串 | `persist_mode` 只认 `"auto"`、`"manual"`、`"off"`；`[plugin.database]` / `[plugin.store]` 的 `enabled` 写成布尔值 | [#3850](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3850)、[#3887](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3887) |
 | 依赖 `__freezable__` 在冻结时保存状态 | 列出的属性必须能被序列化。状态保存不成功时，这次冻结不再算成功 | [#4092](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4092) |
 | 托管面板里用了 `window.confirm`、`<form action>` 或 `form.submit()` | 确认框用 `useConfirm()`；表单只用 `<form onSubmit>`，在里面调 `props.api` | [#3982](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3982)、[#5074](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5074) |
 | 托管 TSX 面板的顶层有名为 `require`、`exports`、`module` 的变量 | 改个名字 | [#4705](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4705) |
@@ -107,7 +107,7 @@ untested = ">=1.0.0,<3.0.0"
 
 ### 2026-12-20
 
-- [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) 用了 `asyncio.create_subprocess_*` 或事件循环上同类方法的插件，固定在独立进程里运行。`self.plugins.require_enabled()` 对已停用的插件返回错误。处于待命状态、但已经失效的插件，会由宿主启动。**建议改**（见上表）。
+- [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) 用了 `asyncio.create_subprocess_*` 或事件循环上同类方法的插件，固定在独立进程里运行。`self.plugins.require_enabled()` 对已停用的插件返回错误；`self.plugins.list(enabled=...)` / `list_ids(enabled=...)` 以前把所有插件都当作已启用，现在按真实状态过滤。处于待命状态、但已经失效的插件，会由宿主启动。**建议改**（见上表）。
 - [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) 没写 `timeout` 的入口，用户从界面、面板、卡片调用时，上限和 Agent 调用一样都是 300 秒（以前是 30 秒）。托管面板里 `props.api.call` 的默认 `timeoutMs` 随之调整。**建议改**（见上表）。
 - [#5058](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5058) `neko-plugin check` 新增几类错误：`@plugin_entry`、`@llm_tool`、`startup` / `freeze` / `unfreeze` 钩子写成同步 `def`，以及 `@llm_tool(timeout=...)` 超过 300。带 TSX 面板的插件即使写了 `activation = "on_demand"`，也会常驻运行。`check` 开始认识 `[plugin.toolbar]`。**必须改**（有这些写法时）。
 - [#5074](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5074) 托管面板里的 `<form>`：点提交和按回车都会触发 `onSubmit`；浏览器自身的提交不再发生，`form.submit()` 不起作用。**建议改**（用了 `action` 或 `form.submit()` 时）。
@@ -215,7 +215,7 @@ untested = ">=1.0.0,<3.0.0"
 - [#4131](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4131) 清退 6 个内置插件：`game_agent_minecraft`、`claude_companion`、`netease_music`、`music_pusher`、`jukebox_controller`、`app_launcher`。**必须改**（调用或依赖了它们时）。
 - [#4125](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4125) 托管面板里，`FileDownload` 只能打开插件目录或数据目录里的路径；`ActionButton`、`ActionForm` 的 `confirm` 会弹出确认框（以前在面板里不显示）。**必须改**（打开别处路径时）。
 - [#4126](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4126) 只有声明了 `background = true` 的 `ask` 项（或写在 `require` 里的项），用户才能选「任何时候都允许」。**建议改**。
-- [#4099](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4099) 插件进程里的联网、起进程、读写插件目录以外的文件，会显示在用户的权限审计里。**建议改**：如实声明，并处理 `PermissionError`。
+- [#4099](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4099) 插件进程里的联网、起进程、读写插件目录以外的文件，会显示在用户的权限审计里。**建议改**：如实声明 `[permissions]`。
 - [#4092](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4092) 冻结时，如果状态没能保存，这次冻结不再算成功；`PluginStatePersistence` 改为原子写入。**建议改**（见上表）。
 - [#4118](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4118) Docker / 远程模式下 `ctx.models.get_client()` 返回 401 的问题已修好。**不用改**。
 - [#3978](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3978) 访问宿主一律通过 SDK，不要自己用 HTTP 直连宿主端口。**建议改**（有直连时）。
@@ -227,7 +227,7 @@ untested = ">=1.0.0,<3.0.0"
 
 ### 2026-11-24
 
-- [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) 按名字调用入口时，只认已声明的入口：`@plugin_entry`、`__routers__` 里的入口、动态入口、`[[plugin.entries]]`。`entry_<id>` 别名、以 `_` 开头的名字、property 立即失效；带 `@llm_tool`、`@ui.context` 等 SDK 装饰的成员只能按注册的 id 调用。没声明的公开方法这一版仍能调用（`async` 的打弃用警告），下一版拒绝。**必须改**（见上表）。
+- [#4025](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4025) 按名字调用入口时，只认已声明的入口：`@plugin_entry`、`__routers__` 里的入口、动态入口、`[[plugin.entries]]`。`entry_<id>` 别名、以 `_` 开头的名字、property 立即失效；带 `@llm_tool`、`@ui.context` 等 SDK 装饰的成员只能按注册的 id 调用。没声明的公开方法这一版仍能调用（`async` 的打弃用警告，提示以后的版本会拒绝）。**必须改**（见上表）。
 
 ### 2026-11-23
 
@@ -247,7 +247,7 @@ untested = ">=1.0.0,<3.0.0"
 
 ### 2026-11-22
 
-- [#3940](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3940) `plugin.toml` 新增 `[permissions.require]` / `[permissions.ask]`，每一项都要写 `reason`，可选 `hosts`、`background`、`background_reason`。`neko-plugin check` 会扫描代码，和声明对照：有这张表却漏声明，报错，发布过不去；整张表都没有，给出告警。用户在启动确认里会看到哪些项没有声明。**必须改**（准备上架市场时），其他插件强烈建议。详见[权限](/zh-CN/plugins/permissions)。
+- [#3940](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3940) `plugin.toml` 新增 `[permissions.require]` / `[permissions.ask]`，每一项都要写 `reason`，可选 `hosts`、`background`、`background_reason`。`neko-plugin check` 会扫描代码，和声明对照：有这张表却漏声明，报错，发布过不去；整张表都没有，给出告警。用户在启动确认里会看到哪些项没有声明。**必须改**（有表但漏了声明时）；还没有这张表的插件**建议改**。详见[权限](/zh-CN/plugins/permissions)。
 - [#3961](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3961) 新增 `self.ctx.permissions.get(id)`（返回状态）和 `self.ctx.permissions.on_change(callback)`（只接受同步回调）。**可选**。
 - [#3938](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3938) `plugin.sdk.plugin` 新导出 `PermissionDeniedError`、`SystemPermissionDeniedError`、`PermissionState`、`FakePermissions`。权限被拒时，`MemoryClient`、`plugins.call`、`call_entry`、`call_event` 返回 `Err(PermissionDeniedError)`。**建议改**：处理被拒的情况。详见[处理拒绝](/zh-CN/plugins/permissions#handle-a-refusal)。
 - [#3975](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3975) 新增 `await self.register_llm_tool_async(...)` / `unregister_llm_tool_async(name)`，返回主程序那边的真实结果（`ok`、`error` 等）。同步版本不变。**可选**。
@@ -262,12 +262,9 @@ untested = ">=1.0.0,<3.0.0"
 
 - [#3887](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3887)、[#3850](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3850) 显式写的 `[plugin_state] persist_mode = "off"` 真的会关掉持久化；`persist_mode` 写 `"always"` 或 `"disabled"`、`backend = "sqlite"`，以及非布尔值的 `enabled`，`check` 都会报错。**建议改**（见上表）。
 
-### 2026-11-20
-
-- [#3799](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3799) `ctx.query_memory` 以前总是返回占位文字，现在返回 `{"result": <召回内容，没有命中时为空串>}`；新增错误 `MEMORY_QUERY_NOT_READY`、`BUSY`。**建议改**（见上表）。
-
 ### 2026-11-19
 
+- [#3799](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3799) `ctx.query_memory` 以前总是返回占位文字，现在返回 `{"result": <召回内容，没有命中时为空串>}`；新增错误 `MEMORY_QUERY_NOT_READY`、`BUSY`。**建议改**（见上表）。
 - [#3780](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3780) 新增只读的 `self.ctx.call_chain`，可以知道是谁调用了你。**可选**。详见 [SDK 参考](/zh-CN/plugins/sdk-reference)。
 - [#3771](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3771) `@plugin_entry` 新增 `output_schema`：返回类型注解是 Pydantic 模型的入口，会自动检查返回值，不符合时只记告警；`strict_output=True` 时返回错误 `PLUGIN_OUTPUT_SCHEMA_VIOLATION`。**不用改**（可能多出告警）。
 - [#3831](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3831) 打包元数据 `plugin.meta.json` 升到第 5 版，旧包第一次启动时会重新扫描；`[[plugin.entries]]` 里的 `timeout` 对 router 入口也生效，但只能比装饰器写的短。**建议改**：用当前的 `neko-plugin build` 重新打包。
