@@ -564,6 +564,15 @@ async def test_handle_text_data_forwards_ui_tts_split_and_cutover_flags() -> Non
         assert got[-1] == ("turn-42", "\n```\nIt sets a.")
         assert ws.sent[-1]["text"] == "It sets a."
 
+    # 5. What counts is whether the voice is inside a block, not how many fences went by: this one was given up as
+    #    text before its line was complete, and a closing fence would open a block and drop the summary.
+    mgr.tts_ready = True
+    mgr.tts_pending_chunks = []
+    for said, sent in [("```" + "x" * 300 + ".", "Sum."), ("````md\n```\n", "\n````\nSum.")]:
+        mgr._tts_replay_chunks = [("turn-42", said)]
+        await mgr.handle_text_data("Sum.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
+        assert tts_enqueued[-1] == ("turn-42", sent)
+
 
 @pytest.mark.asyncio
 async def test_offline_emit_text_delta_degrades_cleanly_for_legacy_callbacks() -> None:

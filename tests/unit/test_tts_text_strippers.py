@@ -330,6 +330,25 @@ def test_markdown_words_after_a_code_block_do_not_wait_for_the_end_of_the_turn()
     assert s.feed("跑一下试试。") == "跑一下试试。"
 
 
+@pytest.mark.parametrize("size", [1, 2, 5, 4000])
+def test_markdown_code_block_ends_at_a_fence_as_long_as_its_own_or_longer(size):
+    for text, said in [
+        ("好了。\n```py\nx\n``````\n完了。", "好了。完了。"),
+        ("好了。\n````md\n```js\nx\n```\n````\n完了。", "好了。完了。"),
+        ("```a``` 然后\n```js\nx\n```\n和 ```b```。", "a 然后和 b。"),
+        # Three backticks inside the code do not end it; only a line of its own does.
+        ("看：\n```py\ns = \"```\"\nprint(s)\n```\n打印三个反引号。", "看：打印三个反引号。"),
+        ("好了。\n~~~js\nx\n```\ny\n~~~\n完了。", "好了。完了。"),
+        ("好了。\n~~~~\nx\n~~~\ny\n~~~~\n~~删掉~~完了。", "好了。删掉完了。"),
+        ("装这个：\n1. ```sh\n   x\n   ```\n> ```\n> y\n> ```\n完了。", "装这个：完了。"),
+        ("代码：```js\nx```\n完了。", "代码：完了。"),
+        # A fence after a list number is closed by a line of its own as well, also when the number came first.
+        ("好了。\n1. ```sh\nx```\ny\n```\n完了。", "好了。完了。"),
+    ]:
+        out = _feed_chunks(TtsMarkdownStripper(), [text[i:i + size] for i in range(0, len(text), size)])
+        assert out.replace("\n", "").replace("`", "").replace("1. ", "").replace("> ", "") == said
+
+
 def test_markdown_code_block_that_never_closes_is_not_spoken():
     s = TtsMarkdownStripper()
     assert _feed_chunks(s, ["写好了。\n```js\n", "const a = 1;"]).strip() == "写好了。"

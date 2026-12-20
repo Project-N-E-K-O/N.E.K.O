@@ -492,7 +492,7 @@ export interface AdapterWindow extends MasterNames, Partial<LegacyTurnFields>,
         looksLikeStructuredRichText(text: string): boolean;
         splitCaptionParts?(text: string): CaptionPart[];
         endOpenBlock?(text: string): string;
-        captionLine?(parts: CaptionPart[], note: string): { text: string; pauses: CaptionPause[] };
+        captionLine?(parts: CaptionPart[]): { text: string; pauses: CaptionPause[] };
     };
     appMutedLipSync?: { appendText(text: string, turnId: string, newSegment: boolean): void };
     nekoReplyTail?: {

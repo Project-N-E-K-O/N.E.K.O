@@ -3994,20 +3994,32 @@ test('a caption leaves code blocks and tables out and says where they were, also
     assert.deepEqual(JSON.parse(JSON.stringify(h.captionEvents.at(-1).pauses)), [{ at: '先装依赖。 改 app.ts。'.length, spoken: '名字 价格 苹果 3'.length }]);
 });
 
-test('a reply that opens with code says where it is; one that has said something does not', () => {
+test('the bar says where the code is only for a reply that turns out to have no words at all', () => {
     const h = createPipelineHarness();
     h.window.t = (key) => (key === 'chat.writtenInChat' ? '写在聊天里了' : key);
     const pipeline = h.window.AssistantTurnPipeline;
     const text = (part, isNew, turn) => { h.window.appendMessage(part, 'gemini', isNew, { turn_id: turn }); return h.captionEvents.at(-1).text; };
+    const code = '```js\nconst a = 1;\n```\n';
     pipeline.beginTurn({ turnId: 'turn-code' });
-    assert.equal(text('```js\nconst a = 1;\n', true, 'turn-code'), '写在聊天里了');
-    assert.equal(text('```\n好了。', false, 'turn-code'), '写在聊天里了 好了。');
+    assert.equal(text(code, true, 'turn-code'), '');
+    assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['code'], 'beside her head it is mentioned at once');
+    assert.equal(h.captionEvents.at(-1).__syncedToStore, false);
+    pipeline.flushAndSealTurnEnd('turn-code');
+    assert.equal(h.captionEvents.at(-1).text, '写在聊天里了');
+    // Nothing is written and then taken back when words follow the code.
+    pipeline.beginTurn({ turnId: 'turn-code-first' });
+    assert.equal(text(code, true, 'turn-code-first'), '');
+    assert.equal(text('好了。', false, 'turn-code-first'), '好了。');
+    let count = h.captionEvents.length;
+    pipeline.flushAndSealTurnEnd('turn-code-first');
+    assert.equal(h.captionEvents.length, count);
+    // Nor for a later part of the turn that is only code.
     pipeline.beginTurn({ turnId: 'turn-words' });
     assert.equal(text('我查一下。', true, 'turn-words'), '我查一下。');
-    // A later part of the same turn that is only code adds nothing to the bar.
-    assert.equal(text('```js\nconst a = 1;\n```', true, 'turn-words'), '');
-    assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['code'], 'beside her head it is still mentioned');
-    assert.equal(h.captionEvents.at(-1).__syncedToStore, false);
+    assert.equal(text(code, true, 'turn-words'), '');
+    count = h.captionEvents.length;
+    pipeline.flushAndSealTurnEnd('turn-words');
+    assert.equal(h.captionEvents.slice(count).filter((event) => event.text).length, 0);
 });
 
 test('what could still have become a table is decided when that part of the reply is over', () => {
@@ -4065,5 +4077,10 @@ test('putting a reply back after a failed character switch brings no code back w
         pipeline.reset('character-switch');
         assert.equal(pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null }), true);
         assert.equal(h.captionEvents.at(-1).text, '写好了。');
+        // A reply that was over keeps its last line, also when that looks like the start of a table.
+        pipeline.reset('character-switch');
+        const bars = '两个都行。\n| 甲 | 乙 |';
+        assert.equal(pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null, endSealed: true, fullText: bars, spokenText: bars }), true);
+        assert.equal(h.captionEvents.at(-1).text, '两个都行。 | 甲 | 乙 |');
     }
 });

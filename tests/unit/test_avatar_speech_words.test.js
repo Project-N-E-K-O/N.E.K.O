@@ -48,6 +48,15 @@ function load(t, { folded = true, face, text, desktop = false, late = false } = 
             now = until;
             for (let i = 0; i < 10; i += 1) await Promise.resolve();
         },
+        // 卡住了：时间过去了，中间的定时器一个都没按时跑，到点只跑一次
+        async stall(ms) {
+            now += ms;
+            for (const [id, timer] of [...timers].filter(([, timer]) => timer.at <= now)) {
+                timers.delete(id);
+                timer.fn();
+            }
+            await Promise.resolve();
+        },
         get now() { return now; },
     };
     w.appState = { avatarReactionBubbleEnabled: face !== false, avatarBubbleTextEnabled: text !== false };
@@ -85,8 +94,10 @@ function load(t, { folded = true, face, text, desktop = false, late = false } = 
         // 她说的原文，连同换行和 Markdown；发出去的样子和 app-chat-adapter.ts 的 emitCompactCaptionUpdate 一样。final：这一段话说完了
         write: (turnId, raw, { segmentId = 's1', final = false } = {}) => {
             const parts = [...w.appChatTextUtils.splitCaptionParts(raw)].map((part) => (final ? { ...part, held: false } : part));
-            const line = w.appChatTextUtils.captionLine(parts, segmentId === 's1' ? NOTE : '');
-            if (line.text || parts.some((part) => part.block && !part.held)) page.fire('neko-compact-caption-update', { turnId, segmentId, ...line, parts });
+            const line = w.appChatTextUtils.captionLine(parts);
+            const hasBlock = parts.some((part) => part.block && !part.held);
+            if (final && !line.text && hasBlock) line.text = NOTE;
+            if (line.text || hasBlock) page.fire('neko-compact-caption-update', { turnId, segmentId, ...line, parts });
         },
         hideChat: (on) => { w.document.getElementById('react-chat-window-overlay').hidden = on; },
         fold: (on) => w.document.getElementById('react-chat-window-shell').classList.toggle('is-minimized', on),
@@ -1158,6 +1169,28 @@ test('while she reads a table out the words after it wait for her', async (t) =>
     assert.equal(page.said(), before + NOTE, 'still reading the table');
     await page.clock.run(400 + 1500);
     assert.ok(page.lines().join('').startsWith('你挑一个吧') && page.said().length >= 3, page.said());
+});
+
+test('a late tick does not run past the table she is reading into the words on the same page', async (t) => {
+    const page = await start(t);
+    const raw = `${TABLE}\n\n你挑。`;
+    page.write('t1', raw);
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    const table = page.w.appChatTextUtils.splitCaptionParts(raw).find((part) => part.block).spoken;
+    const total = table + 3;
+    // 这几拍之间隔得久（页面卡住），一拍能走好几个字
+    const at = page.clock.now;
+    const beat = (seconds) => page.fire('neko-speech-playback-state', { active: true, turnId: 't1', playbackTurnId: 't1', audioContextTime: seconds, playbackStartAudioTime: 0, playbackEndAudioTime: total / 5, updatedAt: page.clock.now });
+    const words = () => [...page.w.document.querySelectorAll('.avatar-speech-words-line')].map((line) => line.children[0].textContent + line.children[1].textContent).join('');
+    const seen = [];
+    for (let seconds = 0; seconds + 0.5 < table / 5; seconds = (page.clock.now - at) / 1000) {
+        beat(seconds);
+        await page.clock.stall(500);
+        seen.push(words());
+    }
+    assert.ok(seen.at(-1).includes(NOTE), seen.at(-1));
+    assert.deepEqual(seen.filter((text) => text.includes('你')), [], 'she has not finished the table');
+    assert.deepEqual(page.lines(), [NOTE, '你挑。']);
 });
 
 test('folding the chat right where the bar has left the code out: beside her head the sentence comes first', async (t) => {

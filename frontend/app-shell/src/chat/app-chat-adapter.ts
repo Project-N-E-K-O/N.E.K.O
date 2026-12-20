@@ -873,7 +873,7 @@ export function init(): void {
         return _state.turnId ? String(_state.turnId) : '';
     }
 
-    // 最近一次发出去的字幕里还有说不准是不是代码、表格的一截
+    // 最近一次的字幕还没定：有一截说不准是不是代码、表格，或者只有代码、表格，还没有话
     let _undecidedCaption: { segmentId: string; text: string } | null = null;
 
     function beginCompactCaptionSegment() {
@@ -1228,15 +1228,11 @@ export function init(): void {
         return typeof split === 'function' ? split(said) : [{ text: said }];
     }
 
-    // 聊天条里那一行只留她说的话。这一轮还什么都没说就先来了代码、表格，写一句「写在聊天里了」
-    function _captionLine(parts: CaptionPart[], segmentId: string): { text: string; pauses: CaptionPause[] } {
+    // 聊天条里那一行只留她说的话
+    function _captionLine(parts: CaptionPart[]): { text: string; pauses: CaptionPause[] } {
         var line = window.appChatTextUtils && window.appChatTextUtils.captionLine;
-        if (typeof line !== 'function') {
-            return { text: parts.map(function (part) { return part.block ? '' : part.text; }).join('').replace(/\s+/g, ' ').trim(), pauses: [] };
-        }
-        var spokeBefore = _state.captionSegmentsTurnId === (_state.turnId ? String(_state.turnId) : '')
-            && _state.captionSegments.some(function (seg) { return seg.segmentId !== segmentId; });
-        return line(parts, spokeBefore ? '' : (window.t && window.t('chat.writtenInChat')) || '');
+        if (typeof line === 'function') return line(parts);
+        return { text: parts.map(function (part) { return part.block ? '' : part.text; }).join('').replace(/\s+/g, ' ').trim(), pauses: [] };
     }
 
     // 长回复说到一半换成念摘要：摘要接在前面的话后面
@@ -1246,7 +1242,7 @@ export function init(): void {
         return spoken && !/\s$/.test(spoken) ? spoken + ' ' : spoken;
     }
 
-    // 这一段话说完了：还说不准的那一截定下来，再发一次
+    // 这一段话说完了：还说不准的那一截定下来；到这儿这一轮只有代码、表格，没有一句话的，写一句「写在聊天里了」，免得空着
     function _settleCaption(ended: boolean) {
         if (!_undecidedCaption || _undecidedCaption.segmentId !== _state.captionSegmentId) return;
         emitCompactCaptionUpdate(_undecidedCaption.text, { isEnded: ended, final: true });
@@ -1261,11 +1257,19 @@ export function init(): void {
         var segmentId = _state.captionSegmentId || '';
         var parts = _splitCaption(text);
         if (opts.final === true) parts.forEach(function (part) { delete part.held; });
-        _undecidedCaption = parts.some(function (part) { return part.held; }) ? { segmentId: segmentId, text: text } : null;
-        var line = _captionLine(parts, segmentId);
+        var line = _captionLine(parts);
         var cleanText = line.text;
+        var hasBlock = parts.some(function (part) { return part.block && !part.held; });
+        var spokeBefore = _state.captionSegmentsTurnId === turnId
+            && _state.captionSegments.some(function (seg) { return seg.segmentId !== segmentId; });
+        if (opts.final === true && opts.isEnded === true && !cleanText && hasBlock && !spokeBefore) {
+            cleanText = (window.t && window.t('chat.writtenInChat')) || '';
+        }
+        _undecidedCaption = opts.final !== true && (!cleanText || parts.some(function (part) { return part.held; }))
+            ? { segmentId: segmentId, text: text }
+            : null;
         // 只来了代码、表格：聊天条没有新的字，她头边还是要说一声
-        if (!cleanText && !parts.some(function (part) { return part.block && !part.held; })) return;
+        if (!cleanText && !hasBlock) return;
         if (cleanText) _recordCaptionSegment(turnId, segmentId, cleanText, line.pauses);
         var isEnded = opts.isEnded === true;
         var isTurnEnded = isEnded && opts.isTurnEnded === true;
@@ -3234,7 +3238,7 @@ export function init(): void {
         }
         var cleanFallbackText = _captionLine(_splitCaption(fallbackText).map(function (part): CaptionPart {
             return Object.assign({}, part, { held: false });
-        }), '').text;
+        })).text;
         if (!cleanFallbackText) {
             return false;
         }
@@ -3242,7 +3246,8 @@ export function init(): void {
             emitCompactCaptionUpdate(fallbackText, {
                 isEnded: Boolean(fallbackEnded),
                 isTurnEnded: Boolean(fallbackEnded),
-                replay: true
+                replay: true,
+                final: Boolean(fallbackEnded)
             });
             return true;
         }

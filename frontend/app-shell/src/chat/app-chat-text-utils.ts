@@ -9,7 +9,7 @@ interface ChatTextUtils {
     looksLikeStructuredRichText(text?: string | null): boolean;
     splitCaptionParts(text?: string | null): CaptionPart[];
     endOpenBlock(text?: string | null): string;
-    captionLine(parts: CaptionPart[], note: string): { text: string; pauses: CaptionPause[] };
+    captionLine(parts: CaptionPart[]): { text: string; pauses: CaptionPause[] };
 }
 
 export function init(): void {
@@ -40,7 +40,8 @@ export function init(): void {
     // 它们的内容只在展开的聊天记录里看：她头边的气泡、聊天条、毛线球上的气泡都不写。字幕文本发出去之前换行会并成空格，
     // 边界就看不出来了，所以要趁还有换行时按 Markdown 的写法分好。算不算代码块、表格，和聊天记录里渲染出来的一致（remark-gfm），
     // 有两处不同：表格下面紧跟着、不带竖线的一行，渲染时并进表格，这里算她说的话；「代码如下：```js」这样开头写在一句话
-    // 后面的，渲染不成代码块，这里算（念的时候也算，见 utils/frontend_utils.py 的 TtsMarkdownStripper）。
+    // 后面的，渲染不成代码块，这里算。
+    // 代码块从哪开始、到哪结束，念的那一头用的是同一套规则（utils/frontend_utils.py 的 TtsMarkdownStripper），改的时候两边一起改。
 
     // 引用、列表里也可以写代码块：`> ```js`、`1. ```js`
     const FENCE_OPEN = /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(?:(`{3,})[^`]*|(~{3,}).*)$/;
@@ -165,9 +166,8 @@ export function init(): void {
 
     /**
      * 聊天条里她那一行写什么：只留她说的话。她念表格的那一会儿这一行没有新的字，停在 pauses 记的地方等她。
-     * note：什么都没说就先来了代码、表格时写的那一句，免得空着。
      */
-    function captionLine(parts: CaptionPart[], note: string): { text: string; pauses: CaptionPause[] } {
+    function captionLine(parts: CaptionPart[]): { text: string; pauses: CaptionPause[] } {
         const pauses: CaptionPause[] = [];
         let text = '';
         for (const part of parts) {
@@ -176,8 +176,9 @@ export function init(): void {
                 text = (text + part.text).replace(/\s+/g, ' ').trimStart();
                 continue;
             }
-            text = `${text.trimEnd() || note} `;
-            if (part.spoken > 0) pauses.push({ at: text.length - 1, spoken: part.spoken });
+            text = text.trimEnd();
+            if (part.spoken > 0) pauses.push({ at: text.length, spoken: part.spoken });
+            if (text) text += ' ';
         }
         return { text: text.trim(), pauses };
     }

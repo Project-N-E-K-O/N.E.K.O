@@ -666,16 +666,18 @@ class TtsMarkdownStripper:
     Call :meth:`flush` once before turn end, stripping pending content and removing remaining isolated
     marker characters (``*`` ``_`` ``~`` ``\\``` ``[`` ``]`` ``(`` ``)``) before emitting.
 
-    Code blocks are not held but dropped as they arrive: from the end of the opening fence's line to the
-    closing fence, however long that is, or to the end of the turn when the fence never closes. The chat
-    renders the same stretch as code.
+    Code blocks are not held but dropped as they arrive: from the opening fence to the closing one, however
+    long that is, or to the end of the turn when the fence never closes. Where a block starts and ends is
+    decided by the same rules as ``splitCaptionParts`` in
+    ``frontend/app-shell/src/chat/app-chat-text-utils.ts``, so the voice and the captions leave out the same
+    stretch; change them together.
 
     Deliberately best-effort: nested emphasis and complex cross-fence cases are not guaranteed perfect; LLMs
     rarely produce them, and overengineering is not worthwhile. Never swallows user content other than
     code blocks (worst case: unstripped markup).
     """
 
-    __slots__ = ("_pending", "_in_code_block")
+    __slots__ = ("_pending", "_fence", "_closing", "_line")
 
     # Pending byte limit prevents unbounded accumulation when the model never closes a marker; emit + reset on overflow.
     _MAX_PENDING = 256
@@ -686,9 +688,7 @@ class TtsMarkdownStripper:
 
     # Complete regex pattern used by _strip (order matters).
     _PATTERNS = (
-        # Remove entire multiline fences, including language tags.
-        (re.compile(r"```[^\n]*\n[\s\S]*?```"), ""),
-        # Retain inline-fence content.
+        # Retain inline-fence content (code blocks are gone by now, see _drop_code_blocks).
         (re.compile(r"```([^`\n]*?)```"), r"\1"),
         # Remove whole images, including alt text, to avoid reading alt-text aloud.
         (re.compile(r"!\[[^\]]*?\]\([^)]*?\)"), ""),
@@ -709,49 +709,52 @@ class TtsMarkdownStripper:
         (re.compile(r"(?m)^[ \t]*(?:#{1,6}|>+|[-*+]|\d+\.)[ \t]+"), ""),
     )
 
+    # A fence may follow quote and list markers: ``> ```js``, ``1. ```js``.
+    _BEFORE_FENCE = r"[\s>]*(?:(?:[-*+]|\d{1,9}[.)])\s+)*"
+    _OPENING_FENCE_RE = re.compile(_BEFORE_FENCE + r"(?:(`{3,})[^`]*|(~{3,}).*)")
+    _MAYBE_FENCE_RE = re.compile(_BEFORE_FENCE + r"(?:`{1,2}|~{1,2})")
+    _ONLY_MARKERS_RE = re.compile(_BEFORE_FENCE)
+
     # Flush fallback: remove leftover isolated marker characters.
     _DANGLING_RE = re.compile(r"[*_~`\[\]()]+")
     # Remove bracket characters only: leftover brackets would make TtsBracketStripper treat them as openers and swallow following text.
     _DANGLING_BRACKET_RE = re.compile(r"[\[\]()]+")
 
     def __init__(self):
-        self._pending = ""
-        self._in_code_block = False
+        self.reset()
 
     def reset(self) -> None:
         """Clear pending. Call on a new speech_id or interruption."""
         self._pending = ""
-        self._in_code_block = False
+        self._fence = ""  # The fence that opened the code block now arriving; empty outside one.
+        self._closing = None
+        self._line = ""  # The start of the current line, as far as it has already been emitted.
+
+    @property
+    def fence(self) -> str:
+        """What ends the code block that is arriving; empty outside one."""
+        return self._fence
 
     def feed(self, chunk: str) -> str:
         """Feed a new chunk and return stripped text currently safe to emit."""
         if not chunk:
             return ""
-        buf = self._pending + chunk
-
-        if self._in_code_block:
-            closing = buf.find("```")
-            if closing < 0:
-                # The closing fence may arrive in pieces: keep its first backticks.
-                self._pending = buf[len(buf.rstrip("`")):]
-                return ""
-            self._in_code_block = False
-            buf = buf[closing + 3:]
-        opening = self._open_code_block(buf)
-        if opening >= 0:
-            self._in_code_block = True
-            self._pending = buf[len(buf.rstrip("`")):]
-            return self._strip(buf[:opening])
+        buf, self._pending = self._pending + chunk, ""
+        buf = self._drop_code_blocks(buf)
+        if self._fence:
+            return self._strip(buf)
 
         # Pending-capacity fallback: force emit + reset if the model never closes the marker, avoiding memory growth.
         if len(buf) > self._MAX_PENDING:
             out = self._strip(buf)
             self._pending = ""
+            self._note_emitted(buf)
             return out
 
-        split = self._safe_split(buf)
+        split = min(self._safe_split(buf), self._fence_hold(buf))
         emit = buf[:split]
         self._pending = buf[split:]
+        self._note_emitted(emit)
 
         if not emit:
             return ""
@@ -765,30 +768,75 @@ class TtsMarkdownStripper:
         ``strip_tts_muted_symbols``, which knows how the previous chunk ended.
         """
         # "3", "~5": deleting ~ here joins them as "35"; leave it to symbol filtering to insert a space.
-        if self._in_code_block:
+        if self._fence:
             self.reset()
         if not self._pending:
             return ""
         out = self._strip(self._pending)
         dangling = self._DANGLING_BRACKET_RE if keep_symbol_markers else self._DANGLING_RE
         out = dangling.sub("", out)
-        self._pending = ""
+        self.reset()
         return out
 
-    @staticmethod
-    def _open_code_block(buf: str) -> int:
-        """Where a code block starts whose closing fence has not arrived yet, or -1.
+    def _drop_code_blocks(self, buf: str) -> str:
+        """``buf`` without its code blocks. One that has not ended yet is remembered in ``_fence``."""
+        kept = ""
+        at_line_start = self._at_line_start()
+        while buf:
+            line, newline, rest = buf.partition("\n")
+            if self._fence:
+                if not newline:
+                    # Only a whole line can be the closing fence. Of a long one the end will do.
+                    long = len(line) > self._MAX_PENDING
+                    self._pending = f"x{line[-self._MAX_PENDING:]}" if long else line
+                    return kept
+                if self._closing.fullmatch(line):
+                    self._fence = ""
+                    kept += newline
+            elif not newline:
+                return kept + line
+            elif (start := self._open_fence(line, at_line_start)) is None:
+                kept += line + newline
+            else:
+                kept += line[:start]
+            buf = rest
+            at_line_start = True
+        return kept
 
-        The opening fence counts once its line is complete; until then it may
-        still turn out to be inline (``` ```X``` ```).
-        """
-        start = buf.find("```")
-        while start >= 0:
-            closing = buf.find("```", start + 3)
-            if closing < 0:
-                return start if "\n" in buf[start + 3:] else -1
-            start = buf.find("```", closing + 3)
-        return -1
+    def _open_fence(self, line: str, at_line_start: bool) -> int | None:
+        """Enter a code block if ``line`` (complete) opens one; returns where on the line it starts."""
+        opening = self._OPENING_FENCE_RE.fullmatch(line) if at_line_start else None
+        if opening:
+            self._fence = opening[1] or opening[2]
+            self._closing = re.compile(rf"[\s>]*{self._fence[0]}{{{len(self._fence)},}}\s*")
+            start = 0
+        elif line.count("```") % 2:
+            # "Here it is: ```js": the chat does not render this as a block, but it is one.
+            self._fence = "```"
+            self._closing = re.compile(r".*`{3,}\s*")
+            start = line.rfind("```")
+        else:
+            return None
+        self._line = ""
+        return start
+
+    def _fence_hold(self, buf: str) -> int:
+        """Where the unfinished last line of ``buf`` starts if it may become an opening fence, else its end."""
+        start = buf.rfind("\n") + 1
+        line = buf[start:]
+        if start or self._at_line_start():
+            if self._OPENING_FENCE_RE.fullmatch(line) or self._MAYBE_FENCE_RE.fullmatch(line):
+                return start
+        return len(buf)
+
+    def _at_line_start(self) -> bool:
+        """Whether nothing but quote and list markers has been emitted on the current line."""
+        return self._ONLY_MARKERS_RE.fullmatch(self._line) is not None
+
+    def _note_emitted(self, text: str) -> None:
+        _, newline, line = text.rpartition("\n")
+        self._line = ("" if newline else self._line) + line
+        self._line = self._line[:64]  # Enough to tell markers from words.
 
     @classmethod
     def _safe_split(cls, buf: str) -> int:

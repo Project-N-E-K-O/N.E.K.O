@@ -36,6 +36,7 @@ from config import (
 from main_logic.omni_realtime_client import RESPONSE_DONE_SID_ROTATION, OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
+from utils.frontend_utils import TtsMarkdownStripper
 from utils.game_route_state import get_active_game_route_generation_identity
 from utils.external_route_registry import is_route_slot_taken
 from main_logic.session_state import (
@@ -449,9 +450,11 @@ class TurnMixin:
         more of the code. The fence is part of the chunk because buffered and
         replayed chunks go through the stripper again. Read under ``tts_cache_lock``.
         """
-        chunks = [*getattr(self, "_tts_replay_chunks", ()), *getattr(self, "tts_pending_chunks", ())]
-        said = "".join(text for sid, text in chunks if sid == speech_id)
-        return f"\n```\n{summary}" if said.count("```") % 2 else summary
+        stripper = TtsMarkdownStripper()
+        for sid, text in [*getattr(self, "_tts_replay_chunks", ()), *getattr(self, "tts_pending_chunks", ())]:
+            if sid == speech_id:
+                stripper.feed(text)
+        return f"\n{stripper.fence}\n{summary}" if stripper.fence else summary
 
     async def handle_new_message(
         self, *, still_owned: Callable[[], bool] | None = None, asr_turn: _CoreMultimodalTurnRecord | None = None,

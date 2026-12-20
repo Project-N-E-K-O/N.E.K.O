@@ -307,7 +307,7 @@
         el('div', 'avatar-speech-words-face', root);
 
         const st = {
-            active: false, turnId: null, segments: [], runs: [], note: '', noteAt: -1, settled: false, waiting: false,
+            active: false, turnId: null, segments: [], runs: [], note: '', noteAt: -1, settled: false, limit: Infinity,
             pages: [], total: 0, laidOut: '', shown: 0, carry: 0, pageAt: -1, pageEl: null,
             textWidth: 0, textHeight: 0, geometry: null, side: 'left',
             timer: 0, lastTick: 0, holdUntil: 0, textAt: 0, firstTextAt: 0, movedAt: 0,
@@ -608,19 +608,22 @@
             return { time, start: state.playbackStartAudioTime, duration: state.playbackEndAudioTime - state.playbackStartAudioTime };
         }
 
-        // 声音念到第 spoken 个字时，头边该露到第几个字。她念表格的那一会儿（waiting）停在「写在聊天里了」等她，后面的话不抢着露
+        // 声音念到第 spoken 个字时，头边该露到第几个字（shown）；最多能露到第几个字（limit）：表格她还没念完，后面的话不抢着露
         function reachedBy(spoken) {
-            let shown = 0;
+            let at = 0;
+            let shown = -1;
             for (const run of st.runs) {
-                if (spoken < run.spoken) return { shown: shown + (run.block ? run.text.length : spoken), waiting: run.block };
+                const end = at + run.text.length;
+                if (shown < 0 && spoken < run.spoken) shown = run.block ? end : at + spoken;
+                if (run.block && run.spoken > 0 && spoken < run.spoken) return { shown, limit: end };
                 spoken -= run.spoken;
-                shown += run.text.length;
+                at = end;
             }
-            return { shown, waiting: false };
+            return { shown: shown < 0 ? at : shown, limit: Infinity };
         }
 
         function speed(now) {
-            st.waiting = false;
+            st.limit = Infinity;
             const playback = playbackNow();
             if (playback) {
                 if (playback.time < playback.start) return 0;
@@ -630,7 +633,7 @@
                 if (!(playback.duration > 0.05) || !length) return TIMING.maxCharsPerSecond;
                 const rate = length / Math.max(playback.duration, length / TIMING.maxCharsPerSecond);
                 const expected = reachedBy(length * Math.min(1, (playback.time - playback.start) / playback.duration));
-                st.waiting = expected.waiting && st.shown >= expected.shown;
+                st.limit = expected.limit;
                 if (expected.shown - st.shown > 6) return rate * TIMING.catchUpRatio;
                 return st.shown - expected.shown > 8 ? rate * TIMING.aheadRatio : rate;
             }
@@ -652,7 +655,7 @@
                 const rate = speed(now);
                 const page = st.pages[Math.max(0, st.pageAt)];
                 const pageEnd = page ? page.start + page.length : st.total;
-                if (st.waiting) st.carry = 0;
+                if (st.shown >= st.limit) st.carry = 0;
                 else if (st.pageAt >= 0 && st.shown >= pageEnd && st.pageAt < st.pages.length - 1) {
                     showPage(st.pageAt + 1);
                     st.carry = 0;
@@ -662,7 +665,7 @@
                     const step = Math.floor(st.carry);
                     if (step > 0) {
                         st.carry -= step;
-                        st.shown = Math.min(pageEnd, st.shown + step);
+                        st.shown = Math.min(pageEnd, st.limit, st.shown + step);
                         st.movedAt = now;
                         if (st.shown >= pageEnd && st.shown < st.total) st.holdUntil = now + TIMING.pageHoldMs;
                     }
@@ -716,7 +719,7 @@
                 api.stop();
                 Object.assign(st, {
                     active: true, turnId: String(turnId), segments: [], runs: [], note: noteText(), noteAt: -1,
-                    settled: false, waiting: false, pages: [], total: 0, laidOut: '',
+                    settled: false, limit: Infinity, pages: [], total: 0, laidOut: '',
                     shown: 0, carry: 0, textWidth: 46, textHeight: 26, geometry: null, lastTick: Date.now(), holdUntil: 0,
                     textAt: Date.now(), firstTextAt: 0, movedAt: 0, speechStarted: false, silent: false, finished: false
                 });
@@ -761,8 +764,8 @@
             /** 中途才轮到头边来写（聊天条刚收成球）：从聊天条露到的第 walked 个字接着。 */
             catchUp(walked) {
                 // 按这一轮已经到了的全文算，不按排好的那几页：没写完的那句还没排，走到它跟前才排（readyParagraphs）
-                // 聊天条里没有「写在聊天里了」这一句（什么都没说就先来代码、表格时才有）：走到了它后面的，把它补上
-                const onlyHere = st.noteAt > 0 && walked >= st.noteAt ? st.note.length : 0;
+                // 聊天条里没有「写在聊天里了」这一句：走到了它后面的，把它补上
+                const onlyHere = st.noteAt >= 0 && walked >= st.noteAt ? st.note.length : 0;
                 st.shown = Math.floor(Math.max(0, Math.min(textLength(), (Number(walked) || 0) + onlyHere) - TIMING.overlapChars));
                 if (!playbackNow() && walked > 0) st.silent = true;
                 layout();
