@@ -108,7 +108,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
     let nextAvatarToolClickWaiterId = 0;
 
     function isStandaloneChatPage(): boolean {
-        const pathname = (window.location && window.location.pathname) || '';
+        return isStandaloneChatPath(window.location?.pathname || '');
+    }
+
+    function isStandaloneChatPath(pathname: string): boolean {
         return pathname === '/chat' || pathname === '/chat/' || pathname === '/chat_full' || pathname === '/chat_full/';
     }
     rt.isStandaloneChatPage = isStandaloneChatPage;
@@ -1834,6 +1837,24 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 lastHeartbeat = message.sequence;
             }
         }
+        // Older homes remove the published run at teardown. Observe the
+        // deletion itself: a late relay can write the ID back before renewal.
+        const legacyRunId = kind === 'yui' && !ownerRunId ? rt.getYuiGuidePcOverlayLifecycleRunId() : '';
+        let legacyEnded = false;
+        function onLegacyRunRemoved(event: StorageEvent) {
+            if (event.key !== 'yuiGuidePcOverlayRunId' || event.oldValue !== legacyRunId || event.newValue !== null) return;
+            try {
+                const sender = new URL(event.url);
+                if (sender.origin !== window.location.origin || event.storageArea !== window.localStorage) return;
+                // Chat renderers can delete the same key while retrying an overlay.
+                const path = decodeURIComponent(sender.pathname);
+                if (isStandaloneChatPath(path)) return;
+                if (path === '/' || path === '/' + rt.getCurrentLanlanName()) legacyEnded = true;
+            } catch (_) {
+                // With no verifiable publisher, retain the legacy lifecycle messages.
+            }
+        }
+        if (legacyRunId) window.addEventListener('storage', onLegacyRunRemoved);
         const lease = { kind, lost: loss.signal, release, setPresentation, invalidate, heartbeat };
         activeGuide = lease;
 
@@ -1878,6 +1899,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             activeGuide = null;
             cancelChange?.();
             resources.clearTimeout(timer);
+            if (legacyRunId) window.removeEventListener('storage', onLegacyRunRemoved);
             signal?.removeEventListener('abort', release);
             releasing = confirmRelease();
             if (kind === 'yui') yuiRelease = releasing;
@@ -1961,17 +1983,16 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             if (!ownsPresentation() || sentAt >= deadline) return invalidate();
             // The host can still grant renewals after home has exited. Require
             // fresh proof per interval, not per retry of one renewal.
-            if (ownerRunId && attempt === 0) {
-                if (lastHeartbeat === renewedThrough) {
-                    invalidate();
-                    if (rt.getYuiGuidePcOverlayLifecycleRunId() === ownerRunId
-                        && rt.yuiGuideCompactChatPrepareRequestId === requestId) {
-                        rt.clearYuiGuidePcOverlayBridgeState('home-heartbeat-lost', ownerRunId);
-                    }
-                    return;
+            if (legacyEnded || (ownerRunId && attempt === 0 && lastHeartbeat === renewedThrough)) {
+                const runId = ownerRunId || legacyRunId;
+                invalidate();
+                if (rt.getYuiGuidePcOverlayLifecycleRunId() === runId
+                    && rt.yuiGuideCompactChatPrepareRequestId === requestId) {
+                    rt.clearYuiGuidePcOverlayBridgeState(legacyEnded ? 'home-run-removed' : 'home-heartbeat-lost', runId);
                 }
-                renewedThrough = lastHeartbeat;
+                return;
             }
+            if (attempt === 0) renewedThrough = lastHeartbeat;
             // A dropped reply cannot leave a local owner behind after the host TTL.
             const expiry = timer = resources.setTimeout(invalidate, deadline - sentAt);
             let result;

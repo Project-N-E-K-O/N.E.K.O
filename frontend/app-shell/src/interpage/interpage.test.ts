@@ -352,6 +352,7 @@ function createInterpageSandbox(options?: {
     console: winObj.console,
     CustomEvent: FakeCustomEvent,
     ...(options?.enableMutationObserver ? { MutationObserver: FakeMutationObserver } : {}),
+    URL,
     URLSearchParams,
     AbortController,
     Date: FakeDate,
@@ -1090,10 +1091,12 @@ describe('interpage app-shell domain contract', () => {
     const { localStorage } = env.win as unknown as Window;
     const key = 'yuiGuidePcOverlayRunId';
     const requestId = 'watch-home';
+    const listeners = env.getWinListenerCount('storage');
     send('tutorial_lifecycle_started', 'current', !relay);
     send('prepare_compact_chat', 'current', relay, { requestId, ownerHeartbeat: true });
     await settle();
     expect(ready()).toMatchObject([{ requestId, ready: true, ownerHeartbeat: true }]);
+    expect(env.getWinListenerCount('storage')).toBe(listeners);
     send('compact_chat_heartbeat', 'current', relay, { requestId, sequence: 1 });
     env.advanceTimersByTime(15000);
     await settle();
@@ -1128,6 +1131,53 @@ describe('interpage app-shell domain contract', () => {
     expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:lost-ready' });
     expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
     expect(ready().at(-1)).toMatchObject({ requestId: 'lost-ready', ready: false });
+  });
+
+  it.each(['/', '/Neko'])('retires a legacy lease when home at %s deletes its run but both end messages are lost', async path => {
+    const { env, host, commands, prepare, send, dispatch } = desktopTutorial();
+    const { localStorage, sessionStorage, location } = env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    const removed = {
+      type: 'storage', storageArea: localStorage, url: location.origin + path + '?desktop=1',
+      key, oldValue: 'legacy', newValue: null,
+    };
+    const listeners = env.getWinListenerCount('storage');
+    localStorage.setItem(key, 'legacy');
+    prepare('legacy');
+    await settle();
+    expect(env.getWinListenerCount('storage')).toBe(listeners + 1);
+
+    // Overlay retries can replace a key or delete it from a chat renderer.
+    dispatch({ ...removed, newValue: 'retry' });
+    dispatch({ ...removed, url: 'https://other.invalid/' });
+    env.win.appState = { lanlan_name: 'chat_full' };
+    dispatch({ ...removed, url: location.origin + '/chat_full' });
+    env.win.appState = { lanlan_name: 'Neko' };
+    dispatch({ ...removed, oldValue: 'previous' });
+    dispatch({ ...removed, storageArea: sessionStorage });
+    for (let i = 0; i < 3; i++) {
+      env.advanceTimersByTime(15000);
+      await settle();
+      expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-legacy' });
+    }
+
+    localStorage.removeItem(key);
+    dispatch(removed);
+    // A late relay can republish the old ID before the next renewal.
+    localStorage.setItem(key, 'legacy');
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-legacy' });
+    expect(env.getWinListenerCount('storage')).toBe(listeners);
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+
+    send('tutorial_lifecycle_started', 'next');
+    prepare('next');
+    await settle();
+    dispatch(removed);
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-next' });
   });
 
   it.each([false, true])('accepts an unscoped end for a legacy guide without a run ID (native=%s)', async relay => {
