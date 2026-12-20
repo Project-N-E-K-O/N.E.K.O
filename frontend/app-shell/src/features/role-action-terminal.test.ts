@@ -78,6 +78,48 @@ describe('desktop role confirmation routing', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it.each(['before', 'after'])('reconciles a reconnect when its scope arrives %s the queued read', async timing => {
+    vi.useFakeTimers();
+    const { control, state } = terminal();
+    initAsk();
+    asks = (window as unknown as AskWindow).NekoPowerAsk;
+    control.receive({ event: 'action_scope', action_scope: 'old' });
+    asks.receive({ ...card, action_scope: 'old' });
+    const ordinary = { task_id: 'ordinary', question: { ...card.question, id: 'q3' } };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal('fetch', async (_url: string, options: { headers: Record<string, string> }) => {
+      calls.push(options);
+      if (calls.length === 1) await held;
+      return { ok: true, json: async () => ({ questions: [ordinary] }) };
+    });
+    const oldRead = asks.sync();
+    state.socket = { readyState: WebSocket.OPEN, send: vi.fn() };
+    const reopened = asks.sync();
+    const scope = { event: 'action_scope', action_scope: 'new' } as const;
+    if (timing === 'before') control.receive(scope);
+    release();
+    await Promise.all([oldRead, reopened]);
+    if (timing === 'after') {
+      expect(messages.map(m => m.blocks[0].state)).toEqual(['pending', 'pending']);
+      control.receive(scope);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual(
+      timing === 'before' ? ['old', 'new'] : ['old', undefined, 'new'],
+    );
+    expect(messages.map(m => m.blocks[0].state)).toEqual(['closed', 'pending']);
+  });
+
+  it('does not schedule chat reconciliation for a HUD list read alone', async () => {
+    const { control } = terminal();
+    initAsk();
+    asks = (window as unknown as AskWindow).NekoPowerAsk;
+    await asks.waiting();
+    control.receive({ event: 'action_scope', action_scope: 'new' });
+    expect(calls).toHaveLength(1);
+  });
+
   it('does not carry the scope through demotion, a replaced socket, or a disconnect', () => {
     const { control, state } = terminal();
     control.receive({ event: 'action_scope', action_scope: 'first' });
@@ -246,6 +288,47 @@ describe('desktop role confirmation routing', () => {
       expect(messages.map(m => m.blocks[0].state)).toEqual(['closed', 'pending']);
       await asks.answer(next.task_id, 'new', { choice: 'no' });
       expect(calls[2].headers['X-Neko-Action-Scope']).toBe('replacement');
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it.each(['/chat', '/chat_full'])('preserves a queued pet refresh over an older empty snapshot on %s', async path => {
+    const previous = window.location.href;
+    window.history.replaceState(null, '', path);
+    let scope = 'first';
+    const bus = desktopBus((topic, value) => {
+      const payload = { ...(value as object), action_scope: scope };
+      bus.deliver({ topic, senderRole: 'pet', targetScope: 'chat', payload });
+      return { ok: true };
+    });
+    try {
+      let release!: () => void;
+      let started!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const fetching = new Promise<void>(resolve => { started = resolve; });
+      const next = { ...card, task_id: 'role-action:new', question: { ...card.question, id: 'new' } };
+      const states: string[] = [];
+      vi.stubGlobal('fetch', async (_url: string, options: { headers: Record<string, string> }) => {
+        calls.push(options);
+        states.push(messages[0].blocks[0].state);
+        if (calls.length === 1) { started(); await held; }
+        const rows = options.headers['X-Neko-Action-Scope'] === 'replacement' ? [next] : [];
+        return { ok: true, json: async () => ({ questions: rows }) };
+      });
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      asks.receive({ ...card, action_scope: scope });
+      const first = asks.sync();
+      await fetching;
+      scope = 'replacement';
+      const second = asks.sync();
+      release();
+      await Promise.all([first, second]);
+      expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual(['first', 'replacement']);
+      expect(states).toEqual(['pending', 'pending']);
+      expect(messages.map(m => m.blocks[0].state)).toEqual(['closed', 'pending']);
     } finally {
       bus.destroy();
       window.history.replaceState(null, '', previous);

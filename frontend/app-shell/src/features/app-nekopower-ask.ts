@@ -851,7 +851,6 @@ export function init(): void {
         const pageReady = findPetPage(refreshPet);
         if (pageReady) await pageReady;
         const page = rolePageHeaders();
-        if (!page && refreshPet && !desktopFollower()) waitingForScope = true;
         var fetchOpts: RequestInit = { cache: 'no-store', headers: page ?? {}, signal: gate?.signal };
         var read = (async function () {
             try {
@@ -1837,7 +1836,7 @@ export function init(): void {
     }
 
     var syncing: Promise<void> | null = null;
-    var again = false;
+    let queuedSync: 'refresh' | 'reuse' | null = null;
     var restoringWebAsk = false;
 
     function isAskMessage(message: ChatMessage): message is AskMessage {
@@ -1906,21 +1905,31 @@ export function init(): void {
         if (syncing) {
             // Asked for while one is on its way: that one may have been answered before what
             // prompted this, so another follows it.
-            again = true;
+            // A delayed IPC reply can reuse its scope but cannot downgrade a
+            // reconnect that explicitly requested a fresh pet lookup.
+            if (refreshPet || !queuedSync) queuedSync = refreshPet ? 'refresh' : 'reuse';
             return syncing;
         }
         var since = tellings;
         var mine = character();
+        // Every actual chat sync, including a coalesced read, can run before
+        // the new socket's scope arrives. HUD list reads never opt into this.
+        waitingForScope = !desktopFollower() && !localScope();
         syncing = readWaiting(refreshPet).then(function (snapshot) {
             syncing = null;
-            var rerun = again || mine !== character();
-            again = false;
+            const refreshAgain = queuedSync === 'refresh';
+            const rerun = queuedSync !== null || mine !== character();
+            queuedSync = null;
             if (snapshot && mine === character()) {
+                // The old pet's snapshot is not authoritative for role cards
+                // across a queued reconnect. Ordinary tasks remain current.
+                const roleUnreadable = snapshot.roleUnreadable || (refreshAgain && desktopFollower());
                 var rows = snapshot.rows;
                 var agentUnreadable = snapshot.agentUnreadable;
                 var governanceUnavailable = snapshot.governanceUnavailable;
                 var asked = new Map<string, WaitingQuestion>();
                 rows.forEach(function (row) {
+                    if (roleUnreadable && String(row?.task_id).startsWith('role-action:')) return;
                     if (row && row.task_id && row.question) asked.set(String(row.task_id), row);
                 });
                 // Whether the connection told since what a task asks now (or that whatever it asked
@@ -1945,7 +1954,7 @@ export function init(): void {
                         return;
                     }
                     if (fresh(taskId)) return;
-                    if (snapshot.roleUnreadable && taskId.startsWith('role-action:')) return;
+                    if (roleUnreadable && taskId.startsWith('role-action:')) return;
                     // Partial response (agent_server unreadable, only local cards returned): never
                     // prematurely close non-local task-agent cards that were absent from the read.
                     if (agentUnreadable && !isLocalTaskId(taskId)) return;
@@ -1958,7 +1967,7 @@ export function init(): void {
                 queued = queued.filter(function (args) {
                     var row = asked.get(args[0]);
                     if (ofAnother(mine, (row && row.lanlan_name) || args[4])) return false;
-                    if (snapshot.roleUnreadable && args[0].startsWith('role-action:')) return true;
+                    if (roleUnreadable && args[0].startsWith('role-action:')) return true;
                     if (agentUnreadable && !isLocalTaskId(args[0])) return true;
                     if (governanceUnavailable && isGovernanceTaskId(args[0])) return true;
                     if (fresh(args[0]) || (row && view(row.question).id === view(args[2]).id)) return true;
@@ -1973,7 +1982,7 @@ export function init(): void {
                     show(taskId, row.title, row.question, row.route, row.lanlan_name);
                 });
             }
-            if (rerun) return sync(false);
+            if (rerun) return sync(refreshAgain);
         });
         return syncing;
     }
