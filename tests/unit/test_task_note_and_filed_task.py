@@ -220,7 +220,8 @@ async def test_a_filed_task_shows_as_her_own_call_in_the_reply_she_agreed_in():
 
 
 @pytest.mark.parametrize("case", [
-    "other_turn", "other_words", "unnamed", "wiped", "replaced_session", "called_herself", "cut_off", "tool_gone", "no_receipt",
+    "other_turn", "other_words", "unnamed", "wiped", "replaced_session", "called_herself", "cut_off", "task_cancelled",
+    "tool_gone", "no_receipt",
 ])
 async def test_a_turn_that_cannot_be_told_for_certain_gets_no_record(case):
     first = _tool_calls("call_1", text="好，") if case == "called_herself" else "好，这就调。"
@@ -229,7 +230,17 @@ async def test_a_turn_that_cannot_be_told_for_certain_gets_no_record(case):
         async def cut():
             await manager.session.handle_interruption()
         manager.session.script[0] = [_text("好，"), cut, _text("这就调。"), _text("", "stop")]
-    key = await _say(manager, "音量调小点")
+    if case == "task_cancelled":
+        async def cancel():
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+        manager.session.script[0] = [_text("好，"), cancel, _text("这就调。"), _text("", "stop")]
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.ensure_future(_say(manager, "音量调小点"))
+        key = with_task_note(manager, None, manager.session, "音量调小点").turn_key
+        assert key and _history(manager.session)[-1] == ("ai", "好，"), "what she had said is kept"
+    else:
+        key = await _say(manager, "音量调小点")
     filed = _filed(key)
     if case == "other_turn":
         serial, digest = key.split(":")
@@ -353,7 +364,7 @@ def test_a_turn_key_is_the_same_on_both_sides_and_different_for_anything_else():
 
 
 @pytest.mark.parametrize("recorded", [True, False])
-async def test_a_recorded_task_is_not_told_again_and_an_unrecorded_one_still_is(monkeypatch, recorded):
+async def test_the_notice_is_queued_and_says_whether_the_task_is_on_record(monkeypatch, recorded):
     from app.main_server import character_runtime as runtime
 
     asked, told = [], []
@@ -371,7 +382,32 @@ async def test_a_recorded_task_is_not_told_again_and_an_unrecorded_one_still_is(
     })
 
     assert asked == [filed]
-    assert len(told) == (0 if recorded else 1)
+    assert [callback.get("filed_task_key") for callback in told] == ["1:abc" if recorded else None]
+
+
+@pytest.mark.parametrize("session_now, told", [("same", False), ("replaced", True)])
+async def test_the_notice_goes_only_to_a_session_that_does_not_show_the_record(monkeypatch, session_now, told):
+    from main_logic import core as core_module
+
+    recording = _manager(_session("好，这就调。"))
+    key = await _say(recording, "音量调小点")
+    assert recording.record_filed_task(_filed(key)) is True
+    session = recording.session if session_now == "same" else _session("在呢。")
+    assert session.shows_filed_task(key) is not told
+    session._pending_images = []
+    session.update_max_response_length = lambda *_args, **_kwargs: None
+    session.stream_text = AsyncMock()
+    manager = _entry_manager(session)
+    monkeypatch.setattr(core_module, "dispatch_text_user_message", lambda *_: None)
+    for text, name in (("替你派发了", key), ("另一条通知", None)):
+        manager.enqueue_agent_callback({
+            "origin": "event", "source_kind": "system", "channel": "nekopower", "status": "completed",
+            "summary": text, "delivery_mode": "passive", **({"filed_task_key": name} if name else {}),
+        })
+    await manager._process_stream_data_internal({"input_type": "text", "data": "在吗"})
+
+    prefix = session.stream_text.await_args.kwargs["system_prefix"]
+    assert ("替你派发了" in prefix) is told and "另一条通知" in prefix
 
 
 async def test_what_a_plugin_says_is_never_taken_for_a_filed_task(monkeypatch):

@@ -3988,6 +3988,9 @@ class ProactiveMixin:
         selected, coalescing/flood/topic cleanup cannot retract text whose
         media may already have crossed into the target session.
         """
+        from main_logic.turn_context import retract_notices_on_record
+
+        retract_notices_on_record(getattr(self, "session", None), self.pending_agent_callbacks)
         self._purge_undeliverable_callbacks()
         if not self.pending_agent_callbacks:
             return []

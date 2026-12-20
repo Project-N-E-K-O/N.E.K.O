@@ -3009,7 +3009,7 @@ class _StreamingMixin:
                 self._settle_memory_turn_context(
                     user_message_ref[0], _turn_context_memory_ids, delivered=True,
                 )
-                if not response_cancelled:
+                if not response_cancelled and not task_cancelled:
                     self._note_spoken_turn(
                         user_message_ref[0], getattr(turn_context, "turn_key", ""),
                     )

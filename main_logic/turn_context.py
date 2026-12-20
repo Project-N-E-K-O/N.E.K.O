@@ -73,6 +73,7 @@ from config.turn_context_settings import (
     TURN_CONTEXT_QUERY_MAX_CHARS,
 )
 from main_logic.omni_offline_client import OmniOfflineClient, TurnContext
+from main_logic.proactive_delivery import DELIVERY_RETRACTED_KEY
 from utils.llm_client import HumanMessage
 from utils.logger_config import get_module_logger
 from utils.prompt_fence import fence_safe
@@ -367,6 +368,18 @@ def with_task_note(manager, turn_context, session, user_text, *, speech_id=None)
         ),
         turn_key=user_turn_key(get_live_conversation_id(manager), serial, user_text),
     )
+
+
+def retract_notices_on_record(session, callbacks) -> None:
+    """Retract the queued notice of a filed task that ``session`` shows in the
+    reply she agreed in. Asked when a text turn takes the queue, so a session
+    that replaced the one it was recorded in still gets the notice."""
+    if not isinstance(session, OmniOfflineClient):
+        return
+    for callback in callbacks or ():
+        key = callback.get("filed_task_key") if isinstance(callback, dict) else None
+        if key and session.shows_filed_task(key):
+            callback[DELIVERY_RETRACTED_KEY] = True
 
 
 def describe(results: dict[str, dict | None], context: TurnContext | None) -> str:

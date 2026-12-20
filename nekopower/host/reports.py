@@ -902,8 +902,8 @@ class Reporter:
         it could not be dispatched).
 
         ``filed_task`` (``turn_key``, ``task``, ``receipt``) comes with a task
-        handed over for her. Main puts it into the turn it belongs to if that
-        turn is still there, and tells her by this notice if it is not.
+        handed over for her. Main puts it into the turn it belongs to, and
+        tells her by this notice only where that turn is not in front of her.
         """
         payload = {
             "lanlan_name": lanlan_name,

@@ -100,7 +100,8 @@ class TurnContextMixin:
 
         ``filed`` is what the task system sent back: ``turn_key``, ``task`` and
         ``receipt``. Only the running session is asked. Once it was replaced
-        the turn is not in front of her any more, and she is told by notice.
+        the turn is not in front of her any more, and she is told by notice
+        (``main_logic.turn_context.retract_notices_on_record``).
         """
         record = getattr(self.session, "record_filed_task", None)
         if not callable(record) or not isinstance(filed, dict):

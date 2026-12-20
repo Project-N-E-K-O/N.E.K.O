@@ -339,6 +339,14 @@ class _TurnContextMixin:
         )
         return True
 
+    def shows_filed_task(self, key: str) -> bool:
+        """Whether this session's requests show the task filed under ``key``."""
+        return any(
+            turn.key == key and turn.round is not None
+            and any(message is turn.reply for message in self._history_snapshot())
+            for turn in self._spoken_turns()
+        )
+
     def last_task_was_her_call(self, tool: str) -> bool:
         """Whether the last task in this history went out by her own call to ``tool``.
 
