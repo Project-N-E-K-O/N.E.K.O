@@ -13,7 +13,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
     return {
         // 线上类型名仍叫 gemini_response，是历史名：它承载所有厂商的助手回复流，与
         // Google Gemini 无关。分发器把 assistant_response 也路由到这里（见
-        // message-dispatcher.ts 的 WS_EVENT_ALIASES）；第二步后端改发 assistant_response。
+        // message-dispatcher.ts 的 dispatchMessage）；第二步后端改发 assistant_response。
         gemini_response(response) {
             // 串门期间普通会话可能已关闭，但邀请询问、自家猫娘台词、回家仪式语
             // 和复盘语都通过正式助手消息链路送达。仅按完整的服务端 mirror 身份
