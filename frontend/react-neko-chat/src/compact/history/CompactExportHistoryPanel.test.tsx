@@ -86,6 +86,34 @@ describe('CompactExportHistoryPanel', () => {
     expect(row).toHaveAttribute('data-compact-history-group', 'switch');
   });
 
+  it('shows one picture per run of lines from the same speaker, and a letter when there is none', () => {
+    const line = (id: string, role: string, author: string, avatarUrl?: string) => parseChatMessage({
+      id, role, author, avatarUrl, time: '10:02', createdAt: 3, blocks: [{ type: 'text', text: id }], status: 'sent',
+    });
+    const messages = [
+      line('her-1', 'assistant', 'Neko', '/her.png'), line('her-2', 'assistant', 'Neko', '/her.png'),
+      line('me-1', 'user', 'Cheng → Neko', '/me.webp'), line('me-2', 'user', 'Cheng → Guest Cat', '/me.webp'),
+      line('guest-cat', 'tool', 'Guest Cat'), line('guest-human', 'tool', 'Guest Human'),
+      line('notice', 'system', 'System'),
+    ];
+    const { container } = renderPanel({ messages, selectedIds: new Set(), selectedCount: 0,
+      selectableCount: messages.length, previewOpen: false, visibilityState: 'open' });
+    const avatar = (id: string) => container
+      .querySelector(`[data-compact-export-history-message-id="${id}"] .compact-export-history-avatar`);
+
+    expect(avatar('her-1')).toBeNull();
+    expect(avatar('her-2')?.querySelector('img')).toHaveAttribute('src', '/her.png');
+    expect(avatar('me-1')).toBeNull();
+    expect(avatar('me-2')?.querySelector('img')).toHaveAttribute('src', '/me.webp');
+    // Two different guests in a row are two speakers.
+    expect(avatar('guest-cat')).toHaveTextContent('G');
+    expect(avatar('guest-human')).toHaveTextContent('G');
+    expect(avatar('notice')).toBeNull();
+    // A picture sits outside the masked bubble, so a screen capture has to mask it too.
+    expect(avatar('me-2')).toHaveAttribute('data-neko-capture-mask', 'history');
+    expect(avatar('me-2')).toHaveAttribute('aria-hidden', 'true');
+  });
+
   it('counts only visible recommendations while preserving dialogue and selection guards', () => {
     const hidden = ['chat', 'news'].map(category => parseChatMessage({ ...message, id: `hidden-${category}`, blocks: [{
       type: 'proactive_recommendation', recommendationId: '19f3bbca-a275-43d4-923d-1b2ceee91943',

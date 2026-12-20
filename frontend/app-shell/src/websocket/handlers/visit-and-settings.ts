@@ -58,12 +58,17 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
             window.appChatAvatarState?.onBackendChanged(response);
         },
 
+        // The user's own avatar; same rules as above.
+        user_avatar_changed() {
+            void window.appUserAvatar?.refresh();
+        },
+
         conversation_settings_changed(response) {
             window.appSettings?.refreshFromServer?.(response);
             if (typeof response.ui_language === 'string' && response.ui_language.trim()
                     && typeof window.changeLanguage === 'function') {
                 const incomingUiLangRev = Number.isInteger(response.ui_language_revision)
-                    ? response.ui_language_revision
+                    ? response.ui_language_revision!
                     : null;
                 let shouldApplyUiLang = false;
                 if (incomingUiLangRev !== null) {

@@ -750,6 +750,7 @@ export function initResizeDragAndApi(): void {
         window.addEventListener('chat-avatar-preview-updated', requireBinding(I, 'refreshAssistantAvatarUrls'));
         window.addEventListener('chat-avatar-preview-cleared', requireBinding(I, 'refreshAssistantAvatarUrls'));
         window.addEventListener('neko:tutorial-chat-identity-changed', requireBinding(I, 'refreshAssistantAvatarUrls'));
+        window.addEventListener('user-avatar-updated', requireBinding(I, 'refreshUserAvatarUrls'));
 
         window.addEventListener(I.EVENT_PREFIX + 'set-view-props', function (event: DetailEvent<{ viewProps?: ViewProps }>) {
             requireBinding(I, 'setViewProps')(event.detail && event.detail.viewProps);
@@ -876,6 +877,7 @@ export function initResizeDragAndApi(): void {
                     turnId: turnId,
                     segmentId: segmentId,
                     text: text,
+                    pauses: detail.pauses,
                     isEnded: isReplay ? detail.isEnded === true : false,
                     isTurnEnded: isReplay ? detail.isTurnEnded === true : false
                 });
@@ -1159,6 +1161,7 @@ export function initResizeDragAndApi(): void {
         bindBridgeEvents();
         setTimeout(requireBinding(I, 'refreshAssistantAvatarUrls'), 0);
         setTimeout(requireBinding(I, 'refreshAssistantAvatarUrls'), 500);
+        setTimeout(requireBinding(I, 'refreshUserAvatarUrls'), 0);
         requireBinding(I, 'ensureElectronChatMinimizedStateBridge')();
         connectSurfaceProtocolAndAdapters();
 

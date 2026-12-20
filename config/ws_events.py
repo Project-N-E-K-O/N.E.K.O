@@ -90,6 +90,7 @@ class WsEventType(StrEnum):
     TERMINAL_CONTROL = "terminal_control", "event"
     TOPIC_HINT = "topic_hint", "turn_id"
     USER_ACTIVITY = "user_activity", "interrupted_speech_id"
+    USER_AVATAR_CHANGED = "user_avatar_changed", "revision"
     USER_TRANSCRIPT = "user_transcript", "text"
     USER_TRANSCRIPT_PREVIEW = "user_transcript_preview", "text", "turn_id"
     VISIT_CAT_POSE = "visit_cat_pose", "visit_id", "actor"

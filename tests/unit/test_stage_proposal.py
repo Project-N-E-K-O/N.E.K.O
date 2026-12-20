@@ -339,6 +339,26 @@ async def test_deferred_stage_proposal_expires_with_its_registration(create, mon
     assert host.read(host.last)["suggestion"] == "Wait"
 
 
+@pytest.mark.parametrize("visible", ["a\n  b", "ab", "a b", "a\n b", "a\n  b\n", "a"])
+async def test_proposal_confirmation_requires_exact_visible_spacing(monkeypatch, visible):
+    from main_logic.omni_offline_client._expression_proposal import ExpressionProposal
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+    marker = "\ue001"
+    submit = Mock()
+    proposal = ExpressionProposal(marker=marker, read=lambda: "Compare " + marker, submit=submit, topic="work")
+    assert proposal.claim()
+    assert marker in proposal.supplement("work", available=128)
+    for chunk in ("\n", "a", "\n", "  ", "b", "\n"):
+        assert proposal.feed(chunk) == chunk
+    assert proposal.feed(marker) == ""
+    assert proposal.end("stop") == ""
+    proposal.confirm(visible)
+    assert submit.call_count == int(visible == "a\n  b")
+
+
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
 @pytest.mark.parametrize("case", [
     "thought", "marked_thought", "marked_reply", "marker_only", "wrong", "duplicate", "repeated", "trailing",
@@ -513,6 +533,24 @@ def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=Non
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("prefix_size", [6, 7, 20])
+async def test_proposal_matches_the_prefix_buffer_at_end_of_reply(monkeypatch, provider, prefix_size):
+    owner, host, client, say, _ = _proposal_chat(monkeypatch, provider, "newline")
+    _work(owner)
+    client._prefix_buffer_size = prefix_size
+    try:
+        await say(WORRY)
+        # The first six characters arrive together. The final newline is visible
+        # only if it joins them before the prefix buffer has been released.
+        expected = "我们慢慢来。" + ("\n" if prefix_size > 6 else "")
+        assert json.dumps(expected, ensure_ascii=False) in _saved(client)
+        assert host.last is not None
+        await collect(host)
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
 @pytest.mark.parametrize("case", [
     "accepted", "during", "existing", "refusal", "omitted", "off", "not_stop", "copy", "changed", "enough", "full",
     "exhausted", "spaced", "newline", "after_marker",
@@ -521,6 +559,7 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
     remaining = {"full": 437, "exhausted": 0}.get(case)
     owner, host, client, say, calls = _proposal_chat(monkeypatch, provider, case, remaining=remaining)
     budget = _work(owner)
+    expected_reply = "我们 慢慢来。" if case == "spaced" else "我们慢慢来。"
     if remaining is not None:
         owner.component("work").control("length", "expanded")
     if case == "existing":
@@ -532,16 +571,16 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         if case in {"spaced", "newline", "after_marker"}:
             from main_logic.omni_offline_client._expression_proposal import ExpressionProposal
 
-            # The ordinary stream discards whitespace-only chunks before display.
+            # Keep internal spaces, but drop a trailing blank before the marker.
             with patch.object(
                 ExpressionProposal, "confirm", autospec=True, side_effect=ExpressionProposal.confirm,
             ) as confirm:
                 prompt = await say(WORRY)
                 confirm.assert_called_once()
-                assert confirm.call_args.args[1] == "我们慢慢来。"
+                assert confirm.call_args.args[1] == expected_reply
         else:
             prompt = await say(WORRY + "别帮我分析" if case == "refusal" else WORRY)
-        assert "我们慢慢来。" in _saved(client)
+        assert expected_reply in _saved(client)
         assert "请求私下比较" not in _saved(client)
         if case == "full":
             assert '"reply_length":"expanded"' in prompt and "sharing_a_worry" in prompt

@@ -554,7 +554,12 @@ class TtsPipelineCoordinator(SessionCollaborator):
             or getattr(host, "_tts_done_pending_until_ready", False)
         )
         audio_emitted = bool(getattr(host, "_tts_replay_audio_emitted", False))
+        held_text = ""
         if audio_emitted:
+            # What is replayed below is text already stripped. The stripper starts afresh, so it is told about a code
+            # block that is under way: otherwise it would read the rest of it, or take its end for a new one.
+            if pending_chunks or not replay_done:
+                held_text = getattr(getattr(host, "_tts_markdown_stripper", None), "held", "")
             if getattr(host, "_tts_replay_progress_supported", False):
                 # HTTP sentence workers acknowledge per-sentence progress: remove played sentences from ledger; if a failed sentence
                 # emitted partial audio, skip only that sentence and send remaining complete ones to fallback provider.
@@ -597,6 +602,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
         )
         # Once ready, rebuild this turn from original text; never reuse failed preset's
         # voice ID/credentials. Character config stays unchanged; next session may retry the provider.
+        if held_text:
+            replay_chunks = [*replay_chunks, (active_speech_id, held_text)]
         host.tts_pending_chunks = replay_chunks + pending_chunks
         host._reset_tts_replay_state()
         bridge.set_manager_tts_done_flags(host, queued=False, pending=bool(replay_done))

@@ -603,6 +603,9 @@ def _hud_notice_source(
     has that task's row), a push she is about to speak about, and parts that
     are in the chat as well. Those only reach the status line, as before. An
     event without a visibility list never asked for the HUD, so it is not one.
+    Nor is a plugin push written with the old delivery="silent" /
+    reply=False (``legacy_silent``): its "hud" is a translation of that
+    switch, and its author wrote it when the text was all but invisible.
 
     ``id`` is what a newer notice replaces an older one by: the plugin, or
     the topic for what NekoPower says of itself (a full disk and a changed
@@ -611,6 +614,8 @@ def _hud_notice_source(
     if event_type != "proactive_message" or delivery_mode == "proactive":
         return None
     if not isinstance(visibility, list) or "hud" not in visibility or "chat" in visibility:
+        return None
+    if event.get("legacy_silent") is True:
         return None
     kind, name = _resolve_event_source(event)
     if kind == "plugin":

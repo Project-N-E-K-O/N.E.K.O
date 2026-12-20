@@ -464,6 +464,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             console.log(window.t('console.websocketConnected'));
             // The state module publishes read errors; reconnect must remain usable.
             window.appChatAvatarState?.refresh('reconnect')?.catch?.(() => {});
+            void window.appUserAvatar?.refresh();
 
             if (S._conversationLanguageClearPending) {
                 var pendingLanguageClear = S._conversationLanguageClearPending;

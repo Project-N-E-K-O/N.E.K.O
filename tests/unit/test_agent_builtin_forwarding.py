@@ -42,6 +42,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketState
 
 from tests.node_harness import run_node_script
+from tests.support.desktop_contract import desktop_fields
 from tests.support.websocket_source_harness import read_websocket_source
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -456,6 +457,8 @@ def test_the_stop_route_passes_the_group_on_and_returns_what_was_stopped(agent, 
 
     assert (response.status_code, response.json()) == (200, {"success": True, "stopped": ["c1"]})
     assert agent.requests == [("POST", _agent_url("/builtin/stop"), passed_on)]
+    if sent:
+        assert {"group"} <= desktop_fields("/api/agent/builtin/stop", "request") <= passed_on.keys()
 
 
 def test_the_stop_route_returns_what_the_agent_process_left_alone_as_it_is(agent, client):

@@ -16,6 +16,52 @@
     background-color var(--nk-t-fast) var(--nk-ease);
 }
 
+/* 头像：站在气泡外、挨着气泡的小尖角，跟着气泡一起进出场。让出来的 38px 从气泡原来留的空里扣，气泡不变窄 */
+:root:root .compact-export-history-message.has-avatar {
+  --nk-history-avatar: 30px;
+  box-sizing: border-box;
+  padding-inline-start: calc(var(--nk-history-avatar) + var(--nk-s-2));
+}
+
+:root:root .compact-export-history-message.has-avatar.is-user {
+  padding-inline: 0 calc(var(--nk-history-avatar) + var(--nk-s-2));
+}
+
+:root:root .compact-export-history-message.has-avatar > .compact-export-history-bubble {
+  max-width: calc(100% - 48px + var(--nk-history-avatar) + var(--nk-s-2));
+}
+
+.compact-export-history-avatar {
+  position: absolute;
+  bottom: 0;
+  inset-inline-end: calc(100% + var(--nk-s-2));
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: var(--nk-history-avatar);
+  height: var(--nk-history-avatar);
+  overflow: hidden;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  box-shadow: var(--nk-shadow-1);
+  pointer-events: none;
+  user-select: none;
+}
+
+.compact-export-history-message.is-user .compact-export-history-avatar {
+  inset-inline: calc(100% + var(--nk-s-2)) auto;
+}
+
+.compact-export-history-avatar > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 :root:root .compact-export-history-bubble:focus-visible {
   outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;

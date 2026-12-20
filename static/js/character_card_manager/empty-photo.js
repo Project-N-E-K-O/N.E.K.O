@@ -1,4 +1,4 @@
-// 空相片：一张等她入镜的拍立得，顶替还没有的卡面。角色卡详情左边的大卡面、左栏还没选角色时的封面框在用。
+// 空相片：一张等她入镜的拍立得，顶替还没有的卡面。角色卡详情左边的大卡面在用。
 // 她照原画（static/default/card_faces/YUI.png）的比例画：刘海、双马尾、蝴蝶结、发卡，闭着眼。
 // 颜色全在 static/css/character_card_manager.css 的「空相片」一节，从样式库的变量调淡：晴窗是平涂，星辉是细线。
 // 画在 119 宽的格子里，左右对称的零件只写左边一半，右边翻过去（FLIP）。
@@ -76,7 +76,4 @@
     }
 
     window.createEmptyPhoto = createEmptyPhoto;
-
-    const cover = document.getElementById('character-card-cover-placeholder');
-    if (cover) cover.prepend(createEmptyPhoto());
 })();

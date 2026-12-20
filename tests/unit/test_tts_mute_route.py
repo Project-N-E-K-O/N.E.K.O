@@ -17,6 +17,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.support.desktop_contract import desktop_fields
+
 ORIGIN = {"Origin": "http://testserver"}
 
 
@@ -260,8 +262,11 @@ def test_mute_saved_during_final_character_read_suppresses_ambient_clip(env, mon
 
 def test_legacy_core_api_toggle_still_resets_everything(env):
     """The desktop shell's ``{disableTts: bool}`` keeps its full reset (no CSRF header)."""
+    path = "/api/config/core_api"
+    toggle = {"disableTts": True}
+    assert desktop_fields(path, "request") == toggle.keys()
     with TestClient(env.app) as client:
-        r = client.post("/api/config/core_api", json={"disableTts": True}, headers=ORIGIN)
+        r = client.post(path, json=toggle, headers=ORIGIN)
     assert r.status_code == 200
     assert r.json()["success"] is True
     assert env.saved()["disableTts"] is True

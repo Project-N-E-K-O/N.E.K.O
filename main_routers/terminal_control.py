@@ -81,6 +81,7 @@ ROLE_CLOSING = "closing"
 UNMIRRORED_TYPES = frozenset({
     # Already sent to every connection, read-only pages included.
     "chat_avatar_changed",
+    "user_avatar_changed",
     "conversation_settings_changed",
     # Copied by its own path (emotion.py calls mirror_emotion).
     "emotion",

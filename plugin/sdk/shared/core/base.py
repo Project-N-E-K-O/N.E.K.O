@@ -346,6 +346,9 @@ class NekoPluginBase:
     def _components_changed(self) -> None:
         self.__dict__["_components_generation_value"] = self._components_generation + 1
 
+    def _is_router_mounted(self, router: RouterProtocol) -> bool:
+        return any(item is router for item in self._routers)
+
     def include_router(self, router: RouterProtocol, *, prefix: str = "") -> None:
         # Bind first: binding can fail, and a failed include must not leave
         # the router with a changed prefix.
@@ -377,19 +380,21 @@ class NekoPluginBase:
                         stacklevel=2,
                     )
         except BaseException:
+            if appended:
+                for idx in range(len(self._routers) - 1, -1, -1):
+                    if self._routers[idx] is router:
+                        del self._routers[idx]
+                        break
             try:
-                if appended and router in self._routers:
-                    self._routers.remove(router)
                 if prefix_changed and isinstance(previous_prefix, str):
                     set_prefix = getattr(router, "set_prefix", None)
                     if callable(set_prefix):
                         set_prefix(previous_prefix)
             finally:
-                if appended and router in self._routers:
-                    self._routers.remove(router)
-                unbind = getattr(router, "_unbind", None)
-                if callable(unbind):
-                    unbind()
+                if not self._is_router_mounted(router) and getattr(router, "_main_plugin", self) is self:
+                    unbind = getattr(router, "_unbind", None)
+                    if callable(unbind):
+                        unbind()
                 self._components_changed()
             raise
         self._components_changed()
@@ -415,7 +420,12 @@ class NekoPluginBase:
         )
 
     def _detach_router(self, router: RouterProtocol) -> None:
-        self._routers.remove(router)
+        for idx, item in enumerate(self._routers):
+            if item is router:
+                del self._routers[idx]
+                break
+        else:
+            return
         self._components_changed()
         try:
             on_unmount = getattr(router, "on_unmount", None)
@@ -433,7 +443,7 @@ class NekoPluginBase:
                         stacklevel=3,
                     )
         finally:
-            if router not in self._routers and getattr(router, "_main_plugin", self) is self:
+            if not self._is_router_mounted(router) and getattr(router, "_main_plugin", self) is self:
                 unbind = getattr(router, "_unbind", None)
                 if callable(unbind):
                     unbind()
@@ -445,7 +455,7 @@ class NekoPluginBase:
                     self._detach_router(item)
                     return True
             return False
-        if router in self._routers:
+        if self._is_router_mounted(router):
             self._detach_router(router)
             return True
         return False

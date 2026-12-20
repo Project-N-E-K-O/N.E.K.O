@@ -1508,7 +1508,7 @@ class PluginContext:
             Legacy compatibility fields keep downstream readers stable while
             the canonical v2 schema crosses the dedicated message uplink.
             """
-            return {
+            wire: Dict[str, Any] = {
                 "type": "MESSAGE_PUSH",
                 "message_id": message_id,
                 "plugin_id": self.plugin_id,
@@ -1537,6 +1537,11 @@ class PluginContext:
                 "delivery": legacy_delivery,
                 "reply": legacy_reply,
             }
+            # Only present when true, so a v2 push sends the same envelope
+            # as before (translate_push_message explains the flag).
+            if canonical.get("legacy_silent") is True:
+                wire["legacy_silent"] = True
+            return wire
 
         def _reject_if_payload_too_large(payload: Dict[str, Any]) -> Optional["PushMessageRejected"]:
             """Refuse a push the host's ingest server would discard whole.

@@ -1507,29 +1507,23 @@ def test_universal_tutorial_manager_no_longer_has_chara_manager_input_blocker_pa
     assert "if (this.currentPage !== 'chara_manager') return;" not in source
     assert "blockTutorialPointerEvent(event)" not in source
 
-def test_character_card_manager_master_profile_arrow_uses_bubble_style():
-    """Master profile entry uses the sidebar icon-badge button and opens a modal dialog."""
+def test_character_card_manager_master_profile_unfolds_in_place():
+    """The profile is one block in the sidebar that unfolds where it stands, not a button that opens a dialog."""
     template_source = Path("templates/character_card_manager.html").read_text(encoding="utf-8")
     css_source = Path("static/css/character_card_manager.css").read_text(encoding="utf-8")
 
     for expected in (
-        'class="master-profile-header nk-btn nk-btn--secondary"',
-        'aria-haspopup="dialog" aria-controls="master-profile-content"',
-        'class="sidebar-entry-icon sidebar-profile-icon"',
-        # 圆底里的小人是登记表的 user 图标（以前是 ::before 蒙版）
+        # 新手引导指着这个锚点
+        'id="master-profile-section"',
+        'id="master-profile-header" onclick="toggleMasterSection()" aria-expanded="false" aria-controls="master-profile-content"',
+        'class="master-profile-content" id="master-profile-content" inert',
         'data-nk-icon="user"',
-        'class="master-profile-content" id="master-profile-content"',
-        'role="dialog" aria-modal="true"',
     ):
         assert expected in template_source
-
-    for expected in (
-        ".master-profile-header.nk-btn",
-        ".sidebar-entry-icon",
-        ".sidebar-entry-icon svg",
-        ".master-profile-content.open",
-    ):
-        assert expected in css_source
+    for retired in ("master-profile-backdrop", "character-card-cover", "steam.selectCharacterForCover"):
+        assert retired not in template_source
+        assert retired not in css_source
+    assert ".master-profile-section.open > .master-profile-content" in css_source
 
 
 def test_character_card_manager_cloudsave_button_uses_icon_badge():

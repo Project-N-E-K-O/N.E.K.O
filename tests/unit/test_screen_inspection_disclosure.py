@@ -386,7 +386,7 @@ def test_builtin_schema_is_accepted_by_gemini_sdk():
 
 
 @pytest.mark.parametrize('prefix_size', [0, 32])
-async def test_failed_screen_call_keeps_pipe_guard_and_other_tool_history(prefix_size, monkeypatch):
+async def test_failed_screen_call_keeps_literal_pipes_and_other_tool_history(prefix_size, monkeypatch):
     from main_logic.tool_calling import ToolResult
     from tests.unit.test_offline_turn_cancellation_e2e import _text, _emitted
     from utils.llm_client import LLMStreamChunk
@@ -409,7 +409,7 @@ async def test_failed_screen_call_keeps_pipe_guard_and_other_tool_history(prefix
          'function': {'name': 'recall_memory', 'arguments': '{}'}},
     ])], [_text('A |'), _text(' B '), _text('| C'), _text('', 'stop')]]
     await client.stream_text('Read screen and recall coffee')
-    assert ''.join(_emitted(client)) == 'A | B '
+    assert ''.join(_emitted(client)) == 'A | B | C'
     memory = next(m for m in client._conversation_history if isinstance(m, dict) and m.get('name') == 'recall_memory')
     assert json.loads(memory['content']) == {'fact': 'coffee-without-sugar'}
 

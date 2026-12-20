@@ -548,6 +548,11 @@ class ProactiveBridge:
                 label = _plugin_display_name(str(plugin_id))
                 if label:
                     proactive_event["source_label"] = label
+                # Written with the old delivery="silent" / reply=False: the
+                # text goes to the HUD status line only, the task HUD does
+                # not pop it up (translate_push_message sets the flag).
+                if payload.get("legacy_silent") is True:
+                    proactive_event["legacy_silent"] = True
             if expires_in_s is not None:
                 proactive_event["expires_in_s"] = expires_in_s
             if speech_only:

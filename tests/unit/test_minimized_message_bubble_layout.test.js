@@ -139,6 +139,18 @@ test('fitWidth shrinks her card to its widest wrapped line', () => {
     assert.equal(frame.style.getPropertyValue('--message-fit-inline-size'), '195px');
 });
 
+test('fitWidth does not round the widest line down, which would wrap it once more', () => {
+    const env = load();
+    const { view, frame, text } = makeView(env);
+    view.update({ key: 'a', text: '三家店的布丁我都比过了。\n我最想去河边那家，你呢？' });
+    text.offsetWidth = 220;
+    text.computed.width = '220.38px';
+    text.getBoundingClientRect = () => ({ width: 220.38 });
+    env.setLines([line(10, 0, 220.38), line(10, 26, 220.35)]);
+    view.fitWidth();
+    assert.equal(frame.style.getPropertyValue('--message-fit-inline-size'), '221px');
+});
+
 test('fitWidth measures through a scaled card', () => {
     const env = load();
     const { view, frame, text } = makeView(env);

@@ -559,14 +559,14 @@ def test_character_card_manager_compact_gallery_and_redesigned_panel(page: Page)
             const toolbarBtnHeights = Array.from(
                 document.querySelectorAll('#character-cards-content .chara-cards-toggle-bar .nk-btn')
             ).map((el) => el.getBoundingClientRect().height);
-            const coverEl = document.getElementById('character-card-cover');
-            const coverPlaceholderBg = getComputedStyle(document.querySelector('.cover-placeholder')).backgroundColor;
-            const coverHeightRest = coverEl ? coverEl.getBoundingClientRect().height : 0;
+            const profilePhoto = document.getElementById('master-profile-photo').getBoundingClientRect();
+            const profileBox = document.getElementById('master-profile-section').getBoundingClientRect();
             return {
                 sidebarRight: sidebar.right,
                 mainLeft: main.left,
-                coverPlaceholderBg,
-                coverHeightRest,
+                profilePhoto: [profilePhoto.width, profilePhoto.height],
+                profileInSidebar: profileBox.left >= sidebar.left && profileBox.right <= sidebar.right && profileBox.height < 260,
+                emptyPhotosInSidebar: document.querySelectorAll('#sidebar .empty-photo').length,
                 guideOpen: guide ? guide.open : null,
                 apiKeyInToolbar,
                 apiKeyInGuide,
@@ -581,8 +581,6 @@ def test_character_card_manager_compact_gallery_and_redesigned_panel(page: Page)
                 leadButtons: cards[0].querySelectorAll('button').length,
                 leadWidthDelta: leadRect.width - (maxCardWidth * 2 + 14),
                 leadBottomDelta: leadRect.bottom - Math.max(...others.map((r) => r.bottom)),
-                coverPhotos: document.querySelectorAll('#character-card-cover .empty-photo').length,
-                coverWidthRest: coverEl ? coverEl.getBoundingClientRect().width : 0,
                 firstRowCount,
                 maxCardWidth,
                 heightSpread,
@@ -595,10 +593,10 @@ def test_character_card_manager_compact_gallery_and_redesigned_panel(page: Page)
         }"""
     )
     assert geom["sidebarRight"] <= geom["mainLeft"] + 2
-    assert geom["coverPlaceholderBg"] == "rgba(0, 0, 0, 0)", geom
-    # The empty cover frame keeps the 3:4 shape of a real cover and holds the empty photo
-    assert abs(geom["coverHeightRest"] - geom["coverWidthRest"] * 4 / 3) <= 1.5, geom
-    assert geom["coverPhotos"] == 1, geom
+    # The user's own profile rests folded in the sidebar: a round avatar, nothing left of the empty cover frame
+    assert geom["profilePhoto"] == [92, 92], geom
+    assert geom["profileInSidebar"] is True, geom
+    assert geom["emptyPhotosInSidebar"] == 0, geom
     assert geom["guideOpen"] is False
     assert geom["apiKeyInToolbar"] is False
     assert geom["apiKeyInGuide"] is True
