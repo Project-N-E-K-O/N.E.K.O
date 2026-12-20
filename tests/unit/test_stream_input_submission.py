@@ -253,6 +253,41 @@ async def test_realtime_terminal_during_mirror_still_launches_game(chat):
     chat._push_mini_game_magic_command_launch.assert_awaited_once_with("watch-together")
 
 
+@pytest.mark.parametrize("order", ["append", "requeue"])
+async def test_sticker_limit_retires_only_fully_evicted_photos(chat, order):
+    from main_logic.core._shared import _MAX_QUEUED_STICKER_ITEMS
+
+    def batch(owner, count):
+        return {
+            "input_type": "text", "input_kind": "sticker", "request_id": "same",
+            "_attachment_request_id": owner,
+            "sticker_items": [{"id": "cat", "_attachment_request_id": "unrelated"}] * count,
+        }
+
+    chat.session._pending_images = []
+    for owner in ("partial", "out", "unrelated"):
+        chat.session._pending_images.append(owner)
+        chat._record_request_staged_image(owner, owner)
+
+    first = batch("first", 16)
+    partial = batch("partial", 10)
+    last = batch("out", 1)
+    if order == "append":
+        for message in (first, partial, last):
+            chat._enqueue_deferred_stickers(message)
+    else:
+        chat._enqueue_deferred_stickers(partial)
+        chat._enqueue_deferred_stickers(last)
+        chat._requeue_deferred_stickers_front(chat._extract_sticker_items(first), first)
+
+    assert len(chat._pending_sticker_items) == _MAX_QUEUED_STICKER_ITEMS
+    assert chat.session._pending_images == ["partial", "unrelated"]
+    assert chat._should_drop_magic_command_image("out")
+    assert not chat._should_drop_magic_command_image("partial")
+    chat._clear_pending_stickers()
+    assert chat.session._pending_images == ["unrelated"]
+
+
 async def test_superseded_text_returns_stickers_and_never_sends_its_picture(monkeypatch):
     from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
     from tests.unit.test_offline_provider_frame_publish import _png_b64

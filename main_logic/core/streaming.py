@@ -88,17 +88,14 @@ class StreamingMixin:
     @staticmethod
     def _extract_sticker_items(message: dict, *, max_items: int | None = None) -> list[dict]:
         """Extract bounded sticker descriptors from a sticker ``stream_data`` frame."""
-        if max_items is None:
-            is_internal = (
-                message.get("_internal_sticker_batch")
-                is _INTERNAL_STICKER_BATCH_TOKEN
-            )
-            max_items = (
-                _MAX_QUEUED_STICKER_ITEMS
-                if is_internal
-                else _MAX_CLIENT_STICKER_ITEMS
-            )
         raw_items = message.get("sticker_items")
+        # Only our own replay contains already-normalized items from several
+        # submissions. Never accept an attachment owner from a wire descriptor.
+        if message.get("_internal_sticker_batch") is _INTERNAL_STICKER_BATCH_TOKEN:
+            limit = _MAX_QUEUED_STICKER_ITEMS if max_items is None else max_items
+            return raw_items[:limit]
+        if max_items is None:
+            max_items = _MAX_CLIENT_STICKER_ITEMS
         out: list[dict] = []
         if isinstance(raw_items, list):
             for entry in raw_items[:max_items]:
@@ -115,7 +112,23 @@ class StreamingMixin:
             fallback_desc = str(message.get("data") or "").strip()
             if fallback_label or fallback_desc:
                 out.append({"id": "", "label": fallback_label, "description": fallback_desc})
+        owner = message.get("_attachment_request_id", message.get("request_id"))
+        if owner:
+            for item in out:
+                item["_attachment_request_id"] = str(owner)
         return out
+
+    @staticmethod
+    def _sticker_owners(items: list[dict]) -> set[str]:
+        return {owner for item in items if (owner := item.get("_attachment_request_id"))}
+
+    def _limit_sticker_batch(self, items: list[dict]) -> None:
+        """Keep photos with retained stickers, even for a partially clipped request."""
+        if len(items) > _MAX_QUEUED_STICKER_ITEMS:
+            clipped = items[_MAX_QUEUED_STICKER_ITEMS:]
+            del items[_MAX_QUEUED_STICKER_ITEMS:]
+            for owner in self._sticker_owners(clipped) - self._sticker_owners(items):
+                self.discard_text_attachments(owner)
 
     def _is_speaking_for_sticker(
         self,
@@ -176,6 +189,8 @@ class StreamingMixin:
         """Drop any queued non-interrupting stickers on session end or reset."""
         pending = getattr(self, "_pending_sticker_items", None)
         if isinstance(pending, list):
+            for owner in self._sticker_owners(pending):
+                self.discard_text_attachments(owner)
             pending.clear()
         self._pending_sticker_meta = None
         self._pending_sticker_flush_scheduled = False
@@ -187,11 +202,11 @@ class StreamingMixin:
         if not isinstance(pending, list):
             pending = []
             self._pending_sticker_items = pending
-        incoming = self._extract_sticker_items(message)
-        if incoming:
-            room = max(0, _MAX_QUEUED_STICKER_ITEMS - len(pending))
-            if room > 0:
-                pending.extend(incoming[:room])
+        previous = len(pending)
+        pending.extend(self._extract_sticker_items(message))
+        self._limit_sticker_batch(pending)
+        if len(pending) == previous:
+            return previous
         self._pending_sticker_meta = {
             "source": str(message.get("source") or "").strip(),
             "request_id": message.get("request_id"),
@@ -221,8 +236,8 @@ class StreamingMixin:
             pending = []
             self._pending_sticker_items = pending
         if items:
-            merged = list(items) + list(pending)
-            pending[:] = merged[:_MAX_QUEUED_STICKER_ITEMS]
+            pending[:0] = items
+            self._limit_sticker_batch(pending)
         if getattr(self, "_pending_sticker_meta", None) is None:
             self._pending_sticker_meta = {
                 "source": str(message.get("source") or "").strip(),
@@ -235,6 +250,7 @@ class StreamingMixin:
         """Resolve sticker items to ``(prompt_text, memory_text, count)`` off-loop."""
         if not items:
             return "", "", 0
+        items = [{k: v for k, v in item.items() if k in ("id", "label", "description")} for item in items]
         language = getattr(self, "user_language", None)
         cm = getattr(self, "_config_manager", None)
         if cm is not None and getattr(cm, "user_stickers_dir", None) is not None:
@@ -1029,13 +1045,14 @@ class StreamingMixin:
         # The pending-input flush restores a cancelled item until dispatch.
         replay_on_cancel = callable(on_dispatch_attempted)
         attachment_id = message.get("_attachment_request_id", message.get("request_id"))
-        unfinished_text = None
+        # Track the pictures still owed to this turn until dispatch or requeue.
+        attachment_ids = set() if input_type == "text" else None
         stream_owner = SessionIdentity.capture(self) if input_type in _TEXT_SESSION_INPUT_TYPES else None
         try:
             validated_one_shot_image_b64 = None
             is_sticker_msg = self._is_sticker_stream_message(message)
-            if input_type == "text" and not is_sticker_msg:
-                unfinished_text = attachment_id
+            if input_type == "text" and not is_sticker_msg and attachment_id:
+                attachment_ids.add(str(attachment_id))
             if input_type == "text" and is_sticker_msg and data is None:
                 data = ""
             if input_type == "text" and not isinstance(data, str):
@@ -1104,6 +1121,12 @@ class StreamingMixin:
                     absorbed_meta = None
                     sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0)
 
+                    def requeue_stickers(items, meta):
+                        count = self._requeue_deferred_stickers_front(items, meta, expected_epoch=sticker_epoch)
+                        if count:
+                            attachment_ids.difference_update(self._sticker_owners(items))
+                        return count
+
                     def _sticker_turn_invalidated() -> bool:
                         # Explicit session end / pause / new dialog bumps _pending_sticker_epoch;
                         # same-conversation hot swap replaces self.session with another active
@@ -1135,8 +1158,8 @@ class StreamingMixin:
                             pending_stickers.clear()
                             self._pending_sticker_meta = None
                         combined_items.extend(self._extract_sticker_items(message))
-                        if len(combined_items) > _MAX_QUEUED_STICKER_ITEMS:
-                            combined_items = combined_items[:_MAX_QUEUED_STICKER_ITEMS]
+                        self._limit_sticker_batch(combined_items)
+                        attachment_ids.update(self._sticker_owners(combined_items))
                         if combined_items:
                             resolved_prompt, resolved_memory, resolved_count = (
                                 await self._resolve_sticker_items_text(combined_items)
@@ -1149,11 +1172,7 @@ class StreamingMixin:
                                 )
                                 return
                             if self._is_speaking_for_sticker(in_own_setup=True):
-                                queued_count = self._requeue_deferred_stickers_front(
-                                    combined_items,
-                                    message,
-                                    expected_epoch=sticker_epoch,
-                                )
+                                queued_count = requeue_stickers(combined_items, message)
                                 logger.debug(
                                     "[%s] Assistant became busy during sticker resolution; re-queued (queued=%d)",
                                     self.lanlan_name,
@@ -1179,6 +1198,7 @@ class StreamingMixin:
                         if isinstance(pending_stickers, list) and pending_stickers:
                             absorbed_meta = getattr(self, "_pending_sticker_meta", None)
                             absorbed = list(pending_stickers)
+                            attachment_ids.update(self._sticker_owners(absorbed))
                             pending_stickers.clear()
                             self._pending_sticker_meta = None
                             sticker_prompt, sticker_memory, sticker_count = (
@@ -1313,9 +1333,7 @@ class StreamingMixin:
                             # Only the stickers are reusable. Discard this request's
                             # attachments, including any still being validated.
                             if absorbed:
-                                self._requeue_deferred_stickers_front(
-                                    absorbed, absorbed_meta or message, expected_epoch=sticker_epoch,
-                                )
+                                requeue_stickers(absorbed, absorbed_meta or message)
                             request_id = message.get("request_id")
                             if stream_owner.is_current(self):
                                 self.discard_text_attachments(attachment_id)
@@ -1344,11 +1362,7 @@ class StreamingMixin:
                             sticker_discarded = True
                         elif is_sticker_msg and self._is_speaking_for_sticker(in_own_setup=True):
                             if combined_items:
-                                self._requeue_deferred_stickers_front(
-                                    combined_items,
-                                    message,
-                                    expected_epoch=sticker_epoch,
-                                )
+                                requeue_stickers(combined_items, message)
                             sticker_requeued = True
                         elif not superseded:
                             new_user_sid = rotate_manager_speech_id(self, str(uuid4()))
@@ -1673,11 +1687,7 @@ class StreamingMixin:
                             )
                         ):
                             if combined_items:
-                                self._requeue_deferred_stickers_front(
-                                    combined_items,
-                                    message,
-                                    expected_epoch=sticker_epoch,
-                                )
+                                requeue_stickers(combined_items, message)
                             logger.debug(
                                 "[%s] Sticker turn superseded before dispatch; re-queued %d item(s)",
                                 self.lanlan_name,
@@ -1719,11 +1729,7 @@ class StreamingMixin:
                                 )
                             ):
                                 if combined_items:
-                                    self._requeue_deferred_stickers_front(
-                                        combined_items,
-                                        message,
-                                        expected_epoch=sticker_epoch,
-                                    )
+                                    requeue_stickers(combined_items, message)
                                 logger.debug(
                                     "[%s] Sticker turn superseded before stream_text; re-queued %d item(s)",
                                     self.lanlan_name,
@@ -1783,7 +1789,7 @@ class StreamingMixin:
                             # this invocation take those images from the shared queue.
                             staged = tuple(getattr(self, "_request_staged_images", ()) or ())
                             reserved = frozenset(
-                                id(image) for rid, image in staged if rid != attachment_id
+                                id(image) for rid, image in staged if rid not in attachment_ids
                             )
                             if reserved:
                                 stream_text_kwargs["reserved_image_ids"] = reserved
@@ -1795,13 +1801,14 @@ class StreamingMixin:
                                 if not is_sticker_msg:
                                     coordinator.note_text_submission(text_order, reply_turn)
                                 await self.session.stream_text(data, **stream_text_kwargs)
-                                unfinished_text = None
+                                attachment_ids.clear()
                             except (asyncio.CancelledError, Exception):
                                 # A failed vision switch restores dequeued images. Drop
                                 # this request's originals before yielding, even if a
                                 # concurrent prune removed them from the live ledger.
                                 if staged and stream_owner.is_current(self):
-                                    self._discard_request_staged_images(attachment_id, staged=staged)
+                                    for owner_id in attachment_ids:
+                                        self._discard_request_staged_images(owner_id, staged=staged)
                                 raise
                             finally:
                                 reset_listening_packet(listening_token)
@@ -2032,7 +2039,7 @@ class StreamingMixin:
 
         except asyncio.CancelledError:
             if replay_on_cancel:
-                unfinished_text = None
+                attachment_ids = None
             raise
         except web_exceptions.ConnectionClosedError as e:
             # A retired client may surface its close after the replacement has
@@ -2052,8 +2059,9 @@ class StreamingMixin:
             logger.error(f"💥 {error_message}")
             await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {"msg": error_message}}))
         finally:
-            if unfinished_text and stream_owner is not None and stream_owner.is_current(self):
-                self.discard_text_attachments(unfinished_text)
+            if attachment_ids and stream_owner is not None and stream_owner.is_current(self):
+                for owner_id in attachment_ids:
+                    self.discard_text_attachments(owner_id)
             if defer_pending_flush:
                 defer_pending_flush = False
                 self._deferred_pending_input_flush_count = max(

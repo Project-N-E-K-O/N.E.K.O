@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -148,6 +148,98 @@ async def test_stickers_do_not_interrupt_llm_or_tts_and_merge_on_audio_done(tmp_
     assert "粉色小花" in prompt_text
     assert "红十字怒气符号" in prompt_text
     assert "开心转圈" in memory_text and "气鼓鼓" in memory_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["queued", "merged", "requeued", "merged_requeued", "absorbed"])
+async def test_deferred_sticker_photos_follow_their_websocket_turn(monkeypatch, delivery):
+    from starlette.websockets import WebSocketState
+
+    from main_logic import core
+    from main_routers import terminal_control
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _turn_ends, _wire_text_path
+    from tests.unit.test_terminal_control import _LiveSocket, _close, _connect, _install, _until
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    session.script = [[_text("ok"), _text("", "stop")] for _ in range(2)]
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    terminal_control.reset_for_tests()
+    _install(monkeypatch, manager)
+    socket = _LiveSocket("chat", "page")
+    socket.client_state = WebSocketState.CONNECTED
+    endpoint = _connect(socket)
+
+    def photo(request_id, size):
+        socket.push({
+            "action": "stream_data", "input_type": "user_image", "request_id": request_id,
+            "data": _png_b64(size, size),
+        })
+
+    def text(request_id, data, **fields):
+        socket.push({
+            "action": "stream_data", "input_type": "text", "source": "react-chat-window",
+            "request_id": request_id, "data": data, **fields,
+        })
+
+    def queued():
+        return [frame["request_id"] for frame in socket.frames() if frame.get("type") == "sticker_queued"]
+
+    async def sticker(request_id):
+        text(request_id, "", input_kind="sticker", sticker_items=[{"label": request_id}])
+        await _until(lambda: request_id in queued())
+
+    try:
+        await _until(lambda: manager.websocket is socket)
+        # Only the router knows the socket-scoped identity of each attachment.
+        photo("other", 32)
+        photo("wave", 16)
+        session._is_responding = delivery != "requeued"
+        if delivery in ("requeued", "merged_requeued"):
+            resolve = manager._resolve_sticker_items_text
+
+            async def reply_starts_during_resolution(items):
+                result = await resolve(items)
+                session._is_responding = True
+                manager._resolve_sticker_items_text = resolve
+                return result
+
+            manager._resolve_sticker_items_text = reply_starts_during_resolution
+        await sticker("wave")
+        two_images = delivery in ("merged", "merged_requeued", "absorbed")
+        if two_images:
+            photo("smile", 24)
+        if delivery in ("merged", "merged_requeued"):
+            await sticker("smile")
+        if delivery == "merged_requeued":
+            session._is_responding = False
+            manager._note_tts_audio_generation_done(manager.current_speech_id)
+            await _until(lambda: len(queued()) == 3)
+        assert not session.requests
+
+        session._is_responding = False
+        if delivery == "absorbed":
+            text("smile", "look")
+        else:
+            manager._note_tts_audio_generation_done(manager.current_speech_id)
+        await _until(lambda: _turn_ends(manager))
+        assert len(session.requests) == 1
+        expected = [(16, 16), (24, 24)] if two_images else [(16, 16)]
+        assert [_decode(data).size for data in _attached_b64(session.requests)] == expected
+        assert _turn_ends(manager)[0]["request_id"] == ("smile" if two_images else "wave")
+
+        # The unrelated request staged first still owns its image.
+        text("other", "later")
+        await _until(lambda: len(_turn_ends(manager)) == 2)
+        assert [_decode(data).size for data in _attached_b64(session.requests[-1:])] == [(32, 32)]
+        assert not session.has_pending_images()
+    finally:
+        await _close((socket, endpoint))
+        terminal_control.reset_for_tests()
 
 
 @pytest.mark.asyncio
@@ -429,7 +521,10 @@ async def test_sticker_requeues_if_ordinary_reply_starts_during_async_resolution
     )
     assert captured == []
     assert mgr.current_speech_id == "ordinary-speech-2"
-    assert mgr._pending_sticker_items == [{"id": "builtin-cat-happy", "label": "", "description": ""}]
+    assert mgr._pending_sticker_items == [{
+        "id": "builtin-cat-happy", "label": "", "description": "",
+        "_attachment_request_id": "req-race",
+    }]
     assert any(msg.get("type") == "sticker_queued" for msg in mgr._sent_ws)
 
 
@@ -685,4 +780,7 @@ async def test_proactive_phase2_defers_stickers_and_flushes_on_proactive_done(tm
             break
 
     assert len(flushed) == 1
-    assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-calm", "label": "", "description": ""}]
+    assert flushed[0]["sticker_items"] == [{
+        "id": "builtin-cat-calm", "label": "", "description": "",
+        "_attachment_request_id": "req-proactive",
+    }]
