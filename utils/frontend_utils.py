@@ -713,6 +713,9 @@ class TtsMarkdownStripper:
     _BEFORE_FENCE = r"[\s>]*(?:(?:[-*+]|\d{1,9}[.)])\s+)*"
     _OPENING_FENCE_RE = re.compile(_BEFORE_FENCE + r"(?:(`{3,})[^`]*|(~{3,}).*)")
     _MAYBE_FENCE_RE = re.compile(_BEFORE_FENCE + r"(?:`{1,2}|~{1,2})")
+    _BEFORE_FENCE_RE = re.compile(_BEFORE_FENCE)
+    # Ends a block that opened after words on the same line.
+    _MID_LINE_CLOSING_RE = re.compile(r".*`{3,}\s*")
 
     # Flush fallback: remove leftover isolated marker characters.
     _DANGLING_RE = re.compile(r"[*_~`\[\]()]+")
@@ -739,11 +742,20 @@ class TtsMarkdownStripper:
         """What tells a fresh stripper about the code block this one is inside of, or may be about to enter.
 
         Other text it holds back is left out: an aside in brackets may have begun
-        before it, which only the bracket stripper after this one knows.
+        before it, which only the bracket stripper after this one knows. A fence
+        in mid-line ends by other rules than one at its start, so it comes after
+        something on its line: a bar, which is not read.
         """
         if self._fence:
-            return f"\n{self._fence}\n{self._pending}"
-        return self._pending[self._fence_hold(self._pending):]
+            before = "|" if self._closing is self._MID_LINE_CLOSING_RE else ""
+            return f"\n{before}{self._fence}\n{self._pending}"
+        maybe = self._pending[self._fence_hold(self._pending):]
+        line = self._whole_last_line(self._pending)
+        if not maybe:
+            return ""
+        if self._may_open(line):
+            return "\n" + line[self._BEFORE_FENCE_RE.match(line).end():]
+        return f"\n|{maybe}"
 
     def feed(self, chunk: str) -> str:
         """Feed a new chunk and return stripped text currently safe to emit."""
@@ -824,7 +836,7 @@ class TtsMarkdownStripper:
         elif line.count("```") % 2:
             # "Here it is: ```js": the chat does not render this as a block, but it is one.
             self._fence = "```"
-            self._closing = re.compile(r".*`{3,}\s*")
+            self._closing = self._MID_LINE_CLOSING_RE
             start = line.rfind("```")
         else:
             return None
@@ -835,8 +847,7 @@ class TtsMarkdownStripper:
         """From where the unfinished last line of ``buf`` may turn out to open a code block, else the end."""
         start = buf.rfind("\n") + 1
         line = buf[start:]
-        whole = line if start else self._line + line
-        if self._OPENING_FENCE_RE.fullmatch(whole) or self._MAYBE_FENCE_RE.fullmatch(whole):
+        if self._may_open(self._whole_last_line(buf)):
             return start
         if line.count("```") % 2:
             return start + line.rfind("```")
@@ -844,10 +855,18 @@ class TtsMarkdownStripper:
         tail = len(line) - len(line.rstrip("`"))
         return len(buf) - tail if tail == 2 or (tail == 1 and line.count("`") % 2) else len(buf)
 
+    def _whole_last_line(self, buf: str) -> str:
+        """The last line of ``buf`` with what has already been emitted of it."""
+        before, newline, line = buf.rpartition("\n")
+        return line if newline else self._line + line
+
+    def _may_open(self, line: str) -> bool:
+        return bool(self._OPENING_FENCE_RE.fullmatch(line) or self._MAYBE_FENCE_RE.fullmatch(line))
+
     def _note_emitted(self, text: str) -> None:
         _, newline, line = text.rpartition("\n")
         line = ("" if newline else self._line) + line
-        self._line = line.lstrip("> \t")[:64]  # Enough to tell markers from words.
+        self._line = re.sub(r"^[\s>]+", "", line)[:64]  # Enough to tell markers from words.
 
     @classmethod
     def _safe_split(cls, buf: str) -> int:

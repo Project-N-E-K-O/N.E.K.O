@@ -363,11 +363,28 @@ def test_markdown_code_block_ends_at_a_fence_as_long_as_its_own_or_longer(size):
     ["```py\r\nx\r\n", "`" * 300 + "\r", "\nDone."],
     ["A" * 255 + "``", "`py\nx\n```\nDone."],
     [" " * 70 + "Words ", "~~~ and more.\nDone."],
+    ["\u3000" * 70 + "Words ", "~~~ and more.\nDone."],
     ["A" * 255 + "`", "``py\nx\n```\nDone."],
 ])
 def test_markdown_code_block_bounds_do_not_depend_on_the_chunks(chunks):
     out = _feed_chunks(TtsMarkdownStripper(), chunks)
     assert out.endswith("Done.") and "x" not in out and "print" not in out, out
+
+
+@pytest.mark.parametrize("text", [
+    "好了。\n1. ~~~py\nx\n```\ny\n~~~\n完了。",
+    "好了。\n代码：```py\nx\ny```\n完了。",
+    "好了。\n> ````md\n```\nx\n```\n````\n跑 ```npm i``` 就行，完了。",
+])
+def test_markdown_a_fresh_stripper_goes_on_where_another_stopped(text):
+    """Wherever it stopped, what it emitted and ``held`` are enough: the same code is left out, the same words spoken."""
+    for cut in range(len(text) - len("完了。") + 1):
+        first, second = TtsMarkdownStripper(), TtsMarkdownStripper()
+        second.feed(first.feed(text[:cut]))
+        second.feed(first.held)
+        rest = [stripper.feed(text[cut:]) + stripper.flush() for stripper in (first, second)]
+        assert rest[0].endswith("完了。") and rest[1].endswith("完了。"), text[:cut]
+        assert all("x" not in out and "y" not in out for out in rest), text[:cut]
 
 
 def test_markdown_code_block_that_never_closes_is_not_spoken():

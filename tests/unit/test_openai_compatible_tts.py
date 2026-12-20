@@ -992,7 +992,10 @@ def test_fallback_skips_complete_replay_after_audio_reached_playback(monkeypatch
     ("Here it is.\n~~~js\nx = 1", "\n~~~\nx = 1", "\ny = 2\n~~~\nRun it."),
     # Between a fence and the end of its line, closing or opening.
     ("Here it is.\n~~~js\nx = 1\n~~~", "\n~~~\n~~~", "\nRun it."),
-    ("Here it is.\n~~~js", "~~~js", "\ny = 2\n~~~\nRun it."),
+    ("Here it is.\n~~~js", "\n~~~js", "\ny = 2\n~~~\nRun it."),
+    # A block that opened after words on its line may end after code on its line.
+    ("Here it is.\nCode: ```js\nx = 1\n", "\n|```\n", "y = 2```\nRun it."),
+    ("Here it is.\nCode: ```js", "\n|```js", "\ny = 2```\nRun it."),
     ("Here it is.\n", "", "Run it."),
     # Held back, but nothing to do with code: it may be part of an aside that is not to be read.
     ("Here it is.\n（=aside **=aside", "", "Run it."),
