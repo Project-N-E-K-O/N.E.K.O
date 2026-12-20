@@ -21,7 +21,7 @@ function tellMasterProfileProblem(message) {
 
 let _masterSaveFailureShown = false;
 
-/** 档案没存上。点保存时，输入框失焦的自动保存会先发一次；两次都没存上只说一遍 */
+/** 档案没存上。弹窗会抢走焦点，正在填的另一格也会跟着存一次；已经在说了就不再叠一个 */
 async function tellMasterSaveFailed(resp) {
     if (_masterSaveFailureShown) return;
     _masterSaveFailureShown = true;
@@ -282,13 +282,16 @@ function attachAutoSaveListener(input, type, catgirlName) {
     if (input.dataset.autoSaveAttached === 'true') return;
     input.dataset.autoSaveAttached = 'true';
     storeOriginalValue(input);
+    // 去点自己这张表单的这几个按钮时不自动保存：取消是不想存，我的档案的保存会自己整份存
+    const ownButtons = type === 'master'
+        ? '.btn.delete, #save-master-btn, #cancel-master-btn'
+        : '.btn.delete, #cancel-button';
     input.addEventListener('blur', function (e) {
         if (!hasInputChanged(input)) return;
-        const relatedTarget = e.relatedTarget;
-        if (relatedTarget && (relatedTarget.closest('.btn.delete') || relatedTarget.closest('#cancel-button, #cancel-master-btn'))) return;
+        if (e.relatedTarget && e.relatedTarget.closest(ownButtons)) return;
         setTimeout(() => {
             const activeEl = document.activeElement;
-            if (activeEl && (activeEl.closest('.btn.delete') || activeEl.closest('#cancel-button, #cancel-master-btn'))) return;
+            if (activeEl && activeEl.closest(ownButtons)) return;
             if (hasInputChanged(input)) {
                 if (type === 'master') {
                     autoSaveMasterField(input);
@@ -314,6 +317,8 @@ async function autoSaveMasterField(input) {
         tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
+    // 等回应的这会儿还能接着填、接着删，所以只把发出去的这一份记成已保存
+    const sentValues = new Map(Array.from(form.querySelectorAll('input, textarea'), inp => [inp, inp.value]));
     // 空对象用于持久化“清空最后一个自定义字段”的自动保存。
     try {
         const resp = await fetch('/api/characters/master', {
@@ -322,12 +327,10 @@ async function autoSaveMasterField(input) {
             body: JSON.stringify(allData)
         });
         if (resp.ok) {
-            storeOriginalValue(input);
+            sentValues.forEach((value, inp) => _inputOriginalValues.set(inp, value));
             loadMyAvatar();
             announceMyAvatarChange();
-            const allInputs = form.querySelectorAll('input, textarea');
-            allInputs.forEach(inp => storeOriginalValue(inp));
-            const stillDirty = Array.from(allInputs).some(inp => hasInputChanged(inp));
+            const stillDirty = Array.from(sentValues.keys()).some(inp => !inp.isConnected || hasInputChanged(inp));
             if (!stillDirty) {
                 const saveBtn = form.querySelector('#save-master-btn');
                 const cancelBtn = form.querySelector('#cancel-master-btn');

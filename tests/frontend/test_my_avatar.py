@@ -385,15 +385,18 @@ def test_the_last_of_several_quick_choices_wins(mock_page: Page, running_server:
 @pytest.mark.frontend
 def test_a_profile_that_could_not_be_saved_says_so_once(mock_page: Page, running_server: str):
     _open_unset(mock_page, running_server)
+    _save_profile(mock_page, 性别="男", 昵称="阿澄")
     saves = []
 
     def refuse(route):
         if route.request.method != "POST":
             return route.continue_()
-        saves.append(route.request.post_data)
-        # The second save fails without any answer, the way a stopped backend does.
+        saves.append(route)
+        # The second save fails without any answer, the way a stopped backend does. The fourth waits for the test.
         if len(saves) == 2:
             return route.abort()
+        if len(saves) == 4:
+            return None
         return route.fulfill(status=503, json={"success": False, "error": "disk full"})
 
     mock_page.route("**/api/characters/master", refuse)
@@ -416,13 +419,68 @@ def test_a_profile_that_could_not_be_saved_says_so_once(mock_page: Page, running
     close()
     assert field.input_value() == "没存上的内容"
 
-    # Clicking save also leaves the field, so two saves go out; both fail and one notice is enough.
+    # Clicking save also leaves the field, yet only the save itself goes out.
     field.focus()
-    with mock_page.expect_response(lambda response: len(saves) == 4 and response.url.endswith("/characters/master")):
-        mock_page.locator("#save-master-btn").click()
+    mock_page.locator("#save-master-btn").click()
     notices.first.wait_for(state="visible")
     mock_page.wait_for_timeout(300)
+    assert len(saves) == 3
     assert notices.count() == 1
+    close()
+
+    # The notice takes the focus from a field still being typed in, which saves that one too.
+    with mock_page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/characters/master")):
+        field.evaluate("node => { node.focus(); node.blur(); }")
+    while len(saves) < 4:
+        mock_page.wait_for_timeout(10)
+    mock_page.locator("#master-form textarea[name='昵称']").fill("也没存上")
+    with mock_page.expect_response(lambda response: len(saves) == 5 and response.url.endswith("/characters/master")):
+        saves[3].fulfill(status=503, json={"success": False, "error": "disk full"})
+    mock_page.wait_for_timeout(300)
+    assert notices.count() == 1
+
+
+@pytest.mark.frontend
+def test_edits_made_while_a_profile_save_is_on_its_way_still_count_as_unsaved(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    _save_profile(mock_page, 性别="男", 昵称="阿澄")
+    held = []
+    mock_page.route("**/api/characters/master", lambda route: held.append(route)
+                    if route.request.method == "POST" else route.continue_())
+    gender = mock_page.locator("#master-form textarea[name='性别']")
+    nickname = mock_page.locator("#master-form textarea[name='昵称']")
+    save_button = mock_page.locator("#save-master-btn")
+
+    def is_save(request) -> bool:
+        return request.method == "POST" and request.url.endswith("/api/characters/master")
+
+    def leave(field) -> None:
+        with mock_page.expect_request(is_save):
+            field.evaluate("node => node.blur()")
+        while not held:
+            mock_page.wait_for_timeout(10)
+
+    def answer() -> None:
+        with mock_page.expect_response(lambda response: is_save(response.request)):
+            held.pop().continue_()
+        mock_page.wait_for_timeout(200)
+
+    gender.fill("女")
+    leave(gender)
+    nickname.fill("小澄")
+    answer()
+    assert save_button.is_visible()
+    leave(nickname)
+    answer()
+    assert save_button.is_hidden()
+    profile = mock_page.evaluate("async () => (await (await fetch('/api/characters')).json())['主人']")
+    assert (profile["性别"], profile["昵称"]) == ("女", "小澄")
+
+    gender.fill("男")
+    leave(gender)
+    mock_page.locator("#master-form .field-row-wrapper:has(textarea[name='昵称']) .btn.delete").click()
+    answer()
+    assert save_button.is_visible()
 
 
 @pytest.mark.frontend
