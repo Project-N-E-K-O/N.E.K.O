@@ -738,6 +738,51 @@ test('an explicit restore can use the matching desktop transition when the reply
   }
 });
 
+for (const change of ['matched', 'legacy', 'ack-first', 'consecutive', 'coalesced', 'gap-matched', 'gap-legacy',
+  'wrong', 'lost-legacy', 'new-draft']) {
+  test(`folded bounds cannot settle an in-flight ball restore (${change})`, async (t) => {
+    const { page, machine, commands, modeRequests, restore, expanded, report } = await dismissedAudioPage(t);
+    page.parts.getMinimizeButton().click();
+    const ballRestore = ballReceipt(modeRequests);
+    // A gap before the bounds update may mean the preload coalesced
+    // snapshots. A legacy page cannot prove that no intervening fold occurred.
+    const seq = change === 'coalesced' || change === 'consecutive' ? 4 : 3;
+    if (change === 'ack-first') {
+      restore.resolve({ accepted: true });
+      await flush();
+    }
+    const bounds = {
+      ...expanded, seq, reason: 'bounds-change', effectiveSurfaceMode: 'minimized',
+      basePresentation: 'minimized', compactPresentation: 'minimized-self-ball',
+    };
+    if (change === 'consecutive') machine.applyAuthoritativeSnapshot({ ...bounds, seq: 3 });
+    machine.applyAuthoritativeSnapshot(bounds);
+    if (change === 'lost-legacy') restore.reject(new Error('not delivered'));
+    else if (change !== 'ack-first') restore.resolve({ accepted: true });
+    await flush();
+    assert.equal(commands.length, 1, 'bounds alone cannot reacquire');
+    if (change === 'new-draft') {
+      report(false, 'idle');
+      report(true, 'recording');
+    }
+    const frame = {
+      ...expanded, seq: seq + (change.startsWith('gap-') ? 3 : 1), reason: 'mode-change',
+      basePresentation: 'expanded', compactPresentation: 'expanded',
+    };
+    if (change === 'wrong') frame.ballRestore = { ...ballRestore, clientSeq: ballRestore.clientSeq + 1 };
+    else if (change.endsWith('matched') || change === 'new-draft') frame.ballRestore = ballRestore;
+    machine.applyAuthoritativeSnapshot(frame);
+    await page.clock.advance(60000);
+    const resumed = ['matched', 'legacy', 'ack-first', 'consecutive', 'gap-matched', 'new-draft'].includes(change);
+    assert.deepEqual(commands.map(c => c.kind), resumed
+      ? ['acquire-lease', 'acquire-lease', 'renew-lease'] : ['acquire-lease']);
+    if (resumed) {
+      assert.equal(commands[1].onlyIfVacant, change === 'new-draft' ? undefined : true);
+      assert.equal(commands[2].leaseId, commands[1].leaseId);
+    }
+  });
+}
+
 test('an unacknowledged click cannot turn unrelated desktop snapshots into a restore', async (t) => {
   for (const change of ['unmarked', 'wrong-window', 'wrong-click', 'gap', 'geometry', 'passive',
     'not-visible', 'uncertain', 'preparing', 'superseded', 'sibling']) {

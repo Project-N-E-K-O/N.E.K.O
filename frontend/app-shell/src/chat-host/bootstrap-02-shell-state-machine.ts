@@ -702,6 +702,12 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         }
         if (pendingAudioRelease && otherAudioOwner(pendingAudioRelease.lease)) pendingAudioRelease = undefined;
         const restore = pendingAudioRestore;
+        // Legacy replies may lack a snapshot. Skip consecutive position updates
+        // while the ball stays folded, but never bridge a missing sequence.
+        if (restore && wasFolded && state.basePresentation === 'minimized'
+            && snapshot.reason === 'bounds-change' && seq === restore.previousSeq + 1) {
+            restore.previousSeq = seq;
+        }
         // Only the requesting renderer receives the desktop click receipt.
         // An unmarked expansion could be a different window or a programmatic open.
         const receipt = snapshot.ballRestore;
@@ -1296,7 +1302,8 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
     function settleAudioRestore(restore: AudioRestore) {
         // A reply without its snapshot must still wait for the actual expansion.
         if (pendingAudioRestore !== restore) return;
-        if (state.lastSnapshotSeq <= restore.previousSeq) {
+        if (state.lastSnapshotSeq <= restore.previousSeq || state.surfaceMode === 'minimized'
+            || (state.compactPresentation === 'restoring' && state.basePresentation === 'minimized')) {
             restore.waitingFor = 'expansion';
             return;
         }
