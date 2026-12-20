@@ -264,6 +264,16 @@ async def test_profile_save_cancelled_during_the_reload_still_announces_the_new_
     assert sent == [""]
 
 
+def test_nothing_is_written_when_the_answer_could_not_be_built(backend, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("profile unreadable")
+
+    monkeypatch.setattr(backend.manager, "load_characters", broken)
+    with pytest.raises(RuntimeError):
+        choose(backend, "cartoon-girl")
+    assert not record_file(backend).exists()
+
+
 def test_saved_choice_is_broadcast_to_chat_pages(backend):
     from utils.chat_avatar_connections import register_chat_avatar_connection, unregister_chat_avatar_connection
 

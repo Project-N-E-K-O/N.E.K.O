@@ -44,6 +44,14 @@ async function loadMyAvatar() {
     }
 }
 
+/** 告诉别的页面重读头像：换了头像，或者档案改了（没选过头像时，默认那张跟着性别走） */
+function announceMyAvatarChange() {
+    if (typeof BroadcastChannel !== 'function') return;
+    const channel = new BroadcastChannel(MY_AVATAR_CHANNEL);
+    channel.postMessage({});
+    channel.close();
+}
+
 function renderMyAvatar() {
     const photo = document.getElementById('master-profile-photo');
     const picker = document.getElementById('master-avatar-picker');
@@ -188,14 +196,12 @@ async function saveMyAvatar(path, options) {
         _myAvatar = body;
         // 写的时候又起了一次读（填完信息马上点头像，自动保存会重读）：那次读到的可能是旧的，作废重读
         if (generation !== _myAvatarReadGeneration) loadMyAvatar();
-        if (typeof BroadcastChannel === 'function') {
-            const channel = new BroadcastChannel(MY_AVATAR_CHANNEL);
-            channel.postMessage({ revision: body.revision });
-            channel.close();
-        }
+        announceMyAvatarChange();
     } catch (error) {
         console.error('保存头像失败:', error);
         failed = true;
+        // 起这次保存时把还没回来的读取作废了，没存上就得重读，不然会停在更早的样子
+        loadMyAvatar();
     }
     _myAvatarBusy = false;
     renderMyAvatar();

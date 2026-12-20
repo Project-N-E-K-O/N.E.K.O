@@ -54,6 +54,17 @@ describe('the user avatar shown in chat', () => {
         expect(updated).toHaveBeenCalledTimes(2);
     });
 
+    it('uses an earlier answer when the read sent after it fails', async () => {
+        const { api, answers, updated, settle } = page();
+        void api().refresh();
+        answers[1]({ success: false }, false);
+        await settle();
+        answers[0]({ url: '/new.webp' });
+        await settle();
+        expect(api().getUrl()).toBe('/new.webp');
+        expect(updated).toHaveBeenCalledTimes(1);
+    });
+
     it('installs once', () => {
         const { host, api } = page();
         const first = api();

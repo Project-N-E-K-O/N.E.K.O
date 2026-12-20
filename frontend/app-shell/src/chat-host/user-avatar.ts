@@ -29,16 +29,20 @@ export function initUserAvatar(targetWindow?: unknown): void {
     const host = (targetWindow || globalThis) as UserAvatarWindow;
     if (host.appUserAvatar) return;
     let url: string | null = null;
-    let generation = 0;
+    let sent = 0;
+    let applied = 0;
 
     async function refresh(): Promise<void> {
-        const request = ++generation;
+        const request = ++sent;
         try {
             const response = await host.fetch!(ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
             const body: unknown = response.ok ? await response.json() : null;
             const next = body && typeof (body as { url?: unknown }).url === 'string' ? (body as { url: string }).url : null;
-            // A failed read keeps the picture already on screen; an older answer never replaces a newer one.
-            if (next === null || request !== generation || next === url) return;
+            // A failed read keeps the picture already on screen and does not void an earlier read that is still
+            // on its way; an older answer never replaces a newer one.
+            if (next === null || request < applied) return;
+            applied = request;
+            if (next === url) return;
             url = next;
             host.dispatchEvent(new host.CustomEvent(USER_AVATAR_UPDATED_EVENT));
         } catch (_) { /* Same as a failed read. */ }

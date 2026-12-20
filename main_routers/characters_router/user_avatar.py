@@ -52,13 +52,15 @@ def _read(config_manager, expected_root):
 
 
 def _commit(config_manager, expected_root, change):
+    # Read before writing: a failure after the write would report a saved choice as lost.
+    gender_kind = _gender_kind(config_manager)
     try:
         with cloudsave_writable_transaction(config_manager, operation="user_avatar"):
             _check_root(config_manager, expected_root)
             record = write_record(chat_avatar_directory(config_manager), **change)
     except OSError as exc:
         raise ChatAvatarError("user_avatar_write_failed", 503) from exc
-    return _payload(record, _gender_kind(config_manager))
+    return _payload(record, gender_kind)
 
 
 async def broadcast_user_avatar_changed(revision: str) -> None:

@@ -244,6 +244,7 @@ async function saveMasterForm() {
         });
         if (resp.ok) {
             showMessage(window.t ? window.t('character.saveMasterSuccess') : '我的档案保存成功', 'success');
+            announceMyAvatarChange();
             await loadMasterProfile();
         } else {
             const reason = (await resp.json().catch(() => null))?.error;
@@ -310,6 +311,7 @@ async function autoSaveMasterField(input) {
         if (resp.ok) {
             storeOriginalValue(input);
             loadMyAvatar();
+            announceMyAvatarChange();
             const allInputs = form.querySelectorAll('input, textarea');
             allInputs.forEach(inp => storeOriginalValue(inp));
             const stillDirty = Array.from(allInputs).some(inp => hasInputChanged(inp));

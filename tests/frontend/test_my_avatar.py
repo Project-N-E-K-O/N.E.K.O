@@ -190,6 +190,45 @@ def test_a_read_that_overlaps_a_choice_never_puts_the_old_avatar_back(mock_page:
 
 
 @pytest.mark.frontend
+def test_profile_changes_reach_the_avatar_here_and_on_other_pages(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    _save_profile(mock_page, 性别="男")
+    _wait_photo(mock_page, "/cartoon-boy.webp")
+    mock_page.evaluate("() => { window.__told = 0; new BroadcastChannel('neko-user-avatar').onmessage = () => { __told += 1; }; }")
+    # Leaving the field saves it, and the default avatar follows the gender.
+    mock_page.locator("#master-form textarea[name='性别']").fill("女")
+    mock_page.locator("#master-profile-header").focus()
+    _wait_photo(mock_page, "/cartoon-girl.webp")
+    mock_page.wait_for_function("() => __told === 1")
+    mock_page.locator("#master-form textarea[name='性别']").fill("男")
+    mock_page.evaluate("() => saveMasterForm()")
+    _wait_photo(mock_page, "/cartoon-boy.webp")
+    mock_page.wait_for_function("() => __told >= 2")
+
+
+@pytest.mark.frontend
+def test_a_refused_choice_does_not_swallow_a_read_that_was_on_its_way(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    _save_profile(mock_page, 性别="男")
+    _wait_photo(mock_page, "/cartoon-boy.webp")
+    mock_page.route("**/api/characters/master/avatar", lambda route: route.fulfill(status=503, json={"success": False})
+                    if route.request.method == "PUT" else route.continue_())
+    # The profile changed and its read is still out when a choice is made and refused.
+    mock_page.evaluate(
+        """async () => {
+            await fetch('/api/characters/master', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ '性别': '女' }) });
+            const read = loadMyAvatar();
+            saveMyAvatar('', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ choice: 'cartoon-boy' }) });
+            await read;
+        }"""
+    )
+    mock_page.locator(".modal-overlay").wait_for(state="visible")
+    _wait_photo(mock_page, "/cartoon-girl.webp")
+
+
+@pytest.mark.frontend
 def test_cancel_unreadable_and_failed_saves_keep_the_current_avatar(mock_page: Page, running_server: str):
     _open_unset(mock_page, running_server)
     mock_page.locator("input[value=cartoon-boy]").check()
