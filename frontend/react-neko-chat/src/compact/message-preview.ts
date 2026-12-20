@@ -1,5 +1,5 @@
-import { extractBlockPreviewParts, hasRichCompanionPreviewBlock } from '../messages/messagePreview';
-import { normalizeCompactCaptionText } from '../chat-store';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, spokenWords } from '../messages/messagePreview';
+import { type CaptionPause, normalizeCompactCaptionText } from '../chat-store';
 import type { ChatMessage } from '../message-schema';
 
 const COMPACT_SPEECH_TURN_MERGE_WINDOW_MS = 12000;
@@ -26,13 +26,15 @@ export type CompactMessagePreview = {
   isAssistant: boolean;
   isGuide: boolean;
   isRichCompanion?: boolean;
+  pauses?: readonly CaptionPause[];
 };
 
 export const normalizeCompactPreviewText = normalizeCompactCaptionText;
 
 function getMessageBlockPreviewText(message: ChatMessage): string {
+  const streaming = message.status === 'streaming';
   if (typeof message.spokenStreamText === 'string') {
-    const spoken = message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
+    const spoken = spokenWords(message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, ''), streaming);
     const companionParts = Array.isArray(message.blocks)
       ? extractBlockPreviewParts(message.blocks, { skipText: true })
           .map((part) => part.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim())
@@ -44,7 +46,7 @@ function getMessageBlockPreviewText(message: ChatMessage): string {
     return '';
   }
 
-  const text = extractBlockPreviewParts(message.blocks, { includeStatusAndLink: true }).join(' ');
+  const text = extractBlockPreviewParts(message.blocks, { includeStatusAndLink: true, streaming }).join(' ');
 
   return normalizeCompactPreviewText(text);
 }

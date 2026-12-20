@@ -1059,6 +1059,7 @@
         "cardPreviewLabel": "[卡片]",
         "copyCode": "复制",
         "codeCopied": "已复制",
+        "writtenInChat": "写在聊天里了",
         "ballBadgeWaitingCount": "{{count}} 件等你回话",
         "ballBadgeFailedCount": "{{count}} 件执行出错",
         "ballBadgeRunningCount": "{{count}} 只使魔进行中",

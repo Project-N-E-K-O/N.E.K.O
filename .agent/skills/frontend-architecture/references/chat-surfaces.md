@@ -45,6 +45,11 @@
 - 这类台词流式播完、状态变成已发送的那一刻，回退返回 `null`，胶囊里的字幕就没了。普通回复有事件来源兜着，不受影响。
 - 没有 `turnId` 的相邻消息会按创建时间窗口合并成一条字幕；`getCompactMessagePreview` 里对 `yui-guide-` 消息单独加了边界，不和相邻消息合并。
 - 新增一种「自己往聊天里推台词」的功能时，先决定字幕走哪条：要和真实回复一样稳定，就带上 `turnId` 并派发 `neko-compact-caption-update`（新用户破冰 `static/tutorial/icebreaker/new-user-icebreaker.js` 是这么做的）。
+- 代码块和表格只在展开的聊天记录里显示。分段只在一处做：`app-chat-text-utils.ts` 的 `splitCaptionParts()`，要拿还带换行的原文去分，并成一行以后就看不出来了。`held: true` 的一截还可能变，那一段话说完之前别拿去显示。
+  - 聊天条：`neko-compact-caption-update` 的 `text` 和 store 的 caption 里已经没有代码、表格。`pauses` 是她要念、但没写出来的地方（表格），露字走到那里停下来等她；代码她不念，没有 `pauses`。
+  - 她头边：同一个事件里的 `parts`，自己决定怎么写。
+  - 毛线球上的气泡、从消息取的预览：`messagePreview.ts` 的 `spokenWords()`。
+  - 自己派发台词、内容是纯文字时，可以不带 `parts` 和 `pauses`。
 
 ## 5. 直接 `host.appendMessage()` 的消息不会自动带 `turnId`
 

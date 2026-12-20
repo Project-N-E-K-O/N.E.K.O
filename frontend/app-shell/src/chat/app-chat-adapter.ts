@@ -9,7 +9,7 @@
  */
 import type {
     AdapterWindow, AppChat, AppendOptions, AssistantTurnPipeline, BeginOptions, BubbleOptions,
-    CaptionEvent, CaptionOptions, CaptionSegment, ChatBlocksPayload, ChatMessage,
+    CaptionEvent, CaptionOptions, CaptionPart, CaptionPause, CaptionSegment, ChatBlocksPayload, ChatMessage,
     CompactCaption, DrainOptions, DrainPromise, DrainResult, DrainWaiter, GameWindowDetail,
     HtmlCard, IngestOptions, LegacyTurnFields, MessageBlock, MessageStatus, MessageTarget,
     MessageUpdateOptions, NoticePart, OutcomeFrame, OutcomeReceipt, PendingOutcome, PowerDetailRef,
@@ -873,8 +873,16 @@ export function init(): void {
         return _state.turnId ? String(_state.turnId) : '';
     }
 
+    // 最近一次的字幕还没定：有一截说不准是不是代码、表格，或者只有代码、表格，还没有话
+    let _undecidedCaption: { segmentId: string; text: string } | null = null;
+    // 只有表格的一段在聊天条里没有字，她念它的工夫记到下一段开头：那一段的话等她念完再露
+    let _unwritten = { table: 0, before: 0 };
+
     function beginCompactCaptionSegment() {
         var turnId = getCurrentAssistantTurnId();
+        if (_state.captionSegmentTurnId === turnId) _settleCaption(false);
+        _undecidedCaption = null;
+        _unwritten = { table: 0, before: _state.captionSegmentTurnId === turnId ? _unwritten.before + _unwritten.table : 0 };
         if (_state.captionSegmentTurnId !== turnId) {
             _state.captionSegmentTurnId = turnId;
             _state.captionSegmentSeq = 0;
@@ -1167,7 +1175,8 @@ export function init(): void {
                 if (!segText) continue;
                 clonedSegments.push({
                     segmentId: seg && seg.segmentId ? String(seg.segmentId) : ('segment-' + i),
-                    text: segText
+                    text: segText,
+                    pauses: seg.pauses
                 });
             }
         }
@@ -1195,7 +1204,7 @@ export function init(): void {
         return out;
     }
 
-    function _recordCaptionSegment(turnId: string, segmentId: string, cleanText: string) {
+    function _recordCaptionSegment(turnId: string, segmentId: string, cleanText: string, pauses: CaptionPause[]) {
         if (_state.captionSegmentsTurnId !== turnId) {
             _state.captionSegmentsTurnId = turnId;
             _state.captionSegments = [];
@@ -1209,35 +1218,82 @@ export function init(): void {
         }
         for (var i = 0; i < _state.captionSegments.length; i += 1) {
             if (_state.captionSegments[i].segmentId === resolvedSegId) {
-                _state.captionSegments[i] = { segmentId: resolvedSegId, text: cleanText };
+                _state.captionSegments[i] = { segmentId: resolvedSegId, text: cleanText, pauses: pauses };
                 return;
             }
         }
-        _state.captionSegments.push({ segmentId: resolvedSegId, text: cleanText });
+        _state.captionSegments.push({ segmentId: resolvedSegId, text: cleanText, pauses: pauses });
     }
 
-    function _cleanCompactCaptionText(text: string) {
-        return String(text || '')
-            .replace(/\[play_music:[^\]]*(\]|$)/g, '')
-            .replace(/\s+/g, ' ')
-            .trim();
+    function _splitCaption(text: string): CaptionPart[] {
+        var said = String(text || '').replace(/\[play_music:[^\]]*(\]|$)/g, '');
+        var split = window.appChatTextUtils && window.appChatTextUtils.splitCaptionParts;
+        return typeof split === 'function' ? split(said) : [{ text: said }];
+    }
+
+    // 聊天条里那一行只留她说的话
+    function _captionLine(parts: CaptionPart[]): { text: string; pauses: CaptionPause[] } {
+        var line = window.appChatTextUtils && window.appChatTextUtils.captionLine;
+        if (typeof line === 'function') return line(parts);
+        return { text: parts.map(function (part) { return part.block ? '' : part.text; }).join('').replace(/\s+/g, ' ').trim(), pauses: [] };
+    }
+
+    function _writtenInChat() {
+        return (window.t && window.t('chat.writtenInChat')) || '';
+    }
+
+    // 长回复说到一半换成念摘要：摘要接在前面的话后面
+    function _endSpokenPrefix(spoken: string) {
+        var endOpenBlock = window.appChatTextUtils && window.appChatTextUtils.endOpenBlock;
+        if (typeof endOpenBlock === 'function') return endOpenBlock(spoken);
+        return spoken && !/\s$/.test(spoken) ? spoken + ' ' : spoken;
+    }
+
+    // 这一段话说完了：还说不准的那一截定下来；到这儿这一轮只有代码、表格，没有一句话的，写一句「写在聊天里了」，免得空着
+    function _settleCaption(ended: boolean) {
+        if (!_undecidedCaption || _undecidedCaption.segmentId !== _state.captionSegmentId) return;
+        emitCompactCaptionUpdate(_undecidedCaption.text, { isEnded: ended, final: true });
     }
 
     function emitCompactCaptionUpdate(text: string, options?: CaptionOptions) {
         var opts = options || {};
-        var cleanText = _cleanCompactCaptionText(text);
         var turnId = _state.turnId ? String(_state.turnId) : '';
         var normalizedTurnId = turnId.trim();
-        if (!normalizedTurnId || !cleanText) return;
+        if (!normalizedTurnId) return;
         if (_revokedGameCaptionTurnIds[normalizedTurnId] === true) return;
         var segmentId = _state.captionSegmentId || '';
-        _recordCaptionSegment(turnId, segmentId, cleanText);
+        var parts = _splitCaption(text);
+        if (opts.final === true) parts.forEach(function (part) { delete part.held; });
+        var line = _captionLine(parts);
+        var cleanText = line.text;
+        var pauses = line.pauses;
+        var hasBlock = parts.some(function (part) { return part.block && !part.held; });
+        var spokeBefore = _state.captionSegmentsTurnId === turnId
+            && _state.captionSegments.some(function (seg) { return seg.segmentId !== segmentId; });
+        if (opts.final === true && opts.isEnded === true && !cleanText && hasBlock && !spokeBefore) {
+            cleanText = _writtenInChat();
+            pauses = pauses.map(function (pause) { return { at: cleanText.length, spoken: pause.spoken }; });
+        }
+        if (cleanText) {
+            if (_unwritten.before > 0) pauses = [{ at: 0, spoken: _unwritten.before }].concat(pauses);
+            _unwritten.table = -_unwritten.before;      // 记上了，再下一段不用再等
+        } else {
+            _unwritten.table = pauses.reduce(function (sum, pause) { return sum + pause.spoken; }, 0);
+            pauses = [];
+        }
+        _undecidedCaption = opts.final !== true && (!cleanText || parts.some(function (part) { return part.held; }))
+            ? { segmentId: segmentId, text: text }
+            : null;
+        // 只来了代码、表格：聊天条没有新的字，她头边还是要说一声
+        if (!cleanText && !hasBlock) return;
+        if (cleanText) _recordCaptionSegment(turnId, segmentId, cleanText, pauses);
         var isEnded = opts.isEnded === true;
         var isTurnEnded = isEnded && opts.isTurnEnded === true;
-        var syncedToStore = _syncCompactCaptionToHost({
+        var syncedToStore = !!cleanText && _syncCompactCaptionToHost({
             turnId: turnId,
             segmentId: segmentId || null,
             text: cleanText,
+            pauses: pauses,
             isEnded: isEnded,
             isTurnEnded: isTurnEnded
         });
@@ -1245,6 +1301,8 @@ export function init(): void {
             turnId: turnId,
             segmentId: segmentId,
             text: cleanText,
+            pauses: pauses,
+            parts: parts,
             __syncedToStore: syncedToStore
         };
         if (opts.replay === true) {
@@ -2167,9 +2225,7 @@ export function init(): void {
                 }
                 _state.spokenSplit = true;
                 var prevSpoken = typeof _state.spokenText === 'string' ? _state.spokenText : '';
-                if (ttsCutover === true && prevSpoken && !/\s$/.test(prevSpoken)) {
-                    prevSpoken += ' ';
-                }
+                if (ttsCutover === true) prevSpoken = _endSpokenPrefix(prevSpoken);
                 _state.spokenText = prevSpoken + normalizeGeminiText(text);
                 var spokenClean = _state.spokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
                 if (spokenClean) {
@@ -2662,6 +2718,7 @@ export function init(): void {
                 _finalizeStreamingBubble(bubblesToFinalize[bi]);
             } catch (_) { /* keep turn-end sealing & cleanup resilient */ }
         }
+        _settleCaption(true);
         _state.endSealed = true;
         _state.turnVersionFresh = false;
         _state.pendingMusicCommand = '';
@@ -2787,6 +2844,7 @@ export function init(): void {
                 _finalizeStreamingBubble(bubblesToFinalize[bi]);
             } catch (_) { /* keep turn-end sealing & cleanup resilient */ }
         }
+        _settleCaption(true);
         _state.endSealed = true;
         _state.turnVersionFresh = false;
         _state.pendingMusicCommand = '';
@@ -2820,6 +2878,7 @@ export function init(): void {
         // queue worker, while preserving queued messages for an unmounted host.
         var startResetEpoch = _state.resetEpoch || 0;
         _suspendedSwitchSnapshot = null;
+        _settleCaption(true);
         _state.endSealed = true;
         _state.turnVersionFresh = false;
         _state.pendingMusicCommand = '';
@@ -3166,7 +3225,7 @@ export function init(): void {
             if (updateLocalSegments && Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0) {
                 _state.captionSegmentsTurnId = targetTurnId;
                 _state.captionSegments = restoredSlice.segments.map(function (seg) {
-                    return { segmentId: seg.segmentId, text: seg.text };
+                    return { segmentId: seg.segmentId, text: seg.text, pauses: seg.pauses };
                 });
             }
             var syncedToStore = _syncCompactCaptionToHost(restoredSlice);
@@ -3179,6 +3238,7 @@ export function init(): void {
                     turnId: restoredSlice.turnId,
                     segmentId: replaySegments[segIdx].segmentId || '',
                     text: replaySegments[segIdx].text,
+                    pauses: replaySegments[segIdx].pauses,
                     __syncedToStore: syncedToStore,
                     __replay: true
                 };
@@ -3192,15 +3252,20 @@ export function init(): void {
             }
             return true;
         }
-        var cleanFallbackText = _cleanCompactCaptionText(fallbackText);
+        var fallbackParts = _splitCaption(fallbackText).map(function (part): CaptionPart {
+            return Object.assign({}, part, { held: false });
+        });
+        var cleanFallbackText = _captionLine(fallbackParts).text
+            || (fallbackEnded && fallbackParts.some(function (part) { return part.block; }) ? _writtenInChat() : '');
         if (!cleanFallbackText) {
             return false;
         }
         if (updateLocalSegments) {
-            emitCompactCaptionUpdate(cleanFallbackText, {
+            emitCompactCaptionUpdate(fallbackText, {
                 isEnded: Boolean(fallbackEnded),
                 isTurnEnded: Boolean(fallbackEnded),
-                replay: true
+                replay: true,
+                final: Boolean(fallbackEnded)
             });
             return true;
         }

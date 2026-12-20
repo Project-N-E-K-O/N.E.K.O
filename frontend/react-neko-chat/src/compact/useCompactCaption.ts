@@ -3,6 +3,7 @@ import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from '.
 import { i18n } from '../i18n';
 import {
   applyChatCaptionUpdate,
+  captionPauses,
   type ChatCaptionSlice,
   type ChatTurnLifecycleSlice,
 } from '../chat-store';
@@ -133,6 +134,7 @@ export function useCompactCaption({
       author: 'Neko',
       text: compactCaptionState.text,
       fullText: compactCaptionState.text,
+      pauses: captionPauses(compactCaptionState.segments),
       isStreaming: !compactCaptionState.isEnded,
       isAssistant: true,
       isGuide: false,
@@ -351,6 +353,7 @@ export function useCompactCaption({
         turnId,
         segmentId: explicitSegmentId || null,
         text,
+        pauses: Array.isArray(detail?.pauses) ? detail.pauses : undefined,
         isEnded,
         isTurnEnded,
       }));

@@ -7,6 +7,7 @@ Coverage:
   deferred split-marker emission, pending cap fallback, flush residue cleanup
 """
 import os
+import re
 import sys
 
 import pytest
@@ -306,6 +307,106 @@ def test_markdown_pending_overflow_force_emit():
     # Trigger overflow fallback, forcing emission without guaranteed complete stripping.
     assert out  # Must produce output.
     assert s._pending == ""  # Pending cleared.
+
+
+LONG_CODE = "\n".join(f"def step_{i}(value):\n    return value * {i} + 1" for i in range(40))
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 4000])
+@pytest.mark.parametrize("opening", ["```python\n", "代码如下：```\n"])
+def test_markdown_code_block_is_not_spoken_however_long(size, opening):
+    """No code is spoken, and the words after the block are, wherever the chunks are cut."""
+    assert len(LONG_CODE) > TtsMarkdownStripper._MAX_PENDING * 4
+    text = f"写好了。\n{opening}{LONG_CODE}\n```\n跑一下试试。再来一段：\n```\n{LONG_CODE}\n```\n完了。"
+    out = _feed_chunks(TtsMarkdownStripper(), [text[i:i + size] for i in range(0, len(text), size)])
+    said = "".join(out.split())
+    assert said == "写好了。" + opening.split("```")[0] + "跑一下试试。再来一段：完了。"
+
+
+def test_markdown_words_after_a_code_block_do_not_wait_for_the_end_of_the_turn():
+    s = TtsMarkdownStripper()
+    for line in f"```js\n{LONG_CODE}\n".splitlines(keepends=True):
+        assert s.feed(line) == ""
+    assert s.feed("```\n").strip() == ""
+    assert s.feed("跑一下试试。") == "跑一下试试。"
+
+
+@pytest.mark.parametrize("size", [1, 2, 5, 4000])
+def test_markdown_code_block_ends_at_a_fence_as_long_as_its_own_or_longer(size):
+    for text, said in [
+        ("好了。\n```py\nx\n``````\n完了。", "好了。完了。"),
+        ("好了。\n````md\n```js\nx\n```\n````\n完了。", "好了。完了。"),
+        ("```a``` 然后\n```js\nx\n```\n和 ```b```。", "a 然后和 b。"),
+        # Three backticks inside the code do not end it; only a line of its own does.
+        ("看：\n```py\ns = \"```\"\nprint(s)\n```\n打印三个反引号。", "看：打印三个反引号。"),
+        ("好了。\n~~~js\nx\n```\ny\n~~~\n完了。", "好了。完了。"),
+        ("好了。\n~~~~\nx\n~~~\ny\n~~~~\n~~删掉~~完了。", "好了。删掉完了。"),
+        ("装这个：\n1. ```sh\n   x\n   ```\n> ```\n> y\n> ```\n完了。", "装这个：完了。"),
+        ("代码：```js\nx```\n完了。", "代码：完了。"),
+        # A fence after a list number is closed by a line of its own as well, also when the number came first.
+        ("好了。\n1. ```sh\nx```\ny\n```\n完了。", "好了。完了。"),
+    ]:
+        out = _feed_chunks(TtsMarkdownStripper(), [text[i:i + size] for i in range(0, len(text), size)])
+        # The marker of a list item may have gone out before its fence arrived.
+        assert re.sub(r"[\s`>]|1\.?", "", out) == said.replace(" ", "")
+
+
+@pytest.mark.parametrize("chunks", [
+    # A list marker that goes out before its fence arrives is still the start of the fence's line.
+    ["1", ". ~~~py\nprint(1)\n~~~\nDone."],
+    ["-", " ~~~py\nx = 1\n~~~\nDone."],
+    # An opening line or a closing fence longer than what may be held back otherwise.
+    ["~~~" + "x" * 300, "\nx = 1\n~~~\nDone."],
+    ["Here: ```" + "x" * 300, "\nx = 1\n```\nDone."],
+    ["```py\n", "`" * 300, "\nDone."],
+    ["```py\n", "x" * 300 + "```", "\ny\n```\nDone."],
+    ["```py\r\nx\r\n", "`" * 300 + "\r", "\nDone."],
+    ["```py\nx\n", "\u3000" * 300 + "```\u00a0", "\nDone."],
+    ["A" * 255 + "``", "`py\nx\n```\nDone."],
+    [" " * 70 + "Words ", "~~~ and more.\nDone."],
+    ["\u3000" * 70 + "Words ", "~~~ and more.\nDone."],
+    ["A" * 255 + "`", "``py\nx\n```\nDone."],
+])
+def test_markdown_code_block_bounds_do_not_depend_on_the_chunks(chunks):
+    out = _feed_chunks(TtsMarkdownStripper(), chunks)
+    assert out.endswith("Done.") and "x" not in out and "print" not in out, out
+
+
+@pytest.mark.parametrize("text", [
+    "好了。\n1. ~~~py\nx\n```\ny\n~~~\n完了。",
+    "好了。\n代码：```py\nx\ny```\n完了。",
+    "好了。\n> ````md\n```\nx\n```\n````\n跑 ```npm i``` 就行，完了。",
+])
+def test_markdown_a_fresh_stripper_goes_on_where_another_stopped(text):
+    """Wherever it stopped, what it emitted and ``held`` are enough: the same code is left out, the same words spoken."""
+    for cut in range(len(text) - len("完了。") + 1):
+        first, second = TtsMarkdownStripper(), TtsMarkdownStripper()
+        second.feed(first.feed(text[:cut]))
+        second.feed(first.held)
+        rest = [stripper.feed(text[cut:]) + stripper.flush() for stripper in (first, second)]
+        assert rest[0].endswith("完了。") and rest[1].endswith("完了。"), text[:cut]
+        assert all("x" not in out and "y" not in out for out in rest), text[:cut]
+
+
+def test_markdown_held_fence_does_not_repeat_the_list_number_that_went_out_before_it():
+    s = TtsMarkdownStripper()
+    assert s.feed("好了。\n1") == "好了。\n1"
+    assert s.feed(". ~~~py") == ""
+    assert s.held == "\n~~~py"
+
+
+def test_markdown_code_block_that_never_closes_is_not_spoken():
+    s = TtsMarkdownStripper()
+    assert _feed_chunks(s, ["写好了。\n```js\n", "const a = 1;"]).strip() == "写好了。"
+    # The next turn starts outside the block.
+    assert s.feed("你好。") == "你好。"
+    s.feed("```js\nconst a = 1;")
+    s.reset()
+    assert s.feed("你好。") == "你好。"
+
+
+def test_markdown_fence_inside_a_line_is_still_spoken():
+    assert _feed_chunks(TtsMarkdownStripper(), ["跑 ```npm", " i``` 就行"]) == "跑 npm i 就行"
 
 
 def test_markdown_chained_with_bracket_link_intact():

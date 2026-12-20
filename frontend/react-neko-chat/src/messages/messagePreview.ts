@@ -46,16 +46,47 @@ export function formatTaskOutcomePreviewText(
   return [block.title.trim(), firstHighlight || statusLabel].filter(Boolean).join(' · ');
 }
 
+type CaptionPart = { held?: boolean } & (
+  | { text: string; block?: undefined }
+  | { block: 'code' | 'table' }
+);
+
+function splitCaptionParts(text: string): CaptionPart[] {
+  const split = (window as Window & {
+    appChatTextUtils?: { splitCaptionParts?: (text: string) => CaptionPart[] };
+  }).appChatTextUtils?.splitCaptionParts;
+  return typeof split === 'function' ? split(text) : [{ text }];
+}
+
+/**
+ * What is left of a reply for the chat bar and the yarn ball: her words. Code blocks and tables are for the
+ * open chat. While it is still arriving, the end that may yet turn into either is left out as well (`held`, see
+ * splitCaptionParts in app-chat-text-utils.ts).
+ */
+export function spokenWords(text: string, streaming = false): string {
+  return splitCaptionParts(text)
+    .filter((part) => !streaming || !part.held)
+    .map((part) => (part.block ? '\n\n' : part.text)).join('').replace(/\n\s*\n/g, '\n\n').trim();
+}
+
+/** Whether spokenWords leaves a code block or a table out of this message. */
+export function leavesBlocksOut(message: ChatMessage): boolean {
+  const texts = typeof message.spokenStreamText === 'string'
+    ? [message.spokenStreamText]
+    : message.blocks.flatMap((block) => (block.type === 'text' ? [block.text] : []));
+  return texts.some((text) => splitCaptionParts(text).some((part) => part.block));
+}
+
 export function extractBlockPreviewParts(
   blocks: MessageBlock[],
-  options: { includeStatusAndLink?: boolean; skipText?: boolean } = {},
+  options: { includeStatusAndLink?: boolean; skipText?: boolean; streaming?: boolean } = {},
 ): string[] {
   const includeStatusAndLink = options.includeStatusAndLink === true;
   const skipText = options.skipText === true;
   return blocks.flatMap((block) => {
     switch (block.type) {
       case 'text':
-        return skipText ? [] : [block.text];
+        return skipText ? [] : [spokenWords(block.text, options.streaming)];
       case 'status':
         return includeStatusAndLink ? [block.text] : [];
       case 'link':
