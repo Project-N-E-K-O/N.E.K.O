@@ -50,6 +50,7 @@ _get_init_one_catgirl: Callable[[], Callable[..., Awaitable[Any]]] | None = None
 _conversation_busy: Callable[[Any], bool] | None = None
 _rename_character: Callable[..., Awaitable[Any]] | None = None
 _delete_character: Callable[..., Awaitable[Any]] | None = None
+_on_character_deleted: Callable[..., Awaitable[Any]] | None = None
 _mark_persona_runtime_unsynced: Callable[[str], Any] | None = None
 _clear_persona_runtime_unsynced: Callable[[str, Any], None] | None = None
 _resolve_model_file: Callable[..., Any] | None = None
@@ -125,6 +126,12 @@ def install_delete_transaction(*, delete_character) -> None:
     _delete_character = _callable(delete_character, "delete_character")
 
 
+def install_local_character_deleted(*, on_character_deleted) -> None:
+    """Installed by chat sync runtime so committed local deletes tombstone bindings."""
+    global _on_character_deleted
+    _on_character_deleted = _callable(on_character_deleted, "on_character_deleted")
+
+
 def install_persona_runtime_unsynced_marker(
     *, mark_persona_runtime_unsynced, clear_persona_runtime_unsynced=None
 ) -> None:
@@ -183,6 +190,18 @@ def rename_character(old_name: str, new_name: str, *, sync_commit=None) -> Await
 def delete_character(uid: str, before_delete) -> Awaitable[bool]:
     """Resolve the immutable identity and guard immediately before local cleanup."""
     return _installed(_delete_character, "delete_character")(uid, before_delete)
+
+
+def has_local_character_deleted_hook() -> bool:
+    """Whether the chat sync runtime has installed its local-deletion observer."""
+    return _on_character_deleted is not None
+
+
+async def on_character_deleted(config_manager: Any, uid: str) -> bool:
+    """Notify chat sync that a local character deletion has committed; no-op if uninstalled."""
+    if _on_character_deleted is None:
+        return False
+    return bool(await _on_character_deleted(config_manager, uid))
 
 
 def mark_persona_runtime_unsynced(name: str) -> Any:
