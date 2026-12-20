@@ -7774,3 +7774,168 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_prompts_for_a_current_character_receipt_that_names_its_session_character():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _DEFAULT_PATH_PENDING_RECEIPT_WITH_SESSION_CHARACTER_SCENARIO)
+
+
+_CAST_FOREIGN_PENDING_RECEIPT_SURVIVES_INCONCLUSIVE_RECHECK_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  async function settle() {
+    for (let i = 0; i < 12; i += 1) await tick();
+  }
+  async function respondWith(pattern, status, data) {
+    for (let i = 0; i < 8 && !requests.some(request => pattern.test(request.url)); i += 1) await tick();
+    const index = requests.findIndex(request => pattern.test(request.url));
+    assert.ok(index >= 0, '应当发出请求 ' + pattern);
+    const [request] = requests.splice(index, 1);
+    request.resolve({ status: status, ok: status < 400, json: async () => data });
+    await tick(); await tick(); await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  const stories = [{ story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} }];
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_c' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_c', name: '别的猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: stories });
+  await respond(/\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: stories });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  const foreignReceipt = () => ({
+    story_id: 'story_a', session_id: 'session_b', revision: 6,
+    end_receipt_id: 'receipt_b', archive_status: 'pending', archive_request_id: 'archive_b',
+    character_id: 'cast_b',
+  });
+  api.state.pendingEnd = foreignReceipt();
+  api.state.session = null;
+
+  // 按回执自己的角色回读时，服务端可能因为选角已切走而返回冲突，或因内部错误返回 5xx：
+  // 这两种都只说明「现在读不到」，不能当成回执已结算而清掉本地候选。
+  const first = api.selectStory('story_a', true);
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await respondWith(/\/session\/active\?story_id=story_a&character_id=cast_b$/, 409, {
+    ok: false, reason: 'numeric_cast_character_mismatch',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await first;
+  await settle();
+  assert.ok(api.state.pendingEnd, '409 回读失败不得清掉别的角色的待处理回执');
+  assert.equal(api.state.pendingEnd.end_receipt_id, 'receipt_b', '冲突响应后保留的必须是原来那份回执');
+  assert.equal(api.state.pendingEnd.character_id, 'cast_b', '回执仍归属结束它那场演绎的角色');
+
+  api.state.castCharacterId = 'cast_c';
+  const second = api.selectStory('story_a', true);
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await respondWith(/\/session\/active\?story_id=story_a&character_id=cast_b$/, 503, { ok: false, reason: 'numeric_session_unavailable' });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await second;
+  await settle();
+  assert.ok(api.state.pendingEnd, '5xx 回读失败不得清掉别的角色的待处理回执');
+  assert.equal(api.state.pendingEnd.end_receipt_id, 'receipt_b', '服务端错误后保留的必须是原来那份回执');
+  assert.doesNotMatch(
+    element('#theater-modal-confirm').textContent, /记下本次演绎/, '页面绑定 C 时不得按 B 的回执弹出保存/跳过',
+  );
+
+  // 服务端恢复后，回到 B 仍能按这份本地回执弹出询问。
+  api.state.castCharacterId = 'cast_b';
+  const reloaded = api.loadStories('story_a');
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: stories });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_b', character_id: 'cast_b', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_b',
+    archive_status: 'pending',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await reloaded;
+  await settle();
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/, '服务端恢复后仍要询问是否写入记忆');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_keeps_a_foreign_cast_pending_receipt_when_its_recheck_is_inconclusive():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_FOREIGN_PENDING_RECEIPT_SURVIVES_INCONCLUSIVE_RECHECK_SCENARIO)
+
+
+_CAST_POST_END_NOTICE_CARRIES_ITS_OWN_CHARACTER_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  async function settle() {
+    for (let i = 0; i < 14; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  const stories = [{ story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} }];
+  // 前提：本页绑定 C 且没有会话（例如刚关掉选角或选了「跟随当前角色」）。
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_c' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_c', name: '别的猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: stories });
+  await respond(/\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: stories });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  assert.equal(api.state.session, null, '场景前提：本页没有会话可以推断角色');
+  // 本体结束 B 的演绎后经真实入口发来的通知：回执自带这一场的角色。
+  window.dispatchEvent({
+    type: 'message',
+    origin: window.location.origin,
+    data: {
+      action: 'theater:post-end', schema: 'neko.theater.interpage.v1', message_id: 'msg_post_end',
+      story_id: 'story_a', session_id: 'session_b', revision: 6,
+      end_receipt_id: 'receipt_b', archive_request_id: 'archive_b', character_id: 'cast_b',
+    },
+  });
+  await settle();
+  assert.ok(api.state.pendingEnd, '结束通知必须落到待处理回执上');
+  assert.equal(api.state.pendingEnd.character_id, 'cast_b', '回执的身份必须来自通知自己，而不是本页绑定的角色');
+  assert.equal(api.state.pendingEnd.candidate, true, '结束通知建立的是候选回执');
+  // 通知到达后本页会按 C 读一次进度，再按回执自己的角色回读；两次都不能把候选当成 C 的。
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_b', character_id: 'cast_b', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_b',
+    archive_status: 'pending',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await settle();
+  assert.equal(api.state.pendingEnd && api.state.pendingEnd.end_receipt_id, 'receipt_b', '回执仍待处理');
+  assert.doesNotMatch(
+    element('#theater-modal-confirm').textContent, /记下本次演绎/, '页面绑定 C 时不得按 B 的回执弹出保存/跳过',
+  );
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_takes_the_post_end_notice_character_and_not_the_page_cast():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_POST_END_NOTICE_CARRIES_ITS_OWN_CHARACTER_SCENARIO)

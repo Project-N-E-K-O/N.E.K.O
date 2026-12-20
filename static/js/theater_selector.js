@@ -1217,7 +1217,10 @@
             return 'keep';
         }
         if (expectedCharacterEpoch !== characterEpoch || state.storyId !== expectedStoryId) return 'keep';
-        if (active._status === 404 || !active.session) return null;
+        // 404 或明确「没有会话」才算结算；选角关闭/不可登台（409）或服务端 5xx 只是读不到这个角色，
+        // 不能拿它清掉别的角色的本地回执。
+        if (active._status === 404) return null;
+        if (!active.session) return active.ok === true ? null : 'keep';
         var reverified = pendingReceiptFromActive(active, expectedStoryId, receipt.archive_request_id);
         if (!reverified) return null;
         reverified.character_id = own;

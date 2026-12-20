@@ -6268,6 +6268,90 @@ def test_numeric_successor_receipt_publishes_a_staged_written_version_after_poin
     assert store._read(public_path)["revision"] == 2
 
 
+def test_numeric_successor_receipt_restores_the_watermark_before_consuming_the_staged_copy(tmp_path, monkeypatch):
+    """If writing the successor receipt fails, the retry must not re-archive the version just published."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_successor_write_failure",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_successor_write_failure",
+            session_id="successor_write_failure_session",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": "2026-12-20T00:00:00+00:00",
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "第%d幕内容" % index}]},
+                }
+                for index in range(1, revision + 1)
+            ),
+        )
+
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="第一版", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    store.commit_staged_public_archive(first)
+
+    second = store.create_or_get(session(2))
+    store.stage_public_archive(receipt=second, title="第二版", session=session(2), ending=None)
+    second = store.update(second, status="written")
+    # The publication failed and the pointer was lost on its own.
+    next(store.root.glob("session-*.json")).unlink()
+
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    original_write = NumericV2ArchiveStore._write
+    state = {"published": 0, "armed": False, "failed": False}
+
+    def counting_commit(self, receipt, **kwargs):
+        result = original_commit(self, receipt, **kwargs)
+        if state["armed"]:
+            state["published"] += 1
+        return result
+
+    def failing_write(path, value):
+        payload = value if isinstance(value, dict) else {}
+        if (
+            state["armed"] and state["published"] and not state["failed"]
+            and "archive_from_revision" in payload
+        ):
+            # The staged copy is already published; only the successor receipt cannot be written.
+            state["failed"] = True
+            raise OSError("disk full")
+        return original_write(path, value)
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", counting_commit)
+    monkeypatch.setattr(NumericV2ArchiveStore, "_write", staticmethod(failing_write))
+
+    state["armed"] = True
+    with pytest.raises(OSError):
+        store.create_or_get(session(3))
+
+    # The recovered watermark is durable before the staged copy is consumed: the retry starts after it.
+    pointer = store._read(store._session_path("successor_write_failure_session"))
+    assert pointer["archived_through_revision"] == 2
+    state["armed"] = False
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", original_commit)
+    monkeypatch.setattr(NumericV2ArchiveStore, "_write", staticmethod(original_write))
+
+    third = store.create_or_get(session(3))
+
+    assert third["archive_from_revision"] == 3
+    assert third["include_opening"] is False
+    # The staged copy really was consumed by the failed attempt, so only the watermark protects it.
+    assert store.has_staged_public_archive(str(second["receipt_id"])) is False
+    published = store._read(store._public_archive_path("successor_write_failure_session"))
+    assert published["revision"] == 2
+
+
 def test_numeric_receipt_gc_keeps_a_staged_written_version_newer_than_the_public_archive(
     tmp_path, monkeypatch,
 ):

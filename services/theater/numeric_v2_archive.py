@@ -781,6 +781,10 @@ class NumericV2ArchiveStore:
                         receipt["character_id"],
                     ):
                         try:
+                            # Persist the recovered watermark through the old receipt before its staged copy is
+                            # consumed: if writing the successor fails, the retry must not declare the range that
+                            # this publication just put into memory again.
+                            self._restore_session_pointer(unpublished)
                             commit_result = self.commit_staged_public_archive(unpublished)
                         except (NumericV2ArchiveError, OSError):
                             # Handing the pointer to the successor would strand this confirmed

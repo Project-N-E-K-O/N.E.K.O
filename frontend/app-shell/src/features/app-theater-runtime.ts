@@ -8,7 +8,11 @@ type CompactState = 'input' | 'default';
 type Draft = { id: string; text: string };
 type SessionIds = { story_id: string; session_id: string };
 type Pointer = SessionIds & { chat_surface_mode?: ChatSurfaceMode };
-type Receipt = SessionIds & { revision: number; end_receipt_id: string; archive_request_id: string };
+type Receipt = SessionIds & {
+    revision: number; end_receipt_id: string; archive_request_id: string;
+    // 这场演绎自己的角色：选剧页按它核对回执，而不是按页面当前的选角。
+    character_id?: string;
+};
 type TokenUsage = {
     input_tokens: number;
     output_tokens: number;
@@ -41,6 +45,7 @@ interface Session {
     revision: number;
     lifecycle_revision?: number;
     status: string;
+    character_id?: string;
     ended_reason?: string;
     opening_performance?: PerformanceRecord;
     performance_history?: PerformanceRecord[];
@@ -2464,7 +2469,8 @@ export function init(): void {
                 var endedReceipt = refreshed.end_receipt_id ? {
                     story_id: state.storyId, session_id: state.sessionId,
                     revision: refreshed.end_receipt_revision != null ? refreshed.end_receipt_revision : state.revision,
-                    end_receipt_id: refreshed.end_receipt_id, archive_request_id: refreshed.archive_request_id || ''
+                    end_receipt_id: refreshed.end_receipt_id, archive_request_id: refreshed.archive_request_id || '',
+                    character_id: String((refreshed.session && refreshed.session.character_id) || '')
                 } : state.pendingEnd;
                 endSelectorElsewhere = selectorElsewhere;
                 return returnToSelector(endedReceipt, 'user-ended', preparedSelector);
@@ -2501,7 +2507,9 @@ export function init(): void {
             session_id: state.sessionId,
             revision: result.end_receipt_revision != null ? result.end_receipt_revision : result.session.revision,
             end_receipt_id: result.end_receipt_id,
-            archive_request_id: result.archive_request_id || ''
+            archive_request_id: result.archive_request_id || '',
+            // 选剧页可能已经绑定别的角色：回执必须自己带着这一场的角色，交接后才能按它核对。
+            character_id: String((result.session && result.session.character_id) || '')
         };
         state.revision = result.session.revision;
         endSelectorElsewhere = selectorElsewhere;
@@ -2536,7 +2544,8 @@ export function init(): void {
                 session_id: state.sessionId,
                 revision: snapshot.end_receipt_revision != null ? snapshot.end_receipt_revision : state.revision,
                 end_receipt_id: snapshot.end_receipt_id,
-                archive_request_id: snapshot.archive_request_id || ''
+                archive_request_id: snapshot.archive_request_id || '',
+                character_id: String((snapshot.session && snapshot.session.character_id) || '')
             };
             state.active = true; state.phase = state.sessionStatus === 'ended' ? 'ended' : 'awaiting_player'; state.history = buildCommittedHistory(snapshot);
             // 刷新前记录的进入前形态优先；宿主此刻的形态可能已是剧场覆盖出的 compact。
