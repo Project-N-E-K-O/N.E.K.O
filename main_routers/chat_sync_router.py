@@ -293,6 +293,8 @@ async def import_cloud_profile(character_uid: str, body: ProfileImportRequest, r
         return await runtime.profiles.import_role(character_uid, body.revision, body.profileHash)
     except ValueError as exc:
         raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
 
 
 @router.post("/characters/{character_uid}/profile/approve")

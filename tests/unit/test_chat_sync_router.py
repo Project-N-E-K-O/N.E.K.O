@@ -235,6 +235,11 @@ def test_cloud_discovery_preview_and_explicit_import_do_not_require_existing_loc
     result = client.post(f"/api/chat-sync/cloud/characters/{cloud_uid}/import", json={"revision": 1, "profileHash": "d" * 64})
     assert result.status_code == 200
     runtime.profiles.import_role.assert_awaited_once_with(cloud_uid, 1, "d" * 64)
+    runtime.profiles.import_role.side_effect = OSError("locked snapshot")
+    unavailable = client.post(f"/api/chat-sync/cloud/characters/{cloud_uid}/import",
+                              json={"revision": 1, "profileHash": "d" * 64})
+    assert unavailable.status_code == 503
+    assert unavailable.json() == {"detail": "chat_sync_unavailable"}
     assert client.post(f"/api/chat-sync/cloud/characters/{cloud_uid}/import", json={
         "revision": 1, "profileHash": "d" * 64, "profile": {}}).status_code == 422
 

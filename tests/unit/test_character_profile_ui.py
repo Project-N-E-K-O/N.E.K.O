@@ -472,6 +472,27 @@ def test_late_resolve_receipt_never_closes_a_new_dialog():
     """)
 
 
+def test_reimport_removes_deleted_hint_only_after_success():
+    run_script(r"""
+        (async()=>{
+            let retry=false;
+            response=path=>{
+                if(path.endsWith('/characters'))return {characters:[{characterSyncId:uid,displayName:'Role',locallyDeleted:true}]};
+                if(path.endsWith('/profile'))return {profile,revision:3,profileHash:'e'.repeat(64)};
+                if(!retry)throw new Error('failed');
+                return {displayName:'Role',existing:false};
+            };
+            await window.nekoCharacterProfileSync.cloudImport();const panel=body.children[0];
+            await button(panel,'chatSync.cloudRoleLocallyDeleted').events.click();
+            const hint=()=>flatten(panel).some(n=>n.textContent==='chatSync.cloudLocallyDeletedHint');
+            const create=button(panel,'chatSync.cloudCreate');
+            await create.events.click();assert(hint());
+            retry=true;await create.events.click();assert(!hint());assert(button(panel,'Role'));
+            assert(flatten(panel).find(n=>n.dataset.cloudAction==='delete').disabled);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
 def test_cloud_role_is_not_created_by_listing_or_preview():
     run_script(r"""
         (async()=>{

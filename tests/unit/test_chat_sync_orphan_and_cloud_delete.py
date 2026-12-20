@@ -76,7 +76,7 @@ class CloudDeleteService(ProfileService):
 
 
 @pytest.mark.asyncio
-async def test_orphan_tombstone_stops_30s_polling_and_checks_only_at_low_frequency(tmp_path, config):
+async def test_orphan_tombstone_stops_30s_polling_and_checks_only_at_low_frequency(tmp_path, config, monkeypatch):
     """A locally deleted role stops polling every 30s and only rechecks after the 6h interval."""
     runtime, service, _session = setup_runtime(tmp_path, CloudDeleteService())
     runtime.profiles.adapter = DesktopProfileAdapter(config)
@@ -99,7 +99,12 @@ async def test_orphan_tombstone_stops_30s_polling_and_checks_only_at_low_frequen
 
         # Repeated ticks at 30s and just under 6h must make zero additional profile requests.
         runtime.test_clock[0] += 30_000
-        await runtime.reconcile_deleted_characters()
+        def broken_import_read(domain):
+            raise sqlite3.OperationalError("temporary profile read error")
+
+        with monkeypatch.context() as m:
+            m.setattr(runtime.profiles.store, "unfinished_import", broken_import_read)
+            await runtime.reconcile_deleted_characters()
         runtime.test_clock[0] += ORPHAN_RETIREMENT_INTERVAL_MS - 30_001
         await runtime.reconcile_deleted_characters()
         profile_gets = [r for r in service.requests if r.method == "GET" and r.url.path.endswith("/profile")]
@@ -542,6 +547,7 @@ async def test_410_retirement_clears_stale_cloud_deletion_intent_and_queue_failu
 
         # Plant a stale cloud deletion intent, then let 410 retirement purge everything including sync_cloud_deletions.
         runtime.state.get_or_create_cloud_deletion(OWNER, UID)
+        other_intent = runtime.state.get_or_create_cloud_deletion(OTHER_OWNER, UID)
         monkeypatch.setattr(crud, "get_config_manager", lambda: config)
         monkeypatch.setattr(crud, "character_config_mutation_lock", asyncio.Lock())
         monkeypatch.setattr(
@@ -552,7 +558,8 @@ async def test_410_retirement_clears_stale_cloud_deletion_intent_and_queue_failu
         await runtime.reconcile_deleted_characters()
         assert runtime.state.binding(UID) is None
         with closing(runtime.state._connect()) as conn:
-            assert conn.execute("SELECT count(*) FROM sync_cloud_deletions WHERE character_uid=?", (UID,)).fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM sync_cloud_deletions WHERE character_uid=?", (UID,)).fetchone()[0] == 1
+        assert runtime.state.get_or_create_cloud_deletion(OTHER_OWNER, UID) == other_intent
     finally:
         await runtime.close()
 
@@ -626,6 +633,7 @@ async def test_tombstone_clears_recent_and_long_term_memory_pending_and_purge_fo
         # If forget(uid) fails during _purge_cloud_deleted_character, sync_bindings and sync_cloud_deletions remain intact
         # AND the writer is not quarantined, so a subsequent retry succeeds cleanly.
         intent = runtime.state.get_or_create_cloud_deletion(OWNER, UID)
+        runtime.state.mark_cloud_deleted(OWNER, UID, intent["operation_id"])
         _, fingerprint = await runtime._session()
         epoch = runtime.writer.epoch()
         fail_forget["flag"] = True
@@ -646,7 +654,8 @@ async def test_tombstone_clears_recent_and_long_term_memory_pending_and_purge_fo
 
 
 @pytest.mark.asyncio
-async def test_local_delete_preserves_chat_deletions_and_clears_stale_profile_import(tmp_path, config):
+@pytest.mark.parametrize("recovery", ["immediate", "migration", "poll"])
+async def test_local_delete_preserves_chat_deletions_and_clears_stale_profile_import(tmp_path, config, monkeypatch, recovery):
     """Explicit local delete preserves unsent chat_deletions until cloud purge and clears obsolete profile_imports."""
     service = CloudDeleteService()
     runtime, _, _ = setup_runtime(tmp_path, service)
@@ -668,8 +677,37 @@ async def test_local_delete_preserves_chat_deletions_and_clears_stale_profile_im
         assert runtime.profiles.store.unfinished_import(DOMAIN.key()) is not None
 
         # Explicit local delete tombstones the binding, preserves chat_deletions, and clears profile_imports.
+        binding_id = runtime.state.binding(UID)["binding_id"]
+        runtime.profiles.store.queue_default_version(binding_id, "stale")
         config.data["猫娘"].pop("Synthetic")
-        assert await runtime.on_character_deleted(UID) is True
+        if recovery == "immediate":
+            assert await runtime.on_character_deleted(UID) is True
+        else:
+            def unavailable(*args, **kwargs):
+                raise sqlite3.OperationalError("queue temporarily unavailable")
+
+            with monkeypatch.context() as m:
+                m.setattr(runtime, "_clear_local_delete_queues_locked", unavailable)
+                with pytest.raises(sqlite3.OperationalError):
+                    await runtime.on_character_deleted(UID)
+            assert runtime.profiles.store.unfinished_import(DOMAIN.key()) is not None
+            # The pre-migration desktop UPDATE cannot reactivate a partially cleaned binding.
+            with closing(runtime.state._connect()) as conn, conn:
+                assert conn.execute("UPDATE sync_bindings SET enabled=1 WHERE character_uid=?", (UID,)).rowcount == 0
+            service.requests.clear()
+            with pytest.raises(ValueError, match="chat_sync_binding_changed"):
+                await runtime.enable(UID, "Synthetic")
+            assert not any(r.method in {"PUT", "POST"} for r in service.requests)
+            if recovery == "migration":
+                assert await runtime.migrate_orphan_bindings() == 1
+            else:
+                await runtime.reconcile_deleted_characters()
+        assert runtime.state.binding(UID)["local_deleted_at"] is not None
+        from services.chat_sync.runtime import queue_default_prompt_version
+        config.app_docs_dir = tmp_path
+        monkeypatch.setattr("services.chat_sync.runtime.get_desktop_chat_sync_runtime", AsyncMock(return_value=runtime))
+        await queue_default_prompt_version(config, UID, "delayed")
+        assert runtime.profiles.store.pending_default_version(binding_id) is None
         assert runtime.profiles.store.unfinished_import(DOMAIN.key()) is None
         with closing(store_connection(directory / "originals.sqlite3")) as conn:
             assert conn.execute("SELECT count(*) FROM chat_deletions WHERE domain=?", (DOMAIN.key(),)).fetchone()[0] == 1
@@ -716,6 +754,67 @@ async def test_unexpected_runtime_error_and_non_authoritative_disk_config_fail_c
 
         with pytest.raises(ValueError, match="character_config_not_authoritative"):
             await aload_authoritative_characters(LegacyDiskConfig())
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_confirmed_unbound_delete_resumes_only_local_cleanup_for_matching_owner(tmp_path, config):
+    runtime, service, session = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        confirmed = runtime.state.get_or_create_cloud_deletion(OWNER, UID)
+        pending = runtime.state.get_or_create_cloud_deletion(OWNER, "e" * 32)
+        runtime.state.mark_cloud_deleted(OWNER, UID, confirmed["operation_id"])
+        # Neither a live local character nor an unrelated login permits purging.
+        await runtime.reconcile_deleted_characters()
+        assert runtime.state.confirmed_cloud_deletions()
+        config.data["猫娘"].pop("Synthetic")
+        service.owner = OTHER_OWNER
+        session["snapshot"]["access_token"] = "other-owner-token"
+        await runtime.reconcile_deleted_characters()
+        assert runtime.state.confirmed_cloud_deletions()
+        service.owner = OWNER
+        session["snapshot"]["access_token"] = "owner-token"
+        runtime.profiles.store.import_intent(DOMAIN.key(), {"revision": 1})
+        await runtime.reconcile_deleted_characters()
+        assert runtime.state.confirmed_cloud_deletions()
+        runtime.profiles.store.complete_import(DOMAIN.key())
+        await runtime.scheduler_tick()
+        await runtime._flights["retirement"]
+        assert not runtime.state.confirmed_cloud_deletions()
+        assert runtime.state.get_or_create_cloud_deletion(OWNER, "e" * 32) == pending
+        assert not any(r.method == "DELETE" for r in service.requests)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_unbound_intent_recovery_requires_authoritative_missing_uid(tmp_path, config, monkeypatch):
+    runtime, _, _ = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        runtime.state.save_choice(UID, True)
+        runtime.state.queue_new_role(UID, {"requestId": "req-1"})
+        await runtime.migrate_orphan_bindings()
+        assert runtime.state.choices()[UID]
+        config.data["猫娘"].pop("Synthetic")
+        with monkeypatch.context() as m:
+            def fail_read(uid):
+                raise sqlite3.OperationalError("temporary read error")
+
+            m.setattr(runtime.state, "binding", fail_read)
+            with pytest.raises(sqlite3.OperationalError):
+                await runtime.on_character_deleted(UID)
+            m.setattr(runtime, "_local_character_uids", AsyncMock(return_value=None))
+            await runtime.migrate_orphan_bindings()
+            assert runtime.state.new_role(UID) is not None
+            assert runtime.state.choices()[UID]
+        await runtime.scheduler_tick()
+        assert UID not in runtime.state.choices()
+        assert runtime.state.new_role(UID) is None
     finally:
         await runtime.close()
 
@@ -830,7 +929,8 @@ async def test_sync_choice_waits_for_character_mutation_lock_and_rejects_after_d
 
 
 @pytest.mark.asyncio
-async def test_mismatched_account_does_not_consume_tombstone_six_hour_budget(tmp_path, config):
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_mismatched_account_does_not_consume_tombstone_six_hour_budget(tmp_path, config, timeout):
     """Logging into account B does not block account A's first tombstone retirement check."""
     service = CloudDeleteService()
     runtime, _, session = setup_runtime(tmp_path, service)
@@ -847,7 +947,14 @@ async def test_mismatched_account_does_not_consume_tombstone_six_hour_budget(tmp
         service.requests.clear()
         service.owner = OTHER_OWNER
         session["snapshot"]["access_token"] = "other-owner-token"
+        async def identity_timeout(request):
+            if request.url.path.endswith("/identity"):
+                raise httpx.ReadTimeout("identity timeout", request=request)
+
+        if timeout:
+            service.on_request = identity_timeout
         await runtime.reconcile_deleted_characters()
+        assert runtime.scheduler.due_at(DOMAIN.key(), "retirement") == 0
         identity_gets = [req for req in service.requests if req.url.path.endswith("/identity")]
         profile_gets = [req for req in service.requests if req.url.path.endswith(f"/{UID}/profile")]
         assert len(identity_gets) == 1
@@ -862,6 +969,7 @@ async def test_mismatched_account_does_not_consume_tombstone_six_hour_budget(tmp
         assert len(profile_gets) == 0
 
         # Switching back to account A within 6 hours runs A's first check immediately.
+        service.on_request = None
         service.owner = OWNER
         session["snapshot"]["access_token"] = "owner-a-token"
         await runtime.reconcile_deleted_characters()
@@ -1044,22 +1152,29 @@ async def test_corrupt_character_uid_and_before_send_require_epoch_session_switc
         config.data["猫娘"]["Synthetic"]["_reserved"]["character_uid"] = UID
         target_uid = "6" * 32
         real_require_epoch = runtime.writer.require_epoch
-        calls = {"count": 0}
+        real_has_local = runtime.profiles.adapter.has_local_character
+        roster_reads = 0
+
+        async def track_roster_read(uid):
+            nonlocal roster_reads
+            result = await real_has_local(uid)
+            roster_reads += 1
+            return result
 
         def switch_during_final_require_epoch(expected):
-            calls["count"] += 1
             result = real_require_epoch(expected)
-            # Call 1: delete_cloud_role top; 2-3: initial _check_unbound_locked; 4: persist_intent;
-            # 5-6: before_send _check_unbound_locked (6 is the final require_epoch before _same_session).
-            if calls["count"] == 6:
+            # Switch after the before_send roster check, independent of identity request internals.
+            if roster_reads == 2:
                 session["snapshot"]["access_token"] = "switched-during-writer-wait"
                 session["snapshot"]["local_user_id"] = "other-user"
             return result
 
+        monkeypatch.setattr(runtime.profiles.adapter, "has_local_character", track_roster_read)
         monkeypatch.setattr(runtime.writer, "require_epoch", switch_during_final_require_epoch)
         with pytest.raises(ValueError, match="chat_sync_session_changed"):
             await runtime.profiles.delete_cloud_role(target_uid)
-        assert service.delete_calls == []
+        assert roster_reads == 2
+        assert not any(r.method == "DELETE" and r.url.path.endswith("/" + target_uid) for r in service.requests)
     finally:
         await runtime.close()
 

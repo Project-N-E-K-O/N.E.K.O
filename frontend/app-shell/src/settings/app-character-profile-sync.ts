@@ -224,8 +224,9 @@ export function init(): void {
                         if (dialog !== panel) return;
                         var old = panel.querySelector('[data-profile-preview]'); if (old) old.remove();
                         var section = document.createElement('section'); section.dataset.profilePreview = 'true'; panel.insertBefore(section, actions);
+                        let localDeletedHint: HTMLParagraphElement | undefined;
                         if (role.locallyDeleted) {
-                            var localDeletedHint = document.createElement('p');
+                            localDeletedHint = document.createElement('p');
                             localDeletedHint.className = 'chat-sync-status';
                             localDeletedHint.textContent = text('cloudLocallyDeletedHint');
                             section.appendChild(localDeletedHint);
@@ -260,6 +261,7 @@ export function init(): void {
                                     state.textContent = text(result.existing ? 'cloudExisting' : 'cloudCreated', {name: result.displayName});
                                     role.boundLocally = true;
                                     role.locallyDeleted = false;
+                                    localDeletedHint?.remove();
                                     choose.textContent = role.displayName;
                                     del.disabled = true;
                                     // Refresh the existing local card list without

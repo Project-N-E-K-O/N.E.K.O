@@ -1040,11 +1040,13 @@ class DesktopProfileSync:
 
                 await asyncio.to_thread(record_deleted)
 
-            await assert_unbound()
-            await asyncio.to_thread(
-                self.runtime._purge_cloud_deleted_character,
-                owner, uid, intent["operation_id"], fingerprint, writer_epoch,
-            )
+            from utils.asyncio_executor import to_thread_through_cancellation
+            async with character_config_mutation_lock:
+                await _check_unbound_locked()
+                await to_thread_through_cancellation(
+                    self.runtime._purge_cloud_deleted_character,
+                    owner, uid, intent["operation_id"], fingerprint, writer_epoch,
+                )
             return {"characterSyncId": uid, "deleted": True}
 
     async def step(self, uid, *, presence=None, manual=False, choose_remote=False, local_hash=None, revision=None, confirm_rename=False,

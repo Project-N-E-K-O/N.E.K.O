@@ -182,6 +182,7 @@ class ChatSyncScheduler:
     ) -> None:
         """Fence checks for a mismatched logged-in session without consuming the owner's due window."""
         with closing(self._connect()) as conn, conn:
+            conn.execute("INSERT OR IGNORE INTO scheduler_tasks(domain,channel) VALUES (?,?)", (domain, channel))
             if session:
                 conn.execute(
                     "UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=?,"
