@@ -29,7 +29,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from config import APP_NAME, CONFIG_FILES
-from utils.file_utils import atomic_write_json
+from utils.file_utils import atomic_write_json, read_json
 from utils.root_state_lock import root_state_transaction
 
 from ._shared import LocalStateDirectoryError, logger
@@ -562,13 +562,20 @@ class StorageRootsMixin:
         environment variables are left out of it on purpose: they also give a
         single process a root of its own (the packaged plugin tools, a plugin's
         tests, a second development backend).
-        """
-        from utils.storage_policy import compute_anchor_root, load_storage_policy, paths_equal
 
-        default_root = self._default_app_docs_dir
-        policy = load_storage_policy(self, anchor_root=compute_anchor_root(self, current_root=default_root))
-        chosen_root = str(policy.get("selected_root") or "").strip() if policy else ""
-        return paths_equal(self.app_docs_dir, chosen_root or default_root)
+        Raises when the policy exists but does not say which root was chosen.
+        ``load_storage_policy`` would report that as no policy at all.
+        """
+        from utils.storage_policy import compute_anchor_root, get_storage_policy_path, paths_equal
+
+        root = self._default_app_docs_dir
+        anchor_root = compute_anchor_root(self, current_root=root)
+        try:
+            root = read_json(get_storage_policy_path(self, anchor_root=anchor_root))["selected_root"]
+        except FileNotFoundError:
+            # Nothing was chosen: the data is in the default root.
+            pass
+        return paths_equal(self.app_docs_dir, root)
 
     def _get_documents_directory(self):
         """Get the parent directory of the runtime data root.
