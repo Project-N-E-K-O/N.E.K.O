@@ -3176,7 +3176,14 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             requireBinding(I, 'syncChatSurfaceModeUI')();
             return true;
         }
-        requireBinding(I, 'cycleChatSurfaceMode')();
+        if (wasMinimized && I.shellStateMachine?.isAuthoritativeSnapshotDriven()) {
+            // The drag guard and the header button both resolve a real ball click here.
+            requireBinding(I, 'setChatSurfaceMode')(requireBinding(I, 'getNextChatSurfaceMode')('minimized'), {
+                source: 'user-ball-click',
+            });
+        } else {
+            requireBinding(I, 'cycleChatSurfaceMode')();
+        }
         return wasMinimized !== isSurfaceMinimized() || I.isMinimizeTransitioning || !!I.pendingChatSurfaceMode;
     }
 
