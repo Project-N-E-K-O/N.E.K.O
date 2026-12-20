@@ -88,7 +88,7 @@ untested = ">=1.0.0,<3.0.0"
 | 如果你的插件…… | 建议 | PR |
 |---|---|---|
 | 在 `async` 代码里做阻塞调用（`time.sleep`、`requests`、`subprocess.run`、读写大文件、长时间计算） | 插件可能和别的插件共用一个进程、一个事件循环。阻塞调用改成 `await asyncio.to_thread(...)`，或者换用异步客户端（比如 `httpx.AsyncClient`）。在 `[plugin]` 里写 `isolation = "dedicated"` 只能让你的插件不拖累别的插件，你自己的入口、面板照样会被阻塞调用卡住，不能代替前面的改法。详见[插件在哪里运行](/zh-CN/plugins/runtime-model#where-your-plugin-runs) | [#4714](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4714) |
-| 有入口没写 `timeout`，又指望它在 30 秒左右被截断 | 没写 `timeout` 的入口，从界面、面板、卡片调用时，上限从 30 秒改成了 300 秒。需要别的上限就显式写 `@plugin_entry(timeout=...)`。上限超过约 300 秒时，面板里的 `props.api.call` 还要传 `timeoutMs`；聊天卡片上的操作不管入口写多长，约 310 秒都会被截断 | [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) |
+| 有入口没写 `timeout`，又指望它在 30 秒左右被截断 | 没写 `timeout` 的入口，从界面、面板、卡片调用时，上限从 30 秒改成了 300 秒。需要别的上限就显式写 `@plugin_entry(timeout=...)`。上限超过约 300 秒时，面板里的 `props.api.call` 还要传 `timeoutMs`；聊天卡片上的操作不管入口写多长，约 310 秒都会被截断。截断的只是这次请求：入口里的工作可能已经做完，也可能还在继续（交给 `asyncio.to_thread` 的工作取消后也会跑完），所以不能只凭超时就认为可以放心重试 | [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) |
 | 把 `self.plugins.require_enabled()` 当成「插件存在」来判断，或者用 `self.plugins.list(enabled=...)` 筛插件 | `require_enabled()` 对已停用的插件现在会返回错误；`list(enabled=...)` 现在按真实的启用状态过滤 | [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) |
 | 缓存了插件代码目录的绝对路径，或者在运行时改代码目录里的 `plugin.toml` | 安装和升级后代码目录每个版本都不一样。资源路径用 `self.plugin_dir` 或 `Path(__file__).parent` 现拼；要长期保存的东西放 `self.data_path()`；读写配置用 `ctx.get_own_config()` / `update_own_config()` 这一组方法。`config_change` 处理函数要能处理新增的 `mode="sync"` | [#4510](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4510) |
 | 用了 `ctx.query_memory`，并且按以前返回的占位文字判断「没有记忆」 | 现在返回真实的召回内容，没有命中时是空串。还要处理新的 `MEMORY_QUERY_NOT_READY` 和 `BUSY` 错误 | [#3799](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3799) |
@@ -108,7 +108,7 @@ untested = ">=1.0.0,<3.0.0"
 ### 2026-12-20
 
 - [#5067](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5067) `self.plugins.require_enabled()` 对已停用的插件返回错误；`self.plugins.list(enabled=...)` / `list_ids(enabled=...)` 以前把所有插件都当作已启用，现在按真实状态过滤。处于待命状态、但已经失效的插件，会由宿主启动。**建议改**（见上表）。
-- [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) 没写 `timeout` 的入口，用户从界面、面板、卡片调用时，上限和 Agent 调用一样都是 300 秒（以前是 30 秒）。托管面板里 `props.api.call` 的默认 `timeoutMs` 随之调整为 315 秒；更长的入口在面板里要传 `timeoutMs`，聊天卡片上的操作约 310 秒一定会截断。**建议改**（见上表）。
+- [#5065](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5065) 没写 `timeout` 的入口，用户从界面、面板、卡片调用时，上限和 Agent 调用一样都是 300 秒（以前是 30 秒）。托管面板里 `props.api.call` 的默认 `timeoutMs` 随之调整为 315 秒；更长的入口在面板里要传 `timeoutMs`，聊天卡片上的操作约 310 秒一定会截断。截断的只是请求，操作可能已经完成或还在继续，不能只凭超时就重试。**建议改**（见上表）。
 - [#5058](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5058) `neko-plugin check` 新增几类错误：`@plugin_entry`、`@llm_tool`、`startup` / `freeze` / `unfreeze` 钩子写成同步 `def`，以及 `@llm_tool(timeout=...)` 超过 300。带 TSX 面板的插件即使写了 `activation = "on_demand"`，也会常驻运行。`check` 开始认识 `[plugin.toolbar]`。**必须改**（有这些写法时）。
 - [#5074](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5074) 托管面板里的 `<form>`：点提交和按回车都会触发 `onSubmit`；浏览器自身的提交不再发生，`form.submit()` 不起作用。**建议改**（用了 `action` 或 `form.submit()` 时）。
 - [#5057](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5057) 推送那一轮里没有执行的工具调用，不算已经办过。**不用改**。
