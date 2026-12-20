@@ -485,12 +485,15 @@ def test_end_receipt_uses_single_transport_and_stable_deduplication():
         "state.pendingEnd.end_receipt_id === message.end_receipt_id",
         handler_start,
     )
-    publish = selector.index("state.pendingEnd = message;", dedupe)
+    publish = selector.index("state.pendingEnd = Object.assign({}, message, {", dedupe)
+    publish_end = selector.index("});", publish)
 
     assert "if (postDirect(target, directMessage)) return;" in send_block
     assert "postMessage(content);" in send_block
     assert "postMessage(Object.assign" not in send_block
     assert dedupe < publish
+    # 本体侧广播不带选角，页面必须自己补上这场演绎的角色，否则回执无法核对归属。
+    assert "character_id:" in selector[publish:publish_end]
 
 
 def test_capsule_runtime_requires_chat_host_before_launch_ready():
