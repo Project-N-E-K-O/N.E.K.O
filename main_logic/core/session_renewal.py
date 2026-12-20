@@ -599,6 +599,8 @@ class SessionRenewalCoordinator:
 
     async def trigger_immediate_preparation_for_extra(self) -> None:
         """Start background pending-session warmup immediately when extra replies need delivery."""
+        if getattr(self._host.get_session(), "_is_gemini_duplex", False) is True:
+            return
         try:
             if not self._host.is_preparing_new_session():
                 logger.info("Extra Reply: Triggering preparation due to pending extra reply.")

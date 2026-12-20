@@ -231,6 +231,7 @@ async def test_duplex_cancel_drops_stale_result_without_repeating_tool(monkeypat
         entered.set()
         try:
             await asyncio.Event().wait()
+            raise AssertionError("unreachable without cancellation")
         except asyncio.CancelledError:
             retired.set()
             return ToolResult(call.call_id, call.name, {"stale": True})
@@ -419,5 +420,275 @@ async def test_stop_blocks_late_duplex_tools_until_a_new_interaction(monkeypatch
         client.on_tool_call.assert_awaited_once()
         assert fresh.sent[0]["is_error"] is False
         assert [c.args[0] for c in api.connect.call_args_list] == ["original", "original", "new"]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_gap_upload_keeps_two_ingress_sources_separate(monkeypatch):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    await client.connect("test")
+    conn = client.ws
+    adapter = client._realtime_transport()
+    try:
+        async def speech(seq, route):
+            assert await adapter.send_audio_pcm16(
+                client, b"\x01\x20" * 1600, handoff_input_sequence=seq,
+                ingress_route_identity=route, require_output_commit=True,
+            )
+
+        await speech(1, "first")
+        timeline = conn.dialogue.timeline
+        assert timeline.claim_route(timeline.spans[-1], "first", start_ms=0) == (True, "first")
+        for _ in range(10):
+            conn.last_frame = 0
+            assert await conn.upload(duplex._ZERO, silence=True)
+        assert client._voice_handoff_loud_end_sample == 1600
+        await speech(2, "second")
+        assert client._voice_handoff_audio_samples == 19200
+        assert len(timeline.spans) == 2
+        assert timeline.claim_route(timeline.spans[-1], "second", start_ms=1100) == (True, "second")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("split", [True, False])
+async def test_duplex_preserves_intervening_pause_without_playing_silence(monkeypatch, split):
+    client, _ = setup(monkeypatch, Socket())
+    await client.connect("test")
+    conn = client.ws
+    now = 10.0
+    conn.dialogue.clock = lambda: now
+    try:
+        speech = b"\x01\x02" * 2400
+        parts = [speech, bytes(48000), speech]
+        for packet in parts if split else [b"".join(parts)]:
+            conn._buffer(base64.b64encode(packet))
+        await conn._pump()
+        now += 0.75
+        await conn._pump()
+        client.on_audio_delta.assert_awaited_once_with(speech)
+        now += 0.36
+        await conn._pump()
+        assert [call.args[0] for call in client.on_audio_delta.await_args_list] == [speech, speech]
+        assert not conn.queue and not conn.queued_bytes
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_archive_is_independent_of_prewarming(monkeypatch):
+    from main_logic.core import turn
+    from main_logic.core.reply_turn import ReplyTurnCoordinator
+
+    monkeypatch.setattr(turn, "SESSION_TURN_THRESHOLD", 3)
+    host = SimpleNamespace(
+        session=SimpleNamespace(_is_gemini_duplex=True), lanlan_name="Demo",
+        is_hot_swap_imminent=False, is_preparing_new_session=False,
+        sync_message_queue=Mock(), pending_agent_callbacks=[], pending_extra_replies=["pending"],
+        _trigger_immediate_preparation_for_extra=AsyncMock(), pending_session_warmed_up_event=None,
+        message_cache_for_new_session=[], _memory_summary_boundary_id=None,
+    )
+    coordinator = ReplyTurnCoordinator(host)
+    for turn_number in (2, 3, 4, 6):
+        host._session_turn_count = turn_number
+        await coordinator._finalize_turn_after_emit()
+        assert not host.is_preparing_new_session
+    host._trigger_immediate_preparation_for_extra.assert_not_awaited()
+    assert host.sync_message_queue.put.call_count == 2
+    for call in host.sync_message_queue.put.call_args_list:
+        assert call.args[0] == {"type": "system", "data": "renew session"}
+    assert host._memory_summary_boundary_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot,toggle", [(True, False), (False, True), (False, False)])
+async def test_duplex_incompatible_asr_rejects_start_without_tripping_circuit(monkeypatch, slot, toggle):
+    from tests.unit.session_handoff_harness import make_full_manager, drain_manager
+
+    manager, created, clients = await make_full_manager(monkeypatch)
+    from main_logic.core import lifecycle
+
+    monkeypatch.setattr(lifecycle.OmniRealtimeClient, "_is_gemini_duplex", True, raising=False)
+    manager._config_manager.core["CORE_API_TYPE"] = "gemini"
+    manager._config_manager.model.update(model=MODEL, api_type="gemini")
+    manager._read_asr_config = lambda: SimpleNamespace(slot_may_override=slot)
+    manager.send_status = AsyncMock()
+    ws = manager.websocket
+    starting = asyncio.create_task(manager.start_session(
+        ws, input_mode="audio", request_id="duplex", handshake_override=toggle,
+    ))
+    try:
+        client = await asyncio.wait_for(created.get(), 3)
+        client.allow_connect.set()
+        await asyncio.wait_for(starting, 3)
+        frames = [msg["type"] for msg in ws.messages if msg.get("type") in ("session_started", "session_failed")]
+        if slot or toggle:
+            assert frames == ["session_failed"]
+            assert not client.connect_entered.is_set()
+            assert any("GEMINI_DUPLEX_NATIVE_ASR_REQUIRED" in str(call) for call in manager.send_status.await_args_list)
+            assert manager.session_start_failure_count == 0 and not manager._session_start_circuit_open
+            await asyncio.wait_for(client.closed.wait(), 3)
+        else:
+            assert frames == ["session_started"] and manager._asr_route_mode == "native"
+    finally:
+        await drain_manager(manager, clients, starting)
+
+
+@pytest.mark.asyncio
+async def test_duplex_rejected_dedupe_route_never_emits_ready():
+    from tests.unit.test_session_start_guard import _make_deduping_manager, _run_dedupe_start
+
+    manager = _make_deduping_manager(route_mode="blocked")
+    manager._start_independent_asr_if_enabled = AsyncMock(return_value=False)
+    manager.send_session_started = AsyncMock()
+    manager.send_session_failed = AsyncMock()
+    await _run_dedupe_start(manager, request_id="duplicate")
+    manager.send_session_started.assert_not_awaited()
+    manager.send_session_failed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_duplex_tool_waits_during_host_admission(monkeypatch, accepted):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    client.set_tools([ToolDefinition("timer", "time")])
+    client.on_tool_call = AsyncMock(return_value=ToolResult("one", "timer", {"minutes": 4}))
+    await client.connect("test")
+    conn = client.ws
+    dialogue = conn.dialogue
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def admit(text):
+        entered.set()
+        await release.wait()
+        return accepted
+
+    if not accepted:
+        dialogue.transcript({"delta": "previous", "start_ms": 0, "end_ms": 10}, user=True)
+        await dialogue.commit_input()
+    client.on_input_transcript = admit
+    dialogue.transcript({"delta": "current", "start_ms": 30, "end_ms": 40}, user=True)
+    admission = asyncio.create_task(dialogue.commit_input())
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        conn._function_call(SimpleNamespace(call_id="one", name="timer", arguments={}))
+        await asyncio.sleep(0)
+        assert not sock.sent and not client.on_tool_call.called
+        release.set()
+        await admission
+        await until(lambda: sock.sent)
+        assert sock.sent[0]["is_error"] is not accepted
+        assert client.on_tool_call.await_count == int(accepted)
+    finally:
+        release.set()
+        await admission
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_server_interruption_keeps_user_and_discards_old_playback(monkeypatch):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    await client.connect("test")
+    conn = client.ws
+    loop = asyncio.create_task(conn._events())
+    try:
+        sock.push("output.audio.append", data=base64.b64encode(b"\x01\x00" * 24000))
+        await until(lambda: client.on_audio_delta.called)
+        sock.caption("user", "u", "new question")
+        sock.caption("model", "a", "old response")
+        sock.push("output.interrupted")
+        sock.push("output.audio.append", data=base64.b64encode(b"\x02\x00" * 2400))
+        await until(lambda: client.on_audio_delta.await_args.args[0].startswith(b"\x02"))
+        assert not conn.dialogue.muted and not conn.tools_paused
+        assert not conn.dialogue.assistant.parts and not conn.queue and not conn.queued_bytes
+        assert conn.dialogue.user.text() == "new question"
+        assert client.on_audio_delta.await_count <= 3
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_different_clock_origins_and_muted_output(monkeypatch):
+    client, _ = setup(monkeypatch, Socket())
+    await client.connect("test")
+    conn = client.ws
+    now = 0.0
+    conn.dialogue.clock = lambda: now
+    try:
+        await client.stream_audio(bytes(64000))
+        assert client._voice_handoff_audio_samples >= 32000
+        conn._buffer(base64.b64encode(bytes(4800)))
+        conn._transcript("output.transcript.start", SimpleNamespace(transcript_id="u", source="user"))
+        conn._transcript("output.transcript.delta", SimpleNamespace(transcript_id="u", text="ready"))
+        conn._buffer(base64.b64encode(bytes(4800 * 8)))
+        now = conn.dialogue.QUIET_S + .01
+        await conn._pump()
+        client.on_input_transcript.assert_awaited_once_with("ready")
+        conn.interrupt()
+        conn._buffer(base64.b64encode(b"\x02\x00" * 2400))
+        assert conn.dialogue.timeline.output_samples == 24000
+        assert not conn.queue and not client.on_audio_delta.called
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_task_outcome_avoids_speech_rotation_and_retry(monkeypatch):
+    from tests.unit.test_proactive_sm_integration import _make_mgr
+
+    client, _ = setup(monkeypatch, Socket())
+    await client.connect("test")
+    manager = _make_mgr(session=client)
+    manager._schedule_proactive_retry = Mock()
+    manager._acommit_callbacks_task_outcomes = AsyncMock()
+    client.on_sid_rotate = AsyncMock()
+    item = {"status": "completed", "summary": "done", "_callback_delivery_id": "task"}
+    manager.pending_agent_callbacks = [item]
+    manager.pending_extra_replies = [dict(item, origin="task_result")]
+    try:
+        await manager.trigger_agent_callbacks()
+        client.on_sid_rotate.assert_not_awaited()
+        manager._schedule_proactive_retry.assert_not_called()
+        manager._acommit_callbacks_task_outcomes.assert_awaited_once()
+        assert manager._acommit_callbacks_task_outcomes.await_args.kwargs["mode"] == "standalone"
+        assert not manager.pending_agent_callbacks
+        with pytest.raises(NotImplementedError):
+            await client.inject_text_and_request_response("unsupported")
+    finally:
+        await client.close()
+
+@pytest.mark.asyncio
+async def test_duplex_leftover_prewarm_is_reset_without_creating_a_session(monkeypatch):
+    from main_logic.core.lifecycle import LifecycleMixin
+
+    host = SimpleNamespace(
+        session=SimpleNamespace(_is_gemini_duplex=True),
+        background_preparation_task=asyncio.current_task(),
+        _reset_preparation_state=AsyncMock(),
+    )
+    await LifecycleMixin._background_prepare_pending_session(host)
+    host._reset_preparation_state.assert_awaited_once_with(clear_main_cache=True)
+
+
+@pytest.mark.asyncio
+async def test_duplex_bounds_voiced_backlog_and_ignores_trailing_silence(monkeypatch):
+    client, _ = setup(monkeypatch, Socket())
+    await client.connect("test")
+    conn = client.ws
+    try:
+        conn._buffer(base64.b64encode(b"\x00\x10" * 24000 * 8))
+        conn._buffer(base64.b64encode(bytes(duplex._MAX_QUEUED)))
+        assert conn.queued_bytes == 8 * 48000
+        with pytest.raises(ValueError, match="playback backlog"):
+            conn._buffer(base64.b64encode(b"\x00\x10" * 24000 * 23))
+        conn.interrupt()
+        assert not conn.queue and not conn.gap_bytes and not conn.queued_bytes
     finally:
         await client.close()

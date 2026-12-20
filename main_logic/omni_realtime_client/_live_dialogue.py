@@ -74,6 +74,7 @@ class LiveDialogue:
         self.assistant = _Transcript()
         self.recent = _Transcript()
         self.input_ready = asyncio.Event()
+        self.admitting_input = False
         self.input_epoch = 0
         self.input_sequence = None
         self.committed_sequence = 0
@@ -180,6 +181,9 @@ class LiveDialogue:
         voiced_ms = self.input_voiced_ms
         text = user.text()
         if not text:
+            if user.parts:
+                self.recent = _Transcript()
+                self.input_ready.set()
             return
         # A transcript may arrive before the final loud packet. Bind only
         # already-sent audio within this utterance's quiet window, and take
@@ -208,6 +212,7 @@ class LiveDialogue:
                 sequence, voiced_ms = sent, self.timeline.voiced_ms
                 end_ms = max(end_ms, audio_end_ms)
         readers = []
+        self.admitting_input = True
         client._scoped_transcript_task = asyncio.current_task()
         try:
             accepted = await client._deliver_input_transcript(
@@ -216,6 +221,7 @@ class LiveDialogue:
             )
         finally:
             client._scoped_transcript_task = None
+            self.admitting_input = False
         if not self.current() or revision != self.revision:
             return
         client._note_voice_handoff_input_boundary(expected_sequence=sequence)
@@ -403,8 +409,17 @@ class LiveDialogue:
             return ""
         return self.recent.text()
 
-    def interrupt(self):
+    def discard_output(self):
+        """A server interruption ends output only. Keep the incoming utterance."""
         self.close_observation("cancelled")
+        self.assistant = _Transcript()
+        self.play_until = 0.0
+        self.has_audio = self.has_text = self.speaking = False
+        self.deadline = self.input_deadline
+        self.client._clear_turn_response_state()
+
+    def interrupt(self):
+        self.discard_output()
         self.input_sequence = None
         self.input_epoch += 1
         self.notify_input_change()
@@ -413,16 +428,12 @@ class LiveDialogue:
         self.client._live_result_grace = None
         self.muted = True
         self.revision += 1
-        self.assistant = _Transcript()
         self.user = _Transcript()
         self.recent = _Transcript()
         self.input_ready.clear()
         self.input_deadline = self.advice = None
         self.delegation_offset = None
-        self.play_until = 0.0
-        self.has_audio = self.has_text = self.speaking = False
         self.deadline = None
-        self.client._clear_turn_response_state()
 
     async def settle(self):
         if (

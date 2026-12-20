@@ -96,6 +96,8 @@ class _ResponseProactiveInjectMixin:
         if not text or not text.strip():
             return None
 
+        if getattr(self, "_is_gemini_duplex", False) is True:
+            raise NotImplementedError("Gemini Duplex does not accept proactive text")
         if getattr(self, "_is_openai_live", False) is True:
             if on_completed is not None:
                 raise NotImplementedError("Live does not provide per-response completion")

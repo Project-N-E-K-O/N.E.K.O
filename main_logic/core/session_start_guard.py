@@ -153,7 +153,7 @@ class SessionStartGuardHost(Protocol):
         handshake_override: Any,
         resource_optimization_override: Any,
         provider_preference_override: Any,
-    ) -> None:
+    ) -> bool | None:
         """Re-evaluate microphone routing before acking a deduplicated start."""
 
     def request_end_session(self, *, by_server: bool = False) -> Any:
@@ -395,9 +395,9 @@ class ManagerSessionStartGuardHost:
         handshake_override: Any,
         resource_optimization_override: Any,
         provider_preference_override: Any,
-    ) -> None:
+    ) -> bool | None:
         """Forward route re-decision through ``manager._rerun_route_for_deduped_start``."""
-        await self._manager._rerun_route_for_deduped_start(
+        return await self._manager._rerun_route_for_deduped_start(
             input_mode,
             lease_connection_id=lease_connection_id,
             remaining_deadline_seconds=remaining_deadline_seconds,
@@ -635,6 +635,10 @@ class SessionStartGuardCoordinator:
                 )
                 self._host.check_start_operation()
 
+        await self.reject_start(input_mode, request_id=request_id, also_notify=also_notify)
+
+    async def reject_start(self, input_mode: str, *, request_id: Any, also_notify: Any) -> None:
+        """Notify and retire this start without changing the failure counters."""
         # Send before cleanup, which clears the websocket reference.
         await self._host.send_session_failed(
             input_mode,
@@ -741,7 +745,7 @@ class SessionStartGuardCoordinator:
                 and self._host.get_session()
                 and self._host.is_session_active()
             ):
-                await self._host.rerun_route_for_deduped_start(
+                routed = await self._host.rerun_route_for_deduped_start(
                     input_mode,
                     lease_connection_id=_lease_at_request,
                     remaining_deadline_seconds=(
@@ -751,7 +755,7 @@ class SessionStartGuardCoordinator:
                     resource_optimization_override=resource_optimization_override,
                     provider_preference_override=provider_preference_override,
                 )
-                if not inflight_is_current():
+                if routed is False or not inflight_is_current():
                     await fail_deduped_request()
                     return True
                 _lease_now = self._host.get_voice_lease_connection_id()

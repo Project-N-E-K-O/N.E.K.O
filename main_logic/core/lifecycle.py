@@ -92,6 +92,9 @@ from .session_shutdown import SessionShutdownCoordinator
 from .client_bootstrap import ClientBootstrapCoordinator
 
 
+_START_LLM_INCOMPATIBLE_ASR = object()
+
+
 class LifecycleMixin:
     """Session lifecycle methods (see module docstring)."""
 
@@ -538,7 +541,8 @@ class LifecycleMixin:
                 tts_result, llm_result = await asyncio.gather(
                     self._start_session_start_tts_if_needed(),
                     self._start_session_start_llm(input_mode, core_config, realtime_config,
-                                                  new_dialog_task, mem_start),
+                                                  new_dialog_task, mem_start,
+                                                  handshake_override=session_handshake_override),
                     return_exceptions=True,
                 )
                 self._check_start_operation()
@@ -556,14 +560,26 @@ class LifecycleMixin:
                     raise llm_result
                 if llm_result is _START_LLM_CONCURRENT_ABORTED:
                     return
+                if llm_result is _START_LLM_INCOMPATIBLE_ASR:
+                    await self.send_status(json.dumps({"code": "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"}))
+                    self._check_start_operation()
+                    await LifecycleMixin._ensure_session_start_guard_coordinator(self).reject_start(
+                        input_mode, request_id=request_id, also_notify=websocket,
+                    )
+                    return
                 if self.session is None:
                     raise RuntimeError('Session not initialized')
-                await self._start_session_activate(
+                activated = await self._start_session_activate(
                     input_mode, llm_result, diag_start, request_id=request_id,
                     handshake_override=session_handshake_override,
                     resource_optimization_override=session_resource_override,
                     provider_preference_override=session_provider_preference_handshake_override,
                 )
+                if activated is False:
+                    await LifecycleMixin._ensure_session_start_guard_coordinator(self).reject_start(
+                        input_mode, request_id=request_id, also_notify=websocket,
+                    )
+                    return
                 if (isinstance(tts_result, BaseException) and self.use_tts
                         and not (self._tts_runtime_is_current(self._snapshot_tts_runtime())
                                  and self.is_tts_pipeline_ready)):
@@ -1560,7 +1576,7 @@ class LifecycleMixin:
     @start_phase
     async def _start_session_start_llm(self, input_mode, core_config_snapshot,
                                        prepared_realtime_config,
-                                       new_dialog_task, mem_start):
+                                       new_dialog_task, mem_start, *, handshake_override=None):
         """Asynchronously create and connect the LLM Session.
 
         Uses connect-then-assign: a local new_session is created and connected
@@ -1570,7 +1586,7 @@ class LifecycleMixin:
         Returns the number of next-session context messages folded into the
         start prompt (consumed after activation), or
         ``_START_LLM_CONCURRENT_ABORTED`` when the CAS loses to a concurrent
-        start_session.
+        start_session, or ``_START_LLM_INCOMPATIBLE_ASR`` before opening a Duplex connection.
         """
         next_context_count = 0
         # Strong CAS semantics: assign only when self.session is None (start_session cleared it)
@@ -1699,7 +1715,8 @@ class LifecycleMixin:
                     "（%s → %s），本场音色可能落到服务端默认",
                     _prev_realtime_base, realtime_config.get('base_url'),
                 )
-            nr_enabled = (await _core_facade.aload_global_conversation_settings()).get('noiseReductionEnabled', True)
+            settings = await _core_facade.aload_global_conversation_settings()
+            nr_enabled = settings.get('noiseReductionEnabled', True)
             self._check_start_operation()
             new_session = ClientBootstrapCoordinator.for_manager(self).create_realtime_client(
                 OmniRealtimeClient,
@@ -1707,6 +1724,13 @@ class LifecycleMixin:
                 tool_definitions=_initial_tool_defs,
                 noise_reduction_enabled=nr_enabled,
             )
+            if getattr(new_session, "_is_gemini_duplex", False) is True:
+                from .asr_pipeline import duplex_asr_conflict
+
+                if await duplex_asr_conflict(self, handshake_override, settings):
+                    await new_session.close()
+                    return _START_LLM_INCOMPATIBLE_ASR
+                self._check_start_operation()
             self._queue_music_record_for_voice()
             # Apply user's noise reduction preference to the AudioProcessor
             if hasattr(new_session, '_audio_processor') and new_session._audio_processor:
@@ -1871,13 +1895,15 @@ class LifecycleMixin:
         # Resolve the microphone route before session_started opens the frontend
         # input path. When independent ASR is required, failure is non-fatal to
         # the Core session but keeps microphone input blocked instead of using Omni.
-        await self._start_independent_asr_if_enabled(
+        routed = await self._start_independent_asr_if_enabled(
             input_mode,
             handshake_override=handshake_override,
             resource_optimization_override=resource_optimization_override,
             provider_preference_override=provider_preference_override,
         )
         self._check_start_operation()
+        if routed is False:
+            return False
 
         # Startup succeeded: reset failure counter and circuit breaker.
         self.session_start_failure_count = 0
@@ -1918,6 +1944,7 @@ class LifecycleMixin:
 
             schedule_passive_delivery(self)
             self._fire_task(self.trigger_agent_callbacks())
+        return None
 
 
     async def _background_prepare_pending_session(self):
@@ -1927,6 +1954,8 @@ class LifecycleMixin:
         # Duplex renews the socket on the same Interactions session. A second
         # billable model cannot be primed with incremental text.
         if getattr(live_session, "_is_gemini_duplex", False) is True:
+            if self.background_preparation_task in (None, asyncio.current_task()):
+                await self._reset_preparation_state(clear_main_cache=True)
             return
         if getattr(live_session, "waiting_for_voice_activation", False) is True:
             return

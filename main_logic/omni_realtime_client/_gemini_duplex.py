@@ -20,7 +20,7 @@ _GAP = 0.1
 _ZERO = bytes(3200)
 _LEAD = 0.250
 _PCM_PER_SECOND = 48000  # 24 kHz mono PCM16 output
-_MAX_QUEUED = 5 * _PCM_PER_SECOND
+_MAX_QUEUED = 30 * _PCM_PER_SECOND
 
 
 def _client(api_key):
@@ -84,7 +84,10 @@ class DuplexConnection:
         self.closing = False
         self.send_lock = asyncio.Lock()
         self.last_frame = 0.0
+        self.last_route = None
+        self.gap_bytes = 0
         self.dialogue = LiveDialogue(client, self.current, output_caption=lambda *_: None)
+        self.dialogue.timeline.shared_media_clock = False
         self.streams = {}
         self.queue = deque()
         self.queued_bytes = 0
@@ -137,7 +140,7 @@ class DuplexConnection:
                 await self.stack.aclose()
                 await self._attach()
 
-    async def upload(self, pcm, *, silence=False):
+    async def upload(self, pcm, *, sequence=0, route=None, silence=False):
         async with self.send_lock:
             if not self.current():
                 return False
@@ -147,8 +150,26 @@ class DuplexConnection:
                 "event_type": "input.audio.append",
                 "data": base64.b64encode(pcm).decode("ascii"),
             })
+            if not self.current():
+                return False
             self.last_frame = time.monotonic()
-            return self.current()
+            # Keep the local input clock in wire order. Padding must not
+            # claim an unsent voice sequence or switch the ingress source.
+            client = self.client
+            sent = getattr(client, "_voice_handoff_sent_input_sequence", 0)
+            if silence:
+                sequence, route = sent, self.last_route
+            else:
+                self.last_route = route
+            loud = sequence > sent
+            samples = len(pcm) // 2
+            client._note_voice_handoff_audio_append(samples=samples, input_sequence=sequence)
+            end = client._voice_handoff_audio_samples
+            self.dialogue.timeline.sent(
+                (end - samples) // 16, end // 16, sequence, route,
+                loud=loud, soft=not silence and not loud and any(pcm),
+            )
+            return True
 
     async def _silence(self):
         while self.current():
@@ -208,7 +229,7 @@ class DuplexConnection:
 
         failed, result = True, {"error": "tool unavailable"}
         timed_out = False
-        if self.dialogue.user.parts and not self.tools_paused:
+        if (self.dialogue.user.parts or self.dialogue.admitting_input) and not self.tools_paused:
             try:
                 async with asyncio.timeout(5):
                     await self.dialogue.input_ready.wait()
@@ -245,31 +266,46 @@ class DuplexConnection:
                 self.client._note_live_result_sent()
 
     def _buffer(self, data):
-        if self.dialogue.muted or not data:
+        if not data:
             return
         pcm = base64.b64decode(data, validate=True)
-        if len(pcm) % 2 or self.queued_bytes + len(pcm) > _MAX_QUEUED:
-            raise ValueError("Invalid or excessive Gemini Duplex audio")
+        if len(pcm) % 2:
+            raise ValueError("Invalid Gemini Duplex audio")
         self.dialogue.observe_audio(pcm)
+        if self.dialogue.muted:
+            return
         # Provider output may be seconds ahead. Keep it interruptible here,
         # rather than pushing the entire lead to the browser.
         for i in range(0, len(pcm), 4800):
             part = pcm[i:i + 4800]
             if any(part):
-                self.queue.append(part)
+                if self.queued_bytes + len(part) > _MAX_QUEUED:
+                    raise ValueError("Excessive Gemini Duplex playback backlog")
+                self.queue.append((part, self.gap_bytes / _PCM_PER_SECOND))
+                self.gap_bytes = 0
                 self.queued_bytes += len(part)
+            elif self.queue or self.dialogue.play_until:
+                # Attach intervening silence to the next voiced chunk. Pure
+                # trailing silence neither feeds the player nor holds a turn.
+                self.gap_bytes += len(part)
+
+    def _next_playback(self):
+        _, gap = self.queue[0]
+        if gap:
+            return self.dialogue.play_until + gap
+        return self.dialogue.play_until - _LEAD + 0.100
 
     async def _pump(self):
         dialogue = self.dialogue
         now = dialogue.clock()
-        if self.queue and dialogue.play_until - now <= _LEAD - 0.100:
-            pcm = self.queue.popleft()
+        if self.queue and now >= self._next_playback():
+            pcm, _ = self.queue.popleft()
             self.queued_bytes -= len(pcm)
             await dialogue.play_audio(pcm)
         await dialogue.settle()
         deadlines = [t for t in [dialogue.input_deadline, dialogue.deadline] if t is not None]
         if self.queue:
-            deadlines.append(dialogue.play_until - _LEAD + 0.100)
+            deadlines.append(self._next_playback())
         return max(0.0, min(deadlines) - dialogue.clock()) if deadlines else None
 
     async def _events(self):
@@ -294,6 +330,13 @@ class DuplexConnection:
                 kind = event.event_type
                 if kind == "output.audio.append":
                     self._buffer(event.data)
+                elif kind == "output.interrupted":
+                    self._clear_playback()
+                    self.streams = {key: source for key, source in self.streams.items() if source == "user"}
+                    had_audio = self.dialogue.has_audio
+                    self.dialogue.discard_output()
+                    if had_audio and self.client.on_audio_done:
+                        await self.client.on_audio_done()
                 elif kind.startswith("output.transcript."):
                     self._transcript(kind, event)
                     if not self.dialogue.user.parts:
@@ -302,7 +345,7 @@ class DuplexConnection:
                     self._function_call(event)
                 elif kind == "interaction.requires_reconnection":
                     await self._reconnect()
-                elif kind in ("interaction.completed", "interaction.canceled", "error"):
+                elif kind in ("interaction.completed", "interaction.cancelled", "interaction.canceled", "error"):
                     break
         finally:
             if pending is not None:
@@ -331,20 +374,23 @@ class DuplexConnection:
                 status_code="CHARACTER_DISCONNECTED",
             )
 
+    def _clear_playback(self):
+        self.queue.clear()
+        self.gap_bytes = self.queued_bytes = 0
+
     def interrupt(self):
         # Duplex function calls do not carry the originating input ID. A
         # new transcript or a new socket on this interaction proves nothing
         # about a late call. A fresh interaction gets a fresh tool scope.
         self.tools_paused = True
-        self.queue.clear()
-        self.queued_bytes = 0
+        self._clear_playback()
         self.streams.clear()
         self.dialogue.interrupt()
         self.client.note_user_turn_started()
 
     async def close(self):
         self.closing = True
-        self.queue.clear()
+        self._clear_playback()
         self.dialogue.close_observation("unknown")
         try:
             async with asyncio.timeout(3), self.send_lock:
@@ -393,17 +439,10 @@ class GeminiDuplexTransportAdapter(WebSocketRealtimeTransportAdapter):
         raise_on_error=False, require_output_commit=False,
     ):
         conn = client.ws
-        if conn is None or not await conn.upload(audio_chunk):
-            return False if require_output_commit else None
-        loud = handoff_input_sequence > getattr(client, "_voice_handoff_sent_input_sequence", 0)
-        samples = len(audio_chunk) // 2
-        client._note_voice_handoff_audio_append(samples=samples, input_sequence=handoff_input_sequence)
-        end = client._voice_handoff_audio_samples
-        conn.dialogue.timeline.sent(
-            (end - samples) // 16, end // 16, handoff_input_sequence, ingress_route_identity,
-            loud=loud, soft=not loud and audio_chunk.count(0) < len(audio_chunk),
+        sent = conn is not None and await conn.upload(
+            audio_chunk, sequence=handoff_input_sequence, route=ingress_route_identity,
         )
-        return True if require_output_commit else None
+        return sent if require_output_commit else None
 
     async def clear_audio_buffer(self, client):
         return None

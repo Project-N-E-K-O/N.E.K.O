@@ -329,21 +329,7 @@ class VoiceCallbackAttempt:
             # image must not stay in a session that cannot inject the text.
             if self._native_owners:
                 await self._retire_unsafe_session()
-            voice_ids = {id(cb) for cb in self._callbacks}
-            host.pending_agent_callbacks = [
-                cb for cb in host.pending_agent_callbacks
-                if id(cb) not in voice_ids
-            ]
-            await host._acommit_callbacks_task_outcomes(
-                self._callbacks,
-                mode="standalone",
-                expected_generation=self._generation,
-            )
-            logger.info(
-                "[%s] trigger_agent_callbacks: voice provider does not support manual inject; falling back to hot-swap (n=%d)",
-                host.lanlan_name, len(self._callbacks),
-            )
-            return False
+            return await self._standalone()
         except Exception as exc:
             if self._native_owners:
                 await self._retire_unsafe_session()
@@ -355,6 +341,18 @@ class VoiceCallbackAttempt:
             return False
         return True
 
+    async def _standalone(self) -> bool:
+        """Commit task cards without claiming that the character spoke."""
+        host = self._host
+        voice_ids = {id(cb) for cb in self._callbacks}
+        host.pending_agent_callbacks = [
+            cb for cb in host.pending_agent_callbacks if id(cb) not in voice_ids
+        ]
+        await host._acommit_callbacks_task_outcomes(
+            self._callbacks, mode="standalone", expected_generation=self._generation,
+        )
+        return False
+
     async def deliver(self) -> bool:
         """Claim one image-budgeted snapshot and prune only after its text is accepted."""
         from . import proactive as bridge
@@ -365,6 +363,9 @@ class VoiceCallbackAttempt:
             return False
         if not self._refresh_snapshot():
             return False
+        if getattr(self._session, "_is_gemini_duplex", False) is True:
+            host.proactive_manager.release_inflight_noop()
+            return await self._standalone()
         # A callback can expire or be superseded while rotation is pending.
         if not await self._rotate() or not self._refresh_snapshot():
             return False
