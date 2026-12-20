@@ -1300,6 +1300,96 @@ def test_cloud_import_offers_installation_and_role_recovery_when_quarantined():
     """)
 
 
+def test_cloud_import_refreshes_cards_after_close_and_skips_stale_role_recovery():
+    """Closing cloudImport mid-import still refreshes cards, and stale errors never trigger per-role recovery."""
+    run_script(r"""
+        (async()=>{
+            // 1) Closing the dialog while POST /import is in flight still calls loadCharacterCards() on success.
+            let resolveImport, refreshedCards=0;
+            window.loadCharacterCards=async()=>{refreshedCards++;};
+            global.fetch=async(path,init)=>{
+                calls.push({path,init});
+                if(path==='/api/chat-sync/cloud/characters'){
+                    return{ok:true,json:async()=>({characters:[
+                        {characterSyncId:uid,displayName:'CloudCat',boundLocally:false,locallyDeleted:false},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/profile'){
+                    return{ok:true,json:async()=>({profile,revision:2,profileHash:'f'.repeat(64)})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/import'){
+                    return new Promise(r=>{resolveImport=r;});
+                }
+                throw new Error('Unexpected path: '+path);
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel1=body.children[0];
+            await button(panel1,'CloudCat').events.click();
+            const importPromise=button(panel1,'chatSync.cloudCreate').events.click();
+            await Promise.resolve();
+            panel1.close();
+            resolveImport({ok:true,json:async()=>({characterSyncId:uid,displayName:'CloudCat',existing:false,enabled:true})});
+            await importPromise;
+            assert.equal(refreshedCards,1);
+
+            // 2) If /import hits a stale installation-quarantine error (already recovered elsewhere)
+            //    and the existing paused local role has binding.writerRecoveryRequired === false,
+            //    cloudImport must NOT offer or invoke per-role recovery (which would re-enable it).
+            calls.length=0;
+            let importErrOnce=true, rolePending=false;
+            global.fetch=async(path,init)=>{
+                calls.push({path,init});
+                if(path==='/api/chat-sync/cloud/characters'){
+                    return{ok:true,json:async()=>({characters:[
+                        {characterSyncId:uid,displayName:'CloudCat',boundLocally:true,locallyDeleted:false},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/profile'){
+                    return{ok:true,json:async()=>({profile,revision:2,profileHash:'f'.repeat(64)})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/import'){
+                    if(importErrOnce){
+                        importErrOnce=false;
+                        return{ok:false,json:async()=>({detail:'chat_sync_writer_recovery_required'})};
+                    }
+                    return{ok:false,json:async()=>({detail:'chat_sync_writer_recovery_required'})};
+                }
+                if(path==='/api/chat-sync/status'){
+                    return{ok:true,json:async()=>({writerRecoveryRequired:false,characters:[
+                        {displayName:'CloudCat',characterSyncId:uid,binding:{generation:2,writerRecoveryRequired:rolePending}},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/characters/'+uid+'/recovery/preview'){
+                    throw new Error('Must not call per-role recovery when role is not pending');
+                }
+                throw new Error('Unexpected path: '+path);
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel2=body.children[0];
+            await button(panel2,'CloudCat').events.click();
+            await button(panel2,'chatSync.cloudCreate').events.click();
+            assert(!flatten(panel2).some(n=>n.dataset.syncAction==='recover'));
+            assert(!calls.some(c=>c.path==='/api/chat-sync/characters/'+uid+'/recovery/preview'));
+            assert.equal(refreshedCards,2);
+            assert(button(panel2,'CloudCat'));
+
+            // 3) If rolePending was true when the button appeared, but cleared before clicking Recover,
+            //    clicking Recover re-checks /status and skips POST /characters/{uid}/recovery/preview.
+            rolePending=true;
+            await button(panel2,'CloudCat').events.click();
+            await button(panel2,'chatSync.cloudCreate').events.click();
+            const recoverBtn=flatten(panel2).find(n=>n.dataset.syncAction==='recover');
+            assert(recoverBtn);
+            rolePending=false;
+            await recoverBtn.events.click();
+            assert(!calls.some(c=>c.path==='/api/chat-sync/characters/'+uid+'/recovery/preview'));
+            assert(!flatten(panel2).some(n=>n.dataset.syncAction==='recover'));
+            assert(button(panel2,'CloudCat'));
+            panel2.close();
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 375)])
 def test_cloud_import_installation_recovery_browser_flow(theme, width):
     """Real Chromium verification of quarantined cloudImport recovery in light/dark themes."""

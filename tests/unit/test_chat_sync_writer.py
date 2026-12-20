@@ -1348,3 +1348,43 @@ async def test_installation_recovery_clears_quarantine_preserves_role_gate_and_i
 
     with pytest.raises(ValueError, match='chat_sync_closing'):
         await runtime.recover_writer_installation()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_installation_and_role_recovery_rotate_writer_once(tmp_path, monkeypatch):
+    """Concurrent installation and role recovery checks serialize and rotate the writer at most once."""
+    import asyncio
+
+    runtime, domain, _, _ = deletion_recovery_task(tmp_path, 0)
+    try:
+        runtime.writer.path.write_text('{broken')
+        recover_calls = []
+        real_recover = runtime.writer.recover
+
+        def counting_recover(stage):
+            recover_calls.append(1)
+            return real_recover(stage)
+
+        monkeypatch.setattr(runtime.writer, 'recover', counting_recover)
+
+        async def stop_after_writer_recovery(_uid, _name):
+            raise ValueError('stop_after_recovery')
+
+        monkeypatch.setattr(runtime, 'enable', stop_after_writer_recovery)
+
+        # Hold _commit_lock briefly so both callers queue up behind the same quarantined state.
+        runtime._commit_lock.acquire()
+        try:
+            install_task = asyncio.create_task(runtime.recover_writer_installation())
+            role_task = asyncio.create_task(runtime.recover_writer_role(domain.character_uid, 'Synthetic'))
+            await asyncio.sleep(0.05)
+        finally:
+            runtime._commit_lock.release()
+
+        install_res, role_res = await asyncio.gather(install_task, role_task, return_exceptions=True)
+        assert install_res == {'deletions': {'count': 0}}
+        assert isinstance(role_res, ValueError) and str(role_res) == 'stop_after_recovery'
+        assert len(recover_calls) == 1
+        runtime.writer.check()
+    finally:
+        await runtime.close()

@@ -246,10 +246,25 @@ export function init(): void {
                 recover.disabled = true;
                 recover.setAttribute('aria-busy', 'true');
                 state.textContent = text('working');
-                var path = recoverTargetUid
-                    ? '/characters/' + recoverTargetUid + '/recovery/preview'
-                    : '/recovery/preview';
+                var targetUid = recoverTargetUid;
                 try {
+                    if (targetUid) {
+                        var latestStatus = await api<Status>('/status');
+                        if (dialog !== panel) return;
+                        var targetRole = latestStatus.characters.find(function (item) {
+                            return item.characterSyncId === targetUid;
+                        });
+                        if (latestStatus.writerRecoveryRequired) {
+                            targetUid = null;
+                        } else if (!targetRole || !targetRole.binding || !targetRole.binding.writerRecoveryRequired) {
+                            clearRecoveryAction();
+                            await loadRoles();
+                            return;
+                        }
+                    }
+                    var path = targetUid
+                        ? '/characters/' + targetUid + '/recovery/preview'
+                        : '/recovery/preview';
                     await api(path, undefined, 'POST');
                     if (dialog !== panel) return;
                     clearRecoveryAction();
@@ -345,33 +360,49 @@ export function init(): void {
                                     try {
                                         var result = await api<{ existing: boolean; displayName: string }>('/cloud/characters/' + role.characterSyncId + '/import', {
                                             revision: head.revision, profileHash: head.profileHash});
-                                        if (dialog !== panel || currentList !== listGeneration) return;
-                                        state.textContent = text(result.existing ? 'cloudExisting' : 'cloudCreated', {name: result.displayName});
-                                        role.boundLocally = true;
-                                        role.locallyDeleted = false;
-                                        imported = true;
-                                        choose.textContent = role.displayName;
-                                        refreshPreview(role.characterSyncId);
-                                        // Refresh the existing local card list without
-                                        // selecting a role or invoking a conversation.
+                                        if (dialog === panel && currentList === listGeneration) {
+                                            state.textContent = text(result.existing ? 'cloudExisting' : 'cloudCreated', {name: result.displayName});
+                                            role.boundLocally = true;
+                                            role.locallyDeleted = false;
+                                            imported = true;
+                                            choose.textContent = role.displayName;
+                                            refreshPreview(role.characterSyncId);
+                                        }
+                                        // Refresh the existing local card list without selecting a role
+                                        // or invoking a conversation, even if the dialog closed mid-import.
                                         if (typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
                                     } catch (error) {
                                         if (dialog !== panel || currentList !== listGeneration) return;
                                         var importCode = (error as { message?: unknown } | null)?.message;
                                         if (importCode === 'chat_sync_writer_recovery_required') {
                                             let roleTarget: string | null = null;
+                                            let recoveredElsewhere = false;
+                                            let refreshLocalCards = false;
                                             try {
                                                 var currentStatus = await api<Status>('/status');
                                                 if (dialog !== panel || currentList !== listGeneration) return;
-                                                if (!currentStatus.writerRecoveryRequired && currentStatus.characters.some(function (item) {
+                                                var matchedRole = currentStatus.characters.find(function (item) {
                                                     return item.characterSyncId === role.characterSyncId;
-                                                })) {
-                                                    roleTarget = role.characterSyncId;
-                                                    if (typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
-                                                    if (dialog !== panel || currentList !== listGeneration) return;
+                                                });
+                                                if (!currentStatus.writerRecoveryRequired) {
+                                                    if (matchedRole && matchedRole.binding && matchedRole.binding.writerRecoveryRequired) {
+                                                        roleTarget = role.characterSyncId;
+                                                        refreshLocalCards = true;
+                                                    } else {
+                                                        recoveredElsewhere = true;
+                                                        refreshLocalCards = Boolean(matchedRole);
+                                                    }
                                                 }
                                             } catch (_) {
                                                 if (dialog !== panel || currentList !== listGeneration) return;
+                                            }
+                                            if (refreshLocalCards && typeof window.loadCharacterCards === 'function') {
+                                                await window.loadCharacterCards();
+                                                if (dialog !== panel || currentList !== listGeneration) return;
+                                            }
+                                            if (recoveredElsewhere) {
+                                                await loadRoles();
+                                                return;
                                             }
                                             showRecoveryAction(roleTarget);
                                             return;
