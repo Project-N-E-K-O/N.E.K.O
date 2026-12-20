@@ -496,7 +496,7 @@
     const chatWindow = { known: false, available: true, minimized: false, screenRect: null };
     // 这一轮到目前为止的字，聊天条展开着时也记着：说到一半收成球，头边能从一半接着写
     // walked、walkedAt：聊天条露到了第几个字、算到什么时候为止（字是一段一段到的，没到的字走不过去）；voice：这一轮最近一次的播放进度
-    const spoken = { turnId: null, segments: [], ended: false, silent: false, voiced: false, voice: null, cancelled: false, walked: 0, walkedAt: 0 };
+    const spoken = { turnId: null, segments: [], ended: false, silent: false, voiced: false, voice: null, voiceOver: false, cancelled: false, walked: 0, walkedAt: 0 };
 
     // 写字的那份脚本等页面起来以后再取，不占启动时的脚本名额（首页有上限，见 frontend/app-shell/scripts/check-entrypoints.mjs）。
     // 没取到之前、或者取不到时，头边就是平常的表情气泡
@@ -722,7 +722,7 @@
                 return;
             }
             Object.assign(spoken, {
-                turnId: turnId, segments: [], ended: false, silent: false, voiced: false, voice: null, cancelled: false,
+                turnId: turnId, segments: [], ended: false, silent: false, voiced: false, voice: null, voiceOver: false, cancelled: false,
                 walked: 0, walkedAt: now() + (window.NekoSpeechWords ? window.NekoSpeechWords.TIMING.noSpeechDelayMs : 0)
             });
         }
@@ -803,16 +803,23 @@
     }
 
     function handlePlaybackState(detail) {
-        var speaking = !!detail && detail.active === true && !!spoken.turnId
+        var ours = !!detail && !!spoken.turnId
             && [detail.playbackTurnId, detail.turnId].map(normalizeTurnId).indexOf(spoken.turnId) >= 0;
+        var speaking = ours && detail.active === true;
         if (speaking) {
             spoken.walkedAt = Math.min(spoken.walkedAt, now());
             walkSpoken();
             spoken.voiced = true;
             spoken.voice = detail;
-        } else if (spoken.voice) {
-            // 声音停了，聊天条把已经到的字一次露完
+            spoken.voiceOver = false;
+        } else if (ours && detail.ended !== true) {
+            // 声音断了一下，后面多半还有：聊天条按固定速度接着走
+            walkSpoken();
             spoken.voice = null;
+        } else if (spoken.voiced && !spoken.voiceOver) {
+            // 说完了，聊天条把已经到的字一次露完。后来的字还是一个一个走
+            spoken.voice = null;
+            spoken.voiceOver = true;
             spoken.walked = spokenLength();
             spoken.walkedAt = now();
         }

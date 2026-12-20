@@ -33,7 +33,7 @@ ORIGINAL_FIELDS = {
 NEW_FIELDS = {"chunkStartAudioTime", "chunkDurationSec"}
 REASONS = {
     "heartbeat", "speech_cancel", "clear_audio_queue", "clear_audio_queue_without_decoder_reset",
-    "source_ended", "chunk_scheduled",
+    "source_ended", "speech_end", "chunk_scheduled",
 }
 
 
@@ -54,6 +54,18 @@ def test_chunk_scheduled_patch_fields_are_original_plus_two():
 
 def test_published_reasons_are_unchanged():
     assert set(re.findall(r"publishSpeechPlaybackState\('(\w+)'", _src())) == REASONS
+
+
+def test_only_the_end_of_a_turn_is_published_as_ended():
+    # 一阵音频放空（source_ended、heartbeat）分不出是空档还是说完了，不许自称说完
+    src = _src()
+    claims = {
+        reason
+        for reason, patch in re.findall(r"publishSpeechPlaybackState\('(\w+)'(?:, \{(.*?)\n\s*\})?\)", src, flags=re.S)
+        if "ended: true" in patch
+    }
+    assert claims == {"speech_end", "speech_cancel", "clear_audio_queue", "clear_audio_queue_without_decoder_reset"}
+    assert "ended: false" in _fn_body(src, "function publishSpeechPlaybackState(")
 
 
 def test_pending_count_query_is_exported():
