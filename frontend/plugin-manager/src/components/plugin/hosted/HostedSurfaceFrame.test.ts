@@ -462,6 +462,24 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     expect(document.querySelector('[data-testid="surface-locale-pending"]')).not.toBeNull()
   })
 
+  it("shows a panel error in the panel's language and logs its stable message", async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
+    apiMocks.getPluginHostedSurfaceContext.mockResolvedValue({ state: {} })
+    const frame = await mountFrame(makeHostedSurface())
+    const report = async (payload: object) => {
+      frame.dispatchRequest({ type: 'neko-hosted-surface-error', payload: { fatal: false, ...payload } })
+      await nextTick()
+      return frame.container.querySelector('.hosted-surface-frame__runtime-alert')?.getAttribute('description')
+    }
+
+    expect(await report({ message: 'request timed out', displayMessage: '请求超时' })).toBe('请求超时')
+    expect(log).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ message: 'request timed out' }))
+    expect(frame.errors).toHaveBeenLastCalledWith('request timed out')
+    expect(await report({ message: 'boom' })).toBe('boom')
+    log.mockRestore()
+  })
+
   it('preserves native modal dialogs for static surfaces and sandboxes hosted srcdoc without allow-same-origin', async () => {
     const staticFrame = await mountFrame()
     const staticTokens = staticFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/) || []
