@@ -373,12 +373,36 @@ def test_a_picture_in_a_recorded_request_becomes_a_one_line_stub():
     assert instrument._truncate("data:image/png;base64,AAAA") == "data:image/png;base64,AAAA"  # too short to be worth a stub
 
 
-async def test_the_caller_reads_a_streamed_body_unchanged_while_a_copy_is_recorded(tmp_path, monkeypatch):
-    real_async_send, real_sync_send = httpx.AsyncClient.send, httpx.Client.send
-    monkeypatch.setattr(httpx.AsyncClient, "send", real_async_send)
-    monkeypatch.setattr(httpx.Client, "send", real_sync_send)
-    tracker = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True)
+def _track_http_clients(tracker, monkeypatch):
+    import httpx as legacy
+
+    for backend in (httpx, legacy):
+        for cls in (backend.AsyncClient, backend.Client):
+            monkeypatch.setattr(cls, "send", cls.send)
     instrument._patch_httpx(tracker)
+
+
+async def test_http_tracker_records_both_http_libraries_once(tmp_path, monkeypatch):
+    import httpx as legacy
+
+    tracker = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=False)
+    _track_http_clients(tracker, monkeypatch)
+    expected = []
+    for backend in (httpx, legacy):
+        url = f"https://example.invalid/{backend.__name__}"
+        transport = backend.MockTransport(lambda request: backend.Response(200))
+        async with backend.AsyncClient(transport=transport) as client:
+            await client.get(url + "/async")
+        with backend.Client(transport=transport) as client:
+            client.get(url + "/sync")
+        expected.extend([f"/{backend.__name__}/async", f"/{backend.__name__}/sync"])
+    assert [call["path"] for call in tracker.calls_since(0)["calls"]] == expected
+    assert tracker.busy_reason() == ""
+
+
+async def test_the_caller_reads_a_streamed_body_unchanged_while_a_copy_is_recorded(tmp_path, monkeypatch):
+    tracker = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True)
+    _track_http_clients(tracker, monkeypatch)
     chunks = [b'data: {"choices": [{"delta": {"content": "A"}}]}\n\n', b'data: {"choices": [{"delta": {"content": "B"}}]}\n\n', b"data: [DONE]\n\n"]
 
     class Body(httpx.AsyncByteStream):
@@ -416,13 +440,10 @@ async def test_a_reply_read_in_chunks_larger_than_itself_is_recorded_whole(tmp_p
     # HTTPX closes a response when its raw stream runs out, and only then hands over what its
     # chunker still holds: all of the body, when the caller asked for chunks larger than it. A
     # reply put on record at that close would be empty. The call is ended when the reader is through.
-    real_async_send, real_sync_send = httpx.AsyncClient.send, httpx.Client.send
-    monkeypatch.setattr(httpx.AsyncClient, "send", real_async_send)
-    monkeypatch.setattr(httpx.Client, "send", real_sync_send)
     record = tmp_path / "run" / "record"
     record.mkdir(parents=True)
     tracker = instrument.CallTracker(own_ports={1}, record_dir=str(record), record_prompts=True)
-    instrument._patch_httpx(tracker)
+    _track_http_clients(tracker, monkeypatch)
     chunks = [b'data: {"choices": [{"delta": {"content": "A"}}]}\n\n', b'data: {"choices": [{"delta": {"content": "B"}}]}\n\n', b"data: [DONE]\n\n"]
     payload = {"model": "free-model", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
 
@@ -463,13 +484,10 @@ async def test_a_body_that_breaks_off_while_it_is_read_is_a_failed_call(tmp_path
     # The provider answers 200 and the body then breaks off: a read that timed out, a connection
     # that was reset. The caller gets the exception as it would without a recorder. The record
     # keeps it too, or the words that came before the break would read as a whole, good answer.
-    real_async_send, real_sync_send = httpx.AsyncClient.send, httpx.Client.send
-    monkeypatch.setattr(httpx.AsyncClient, "send", real_async_send)
-    monkeypatch.setattr(httpx.Client, "send", real_sync_send)
     record = tmp_path / "run" / "record"
     record.mkdir(parents=True)
     tracker = instrument.CallTracker(own_ports={1}, record_dir=str(record), record_prompts=True)
-    instrument._patch_httpx(tracker)
+    _track_http_clients(tracker, monkeypatch)
     first = b'data: {"choices": [{"delta": {"content": "A"}}]}\n\n'
     payload = {"model": "free-model", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
 
