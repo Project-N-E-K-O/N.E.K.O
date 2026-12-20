@@ -130,6 +130,7 @@ async def test_region_only_newest_renderer_does_not_shadow_window_capture_client
         await window_sock.send_event.wait()
         import json
 
+        assert "示例" in window_sock.sent[-1]
         request = json.loads(window_sock.sent[-1])
         assert list(request.items()) == [
             ("type", "capture_bridge_request"), ("request_id", request["request_id"]),
