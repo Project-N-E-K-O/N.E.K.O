@@ -263,7 +263,7 @@ test('folding the chat half way carries on from where her voice is', async (t) =
     await page.clock.run(500);
     assert.equal(page.writing(), true);
     const at = LONG.indexOf(page.said().slice(0, 6));
-    assert.ok(at > 30 && at < 80, `${at}: ${page.said()}`);
+    assert.ok(at > 20 && at < 80, `${at}: ${page.said()}`);
     page.fold(false);
     await page.clock.run(200);
     assert.equal(page.writing(), false);
@@ -316,6 +316,9 @@ test('a reply that trickles in is not skipped ahead of the words that have just 
     page.fold(true);
     await page.clock.run(200);
     assert.equal(page.writing(), true, 'not taken for a reply that is long over');
+    // It picks up a few characters early, on the page before; what has just arrived follows from its beginning.
+    assert.ok(first.endsWith(page.lines().join('')) || page.lines().join('').startsWith('周六'), page.lines().join('/'));
+    await page.clock.run(2000);
     assert.ok(page.lines().join('').startsWith('周六'), page.lines().join('/'));
 });
 
@@ -325,7 +328,7 @@ test('folding the chat inside a sentence that is still being written goes on fro
     page.fire('neko-assistant-turn-start', { turnId: 't1' });
     page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text });
     page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
-    await page.clock.run(1000);   // 8 字一秒
+    await page.clock.run(1800);   // 8 字一秒，接手时往回退几个字
     page.fold(true);
     await page.clock.run(10);
     assert.equal(page.writing(), true);
@@ -610,6 +613,7 @@ test('an old reply put back in the middle of a turn does not take its place', as
     assert.ok(page.writing() && TWO.startsWith(page.said()), page.said());
 });
 
+// In these three the bar is at 16, 20 and 8 characters; her head picks up six characters before that.
 test('a fast voice does not make her skip what the chat bar had not shown yet', async (t) => {
     const page = await ready(t, { folded: false });
     page.fire('neko-assistant-turn-start', { turnId: 't1' });
@@ -621,7 +625,7 @@ test('a fast voice does not make her skip what the chat bar had not shown yet', 
     await page.clock.run(60);
     const at = LONG.indexOf(page.lines().join(''));
     const shown = at + page.said().length;
-    assert.ok(at >= 0 && shown >= 14 && shown <= 20, `${shown}: ${page.said()}`);
+    assert.ok(at >= 0 && shown >= 9 && shown <= 12, `${shown}: ${page.said()}`);
 });
 
 test('text that keeps coming while she speaks does not push the place to go on from ahead', async (t) => {
@@ -635,7 +639,25 @@ test('text that keeps coming while she speaks does not push the place to go on f
     await page.clock.run(60);
     const at = LONG.indexOf(page.lines().join(''));
     const shown = at + page.said().length;
-    assert.ok(at >= 0 && shown >= 17 && shown <= 23, `${shown}: ${page.said()}`);
+    assert.ok(at >= 0 && shown >= 13 && shown <= 16, `${shown}: ${page.said()}`);
+});
+
+test('while the text grows faster than it can be shown, the place to go on from waits like the chat bar does', async (t) => {
+    const page = await ready(t, { folded: false });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG.slice(0, 20) });
+    page.speak('t1', 40);
+    // A few characters every 100 ms: the bar starts the next character over each time and gets nowhere.
+    for (let length = 23; length < 110; length += 3) {
+        await page.clock.run(100);
+        page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG.slice(0, length) });
+    }
+    await page.clock.run(3000);
+    page.fold(true);
+    await page.clock.run(60);
+    const at = LONG.indexOf(page.lines().join(''));
+    const shown = at + page.said().length;
+    assert.ok(at >= 0 && shown >= 1 && shown <= 4, `${shown}: ${page.said()}`);
 });
 
 test('a mark that joins the full stop before it stays with it, also when it arrives later', async (t) => {

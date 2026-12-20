@@ -730,6 +730,10 @@
         var id = detail.segmentId === undefined || detail.segmentId === null ? '' : String(detail.segmentId);
         var known = spoken.segments.find(function (segment) { return segment.id === id; });
         var more = !known || known.text !== text;
+        if (more) {
+            // 字每多一次，聊天条就把没攒够一个字的那点进度清掉：字来得密时它停在原地，这里也一样
+            spoken.walked = Math.floor(spoken.walked);
+        }
         if (known) {
             known.text = text;
         } else {

@@ -24,6 +24,7 @@
         afterSpeechCharsPerSecond: 12,   // 声音先停了，剩下的字走完的速度
         aheadRatio: 0.5,            // 字跑到声音前面了，慢下来等
         noSpeechDelayMs: 1200,      // 字到了这么久还没声音，就先按固定速度走
+        overlapChars: 6,            // 从聊天条接手时往回退几个字：两边逐帧走，会差几个字，宁可重露几个也不跳过
         pageHoldMs: 520,            // 一页说完停一下再翻
         doneHoldMs: 1300,           // 全说完再停一会儿
         stalledMs: 12000,           // 这一轮的字到齐以后，字和声音都这么久没动静：当它说完了
@@ -693,8 +694,8 @@
             catchUp(walked) {
                 // 按这一轮已经到了的全文算，不按排好的那几页：没写完的那句还没排，走到它跟前才排（readyParagraphs）
                 const length = st.segments.reduce((n, segment) => n + segment.text.length, 0);
-                st.shown = Math.floor(Math.max(0, Math.min(length, Number(walked) || 0)));
-                if (!playbackNow() && st.shown > 0) st.silent = true;
+                st.shown = Math.floor(Math.max(0, Math.min(length, Number(walked) || 0) - TIMING.overlapChars));
+                if (!playbackNow() && walked > 0) st.silent = true;
                 layout();
                 if (!st.total) return;
                 st.shown = Math.min(st.total, st.shown);
