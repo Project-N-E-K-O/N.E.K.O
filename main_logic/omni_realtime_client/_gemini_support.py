@@ -1170,6 +1170,9 @@ class _GeminiMixin:
                             # turn, so keep their ownership snapshot aligned.
                             self._current_turn_host_id = self._read_host_turn_id()
                     else:
+                        # A late fragment reopens _is_responding for dispatch,
+                        # but a second turn_complete is not guaranteed.
+                        self._gemini_continuation = (self._connection_generation, self._turn_epoch)
                         observation = getattr(self, "_realtime_conversation_observation", None)
                         if proactive_token is not None and (
                             observation is None or observation.get("_proactive_token") != proactive_token

@@ -1045,6 +1045,19 @@ class ProactiveMixin:
                 proactive_cbs = _active_proactive_callbacks(self.pending_agent_callbacks)
                 if not proactive_cbs:
                     return False
+                if getattr(voice_sess, "supports_callback_media", True) is False:
+                    # Keep each unsupported image and its text together for a
+                    # capable session. Retrying the same transport cannot help.
+                    plain = [cb for cb in proactive_cbs if not cb.get("media_images")]
+                    if len(plain) != len(proactive_cbs):
+                        logger.info(
+                            "[%s] callback_media_unsupported: retained %d paired notification(s)",
+                            self.lanlan_name, len(proactive_cbs) - len(plain),
+                        )
+                        proactive_cbs = plain
+                        if not proactive_cbs:
+                            self.proactive_manager.release_inflight_noop()
+                            return False
                 # Playback-aware gate: ``_voice_playback_active`` is True
                 # between the FRONTEND's voice_play_start and voice_play_end,
                 # i.e. while buffered audio is still AUDIBLY playing — which

@@ -77,7 +77,17 @@ async def test_live_standby_waits_for_the_current_reply_without_blocking_reactiv
             await client.ws.dialogue.settle()
         else:
             await _dispatch(client, sock, _event(text=" last"))
+            client._ai_recent_activity_window = 0.3
             await _dispatch(client, sock, _event(complete=True))
+            assert client.live_reply_pending()
+            await asyncio.sleep(0.06)
+            assert client.ws is sock
+            late = _event()
+            late.server_content.model_turn = SimpleNamespace(
+                parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"ab"))]
+            )
+            await _dispatch(client, sock, late)
+            client.on_audio_delta.assert_awaited_once_with(b"ab")
         await asyncio.wait_for(task, 1)
         assert client.waiting_for_voice_activation and client.ws is None
         assert (
@@ -678,3 +688,209 @@ async def test_native_delivery_result_requires_a_successful_frame(monkeypatch):
     manager._takeover_active = True
     assert not await manager.handle_audio_data(b"ab")
     assert manager.send_speech.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True])
+async def test_live_wake_drains_context_before_pcm_and_replays_failed_batch(
+    monkeypatch, retry
+):
+    from main_logic.core.context_append import ContextAppendMixin
+    from main_logic.core.live_activation import defer_live_start, resume_live
+    from main_logic.omni_realtime_client import _openai_live
+    from tests.support.asr_fakes import _Runtime
+    from tests.unit.test_voice_live_sessions import Socket
+
+    class Host(_Runtime, ContextAppendMixin):
+        pass
+
+    host = Host()
+    host.is_active = True
+    host._asr_route_mode = "native"
+    host._voice_session_activation_required = True
+    host._restart_message_handler_after_session_reconnect = AsyncMock(return_value=True)
+    host.session = client = make_client()
+    host.session_ready = False
+    assert defer_live_start(host, client, "persona", native_audio=True)
+    sock, replacement = Socket(), Socket()
+    monkeypatch.setattr(
+        _openai_live.websockets, "connect", AsyncMock(side_effect=[sock, replacement])
+    )
+    kwargs = dict(source="game.realtime_context", role="system", timing="when_ready")
+    original_prime = client.prime_context
+
+    async def prime(text, **options):
+        if text == "first" and client.ws.socket is sock:
+            await host.append_context(**kwargs, text="during", request_id="3")
+        if retry and text == "second" and client.ws.socket is sock:
+            raise ConnectionError("synthetic")
+        await original_prime(text, **options)
+
+    client.prime_context = AsyncMock(side_effect=prime)
+    try:
+        assert (
+            await host.append_context(**kwargs, text="first", request_id="1")
+        ).appended
+        await host._drain_pending_context_appends_before_ready()
+        client.prime_context.assert_not_awaited()
+        host.session_ready = True
+        assert (
+            await host.append_context(**kwargs, text="second", request_id="2")
+        ).targets == ("pending_ready",)
+        assert client.ws is None
+        if retry:
+            assert not await resume_live(host, client, None)
+            assert client.waiting_for_voice_activation and sock.closed
+            assert not any(
+                event["type"] == "session.input_audio.append" for event in sock.sent
+            )
+        assert await resume_live(host, client, None)
+        await client.stream_audio(b"ab" * 1600)
+        sent = (replacement if retry else sock).sent
+        assert [e["type"] for e in sent] == ["session.start"] + [
+            "session.thinking.append"
+        ] * 3 + ["session.input_audio.append"]
+        assert [e["content"] for e in sent[1:-1]] == ["first", "second", "during"]
+        assert not host.pending_context_appends
+        assert (
+            await host.append_context(**kwargs, text="first", request_id="1")
+        ).deduped
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_standby_waits_for_notice_but_releases_after_rejection(monkeypatch):
+    from main_logic.core.live_activation import park_live
+    from main_logic.voice_input.activation import ActivationState
+
+    client, sock = await open_client(monkeypatch)
+    runtime = SimpleNamespace(
+        state=ActivationState.WAITING, output_inflight=False, pending_output_bytes=0
+    )
+    host = SimpleNamespace(
+        session=client,
+        _voice_session_activation_runtime=runtime,
+        _capture_voice_session_activation_generation=lambda: 1,
+        _core_voice_session_swap_lock=asyncio.Lock(),
+    )
+    notice = asyncio.create_task(client.prompt_ephemeral("notice"))
+    await asyncio.sleep(0)
+    task = asyncio.create_task(
+        park_live(host, client, 1, runtime, client._connection_generation)
+    )
+    try:
+        await asyncio.sleep(0.06)
+        assert not task.done() and client.live_reply_pending()
+        client.ws.updates.finish(False)
+        assert not await asyncio.wait_for(notice, 1)
+        await asyncio.wait_for(task, 1)
+        assert sock.closed and client.waiting_for_voice_activation
+    finally:
+        task.cancel()
+        notice.cancel()
+        await asyncio.gather(task, notice, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_image_notice_keeps_pair_without_repeated_analysis(monkeypatch):
+    from tests.unit.test_proactive_sm_integration import _make_mgr
+
+    client, sock = await open_client(monkeypatch)
+    manager = _make_mgr(session=client)
+    manager._schedule_proactive_retry = Mock()
+    manager._stream_cb_media = AsyncMock(return_value=False)
+    client.on_sid_rotate = AsyncMock()
+    item = {
+        "_callback_delivery_id": "image",
+        "status": "completed",
+        "summary": "result",
+        "media_images": ["test"],
+    }
+    manager.pending_agent_callbacks = [item]
+    manager.pending_extra_replies = [dict(item, origin="task_result")]
+    try:
+        assert not await manager.trigger_agent_callbacks()
+        assert (
+            manager.pending_agent_callbacks == [item] and manager.pending_extra_replies
+        )
+        manager._schedule_proactive_retry.assert_not_called()
+        client.on_sid_rotate.assert_not_awaited()
+        assert len(sock.sent) == 1
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker", ["__tts_sentence_done__", "__audio_done__"])
+@pytest.mark.parametrize(
+    "case", ["matching", "stale", "no_audio", "prior_audio", "interrupted"]
+)
+async def test_live_raw_tts_requires_sent_audio_and_matching_boundary(
+    monkeypatch, marker, case
+):
+    from tests.unit.test_tts_audio_done_forward import (
+        _RecordingWebsocket,
+        _make_mgr,
+        _run_until_audio_done,
+        _stop,
+    )
+
+    client, sock = await open_client(monkeypatch)
+    client._native_audio = False
+    manager = _make_mgr(_RecordingWebsocket())
+    manager.session = client
+    client.get_host_turn_id = manager.read_current_speech_id
+    notice = asyncio.create_task(client.prompt_ephemeral("notice"))
+    handler = None
+    try:
+        await asyncio.sleep(0)
+        await client.ws.handle(_live_receipt(sock.sent[-1], 100))
+        sid = manager.current_speech_id
+        if case != "prior_audio":
+            await client.ws.handle(caption("ready", 110, user=False))
+        chunks = [] if case == "no_audio" else [b"raw"]
+        if case == "interrupted":
+            chunks.append(("__interrupt_ack__", 1))
+        if case == "stale":
+            chunks.append(("__tts_sentence_done__", "other", "before"))
+        if marker == "__tts_sentence_done__":
+            chunks.append((marker, sid, "ready"))
+        chunks.append(("__audio_done__", sid if marker == "__audio_done__" else "end"))
+        handler = await _run_until_audio_done(manager, *chunks)
+        if case == "matching":
+            assert await asyncio.wait_for(notice, 0.5)
+        else:
+            assert not notice.done()
+            assert not client.ws.updates.notice.done()
+    finally:
+        if handler is not None:
+            await _stop(handler)
+        notice.cancel()
+        await asyncio.gather(notice, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_notice_timeout_cannot_consume_a_later_receipt(monkeypatch):
+    from main_logic.omni_realtime_client import _live_updates
+
+    client, sock = await open_client(monkeypatch)
+    try:
+        monkeypatch.setattr(_live_updates, "_SPEECH_TIMEOUT", 0.01)
+        assert not await client.prompt_ephemeral("expired")
+        expired = sock.sent[-1]
+        assert not client.live_reply_pending()
+        monkeypatch.setattr(_live_updates, "_SPEECH_TIMEOUT", 2)
+        request = asyncio.create_task(client.prompt_ephemeral("current"))
+        await asyncio.sleep(0)
+        await client.ws.handle(_live_receipt(expired, 100))
+        assert client.ws.updates.notice_start is None
+        await client.ws.handle(_live_receipt(sock.sent[-1], 200))
+        await client.ws.handle(
+            {"type": "session.output_audio.delta", "delta": "AQI=", "start_ms": 201}
+        )
+        assert await asyncio.wait_for(request, 1)
+    finally:
+        await client.close()

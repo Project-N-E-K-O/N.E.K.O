@@ -44,6 +44,18 @@ from main_logic import core as _core_facade
 class ContextAppendMixin:
     """Cross-session context-append methods (see module docstring)."""
 
+    def _waiting_for_context_connection(self) -> bool:
+        session = getattr(self, "session", None)
+        return (
+            getattr(session, "supports_deferred_context", False) is True
+            and getattr(session, "waiting_for_voice_activation", False) is True
+        )
+
+    @staticmethod
+    def _context_append_order(payload):
+        sequence = int(payload.get("_sequence", 0))
+        return payload.get("ordering_key") or f"~{sequence:020d}", sequence
+
     def _fire_task(self, coro):
         """Create a background task with GC protection (prevent Python 3.11+ from collecting it)."""
         task = asyncio.create_task(coro)
@@ -517,6 +529,7 @@ class ContextAppendMixin:
             and (
                 not bool(getattr(self, "session_ready", False))
                 or getattr(self, "session", None) is None
+                or (payload["lifetime"] != "next_session" and self._waiting_for_context_connection())
             )
         )
         if pending_needed and payload["lifetime"] == "current_session":
@@ -610,10 +623,7 @@ class ContextAppendMixin:
         if not isinstance(pending, list) or not pending:
             return 0
         self.pending_context_appends = []
-        pending.sort(key=lambda payload: (
-            payload.get("ordering_key") or f"~{int(payload.get('_sequence', 0)):020d}",
-            int(payload.get("_sequence", 0)),
-        ))
+        pending.sort(key=self._context_append_order)
         retry: list[dict] = []
         flushed = 0
         for index, payload in enumerate(pending):
@@ -637,7 +647,35 @@ class ContextAppendMixin:
             self.pending_context_appends = retry + self.pending_context_appends
         return flushed
 
+    async def _flush_context_at_voice_activation(self, current) -> bool:
+        """Commit the queue only if this wake can keep the connection.
+
+        A failed wake closes the physical socket. Dequeuing an earlier
+        successful prefix would lose it on the writer's single retry.
+        """
+        pending = self.pending_context_appends
+        offset = 0
+        for _ in range(_CONTEXT_APPEND_READY_FLUSH_MAX_PASSES):
+            end = len(pending)
+            for payload in sorted(pending[offset:end], key=self._context_append_order):
+                if not current() or self.pending_context_appends is not pending:
+                    return False
+                result = await self._append_context_to_targets(payload)
+                if not result.appended:
+                    return False
+            if not current() or self.pending_context_appends is not pending:
+                return False
+            if len(pending) == end:
+                for payload in pending:
+                    self._promote_context_append_request_id_to_current_session(payload)
+                pending.clear()
+                return True
+            offset = end
+        return False
+
     async def _drain_pending_context_appends_before_ready(self) -> None:
+        if self._waiting_for_context_connection():
+            return
         for _ in range(_CONTEXT_APPEND_READY_FLUSH_MAX_PASSES):
             pending = getattr(self, "pending_context_appends", None)
             if not isinstance(pending, list) or not pending:

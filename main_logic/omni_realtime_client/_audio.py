@@ -26,6 +26,13 @@ from ._transport_contract import resolve_realtime_transport_adapter
 
 
 class _AudioMixin:
+    @property
+    def pending_tts_speech_id(self) -> str | None:
+        """The notice already awaiting TTS, independent of the host's current turn."""
+        if getattr(self, "_is_openai_live", False) is True and self.ws is not None:
+            return self.ws.updates.tts_sid
+        return None
+
     def confirm_tts_audio(self, speech_id: str) -> None:
         """Called after the host sends a synthesized frame for a known turn."""
         if getattr(self, "_is_openai_live", False) is True and self.ws is not None:

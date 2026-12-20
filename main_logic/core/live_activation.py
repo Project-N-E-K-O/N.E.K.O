@@ -76,13 +76,19 @@ async def resume_live(host, session, token):
                 await session.connect(
                     session.instructions, native_audio=session._native_audio
                 )
-            if not current():
-                return False
+                if not current():
+                    return False
+                if not await host._restart_message_handler_after_session_reconnect(session):
+                    return False
+                if not current():
+                    return False
+                if (
+                    getattr(session, "supports_deferred_context", False) is True
+                    and getattr(host, "pending_context_appends", None)
+                    and not await host._flush_context_at_voice_activation(current)
+                ):
+                    return False
             session.waiting_for_voice_activation = False
-            if not await host._restart_message_handler_after_session_reconnect(session):
-                return False
-            if not current():
-                return False
             if host._asr_route_mode == "native":
                 host._voice_activation_native_output_identity = (
                     generation,

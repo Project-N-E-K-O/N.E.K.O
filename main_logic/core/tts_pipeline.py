@@ -1001,6 +1001,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
             host._tts_notified_error_keys = notified_error_keys
         logger.info(f"🎧 tts_response_handler started (queue id={id(q):#x})")
         pending_get = None
+        raw_delivery = None
         while True:
             if not host._tts_runtime_is_current(runtime) or q is not host.tts_response_queue:
                 return
@@ -1014,6 +1015,21 @@ class TtsPipelineCoordinator(SessionCollaborator):
                 if (not host._tts_runtime_is_current(runtime)
                         or q is not host.tts_response_queue):
                     return
+
+                # Some workers tag only the sentence/stream boundary. Pair it
+                # with a successful untagged write for an already pending notice.
+                # Any intervening marker breaks the association. Never infer
+                # receipt from the host's mutable current_speech_id.
+                if raw_delivery is not None and isinstance(data, tuple):
+                    owner, expected_sid = raw_delivery
+                    raw_delivery = None
+                    if (
+                        owner is getattr(host, "session", None)
+                        and ((len(data) == 3 and data[0] == "__tts_sentence_done__")
+                             or (len(data) == 2 and data[0] == "__audio_done__"))
+                        and data[1] == expected_sid
+                    ):
+                        owner.confirm_tts_audio(expected_sid)
 
                 # Handle the sentinel pushed on cancellation to wake leaked threads. The same handler
                 # never continues after cancel (CancelledError re-raised); this only lets
@@ -1430,10 +1446,15 @@ class TtsPipelineCoordinator(SessionCollaborator):
                 size = len(data) if isinstance(data, (bytes, bytearray)) else f"type={type(data).__name__}"
                 logger.debug(f"🎧 handler dequeued audio: {size}, qsize≈{q.qsize()}")
                 implicit_speech_id = str(getattr(host, "current_speech_id", "") or "")
+                owner = getattr(host, "session", None)
+                expected_sid = getattr(owner, "pending_tts_speech_id", None)
                 sent = await host.send_speech(data)
                 if not host._tts_runtime_is_current(runtime):
                     return
                 if sent:
+                    if (sent is True and isinstance(data, (bytes, bytearray)) and data
+                            and isinstance(expected_sid, str) and expected_sid):
+                        raw_delivery = (owner, expected_sid)
                     bridge.GAME_SPEECH_AUDIO_CACHE.append_unscoped_capture(
                         host, implicit_speech_id, data
                     )

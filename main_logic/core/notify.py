@@ -597,9 +597,11 @@ class NotifyMixin:
             logger.debug("[UserDirectives] mid-session inject failed: %s", exc)
             return
         if getattr(result, "appended", False):
+            targets = getattr(result, "targets", ())
             logger.info(
-                "[%s] user directives injected (lifetime=%s targets=%s)",
-                self.lanlan_name, lifetime, getattr(result, "targets", ()),
+                "[%s] user directives %s (lifetime=%s targets=%s)",
+                self.lanlan_name, "queued" if "pending_ready" in targets else "injected",
+                lifetime, targets,
             )
 
     def _is_agent_enabled(self):

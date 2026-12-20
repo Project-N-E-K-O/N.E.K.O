@@ -408,9 +408,11 @@ class _ResponseMixin(
         # (_gemini_external_outcome_token remains live until turn_complete
         # / interrupted). Ignoring it during this interval lets queued proactive speech pass all busy checks
         # and inject another unmanaged Gemini turn, whose terminal events interfere with this turn's.
-        return bool(
-            self._is_responding
-            or getattr(self, "_gemini_external_outcome_token", None) is not None
+        return bool(self._is_responding or self._response_reserved())
+
+    def _response_reserved(self) -> bool:
+        return (
+            getattr(self, "_gemini_external_outcome_token", None) is not None
             or self._ensure_response_arbiter().is_busy
         )
 
@@ -426,7 +428,14 @@ class _ResponseMixin(
 
     def live_reply_pending(self) -> bool:
         """Only for parking a gated connection, not for ordinary turn admission."""
-        if self.is_active_response() or self._proactive_inject_awaiting_outcome:
+        continuation = getattr(self, "_gemini_continuation", None) == (
+            self._connection_generation, self._turn_epoch
+        )
+        if (
+            self._proactive_inject_awaiting_outcome
+            or (self._is_responding and not continuation)
+            or self._response_reserved()
+        ):
             return True
         grace = getattr(self, "_live_result_grace", None)
         if (
@@ -435,7 +444,16 @@ class _ResponseMixin(
         ):
             return True
         if self._is_openai_live:
-            return bool(self.ws and self.ws.pending)
+            connection = self.ws
+            if connection is None or not connection.current():
+                return False
+            notice = connection.updates.notice
+            return bool(connection.pending) or (notice is not None and not notice.done())
+        # Gemini can emit audio after turn_complete. Use the same bounded
+        # continuation interval as its receiver, only for the parking decision.
+        if self._is_gemini and self._ai_recent_activity_time > 0:
+            if 0 <= time.time() - self._ai_recent_activity_time < self._ai_recent_activity_window:
+                return True
         retired = self._retired_tool_tasks()
         return any(
             not task.done() and task not in retired
