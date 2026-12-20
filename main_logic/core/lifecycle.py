@@ -43,6 +43,7 @@ from main_logic.proactive_delivery import (
     DELIVERY_RETRACTED_KEY,
     PASSIVE_MEDIA_BUDGET_DEFERRED_KEY,
     SWAP_PRIME_DELIVERY_CLAIM_KEY,
+    VOICE_DELIVERY_COMMITTED_KEY,
     resolve_callback_delivery_ack,
 )
 from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_prompt_locale
@@ -2276,12 +2277,13 @@ class LifecycleMixin:
             from config import AGENT_CALLBACK_QUEUE_MAX_ITEMS
             # Paired callbacks may be retracted during the window: retraction sweeps only mirror entries
             # still queued at that moment, missing removed _selected items.
-            # Before restoring, remove IDs still marked retracted in pending_agent_callbacks.
-            retracted_ids = {
+            # A paired voice delivery can also hold an in-flight commitment.
+            # Never create another delivery path while it owns the callback.
+            unavailable_ids = {
                 cb.get("_callback_delivery_id")
                 for cb in (getattr(self, "pending_agent_callbacks", None) or [])
                 if isinstance(cb, dict)
-                and cb.get(DELIVERY_RETRACTED_KEY)
+                and (cb.get(DELIVERY_RETRACTED_KEY) or cb.get(VOICE_DELIVERY_COMMITTED_KEY))
                 and cb.get("_callback_delivery_id")
             }
             queued_ids = {
@@ -2291,7 +2293,7 @@ class LifecycleMixin:
             }
             # Never restore topic-hook extras: mainline retraction (voice blocking / acknowledgment timeout)
             # marks then synchronously purges, so window-time markers are already gone and invisible to
-            # retracted_ids above. Restoring would bypass _drop_pending_topic_hooks_for_voice,
+            # unavailable_ids above. Restoring would bypass _drop_pending_topic_hooks_for_voice,
             # resurrecting forbidden voice hooks; TopicHookPool has its own
             # acknowledgment/retry accounting, so discarding extras loses no content.
             # Premise: retraction is currently exclusive to topic hooks. Every DELIVERY_RETRACTED_KEY
@@ -2313,7 +2315,9 @@ class LifecycleMixin:
                 extra for extra in injected_extras
                 if not isinstance(extra, dict)
                 or (extra.get("source_kind") != "topic"
-                    and extra.get("_callback_delivery_id") not in retracted_ids
+                    and not extra.get(DELIVERY_RETRACTED_KEY)
+                    and not extra.get(VOICE_DELIVERY_COMMITTED_KEY)
+                    and extra.get("_callback_delivery_id") not in unavailable_ids
                     and extra.get("_callback_delivery_id") not in queued_ids
                     and extra.get("_callback_delivery_id") not in consumed_ids)
             ]
@@ -2643,6 +2647,7 @@ class LifecycleMixin:
                 cb for cb in removed_cbs
                 if isinstance(cb, dict)
                 and not cb.get(DELIVERY_RETRACTED_KEY)
+                and not cb.get(VOICE_DELIVERY_COMMITTED_KEY)
                 and cb.get("channel") != "topic_hook"
                 and cb.get("_callback_delivery_id") not in queued_ids
             ]
@@ -3772,7 +3777,7 @@ class LifecycleMixin:
                 )
                 return
             restarted_listener = await shutdown.recover_hot_swap(
-                error, new_session, replacement_closes, owns_slot=_owns_recovery_slot,
+                error, new_session, replacement_closes, owner=recovery_owner, owns_slot=_owns_recovery_slot,
                 handoff_ticket=voice_handoff_ticket, start_timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS,
                 timed_out_audio_generation=timed_out_audio_generation,
                 removed_extras=_removed_extras, removed_cb_backed_ids=_removed_cb_backed_ids,

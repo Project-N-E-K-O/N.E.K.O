@@ -725,8 +725,8 @@ class SessionShutdownCoordinator(SessionCollaborator):
             await host._reset_preparation_state(clear_main_cache=True, from_final_swap=True)
 
     async def recover_hot_swap(
-        self, error: BaseException, replacement, close_tasks, *, owns_slot: Callable[[], bool],
-        handoff_ticket, start_timeout: float,
+        self, error: BaseException, replacement, close_tasks, *, owner: SessionIdentity,
+        owns_slot: Callable[[], bool], handoff_ticket, start_timeout: float,
         timed_out_audio_generation: int | None, removed_extras: list, removed_cb_backed_ids: set,
         removed_passive_cbs: list,
     ) -> asyncio.Task | None:
@@ -737,62 +737,72 @@ class SessionShutdownCoordinator(SessionCollaborator):
         def private_candidate():
             return replacement is not None and replacement is not host.session and replacement is not host.pending_session
 
-        # No other owner can close a private candidate if the caller is cancelled
-        # again while aborting the handoff or sending the failure notification.
-        if private_candidate():
-            self.start_replacement_close(replacement, close_tasks)
-        # The activation runtime may yield while releasing its output writer.
-        # Keep checking the slot that the caller owned before the failed await.
-        await self.abort_voice_handoff(
-            handoff_ticket, reason="final_swap_cancelled" if cancelled else "final_swap_failed",
-        )
-        if not cancelled and owns_slot():
-            if timed_out_audio_generation is not None:
-                # ASR must detach synchronously before another start can take over.
-                try:
-                    async with asyncio.timeout(start_timeout):
-                        await host._close_independent_asr(next_route_mode="blocked")
-                except Exception as asr_error:
-                    logger.warning("Final Swap Sequence: ASR teardown failed: %s", type(asr_error).__name__)
-                if not owns_slot() or host.session is not None or host._session_generation != timed_out_audio_generation:
-                    return
-                await host.send_session_ended_by_server()
-            if owns_slot():
-                await host.send_status(json.dumps({"code": "INTERNAL_UPDATE_FAILED", "details": {"error": str(error)}}))
-
-        # Join the registered close or retire a replacement detached during the awaits.
-        if private_candidate():
-            await self.retire_replacement_session(
-                replacement, close_tasks, stage="cancelled replacement" if cancelled else "failed replacement",
-                start_timeout=start_timeout, handoff_ticket=handoff_ticket,
+        dead = False
+        try:
+            # No other owner can close a private candidate if the caller is cancelled
+            # again while aborting the handoff or sending the failure notification.
+            if private_candidate():
+                self.start_replacement_close(replacement, close_tasks)
+            # The activation runtime may yield while releasing its output writer.
+            # Keep checking the slot that the caller owned before the failed await.
+            await self.abort_voice_handoff(
+                handoff_ticket, reason="final_swap_cancelled" if cancelled else "final_swap_failed",
             )
+            if not cancelled and owns_slot():
+                if timed_out_audio_generation is not None:
+                    # ASR must detach synchronously before another start can take over.
+                    try:
+                        async with asyncio.timeout(start_timeout):
+                            await host._close_independent_asr(next_route_mode="blocked")
+                    except Exception as asr_error:
+                        logger.warning("Final Swap Sequence: ASR teardown failed: %s", type(asr_error).__name__)
+                    if not owns_slot() or host.session is not None or host._session_generation != timed_out_audio_generation:
+                        return
+                    await host.send_session_ended_by_server()
+                if owns_slot():
+                    await host.send_status(json.dumps({"code": "INTERNAL_UPDATE_FAILED", "details": {"error": str(error)}}))
 
-        # Status, retirement and reset can each yield to a restart or reconnect.
-        if not owns_slot():
-            return
-        await host._cleanup_pending_session_resources()
-        if not owns_slot():
-            return
-        await host._reset_preparation_state(clear_main_cache=True)
-        if not owns_slot():
-            return
-        dead = host._swap_session_is_dead(host.session)
-        if dead:
-            host.session = None
-            set_manager_session_active(host, False)
-        # A surviving promoted session still has its primed context. Cancellation
-        # hands it to an external closer, so restore its entries without replaying
-        # them through a listener in the meantime.
-        if cancelled or dead:
-            host._restore_undelivered_swap_extras(removed_extras, removed_cb_backed_ids)
-            host._restore_undelivered_swap_passive_cbs(removed_passive_cbs)
-        if cancelled and (removed_extras or removed_passive_cbs):
-            return
-        if (host.is_active and host.session and hasattr(host.session, "handle_messages")
-                and (not host.message_handler_task or host.message_handler_task.done())):
-            host.message_handler_task = asyncio.create_task(host.session.handle_messages())
-            return host.message_handler_task
-        return None
+            # Join the registered close or retire a replacement detached during the awaits.
+            if private_candidate():
+                await self.retire_replacement_session(
+                    replacement, close_tasks, stage="cancelled replacement" if cancelled else "failed replacement",
+                    start_timeout=start_timeout, handoff_ticket=handoff_ticket,
+                )
+
+            # Status, retirement and reset can each yield to a restart or reconnect.
+            if not owns_slot():
+                return
+            await host._cleanup_pending_session_resources()
+            if not owns_slot():
+                return
+            await host._reset_preparation_state(clear_main_cache=True)
+            if not owns_slot():
+                return
+            dead = host._swap_session_is_dead(host.session)
+            if dead:
+                host.session = None
+                set_manager_session_active(host, False)
+            if cancelled and (removed_extras or removed_passive_cbs):
+                return
+            if (host.is_active and host.session and hasattr(host.session, "handle_messages")
+                    and (not host.message_handler_task or host.message_handler_task.done())):
+                host.message_handler_task = asyncio.create_task(host.session.handle_messages())
+                return host.message_handler_task
+            return None
+        finally:
+            # An accepted end captures this swap, detaches the client, then
+            # cancels/joins the swap before admitting the next start. It owns
+            # the transport, but only this attempt holds the dequeued entries.
+            # Keep the rollback synchronous even if recovery itself is cancelled.
+            if removed_extras or removed_passive_cbs:
+                retiring = (
+                    owner.generation == host._session_generation
+                    and (host.session is None or owner.is_current(host))
+                    and self.has_accepted_end(owner)
+                )
+                if dead or retiring or (cancelled and owns_slot()):
+                    host._restore_undelivered_swap_extras(removed_extras, removed_cb_backed_ids)
+                    host._restore_undelivered_swap_passive_cbs(removed_passive_cbs)
 
     def finish_hot_swap(
         self, new_session, *, cancelled: bool, selected_extras: list, extra_callbacks: list,

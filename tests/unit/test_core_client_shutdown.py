@@ -203,10 +203,10 @@ async def test_swap_close_generation_change_distinguishes_dead_source_from_recon
         await _drain_task(host.message_handler_task)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fail", [False, True])
-async def test_accepted_end_owns_promoted_slot_before_its_cleanup_task_runs(fail):
-    from tests.unit.test_hot_swap_cancellation import _FakeSession, _drain_task, _make_swap_manager
+def _swap_with_real_retirement():
+    from tests.unit.test_hot_swap_cancellation import (
+        _extra_entry, _make_fake_realtime_session, _make_swap_manager, _passive_callback,
+    )
     from tests.unit.test_session_handoff_lifecycle import make_manager
 
     host = make_manager()
@@ -214,13 +214,30 @@ async def test_accepted_end_owns_promoted_slot_before_its_cleanup_task_runs(fail
         if not hasattr(host, name):
             setattr(host, name, value)
     host.session.allow_close.set()
-    target = host.pending_session = _FakeSession("target")
+    target = host.pending_session = _make_fake_realtime_session("target")
+    target.supports_separate_passive_swap_prime = lambda: True
+    target._connection_generation = 1
     host.is_active = host.is_hot_swap_imminent = host.session_ready = True
     host.pending_agent_callbacks = []
     host._reconcile_independent_asr_after_core_change = AsyncMock()
     host._sync_tools_to_active_session = AsyncMock()
     host._flush_hot_swap_audio_cache = AsyncMock()
     host._prime_late_next_session_context_after_swap = AsyncMock(return_value=0)
+    host._normalize_context_text_for_source = lambda _source, text: text
+    host._schedule_callback_task_outcome_commit = Mock()
+    extra = _extra_entry("announcement", "task complete")
+    passive = dict(_passive_callback("background update"), _callback_delivery_id="context")
+    host.pending_extra_replies = [extra]
+    host.pending_agent_callbacks = [passive]
+    return host, target, extra, passive
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_accepted_end_owns_promoted_slot_before_its_cleanup_task_runs(fail):
+    from tests.unit.test_hot_swap_cancellation import _drain_task
+
+    host, target, extra, passive = _swap_with_real_retirement()
     ending = None
 
     async def end_during_route_change():
@@ -238,8 +255,128 @@ async def test_accepted_end_owns_promoted_slot_before_its_cleanup_task_runs(fail
         assert host.session is None and not host.is_active and target.closed
         assert host.message_handler_task is None
         host.send_status.assert_not_awaited()
+        assert host.pending_extra_replies == [extra]
+        assert host.pending_agent_callbacks == [passive]
     finally:
         await _drain_task(host.message_handler_task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_path", ["end", "reset", "success", "surviving", "successor", "reconnect", "new_generation"])
+async def test_swap_returns_only_unspoken_entries_from_its_own_promotion(exit_path):
+    from tests.unit.test_hot_swap_cancellation import _FakeSession, _drain_task
+
+    host, target, extra, passive = _swap_with_real_retirement()
+    promoted = asyncio.Event()
+    release = asyncio.Event()
+
+    async def route_change():
+        promoted.set()
+        await release.wait()
+        if exit_path == "surviving":
+            raise RuntimeError("route error")
+
+    host._apply_pending_tts_route_after_swap = route_change
+    swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
+    try:
+        await asyncio.wait_for(promoted.wait(), 5)
+        assert host.session is target
+        assert not host.pending_extra_replies and not host.pending_agent_callbacks
+        if exit_path == "end":
+            await asyncio.wait_for(host.end_session(by_server=True, expected_session=target), 3)
+            assert host.session is None and target.closed and not host.is_active
+            assert host.message_handler_task is None
+            host.send_status.assert_not_awaited()
+        elif exit_path == "reset":
+            await host._reset_preparation_state(clear_main_cache=True)
+        elif exit_path in ("success", "surviving"):
+            release.set()
+        else:
+            if exit_path == "successor":
+                host.session = _FakeSession("same generation successor")
+            elif exit_path == "reconnect":
+                target._connection_generation += 1
+            else:
+                host._session_generation += 1
+                host.session = None
+            swap.cancel()
+        await asyncio.wait_for(swap, 3)
+        if exit_path == "success":
+            # Later teardown of an already completed swap must not replay it.
+            await asyncio.wait_for(host.end_session(by_server=True, expected_session=target), 3)
+        if exit_path in ("end", "reset"):
+            assert host.pending_extra_replies == [extra] and host.pending_extra_replies[0] is extra
+            assert host.pending_agent_callbacks == [passive] and host.pending_agent_callbacks[0] is passive
+        else:
+            assert not host.pending_extra_replies and not host.pending_agent_callbacks
+    finally:
+        release.set()
+        await _drain_task(swap)
+        await _drain_task(host.message_handler_task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["queued_again", "consumed", "retracted", "voice_committed"])
+async def test_retiring_swap_does_not_duplicate_entries_changed_during_promotion(change):
+    from main_logic.proactive_delivery import DELIVERY_RETRACTED_KEY, VOICE_DELIVERY_COMMITTED_KEY
+
+    host, target, extra, passive = _swap_with_real_retirement()
+    paired = {"_callback_delivery_id": extra["_callback_delivery_id"]}
+    host.pending_agent_callbacks.append(paired)
+    ending = None
+    newer_extra = dict(extra, summary="new announcement")
+    newer_passive = dict(passive, summary="new background")
+
+    async def change_queue_and_end():
+        nonlocal ending
+        if change == "queued_again":
+            host.pending_extra_replies.append(newer_extra)
+            host.pending_agent_callbacks.append(newer_passive)
+        elif change == "consumed":
+            host.pending_agent_callbacks.remove(paired)
+        else:
+            key = DELIVERY_RETRACTED_KEY if change == "retracted" else VOICE_DELIVERY_COMMITTED_KEY
+            paired[key] = passive[key] = True
+        ending = host.request_end_session(by_server=True, expected_session=target)
+
+    host._apply_pending_tts_route_after_swap = change_queue_and_end
+    swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
+    await asyncio.wait_for(swap, 3)
+    assert ending is not None
+    await asyncio.wait_for(asyncio.shield(ending), 3)
+    if change == "queued_again":
+        assert host.pending_extra_replies == [newer_extra]
+        assert host.pending_agent_callbacks == [paired, newer_passive]
+    elif change == "consumed":
+        assert host.pending_agent_callbacks == [passive]
+        assert not host.pending_extra_replies
+    else:
+        assert passive not in host.pending_agent_callbacks
+        assert not host.pending_extra_replies
+
+
+@pytest.mark.asyncio
+async def test_end_during_recovery_notification_returns_unspoken_entries_once():
+    host, target, extra, passive = _swap_with_real_retirement()
+    notifying = asyncio.Event()
+
+    async def status(_message):
+        notifying.set()
+        await asyncio.Event().wait()
+
+    host.send_status = status
+    host._apply_pending_tts_route_after_swap = AsyncMock(side_effect=RuntimeError("route error"))
+    swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
+    try:
+        await asyncio.wait_for(notifying.wait(), 3)
+        await asyncio.wait_for(host.end_session(by_server=True, expected_session=target), 3)
+        assert swap.cancelled() and target.closed and host.message_handler_task is None
+        assert host.pending_extra_replies == [extra]
+        assert host.pending_agent_callbacks == [passive]
+    finally:
+        if not swap.done():
+            swap.cancel()
+        await asyncio.gather(swap, return_exceptions=True)
 
 
 @pytest.mark.asyncio
