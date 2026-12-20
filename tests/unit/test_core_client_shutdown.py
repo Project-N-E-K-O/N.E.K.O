@@ -601,6 +601,57 @@ async def test_recovered_promoted_listener_still_schedules_live_delivery(monkeyp
         await _drain_task(host.message_handler_task)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["reconnect", "cancelled", "new_start", "new_generation", "new_pending"])
+async def test_live_delivery_after_promoted_listener_reconnect(monkeypatch, outcome):
+    from main_logic.core import live_swap
+    from main_logic.proactive_delivery import SWAP_PRIME_DELIVERY_CLAIM_KEY
+    from tests.unit.test_hot_swap_cancellation import _drain_task, _passive_callback
+
+    host, target, extra, _ = _swap_with_real_retirement()
+    paired = {"_callback_delivery_id": extra["_callback_delivery_id"]}
+    host.pending_agent_callbacks = [paired]
+    late = _passive_callback("late update")
+    host._fire_task = asyncio.create_task
+    target.silent_context_token_limit = 1024
+    target.waiting_for_voice_activation = target.pending_passive_wake = False
+    stage = AsyncMock(return_value=[late])
+    monkeypatch.setattr(live_swap, "stage_passive_context", stage)
+
+    async def reconnect_during_flush():
+        host.pending_agent_callbacks.append(late)
+        live_swap.schedule_passive_delivery(host)
+        target._connection_generation += 1
+        target.ws = object()
+        await host._restart_message_handler_after_session_reconnect(target)
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        if outcome == "new_start":
+            host._start_operation = object()
+        elif outcome == "new_generation":
+            host._session_generation += 1
+        elif outcome == "new_pending":
+            host.pending_session = object()
+
+    host._flush_hot_swap_audio_cache = reconnect_during_flush
+    try:
+        swap = host.final_swap_task = asyncio.create_task(host._perform_final_swap_sequence())
+        await asyncio.wait_for(swap, 3)
+        writer = getattr(target, "_passive_delivery_task", None)
+        if writer is not None:
+            await asyncio.wait_for(writer, 3)
+        assert host.session is target and not host.message_handler_task.done()
+        assert SWAP_PRIME_DELIVERY_CLAIM_KEY not in paired
+        if outcome == "reconnect":
+            stage.assert_awaited_once()
+            assert host.pending_agent_callbacks == [paired]
+        else:
+            stage.assert_not_awaited()
+            assert host.pending_agent_callbacks == [paired, late]
+    finally:
+        await _drain_task(host.message_handler_task)
+
+
 @pytest.mark.parametrize("outcome", ["promoted", "cancelled", "superseded"])
 def test_live_passive_delivery_runs_after_swap_claims_are_released(monkeypatch, outcome):
     from main_logic.core import live_swap

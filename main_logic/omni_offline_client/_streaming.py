@@ -988,16 +988,38 @@ class _StreamingMixin:
         # Consume and copy in one synchronous step with no await: if switch_model() yields below,
         # another concurrent plain-text request can copy the same attachments, sending the same images twice;
         # later prefix deletion could then remove someone else's queue entries.
+        before_dequeue = ()
         if own_images:
             attachment_images = []
         elif reserved_image_ids:
             # Another request staged these exact objects and still owns them.
             # Equal image contents need not belong to the same request.
-            attachment_images = [image for image in self._pending_images if id(image) not in reserved_image_ids]
-            self._pending_images[:] = [image for image in self._pending_images if id(image) in reserved_image_ids]
+            before_dequeue = tuple(self._pending_images)
+            attachment_images = [image for image in before_dequeue if id(image) not in reserved_image_ids]
+            self._pending_images[:] = [image for image in before_dequeue if id(image) in reserved_image_ids]
         else:
             attachment_images = list(self._pending_images)
             del self._pending_images[:len(attachment_images)]
+
+        def _restore_attachments() -> None:
+            if not attachment_images:
+                return
+            pending = self._pending_images
+            if not before_dequeue:
+                pending[:0] = attachment_images
+                return
+
+            # Reinsert only what we took. Surviving reservations anchor the
+            # original order; a concurrent consumer may have removed others
+            # or queued new images at the tail while this turn was suspended.
+            cursor = 0
+            for image in before_dequeue:
+                if id(image) in reserved_image_ids:
+                    cursor = max(cursor, _find_by_identity(pending, cursor, image) + 1)
+                else:
+                    pending.insert(cursor, image)
+                    cursor += 1
+
         if not text or not text.strip():
             # If only images without text, use a default prompt
             if (
@@ -1117,8 +1139,7 @@ class _StreamingMixin:
                     # and message assembly: vision switching creates an LLM client, so network faults /
                     # invalid keys can raise. Without restoration the user's selected image is neither sent nor
                     # queued. Use the same failure-rollback criterion as submit_multimodal_turn.
-                    if attachment_images:
-                        self._pending_images[0:0] = attachment_images
+                    _restore_attachments()
                     raise
 
             # Multi-modal message: images + text
@@ -1215,8 +1236,7 @@ class _StreamingMixin:
                 teardown landing on one of the awaits below would otherwise
                 lose them from every future turn.
                 """
-                if attachment_images:
-                    self._pending_images[0:0] = attachment_images
+                _restore_attachments()
                 if plugin_images:
                     _queue = getattr(self, "_pending_plugin_images", None)
                     if _queue is not None:

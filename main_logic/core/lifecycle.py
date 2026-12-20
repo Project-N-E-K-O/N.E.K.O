@@ -2761,11 +2761,14 @@ class LifecycleMixin:
         prime_complete = self.pending_session_final_prime_complete_event
         primed = False
 
-        def _owns_recovery_slot() -> bool:
+        def _owns_recovery_slot(*, allow_reconnect: bool = False) -> bool:
+            if allow_reconnect:
+                current = recovery_owner.session is self.session and recovery_owner.generation == self._session_generation
+            else:
+                current = recovery_owner.is_current(self) and self.message_handler_task is recovery_listener
             return (
-                recovery_owner.is_current(self)
+                current
                 and self._start_operation is listener_operation
-                and self.message_handler_task is recovery_listener
                 and not shutdown.has_accepted_end(recovery_owner)
                 and (self.pending_session is None or self.pending_session is recovery_pending)
             )
@@ -3854,9 +3857,12 @@ class LifecycleMixin:
             if restarted_listener is not None:
                 recovery_listener = restarted_listener
         finally:
+            # A reconnect replaces the listener but leaves Live cues queued behind
+            # the swap flag. Resume the writer without acknowledging the old prime.
             shutdown.finish_hot_swap(
-                new_session if _owns_recovery_slot() else None, cancelled=_swap_cancelled,
-                selected_extras=_prime_selected_extras, extra_callbacks=_prime_extra_callbacks,
+                new_session if _owns_recovery_slot(allow_reconnect=True) else None, cancelled=_swap_cancelled,
+                selected_extras=_prime_selected_extras,
+                extra_callbacks=_prime_extra_callbacks if _owns_recovery_slot() else [],
                 claimed_extras=_prime_extra_claimed, passive_selection=_passive_sel,
             )
 
