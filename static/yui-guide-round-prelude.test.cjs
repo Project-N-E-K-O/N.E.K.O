@@ -331,10 +331,12 @@ test('a restarted tutorial keeps ownership when its i18n startup caller settles 
     }
 });
 
-test('only a current compact chat readiness withdrawal ends the round without completion', async () => {
+async function checkCompactChatWithdrawal(restartAt) {
     const { TutorialLifecycleStateStore } = require('./tutorial/core/lifecycle-state-store.js');
     const events = [];
     const messages = [];
+    const pet = [];
+    const broadcast = [];
     const listeners = new Set();
     const storage = new Map();
     const classes = new Set(['yui-guide-compact-chat-fixed']);
@@ -343,10 +345,18 @@ test('only a current compact chat readiness withdrawal ends the round without co
         setTimeout, clearTimeout,
         addEventListener(type, fn) { if (type === 'neko:yui-guide:compact-chat-ready') listeners.add(fn); },
         removeEventListener(type, fn) { if (type === 'neko:yui-guide:compact-chat-ready') listeners.delete(fn); },
-        dispatchEvent(event) { events.push(event.type); },
+        dispatchEvent(event) {
+            // Another page can claim the shared run ID as soon as the first cleanup finishes.
+            if (restartAt === 'during' && event.type === 'neko:yui-guide:tutorial-lifecycle-ended'
+                && !events.includes(event.type)) {
+                storage.set('yuiGuidePcOverlayRunId', 'successor');
+            }
+            events.push(event.type);
+        },
         localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
             removeItem: key => storage.delete(key) },
-        nekoTutorialOverlay: { relayToChat(message) { messages.push(message); } },
+        nekoTutorialOverlay: { relayToChat: msg => messages.push(msg), relayToPet: msg => pet.push(msg) },
+        appInterpage: { nekoBroadcastChannel: { postMessage: msg => broadcast.push(msg) } },
         NekoSevenDayTutorialState: {
             normalizeRound: day => day, loadState: () => progress, saveState() {},
             markRoundOutcome() { assert.fail('loss cannot complete or skip a round'); }
@@ -368,6 +378,7 @@ test('only a current compact chat readiness withdrawal ends the round without co
     async function prepare(runId) {
         manager._avatarFloatingGuideStartupToken = {};
         storage.set('yuiGuidePcOverlayRunId', runId);
+        manager.relayYuiGuideTutorialLifecycleStarted('home', 'auto');
         const pending = manager.prepareYuiGuideCompactChatForTutorial();
         const detail = { requestId: messages.at(-1).requestId, tutorialRunId: runId };
         signal({ ...detail, ready: true, wasCollapsed: true });
@@ -384,6 +395,7 @@ test('only a current compact chat readiness withdrawal ends the round without co
     signal({ ...current, tutorialRunId: '' });
     assert.equal(manager.isTutorialRunning, true);
     assert.equal(classes.size, 1);
+    if (restartAt === 'before') storage.set('yuiGuidePcOverlayRunId', 'successor');
     signal(current);
     signal(current);
     assert.equal(manager.isTutorialRunning, false);
@@ -395,7 +407,18 @@ test('only a current compact chat readiness withdrawal ends the round without co
     assert.equal(events.filter(type => type === 'neko:tutorial-ended-without-completion').length, 1);
     assert.ok(!messages.some(msg => msg.action === 'yui_guide_restore_compact_chat'
         && msg.requestId === current.requestId), 'do not restore a window that has already changed hands');
-});
+    const ended = list => list.filter(msg => msg.action === 'yui_guide_tutorial_lifecycle_ended')
+        .map(msg => msg.tutorialRunId);
+    assert.deepEqual([ended(messages), ended(pet), ended(broadcast)], [['current'], ['current'], ['current']]);
+    assert.equal(storage.get('yuiGuidePcOverlayRunId'), restartAt ? 'successor' : undefined);
+}
+
+test('only a current compact chat readiness withdrawal ends the round without completion',
+    () => checkCompactChatWithdrawal());
+for (const restartAt of ['before', 'during']) {
+    test(`home teardown preserves a successor that claimed the shared run ID ${restartAt} cleanup`,
+        () => checkCompactChatWithdrawal(restartAt));
+}
 
 test('late chat preparation cannot replace the restarted round snapshot', async (t) => {
     for (const completion of ['ack', 'timeout']) {

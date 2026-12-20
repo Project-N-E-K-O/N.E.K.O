@@ -344,8 +344,10 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
         const runId = typeof message.tutorialRunId === 'string'
             ? message.tutorialRunId
             : '';
-        return !runId
-            || !yuiGuidePcOverlayLifecycleRunId
+        // Legacy guides can end without an ID only while the receiver is
+        // unbound. Never borrow the current run to authorize an old cleanup.
+        return !yuiGuidePcOverlayLifecycleRunId
+            || (!runId && message.action !== 'yui_guide_tutorial_lifecycle_ended')
             || runId === yuiGuidePcOverlayLifecycleRunId;
     }
 

@@ -774,7 +774,9 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
     }
 
     function shouldBypassYuiGuideMessageDedup(action: string, message?: Record<string, any> | null): boolean {
+        // A rejected end must not consume the timestamp of a matching end.
         return !!(message && message.bypassDedup === true)
+            || (action === 'yui_guide_tutorial_lifecycle_ended' && !rt.isYuiGuideMessageForCurrentLifecycle(message))
             || action === 'yui_guide_set_chat_spotlight'
             || action === 'yui_guide_set_chat_cursor'
             || action === 'yui_guide_set_chat_buttons_disabled'

@@ -3013,7 +3013,7 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayActive = false;/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayReady = false;/);
     assert.match(externalCleanupBlock, /(?:var|const) endedRunId = typeof tutorialRunId === ['"]string['"] && tutorialRunId/);
-    assert.match(externalCleanupBlock, /getExistingYuiGuidePcOverlayRunId\(\)/);
+    assert.doesNotMatch(externalCleanupBlock, /getExistingYuiGuidePcOverlayRunId\(\)/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayRunIdOverride = ['"]['"];/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlaySpotlights = \[\];/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayCursor = null;/);
@@ -3033,10 +3033,10 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
     assert.match(externalCleanupBlock, /allowCreatePcOverlayRun: false/);
     assert.match(externalCleanupBlock, /skipPcOverlayBegin: true/);
     assert.doesNotMatch(externalCleanupBlock, /relayYuiGuideChatCommand\(\{\s*action: ['"]yui_guide_set_chat_cursor['"]/);
-    assert.match(clearOverlayBlock, /Promise\.resolve\(clearResult\)\.then\(result => \{[\s\S]*window\.nekoTutorialOverlay\.clear\(\{ reason: rawReason \}\)/);
-    assert.match(externalCleanupBlock, /window\.nekoTutorialOverlay\.clear\(\{/);
     assert.match(externalCleanupBlock, /tutorialRunId: endedRunId/);
-    assert.match(externalCleanupBlock, /Promise\.resolve\(clearResult\)\.then\(function\s*\(result\) \{[\s\S]*window\.nekoTutorialOverlay\?\.clear\?\.\(\{ reason: rawReason \}\)/);
+    for (const cleanup of [clearOverlayBlock, externalCleanupBlock]) {
+        assert.doesNotMatch(cleanup, /clear(?:\?\.)?\(\{ reason: rawReason \}\)/);
+    }
     assert.match(appInterpageSource, /case ['"]yui_guide_tutorial_lifecycle_ended['"]:/);
 });
 

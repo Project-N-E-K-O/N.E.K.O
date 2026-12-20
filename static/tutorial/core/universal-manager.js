@@ -1044,6 +1044,11 @@ class UniversalTutorialManager {
     }
 
     clearAllTutorialLifecycles(reason = 'destroy') {
+        // requestTutorialEnd and the end callback can both reach this point.
+        // Bind the outgoing cleanup before teardown can change shared storage.
+        if (this._tutorialLifecyclesCleared) return;
+        this._tutorialLifecyclesCleared = true;
+        this._yuiGuideLifecycleRunId = this.currentYuiGuideLifecycleRunId();
         const rawReason = this.normalizeTutorialEndRawReason(reason);
         const director = this.yuiGuideDirector;
         this.syncPcSystemCursorHidden(false, rawReason);
@@ -1168,14 +1173,19 @@ class UniversalTutorialManager {
         return tutorialRunId;
     }
 
-    relayYuiGuideTutorialLifecycleStarted(page, source) {
-        let tutorialRunId = this.ensurePcTutorialGlobalOverlayStarted('tutorial-lifecycle-started');
+    currentYuiGuideLifecycleRunId() {
+        if (this._yuiGuideLifecycleRunId != null) return this._yuiGuideLifecycleRunId;
         try {
-            tutorialRunId = tutorialRunId || (window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '');
-        } catch (_) {}
+            return window.localStorage?.getItem('yuiGuidePcOverlayRunId') || '';
+        } catch (_) {
+            return '';
+        }
+    }
 
+    relayYuiGuideTutorialLifecycleStarted(page, source) {
+        const tutorialRunId = this.ensurePcTutorialGlobalOverlayStarted('tutorial-lifecycle-started');
+        this._yuiGuideLifecycleRunId = tutorialRunId;
+        this._tutorialLifecyclesCleared = false;
         const startedMessage = {
             action: 'yui_guide_tutorial_lifecycle_started',
             page: page || this.currentPage,
@@ -1221,12 +1231,7 @@ class UniversalTutorialManager {
         const normalizedReason = typeof reason === 'string' && reason.trim()
             ? reason.trim()
             : 'tutorial';
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-        } catch (_) {}
+        const tutorialRunId = this.currentYuiGuideLifecycleRunId();
 
         const message = {
             action: 'yui_guide_set_compact_chat_fixed_layout',
@@ -1260,20 +1265,13 @@ class UniversalTutorialManager {
     prepareYuiGuideCompactChatForTutorial() {
         const startupToken = this._avatarFloatingGuideStartupToken;
         const requestId = `tutorial-compact-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-            if (!tutorialRunId) {
-                // 正常入口会复用 lifecycle-start 创建的 runId；独立调用或旧入口缺失时仍需
-                // 在排队前补一个稳定 id，让迟到的旧 lifecycle-ended 只清理旧教程请求。
-                tutorialRunId = 'yui-guide-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-                if (window.localStorage) {
-                    window.localStorage.setItem('yuiGuidePcOverlayRunId', tutorialRunId);
-                }
-            }
-        } catch (_) {}
+        let tutorialRunId = this.currentYuiGuideLifecycleRunId();
+        if (!tutorialRunId) {
+            // Standalone preparation also needs a stable ID when storage is unavailable.
+            tutorialRunId = 'yui-guide-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+            try { window.localStorage?.setItem('yuiGuidePcOverlayRunId', tutorialRunId); } catch (_) {}
+        }
+        this._yuiGuideLifecycleRunId = tutorialRunId;
         const message = {
             action: 'yui_guide_prepare_compact_chat',
             requestId: requestId,
@@ -1457,12 +1455,7 @@ class UniversalTutorialManager {
 
     clearPcTutorialGlobalOverlay(reason = 'destroy') {
         const rawReason = this.normalizeTutorialEndRawReason(reason);
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-        } catch (_) {}
+        const tutorialRunId = this.currentYuiGuideLifecycleRunId();
         const lifecycleEndedMessage = {
             action: 'yui_guide_tutorial_lifecycle_ended',
             tutorialRunId: tutorialRunId,
@@ -1474,19 +1467,15 @@ class UniversalTutorialManager {
                 window.nekoTutorialOverlay
                 && typeof window.nekoTutorialOverlay.clear === 'function'
             ) {
-                const clearResult = window.nekoTutorialOverlay.clear({
+                const clear = () => window.nekoTutorialOverlay.clear({
                     reason: rawReason,
                     tutorialRunId: tutorialRunId
                 });
-                Promise.resolve(clearResult).then(result => {
-                    if (result && (result.stale === true || result.ok === false)) {
-                        window.nekoTutorialOverlay.clear({ reason: rawReason });
-                    }
-                }).catch(() => {
-                    try {
-                        window.nekoTutorialOverlay.clear({ reason: rawReason });
-                    } catch (_) {}
-                });
+                // A late failure must never turn a scoped clear into a global one.
+                const retry = () => tutorialRunId ? clear() : undefined;
+                Promise.resolve(clear()).then(result => {
+                    if (result?.ok === false && !result.stale) return retry();
+                }, retry).catch(() => {});
             }
         } catch (error) {
             console.warn('[Tutorial] Failed to clear PC tutorial global overlay:', error);
@@ -1519,7 +1508,7 @@ class UniversalTutorialManager {
         try {
             if (
                 window.localStorage
-                && (!tutorialRunId || window.localStorage.getItem('yuiGuidePcOverlayRunId') === tutorialRunId)
+                && window.localStorage.getItem('yuiGuidePcOverlayRunId') === tutorialRunId
             ) {
                 window.localStorage.removeItem('yuiGuidePcOverlayRunId');
             }
@@ -1601,13 +1590,7 @@ class UniversalTutorialManager {
         if (!message) {
             return;
         }
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-        } catch (_) {}
-        message.tutorialRunId = tutorialRunId;
+        message.tutorialRunId = this.currentYuiGuideLifecycleRunId();
 
         const channel = window.appInterpage && window.appInterpage.nekoBroadcastChannel;
         if (channel && typeof channel.postMessage === 'function') {
@@ -3650,6 +3633,8 @@ class UniversalTutorialManager {
         const ownsStartup = () => this._avatarFloatingGuideStartupToken === startupToken;
         this._isDestroyed = false;
         this._tutorialEndHandled = false;
+        this._tutorialLifecyclesCleared = false;
+        this._yuiGuideLifecycleRunId = null;
         this.lifecycleStateStore.resetEndReason();
         this.currentTutorialStartSource = source;
         this.pendingTutorialStartSource = null;

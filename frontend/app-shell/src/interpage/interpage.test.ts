@@ -941,21 +941,60 @@ describe('interpage app-shell domain contract', () => {
     ]);
   });
 
-  it('stops a pending retry on a scoped lifecycle end and never releases the next guide', async () => {
+  it.each([false, true])('stops the old retry but ignores a late unscoped end on the next guide (native=%s)', async relay => {
     const { env, host, prepare, commands, send } = desktopTutorial();
     const renew = vi.spyOn(host, 'renewLease').mockResolvedValueOnce({ accepted: false, error: 'busy' });
     prepare();
     await settle();
     env.advanceTimersByTime(15000);
     await settle();
-    send('tutorial_lifecycle_ended', 'one', true, { reason: 'pagehide' });
+    const { localStorage } = env.win as unknown as Window;
+    localStorage.setItem('yuiGuidePcOverlayRunId', 'one');
+    send('tutorial_lifecycle_ended', 'one', relay, { reason: 'pagehide' });
+    expect(localStorage.getItem('yuiGuidePcOverlayRunId')).toBeNull();
     send('tutorial_lifecycle_started', 'two');
     prepare('two');
     await settle();
-    env.advanceTimersByTime(15000);
+    env.advanceTimersByTime(14999);
+    expect(host.getShellState().ownerLease?.leaseId).toBe('tutorial:prep-two');
+    // Keep both ends inside the five-second deduplication window, with a renewal in between.
+    const timestamp = 130000;
+    localStorage.setItem('yuiGuidePcOverlayRunId', 'two');
+    send('tutorial_lifecycle_ended', '', relay, { timestamp });
+    await settle();
+    expect(localStorage.getItem('yuiGuidePcOverlayRunId')).toBe('two');
+    env.advanceTimersByTime(1);
     await settle();
     expect(renew.mock.calls).toEqual([['tutorial', 'tutorial:prep-one'], ['tutorial', 'tutorial:prep-two']]);
     expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([{ leaseId: 'tutorial:prep-one' }]);
+    // The next Pet run can publish its ID before its start reaches the chat renderer.
+    localStorage.setItem('yuiGuidePcOverlayRunId', 'three');
+    const cleared: Array<string | undefined> = [];
+    env.win.nekoTutorialOverlay = {
+      async clear({ tutorialRunId }: { tutorialRunId?: string }) {
+        cleared.push(tutorialRunId);
+        if (relay) throw new Error('transport');
+        return { stale: true };
+      },
+    };
+    send('tutorial_lifecycle_ended', 'two', relay, { timestamp });
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-two' });
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+    expect(cleared).toEqual(relay ? ['two', 'two'] : ['two']);
+    expect(localStorage.getItem('yuiGuidePcOverlayRunId')).toBe('three');
+  });
+
+  it.each([false, true])('accepts an unscoped end for a legacy guide without a run ID (native=%s)', async relay => {
+    const { send, host, ready, commands } = desktopTutorial();
+    send('tutorial_lifecycle_started', '', relay);
+    send('prepare_compact_chat', '', relay, { requestId: 'legacy' });
+    await settle();
+    expect(ready()).toMatchObject([{ requestId: 'legacy', ready: true }]);
+    send('tutorial_lifecycle_ended', '', relay);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:legacy' });
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
   });
 
   it('ignores the full renderer and never opens through drawing-guess suppression', async () => {
