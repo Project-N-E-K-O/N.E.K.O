@@ -692,3 +692,36 @@ async def test_duplex_bounds_voiced_backlog_and_ignores_trailing_silence(monkeyp
         assert not conn.queue and not conn.gap_bytes and not conn.queued_bytes
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_pause_keeps_output_open_while_admitting_input(monkeypatch):
+    client, _ = setup(monkeypatch, Socket())
+    client.on_audio_done = AsyncMock()
+    client.on_response_done = AsyncMock()
+    await client.connect("test")
+    conn = client.ws
+    now = 10.0
+    conn.dialogue.clock = lambda: now
+    try:
+        speech = b"\x01\x02" * 2400
+        conn._buffer(base64.b64encode(speech))
+        await conn._pump()
+        conn.dialogue.transcript({"delta": "okay", "start_ms": 0, "end_ms": 0}, user=True)
+        conn._buffer(base64.b64encode(bytes(4 * 48000) + speech))
+        now += 3.5
+        delay = await conn._pump()
+        client.on_input_transcript.assert_awaited_once_with("okay")
+        client.on_audio_done.assert_not_awaited()
+        client.on_response_done.assert_not_awaited()
+        assert client.live_reply_pending(stalled=False)
+        assert delay == pytest.approx(.6)
+        now += .61
+        await conn._pump()
+        assert client.on_audio_delta.await_count == 2
+        now += 1
+        await conn._pump()
+        client.on_audio_done.assert_awaited_once()
+        client.on_response_done.assert_awaited_once()
+    finally:
+        await client.close()

@@ -57,6 +57,7 @@ from ._shared import (
     FRONTEND_START_SESSION_TIMEOUT_SECONDS,
     _HANDSHAKE_OVERRIDE_UNSET,
     _START_LLM_CONCURRENT_ABORTED,
+    _START_LLM_INCOMPATIBLE_ASR,
     _PASSIVE_MEDIA_SESSION_UPDATE_ACK_TIMEOUT_S,
     _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
     _MEMORY_FLUSH_WAIT_S,
@@ -90,9 +91,6 @@ from .session_renewal import ManagerSessionRenewalHost, SessionRenewalCoordinato
 from .session_start_guard import ManagerSessionStartGuardHost, SessionStartGuardCoordinator
 from .session_shutdown import SessionShutdownCoordinator
 from .client_bootstrap import ClientBootstrapCoordinator
-
-
-_START_LLM_INCOMPATIBLE_ASR = object()
 
 
 class LifecycleMixin:

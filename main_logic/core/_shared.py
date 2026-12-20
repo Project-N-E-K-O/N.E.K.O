@@ -298,6 +298,7 @@ def get_locale_text(language: str | None, dotted_key: str, fallback: str) -> str
 # without an expected_session guard and would otherwise tear down the winner's
 # session/websocket while also inflating session_start_failure_count.
 _START_LLM_CONCURRENT_ABORTED = object()
+_START_LLM_INCOMPATIBLE_ASR = object()
 
 # Retain strong references: event loops hold tasks weakly, so detached reapers waiting for old listeners
 # to exit before closing old sessions after cancellation-timeout fail-close could be garbage-collected

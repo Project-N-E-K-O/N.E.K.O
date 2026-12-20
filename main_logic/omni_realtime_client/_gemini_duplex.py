@@ -302,10 +302,11 @@ class DuplexConnection:
             pcm, _ = self.queue.popleft()
             self.queued_bytes -= len(pcm)
             await dialogue.play_audio(pcm)
-        await dialogue.settle()
-        deadlines = [t for t in [dialogue.input_deadline, dialogue.deadline] if t is not None]
-        if self.queue:
-            deadlines.append(self._next_playback())
+        # A gap before queued speech is not the end of the reply. Keep
+        # admitting input, but do not reschedule an expired output timer.
+        await dialogue.settle(playback_pending=bool(self.queue))
+        output_due = self._next_playback() if self.queue else dialogue.deadline
+        deadlines = [t for t in (dialogue.input_deadline, output_due) if t is not None]
         return max(0.0, min(deadlines) - dialogue.clock()) if deadlines else None
 
     async def _events(self):

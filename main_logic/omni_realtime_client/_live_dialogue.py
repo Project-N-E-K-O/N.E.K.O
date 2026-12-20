@@ -435,7 +435,7 @@ class LiveDialogue:
         self.delegation_offset = None
         self.deadline = None
 
-    async def settle(self):
+    async def settle(self, *, playback_pending=False):
         if (
             self.input_deadline is not None
             and self.clock() >= self.input_deadline
@@ -461,7 +461,7 @@ class LiveDialogue:
                 return
             await self.commit_input()
         await self.flush_captions()
-        if self.deadline is None or self.clock() < self.deadline or not self.current():
+        if playback_pending or self.deadline is None or self.clock() < self.deadline or not self.current():
             return
         client = self.client
         revision = self.revision
