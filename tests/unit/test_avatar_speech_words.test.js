@@ -1021,6 +1021,15 @@ test('a code block that arrives piece by piece is one short sentence; the words 
     }
 });
 
+test('a code block that opens at the end of a sentence counts as well; she does not read it either', async (t) => {
+    for (const every of [1, 4]) {
+        const page = await start(t);
+        page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+        const raw = '代码如下：```js\nconst a = 1;\n```\n跑一下试试。';
+        assert.deepEqual(await follow(page, { feed: typed(page, raw, 1, every) }), [['代码如下：', NOTE], ['跑一下试试。']]);
+    }
+});
+
 test('a table that arrives piece by piece shows none of its cells, not even its first row', async (t) => {
     const raw = `三个价格我列出来了。\n\n${TABLE}\n你挑一个吧。`;
     for (const [perStep, every] of [[1, 1], [4, 1], [1, 4]]) {
