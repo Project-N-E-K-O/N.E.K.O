@@ -25,11 +25,12 @@ from .callback_voice import VoiceCallbackAttempt
 class CallbackDelivery:
     """Share the manager's live queues across voice, text and passive delivery."""
 
-    __slots__ = ("_host", "_takeover_wait")
+    __slots__ = ("_host", "_takeover_wait", "_text_claimed")
 
     def __init__(self, host: Any) -> None:
         self._host = host
         self._takeover_wait: tuple[asyncio.AbstractEventLoop, set[str]] | None = None
+        self._text_claimed = False
 
     def submit_proactive_callback(
         self,
@@ -338,12 +339,29 @@ class CallbackDelivery:
             return await self._deliver_voice_callbacks()
         return await self._claim_text_callbacks(proactive_cbs)
 
-    def _output_blocked(self) -> bool:
+    def _output_blocked(self, *, text_snapshot: list | None = None) -> bool:
         """Keep callbacks queued while ordinary output is muted."""
         from . import proactive as bridge
 
         host = self._host
-        if host.is_goodbye_silent():
+        silent = host.is_goodbye_silent()
+        takeover = host._takeover_active or (
+            self._takeover_wait is not None and getattr(host, "_callback_hold_token", None) is not None
+        )
+        if not silent and not takeover:
+            return False
+        if text_snapshot is not None:
+            # The text claim checked out these cues. Restore the whole batch
+            # before collecting wake IDs or committing cards for silence.
+            overflow = getattr(host, "_proactive_image_overflow", None)
+            if overflow:
+                text_snapshot.extend(overflow)
+                host._proactive_image_overflow = []
+            survivors = self._current_callbacks(text_snapshot)
+            host.pending_agent_callbacks.extend(survivors)
+            text_snapshot.clear()
+            host.proactive_manager.release_inflight_noop()
+        if silent:
             bridge.ProactiveMixin._schedule_callback_task_outcome_commit(
                 host, host.pending_agent_callbacks, mode="standalone"
             )
@@ -351,10 +369,7 @@ class CallbackDelivery:
                 "[%s] trigger_agent_callbacks deferred: goodbye silent, keeping %d callback(s)",
                 host.lanlan_name, len(host.pending_agent_callbacks),
             )
-            return True
-        if host._takeover_active or (
-            self._takeover_wait is not None and getattr(host, "_callback_hold_token", None) is not None
-        ):
+        else:
             # These cues already left the pacing manager before takeover.
             # The controller's inbox handoff cannot re-submit them.
             # Retain only stable enqueue IDs, never callback image payloads.
@@ -365,8 +380,7 @@ class CallbackDelivery:
                 "[%s] trigger_agent_callbacks deferred: session takeover active, keeping %d callback(s) for next attempt",
                 host.lanlan_name, len(host.pending_agent_callbacks),
             )
-            return True
-        return False
+        return True
 
     def resume_after_takeover(self) -> None:
         """Post a single wake to the loop where delivery was interrupted."""
@@ -383,6 +397,7 @@ class CallbackDelivery:
         host = self._host
         if (
             self._takeover_wait is None
+            or self._text_claimed
             or host._takeover_active
             or getattr(host, "_callback_hold_token", None) is not None
         ):
@@ -479,10 +494,21 @@ class CallbackDelivery:
             )
             return False
 
-        callbacks_snapshot = host.filter_deliverable_callbacks(
-            callbacks_snapshot
-        )
-        if not callbacks_snapshot:
+        # A takeover can end while we are still retracting a visible hint.
+        # A retry in that window would be rejected by our own text claim.
+        self._text_claimed = True
+        try:
+            return await self._deliver_claimed_text(callbacks_snapshot)
+        finally:
+            self._text_claimed = False
+            self._resume_if_released()
+
+    async def _deliver_claimed_text(self, callbacks_snapshot: list) -> bool:
+        from . import proactive as bridge
+
+        host = self._host
+        callbacks_snapshot = host.filter_deliverable_callbacks(callbacks_snapshot)
+        if not callbacks_snapshot or self._output_blocked():
             await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE)
             host.proactive_manager.release_inflight_noop()
             return False
@@ -510,9 +536,11 @@ class CallbackDelivery:
                         await host.start_session(ws, new=False, input_mode='text')
                     except Exception as e:
                         logger.warning("[%s] trigger_agent_callbacks: auto start_session failed: %s", host.lanlan_name, type(e).__name__)
+                if self._output_blocked(text_snapshot=callbacks_snapshot):
+                    return False
             if isinstance(host.session, bridge.OmniOfflineClient):
                 delivered = await host._deliver_agent_callbacks_text(callbacks_snapshot)
-                if auto_start:
+                if auto_start and delivered:
                     logger.debug("[%s] trigger_agent_callbacks: auto text session delivered", host.lanlan_name)
             else:
                 logger.debug("[%s] trigger_agent_callbacks: no websocket/session, re-queueing for later", host.lanlan_name)
@@ -552,10 +580,16 @@ class CallbackDelivery:
         async with host.lock:
             preempted = host.state.is_proactive_preempted() or host.current_speech_id != proactive_sid
         if not preempted:
-            return False
+            if not self._output_blocked(text_snapshot=callbacks_snapshot):
+                return False
+            if cancel_hint:
+                await host.send_cancel_topic_hint(turn_id=proactive_sid)
+            return True
         logger.info("[%s] trigger_agent_callbacks: preempted %s, re-queueing", host.lanlan_name, stage)
         if cancel_hint:
             await host.send_cancel_topic_hint(turn_id=proactive_sid)
+        if self._output_blocked(text_snapshot=callbacks_snapshot):
+            return True
         host.pending_agent_callbacks.extend(callbacks_snapshot)
         callbacks_snapshot.clear()
         host.proactive_manager.release_inflight_noop()
@@ -568,6 +602,8 @@ class CallbackDelivery:
         host = self._host
         async with host._proactive_write_lock:
             async with host.lock:
+                if self._output_blocked(text_snapshot=callbacks_snapshot):
+                    return False
                 # A checked-out snapshot is invisible to queue sweeps. Recheck
                 # topic eligibility and coalescing before claiming the speech id.
                 if host._retract_unavailable_topic_hook_snapshots(callbacks_snapshot):

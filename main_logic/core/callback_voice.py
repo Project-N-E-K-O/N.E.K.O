@@ -65,6 +65,14 @@ class VoiceCallbackAttempt:
         self._retry_scheduled = True
         host._schedule_proactive_retry(host.proactive_manager.min_gap_s)
 
+    def _retry_after_handoff(self) -> None:
+        # A hot swap does not drain pending callbacks. Teardown has no
+        # successor to send to, and a new conversation owns its own queue.
+        # If its start fails, wait for a successful start or the next input;
+        # this retired attempt must never drive the cleared session.
+        if self._host.session is not None and self._host.session is not self._session:
+            self._retry()
+
     def _release_commit(self) -> None:
         # A synchronous rejection can race the send's finally block. A late
         # one must never clear a newer claim on the same queued object.
@@ -99,9 +107,12 @@ class VoiceCallbackAttempt:
         rotation_started_at = bridge.time.time()
         if voice_sess.on_sid_rotate is not None:
             try:
+                # The assistant starts a fresh turn. Never clear tool
+                # continuation state belonging to a replacement session.
                 await voice_sess.on_sid_rotate()
-                # This rotation starts her turn; it does not continue
-                # a tool call of the turn before it.
+                if not self._still_admitted():
+                    self._retry_after_handoff()
+                    return False
                 if isinstance(getattr(host, "_tool_continued_from", None), dict):
                     host._tool_continued_from.pop(str(host.current_speech_id or ""), None)
             except bridge.asyncio.CancelledError:
@@ -229,12 +240,11 @@ class VoiceCallbackAttempt:
                 self._session._inject_rejection_handlers.pop(event.get("event_id"), None)
         return tuple(events)
 
-    async def _stage_media(self) -> list | None:
+    async def _stage_media(self, media_events: list[tuple[dict, dict]]) -> bool:
         """Defer the whole batch if its media or session is no longer usable."""
         from . import proactive as bridge
 
         host = self._host
-        media_events: list[tuple[dict, dict]] = []
         started_at = bridge.time.time()
         media_ok = await host._stream_cb_media(
             self._callbacks, self._session, on_rejected=self._reject_media,
@@ -252,18 +262,12 @@ class VoiceCallbackAttempt:
             )
         elif not self._still_admitted():
             self._release_commit()
-            self._select_events(media_events, [])
             if self._native_owners:
                 await self._retire_unsafe_session()
-            if host.session is self._session:
-                return None  # A reset or release of the output gate will re-drive delivery.
-            logger.info(
-                "[%s] trigger_agent_callbacks: voice session changed during callback media analysis; deferring callback",
-                host.lanlan_name,
-            )
+            self._retry_after_handoff()
+            return False
         elif self._activity_since(started_at):
             self._release_commit()
-            self._select_events(media_events, [])
             if self._native_owners:
                 await self._retire_unsafe_session()
             logger.info(
@@ -278,11 +282,11 @@ class VoiceCallbackAttempt:
                 "[%s] trigger_agent_callbacks: proactive media rejected before text inject; keeping %d cb(s) queued for retry (native prefix count=%d, retired=%s)",
                 host.lanlan_name, len(self._callbacks), len(self._native_owners), self._retired,
             )
-            return None  # The rejection hook already scheduled a retry.
+            return False  # The rejection hook already scheduled a retry.
         else:
-            return media_events
+            return True
         self._retry()
-        return None
+        return False
 
     async def _inject(self, instruction: str, events_before_text: tuple) -> bool:
         host, voice_sess = self._host, self._session
@@ -341,7 +345,7 @@ class VoiceCallbackAttempt:
         if not self._refresh_snapshot():
             return False
         # A callback can expire or be superseded while rotation is pending.
-        if not await self._rotate() or not self._still_admitted() or not self._refresh_snapshot():
+        if not await self._rotate() or not self._refresh_snapshot():
             return False
         callbacks = self._callbacks
         taken, overflow = bridge.split_callbacks_by_image_budget(callbacks)
@@ -354,16 +358,16 @@ class VoiceCallbackAttempt:
         # Hold the original claim even if explicit withdrawal shrinks callbacks.
         host._mark_voice_delivery_committed(callbacks)
         self._committed = tuple(callbacks)
+        media_events: list[tuple[dict, dict]] = []
+        sent = False
         try:
-            media_events = await self._stage_media()
-            if media_events is None:
+            if not await self._stage_media(media_events):
                 return False
             callbacks[:] = self._delivery._current_callbacks(callbacks)
             # An image is already in provider history. Losing just its owner
             # is enough to invalidate the turn, even when other cues survive.
             if not callbacks or (self._native_owners and not set(self._native_owners).issubset(map(id, callbacks))):
                 self._release_commit()
-                self._select_events(media_events, [])
                 if self._native_owners:
                     await self._retire_unsafe_session()
                 logger.info(
@@ -387,7 +391,8 @@ class VoiceCallbackAttempt:
             events = self._select_events(media_events, callbacks)
             reply_seq_before = int(getattr(host, "_voice_reply_turn_seq", 0) or 0)
             user_input_seq_before = int(getattr(host, "_voice_user_input_seq", 0) or 0)
-            if not await self._inject(instruction, events):
+            sent = await self._inject(instruction, events)
+            if not sent:
                 return False
         except (bridge.asyncio.CancelledError, Exception):
             # A cancellation or a synchronous render error can strand an
@@ -398,6 +403,11 @@ class VoiceCallbackAttempt:
             raise
         finally:
             self._release_commit()
+            # A sent description needs its rejection hook until the server
+            # replies. Never retain an unsent batch behind the expiry timer.
+            if not sent:
+                for _, event in media_events:
+                    self._session._inject_rejection_handlers.pop(event.get("event_id"), None)
 
         if self._rejected:
             logger.info(
