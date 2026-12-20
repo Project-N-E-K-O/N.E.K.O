@@ -5626,7 +5626,8 @@ def test_unrelated_corrupt_archive_does_not_block_successor_receipt_creation(tmp
     first = session(0)
     first_receipt = store.create_or_get(first)
     store.stage_public_archive(receipt=first_receipt, title="保留清理", session=first, ending=None)
-    store.update(first_receipt, status="written")
+    first_receipt = store.update(first_receipt, status="written")
+    assert store.has_pending_public_archive(first_receipt) is True
     committed = store.commit_staged_public_archive(first_receipt)
 
     assert committed.status == "complete"
@@ -5644,7 +5645,7 @@ def test_unrelated_corrupt_archive_does_not_block_successor_receipt_creation(tmp
 
     corrupt_path.unlink()
     store.stage_public_archive(receipt=second_receipt, title="保留清理", session=second, ending=None)
-    store.update(second_receipt, status="written")
+    second_receipt = store.update(second_receipt, status="written")
     assert store.commit_staged_public_archive(second_receipt).status == "complete"
     assert list(store.retention_pending_root.glob("*.json")) == []
 
@@ -5857,12 +5858,13 @@ def test_a_superseded_written_receipt_is_not_reported_as_pending_publication(tmp
     first = session(1)
     first_receipt = store.create_or_get(first)
     store.stage_public_archive(receipt=first_receipt, title="旧档案", session=first, ending=None)
-    store.update(first_receipt, status="written")
+    first_receipt = store.update(first_receipt, status="written")
+    assert store.has_pending_public_archive(first_receipt) is True
     store.commit_staged_public_archive(first_receipt)
     second = session(2)
     second_receipt = store.create_or_get(second)
     store.stage_public_archive(receipt=second_receipt, title="新档案", session=second, ending=None)
-    store.update(second_receipt, status="written")
+    second_receipt = store.update(second_receipt, status="written")
     store.commit_staged_public_archive(second_receipt)
     # A legacy leftover staged copy for the older receipt must not be reported or published.
     store._write(store._staged_archive_path(first_receipt["receipt_id"]), {
@@ -6008,6 +6010,80 @@ def test_numeric_receipt_gc_keeps_staged_archive_when_the_pointer_is_lost(tmp_pa
     assert store.cleanup_receipts(set()) == {"receipts_removed": 0, "pointers_removed": 0}
     assert store.load(receipt_id) is not None
     assert store.has_staged_public_archive(receipt_id)
+
+
+def test_numeric_receipt_rebuild_adopts_a_written_receipt_after_the_pointer_is_lost(tmp_path):
+    """Reading an ended Session without its pointer must continue the written receipt, not reopen save/skip."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_rebuild_written",
+        session_id="rebuild_written_session",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_rebuild_written",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(
+        receipt=receipt,
+        title="待发布",
+        session=session,
+        ending=None,
+    )
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    next(store.root.glob("session-*.json")).unlink()
+
+    # The pointer is gone but the receipt and its staged cold archive remain: rebuilding it as
+    # pending would offer save/skip again, and skip would retract the remembered performance.
+    rebuilt = store.create_or_get(session)
+
+    assert rebuilt["receipt_id"] == receipt_id
+    assert rebuilt["status"] == "written"
+    assert store.load(receipt_id)["status"] == "written"
+    assert store.has_pending_public_archive(rebuilt) is True
+    assert store._read(store._session_path(session.session_id)) == {
+        "receipt_id": receipt_id,
+        "archived_through_revision": 2,
+    }
+    # A second read is idempotent, and publishing then clears the staged copy as usual.
+    assert store.create_or_get(session)["status"] == "written"
+    assert store.commit_staged_public_archive(rebuilt).status == "complete"
+    assert store.has_pending_public_archive(store.create_or_get(session)) is False
+
+
+def test_numeric_receipt_rebuild_keeps_a_published_written_receipt_written(tmp_path):
+    """A written receipt whose archive already published stays written when only the pointer is lost."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_rebuild_published",
+        session_id="rebuild_published_session",
+        revision=1,
+        catgirl_binding={
+            "character_id": "character_rebuild_published",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="已发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    assert store.commit_staged_public_archive(receipt).status == "complete"
+    next(store.root.glob("session-*.json")).unlink()
+
+    rebuilt = store.create_or_get(session)
+
+    assert rebuilt["status"] == "written"
+    assert store.has_pending_public_archive(rebuilt) is False
+    assert store._read(store._session_path(session.session_id))["archived_through_revision"] == 1
 
 
 def test_numeric_session_survives_current_catgirl_rename(tmp_path, monkeypatch):

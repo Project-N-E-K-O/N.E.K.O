@@ -1460,6 +1460,57 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_RETRY_AFTER_SWITCH_RECOVERS_THE_INVALIDATED_VIEW_SCENARIO = r"""async function run() {
+  docListeners.DOMContentLoaded();
+  // 首次开关读取失败：页面进入「选角设置读取失败，请重试」，列表按未确认绑定加载。
+  const firstStateIndex = requests.findIndex(request => /\/cast\/state$/.test(request.url));
+  assert.ok(firstStateIndex >= 0, '首次应先读取选角开关');
+  const [firstState] = requests.splice(firstStateIndex, 1);
+  firstState.resolve({ status: 500, ok: false, json: async () => ({ ok: false, reason: 'numeric_cast_state_unavailable' }) });
+  for (let i = 0; i < 6; i += 1) await tick();
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: false, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  assert.equal(element('#theater-cast-retry-btn').hidden, false, '开关读取失败应显示页内选角重试');
+
+  // 另一窗口切换当前角色：本页作废视图，并发出读取 A。
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.equal(requests.filter(request => /\/cast\/state$/.test(request.url)).length, 1,
+    '角色切换应发出一次开关读取');
+  const [readA] = requests.splice(requests.findIndex(request => /\/cast\/state$/.test(request.url)), 1);
+
+  // 玩家紧接着点页内重试：发出读取 B，B 先于 A 落地。
+  element('#theater-cast-retry-btn').listeners.click();
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.equal(requests.filter(request => /\/cast\/state$/.test(request.url)).length, 1,
+    '页内重试应再发出一次开关读取');
+  const [readB] = requests.splice(requests.findIndex(request => /\/cast\/state$/.test(request.url)), 1);
+  readB.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: false, character_id: '' }) });
+  for (let i = 0; i < 6; i += 1) await tick();
+  readA.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: false, character_id: '' }) });
+  for (let i = 0; i < 10; i += 1) await tick();
+
+  // 绑定未变的读取落地后，被作废的视图必须由这次重试重载，否则开演与选角入口一直锁着。
+  assert.equal(requests.filter(request => /\/stories/.test(request.url)).length, 1,
+    '重试落地后必须按确认绑定重载一次列表');
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.equal(element('#theater-start-btn').disabled, false, '重载完成后开演入口应可用');
+  assert.equal(element('#theater-cast-toggle').disabled, false, '重载完成后选角开关应可用');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_OTHER_STORY_PENDING_RECEIPT_SCENARIO = r"""async function run() {
   async function waitFor(pattern) {
     for (let i = 0; i < 12; i += 1) {
@@ -3591,6 +3642,10 @@ def test_selector_confirms_binding_before_reloading_stories_after_character_swit
 
 def test_selector_stale_binding_read_does_not_reload_new_character_view():
     _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_STALE_BINDING_READ_DOES_NOT_RELOAD_NEW_VIEW_SCENARIO)
+
+
+def test_selector_recovers_the_invalidated_view_when_a_cast_retry_lands_before_the_switch_read():
+    _run_node(_OPTIONS_HARNESS + _CAST_RETRY_AFTER_SWITCH_RECOVERS_THE_INVALIDATED_VIEW_SCENARIO)
 
 
 def test_selector_keeps_the_cast_controls_locked_while_a_session_runs():
