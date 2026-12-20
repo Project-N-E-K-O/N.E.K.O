@@ -180,7 +180,7 @@
             setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
         });
     }
-    function setBusy(busy) {
+    function setBusy(busy, options) {
         state.busy = busy;
         ['theater-market-btn', 'theater-import-btn', 'theater-empty-import-btn', 'theater-start-btn', 'theater-continue-btn', 'theater-end-btn', 'theater-delete-btn', 'theater-forget-memory-btn', 'theater-cast-toggle', 'theater-cast-select'].forEach(function (id) {
             var node = $(id);
@@ -210,7 +210,8 @@
             }
         }
         // 解除忙碌后补处理此前因忙碌而未能发起的归档询问（如删除确认框取消，或选角读取在确认框期间落地）。
-        if (!busy) promptPendingMemoryIfReady();
+        // 开演/续演失败路径必须跳过这里，交由先以 /session/active 回读事实的 reverifyAndPromptPendingMemory() 处理。
+        if (!busy && !(options && options.deferPendingPrompt)) promptPendingMemoryIfReady();
     }
     function selectedStory() {
         return state.stories.find(function (story) { return String(story.story_id || '') === state.storyId; }) || null;
@@ -1865,7 +1866,7 @@
             setFeedback(t('theater.startFailed', '启动演出失败，请重试。'), true);
             setStatus('theater.failed', '出错了');
         } finally {
-            setBusy(false);
+            setBusy(false, { deferPendingPrompt: startFailed });
             if (
                 startFailed
                 && startSelectionEpoch === storySelectionEpoch
@@ -1910,7 +1911,7 @@
             setFeedback(t('theater.continueFailed', '继续演出失败，请重试。'), true);
             setStatus('theater.failed', '出错了');
         } finally {
-            setBusy(false);
+            setBusy(false, { deferPendingPrompt: continueFailed });
             if (
                 continueFailed
                 && continueSelectionEpoch === storySelectionEpoch

@@ -193,6 +193,17 @@ async def _execute_numeric_v2_turn_impl(
             )
             generation_profile = actor._character_profile()
     generation_binding = resolved_binding
+    # Use one frozen binding for every new artifact of this turn (Actor, Evaluator,
+    # program narration, contract verification). Keep the committed Session's
+    # player address for this turn so a concurrent nickname change cannot rewrite it.
+    turn_binding = {str(key): str(value) for key, value in resolved_binding.items()}
+    turn_binding["player_address"] = str(
+        current.session.catgirl_binding.get("player_address") or ""
+    )
+    current = replace(
+        current,
+        session=replace(current.session, catgirl_binding=turn_binding),
+    )
     discovered_completion_facts: dict[str, CompletionFactBatch] = {}
     source_completion_reviews: dict[str, tuple[CompletionFactBatch, tuple[int, ...]]] = {}
     actor_draft_provenance: dict[str, dict[str, Any]] = {}

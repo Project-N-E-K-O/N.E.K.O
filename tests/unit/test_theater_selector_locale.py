@@ -3330,7 +3330,12 @@ def test_selector_cast_state_non_explicit_failure_stays_locked():
 
 _CAST_STATE_UNREADABLE_UNCONFIRMED_CURRENT_CHARACTER_STAYS_LOCKED_SCENARIO = r"""async function run() {
   docListeners.DOMContentLoaded();
-  await respond(/\/cast\/state$/, { ok: false, reason: 'numeric_cast_state_unavailable' });
+  for (let i = 0; i < 5 && !requests.some(request => /\/cast\/state$/.test(request.url)); i += 1) await tick();
+  const castStateIndex = requests.findIndex(request => /\/cast\/state$/.test(request.url));
+  assert.ok(castStateIndex >= 0, '应当发出请求 /cast/state');
+  const [castState] = requests.splice(castStateIndex, 1);
+  castState.resolve({ status: 500, ok: false, json: async () => ({ ok: false, reason: 'numeric_cast_state_unavailable' }) });
+  await tick(); await tick(); await tick();
   await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: false, stories: [
     { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
   ] });
@@ -6854,7 +6859,7 @@ _SELECTED_STORY_ENDED_WITHOUT_RECEIPT_CLEARS_OLD_RECEIPT_SCENARIO = r"""async fu
   resolveRequest(archivesA2, 200, { ok: true, archives: [] });
   await settle();
   assert.equal(api.state.pendingEnd, null, '同一剧本已无服务端结束回执时应清除旧回执');
-  assert.equal(requests.some(request => /\/session\/skip$/.test(request.url)), false, '清理旧回执不得发送跳过请求');
+  assert.equal(requests.some(request => /\/session\/archive\/skip$/.test(request.url)), false, '清理旧回执不得发送跳过请求');
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -7083,3 +7088,134 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_delete_cancel_retries_blocked_pending_receipt_prompt():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _DELETE_CANCEL_RETRIES_BLOCKED_PENDING_RECEIPT_PROMPT_SCENARIO)
+
+
+_START_FAILURE_REVERIFIES_PENDING_RECEIPT_BEFORE_PROMPTING_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  api.state.session = { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 };
+  api.state.sessionLoading = false;
+  api.state.sessionStatusUnknown = false;
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_old', revision: 6,
+    end_receipt_id: 'receipt_old', archive_status: 'pending', archive_request_id: 'archive_old',
+  };
+  element('#theater-start-btn').listeners.click.call(element('#theater-start-btn'));
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '重新开始应弹出确认框');
+  element('#theater-modal-confirm').listeners.click.call(element('#theater-modal-confirm'));
+  const preflight = await waitFor(/\/session\/active\?story_id=story_a$/);
+  resolveRequest(preflight, 200, { ok: true, session: null });
+  const start = await waitFor(/\/session\/start\?claim_activity=false$/);
+  resolveRequest(start, 500, { ok: false, reason: 'start_failed' });
+  await settle();
+  assert.equal(api.state.busy, false, '开演失败后应解除忙碌');
+  assert.equal(element('#theater-modal').hidden, true, '回读返回前不得弹出旧回执的归档询问');
+  const verify = await waitFor(/\/session\/active\?story_id=story_a$/);
+  assert.equal(requests.some(request => /\/session\/archive/.test(request.url)), false, '回读确认前不得向旧回执发送归档请求');
+  resolveRequest(verify, 200, {
+    ok: true,
+    session: { session_id: 'session_new', status: 'active', revision: 0, lifecycle_revision: 0 },
+  });
+  await settle();
+  assert.equal(api.state.session && api.state.session.session_id, 'session_new', '回读结果应采用服务端新会话');
+  assert.equal(api.state.pendingEnd, null, '旧回执应随旧会话清除');
+  assert.equal(element('#theater-modal').hidden, true, '服务端已开演新会话时不得显示旧回执归档询问');
+  assert.equal(requests.some(request => /\/session\/archive/.test(request.url)), false, '不得向已删除旧回执发送归档请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_start_failure_reverifies_pending_receipt_before_prompting():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _START_FAILURE_REVERIFIES_PENDING_RECEIPT_BEFORE_PROMPTING_SCENARIO)
+
+
+_CONTINUE_FAILURE_REVERIFIES_PENDING_RECEIPT_BEFORE_PROMPTING_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_paused', status: 'ended', ended_reason: 'user_exit', revision: 3, lifecycle_revision: 1 },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  api.state.session = { session_id: 'session_paused', status: 'ended', ended_reason: 'user_exit', revision: 3, lifecycle_revision: 1 };
+  api.state.sessionLoading = false;
+  api.state.sessionStatusUnknown = false;
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_paused', revision: 3,
+    end_receipt_id: 'receipt_old', archive_status: 'pending', archive_request_id: 'archive_old',
+  };
+  element('#theater-modal').hidden = true;
+  element('#theater-continue-btn').listeners.click.call(element('#theater-continue-btn'));
+  const resume = await waitFor(/\/session\/resume\?claim_activity=false$/);
+  resolveRequest(resume, 500, { ok: false, reason: 'resume_failed' });
+  await settle();
+  assert.equal(api.state.busy, false, '续演失败后应解除忙碌');
+  assert.equal(element('#theater-modal').hidden, true, '回读返回前不得弹出旧回执的归档询问');
+  const verify = await waitFor(/\/session\/active\?story_id=story_a$/);
+  assert.equal(requests.some(request => /\/session\/archive/.test(request.url)), false, '回读确认前不得向旧回执发送归档请求');
+  resolveRequest(verify, 200, {
+    ok: true,
+    session: { session_id: 'session_new', status: 'active', revision: 0, lifecycle_revision: 0 },
+  });
+  await settle();
+  assert.equal(api.state.session && api.state.session.session_id, 'session_new', '回读结果应采用服务端新会话');
+  assert.equal(api.state.pendingEnd, null, '旧回执应随旧会话清除');
+  assert.equal(element('#theater-modal').hidden, true, '服务端已开演新会话时不得显示旧回执归档询问');
+  assert.equal(requests.some(request => /\/session\/archive/.test(request.url)), false, '不得向已删除旧回执发送归档请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_continue_failure_reverifies_pending_receipt_before_prompting():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CONTINUE_FAILURE_REVERIFIES_PENDING_RECEIPT_BEFORE_PROMPTING_SCENARIO)

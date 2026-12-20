@@ -20,7 +20,7 @@ from tests.unit.theater_workshop.test_sdk_lifecycle import opened
 from tests.utils.theater_prompt import prompt_payload
 
 
-def _sdk_engine(sdk, *, required, known, fixed_kind, player_author="林舟", literal_fixed=False):
+def _sdk_engine(sdk, *, required, known, fixed_kind, player_author="林舟", literal_fixed=False, fixed_text=None):
     story = deepcopy(_engine(ordinary=True).story)
     story["intro"].update(player_name=player_author, catgirl_name="小岚")
     story["intro"]["player_identity"] = f"{player_author}，回乡整理旧屋的年轻男性。"
@@ -37,7 +37,7 @@ def _sdk_engine(sdk, *, required, known, fixed_kind, player_author="林舟", lit
             trigger["condition"] = "管理员打开抽屉后展示登记册。"
         target["story_beat"]["fixed_narrations"] = [{
             "id": "register_visible",
-            "text": (
+            "text": fixed_text if fixed_text is not None else (
                 "林舟的登记册摊在桌上，封面保留着原来的日期。" if literal_fixed else
                 "{{player_name}}的登记册摊在桌上，封面保留着原来的日期。"
             ),
@@ -172,6 +172,99 @@ async def _run_case(
         )] == public
         assert stored.session.player_address_known is (known or disclose)
     assert path.read_bytes() == committed_bytes
+
+
+@pytest.mark.asyncio
+async def test_renamed_character_uses_one_resolved_binding_for_new_content(tmp_path, monkeypatch, opened):
+    engine = _sdk_engine(
+        opened[0].sdk,
+        required="关键道具“林舟的登记册”[register_book]：本轮须公开展示。",
+        known=True,
+        fixed_kind="entry",
+        fixed_text="{{catgirl_name}}把{{player_name}}的登记册摊在桌上。",
+    )
+    original_binding = {**_binding(), "catgirl_name": "新猫娘", "player_address": "哥哥"}
+    resolved_binding = {**_binding(), "catgirl_name": "改名猫娘", "player_address": "姐姐"}
+    runtime = NumericV2Runtime(engine, tmp_path / "sessions")
+    current = await runtime.start_session(
+        session_id="renamed-binding", catgirl_binding=original_binding,
+        opening_performance={"performance": "新猫娘把灯打开。", "suggested_inputs": []},
+    )
+    turn = TurnRequestV2("go", 0, "带我到窗边长桌看看。")
+    original = deepcopy((engine.story, current, turn, original_binding))
+    path = runtime.store._path(current.session.session_id)
+    original_bytes = path.read_bytes()
+    defaults = {key: key == "evaluator" for key in default_options()}
+    captured = {"actor": [], "evaluator": [], "contract": []}
+
+    async def options():
+        return {**defaults, "review_delivery": True, "review_contract": True}
+
+    async def evaluate(self, **kwargs):
+        captured["evaluator"].append(dict(kwargs["session"].catgirl_binding))
+        return evaluator.NumericV2EvaluationResult((), False, transition_intent="initiate")
+
+    async def verify_contract_boundaries(self, **kwargs):
+        session = kwargs.get("session")
+        if session is not None:
+            captured["contract"].append(dict(session.catgirl_binding))
+        return ()
+
+    generate_turn = workflow.NumericV2Actor.generate_turn
+
+    async def recording_generate_turn(self, *args, **kwargs):
+        captured["actor"].append({
+            "actor_name": self.catgirl_name,
+            "binding": dict(kwargs["session"].catgirl_binding),
+        })
+        return await generate_turn(self, *args, **kwargs)
+
+    async def invoke(self, messages, **kwargs):
+        return {
+            "source_performance": "",
+            "bridge_scene_narration": "两人走到窗边。",
+            "target_scene_narration": "长桌旁摆着两把椅子。",
+            "target_performance": "先看看这里。",
+            "suggested_inputs": ["我先看看这一页。"],
+        }
+
+    async def unexpected_review(self, **kwargs):
+        raise AssertionError("delivery and contract checking must not enable full Review")
+
+    async def before_commit():
+        assert path.read_bytes() == original_bytes
+        assert (engine.story, current, turn, original_binding) == original
+
+    monkeypatch.setattr(workflow, "aload_theater_module_options", options)
+    monkeypatch.setattr(workflow.NumericV2MetricEvaluator, "evaluate", evaluate)
+    monkeypatch.setattr(
+        workflow.NumericV2MetricEvaluator, "verify_contract_boundaries", verify_contract_boundaries,
+    )
+    monkeypatch.setattr(workflow.NumericV2MetricEvaluator, "validate_transition_offer", unexpected_review)
+    monkeypatch.setattr(workflow.NumericV2Actor, "generate_turn", recording_generate_turn)
+    monkeypatch.setattr(workflow.NumericV2Actor, "_invoke", invoke)
+    monkeypatch.setattr(workflow.NumericV2Actor, "_character_profile", lambda self: "温和。")
+
+    result = await workflow.execute_numeric_v2_turn(
+        config_manager=object(), runtime=runtime, current=current, turn=turn,
+        ensure_current_binding=lambda _: resolved_binding, before_commit=before_commit,
+    )
+
+    expected_binding = {**resolved_binding, "player_address": "哥哥"}
+    assert captured["actor"] == [{"actor_name": "改名猫娘", "binding": expected_binding}]
+    assert captured["evaluator"] == [expected_binding]
+    assert captured["contract"] and all(binding == expected_binding for binding in captured["contract"])
+    pieces = result.performance["segments"][2].get("fixed_narrations", [])
+    assert [piece["text"] for piece in pieces] == ["改名猫娘把哥哥的登记册摊在桌上。"]
+    assert pieces[0]["bindings"] == {"catgirl_name": "改名猫娘", "player_name": "哥哥"}
+    # Committed history and the caller's snapshot stay verbatim; only new content and
+    # the session display binding adopt the resolved character name for this turn.
+    assert result.stored.session.opening_performance["performance"] == "新猫娘把灯打开。"
+    assert result.stored.session.catgirl_binding["catgirl_name"] == "改名猫娘"
+    assert result.stored.session.catgirl_binding["player_address"] == "哥哥"
+    assert result.display_binding["catgirl_name"] == "改名猫娘"
+    assert result.display_binding["player_address"] == "姐姐"
+    assert (engine.story, current, turn, original_binding) == original
 
 
 @pytest.mark.asyncio
