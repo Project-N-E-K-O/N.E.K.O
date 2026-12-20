@@ -45,7 +45,8 @@ def record_path(directory: Path) -> Path:
 
 
 def empty_record() -> dict:
-    return {"schema_version": 1, "revision": INITIAL_REVISION, "choice": CHOICE_DEFAULT, "data_url": None}
+    return {"schema_version": 1, "revision": INITIAL_REVISION, "choice": CHOICE_DEFAULT, "data_url": None,
+            "image_id": None}
 
 
 def _png_bytes(data_url: str) -> bytes:
@@ -66,11 +67,14 @@ def _parse(raw: bytes) -> dict:
         if not isinstance(data_url, str) or not data_url.startswith(PNG_DATA_PREFIX):
             raise ValueError("invalid image encoding")
         normalize_png(_png_bytes(data_url))
+    image_id = record.get("image_id")
+    if (image_id is None) != (data_url is None) or (image_id and not _REVISION_RE.fullmatch(image_id)):
+        raise ValueError("invalid image id")
     choice = record.get("choice")
     # A preset retired by a later version, or a custom choice without its picture, falls back to the default look.
     if choice not in CHOICES or (choice == CHOICE_CUSTOM and data_url is None):
         choice = CHOICE_DEFAULT
-    return {"schema_version": 1, "revision": revision, "choice": choice, "data_url": data_url}
+    return {"schema_version": 1, "revision": revision, "choice": choice, "data_url": data_url, "image_id": image_id}
 
 
 def read_record(directory: Path) -> dict:
@@ -90,21 +94,27 @@ def read_record(directory: Path) -> dict:
         return empty_record()
 
 
-def read_uploaded_png(directory: Path) -> bytes | None:
-    data_url = read_record(directory)["data_url"]
-    return _png_bytes(data_url) if data_url else None
+def read_uploaded_png(directory: Path) -> tuple[bytes, str] | None:
+    """The uploaded picture and its id, which names this picture and no later one."""
+    record = read_record(directory)
+    return (_png_bytes(record["data_url"]), record["image_id"]) if record["data_url"] else None
 
 
 def write_record(directory: Path, *, choice: str | None = None, data_url: str | None = None,
-                 drop_image: bool = False) -> dict:
-    """Apply one change. Choosing a preset keeps an uploaded picture so it can be picked again."""
+                 drop_image: str | None = None) -> dict:
+    """Apply one change. Choosing a preset keeps an uploaded picture so it can be picked again.
+
+    ``drop_image`` is the id of the picture the user agreed to delete; another page may have replaced it since.
+    """
     record = read_record(directory)
-    if drop_image:
-        record["data_url"] = None
+    if drop_image is not None:
+        if record["image_id"] not in (None, drop_image):
+            raise ChatAvatarError("user_avatar_image_replaced", 409)
+        record["data_url"] = record["image_id"] = None
         if record["choice"] == CHOICE_CUSTOM:
             record["choice"] = CHOICE_DEFAULT
     if data_url is not None:
-        record["data_url"], record["choice"] = data_url, CHOICE_CUSTOM
+        record["data_url"], record["image_id"], record["choice"] = data_url, uuid.uuid4().hex, CHOICE_CUSTOM
     if choice is not None:
         if choice not in CHOICES:
             raise ChatAvatarError("user_avatar_invalid_request", 400)

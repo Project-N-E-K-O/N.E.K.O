@@ -10,7 +10,9 @@ const MY_AVATAR_LABELS = {
 };
 
 let _myAvatar = null;
-let _myAvatarReadGeneration = 0;
+// 读和写各拿一个号；只用比已采用的更新的结果，所以后一次读失败不会连累还在路上的前一次
+let _myAvatarSent = 0;
+let _myAvatarApplied = 0;
 let _myAvatarSaves = Promise.resolve();
 let _myAvatarPendingSaves = 0;
 
@@ -32,12 +34,13 @@ function labelMyAvatarControl(element, key, fallback) {
 }
 
 async function loadMyAvatar() {
-    const generation = ++_myAvatarReadGeneration;
+    const request = ++_myAvatarSent;
     try {
         const response = await fetch(MY_AVATAR_ENDPOINT, { cache: 'no-store' });
         const body = response.ok ? await response.json() : null;
-        // 读不到就保持原样；存的时候已经拿到更新的一份，晚到的旧结果不要
-        if (!body || !body.success || generation !== _myAvatarReadGeneration) return;
+        // 读不到就保持原样
+        if (!body || !body.success || request < _myAvatarApplied) return;
+        _myAvatarApplied = request;
         _myAvatar = body;
         if (!_myAvatarPendingSaves) renderMyAvatar();
     } catch (error) {
@@ -124,6 +127,8 @@ function createMyAvatarCustomOption() {
     edit.append(NekoIcons.create('edit', { className: 'nk-icon--xs' }));
     labelMyAvatarControl(edit, 'character.avatarEdit', '换掉或删掉这张图');
     edit.addEventListener('click', async () => {
+        // 问的是现在看到的这张；问的时候别的页面换了新图，后端会拒绝，不会误删新的
+        const picture = new URL(_myAvatar.custom_url, window.location.origin);
         const choice = await showDecisionPrompt({
             title: myAvatarText('character.avatarCustom', '我自己的图'),
             message: myAvatarText('character.avatarEditPrompt', '要换一张，还是删掉？删掉后找不回来。'),
@@ -137,7 +142,7 @@ function createMyAvatarCustomOption() {
             ],
         });
         if (choice === 'replace') pickMyAvatarFile();
-        if (choice === 'remove') await saveMyAvatar('/image', { method: 'DELETE' });
+        if (choice === 'remove') await saveMyAvatar('/image' + picture.search, { method: 'DELETE' });
     });
     wrapper.append(createMyAvatarOption('custom', _myAvatar.custom_url), edit);
     return wrapper;
@@ -190,7 +195,7 @@ function saveMyAvatar(path, options) {
 
 /** 存一次改动。没存上就把选中的那一颗拨回真正在用的那张 */
 async function sendMyAvatar(path, options) {
-    const generation = ++_myAvatarReadGeneration;
+    const request = ++_myAvatarSent;
     let failed = false;
     try {
         const response = await _charTransferMutationFetch(MY_AVATAR_ENDPOINT + path, options);
@@ -198,12 +203,14 @@ async function sendMyAvatar(path, options) {
         if (!response.ok || !body || !body.success) throw new Error((body && (body.code || body.error)) || `HTTP ${response.status}`);
         _myAvatar = body;
         // 写的时候又起了一次读（填完信息马上点头像，自动保存会重读）：那次读到的可能是旧的，作废重读
-        if (generation !== _myAvatarReadGeneration) loadMyAvatar();
+        const overlapped = request !== _myAvatarSent;
+        _myAvatarApplied = ++_myAvatarSent;
+        if (overlapped) loadMyAvatar();
         announceMyAvatarChange();
     } catch (error) {
         console.error('保存头像失败:', error);
         failed = true;
-        // 起这次保存时把还没回来的读取作废了，没存上就得重读，不然会停在更早的样子
+        // 没拿到回应不等于没存上（也可能图已经被别的页面换掉），以后端为准重读一次
         loadMyAvatar();
     }
     _myAvatarPendingSaves -= 1;

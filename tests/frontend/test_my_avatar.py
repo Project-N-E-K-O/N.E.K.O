@@ -21,7 +21,8 @@ def _open_unset(page: Page, server: str) -> None:
     _open(page, server)
     page.evaluate(
         """async () => {
-            await saveMyAvatar('/image', { method: 'DELETE' });
+            const picture = _myAvatar.custom_url && new URL(_myAvatar.custom_url, location.origin).search;
+            if (picture) await saveMyAvatar('/image' + picture, { method: 'DELETE' });
             await saveMyAvatar('', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ choice: 'default' }) });
         }"""
@@ -225,6 +226,38 @@ def test_a_refused_choice_does_not_swallow_a_read_that_was_on_its_way(mock_page:
         }"""
     )
     mock_page.locator(".modal-overlay").wait_for(state="visible")
+    _wait_photo(mock_page, "/cartoon-girl.webp")
+
+
+@pytest.mark.frontend
+def test_a_failed_later_read_does_not_void_an_earlier_one(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    _save_profile(mock_page, 性别="男")
+    _wait_photo(mock_page, "/cartoon-boy.webp")
+    mock_page.evaluate(
+        """async () => {
+            await fetch('/api/characters/master', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ '性别': '女' }) });
+            const real = window.fetch;
+            let calls = 0, release;
+            window.fetch = async (url, options) => {
+                if (!String(url).endsWith('/api/characters/master/avatar')) return real(url, options);
+                if (++calls === 2) return new Response('{}', { status: 503 });
+                const response = await real(url, options);
+                await new Promise(open => { release = open; });
+                return response;
+            };
+            try {
+                const first = loadMyAvatar();
+                await loadMyAvatar();
+                while (!release) await new Promise(next => setTimeout(next, 5));
+                release();
+                await first;
+            } finally {
+                window.fetch = real;
+            }
+        }"""
+    )
     _wait_photo(mock_page, "/cartoon-girl.webp")
 
 

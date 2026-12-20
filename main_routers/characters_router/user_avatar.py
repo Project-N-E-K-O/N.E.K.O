@@ -34,7 +34,7 @@ def _gender_kind(config_manager) -> str:
 
 
 def _payload(record: dict, gender_kind: str) -> dict:
-    image_url = f"{_IMAGE_PATH}?v={record['revision']}" if record["data_url"] else ""
+    image_url = f"{_IMAGE_PATH}?v={record['image_id']}" if record["data_url"] else ""
     return {
         "success": True,
         "revision": record["revision"],
@@ -102,16 +102,20 @@ async def get_user_avatar():
 
 
 @router.get("/master/avatar/image")
-async def get_user_avatar_image():
+async def get_user_avatar_image(v: str = ""):
     try:
-        picture = await asyncio.to_thread(read_uploaded_png, chat_avatar_directory(get_config_manager()))
+        stored = await asyncio.to_thread(read_uploaded_png, chat_avatar_directory(get_config_manager()))
     except ChatAvatarError as exc:
         return _error_response(exc)
-    if picture is None:
+    if stored is None:
         return _error_response(ChatAvatarError("user_avatar_image_missing", 404))
-    # The page always asks with the revision in the address, so one picture never changes under its address.
-    return Response(picture, media_type="image/png",
-                    headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+    picture, image_id = stored
+    # Every place shows the user's current avatar, so an address from before a replacement still gets the new
+    # picture, but nobody may keep that picture under the old address.
+    return Response(picture, media_type="image/png", headers={
+        "Cache-Control": "private, max-age=86400" if v == image_id else "no-store",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.put("/master/avatar")
@@ -139,8 +143,9 @@ async def put_user_avatar_image(request: Request):
 
 
 @router.delete("/master/avatar/image")
-async def delete_user_avatar_image(request: Request):
+async def delete_user_avatar_image(request: Request, v: str = ""):
+    """``v`` is the id from the picture's address: the one the user agreed to delete."""
     async def read_change():
-        return {"drop_image": True}
+        return {"drop_image": v}
 
     return await _save(request, read_change)

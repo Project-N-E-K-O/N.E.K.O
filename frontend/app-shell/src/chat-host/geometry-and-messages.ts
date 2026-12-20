@@ -1473,6 +1473,10 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             changed = true;
             return Object.assign({}, message, { avatarUrl: avatarUrl });
         });
+        // Lines of the local cat chat live outside state.messages and are rebuilt by a render.
+        if (!changed && typeof I.getCatLocalDisplayMessages === 'function') {
+            changed = I.getCatLocalDisplayMessages().length > 0;
+        }
         if (changed) requireBinding(I, 'renderWindow')({ type: 'replaceMessages' });
     }
 

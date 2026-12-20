@@ -19,7 +19,7 @@ This router owns character profiles, avatar bindings, persona onboarding, charac
 | `POST /api/characters/master` | Update the master profile. |
 | `POST /api/characters/master/{old_name}/rename` | Rename the master profile. |
 | `GET`, `PUT /api/characters/master/avatar` | Read the user's own avatar, or choose one with `{ "choice": "<preset id>" \| "custom" \| "default" }`. The response's `url` is the picture to show, or `""` when nothing is chosen and the profile's gender field does not say which default fits. Local display data: never part of the profile, model prompts, or cloud saves. |
-| `GET`, `PUT`, `DELETE /api/characters/master/avatar/image` | Read, replace, or remove the uploaded avatar picture. The `PUT` body is a 320 × 320 PNG of at most 1 MiB. |
+| `GET`, `PUT`, `DELETE /api/characters/master/avatar/image` | Read, replace, or remove the uploaded avatar picture. The `PUT` body is a 320 × 320 PNG of at most 1 MiB. `DELETE` takes the `v` query from the picture's address and answers `409` if the picture has been replaced since. |
 | `POST`, `GET /api/characters/set_microphone`, `/get_microphone` | Save or read the selected microphone. POST expects `microphone_id`; `microphone_name` is optional. |
 
 Character names are validated for path safety and bounded length. Most write endpoints use an application envelope such as `{ "success": true }`; malformed JSON, invalid names, missing characters, conflicts, or a storage write fence can produce `400`, `404`, `409`, or `503` responses depending on the operation.

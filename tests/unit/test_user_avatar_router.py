@@ -65,6 +65,10 @@ def upload(backend, image=None, headers=None):
                               content=png() if image is None else image)
 
 
+def delete(backend, custom_url):
+    return backend.client.request("DELETE", custom_url, headers=backend.headers)
+
+
 def choose(backend, choice):
     return backend.client.put(URL, headers=backend.headers, json={"choice": choice})
 
@@ -107,10 +111,36 @@ def test_choose_a_preset_then_an_upload_then_back(backend):
     assert preset["url"] == store.PRESETS["cartoon-girl"] and preset["custom_url"]
     assert choose(backend, "custom").json()["choice"] == "custom"
 
-    removed = backend.client.request("DELETE", IMAGE_URL, headers=backend.headers).json()
+    removed = delete(backend, body["custom_url"]).json()
     assert removed["choice"] == "default" and removed["custom_url"] == ""
     assert backend.client.get(IMAGE_URL).status_code == 404
     assert choose(backend, "custom").status_code == 409
+
+
+def test_deleting_a_picture_another_page_already_replaced_is_refused(backend):
+    old = upload(backend, png((200, 0, 0, 255))).json()["custom_url"]
+    # Choosing a preset meanwhile does not make it another picture.
+    choose(backend, "cartoon-girl")
+    assert backend.client.get(URL).json()["custom_url"] == old
+    new = upload(backend, png((0, 0, 200, 255))).json()["custom_url"]
+    assert new != old
+    for address in (old, IMAGE_URL):
+        refused = delete(backend, address)
+        assert refused.status_code == 409 and refused.json()["code"] == "user_avatar_image_replaced"
+    assert backend.client.get(URL).json()["url"] == new
+    assert delete(backend, new).json()["custom_url"] == ""
+    # Asking again after it is gone is not an error.
+    assert delete(backend, new).status_code == 200
+
+
+def test_an_old_address_shows_the_current_picture_but_nobody_keeps_it(backend):
+    old = upload(backend, png((200, 0, 0, 255))).json()["url"]
+    assert "max-age" in backend.client.get(old).headers["cache-control"]
+    new = upload(backend, png((0, 0, 200, 255))).json()["url"]
+    stale, current = backend.client.get(old), backend.client.get(new)
+    assert stale.content == current.content
+    assert stale.headers["cache-control"] == "no-store"
+    assert "max-age" in current.headers["cache-control"]
 
 
 def test_bundled_presets_exist_and_are_square():

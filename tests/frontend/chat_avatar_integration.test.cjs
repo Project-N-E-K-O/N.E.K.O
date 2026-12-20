@@ -845,6 +845,17 @@ test('every line of the user shows the avatar from My Profile and follows its ch
     I.refreshUserAvatarUrls();
     assert.equal(renders, 1, 'nothing changed, nothing is drawn again');
 
+    // The local cat chat keeps its lines elsewhere; a render rebuilds them with the new picture.
+    const lines = I.state.messages;
+    I.state.messages = [];
+    I.refreshUserAvatarUrls();
+    assert.equal(renders, 1, 'an empty chat has nothing to draw');
+    I.getCatLocalDisplayMessages = () => [{ id: 'cat-local-1', role: 'user' }];
+    I.refreshUserAvatarUrls();
+    assert.equal(renders, 2);
+    I.getCatLocalDisplayMessages = () => [];
+    I.state.messages = lines;
+
     // Unset and unknowable: every line goes back to the letter, the mirrored one included.
     current = '';
     I.refreshUserAvatarUrls();
