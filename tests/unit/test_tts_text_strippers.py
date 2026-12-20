@@ -7,6 +7,7 @@ Coverage:
   deferred split-marker emission, pending cap fallback, flush residue cleanup
 """
 import os
+import re
 import sys
 
 import pytest
@@ -346,7 +347,23 @@ def test_markdown_code_block_ends_at_a_fence_as_long_as_its_own_or_longer(size):
         ("好了。\n1. ```sh\nx```\ny\n```\n完了。", "好了。完了。"),
     ]:
         out = _feed_chunks(TtsMarkdownStripper(), [text[i:i + size] for i in range(0, len(text), size)])
-        assert out.replace("\n", "").replace("`", "").replace("1. ", "").replace("> ", "") == said
+        # The marker of a list item may have gone out before its fence arrived.
+        assert re.sub(r"[\s`>]|1\.?", "", out) == said.replace(" ", "")
+
+
+@pytest.mark.parametrize("chunks", [
+    # A list marker that goes out before its fence arrives is still the start of the fence's line.
+    ["1", ". ~~~py\nprint(1)\n~~~\nDone."],
+    ["-", " ~~~py\nx = 1\n~~~\nDone."],
+    # An opening line or a closing fence longer than what may be held back otherwise.
+    ["~~~" + "x" * 300, "\nx = 1\n~~~\nDone."],
+    ["Here: ```" + "x" * 300, "\nx = 1\n```\nDone."],
+    ["```py\n", "`" * 300, "\nDone."],
+    ["```py\n", "x" * 300 + "```", "\ny\n```\nDone."],
+])
+def test_markdown_code_block_bounds_do_not_depend_on_the_chunks(chunks):
+    out = _feed_chunks(TtsMarkdownStripper(), chunks)
+    assert out.endswith("Done.") and "x" not in out and "print" not in out, out
 
 
 def test_markdown_code_block_that_never_closes_is_not_spoken():

@@ -1206,6 +1206,46 @@ test('folding the chat right where the bar has left the code out: beside her hea
     assert.deepEqual((await follow(page)).at(-1), ['装好以后打开页面就行了。']);
 });
 
+test('folding the chat among many short pieces of code goes on at the same word, not further on', async (t) => {
+    const page = await start(t, { folded: false, face: false });
+    const pieces = ['一', '二', '三', '四', '五', '六', '七', '八'];
+    const after = '后面还有一段长一点的话，慢慢说给你听，不着急。';
+    page.write('t1', pieces.map((word) => `${word}\n${CODE}\n`).join('') + after);
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(2000);      // 聊天条走了 16 个字：八个字和八个空格，后面的话一个字都还没露
+    page.fold(true);
+    await page.clock.run(10);
+    // 往回退的那六个字之内接上，不会跑到后面的话里
+    assert.ok(page.lines().some((line) => pieces.includes(line)), page.lines().join('/'));
+});
+
+test('early in a long reply, with only the first seconds of audio there, the words after a table still wait', async (t) => {
+    for (const folded of [true, false]) {
+        const page = await start(t, { folded, face: folded });
+        const rows = Array.from({ length: 6 }, (_, i) => `| 第${i}种水果 | ${i} 元 |`).join('\n');
+        const raw = `| 名字 | 价格 |\n|---|---|\n${rows}\n\n${LONG}`;
+        page.write('t1', raw);
+        page.fire('neko-assistant-turn-end', { turnId: 't1' });
+        const table = page.w.appChatTextUtils.splitCaptionParts(raw).find((part) => part.block).spoken;
+        assert.ok(table > 40);
+        const begun = page.clock.now;
+        // 播放器只往前排五秒的音频：说到第 3 秒时，排好的只到第 8 秒
+        const until = async (ms) => {
+            while (page.clock.now - begun < ms) {
+                const at = (page.clock.now - begun) / 1000;
+                page.fire('neko-speech-playback-state', { active: true, turnId: 't1', playbackTurnId: 't1', audioContextTime: at, playbackStartAudioTime: 0, playbackEndAudioTime: at + 5, updatedAt: page.clock.now });
+                await page.clock.run(200);
+            }
+        };
+        await until(table / 8 * 1000 - 800);      // 再快也念不完这张表格
+        if (!folded) page.fold(true);
+        await until(table / 8 * 1000 - 200);
+        assert.equal(page.writing(), true);
+        assert.ok(NOTE.startsWith(page.said()), page.said());
+    }
+});
+
 test('folding the chat while she reads a table out: the words after it have not been said yet', async (t) => {
     const before = '三个价格我列出来了。';
     const page = await start(t, { folded: false, face: false });

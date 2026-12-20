@@ -80,6 +80,8 @@ it('leaves code blocks and tables to the open chat', async () => {
   expect(show('several blocks', { blocks: blocks('先装依赖。', table, '好了。') })).toBe('先装依赖。\n好了。');
   expect(show('only tables', { blocks: blocks(table, table) })).toBe("It's in the chat");
   expect(show('an empty block', { blocks: blocks('', table, ' ') })).toBe("It's in the chat");
+  // Words that happen to say the same are words.
+  expect(show('the same words', { blocks: blocks("It's in the chat", 'Next step.') })).toBe("It's in the chat\nNext step.");
   // While it is still arriving, a row that may become a table is not shown yet.
   expect(show('两个都行。\n| 甲 | 乙 |', { status: 'streaming' })).toBe('两个都行。');
   // Nor does it say where the code is: the words that follow would have to replace that.
@@ -87,4 +89,17 @@ it('leaves code blocks and tables to the open chat', async () => {
   expect(arriving('```js\nconst a = 1;')).toBeUndefined();
   expect(arriving('```js\nconst a = 1;\n```\n好了。')).toBe('好了。');
   expect(show('两个都行。\n| 甲 | 乙 | ')).toBe('两个都行。\n| 甲 | 乙 |');
+});
+
+it('does not fall back on the previous answer while a reply that opens with code is arriving', async () => {
+  (await import('../../../app-shell/src/chat/app-chat-text-utils')).init();
+  const onChange = vi.fn();
+  const code = { ...reply('new', 'new-turn', '```js\nconst a = 1;'), status: 'streaming' as const };
+  const question = { ...reply('question', '', 'And in code?'), role: 'user' as const, turnId: undefined };
+  const ui = render(<MinimizedChatMessageReport messages={[reply('old', 'old-turn', 'Already read')]} onChange={onChange} />);
+  ui.rerender(<MinimizedChatMessageReport messages={[reply('old', 'old-turn', 'Already read'), question, code]} onChange={onChange} />);
+  expect(onChange).toHaveBeenLastCalledWith(null);
+  // What she has already said in this turn stays.
+  ui.rerender(<MinimizedChatMessageReport messages={[reply('old', 'old-turn', 'Already read'), question, reply('said', 'new-turn', 'Sure.'), code]} onChange={onChange} />);
+  expect(onChange).toHaveBeenLastCalledWith({ key: 'turn:new-turn', text: 'Sure.' });
 });

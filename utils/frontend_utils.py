@@ -713,7 +713,6 @@ class TtsMarkdownStripper:
     _BEFORE_FENCE = r"[\s>]*(?:(?:[-*+]|\d{1,9}[.)])\s+)*"
     _OPENING_FENCE_RE = re.compile(_BEFORE_FENCE + r"(?:(`{3,})[^`]*|(~{3,}).*)")
     _MAYBE_FENCE_RE = re.compile(_BEFORE_FENCE + r"(?:`{1,2}|~{1,2})")
-    _ONLY_MARKERS_RE = re.compile(_BEFORE_FENCE)
 
     # Flush fallback: remove leftover isolated marker characters.
     _DANGLING_RE = re.compile(r"[*_~`\[\]()]+")
@@ -744,14 +743,11 @@ class TtsMarkdownStripper:
         if self._fence:
             return self._strip(buf)
 
-        # Pending-capacity fallback: force emit + reset if the model never closes the marker, avoiding memory growth.
-        if len(buf) > self._MAX_PENDING:
-            out = self._strip(buf)
-            self._pending = ""
-            self._note_emitted(buf)
-            return out
-
-        split = min(self._safe_split(buf), self._fence_hold(buf))
+        split = self._fence_hold(buf)
+        # Pending-capacity fallback: force emit if the model never closes the marker, avoiding memory growth.
+        # A fence is not among those: it is settled when its line ends.
+        if len(buf) <= self._MAX_PENDING:
+            split = min(split, self._safe_split(buf))
         emit = buf[:split]
         self._pending = buf[split:]
         self._note_emitted(emit)
@@ -781,13 +777,14 @@ class TtsMarkdownStripper:
     def _drop_code_blocks(self, buf: str) -> str:
         """``buf`` without its code blocks. One that has not ended yet is remembered in ``_fence``."""
         kept = ""
-        at_line_start = self._at_line_start()
+        emitted = self._line
         while buf:
             line, newline, rest = buf.partition("\n")
             if self._fence:
                 if not newline:
-                    # Only a whole line can be the closing fence. Of a long one the end will do.
-                    long = len(line) > self._MAX_PENDING
+                    # Only a whole line can be the closing fence. Of a long one that is not, the end will do.
+                    code = line.strip(f"{self._fence[0]}> \t")
+                    long = code and len(line) > self._MAX_PENDING
                     self._pending = f"x{line[-self._MAX_PENDING:]}" if long else line
                     return kept
                 if self._closing.fullmatch(line):
@@ -795,17 +792,20 @@ class TtsMarkdownStripper:
                     kept += newline
             elif not newline:
                 return kept + line
-            elif (start := self._open_fence(line, at_line_start)) is None:
+            elif (start := self._open_fence(emitted, line)) is None:
                 kept += line + newline
             else:
                 kept += line[:start]
             buf = rest
-            at_line_start = True
+            emitted = ""
         return kept
 
-    def _open_fence(self, line: str, at_line_start: bool) -> int | None:
-        """Enter a code block if ``line`` (complete) opens one; returns where on the line it starts."""
-        opening = self._OPENING_FENCE_RE.fullmatch(line) if at_line_start else None
+    def _open_fence(self, emitted: str, line: str) -> int | None:
+        """Enter a code block if this line opens one; returns where in ``line`` it starts.
+
+        ``emitted`` is the part of the line that has gone out already, such as a list number.
+        """
+        opening = self._OPENING_FENCE_RE.fullmatch(emitted + line)
         if opening:
             self._fence = opening[1] or opening[2]
             self._closing = re.compile(rf"[\s>]*{self._fence[0]}{{{len(self._fence)},}}\s*")
@@ -821,17 +821,13 @@ class TtsMarkdownStripper:
         return start
 
     def _fence_hold(self, buf: str) -> int:
-        """Where the unfinished last line of ``buf`` starts if it may become an opening fence, else its end."""
+        """From where the unfinished last line of ``buf`` may turn out to open a code block, else the end."""
         start = buf.rfind("\n") + 1
         line = buf[start:]
-        if start or self._at_line_start():
-            if self._OPENING_FENCE_RE.fullmatch(line) or self._MAYBE_FENCE_RE.fullmatch(line):
-                return start
-        return len(buf)
-
-    def _at_line_start(self) -> bool:
-        """Whether nothing but quote and list markers has been emitted on the current line."""
-        return self._ONLY_MARKERS_RE.fullmatch(self._line) is not None
+        whole = line if start else self._line + line
+        if self._OPENING_FENCE_RE.fullmatch(whole) or self._MAYBE_FENCE_RE.fullmatch(whole):
+            return start
+        return start + line.rfind("```") if line.count("```") % 2 else len(buf)
 
     def _note_emitted(self, text: str) -> None:
         _, newline, line = text.rpartition("\n")

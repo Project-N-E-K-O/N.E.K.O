@@ -4107,5 +4107,15 @@ test('putting a reply back after a failed character switch brings no code back w
         const bars = '两个都行。\n| 甲 | 乙 |';
         assert.equal(pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null, endSealed: true, fullText: bars, spokenText: bars }), true);
         assert.equal(h.captionEvents.at(-1).text, '两个都行。 | 甲 | 乙 |');
+        // One that was nothing but code says where it is, as it did when it ended; one still going does not yet.
+        h.window.t = (key) => (key === 'chat.writtenInChat' ? '写在聊天里了' : key);
+        const code = '```js\nconst a = 1;\n```';
+        for (const [extra, options, said] of [[{ endSealed: true }, undefined, true], [{ endSealed: true }, { captionOnly: true }, true], [{ endSealed: false }, undefined, false]]) {
+            pipeline.reset('character-switch');
+            h.window.appState.assistantTurnId = null;
+            const count = h.captionEvents.length;
+            pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null, fullText: code, spokenText: code, ...extra }, options);
+            assert.equal(h.captionEvents.slice(count).some((event) => event.text === '写在聊天里了'), said, JSON.stringify([extra, options]));
+        }
     }
 });

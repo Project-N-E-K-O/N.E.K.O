@@ -51,32 +51,30 @@ type CaptionPart = { held?: boolean } & (
   | { block: 'code' | 'table' }
 );
 
-const writtenInChat = () => i18n('chat.writtenInChat', "It's in the chat");
-
-/**
- * What is left of a message for the chat bar and the yarn ball: her words. Code blocks and tables are for
- * the open chat; a message that has nothing else says where it is. While it is still arriving, words may yet
- * follow, so it does not say that, and the end that may yet turn into either is left out as well (`held`, see
- * splitCaptionParts in app-chat-text-utils.ts).
- */
-export function spokenWords(text: string, streaming = false): string {
+function splitCaptionParts(text: string): CaptionPart[] {
   const split = (window as Window & {
     appChatTextUtils?: { splitCaptionParts?: (text: string) => CaptionPart[] };
   }).appChatTextUtils?.splitCaptionParts;
-  if (typeof split !== 'function') return text.trim();
-  const parts = split(text).filter((part) => !streaming || !part.held);
-  const words = parts.map((part) => (part.block ? '\n\n' : part.text)).join('').replace(/\n\s*\n/g, '\n\n').trim();
-  return words || (!streaming && parts.some((part) => part.block) ? writtenInChat() : '');
+  return typeof split === 'function' ? split(text) : [{ text }];
 }
 
 /**
- * A message may have several text blocks, and a turn several messages: that sentence is for one without any
- * words, and then once. Join both with this, the message first.
+ * What is left of a reply for the chat bar and the yarn ball: her words. Code blocks and tables are for the
+ * open chat. While it is still arriving, the end that may yet turn into either is left out as well (`held`, see
+ * splitCaptionParts in app-chat-text-utils.ts).
  */
-export function joinPreview(texts: string[], separator: string): string {
-  const said = texts.filter((text) => text.trim());
-  const words = said.filter((text) => text !== writtenInChat());
-  return (words.length ? words : said.slice(0, 1)).join(separator);
+export function spokenWords(text: string, streaming = false): string {
+  return splitCaptionParts(text)
+    .filter((part) => !streaming || !part.held)
+    .map((part) => (part.block ? '\n\n' : part.text)).join('').replace(/\n\s*\n/g, '\n\n').trim();
+}
+
+/** Whether spokenWords leaves a code block or a table out of this message. */
+export function leavesBlocksOut(message: ChatMessage): boolean {
+  const texts = typeof message.spokenStreamText === 'string'
+    ? [message.spokenStreamText]
+    : message.blocks.flatMap((block) => (block.type === 'text' ? [block.text] : []));
+  return texts.some((text) => splitCaptionParts(text).some((part) => part.block));
 }
 
 export function extractBlockPreviewParts(

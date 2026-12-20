@@ -1238,6 +1238,10 @@ export function init(): void {
         return { text: parts.map(function (part) { return part.block ? '' : part.text; }).join('').replace(/\s+/g, ' ').trim(), pauses: [] };
     }
 
+    function _writtenInChat() {
+        return (window.t && window.t('chat.writtenInChat')) || '';
+    }
+
     // 长回复说到一半换成念摘要：摘要接在前面的话后面
     function _endSpokenPrefix(spoken: string) {
         var endOpenBlock = window.appChatTextUtils && window.appChatTextUtils.endOpenBlock;
@@ -1267,7 +1271,7 @@ export function init(): void {
         var spokeBefore = _state.captionSegmentsTurnId === turnId
             && _state.captionSegments.some(function (seg) { return seg.segmentId !== segmentId; });
         if (opts.final === true && opts.isEnded === true && !cleanText && hasBlock && !spokeBefore) {
-            cleanText = (window.t && window.t('chat.writtenInChat')) || '';
+            cleanText = _writtenInChat();
             pauses = pauses.map(function (pause) { return { at: cleanText.length, spoken: pause.spoken }; });
         }
         if (cleanText) {
@@ -3248,9 +3252,11 @@ export function init(): void {
             }
             return true;
         }
-        var cleanFallbackText = _captionLine(_splitCaption(fallbackText).map(function (part): CaptionPart {
+        var fallbackParts = _splitCaption(fallbackText).map(function (part): CaptionPart {
             return Object.assign({}, part, { held: false });
-        })).text;
+        });
+        var cleanFallbackText = _captionLine(fallbackParts).text
+            || (fallbackEnded && fallbackParts.some(function (part) { return part.block; }) ? _writtenInChat() : '');
         if (!cleanFallbackText) {
             return false;
         }

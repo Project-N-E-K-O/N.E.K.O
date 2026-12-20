@@ -32,9 +32,14 @@ function getSpokenLength(text: string, pauses: readonly CaptionPause[]): number 
 }
 
 // How far the caption may go: while she reads out something it leaves out, the
-// words that follow wait for her.
-function getSpeechRevealLimit(text: string, pauses: readonly CaptionPause[], progress: number): number {
-  let spokenAt = getSpokenLength(text, pauses) * progress;
+// words that follow wait for her. Only the audio that has arrived is scheduled:
+// early in a long reply its end makes her seem much further on than she is, so
+// what is left out takes at least the time its characters need.
+function getSpeechRevealLimit(text: string, pauses: readonly CaptionPause[], elapsed: number, duration: number): number {
+  let spokenAt = Math.min(
+    getSpokenLength(text, pauses) * elapsed / duration,
+    elapsed * COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND,
+  );
   for (const pause of pauses) {
     if (spokenAt < pause.at + pause.spoken) return pause.at;
     spokenAt -= pause.spoken;
@@ -508,7 +513,8 @@ export function useSpeechRevealTicker({
         ? getSpeechRevealLimit(
           compactPreviewText,
           compactPauses,
-          (estimatedAudioTime - playbackState.playbackStartAudioTime) / audioDuration,
+          estimatedAudioTime - playbackState.playbackStartAudioTime,
+          audioDuration,
         )
         : compactPreviewText.length;
       if (compactSpeechVisibleLengthRef.current >= revealLimit) {

@@ -797,7 +797,8 @@
                     var pauses = spokenPauses();
                     var said = pauses.reduce(function (sum, pause) { return sum + pause.spoken; }, length);
                     rate = Math.min(rate, said / seconds);
-                    var voiceAt = said * (voice.audioContextTime + (at - voice.updatedAt) / 1000 - voice.playbackStartAudioTime) / seconds;
+                    var elapsed = voice.audioContextTime + (at - voice.updatedAt) / 1000 - voice.playbackStartAudioTime;
+                    var voiceAt = Math.min(said * elapsed / seconds, elapsed * window.NekoSpeechWords.TIMING.maxCharsPerSecond);
                     pauses.some(function (pause) {
                         if (voiceAt < pause.at + pause.spoken) {
                             limit = pause.at;

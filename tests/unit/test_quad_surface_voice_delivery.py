@@ -565,12 +565,12 @@ async def test_handle_text_data_forwards_ui_tts_split_and_cutover_flags() -> Non
         assert got[-1] == ("turn-42", "\n```\nIt sets a.")
         assert ws.sent[-1]["text"] == "It sets a."
 
-    # 5. What counts is whether the voice is inside a block, not how many fences went by: this one was given up as
-    #    text before its line was complete, and a closing fence would open a block and drop the summary.
+    # 5. What counts is whether the voice is inside a block, not how many fences went by.
     mgr.tts_ready = True
     mgr.tts_pending_chunks = []
     for said, sent in [
-        ("```" + "x" * 300 + ".", "Sum."),
+        ("```" + "x" * 300 + ".", "\n```\nSum."),
+        ("Say ```a``` and ```b```, then ```c```", "Sum."),
         ("````md\n```\n", "\n````\nSum."),
         # Cut on the closing or the opening fence itself, its line not ended yet.
         ("Before.\n```py\nx = 1\n```", "\nSum."),

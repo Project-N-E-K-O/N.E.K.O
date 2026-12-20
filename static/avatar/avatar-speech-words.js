@@ -353,7 +353,7 @@
                         words = null;
                         continue;
                     }
-                    if (!words) runs.push(words = { block: false, text: '', spoken: 0 });
+                    if (!words) runs.push(words = { block: false, text: '', spoken: 0, first: part === segment.parts[0] });
                     words.text += part.text;
                 }
             }
@@ -608,18 +608,25 @@
             return { time, start: state.playbackStartAudioTime, duration: state.playbackEndAudioTime - state.playbackStartAudioTime };
         }
 
-        // 声音念到第 spoken 个字时，头边该露到第几个字（shown）；最多能露到第几个字（limit）：表格她还没念完，后面的话不抢着露
+        // 声音念到第 spoken 个字时，头边该露到第几个字
         function reachedBy(spoken) {
-            let at = 0;
-            let shown = -1;
+            let shown = 0;
             for (const run of st.runs) {
-                const end = at + run.text.length;
-                if (shown < 0 && spoken < run.spoken) shown = run.block ? end : at + spoken;
-                if (run.block && run.spoken > 0 && spoken < run.spoken) return { shown, limit: end };
+                if (spoken < run.spoken) return shown + (run.block ? run.text.length : spoken);
                 spoken -= run.spoken;
-                at = end;
+                shown += run.text.length;
             }
-            return { shown: shown < 0 ? at : shown, limit: Infinity };
+            return shown;
+        }
+        // 表格她还没念完，后面的话不抢着露：声音最多念到第 spoken 个字时，最多能露到第几个字
+        function limitBy(spoken) {
+            let end = 0;
+            for (const run of st.runs) {
+                end += run.text.length;
+                if (run.block && run.spoken > 0 && spoken < run.spoken) return end;
+                spoken -= run.spoken;
+            }
+            return Infinity;
         }
 
         function speed(now) {
@@ -632,10 +639,13 @@
                 const length = st.runs.reduce((n, run) => n + run.spoken, 0);
                 if (!(playback.duration > 0.05) || !length) return TIMING.maxCharsPerSecond;
                 const rate = length / Math.max(playback.duration, length / TIMING.maxCharsPerSecond);
-                const expected = reachedBy(length * Math.min(1, (playback.time - playback.start) / playback.duration));
-                st.limit = expected.limit;
-                if (expected.shown - st.shown > 6) return rate * TIMING.catchUpRatio;
-                return st.shown - expected.shown > 8 ? rate * TIMING.aheadRatio : rate;
+                const elapsed = playback.time - playback.start;
+                const spoken = length * Math.min(1, elapsed / playback.duration);
+                const expected = reachedBy(spoken);
+                // 音频是一段一段排上来的，长回复说到前面时按已经排好的那点算，会以为念到了很后面：表格按字数至少得念这么久
+                st.limit = limitBy(Math.min(spoken, elapsed * TIMING.maxCharsPerSecond));
+                if (expected - st.shown > 6) return rate * TIMING.catchUpRatio;
+                return st.shown - expected > 8 ? rate * TIMING.aheadRatio : rate;
             }
             if (st.speechStarted) return TIMING.afterSpeechCharsPerSecond;
             if (st.silent || now - st.firstTextAt >= TIMING.noSpeechDelayMs) return TIMING.maxCharsPerSecond;
@@ -764,9 +774,17 @@
             /** 中途才轮到头边来写（聊天条刚收成球）：从聊天条露到的第 walked 个字接着。 */
             catchUp(walked) {
                 // 按这一轮已经到了的全文算，不按排好的那几页：没写完的那句还没排，走到它跟前才排（readyParagraphs）
-                // 聊天条里没有「写在聊天里了」这一句：走到了它后面的，把它补上
-                const onlyHere = st.noteAt >= 0 && walked >= st.noteAt ? st.note.length : 0;
-                st.shown = Math.floor(Math.max(0, Math.min(textLength(), (Number(walked) || 0) + onlyHere) - TIMING.overlapChars));
+                // 两边的字不完全一样：「写在聊天里了」聊天条里没有，代码、表格前后两段话之间聊天条多一个空格
+                let left = Number(walked) || 0;
+                let reached = 0;
+                for (const run of st.runs) {
+                    if (!run.block && !run.first) left = Math.max(0, left - 1);
+                    const passed = run.block ? run.text.length : Math.min(left, run.text.length);
+                    reached += passed;
+                    if (!run.block && passed < run.text.length) break;
+                    if (!run.block) left -= passed;
+                }
+                st.shown = Math.floor(Math.max(0, reached - TIMING.overlapChars));
                 if (!playbackNow() && walked > 0) st.silent = true;
                 layout();
                 if (!st.total) return;
