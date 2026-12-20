@@ -140,6 +140,27 @@ def test_voice_owner_notice_and_visit_replay_detect_wire_name_drift(name, source
 
 @pytest.mark.parametrize("source", [
     'for frame in [{"type": "new_wire_value"}]: await ws.send_json(frame)',
+    """
+    frames = []
+    match mode:
+        case _ if frames.append(1): pass
+        case _:
+            for row in frames: ws.send_json({"type": "new_wire_value"})
+    """,
+    'frames = [{"type": "new_wire_value"}]; [ws.send_json(row) for row in frames]',
+    """
+    frames = []
+    def emit():
+        [ws.send_json({"type": "new_wire_value"}) for _ in frames]
+    frames.append(0)
+    emit()
+    """,
+    """
+    frames = []
+    for _ in (0, 1):
+        [ws.send_json({"type": "new_wire_value"}) for unused in frames]
+        frames.append(0)
+    """,
     'frames = (dict(type="new_wire_value"),); await ws.send_text(json.dumps(frames[0]))',
     'frames = [{"type": "new_wire_value"}]; index = -1; await ws.send_json(frames[index])',
     """
@@ -800,6 +821,22 @@ def test_direct_batch_tag_patches_observe_the_same_certainty_as_factories(patch,
     assert {event.name for event in events} == expected
 
 
+@pytest.mark.parametrize(("patch", "expected"), [
+    ('row["type"] = "pong"', {"pong"}),
+    ('row.update(type="pong")', {"pong"}),
+    ('if change: row.update(type="pong")', {"original", "pong"}),
+    ('(row if keep else {}).update(type="pong")', {"original", "pong"}),
+])
+def test_current_row_observes_only_definite_type_overwrites(patch, expected):
+    events = _events(f"""
+        frames = [{{"type": "original"}}]
+        for row in frames:
+            {patch}
+            ws.send_json(row)
+    """)
+    assert {e.name for e in events} == expected
+
+
 @pytest.mark.parametrize("spread", [
     '[*[{"type": "new_wire_value"}]]',
     '[*incoming, *extra]',
@@ -944,10 +981,58 @@ def test_tag_candidates_start_at_the_last_definite_overwrite(final):
     pytest.param("added = [frames.append(i) for i in (2, 3)]\nframes.pop(0)\nframes.pop(0)", id="repeat-before-pop"),
     pytest.param("frames = []\n[frames.append(0) for frames in (frames,)]", id="comprehension-alias"),
     pytest.param("frames = []\n[frames.append(0) for _ in (0, 1)]\nframes.pop()", id="two-appends"),
+    pytest.param("frames = []\nmatch None:\n    case _ if frames.append(0): pass\n    case _: frames.append(0)\nframes.pop()",
+                 id="failed-guard-and-fallback"),
+    pytest.param("frames = []\ndef fill(*rows): rows[0].append(1)\nfill(frames)", id="varargs"),
+    pytest.param("frames = []\ndef fill(**rows): rows['out'].append(1)\nfill(out=frames)", id="kwargs"),
 ])
 def test_control_flow_can_leave_rows_for_a_later_send(body):
     events = _events(f'frames = [1]\n{body}\nfor row in frames: ws.send_json({{"type": "new_wire_value"}})')
     assert {e.name for e in events} == {"new_wire_value"}
+
+
+@pytest.mark.parametrize("fill", [
+    'for out, _ in targets: out.append({"type": "new_wire_value"})',
+    '[out.append({"type": "new_wire_value"}) for out, _ in targets]',
+])
+def test_unpacking_a_shared_output_column_keeps_the_list_alias(fill):
+    events = _events(f"""
+        frames = []
+        targets = ((frames, 0), (frames, 1))
+        {fill}
+        for row in frames:
+            ws.send_json(row)
+    """)
+    assert {e.name for e in events} == {"new_wire_value"}
+
+
+def test_wildcard_guard_writes_reach_the_following_case():
+    events = _events("""
+        frames = [{"type": "ordinary_business_record"}]
+        match mode:
+            case _ if frames.clear():
+                pass
+            case _:
+                frames.append({"type": "pong"})
+        for row in frames:
+            ws.send_json(row)
+    """)
+    assert {e.name for e in events} == {"pong"}
+
+
+@pytest.mark.parametrize(("cleanup", "expected"), [("frames.clear()", set()), ("frames = []", {"original"})])
+def test_factory_finally_can_mutate_but_not_rebind_the_returned_list(cleanup, expected):
+    events = _events(f"""
+        def make():
+            frames = [{{"type": "original"}}]
+            try:
+                return frames
+            finally:
+                {cleanup}
+        for row in make():
+            ws.send_json(row)
+    """)
+    assert {e.name for e in events} == expected
 
 
 def test_replay_factory_returns_the_interrupted_batch_from_its_handler():
