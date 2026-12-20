@@ -745,6 +745,8 @@ async def send_report(item: Any) -> bool:
     }
     if isinstance(payload.get("ui_notice"), dict) and payload["ui_notice"]:
         event["ui_notice"] = payload["ui_notice"]
+    if isinstance(payload.get("filed_task"), dict):
+        event["filed_task"] = payload["filed_task"]
     question = payload.get("card") or payload.get("question")
     if item.kind == "question" and task_id and isinstance(question, dict):
         # The parts of what is asked, for a card with the ways to answer; the

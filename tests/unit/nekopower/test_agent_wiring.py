@@ -1822,6 +1822,18 @@ async def test_what_nekopower_tells_the_user_of_itself_is_shown_on_the_hud_and_s
     assert event["text"] == "The model takes less context than was assumed."
 
 
+async def test_a_task_filed_for_her_is_sent_on_with_its_turn(wiring):
+    filed = {"turn_key": "3:abc", "task": "查天气", "receipt": "已受理：查天气"}
+    payload = {"lanlan_name": "Lan", "reason": "filed", "text": "替你派发了。", "delivery_mode": "passive"}
+
+    assert await wiring.mount_module.send_report(_item("correction", {**payload, "filed_task": filed})) is True
+    assert await wiring.mount_module.send_report(_item("correction", payload)) is True
+
+    with_turn, without = wiring.events
+    assert with_turn["filed_task"] == filed and with_turn["delivery_mode"] == "passive"
+    assert "filed_task" not in without
+
+
 async def test_a_row_with_nothing_to_say_is_done_with_and_not_sent(wiring):
     sent = await wiring.mount_module.send_report(_item("correction", {"lanlan_name": "Lan", "text": "  "}))
 

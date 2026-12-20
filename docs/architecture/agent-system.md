@@ -211,10 +211,15 @@ The host first applies a gate that costs nothing: the turn is skipped when the i
 |---|---|
 | Nothing to do, or she declined on purpose | Nothing |
 | She said it cannot be done, but local matching finds a way | She is told and corrects herself |
-| She agreed to do it but did not dispatch | It is dispatched for her, and she is told |
+| She agreed to do it but did not dispatch | It is dispatched for her, and goes on record in that reply (see below) |
 | She said it is done, but no matching commission of hers is `done` | She is told and corrects herself: that it is still under way (a matching commission is `queued`, `working`, or `waiting_user`), that it did not get done (it ended `failed`, `blocked`, or `cancelled`), or that there is no record of it. Only top-level commissions are matched, not those started by another task agent; `done`, `failed` and `cancelled` ones count only when updated in the last 24 hours, while a `blocked` one counts as not done at any age. If she looked her tasks up with `query_tasks` just before and the answer showed a commission that is `done`, she is asked instead, with her next turn |
 
 The check has no authority of its own. A commission is filed only because the character dispatched it or agreed out loud.
+
+Two things keep such promises from piling up in a text session (typed, or transcribed by the independent ASR). Both exist only in what the model is sent; the saved history is not changed.
+
+- **The task note.** A short notice after the user's message (`TURN_CONTEXT_TASK_NOTE`, added by `main_logic/turn_context.py::with_task_note`) asks for the call in the same turn. It rides that turn's requests only. It is there until she has made a `dispatch_task` call of her own in the session. It comes back only while the latest task in the conversation is one dispatched for her and put on record: a record that lands before a later call of her own does not bring it back. Turns she starts herself never get it.
+- **The record.** The notice that a task was dispatched for her carries `filed_task`: the turn's key (`utils/turn_check.py::user_turn_key`), the task, and the receipt. If the running session still holds that turn, the reply she agreed in is sent from then on with that call and its receipt (`record_filed_task`), and the queued notice is dropped when that session takes her next turn. A session that has replaced it by then gets the notice. If the turn cannot be told for certain (the session was replaced, the history was wiped, she was cut off, a realtime voice session), nothing is recorded and the notice reaches her with her next turn as before. A refused or duplicate dispatch is never recorded.
 
 ## Transport map
 

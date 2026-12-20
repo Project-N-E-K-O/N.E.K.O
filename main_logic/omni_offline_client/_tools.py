@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import json
+from dataclasses import replace
 
 from utils.llm_client.messages import message_metadata
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
@@ -172,12 +173,13 @@ class _ToolingMixin(_TurnContextMixin):
         Before all of this, the session's resident turn context (knowledge
         kept beside the history, ``_turn_context``) goes back right after the
         user messages it answered, so every request of the session carries it
-        at the same place.
+        at the same place. A reply she agreed to something in, and whose
+        task was then filed for her, goes out with that call and its receipt.
         """
         if isinstance(instruction, TurnContext):
             instruction = instruction.request_ephemeral()
         context_ids = self._turn_context_message_ids(instruction)
-        messages = self._with_resident_context(messages)
+        messages = self._with_filed_tasks(self._with_resident_context(messages))
         if instruction is not None:
             messages = self._with_instruction(messages, instruction, own_rounds)
         # The synthetic context blocks are not the user's turn: the screen
@@ -199,10 +201,13 @@ class _ToolingMixin(_TurnContextMixin):
             tool_rounds = []
         instruction = overrides.pop("_instruction", None)
 
-        def request_view(messages, *, images_only=False):
+        def request_view(messages, *, images_only=False, with_tools=True):
             # Role advice is text-only. Image preflight needs the original instruction
             # but must not read live advice or consume a single-use proposal.
             current = instruction.ephemeral if images_only and isinstance(instruction, TurnContext) else instruction
+            if not with_tools and isinstance(current, TurnContext):
+                # Never ask for a call in a request that carries no tools.
+                current = replace(current, task_note=None)
             return self._dialog_messages_for_provider(
                 messages, instruction=current, own_rounds=tool_rounds,
             )
@@ -577,9 +582,10 @@ class _ToolingMixin(_TurnContextMixin):
         other failure, or one after a chunk was already received, propagates
         unchanged.
 
-        ``build_messages`` builds the request view; it is called again for the
-        retry, after ``before_retry`` (screen consent revalidation) ran, so a
-        capture released while the refused request was pending is not resent.
+        ``build_messages(with_tools)`` builds the request view for a request
+        that carries tools or not; it is called again for the retry, after
+        ``before_retry`` (screen consent revalidation) ran, so a capture
+        released while the refused request was pending is not resent.
 
         ``make_cache_retry_guard`` (preferred, called fresh on every pass right
         before ``build_messages``) or ``before_cache_retry`` guards the client's
@@ -595,7 +601,7 @@ class _ToolingMixin(_TurnContextMixin):
         active_cache_retry = (
             make_cache_retry_guard() if make_cache_retry_guard is not None else before_cache_retry
         )
-        messages = build_messages()
+        messages = build_messages("tools" in overrides)
         permissions = self._resident_permissions_for_request(messages)
         received_any = False
         cache_retry_vetoed = False
@@ -1956,7 +1962,7 @@ class _ToolingMixin(_TurnContextMixin):
                 # Rebuilt for the retry-after-tools-refusal too, after a fresh
                 # consent check: a screen capture released while the refused
                 # request was pending must not ride the retry.
-                lambda: request_view(messages),
+                lambda with_tools: request_view(messages, with_tools=with_tools),
                 overrides,
                 response_generation=response_generation,
                 before_request=_before_request,
@@ -2222,7 +2228,7 @@ class _ToolingMixin(_TurnContextMixin):
             return
         # No tools here, so only the cache-retry guard of this helper applies.
         async for chunk in self._astream_declining_tools(
-            lambda: request_view(messages),
+            lambda with_tools: request_view(messages, with_tools=with_tools),
             final_overrides,
             response_generation=response_generation,
             before_request=_before_request,

@@ -1982,6 +1982,14 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                 lanlan,
             )
             return
+        filed_task_key = ""
+        if event_type == "proactive_message" and event.get("channel") == "nekopower" and event.get("filed_task"):
+            # A task filed for her after she agreed to it out loud. Shown in
+            # the turn she agreed in, it needs no notice in her next one: the
+            # queued notice goes only to a session that does not show it.
+            if mgr.record_filed_task(event["filed_task"]):
+                logger.info("[EventBus] filed task recorded in its turn (lanlan=%s)", lanlan)
+                filed_task_key = event["filed_task"]["turn_key"]
         if event_type in ("task_result", "proactive_message"):
             raw_text = event.get("text") or ""
             # Why: the chat render must preserve verbatim whitespace (the
@@ -2386,6 +2394,8 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                         plugin_push and event.get("speech_only") is True
                     ),
                 }
+                if filed_task_key:
+                    callback["filed_task_key"] = filed_task_key
                 if spoken_brief:
                     callback["spoken_brief"] = spoken_brief
                 if outcome_block is not None:

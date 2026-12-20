@@ -1613,7 +1613,10 @@ class _StreamingMixin:
             ):
                 turn_context = replace(turn_context, proposal=None)
                 proposal = None
-            if isinstance(turn_context, TurnContext) and turn_context.read_advice is not None:
+            if isinstance(turn_context, TurnContext) and (
+                turn_context.read_advice is not None or turn_context.task_note
+            ):
+                # Put together per request (``request_ephemeral``).
                 _ephemeral_context = turn_context
         except BaseException:
             _active_user_message_refs.pop(id(user_message_ref), None)
@@ -3007,6 +3010,10 @@ class _StreamingMixin:
                 self._settle_memory_turn_context(
                     user_message_ref[0], _turn_context_memory_ids, delivered=True,
                 )
+                if not response_cancelled and not task_cancelled:
+                    self._note_spoken_turn(
+                        user_message_ref[0], getattr(turn_context, "turn_key", ""),
+                    )
 
             _active_user_message_refs.pop(id(user_message_ref), None)
             self._finalize_history_replacement(

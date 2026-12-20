@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import re
@@ -68,6 +69,24 @@ class TurnCheckLLM(Protocol):
 
     async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
         """Return the text of one completion for ``tier``."""
+
+
+def user_turn_key(conversation_id: str | None, user_turn_serial: Any, user_text: str) -> str:
+    """Name one turn of the user's, the same on both sides of a turn check; "" when it cannot be.
+
+    Main computes it when it hands the words to her reply, the agent process
+    when it checks that turn. The serial alone would not do: a reply that ends
+    late may carry the serial of one turn and the words of the next, and it
+    starts over with the process. The words go in as a digest only.
+    """
+    words = " ".join(str(user_text or "").split())
+    if (
+        not conversation_id or not words
+        or not isinstance(user_turn_serial, int) or isinstance(user_turn_serial, bool)
+    ):
+        return ""
+    digest = hashlib.sha256(f"{conversation_id}\n{words}".encode("utf-8", "replace")).hexdigest()
+    return f"{user_turn_serial}:{digest[:24]}"
 
 
 # ---------------------------------------------------------------------------

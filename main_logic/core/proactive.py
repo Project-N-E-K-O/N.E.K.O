@@ -3998,10 +3998,15 @@ class ProactiveMixin:
                 self.lanlan_name,
             )
         self._retract_stale_coalesced(candidate_callbacks)
+        from main_logic.turn_context import notice_is_on_record
+
+        session = getattr(self, "session", None)
         active_callbacks = [
             callback
             for callback in self.filter_deliverable_callbacks(candidate_callbacks)
             if not callback.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
+            # She sees it in her own reply; retracted once the turn goes out.
+            and not notice_is_on_record(session, callback)
             # Keep an unclaimed report queued for its own prompt and receipt.
             and not ProactiveMixin._needs_separate_opener(callback)
         ]
