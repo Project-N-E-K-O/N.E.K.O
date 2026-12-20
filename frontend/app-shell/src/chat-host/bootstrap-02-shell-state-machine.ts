@@ -147,7 +147,13 @@ interface SnapshotSource {
     getLatestSnapshot?(): SnapshotInput | null;
     dispatchCommand?(command: ChatSurfaceCommand): ChatSurfaceCommandResult | Promise<ChatSurfaceCommandResult>;
 }
-type AudioLease = { leaseId: string; isCurrentHost: () => boolean; timer?: number };
+interface AudioLease {
+    leaseId: string;
+    isCurrentHost: () => boolean;
+    timer?: number;
+    collapse?: 'pending' | 'dismissed';
+    deferredPhase?: string;
+}
 type ShellWindow = Partial<Pick<Window, 'addEventListener' | 'document' | 'setTimeout' | 'clearTimeout'>> & {
     reactChatWindowHost?: unknown;
     __LANLAN_IS_ELECTRON_PET__?: boolean;
@@ -469,6 +475,8 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
 
     function dispatchAuthoritativeCommand(command: ChatSurfaceCommand): Promise<ChatSurfaceCommandResult> {
         const audio = command.owner === 'audio-message'
+            || (command.kind === 'request-surface-mode' && command.mode === 'minimized'
+                && command.source === 'user-button' && audioLease?.collapse === 'pending')
             ? { lease: audioLease, isCurrentHost: audioLease?.isCurrentHost ?? audioHostGuard() }
             : null;
         const dispatcher = typeof opts.dispatchCommand === 'function'
@@ -666,7 +674,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         state.hostDragActive = snapshot.hostDragActive === true;
 
         if (typeof snapshot.hostKind === 'string' && snapshot.hostKind) {
-            if (state.hostKindExplicit && snapshot.hostKind !== state.hostKind) retireAudioLease();
+            // Geometry can move pet -> screen -> game without replacing the renderer or its draft.
             state.hostKind = snapshot.hostKind;
             state.hostKindExplicit = true;
         }
@@ -953,18 +961,26 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         const previousMode = getSurfaceMode();
 
         if (isAuthoritativeSnapshotDriven()) {
+            // Desktop's button override removes the winning audio lease. Never
+            // grant it to automatic collapse or a sibling with a different draft.
+            const buttonLease = target === 'minimized' && reqOpts.fromCompactMinimizeButton === true
+                && !reqOpts.source && audioLease?.isCurrentHost() && !audioLease.collapse
+                && state.ownerLease?.owner === 'audio-message' && state.ownerLease.leaseId === audioLease.leaseId
+                ? audioLease : null;
+            if (buttonLease) buttonLease.collapse = 'pending';
             const command: ChatSurfaceCommand = {
                 protocolVersion: 1,
                 clientSeq: nextClientSeq(),
                 rendererSession: state.rendererSession,
                 kind: 'request-surface-mode',
                 mode: target,
-                source: mapCommandSource(reqOpts.source),
+                source: buttonLease ? 'user-button' : mapCommandSource(reqOpts.source),
             };
             if (reqOpts.anchorRect) {
                 command.anchorRect = Object.assign({}, reqOpts.anchorRect);
             }
             const commandPromise = dispatchAuthoritativeCommand(command);
+            if (buttonLease) void commandPromise.then(reply => settleAudioCollapse(buttonLease, reply));
             return {
                 accepted: false,
                 delegatedToHost: true,
@@ -1159,9 +1175,24 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         audioLease = null;
     }
 
+    function settleAudioCollapse(lease: AudioLease, reply: ChatSurfaceCommandResult) {
+        if (audioLease !== lease || !lease.isCurrentHost()) return;
+        const replaced = state.ownerLease?.owner === 'audio-message' && state.ownerLease.leaseId !== lease.leaseId;
+        if (reply?.accepted === true || replaced || reply?.reason === 'lease-not-found') {
+            // Keep only a marker for this draft. Late renewal replies and the
+            // automatic recording -> preview transition must not reopen it.
+            retireAudioLease();
+            audioLease = { leaseId: lease.leaseId, isCurrentHost: lease.isCurrentHost, collapse: 'dismissed' };
+        } else {
+            lease.collapse = undefined;
+            if (lease.deferredPhase) syncAudioMessageLease(true, lease.deferredPhase);
+        }
+    }
+
     function scheduleAudioRenewal(lease: AudioLease, reply: ChatSurfaceCommandResult) {
         // A revoked lease (including explicit user minimize) must never be re-acquired here.
         if (audioLease !== lease) return;
+        if (lease.collapse === 'pending' && reply?.reason === 'lease-not-found') return settleAudioCollapse(lease, reply);
         if (!lease.isCurrentHost() || reply?.reason === 'lease-not-found') return retireAudioLease();
         if (reply?.accepted !== true) return;
         lease.timer = targetWindow.setTimeout?.(() => {
@@ -1181,6 +1212,10 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
 
     function syncAudioMessageLease(active: boolean, phase?: string): LeaseResult {
         const previous = audioLease;
+        if (active === true && previous?.collapse && previous.isCurrentHost()) {
+            if (previous.collapse === 'pending') previous.deferredPhase = phase || 'active';
+            return { accepted: true, desiredPresentation: null };
+        }
         retireAudioLease();
         const phaseKey = 'audio-message:' + String(phase || 'active');
         if (!isAuthoritativeSnapshotDriven()) {
@@ -1190,7 +1225,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         }
         // A sibling's initial idle report, or cleanup after navigation, does not own a lease.
         if (active !== true || !audioDocumentActive) {
-            return previous?.isCurrentHost()
+            return previous?.isCurrentHost() && previous.collapse !== 'dismissed'
                 ? releaseLease('audio-message', { leaseId: previous.leaseId })
                 : { accepted: true, desiredPresentation: null };
         }

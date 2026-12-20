@@ -370,14 +370,18 @@ test('audio heartbeat respects a desktop revocation and does not re-open a minim
 });
 
 test('audio callbacks do not follow navigation or dispatch to a replacement desktop host', async (t) => {
-  for (const navigation of [true, false]) {
+  for (const change of ['navigation', 'desktop', 'pet']) {
     const { desktopHost, commands } = audioHostFixture();
     const replacement = audioHostFixture();
     const page = await createHostPage(t, { desktopHost });
     page.parts.handleAudioMessageActiveChange(true, 'preview');
     await page.clock.advance(50000);
-    if (navigation) page.w.dispatchEvent(new page.w.Event('pagehide'));
-    else page.w.nekoDesktopHost = replacement.desktopHost;
+    if (change === 'navigation') page.w.dispatchEvent(new page.w.Event('pagehide'));
+    if (change === 'desktop') page.w.nekoDesktopHost = replacement.desktopHost;
+    if (change === 'pet') {
+      page.w.__LANLAN_IS_ELECTRON_PET__ = true;
+      page.w.document.body.classList.remove('electron-chat-window');
+    }
     await page.clock.advance(140000);
     page.parts.handleAudioMessageActiveChange(false, 'idle');
     assert.deepEqual(commands.map(c => c.kind), ['acquire-lease']);
@@ -408,26 +412,138 @@ test('late audio replies cannot apply snapshots to another desktop host', async 
   }
 });
 
+test('moving the same renderer between pet, screen and game keeps its audio renewal and release', async (t) => {
+  for (const hostKind of ['pet', 'screen', 'game']) {
+    const { desktopHost, commands } = audioHostFixture();
+    const page = await createHostPage(t, { desktopHost });
+    const machine = page.parts.shellStateMachine;
+    const snapshot = { protocolVersion: 1, seq: 1, surfaceMode: 'compact', hostSession: 'a', epoch: 1, hostKind: 'pet' };
+    assert.ok(machine.applyAuthoritativeSnapshot(snapshot).applied);
+    page.parts.handleAudioMessageActiveChange(true, 'preview');
+    await page.clock.advance(20000);
+    assert.ok(machine.applyAuthoritativeSnapshot({
+      ...snapshot, seq: 2, hostKind, displayId: 'second', reason: 'bounds-change',
+      bounds: { x: 1222, y: 111, width: 350, height: 72 },
+    }).applied);
+    assert.equal(machine.getState().hostKind, hostKind);
+    await page.clock.advance(41000);
+    const id = commands[0].leaseId;
+    assert.deepEqual(commands.map(c => [c.kind, c.leaseId]), [
+      ['acquire-lease', id], ['renew-lease', id],
+    ], hostKind);
+    page.parts.handleAudioMessageActiveChange(false, 'idle');
+    await page.clock.advance(180000);
+    assert.deepEqual(commands.slice(2).map(c => [c.kind, c.leaseId]), [['release-lease', id]], hostKind);
+  }
+});
+
 test('desktop host session changes and failed acquisition retire audio renewal', async (t) => {
-  for (const change of ['hostSession', 'hostKind', 'failed']) {
+  for (const change of ['hostSession', 'epoch', 'failed']) {
     const { desktopHost, commands } = audioHostFixture(() => {
       if (change === 'failed') throw new Error('renderer destroyed');
     });
     const page = await createHostPage(t, { desktopHost });
     const machine = page.parts.shellStateMachine;
-    const snapshot = { protocolVersion: 1, seq: 1, surfaceMode: 'compact', hostSession: 'a', hostKind: 'standalone' };
+    const identity = change === 'epoch' ? { epoch: 1 } : { hostSession: 'a' };
+    const snapshot = { protocolVersion: 1, seq: 1, surfaceMode: 'compact', ...identity, hostKind: 'pet' };
     assert.ok(machine.applyAuthoritativeSnapshot(snapshot).applied);
-    assert.equal(machine.getState().hostKind, 'standalone');
     page.parts.handleAudioMessageActiveChange(true, 'preview');
     await page.clock.advance(50000);
     if (change !== 'failed') {
-      const changed = { ...snapshot, seq: 2, [change]: change === 'hostKind' ? 'pet' : 'b' };
+      const changed = { ...snapshot, seq: 2, [change]: change === 'epoch' ? 2 : 'b' };
       assert.ok(machine.applyAuthoritativeSnapshot(changed).applied);
-      assert.equal(machine.getState().hostKind, changed.hostKind);
     }
     await page.clock.advance(140000);
+    if (change !== 'failed') page.parts.handleAudioMessageActiveChange(false, 'idle');
     assert.deepEqual(commands.map(c => c.kind), ['acquire-lease'], change);
   }
+});
+
+async function createAudioButtonPage(t, phase, handoff = false) {
+  const { desktopHost, commands } = audioHostFixture();
+  const modes = [];
+  const gate = deferred();
+  const dispatch = desktopHost.chatSurface.dispatchCommand;
+  desktopHost.chatSurface.dispatchCommand = command => {
+    if (command.kind !== 'request-surface-mode') return dispatch(command);
+    modes.push(command.source);
+    return command.source === 'user-button' ? gate.promise : { accepted: false, reason: 'lease-blocked' };
+  };
+  const page = await createHostPage(t, { desktopHost, dataInitialMode: 'compact' });
+  if (handoff) {
+    page.w.__nekoDesktopCompactBallHandoff = {
+      requestCollapseHandoff({ commit }) { commit({ fallbackToLegacy: false }); return true; },
+    };
+  }
+  const machine = page.parts.shellStateMachine;
+  const report = page.parts.handleAudioMessageActiveChange;
+  report(true, phase);
+  await flush();
+  const snapshot = {
+    protocolVersion: 1, seq: 1, surfaceMode: 'compact', visible: true,
+    ownerLease: { owner: 'audio-message', leaseId: commands[0].leaseId, desiredPresentation: 'expanded' },
+  };
+  assert.ok(machine.applyAuthoritativeSnapshot(snapshot).applied);
+  return { page, machine, commands, modes, gate, report, snapshot };
+}
+
+test('only the draft owner\'s compact button may dismiss an audio lease, across both collapse paths', async (t) => {
+  for (const handoff of [false, true]) {
+    const { page, machine, commands, modes, gate, report, snapshot } =
+      await createAudioButtonPage(t, handoff ? 'recording' : 'preview', handoff);
+    page.parts.setChatSurfaceMode('minimized', { owner: 'game' });
+    page.parts.setChatSurfaceMode('minimized', { owner: 'idle-dock' });
+    assert.equal(page.parts.handleCompactMinimizeRequest(), true);
+    assert.deepEqual(modes, ['programmatic', 'programmatic', 'user-button']);
+    if (handoff) report(true, 'preview'); // the recording ends before the host replies
+    gate.resolve({ accepted: true, snapshot: {
+      ...snapshot, seq: 2, effectiveSurfaceMode: 'minimized', ownerLease: null,
+    } });
+    await flush();
+    report(true, 'sending');
+    report(true, 'preview'); // failed send keeps the same draft
+    await page.clock.advance(180000);
+    assert.equal(machine.isMinimized(), true);
+    assert.equal(page.parts.state.audioMessageActive, true);
+    assert.deepEqual(commands.map(c => c.kind), ['acquire-lease']);
+
+    report(false, 'idle');
+    machine.applyAuthoritativeSnapshot({ ...snapshot, seq: 3, ownerLease: null });
+    report(true, 'recording');
+    await page.clock.advance(60000);
+    assert.deepEqual(commands.slice(1).map(c => c.kind), ['acquire-lease', 'renew-lease']);
+    assert.notEqual(commands.at(-1).leaseId, commands[0].leaseId);
+  }
+});
+
+test('a rejected button request preserves audio activity and cannot dismiss another renderer\'s draft', async (t) => {
+  const { page, machine, commands, modes, gate, report, snapshot } = await createAudioButtonPage(t, 'recording');
+  assert.equal(page.parts.handleCompactMinimizeRequest(), true);
+  report(true, 'preview');
+  assert.equal(commands.length, 1, 'defer phase changes until the button result');
+  gate.resolve({ accepted: false, reason: 'lease-blocked', snapshot });
+  await page.clock.advance(60000);
+  assert.deepEqual(commands.map(c => c.kind), ['acquire-lease', 'acquire-lease', 'renew-lease']);
+  assert.equal(commands.at(-1).leaseId, commands[1].leaseId);
+
+  machine.applyAuthoritativeSnapshot({
+    ...snapshot, seq: 2, ownerLease: { ...snapshot.ownerLease, leaseId: 'another-window' },
+  });
+  assert.equal(page.parts.handleCompactMinimizeRequest(), true);
+  assert.deepEqual(modes, ['user-button', 'programmatic']);
+});
+
+test('a late button rejection cannot replay a deferred phase over a sibling lease', async (t) => {
+  const { page, machine, commands, gate, report, snapshot } = await createAudioButtonPage(t, 'recording');
+  assert.equal(page.parts.handleCompactMinimizeRequest(), true);
+  report(true, 'preview');
+  machine.applyAuthoritativeSnapshot({
+    ...snapshot, seq: 2, ownerLease: { ...snapshot.ownerLease, leaseId: 'another-window' },
+  });
+  gate.resolve({ accepted: false, reason: 'lease-blocked', snapshot });
+  await page.clock.advance(180000);
+  report(false, 'idle');
+  assert.deepEqual(commands.map(c => c.kind), ['acquire-lease']);
 });
 
 test('audio-message lease (prio 70) blocks game (50) and idle-dock (30) auto-collapse until released', async (t) => {
