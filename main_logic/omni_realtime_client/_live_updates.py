@@ -246,6 +246,8 @@ class LiveUpdates:
                     or (guard is not None and not guard())
                 ):
                     return False
+                if fact_write is not None:
+                    fact_write.started = True
                 # Keep even a cancelled write identifiable for a late rejection.
                 self.commands[event_id] = (
                     dialogue.input_epoch if typed else None,

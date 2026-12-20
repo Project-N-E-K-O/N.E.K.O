@@ -999,6 +999,108 @@ async def test_verified_recording_keeps_its_source_across_timeline_changes(monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["noise", "during_read", "speech", "interrupt", "expired"])
+async def test_resumed_lookup_keeps_its_result_while_pcm_is_queued(monkeypatch, case):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    entered, finish_read = asyncio.Event(), asyncio.Event()
+
+    async def lookup(request):
+        if request.request_id:
+            entered.set()
+            if case == "during_read":
+                await finish_read.wait()
+        return LiveResult("fact")
+
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(side_effect=lookup)
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        event_id = sock.sent[-1]["event_id"]
+        await live.handle(delegation("original"))
+        await asyncio.gather(*live.pending)
+
+        # A quiet upload owns the lock. A new frame is registered after the
+        # recovery starts, but before it can put the fact on the wire.
+        async with live.updates.lock:
+            await live.handle({"type": "error", "error": {
+                "type": "invalid_request_error", "client_event_id": event_id,
+            }})
+            await asyncio.wait_for(entered.wait(), 1)
+            samples = 12000 if case == "speech" else 1600
+            sending = asyncio.create_task(client.stream_audio(b"\x00\x10" * samples))
+            await asyncio.sleep(0)
+            assert not sending.done()
+            finish_read.set()
+            await asyncio.sleep(0)
+            if case == "interrupt":
+                live.dialogue.interrupt()
+            if case == "expired":
+                loop = asyncio.get_running_loop()
+                clock = loop.time
+                monkeypatch.setattr(loop, "time", lambda: clock() + 6)
+            recovering = tuple(live.pending)
+        results = await asyncio.gather(sending, *recovering, return_exceptions=True)
+        for result in results:
+            if case == "expired" and isinstance(result, TimeoutError):
+                continue
+            if isinstance(result, BaseException):
+                raise result
+        ids = [e["delegation_id"] for e in sock.sent if e.get("delegation_id")]
+        assert ids == (["original"] if case in ("noise", "during_read") else [])
+        client.on_live_intent.assert_awaited_once()
+        assert client.on_live_delegation.await_count == 2
+    finally:
+        finish_read.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_resumed_lookup_never_replays_a_partial_write(monkeypatch):
+    from main_logic.omni_realtime_client import _live_updates
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(side_effect=[LiveResult("first"), LiveResult("x" * 600)])
+    monkeypatch.setattr(_live_updates, "count_tokens", len)
+    send = live.send
+    sending = None
+
+    async def interrupt_between_parts(kind, **kwargs):
+        nonlocal sending
+        await send(kind, **kwargs)
+        if kwargs.get("delegation_id") == "original" and sending is None:
+            sending = asyncio.create_task(_pcm(client, 1, loud=True))
+            await asyncio.sleep(0)
+
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        event_id = sock.sent[-1]["event_id"]
+        await live.handle(delegation("original"))
+        await asyncio.gather(*live.pending)
+        monkeypatch.setattr(live, "send", interrupt_between_parts)
+        await live.handle({"type": "error", "error": {
+            "type": "invalid_request_error", "client_event_id": event_id,
+        }})
+        await asyncio.wait_for(asyncio.gather(*live.pending), 1)
+        assert sending is not None
+        await sending
+        parts = [e["content"] for e in sock.sent if e.get("delegation_id") == "original"]
+        assert parts == ["x" * _live_updates.MAX_UPDATE_TOKENS]
+        assert client.on_live_delegation.await_count == 2
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["later_request", "noise", "interrupted", "expired"])
 async def test_pre_read_rejection_resumes_only_a_live_request_in_its_original_window(monkeypatch, case):
     from main_logic.omni_realtime_client._live_dialogue import LiveResult
