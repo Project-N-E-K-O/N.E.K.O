@@ -86,7 +86,7 @@ class ToolboxPlugin(NekoPluginBase):
 | `include_router()` | 入口会列出来，但每次调用都失败，报「not found」 |
 | `__routers__` | 入口能运行，但用户和 Agent 看不到。面板动作可能找不到它们。它们也不能当 [`ctx.reply_tail`](./reply-tail) 的目标入口。超过 30 秒的 `timeout` 不起作用 |
 
-`plugin.toml` 里的 `[plugin].entry` 必须指向主类，绝不能指向 router。`include_router()` 会在绑定 router 后同步调用 `on_mount()`，`exclude_router()` 会在解绑前同步调用 `on_unmount()`；这两个回调必须保持同步（`async def` 回调不会被 await，且会发出警告）。
+`plugin.toml` 里的 `[plugin].entry` 必须指向主类，绝不能指向 router。`include_router()` 会在绑定 router 后同步调用 `on_mount()`，`exclude_router()` 会在解绑前同步调用 `on_unmount()`；这两个回调必须保持同步（`async def` 回调不会被 await，且会发出警告）。`on_unmount()` 只在显式调用 `exclude_router()` 时触发，插件停止或重载时不会自动调用；需要随插件生命周期释放的资源请放在 `@lifecycle(id="shutdown")` 中，不要按成对回调假设在 `on_mount()` 中申请未回收资源。如果 `on_unmount()` 抛出异常，router 仍会完成移除与解绑，但该异常会继续向 `exclude_router()` 的调用方传播。
 
 ## 哪些装饰器在 router 里有效 {#what-works-in-a-router}
 

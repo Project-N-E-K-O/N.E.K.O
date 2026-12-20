@@ -86,7 +86,7 @@ class ToolboxPlugin(NekoPluginBase):
 | `include_router()` | The entries are listed, but every call fails with "not found" |
 | `__routers__` | The entries run, but the user and the Agent do not see them. Panel actions may not find them. They cannot be a [reply-tail](./reply-tail) target. A `timeout` above 30 s has no effect |
 
-`[plugin].entry` in `plugin.toml` must name the main class, never a router. `include_router()` calls `on_mount()` synchronously after binding the router, and `exclude_router()` calls `on_unmount()` synchronously before unbinding it; both hooks must be synchronous (`async def` hooks are not awaited and emit a warning).
+`[plugin].entry` in `plugin.toml` must name the main class, never a router. `include_router()` calls `on_mount()` synchronously after binding the router, and `exclude_router()` calls `on_unmount()` synchronously before unbinding it; both hooks must be synchronous (`async def` hooks are not awaited and emit a warning). `on_unmount()` runs only when `exclude_router()` is called explicitly—it is not called automatically when the plugin stops or reloads, so release plugin-lifetime resources in `@lifecycle(id="shutdown")` instead of assuming `on_mount()` / `on_unmount()` always run as a pair. If `on_unmount()` raises an exception, the router is still removed and unbound, and the exception propagates to the caller of `exclude_router()`.
 
 ## What works in a router
 

@@ -86,7 +86,7 @@ class ToolboxPlugin(NekoPluginBase):
 | `include_router()` | エントリーは一覧に出ますが、呼び出しはすべて「not found」のエラーになります |
 | `__routers__` | エントリーは実行できますが、ユーザーと Agent からは見えません。パネルのアクションから見つからないことがあります。[reply-tail](./reply-tail) の対象にできません。30 秒を超える `timeout` は効きません |
 
-`plugin.toml` の `[plugin].entry` には必ずメインクラスを書きます。ルーターは書けません。`include_router()` はルーターをバインドした後に `on_mount()` を同期的に呼び出し、`exclude_router()` はアンバインド前に `on_unmount()` を同期的に呼び出します。どちらも同期メソッドである必要があり、`async def` フックは await されず警告が出ます。
+`plugin.toml` の `[plugin].entry` には必ずメインクラスを書きます。ルーターは書けません。`include_router()` はルーターをバインドした後に `on_mount()` を同期的に呼び出し、`exclude_router()` はアンバインド前に `on_unmount()` を同期的に呼び出します。どちらも同期メソッドである必要があり、`async def` フックは await されず警告が出ます。`on_unmount()` は `exclude_router()` を明示的に呼んだときだけ実行され、プラグインの停止やリロード時には自動的には呼ばれません。プラグインのライフサイクル全体で解放すべきリソースは、`on_mount()` と対になる前提にせず `@lifecycle(id="shutdown")` で解放してください。`on_unmount()` が例外を送出した場合でもルーターの削除とアンバインドは完了し、その例外は `exclude_router()` の呼び出し元へそのまま伝播します。
 
 ## ルーターの中で使えるデコレーター {#what-works-in-a-router}
 

@@ -63,15 +63,15 @@ class _DummyCtx:
     ("decorator_factory", "expected_timing"),
     [
         (lambda **kw: core_decorators.hook(timing="before", **kw), "before"),
-        (lambda **kw: core_decorators.before_entry(**kw), "before"),
-        (lambda **kw: core_decorators.after_entry(**kw), "after"),
-        (lambda **kw: core_decorators.around_entry(**kw), "around"),
-        (lambda **kw: core_decorators.replace_entry(**kw), "replace"),
+        (core_decorators.before_entry, "before"),
+        (core_decorators.after_entry, "after"),
+        (core_decorators.around_entry, "around"),
+        (core_decorators.replace_entry, "replace"),
         (lambda **kw: plugin_api.hook(timing="after", **kw), "after"),
-        (lambda **kw: plugin_api.before_entry(**kw), "before"),
-        (lambda **kw: plugin_api.after_entry(**kw), "after"),
-        (lambda **kw: plugin_api.around_entry(**kw), "around"),
-        (lambda **kw: plugin_api.replace_entry(**kw), "replace"),
+        (plugin_api.before_entry, "before"),
+        (plugin_api.after_entry, "after"),
+        (plugin_api.around_entry, "around"),
+        (plugin_api.replace_entry, "replace"),
     ],
 )
 def test_entry_hook_decorators_emit_user_warning_and_attach_metadata(
@@ -461,6 +461,32 @@ def test_router_on_unmount_reentrant_include_router_is_not_unbound() -> None:
     assert router.is_bound is False
 
 
+def test_duplicate_include_router_rollback_preserves_initial_mount_and_binding() -> None:
+    mount_calls = 0
+
+    class _FailSecondMountRouter(PluginRouter):
+        def on_mount(self) -> None:
+            nonlocal mount_calls
+            mount_calls += 1
+            if mount_calls == 2:
+                raise RuntimeError("second mount boom")
+
+    plugin = NekoPluginBase(_DummyCtx())
+    router = _FailSecondMountRouter(prefix="v1.", name="dup_mount")
+    plugin.include_router(router)
+    assert plugin._routers == [router]
+    assert router.is_bound is True
+
+    with pytest.raises(RuntimeError, match="second mount boom"):
+        plugin.include_router(router, prefix="v2.")
+
+    # Rollback only undoes the failed second append and preserves the first mount & binding.
+    assert plugin._routers == [router]
+    assert router.is_bound is True
+    assert router.main_plugin is plugin
+    assert router.prefix == "v1."
+
+
 # ---------------------------------------------------------------------------
 # Task #1.4: MessagePlaneTransport._publish() v2 push_message migration
 # ---------------------------------------------------------------------------
@@ -477,7 +503,8 @@ async def test_message_plane_publish_uses_non_deprecated_v2_push_message() -> No
             return {"submitted": True}
 
     plane = MessagePlaneTransport(plugin_ctx=_PushCtx())  # type: ignore[arg-type]
-    assert (await plane.subscribe("demo.topic", lambda payload: delivered.append(dict(payload)))).is_ok()
+    sub_result = await plane.subscribe("demo.topic", lambda payload: delivered.append(dict(payload)))
+    assert sub_result.is_ok()
 
     result = await plane.publish("demo.topic", {"k": "v"})
     assert result.is_ok()

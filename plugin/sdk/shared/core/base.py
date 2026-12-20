@@ -377,19 +377,21 @@ class NekoPluginBase:
                         stacklevel=2,
                     )
         except BaseException:
+            if appended:
+                for idx in range(len(self._routers) - 1, -1, -1):
+                    if self._routers[idx] is router:
+                        del self._routers[idx]
+                        break
             try:
-                if appended and router in self._routers:
-                    self._routers.remove(router)
                 if prefix_changed and isinstance(previous_prefix, str):
                     set_prefix = getattr(router, "set_prefix", None)
                     if callable(set_prefix):
                         set_prefix(previous_prefix)
             finally:
-                if appended and router in self._routers:
-                    self._routers.remove(router)
-                unbind = getattr(router, "_unbind", None)
-                if callable(unbind):
-                    unbind()
+                if router not in self._routers and getattr(router, "_main_plugin", self) is self:
+                    unbind = getattr(router, "_unbind", None)
+                    if callable(unbind):
+                        unbind()
                 self._components_changed()
             raise
         self._components_changed()
