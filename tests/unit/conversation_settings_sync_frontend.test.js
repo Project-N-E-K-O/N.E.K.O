@@ -525,7 +525,7 @@ test('app-websocket handles conversation_settings_changed before turn gates with
   assert.match(wsSource, /let _lastAppliedUiLanguageFallbackRevision = null;/);
 
   // Settings and display resources must bypass stream suppression on every window.
-  for (const name of ['chat_avatar_changed', 'conversation_settings_changed', 'task_outcome_stage', 'task_outcome_commit']) {
+  for (const name of ['chat_avatar_changed', 'user_avatar_changed', 'conversation_settings_changed', 'task_outcome_stage', 'task_outcome_commit']) {
     assert.doesNotMatch(handlerBody(wsSource, name), /S\.suppressAssistantStreamUntilNextSession/);
   }
   const block = handlerBody(wsSource, 'conversation_settings_changed');

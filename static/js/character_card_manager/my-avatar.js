@@ -1,0 +1,196 @@
+// Part responsibility: the user's own avatar in "My Profile" (presets, uploaded picture, default look).
+
+const MY_AVATAR_ENDPOINT = '/api/characters/master/avatar';
+// 聊天页没有自己的后端连接时，靠这个频道知道头像换了（user-avatar.ts 在听）
+const MY_AVATAR_CHANNEL = 'neko-user-avatar';
+const MY_AVATAR_LABELS = {
+    'cartoon-girl': ['character.avatarCartoonGirl', '卡通风格，女生'],
+    'cartoon-boy': ['character.avatarCartoonBoy', '卡通风格，男生'],
+    'mature-girl': ['character.avatarMatureGirl', '成熟风格，女生'],
+    'mature-boy': ['character.avatarMatureBoy', '成熟风格，男生'],
+    custom: ['character.avatarCustom', '我自己的图'],
+};
+
+let _myAvatar = null;
+let _myAvatarReadGeneration = 0;
+let _myAvatarBusy = false;
+
+function myAvatarText(key, fallback) {
+    return window.t ? window.t(key) : fallback;
+}
+
+/** 这一页的 showMessage 只显示导入的进度和失败，别的会被悄悄丢掉，所以换头像出错用共用弹窗说 */
+function tellMyAvatarProblem(key, fallback) {
+    return showAlert(myAvatarText(key, fallback), myAvatarText('character.myAvatar', '我的头像'));
+}
+
+/** 名字和悬停提示都跟着界面语言走 */
+function labelMyAvatarControl(element, key, fallback) {
+    element.title = myAvatarText(key, fallback);
+    element.setAttribute('aria-label', element.title);
+    element.setAttribute('data-i18n-title', key);
+    element.setAttribute('data-i18n-aria', key);
+}
+
+async function loadMyAvatar() {
+    const generation = ++_myAvatarReadGeneration;
+    try {
+        const response = await fetch(MY_AVATAR_ENDPOINT, { cache: 'no-store' });
+        const body = response.ok ? await response.json() : null;
+        // 读不到就保持原样；存的时候已经拿到更新的一份，晚到的旧结果不要
+        if (!body || !body.success || generation !== _myAvatarReadGeneration) return;
+        _myAvatar = body;
+        renderMyAvatar();
+    } catch (error) {
+        console.error('加载头像失败:', error);
+    }
+}
+
+function renderMyAvatar() {
+    const photo = document.getElementById('master-profile-photo');
+    const picker = document.getElementById('master-avatar-picker');
+    if (!photo || !picker || !_myAvatar) return;
+
+    const current = photo.querySelector('img');
+    if (!_myAvatar.url) {
+        if (current) photo.replaceChildren(NekoIcons.create('user', { entry: true, className: 'nk-icon--lg' }));
+    } else if (!current || current.getAttribute('src') !== _myAvatar.url) {
+        const image = new Image();
+        image.alt = '';
+        image.draggable = false;
+        // 新图解出来了再换上，中间不闪空
+        image.onload = () => {
+            if (_myAvatar.url === image.getAttribute('src')) photo.replaceChildren(image);
+        };
+        image.src = _myAvatar.url;
+    }
+
+    const focused = picker.contains(document.activeElement) ? document.activeElement.dataset.avatarControl : '';
+    picker.setAttribute('role', 'group');
+    picker.setAttribute('aria-label', myAvatarText('character.myAvatar', '我的头像'));
+    picker.setAttribute('data-i18n-aria', 'character.myAvatar');
+    picker.hidden = false;
+
+    const presets = document.createElement('div');
+    presets.className = 'master-avatar-presets';
+    const mine = document.createElement('div');
+    mine.className = 'master-avatar-mine';
+    _myAvatar.presets.forEach(preset => presets.append(createMyAvatarOption(preset.id, preset.url)));
+    if (_myAvatar.custom_url) mine.append(createMyAvatarCustomOption());
+    mine.append(createMyAvatarUploadButton());
+    picker.replaceChildren(presets, mine);
+    if (focused) picker.querySelector(`[data-avatar-control="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+
+function createMyAvatarOption(id, url) {
+    const option = document.createElement('label');
+    option.className = 'master-avatar-option';
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'master-avatar';
+    input.value = id;
+    input.dataset.avatarControl = id;
+    // 没选过的人看到的默认那张，也算现在这张
+    input.checked = _myAvatar.choice === id || (_myAvatar.choice === 'default' && _myAvatar.url === url);
+    const [key, fallback] = MY_AVATAR_LABELS[id] || [];
+    if (key) labelMyAvatarControl(input, key, fallback);
+    input.addEventListener('change', () => {
+        saveMyAvatar('', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ choice: id }),
+        });
+    });
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = '';
+    image.draggable = false;
+    option.append(input, image);
+    if (key) option.title = input.title;
+    return option;
+}
+
+function createMyAvatarCustomOption() {
+    const wrapper = document.createElement('span');
+    wrapper.className = 'master-avatar-custom';
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'master-avatar-remove';
+    remove.dataset.avatarControl = 'remove';
+    remove.append(NekoIcons.create('x', { className: 'nk-icon--xs' }));
+    labelMyAvatarControl(remove, 'character.avatarRemove', '删掉这张图');
+    remove.addEventListener('click', async () => {
+        const sure = await showConfirm(
+            myAvatarText('character.avatarRemoveConfirm', '要删掉这张图吗？删掉后找不回来。'),
+            myAvatarText('character.avatarRemove', '删掉这张图'),
+            { danger: true, okText: myAvatarText('common.delete', '删除') }
+        );
+        if (sure) await saveMyAvatar('/image', { method: 'DELETE' });
+    });
+    wrapper.append(createMyAvatarOption('custom', _myAvatar.custom_url), remove);
+    return wrapper;
+}
+
+function createMyAvatarUploadButton() {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'master-avatar-upload';
+    button.dataset.avatarControl = 'upload';
+    button.append(NekoIcons.create('plus'));
+    labelMyAvatarControl(button, 'character.avatarUpload', '用自己的图');
+    button.addEventListener('click', () => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/png,image/jpeg,image/webp,image/gif,image/bmp';
+        input.addEventListener('change', () => {
+            if (input.files && input.files[0]) uploadMyAvatar(input.files[0]);
+        });
+        input.click();
+    });
+    return button;
+}
+
+async function uploadMyAvatar(file) {
+    const limits = (_myAvatar && _myAvatar.limits) || {};
+    if (limits.source_max_bytes && file.size > limits.source_max_bytes) {
+        tellMyAvatarProblem('character.avatarTooLarge', '图片太大了，请换一张 10 MB 以内的');
+        return;
+    }
+    let picture;
+    try {
+        picture = await openMyAvatarCropper(file, limits.normalized_size || 320);
+    } catch (error) {
+        tellMyAvatarProblem('character.avatarUnreadable', '这张图打不开，换一张试试');
+        return;
+    }
+    if (!picture) return;
+    await saveMyAvatar('/image', { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: picture });
+}
+
+/** 存一次改动。没存上就把选中的那一颗拨回真正在用的那张 */
+async function saveMyAvatar(path, options) {
+    if (_myAvatarBusy) {
+        renderMyAvatar();
+        return;
+    }
+    _myAvatarBusy = true;
+    const generation = ++_myAvatarReadGeneration;
+    let failed = false;
+    try {
+        const response = await _charTransferMutationFetch(MY_AVATAR_ENDPOINT + path, options);
+        const body = await response.json().catch(() => null);
+        if (!response.ok || !body || !body.success) throw new Error((body && (body.code || body.error)) || `HTTP ${response.status}`);
+        if (generation === _myAvatarReadGeneration) _myAvatar = body;
+        if (typeof BroadcastChannel === 'function') {
+            const channel = new BroadcastChannel(MY_AVATAR_CHANNEL);
+            channel.postMessage({ revision: body.revision });
+            channel.close();
+        }
+    } catch (error) {
+        console.error('保存头像失败:', error);
+        failed = true;
+    }
+    _myAvatarBusy = false;
+    renderMyAvatar();
+    if (failed) tellMyAvatarProblem('character.avatarSaveFailed', '头像没换成，请再试一次');
+}

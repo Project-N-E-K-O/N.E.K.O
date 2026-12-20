@@ -36,7 +36,8 @@ from .notify import (
     release_memory_server_character,
     send_reload_page_notice,
 )
-from config import CHARACTER_GENDER_FIELD_KEYS, CHARACTER_NICKNAME_FIELD_KEYS
+from config import CHARACTER_GENDER_FIELD_KEYS, CHARACTER_NICKNAME_FIELD_KEYS, get_character_gender_kind
+from .user_avatar import broadcast_user_avatar_changed
 from .voice_registry import _is_current_catgirl_voice_session_starting, _voice_session_starting_response
 
 import functools
@@ -2491,6 +2492,9 @@ async def update_master(request: Request):
             logger.warning("取消后重载主人配置失败: %s", exc, exc_info=exc)
             raise asyncio.CancelledError from exc
         raise
+    # An avatar nobody chose follows the gender field, so chat pages read it again when that changes.
+    if get_character_gender_kind(next_master) != get_character_gender_kind(previous_master):
+        await broadcast_user_avatar_changed("")
     if cancelled:
         raise asyncio.CancelledError
     return {"success": True}

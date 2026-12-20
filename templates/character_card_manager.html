@@ -60,14 +60,6 @@
                 </div>
             </div>
 
-            <!-- 我的档案入口 -->
-            <div class="menu-section master-profile-section" id="master-profile-section">
-                <button type="button" class="master-profile-header nk-btn nk-btn--secondary" id="master-profile-header" onclick="toggleMasterSection()" aria-haspopup="dialog" aria-controls="master-profile-content">
-                    <span class="sidebar-entry-icon sidebar-profile-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm" data-nk-icon="user" aria-hidden="true"></svg></span>
-                    <span data-i18n="character.masterProfileTitle">我的档案</span>
-                </button>
-            </div>
-
             <!-- 云存档管理入口 -->
             <div class="menu-section sidebar-cloudsave-section">
                 <button type="button" class="btn sm sidebar-cloudsave-btn nk-btn nk-btn--secondary" id="open-cloudsave-manager-btn" data-i18n-title="character.openCloudsaveManager" title="云存档管理">
@@ -76,19 +68,27 @@
                 </button>
             </div>
 
-            <!-- 角色卡封面图展示区域 -->
-            <div class="menu-section character-card-cover-section">
-                <div id="character-card-cover" class="character-card-cover nk-card">
-                    <div class="cover-image-stack">
-                        <img class="cover-bg-bottom" src="/static/icons/sidebar_logo2.png" alt="背景底层" data-i18n-alt="steam.coverBgBottom">
-                        <img id="character-card-cover-img" src="/static/icons/default_character_card.png" alt="角色卡封面" data-i18n-alt="steam.characterCardCover">
-                        <img class="cover-bg-top" src="/static/icons/sidebar_logo1.png" alt="背景顶层" data-i18n-alt="steam.coverBgTop">
-                    </div>
-                    <div id="character-card-cover-placeholder" class="cover-placeholder">
-                        <p data-i18n="steam.selectCharacterForCover">请选择角色查看封面</p>
+            <!-- 我的档案：头像和名字，点开在底下换头像、填信息 -->
+            <section class="menu-section master-profile-section" id="master-profile-section">
+                <!-- 整块都能点：开合的按钮铺在底下，改名的笔压在它上面 -->
+                <div class="master-profile-head">
+                    <button type="button" class="master-profile-header" id="master-profile-header" onclick="toggleMasterSection()" aria-expanded="false" aria-controls="master-profile-content" aria-labelledby="master-profile-name master-profile-tag"></button>
+                    <span class="master-profile-photo" id="master-profile-photo" aria-hidden="true"><svg class="nk-icon nk-icon--lg" data-nk-icon="user" data-nk-entry aria-hidden="true"></svg></span>
+                    <span class="master-profile-nameline">
+                        <span class="master-profile-name" id="master-profile-name"></span>
+                        <button type="button" class="master-profile-rename" id="master-profile-rename" onclick="renameMaster()" data-i18n-title="character.renameMasterTitle" data-i18n-aria="character.renameMasterTitle" title="重命名我的档案" aria-label="重命名我的档案"><svg class="nk-icon nk-icon--xs" data-nk-icon="edit" aria-hidden="true"></svg></button>
+                    </span>
+                    <span class="master-profile-tag"><span id="master-profile-tag" data-i18n="character.masterProfileTitle">我的档案</span><svg class="nk-icon nk-icon--sm master-profile-caret" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
+                </div>
+                <div class="master-profile-content" id="master-profile-content" inert>
+                    <div class="master-profile-body">
+                        <div class="master-avatar-picker" id="master-avatar-picker" hidden></div>
+                        <form id="master-form" onsubmit="event.preventDefault();">
+                            <!-- 由 JS 动态渲染 -->
+                        </form>
                     </div>
                 </div>
-            </div>
+            </section>
 
             <!-- 关于创意工坊集成说明与进阶入口（反平铺：默认折叠，不抢占首屏） -->
             <div class="menu-section workshop-integration-info">
@@ -104,23 +104,6 @@
                 </details>
             </div>
         </aside>
-
-        <!-- 我的档案弹窗 -->
-        <div class="master-profile-backdrop" id="master-profile-backdrop" style="display:none;" aria-hidden="true" onclick="toggleMasterSection()"></div>
-        <div class="master-profile-content" id="master-profile-content" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="master-profile-dialog-title" aria-hidden="true" inert>
-            <div class="master-profile-dialog-header">
-                <span class="master-profile-dialog-title" id="master-profile-dialog-title" data-i18n="character.masterProfileTitle">我的档案</span>
-                <button type="button" class="master-profile-dialog-close" onclick="toggleMasterSection()" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
-                    <svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>
-                </button>
-            </div>
-            <div class="master-profile-dialog-body panel-tab-settings settings-form-layout">
-                <form id="master-form" onsubmit="event.preventDefault();">
-                    <!-- 由 JS 动态渲染 -->
-                </form>
-            </div>
-            <div class="master-profile-dialog-footer panel-tab-settings settings-form-layout" id="master-profile-dialog-footer"></div>
-        </div>
 
         <!-- 主内容区域 -->
         <main class="main-content">
@@ -505,6 +488,8 @@
     <script src="/static/js/character_card_manager/card-form-and-actions.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/workshop-card-and-upload.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/model-previews.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/character_card_manager/avatar-cropper.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/character_card_manager/my-avatar.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/master-profile.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/card-companion.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/sync-and-legacy-memory.js?v={{ static_asset_version | default('0') }}"></script>

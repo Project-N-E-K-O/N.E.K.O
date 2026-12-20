@@ -42,7 +42,7 @@ body.nk-standalone-page.character-card-manager-page {
   overflow: hidden;
 }
 
-/* ---------- 2. 左侧导轨（导航 / 实用入口 / 封面 / 折叠说明） ---------- */
+/* ---------- 2. 左侧导轨（导航 / 云存档 / 我的档案 / 折叠说明） ---------- */
 #sidebar {
   flex: 0 0 220px;
   width: 220px;
@@ -118,14 +118,12 @@ body.nk-standalone-page.character-card-manager-page {
   transition-duration: var(--nk-t-fast);
 }
 
-/* 左侧实用入口：我的档案 & 云存档管理 */
-.master-profile-section,
+/* 左侧实用入口：云存档管理 */
 .sidebar-cloudsave-section {
   display: flex;
   flex-direction: column;
 }
 
-.master-profile-header.nk-btn,
 .sidebar-cloudsave-btn.nk-btn {
   width: 100%;
   justify-content: flex-start;
@@ -140,13 +138,11 @@ body.nk-standalone-page.character-card-manager-page {
   line-height: 1.3;
 }
 
-.master-profile-header.nk-btn > span:last-child,
 .sidebar-cloudsave-btn.nk-btn > span:last-child {
   min-width: 0;
   overflow-wrap: break-word;
 }
 
-.sidebar-entry-icon,
 .sidebar-cloudsave-icon {
   display: inline-flex;
   align-items: center;
@@ -159,7 +155,6 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-primary-ink);
 }
 
-.sidebar-entry-icon svg,
 .sidebar-cloudsave-icon svg {
   display: block;
 }
@@ -177,86 +172,525 @@ body.nk-standalone-page.character-card-manager-page {
   outline-offset: 2px;
 }
 
-/* 角色卡封面预览区：克制嵌在卡框内，不越界 */
-.character-card-cover-section {
-  margin-top: var(--nk-s-1);
-}
-
-.character-card-cover {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 3 / 4;
-  max-height: 268px;
-  padding: var(--nk-s-3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: var(--nk-r-card);
+/* ---------- 2.1 我的档案：一张立牌，头像居中、名字在下，点开往下展开 ---------- */
+.master-profile-section {
+  flex: none;
+  box-sizing: border-box;
   border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-card);
   background: var(--nk-card);
   box-shadow: var(--nk-card-shadow);
 }
 
-.cover-image-stack {
+.master-profile-head {
   position: relative;
-  width: 100%;
-  height: 100%;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: var(--nk-r-ctl);
-  background: var(--nk-surface-sunken);
-}
-
-.cover-bg-bottom,
-.cover-bg-top {
-  display: none;
-}
-
-#character-card-cover-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  border-radius: var(--nk-r-ctl);
-}
-
-.cover-placeholder {
-  position: absolute;
-  inset: var(--nk-s-3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--nk-s-3);
-  border-radius: var(--nk-r-ctl);
-  background: transparent;
-  text-align: center;
-}
-
-/* 还没选角色：同一个 3:4 的框，里面是一张等她入镜的空相片（empty-photo.js）。和选了以后的封面一样大，下面的东西不跳 */
-.character-card-cover:has(> .cover-placeholder:not([style*="display: none"])) {
-  background: color-mix(in srgb, var(--nk-surface-sunken) 46%, transparent);
-  border: 1px dashed var(--nk-line);
-  box-shadow: none;
-}
-
-.character-card-cover:has(> .cover-placeholder:not([style*="display: none"])) .cover-image-stack {
-  display: none;
-}
-
-.character-card-cover:has(> .cover-placeholder:not([style*="display: none"])) .cover-placeholder {
   flex-direction: column;
-  gap: var(--nk-s-2);
-  padding: 0;
+  align-items: center;
+  gap: 2px;
+  padding: 18px var(--nk-s-3) var(--nk-s-3);
+  border-radius: inherit;
 }
 
-.cover-placeholder p {
-  margin: 0;
+/* 开合的按钮铺满整块，上面的头像、名字不挡它 */
+.master-profile-header {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--nk-t-base) var(--nk-ease);
+}
+
+.master-profile-header:hover {
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, transparent);
+}
+
+.master-profile-header:active {
+  background: var(--nk-primary-soft);
+}
+
+.master-profile-header:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -3px;
+}
+
+.master-profile-photo,
+.master-profile-nameline,
+.master-profile-tag {
+  position: relative;
+  pointer-events: none;
+}
+
+.master-profile-photo {
+  display: grid;
+  grid-template: 100% / 100%;
+  place-items: center;
+  flex: none;
+  width: 92px;
+  height: 92px;
+  margin-bottom: 10px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  box-shadow: 0 0 0 3px var(--nk-surface-solid), 0 0 0 4px var(--nk-line-strong);
+}
+
+.master-profile-photo > .nk-icon {
+  width: 42px;
+  height: 42px;
+}
+
+.master-profile-photo > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+/* 笔在名字右边，左边空出一样宽的一格，名字才真居中 */
+.master-profile-nameline {
+  display: grid;
+  grid-template-columns: 24px minmax(0, auto) 24px;
+  align-items: center;
+  max-width: 100%;
+}
+
+.master-profile-name {
+  grid-column: 2;
+  overflow: hidden;
+  color: var(--nk-ink);
+  font: var(--nk-fw-title-strong) var(--nk-fs-lg)/1.35 var(--nk-font-display);
+  letter-spacing: var(--nk-type-card-track);
+  padding-inline-start: var(--nk-type-card-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.master-profile-section.is-unnamed .master-profile-name {
+  color: var(--nk-ink-3);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
+  padding-inline-start: 0;
+}
+
+.master-profile-rename {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--nk-r-pill);
+  background: transparent;
+  color: var(--nk-primary-ink);
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: auto;
+  transition: opacity var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.master-profile-section.open:not(.is-unnamed) .master-profile-rename {
+  opacity: 1;
+  visibility: visible;
+}
+
+.master-profile-rename:hover {
+  background: var(--nk-primary-soft);
+}
+
+.master-profile-rename:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+.master-profile-rename:focus-visible,
+.master-avatar-upload:focus-visible,
+.master-avatar-remove:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.master-profile-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline-start: 20px;   /* 右边那个小箭头占的宽，左边补一份 */
+  color: var(--nk-primary-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.master-profile-caret {
+  display: block;
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.master-profile-section.open .master-profile-caret {
+  transform: rotate(180deg);
+}
+
+/* 往下展开：高度跟着内容长出来，不突然出现 */
+.master-profile-content {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--nk-t-base) var(--nk-ease), visibility 0s linear var(--nk-t-base);
+}
+
+.master-profile-section.open > .master-profile-content {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows var(--nk-t-base) var(--nk-ease), visibility 0s;
+}
+
+.master-profile-body {
+  min-height: 0;
+  overflow: hidden;
+  padding-inline: var(--nk-s-3);
+}
+
+.master-profile-body::before,
+.master-profile-body::after {
+  content: "";
+  display: block;
+}
+
+.master-profile-body::before {
+  height: 14px;
+  border-top: 1px solid var(--nk-line);
+}
+
+.master-profile-body::after {
+  height: var(--nk-s-3);
+}
+
+/* 头像：左边四张预制（上一排卡通、下一排成熟），右边是自己的图 */
+.master-avatar-picker {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 11px;
+  padding: 4px 4px var(--nk-s-2);
+}
+
+.master-avatar-picker[hidden] {
+  display: none;
+}
+
+.master-avatar-presets {
+  display: grid;
+  grid-template-columns: repeat(2, 44px);
+  gap: 11px;
+}
+
+.master-avatar-mine {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 11px;
+  padding-inline-start: 11px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent);
+}
+
+.master-avatar-option {
+  position: relative;
+  display: block;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--nk-r-pill);
+  cursor: pointer;
+  transition: filter var(--nk-t-fast) var(--nk-ease);
+}
+
+.master-avatar-option > input {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+.master-avatar-option > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.master-avatar-option:hover {
+  filter: var(--nk-hover);
+}
+
+.master-avatar-option:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+.master-avatar-option > input:checked {
+  box-shadow: 0 0 0 2px var(--nk-surface-solid), 0 0 0 4px var(--nk-primary);
+}
+
+.master-avatar-option > input:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 5px;
+}
+
+/* 选中的那一张角上一颗星（总纲 4.2：星是「唯一的那一个」） */
+.master-avatar-option:has(> input:checked)::after {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  z-index: 2;
+  width: 13px;
+  height: 13px;
+  background: var(--nk-star-corner);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim));
+  pointer-events: none;
+}
+
+.master-avatar-custom {
+  position: relative;
+  display: block;
+}
+
+.master-avatar-remove {
+  appearance: none;
+  position: absolute;
+  right: -7px;
+  bottom: -5px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  cursor: pointer;
+}
+
+.master-avatar-remove:hover {
+  background: var(--nk-danger-soft);
+  border-color: var(--nk-danger);
+  color: var(--nk-danger);
+}
+
+.master-avatar-upload {
+  appearance: none;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px dashed var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: transparent;
+  color: var(--nk-primary-ink);
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.master-avatar-upload:hover {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+}
+
+.master-avatar-upload:active,
+.master-avatar-remove:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+/* 信息：小字名在上、内容在下，一行细线隔开。平时像写好的卡，点进去才成形为输入框 */
+#master-form {
+  display: flex;
+  flex-direction: column;
+}
+
+#master-form .field-row-wrapper {
+  position: relative;
+  padding: 7px 0 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent);
+}
+
+#master-form .field-row-wrapper > label {
+  display: block;
+  margin: 0 0 1px;
+  padding-inline: 2px 24px;
   color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  overflow-wrap: anywhere;
+}
+
+/* 有了名字，名字就写在最上面，宽窗口里不再单独占一行 */
+#master-form .profile-row:has(> .field-row > input[readonly]) {
+  display: none;
+}
+
+#master-form .field-row input[type="text"],
+#master-form .field-row textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 2px;
+  border: 1px solid transparent;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  resize: none;
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+}
+
+#master-form .field-row textarea::placeholder {
+  color: var(--nk-ink-3);
+}
+
+#master-form .setting-field-row:hover textarea:not(:focus) {
+  background: color-mix(in srgb, var(--nk-surface-sunken) 60%, transparent);
+}
+
+#master-form .field-row input[type="text"]:not([readonly]) {
+  padding-inline: 8px;
+  border-color: var(--nk-edge);
+  background: var(--nk-surface-solid);
+  cursor: text;
+}
+
+#master-form .field-row input[readonly] {
+  cursor: default;
+}
+
+#master-form .field-row:has(textarea:focus) {
+  margin: 4px 3px 3px;
+}
+
+#master-form .field-row input[type="text"]:not([readonly]):focus,
+#master-form .field-row textarea:focus {
+  outline: none;
+  border-color: var(--nk-primary);
+  background: var(--nk-surface-solid);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+  cursor: text;
+}
+
+#master-form .field-row textarea:focus {
+  padding-inline: 6px;
+}
+
+/* 删掉这一条：平时不露，指到这一行、光标在这一行才出来。没有悬停的设备上一直在 */
+#master-form .setting-field-delete.nk-btn {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 0;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: var(--nk-r-pill);
+  background: transparent;
+  color: var(--nk-ink-3);
+  opacity: 0;
+}
+
+#master-form .setting-field-row:is(:hover, :focus-within) .setting-field-delete.nk-btn {
+  opacity: 1;
+}
+
+#master-form .setting-field-delete.nk-btn:is(:hover, :focus-visible) {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+@media (hover: none) {
+  #master-form .setting-field-delete.nk-btn {
+    opacity: 1;
+  }
+}
+
+#master-form .rename-action.nk-btn {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: 6px;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  justify-content: center;
+}
+
+#master-form .rename-action.nk-btn > span {
+  display: none;
+}
+
+#master-form .profile-row:has(> .rename-action:not(:disabled)) > .field-row {
+  padding-inline-end: 32px;
+}
+
+#master-form .profile-row > .rename-action:disabled {
+  display: none;
+}
+
+#master-form .settings-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding-top: 10px;
+  border: 0;
+}
+
+#master-form .settings-action-row:not(:has(button:not([style*="display: none"]))) {
+  display: none;
+}
+
+#master-form .settings-action-row .nk-btn,
+#master-form .add-field-area .nk-btn {
+  min-height: 32px;
+  height: auto;
+  padding: 5px 12px;
+  --nk-btn-r: 16px;
+  font-size: var(--nk-fs-sm);
+  justify-content: center;
+}
+
+#master-form .settings-save-action {
+  flex: 1 1 auto;
+}
+
+#master-form .settings-cancel-action.nk-btn {
+  padding-inline: 8px;
+}
+
+#master-form .add-field-area {
+  padding-top: 10px;
+}
+
+#master-form .add-field-area .nk-btn {
+  width: 100%;
+  gap: 6px;
 }
 
 /* 侧栏页脚折叠说明（反平铺：默认收起） */
@@ -1947,7 +2381,6 @@ body.nk-standalone-page.character-card-manager-page {
 
 /* 面板与弹窗关闭钮：对齐 .nk-winbtn 无框圆钮 */
 .panel-close-btn,
-.master-profile-dialog-close,
 .modal-close,
 .card-companion-close {
   position: relative;
@@ -1970,14 +2403,12 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .panel-close-btn > .nk-icon,
-.master-profile-dialog-close > .nk-icon,
 .modal-close > .nk-icon,
 .card-companion-close > .nk-icon {
   display: block;
 }
 
 .panel-close-btn:hover,
-.master-profile-dialog-close:hover,
 .modal-close:hover,
 .card-companion-close:hover {
   background: var(--nk-danger-soft);
@@ -1985,7 +2416,6 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .panel-close-btn:active,
-.master-profile-dialog-close:active,
 .modal-close:active,
 .card-companion-close:active {
   transform: scale(var(--nk-press-sm));
@@ -2640,7 +3070,6 @@ body.nk-standalone-page.character-card-manager-page {
   padding: 0 10px;
 }
 
-:is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .master-profile-header.nk-btn,
 :is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .sidebar-cloudsave-btn.nk-btn {
   font-size: var(--nk-fs-xs);
   padding: 6px 8px;
@@ -3456,84 +3885,66 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-primary-ink);
 }
 
-/* ---------- 10. 我的档案弹窗 ---------- */
-.master-profile-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--nk-z-sheet);
-  background: var(--nk-scrim);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--nk-t-fast) var(--nk-ease);
-}
-
-.master-profile-backdrop.open {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.master-profile-content {
-  position: fixed;
-  left: 50%;
-  top: 50%;
-  z-index: calc(var(--nk-z-sheet) + 1);
-  display: flex;
-  flex-direction: column;
-  width: min(920px, calc(100vw - 48px));
-  height: min(720px, calc(100vh - 80px));
-  overflow: hidden;
-  border-radius: var(--nk-r-panel);
-  border: 1px solid var(--nk-line-strong);
-  background: var(--nk-glass-ice);
-  box-shadow: var(--nk-shadow-2);
-  color: var(--nk-ink);
-  opacity: 0;
-  transform: translate(-50%, -48%) scale(0.97);
-  pointer-events: none;
-  transition: opacity var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
-}
-
-.master-profile-content.open {
-  opacity: 1;
-  transform: translate(-50%, -50%) scale(1);
-  pointer-events: auto;
-}
-
-.master-profile-dialog-header {
-  flex: 0 0 auto;
-  display: flex;
+/* ---------- 10. 裁自己的头像 ---------- */
+.avatar-cropper {
   align-items: center;
-  justify-content: space-between;
-  gap: var(--nk-s-3);
-  padding: var(--nk-s-4) var(--nk-s-6);
-  background: var(--nk-page-sky-layers);
-  background-blend-mode: normal, multiply, normal;
-  border-bottom: 1px solid var(--nk-line);
-  --nk-ink: var(--nk-ink-sky);
-  --nk-ink-2: var(--nk-ink-sky-2);
-  color: var(--nk-ink);
 }
 
-.master-profile-dialog-title {
-  font: var(--nk-type-card);
-  letter-spacing: var(--nk-type-card-track);
-  color: var(--nk-ink);
+.avatar-cropper > .ccm-modal-title {
+  align-self: flex-start;
 }
 
-.master-profile-dialog-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--nk-s-5) var(--nk-s-6);
+.avatar-cropper-stage {
+  position: relative;
+  flex: none;
+  width: 240px;
+  height: 240px;
+  overflow: hidden;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  cursor: grab;
+  touch-action: none;
 }
 
-.master-profile-dialog-footer {
-  flex: 0 0 auto;
-  padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-4);
-  border-top: 1px solid var(--nk-line);
-  background: color-mix(in srgb, var(--nk-surface-solid) 75%, transparent);
+.avatar-cropper-stage:active {
+  cursor: grabbing;
+}
+
+.avatar-cropper-stage:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 3px;
+}
+
+.avatar-cropper-stage > img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  transform-origin: 0 0;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* 圆外面盖暗一层，圆里就是头像 */
+.avatar-cropper-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--nk-surface-solid), 0 0 0 120px var(--nk-scrim);
+  pointer-events: none;
+}
+
+.ccm-modal-dialog.avatar-cropper > input[type="range"] {
+  width: 240px;
+}
+
+.avatar-cropper-actions {
+  align-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--nk-s-2);
 }
 
 /* ---------- 11. 通用模态框（模板静态 modal + JS 动态 ccm-modal） ---------- */
@@ -4462,10 +4873,136 @@ body.nk-standalone-page.character-card-manager-page {
     flex: 1 1 200px;
   }
 
-  .master-profile-section,
   .sidebar-cloudsave-section,
   .workshop-integration-info {
     flex: 0 1 auto;
+  }
+
+  /* 我的档案收成这一行里的一颗胶囊，展开的是从这一行垂下来的一张，盖在列表上面 */
+  #sidebar {
+    position: relative;
+    z-index: 3;
+    overflow: visible;
+  }
+
+  .master-profile-section {
+    flex: 0 1 auto;
+    min-width: 0;
+    border-color: var(--nk-edge);
+    border-radius: 17px;
+    box-shadow: none;
+  }
+
+  .master-profile-head {
+    flex-direction: row;
+    gap: var(--nk-s-2);
+    height: 34px;
+    padding: 0 10px 0 4px;
+  }
+
+  .master-profile-photo {
+    width: 26px;
+    height: 26px;
+    margin: 0;
+    box-shadow: none;
+  }
+
+  .master-profile-photo > .nk-icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .master-profile-nameline {
+    display: block;
+    min-width: 0;
+    max-width: 112px;
+  }
+
+  .master-profile-name,
+  .master-profile-section.is-unnamed .master-profile-name {
+    display: block;
+    padding: 0;
+    color: var(--nk-primary-ink);
+    font: var(--nk-type-label);
+    letter-spacing: var(--nk-track);
+  }
+
+  .master-profile-rename,
+  .master-profile-tag > span {
+    display: none;
+  }
+
+  .master-profile-tag {
+    padding: 0;
+  }
+
+  .master-profile-content {
+    position: absolute;
+    top: calc(100% - 4px);
+    inset-inline: var(--nk-s-4);
+    z-index: 1;
+    display: block;
+    box-sizing: border-box;
+    max-height: calc(100vh - 170px);
+    overflow-y: auto;
+    border: 1px solid var(--nk-line-strong);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-glass-ice);
+    box-shadow: var(--nk-shadow-2);
+    opacity: 0;
+    translate: 0 -8px;
+    transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease), visibility 0s linear var(--nk-t-base);
+  }
+
+  .master-profile-section.open > .master-profile-content {
+    opacity: 1;
+    translate: 0 0;
+    transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease), visibility 0s;
+  }
+
+  .master-profile-body {
+    overflow: visible;
+    padding-inline: var(--nk-s-5);
+  }
+
+  .master-profile-body::before {
+    border-top: 0;
+  }
+
+  .master-avatar-picker {
+    justify-content: flex-start;
+    padding-inline: 4px;
+  }
+
+  .master-avatar-presets {
+    grid-template-columns: repeat(4, 44px);
+  }
+
+  .master-avatar-mine {
+    flex-direction: row;
+  }
+
+  #master-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--nk-s-6);
+    align-items: start;
+  }
+
+  #master-form .profile-row:has(> .field-row > input[readonly]) {
+    display: block;
+  }
+
+  #master-form > :is(.settings-action-row, .add-field-area) {
+    grid-column: 1 / -1;
+  }
+
+  #master-form .settings-save-action {
+    flex: 0 1 auto;
+  }
+
+  #master-form .add-field-area .nk-btn {
+    width: auto;
   }
 
   .workshop-integration-info {
@@ -4476,10 +5013,6 @@ body.nk-standalone-page.character-card-manager-page {
 
   .workshop-integration-info:has(.sidebar-guide-note[open]) {
     flex: 1 0 100%;
-  }
-
-  .character-card-cover-section {
-    display: none;
   }
 
   .main-content {
@@ -4570,13 +5103,6 @@ body.nk-standalone-page.character-card-manager-page {
   }
 }
 
-@media (max-width: 640px) {
-  .master-profile-content {
-    width: calc(100vw - 20px);
-    height: calc(100vh - 20px);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .tab-content.active,
   .ccm-toast-spinner,
@@ -4591,7 +5117,6 @@ body.nk-standalone-page.character-card-manager-page {
   .workshop-card,
   .catgirl-panel-overlay,
   .catgirl-panel-wrapper,
-  .master-profile-backdrop,
   .master-profile-content,
   .panel-tabs-indicator,
   .card-companion-panel.card-companion-collapsing,

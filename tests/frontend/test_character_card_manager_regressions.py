@@ -1257,21 +1257,21 @@ def test_character_card_manager_localizes_master_profile_builtin_field_labels(
 
 @pytest.mark.frontend
 @pytest.mark.parametrize(
-    ("viewport", "expected_width", "expected_height"),
+    ("viewport", "floats"),
     [
-        ({"width": 1440, "height": 900}, 920, 720),
-        ({"width": 700, "height": 900}, 652, 720),
-        ({"width": 560, "height": 900}, 540, 880),
+        ({"width": 1440, "height": 900}, False),
+        ({"width": 720, "height": 560}, True),
+        ({"width": 560, "height": 900}, True),
     ],
-    ids=["desktop-dialog", "single-column-dialog", "mobile-dialog"],
+    ids=["sidebar", "smallest-window", "phone-width"],
 )
-def test_master_profile_opens_as_stable_dialog_without_reflowing_layout(
+def test_master_profile_unfolds_under_the_avatar_without_moving_the_cards(
     mock_page: Page,
     running_server: str,
     viewport: dict[str, int],
-    expected_width: int,
-    expected_height: int,
+    floats: bool,
 ):
+    """A wide window unfolds it inside the sidebar; a narrow one drops a sheet from the top row."""
     mock_page.set_viewport_size(viewport)
     _open_character_card_manager(mock_page, running_server)
 
@@ -1284,256 +1284,144 @@ def test_master_profile_opens_as_stable_dialog_without_reflowing_layout(
                 master['需要完整显示的设定名称 ' + index] = '第 ' + index + ' 项完整内容';
             }
             renderMasterForm(master);
-
-            const sidebar = document.getElementById('sidebar');
-            const main = document.querySelector('.main-content');
-            const cover = document.querySelector('.character-card-cover-section');
-            const snapshotRect = (element) => {
-                const rect = element.getBoundingClientRect();
-                return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-            };
-            const before = {
-                sidebar: snapshotRect(sidebar),
-                main: snapshotRect(main),
-                cover: snapshotRect(cover),
-            };
-
+            const section = document.getElementById('master-profile-section');
             const trigger = document.getElementById('master-profile-header');
-            trigger.click();
-            const afterClick = {
-                sidebar: snapshotRect(sidebar),
-                main: snapshotRect(main),
-                cover: snapshotRect(cover),
-            };
-            await wait(100);
-            const duringAnimation = {
-                sidebar: snapshotRect(sidebar),
-                main: snapshotRect(main),
-                cover: snapshotRect(cover),
-            };
-            await wait(200);
-
             const content = document.getElementById('master-profile-content');
-            const backdrop = document.getElementById('master-profile-backdrop');
-            const dialogBody = content.querySelector('.master-profile-dialog-body');
-            const dialogFooter = content.querySelector('.master-profile-dialog-footer');
-            const addButton = dialogFooter.querySelector('.settings-primary-action');
-            const addButtonBeforeScroll = snapshotRect(addButton);
-            const rows = Array.from(content.querySelectorAll('.field-row-wrapper'));
-            const customRows = Array.from(content.querySelectorAll('.field-row-wrapper.custom-row'));
-            const labels = Array.from(content.querySelectorAll('.field-row-wrapper label'));
-            const contentRect = content.getBoundingClientRect();
-            const bodyRect = dialogBody.getBoundingClientRect();
-            const after = {
-                sidebar: snapshotRect(sidebar),
-                main: snapshotRect(main),
-                cover: snapshotRect(cover),
+            const rect = (element) => {
+                const { left, top, width } = element.getBoundingClientRect();
+                return [left, top, width].map(Math.round).join(' ');
             };
-            const rectStable = (first, second) => (
-                Math.abs(first.left - second.left) < 1
-                && Math.abs(first.top - second.top) < 1
-                && Math.abs(first.width - second.width) < 1
-                && Math.abs(first.height - second.height) < 1
-            );
+            const around = () => [
+                document.querySelector('.main-content'), document.getElementById('workshop-tabs'),
+                document.getElementById('open-cloudsave-manager-btn'), trigger,
+            ].map(rect).join(' | ');
 
-            const hasInternalScroll = dialogBody.scrollHeight > dialogBody.clientHeight + 1;
-            dialogBody.scrollTop = dialogBody.scrollHeight;
-            await wait(0);
-            const lastRowRect = rows.at(-1).getBoundingClientRect();
-            const addButtonAfterScroll = snapshotRect(addButton);
-            const transitionProperties = getComputedStyle(content).transitionProperty
-                .split(',')
-                .map(value => value.trim())
-                .sort();
+            const before = around();
+            const closed = {
+                expanded: trigger.getAttribute('aria-expanded'),
+                inert: content.hasAttribute('inert'),
+                visibility: getComputedStyle(content).visibility,
+            };
+            trigger.click();
+            const snapshots = [around()];
+            await wait(100);
+            snapshots.push(around());
+            await wait(500);
+            snapshots.push(around());
 
-            const openState = {
+            const rows = Array.from(content.querySelectorAll('.setting-field-row'));
+            const scroller = getComputedStyle(content).position === 'absolute' ? content : document.getElementById('sidebar');
+            const addButton = content.querySelector('#master-profile-add-actions button');
+            addButton.scrollIntoView({ block: 'nearest' });
+            await wait(50);
+            const scrollRect = scroller.getBoundingClientRect();
+            const addRect = addButton.getBoundingClientRect();
+            const open = {
+                expanded: trigger.getAttribute('aria-expanded'),
+                inert: content.hasAttribute('inert'),
                 position: getComputedStyle(content).position,
-                display: getComputedStyle(content).display,
-                contentWidth: contentRect.width,
-                contentHeight: contentRect.height,
-                usesDialogSemantics: trigger.getAttribute('aria-haspopup') === 'dialog'
-                    && !trigger.hasAttribute('aria-expanded'),
-                // 圆底里的小人（登记表 user，以前是 ::before 蒙版）和关闭钮的叉（登记表 x，以前是字符 ×）
-                // 现在都是 svg；除了这两颗之外不许再有装饰 svg
-                hasNoDecorativeProfileIcon: !trigger.querySelector('svg:not(.sidebar-profile-icon > svg[data-nk-icon="user"])')
-                    && !content.querySelector('.master-profile-dialog-header svg:not(.master-profile-dialog-close > svg[data-nk-icon="x"])'),
-                usesSharedSettingsLayout: dialogBody.classList.contains('settings-form-layout')
-                    && dialogBody.classList.contains('panel-tab-settings')
-                    && dialogFooter.classList.contains('settings-form-layout')
-                    && dialogFooter.classList.contains('panel-tab-settings'),
-                addActionAlwaysVisible: dialogFooter.contains(addButton)
-                    && !dialogBody.contains(addButton)
-                    && rectStable(addButtonBeforeScroll, addButtonAfterScroll)
-                    && addButtonAfterScroll.top >= contentRect.top
-                    && addButtonAfterScroll.top + addButtonAfterScroll.height <= contentRect.bottom,
-                usesCharacterSettingRows: customRows.length === 14 && customRows.every(row => {
-                    const textarea = row.querySelector('textarea');
-                    const deleteButton = row.querySelector('.setting-field-delete');
-                    const deleteStyle = deleteButton && getComputedStyle(deleteButton);
-                    const deleteGlyph = deleteButton && getComputedStyle(deleteButton, '::before');
-                    return row.classList.contains('setting-field-row')
-                        && textarea?.dataset.autoResizeAttached === 'true'
-                        && deleteButton?.getAttribute('aria-label')
-                        && Math.abs(Number.parseFloat(deleteStyle.width) - 36) < 1
-                        && deleteGlyph.content !== 'none';
+                stable: snapshots.every(snapshot => snapshot === before),
+                rowCount: rows.length,
+                rowsComplete: rows.every(row => {
+                    const label = row.querySelector('label');
+                    return row.querySelector('textarea')?.dataset.autoResizeAttached === 'true'
+                        && row.querySelector('.setting-field-delete')?.getAttribute('aria-label')
+                        && label.scrollWidth <= label.clientWidth + 1
+                        && row.getBoundingClientRect().right <= section.getBoundingClientRect().right + window.innerWidth * Number(
+                            getComputedStyle(content).position === 'absolute');
                 }),
-                usesCharacterSettingActions: Boolean(
-                    content.querySelector('.profile-row .rename-action .edit-icon')
-                    && content.querySelector('.settings-toolbar-row .settings-primary-action .add-icon')
-                    && content.querySelector('.settings-action-row .settings-save-action .save-icon')
-                    && content.querySelector('.settings-action-row .settings-cancel-action .cancel-icon')
-                ),
-                backdropVisible: getComputedStyle(backdrop).display === 'block'
-                    && Number.parseFloat(getComputedStyle(backdrop).opacity) > 0.99,
-                dialogInsideViewport: contentRect.left >= 0
-                    && contentRect.top >= 0
-                    && contentRect.right <= window.innerWidth
-                    && contentRect.bottom <= window.innerHeight,
-                sidebarStable: rectStable(before.sidebar, after.sidebar),
-                mainStable: rectStable(before.main, after.main),
-                decorationStable: rectStable(before.cover, after.cover),
-                stableThroughoutAnimation: [afterClick, duringAnimation, after].every(snapshot => (
-                    rectStable(before.sidebar, snapshot.sidebar)
-                    && rectStable(before.main, snapshot.main)
-                    && rectStable(before.cover, snapshot.cover)
-                )),
-                transformOnlyAnimation: transitionProperties.length === 2
-                    && transitionProperties.includes('opacity')
-                    && transitionProperties.includes('transform'),
-                labelsUnclipped: labels.every(label => {
-                    const style = getComputedStyle(label);
-                    return style.whiteSpace === 'normal'
-                        && style.overflow !== 'hidden'
-                        && label.scrollWidth <= label.clientWidth + 1;
-                }),
-                hasInternalScroll,
-                lastRowReachable: lastRowRect.top >= bodyRect.top - 1
-                    && lastRowRect.bottom <= bodyRect.bottom + 1,
+                lastActionReachable: addRect.bottom <= scrollRect.bottom + 1 && addRect.top >= scrollRect.top - 1,
+                insideWindow: scrollRect.right <= window.innerWidth && scrollRect.bottom <= window.innerHeight + 1,
+                pageOverflowsX: document.documentElement.scrollWidth > window.innerWidth + 1,
+                litPrimaries: Array.from(document.querySelectorAll('#sidebar .nk-btn--primary')).length,
             };
-
-            content.querySelector('.master-profile-dialog-close').click();
-            await wait(340);
-
-            return {
-                ...openState,
-                hiddenAfterClose: getComputedStyle(content).display === 'none',
-                backdropHiddenAfterClose: getComputedStyle(backdrop).display === 'none',
-            };
+            trigger.click();
+            await wait(600);
+            return { closed, open, after: {
+                stable: around() === before,
+                inert: content.hasAttribute('inert'),
+                visibility: getComputedStyle(content).visibility,
+            } };
         }
         """
     )
 
-    assert state["position"] == "fixed"
-    assert state["display"] == "flex"
-    assert state["contentWidth"] == pytest.approx(expected_width, abs=2)
-    assert state["contentHeight"] == pytest.approx(expected_height, abs=2)
-    assert state["usesDialogSemantics"] is True
-    assert state["hasNoDecorativeProfileIcon"] is True
-    assert state["usesSharedSettingsLayout"] is True
-    assert state["addActionAlwaysVisible"] is True
-    assert state["usesCharacterSettingRows"] is True
-    assert state["usesCharacterSettingActions"] is True
-    assert state["backdropVisible"] is True
-    assert state["dialogInsideViewport"] is True
-    assert state["sidebarStable"] is True
-    assert state["mainStable"] is True
-    assert state["decorationStable"] is True
-    assert state["stableThroughoutAnimation"] is True
-    assert state["transformOnlyAnimation"] is True
-    assert state["labelsUnclipped"] is True
-    assert state["hasInternalScroll"] is True
-    assert state["lastRowReachable"] is True
-    assert state["hiddenAfterClose"] is True
-    assert state["backdropHiddenAfterClose"] is True
+    assert state["closed"] == {"expanded": "false", "inert": True, "visibility": "hidden"}
+    opened = state["open"]
+    assert opened["expanded"] == "true" and opened["inert"] is False
+    assert (opened["position"] == "absolute") is floats
+    assert opened["stable"] is True
+    assert opened["rowCount"] == 14 and opened["rowsComplete"] is True
+    assert opened["lastActionReachable"] is True
+    assert opened["insideWindow"] is True and opened["pageOverflowsX"] is False
+    # The page already has one lit button (new character), so saving here stays unlit.
+    assert opened["litPrimaries"] == 0
+    assert state["after"] == {"stable": True, "inert": True, "visibility": "hidden"}
 
 
 @pytest.mark.frontend
-def test_master_profile_dialog_traps_tab_focus_without_interfering_with_common_modal(
+def test_master_profile_keyboard_path_and_focus(
     mock_page: Page,
     running_server: str,
 ):
     _open_character_card_manager(mock_page, running_server)
+    active = "() => document.activeElement?.id || document.activeElement?.name || document.activeElement?.tagName"
+    inside = "() => Boolean(document.activeElement?.closest('#master-profile-content'))"
+    mock_page.evaluate("() => renderMasterForm({ '档案名': 'Master', '昵称': 'Yuki' })")
 
-    initial_state = mock_page.evaluate(
-        """
-        () => {
-            renderMasterForm({ '档案名': 'Master', '昵称': 'Yuki' });
-
-            const trigger = document.getElementById('master-profile-header');
-            const content = document.getElementById('master-profile-content');
-            trigger.focus();
-            trigger.click();
-            window.__masterProfileTestFocusables = () => Array.from(content.querySelectorAll([
-                    'a[href]',
-                    'button:not([disabled])',
-                    'input:not([disabled]):not([type="hidden"])',
-                    'select:not([disabled])',
-                    'textarea:not([disabled])',
-                    '[contenteditable="true"]',
-                    '[tabindex]:not([tabindex="-1"])'
-                ].join(','))).filter(element => (
-                    !element.hidden
-                    && element.getAttribute('aria-hidden') !== 'true'
-                    && element.getClientRects().length > 0
-                ));
-            return {
-                contentOpen: content.classList.contains('open'),
-                focusableCount: window.__masterProfileTestFocusables().length,
-            };
-        }
-        """
-    )
-    mock_page.wait_for_timeout(40)
-
-    assert initial_state["contentOpen"] is True
-    assert initial_state["focusableCount"] > 1
-    assert mock_page.evaluate(
-        "() => document.activeElement === window.__masterProfileTestFocusables()[0]"
-    )
-
-    mock_page.evaluate("() => window.__masterProfileTestFocusables().at(-1).focus()")
+    mock_page.locator("#master-profile-header").focus()
     mock_page.keyboard.press("Tab")
-    assert mock_page.evaluate(
-        "() => document.activeElement === window.__masterProfileTestFocusables()[0]"
-    )
+    assert mock_page.evaluate(inside) is False
+    assert mock_page.evaluate(active) != "master-profile-rename"
 
-    mock_page.keyboard.press("Shift+Tab")
-    assert mock_page.evaluate(
-        "() => document.activeElement === window.__masterProfileTestFocusables().at(-1)"
-    )
+    mock_page.locator("#master-profile-header").focus()
+    mock_page.keyboard.press("Enter")
+    mock_page.wait_for_timeout(500)
+    assert mock_page.evaluate(active) == "master-profile-header"
+    mock_page.keyboard.press("Tab")
+    assert mock_page.evaluate(active) == "master-profile-rename"
+    mock_page.keyboard.press("Tab")
+    assert mock_page.evaluate(active) == "master-avatar"
 
+    # A prompt opened from inside keeps the focus to itself.
     mock_page.locator("#master-profile-add-actions .btn.add").click()
     common_overlay = mock_page.locator(".modal-overlay")
     common_overlay.wait_for(state="visible")
     mock_page.wait_for_timeout(120)
-    assert mock_page.evaluate(
-        "() => Boolean(document.activeElement?.closest('.modal-overlay'))"
-    )
-
-    mock_page.keyboard.press("Tab")
-    assert mock_page.evaluate(
-        """
-        () => Boolean(document.activeElement?.closest('.modal-overlay'))
-            && !document.activeElement?.closest('#master-profile-content')
-        """
-    )
-
+    assert mock_page.evaluate("() => Boolean(document.activeElement?.closest('.modal-overlay'))")
     common_overlay.locator(".modal-btn-secondary").click()
     common_overlay.wait_for(state="detached")
-    mock_page.locator(".master-profile-dialog-close").click()
-    assert mock_page.evaluate(
-        "() => document.activeElement === document.getElementById('master-profile-header')"
-    )
 
-    mock_page.keyboard.press("Tab")
-    assert mock_page.evaluate(
-        """
-        () => document.activeElement !== document.getElementById('master-profile-header')
-            && !document.activeElement?.closest('#master-profile-content')
-        """
-    )
+    # Folding it while the focus is inside hands the focus back to the header.
+    mock_page.locator("#master-form textarea[name='昵称']").focus()
+    mock_page.evaluate("() => toggleMasterSection()")
+    assert mock_page.evaluate(active) == "master-profile-header"
 
-    mock_page.evaluate("() => { delete window.__masterProfileTestFocusables; }")
+
+@pytest.mark.frontend
+def test_master_profile_sheet_closes_on_escape_and_outside_press_but_the_sidebar_stays_open(
+    mock_page: Page,
+    running_server: str,
+):
+    _open_character_card_manager(mock_page, running_server)
+    expanded = "() => document.getElementById('master-profile-header').getAttribute('aria-expanded')"
+
+    mock_page.set_viewport_size({"width": 720, "height": 560})
+    mock_page.locator("#master-profile-header").click()
+    mock_page.wait_for_timeout(500)
+    mock_page.keyboard.press("Escape")
+    assert mock_page.evaluate(expanded) == "false"
+    mock_page.locator("#master-profile-header").click()
+    mock_page.wait_for_timeout(500)
+    mock_page.mouse.click(360, 545)
+    assert mock_page.evaluate(expanded) == "false"
+
+    mock_page.set_viewport_size({"width": 1240, "height": 940})
+    mock_page.locator("#master-profile-header").click()
+    mock_page.wait_for_timeout(500)
+    mock_page.keyboard.press("Escape")
+    mock_page.mouse.click(1100, 900)
+    assert mock_page.evaluate(expanded) == "true"
 
 
 @pytest.mark.frontend

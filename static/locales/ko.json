@@ -278,10 +278,7 @@
         "tagsPreview": "태그",
         "notesPreview": "메모",
         "selectCharaToPreview": "미리 볼 캐릭터를 선택하세요.",
-        "coverBgBottom": "배경 하단 레이어",
         "characterCardCover": "캐릭터 카드 커버",
-        "coverBgTop": "배경 상단 레이어",
-        "selectCharacterForCover": "표지를 보려면 캐릭터를 선택하세요",
         "characterModelNotSet": "캐릭터 모델이 설정되지 않았습니다.",
         "selectCharacterCard": "캐릭터 카드를 선택해주세요.",
         "characterCardNotFound": "캐릭터 카드 데이터를 찾을 수 없습니다.",
@@ -3936,6 +3933,22 @@
         "apiKeySettings": "API 키",
         "masterProfile": "내 프로필(고유): 프로필 이름은 필수이며, 나머지는 선택 항목입니다.",
         "masterProfileTitle": "내 프로필",
+        "myAvatar": "내 아바타",
+        "avatarCartoonGirl": "카툰 스타일, 여자",
+        "avatarCartoonBoy": "카툰 스타일, 남자",
+        "avatarMatureGirl": "성숙한 스타일, 여성",
+        "avatarMatureBoy": "성숙한 스타일, 남성",
+        "avatarCustom": "내 이미지",
+        "avatarUpload": "내 이미지 사용",
+        "avatarRemove": "이 이미지 삭제",
+        "avatarRemoveConfirm": "이 이미지를 삭제할까요? 되돌릴 수 없습니다.",
+        "avatarCropTitle": "아바타 조정",
+        "avatarCropStage": "이미지를 끌어 얼굴을 원 안에 맞추세요. 방향키도 쓸 수 있습니다",
+        "avatarCropZoom": "이미지 크기",
+        "avatarSaveFailed": "아바타를 바꾸지 못했습니다. 다시 시도해 주세요",
+        "avatarUnreadable": "이 이미지를 열 수 없습니다. 다른 이미지를 골라 주세요",
+        "avatarTooLarge": "이미지가 너무 큽니다. 10 MB 이하의 이미지를 골라 주세요",
+        "masterProfileNoName": "아직 이름이 없습니다",
         "profileName": "프로필 이름",
         "profileNameMaxHint": "최대 60자",
         "profileNameTooLong": "프로필 이름이 너무 깁니다.",
@@ -6338,7 +6351,7 @@
         "chara_manager": {
             "step1": {
                 "title": "내 프로필",
-                "desc": "이것은 당신의 프로필입니다. 프로필 이름은 필수이며, 다른 정보는 선택 항목입니다. 이 정보는 Neko가 당신을 부르는 방식에 영향을 줍니다."
+                "desc": "이것은 당신의 프로필입니다. 열면 아바타를 바꾸고 정보를 입력할 수 있습니다. 프로필 이름은 필수이며, 다른 정보는 선택 항목입니다. 이 정보는 Neko가 당신을 부르는 방식에 영향을 줍니다."
             },
             "step2": {
                 "title": "프로필 이름 설정",

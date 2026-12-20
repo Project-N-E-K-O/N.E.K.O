@@ -1,0 +1,160 @@
+"""The user's own avatar on the character card page, against the real backend."""
+import io
+
+import pytest
+from PIL import Image
+from playwright.sync_api import Page
+
+PHOTO = "() => document.querySelector('#master-profile-photo img')?.getAttribute('src') || ''"
+CHECKED = "() => document.querySelector('input[name=master-avatar]:checked')?.value || ''"
+
+
+def _open(page: Page, server: str) -> None:
+    page.goto(f"{server}/character_card_manager")
+    page.wait_for_load_state("networkidle")
+    page.locator("#master-profile-header").click(position={"x": 8, "y": 8})
+    page.wait_for_selector("#master-avatar-picker:not([hidden])")
+
+
+def _open_unset(page: Page, server: str) -> None:
+    """The backend is shared by the whole session, so each test starts by undoing what another one chose."""
+    _open(page, server)
+    page.evaluate(
+        """async () => {
+            await saveMyAvatar('/image', { method: 'DELETE' });
+            await saveMyAvatar('', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ choice: 'default' }) });
+        }"""
+    )
+
+
+def _wait_photo(page: Page, part: str) -> None:
+    """Wait until the picture's address holds ``part``; an empty part waits for no picture at all."""
+    page.wait_for_function(
+        "part => { const url = document.querySelector('#master-profile-photo img')?.getAttribute('src') || '';"
+        " return part ? url.includes(part) : !url; }",
+        arg=part,
+    )
+
+
+def _save_profile(page: Page, **fields) -> None:
+    """Save through the page's own form, the way a user edits it."""
+    page.evaluate(
+        """async fields => {
+            const name = (await (await fetch('/api/characters')).json())['主人']?.['档案名'] || '阿澄';
+            await fetch('/api/characters/master', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ '档案名': name, ...fields }) });
+            await loadMasterProfile();
+        }""",
+        fields,
+    )
+
+
+def _picture(width: int, height: int) -> bytes:
+    """Left half red, right half blue, so the crop can be told from the pixels."""
+    image = Image.new("RGB", (width, height), (220, 30, 30))
+    image.paste((30, 30, 220), (width // 2, 0, width, height))
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
+@pytest.mark.frontend
+def test_default_follows_the_gender_field_and_a_choice_survives_reload_and_profile_saves(
+    mock_page: Page,
+    running_server: str,
+):
+    _open_unset(mock_page, running_server)
+    _save_profile(mock_page, 性别="女")
+    _wait_photo(mock_page, "/cartoon-girl.webp")
+    assert mock_page.evaluate(CHECKED) == "cartoon-girl"
+    _save_profile(mock_page, 性别="不想说")
+    _wait_photo(mock_page, "")
+    assert mock_page.evaluate(CHECKED) == ""
+    assert mock_page.locator("#master-profile-photo svg[data-nk-icon='user']").count() == 1
+
+    mock_page.locator("input[value=mature-boy]").check()
+    _wait_photo(mock_page, "/mature-boy.webp")
+    # Keyboard: the presets are one radio group.
+    mock_page.locator("input[value=mature-boy]").focus()
+    mock_page.keyboard.press("ArrowLeft")
+    _wait_photo(mock_page, "/mature-girl.webp")
+    assert mock_page.evaluate("() => document.activeElement.value") == "mature-girl"
+
+    _save_profile(mock_page, 性别="男", 喜欢的事="爬山")
+    _open(mock_page, running_server)
+    _wait_photo(mock_page, "/mature-girl.webp")
+    assert mock_page.evaluate(CHECKED) == "mature-girl"
+    card = mock_page.evaluate("async () => (await (await fetch('/api/characters')).json())['主人']")
+    assert card["喜欢的事"] == "爬山"
+    assert not any("avatar" in key.lower() for key in card)
+
+
+@pytest.mark.frontend
+def test_upload_is_cropped_kept_and_removable(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    with mock_page.expect_file_chooser() as chooser:
+        mock_page.locator(".master-avatar-upload").click()
+    chooser.value.set_files({"name": "me.png", "mimeType": "image/png", "buffer": _picture(800, 400)})
+
+    stage = mock_page.locator(".avatar-cropper-stage")
+    stage.wait_for(state="visible")
+    box = stage.bounding_box()
+    # Drag far past the right edge: the picture stops where the frame would show a gap.
+    mock_page.mouse.move(box["x"] + 120, box["y"] + 120)
+    mock_page.mouse.down()
+    mock_page.mouse.move(box["x"] - 900, box["y"] + 120, steps=4)
+    mock_page.mouse.up()
+    mock_page.locator(".avatar-cropper .nk-btn--primary").click()
+    _wait_photo(mock_page, "/avatar/image")
+    assert mock_page.evaluate(CHECKED) == "custom"
+
+    body = mock_page.request.get(running_server + mock_page.evaluate(PHOTO)).body()
+    saved = Image.open(io.BytesIO(body)).convert("RGB")
+    assert saved.size == (320, 320)
+    for x in (4, 160, 315):
+        red, _, blue = saved.getpixel((x, 160))
+        assert blue > 180 and red < 80, (x, red, blue)
+
+    # Trying a preset keeps the picture around; removing it asks first and falls back.
+    mock_page.locator("input[value=cartoon-boy]").check()
+    _wait_photo(mock_page, "/cartoon-boy.webp")
+    mock_page.locator("input[value=custom]").check()
+    _wait_photo(mock_page, "/avatar/image")
+    mock_page.locator(".master-avatar-remove").click()
+    mock_page.locator(".modal-overlay .modal-btn-danger").click()
+    mock_page.wait_for_function("() => !document.querySelector('input[value=custom]')")
+    assert not mock_page.evaluate(PHOTO).startswith("/api/")
+
+
+@pytest.mark.frontend
+def test_cancel_unreadable_and_failed_saves_keep_the_current_avatar(mock_page: Page, running_server: str):
+    _open_unset(mock_page, running_server)
+    mock_page.locator("input[value=mature-boy]").check()
+    _wait_photo(mock_page, "/mature-boy.webp")
+
+    def choose(payload: bytes) -> None:
+        with mock_page.expect_file_chooser() as chooser:
+            mock_page.locator(".master-avatar-upload").click()
+        chooser.value.set_files({"name": "me.png", "mimeType": "image/png", "buffer": payload})
+
+    choose(_picture(300, 500))
+    mock_page.locator(".avatar-cropper-stage").wait_for(state="visible")
+    mock_page.keyboard.press("Escape")
+    mock_page.locator(".avatar-cropper-stage").wait_for(state="detached")
+    assert mock_page.evaluate("() => document.activeElement.className") == "master-avatar-upload"
+
+    choose(b"not a picture")
+    alert = mock_page.locator(".modal-overlay")
+    alert.wait_for(state="visible")
+    assert mock_page.locator(".avatar-cropper-stage").count() == 0
+    alert.locator(".modal-btn-primary").click()
+    alert.wait_for(state="detached")
+
+    # A refused save puts the mark back on the avatar that is really in use.
+    mock_page.route("**/api/characters/master/avatar", lambda route: route.fulfill(status=503, json={"success": False})
+                    if route.request.method == "PUT" else route.continue_())
+    mock_page.locator("input[value=cartoon-girl]").click()
+    mock_page.locator(".modal-overlay").wait_for(state="visible")
+    assert mock_page.evaluate(CHECKED) == "mature-boy"
+    assert mock_page.evaluate(PHOTO).endswith("/mature-boy.webp")
