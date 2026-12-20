@@ -173,6 +173,7 @@ async def test_registration_to_original_window_confirmation_and_host_dispatch(mo
     async def deliver(call, metadata):
         assert metadata["source"] == "plugin:notes"
         assert call.provider_meta["live_confirmation"] == ("service", "registration")
+        assert call.provider_meta["live_role"] == host.lanlan_name
         return ToolResult(call.call_id, call.name, "saved")
 
     plugin = AsyncMock(side_effect=deliver)

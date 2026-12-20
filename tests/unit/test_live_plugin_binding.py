@@ -1,6 +1,7 @@
 """The confirmed callback must never fall back to ordinary name-only dispatch."""
 
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,36 +18,43 @@ from tests.unit.test_tool_observability import _asgi_client, _Session
 from utils import tool_registration_credential
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("case", [
-    "ok", "host_restart", "registration", "plugin_restart", "old_service", "normal_replay",
-    "wrong_card", "legacy_registration",
-])
-async def test_live_confirmed_dispatch_checks_both_ends(monkeypatch, case):
+@asynccontextmanager
+async def _services(monkeypatch, managers, *, old_service=False):
     main, service = FastAPI(), FastAPI()
     main.include_router(tool_router.router)
-    if case == "old_service":
+    if old_service:
         # This service understands only the original name-based callback.
         service.post("/api/llm-tools/callback/{plugin_id}/{tool_name}")(llm_tools.llm_tool_callback)
     else:
         service.include_router(llm_tools.router)
-    manager = _Session()
-    manager.session = SimpleNamespace(_is_openai_live=True, supports_live_plugin_proposals=True)
-    monkeypatch.setattr(tool_router, "get_session_manager", lambda: {"Demo": manager})
+    for manager in managers.values():
+        manager.session = SimpleNamespace(_is_openai_live=True, supports_live_plugin_proposals=True)
+    monkeypatch.setattr(tool_router, "get_session_manager", lambda: managers)
     monkeypatch.setattr(tool_router, "_remote_tool_ledger", {})
     monkeypatch.setattr(tool_registration_credential, "_token", "test-token")
     monkeypatch.setattr(registry, "_tool_host_instance", registry._ToolHostInstance("host-A", 123, 1.0))
     monkeypatch.setattr(registry, "_plugin_tools", defaultdict(dict))
     monkeypatch.setattr(registry, "_resolve_tool_permission_summary", lambda *_: ([], "safe"))
     original = SimpleNamespace(trigger=AsyncMock(return_value="ok"))
-    replacement = SimpleNamespace(trigger=AsyncMock(return_value="wrong"))
     monkeypatch.setattr(state, "plugin_hosts", {"demo": original})
     async with _asgi_client(main) as central, _asgi_client(service) as plugin:
         monkeypatch.setattr(registry, "_get_http_client", lambda: central)
         monkeypatch.setattr(tool_router, "_get_http_client", lambda: plugin)
+        yield original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "ok", "host_restart", "registration", "plugin_restart", "old_service", "normal_replay",
+    "wrong_card", "legacy_registration",
+])
+async def test_live_confirmed_dispatch_checks_both_ends(monkeypatch, case):
+    manager = _Session()
+    replacement = SimpleNamespace(trigger=AsyncMock(return_value="wrong"))
+    async with _services(monkeypatch, {"Demo": manager}, old_service=case == "old_service") as original:
         await registry.register_remote_tool(
             plugin_id="demo", name="save", description="test", parameters={},
-            timeout_seconds=1, registration_id="original",
+            timeout_seconds=1, registration_id="original", live_handler_id="handler",
         )
         registered = manager.tool_registry.get("save")
         assert live_plugin._eligible(registered)
@@ -57,6 +65,7 @@ async def test_live_confirmed_dispatch_checks_both_ends(monkeypatch, case):
             result = await rebuilt.tool_registry.execute(call)
         else:
             call.provider_meta["live_confirmation"] = ("host-A", "original")
+            call.provider_meta["live_role"] = "Demo"
             if case == "registration":
                 registry._plugin_tools["demo"]["save"]["registration_id"] = "different"
             elif case == "host_restart":
@@ -72,8 +81,168 @@ async def test_live_confirmed_dispatch_checks_both_ends(monkeypatch, case):
         if case in ("ok", "normal_replay"):
             assert not result.is_error
             original.trigger.assert_awaited_once()
-            assert original.trigger.await_args.args[1] == {"title": "blue"}
+            expected = {"title": "blue"}
+            if case == "ok":
+                expected["_ctx"] = {"_live_handler_id": "handler"}
+            assert original.trigger.await_args.args[1] == expected
         else:
             assert result.is_error
             original.trigger.assert_not_called()
         replacement.trigger.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("global_first", [False, True])
+async def test_live_confirmations_for_two_roles(monkeypatch, global_first):
+    managers = {role: _Session(role) for role in ("A", "B")}
+    async with _services(monkeypatch, managers) as host:
+        async def register(role, registration, timeout):
+            await registry.register_remote_tool(
+                plugin_id="demo", name="save", description="test", parameters={},
+                timeout_seconds=timeout, registration_id=registration, role=role,
+                live_handler_id="handler",
+            )
+
+        async def confirm(role, tool, expected_timeout=None):
+            registration = tool.metadata["registration_id"]
+            call = ToolCall(
+                name="save", call_id="test", arguments={"title": role},
+                provider_meta={"live_confirmation": ("host-A", registration), "live_role": role},
+            )
+            host.trigger.reset_mock()
+            result = await tool_router._remote_dispatch(call, tool.metadata)
+            if expected_timeout is None:
+                assert result.is_error
+                host.trigger.assert_not_called()
+            else:
+                assert not result.is_error, result.error_message
+                host.trigger.assert_awaited_once()
+                assert host.trigger.await_args.args[2] == expected_timeout
+
+        await register(None if global_first else "A", "first", 10)
+        first = managers["A"].tool_registry.get("save")
+        await register("B", "second", 20)
+        second = managers["B"].tool_registry.get("save")
+        await confirm("A", first, 10)
+        await confirm("B", second, 20)
+        await confirm("B", first)  # A global definition may have been shadowed in B.
+
+        await register("B", "replacement", 30)
+        replacement = managers["B"].tool_registry.get("save")
+        await confirm("B", second)
+        await confirm("B", replacement, 30)
+        await confirm("A", first, 10)
+        await registry.unregister_remote_tool(
+            plugin_id="demo", name="save", role="B", expected_registration_id="replacement",
+        )
+        await confirm("B", replacement)
+        await confirm("B", first)  # Removing B must not resurrect the original definition.
+        await confirm("A", first, 10)
+
+        await register(None, "global", 40)
+        await confirm("A", first)
+        current = managers["B"].tool_registry.get("save")
+        await confirm("B", current, 40)
+        await registry.clear_plugin_tools("demo", role="A")
+        await confirm("A", current)
+        await confirm("B", current, 40)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["same", "replace_in_queue", "replace_entry", "lost_reply", "old_sdk"])
+async def test_live_binding_at_plugin_execution(monkeypatch, case):
+    import logging
+
+    from plugin.core.entry_executor import EntryExecutor, execute_entry_command
+    from plugin.core.host import _collect_entry_tables
+    from plugin.sdk.plugin import NekoPluginBase, neko_plugin
+    from tests.unit.test_plugin_llm_tool_sdk import _make_plugin_ctx
+
+    calls = []
+
+    @neko_plugin
+    class Demo(NekoPluginBase):
+        pass
+
+    ctx = _make_plugin_ctx()
+    plugin = Demo(ctx)
+
+    def install(label):
+        async def save(**kwargs):
+            calls.append((label, kwargs))
+            return "ok"
+
+        plugin.register_llm_tool(name="save", description="test", handler=save, parameters={})
+        while not ctx.message_queue.empty():
+            msg = ctx.message_queue.get_nowait()
+            if msg.get("type") == "LLM_TOOL_REGISTER":
+                return msg
+        pytest.fail("Missing SDK registration")
+
+    message = install("original")
+    if case == "old_sdk":
+        message.pop("live_handler_id", None)
+    fields = registry.parse_register_request(message)
+    manager = _Session()
+    entries, metadata, events = _collect_entry_tables(plugin)
+
+    def refresh():
+        for table, current in zip((entries, metadata, events), _collect_entry_tables(plugin)):
+            table.clear()
+            table.update(current)
+
+    executor = EntryExecutor(
+        plugin_id=plugin.plugin_id, context=ctx, instance=plugin, entries=entries,
+        metadata=metadata, events=events, default_timeout=5.0, refresh=refresh,
+        should_persist=lambda _: False, persist=None, logger=logging.getLogger(__name__),
+    )
+
+    async def trigger(entry_id, arguments, timeout):
+        if case == "replace_in_queue":
+            # The host accepted the old call, but the child has not selected a handler yet.
+            assert plugin.unregister_llm_tool("save")
+            install("replacement")
+        elif case == "replace_entry":
+            async def other(**kwargs):
+                calls.append(("replacement", kwargs))
+
+            assert plugin.unregister_dynamic_entry(entry_id)
+            plugin.register_dynamic_entry(entry_id, handler=other)
+        reply = await execute_entry_command(executor, {
+            "type": "TRIGGER", "req_id": "one", "entry_id": entry_id,
+            "args": arguments, "timeout": timeout,
+        })
+        if not reply["success"]:
+            raise RuntimeError(reply["error"]["message"])
+        return reply["data"]
+
+    async with _services(monkeypatch, {"Demo": manager}) as host:
+        host.trigger.side_effect = trigger
+        if case == "lost_reply":
+            post = registry._post_register
+
+            async def lose_reply(*args, **kwargs):
+                await post(*args, **kwargs)
+                raise registry.RemoteToolError("reply lost", code="timeout")
+
+            monkeypatch.setattr(registry, "_post_register", lose_reply)
+            monkeypatch.setattr(registry, "_remove_registration", AsyncMock(return_value=False))
+            with pytest.raises(registry.RemoteToolError, match="reply lost"):
+                await registry.register_remote_tool(plugin_id="demo", **fields)
+        else:
+            await registry.register_remote_tool(plugin_id="demo", **fields)
+
+        tool = manager.tool_registry.get("save")
+        call = ToolCall(name="save", call_id="one", arguments={"title": "blue"})
+        if case == "old_sdk":
+            assert not live_plugin._eligible(tool)
+        else:
+            call.provider_meta.update(live_role="Demo", live_confirmation=live_plugin._binding(tool))
+        result = await manager.tool_registry.execute(call)
+        if case in ("replace_in_queue", "replace_entry"):
+            assert calls == []
+            assert result.is_error
+            assert "Tool registration changed" in str(result.output)
+        else:
+            assert not result.is_error, result.error_message
+            assert calls == [("original", {"title": "blue"})]

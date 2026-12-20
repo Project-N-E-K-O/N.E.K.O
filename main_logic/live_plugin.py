@@ -160,6 +160,7 @@ def bind_live_plugin(host, session):
                 or not controller.current(host) or action_confirm.is_remote_backend_deployment()):
             return None
         revision, generation = owner.input_revision, owner.reload_generation
+        role = host.lanlan_name
         connection = session.ws
         registry = host.tool_registry
         tools = [tool for tool in registry.all() if _eligible(tool)]
@@ -172,7 +173,7 @@ def bind_live_plugin(host, session):
                     current() and enabled() and controller.current(host)
                     and host.session is session and session.ws is connection
                     and host._user_turn_serial == serial
-                    and host.tool_registry is registry and owner.current()
+                    and host.lanlan_name == role and host.tool_registry is registry and owner.current()
                     and owner.input_revision == revision and owner.reload_generation == generation
                 )
 
@@ -207,7 +208,7 @@ def bind_live_plugin(host, session):
                     call = ToolCall(
                         name=tool.name, call_id=uuid4().hex, arguments=json.loads(arguments),
                         may_run=lambda name: name == tool.name and same_tool(),
-                        provider_meta={"live_confirmation": binding},
+                        provider_meta={"live_confirmation": binding, "live_role": role},
                     )
                     result = await session._execute_tool_call(call)
                     # The execution receipt belongs to the original request.

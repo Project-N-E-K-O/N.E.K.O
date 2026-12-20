@@ -41,7 +41,7 @@ from plugin.logging_config import get_logger
 from plugin.server.messaging.llm_tool_registry import (
     get_plugin_tool_timeout,
     has_plugin_tool,
-    matches_confirmed_tool,
+    confirmed_tool_binding,
     tool_host_instance_id,
 )
 
@@ -135,10 +135,12 @@ async def confirmed_llm_tool_callback(
         raise HTTPException(status_code=409, detail="Tool host changed")
     with state.acquire_plugin_hosts_read_lock():
         host = state.plugin_hosts.get(plugin_id)
-        if not matches_confirmed_tool(plugin_id, tool_name, registration, host):
+        role = body.get("live_role")
+        binding = confirmed_tool_binding(plugin_id, tool_name, role, registration, host)
+        if binding is None:
             raise HTTPException(status_code=409, detail="Tool registration changed")
-    result = await _invoke_tool(plugin_id, tool_name, body, host)
-    return {**result, "host_instance_id": instance, "registration_id": registration}
+    result = await _invoke_tool(plugin_id, tool_name, body, host, binding=binding)
+    return {**result, "host_instance_id": instance, "registration_id": registration, "live_role": role}
 
 
 @router.post("/callback/{plugin_id}/{tool_name}")
@@ -167,7 +169,7 @@ async def llm_tool_callback(
     return await _invoke_tool(plugin_id, tool_name, body)
 
 
-async def _invoke_tool(plugin_id, tool_name, body, host_obj=None):
+async def _invoke_tool(plugin_id, tool_name, body, host_obj=None, *, binding=None):
     arguments = body.get("arguments")
     if not isinstance(arguments, dict):
         # Defensive: the LLM might emit an empty arguments object as a
@@ -239,7 +241,12 @@ async def _invoke_tool(plugin_id, tool_name, body, host_obj=None):
     # produces a clean error JSON before main_server's HTTP timeout
     # fires (the await on ``trigger`` raises ``TimeoutError`` which we
     # convert into ``is_error: True`` below).
-    registered_timeout = get_plugin_tool_timeout(plugin_id, tool_name)
+    if binding is None:
+        registered_timeout = get_plugin_tool_timeout(plugin_id, tool_name)
+    else:
+        registered_timeout, handler_id = binding
+        # Reserved host context is removed by the executor before argument validation.
+        arguments = {**arguments, "_ctx": {**arguments.get("_ctx", {}), "_live_handler_id": handler_id}}
     timeout_seconds = (
         float(registered_timeout)
         if registered_timeout is not None and registered_timeout > 0

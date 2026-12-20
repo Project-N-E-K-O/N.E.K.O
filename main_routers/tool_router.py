@@ -518,16 +518,18 @@ async def _remote_dispatch(call: ToolCall, metadata: Dict[str, Any]) -> ToolResu
     confirmed = "live_confirmation" in call.provider_meta
     if confirmed:
         binding = (metadata.get("host_instance_id"), metadata.get("registration_id"))
+        role = call.provider_meta.get("live_role")
         route = urlparse(callback_url)
         expected = f"/api/llm-tools/callback/{source.removeprefix('plugin:')}/{call.name}"
         if (not metadata.get("live_confirmation") or not all(binding)
                 or call.provider_meta["live_confirmation"] != binding
+                or not isinstance(role, str) or not role or metadata.get("role") not in (None, role)
                 or route.path != expected or route.params or route.query or route.fragment):
             return ToolResult(call.call_id, call.name, {"error": "registration changed"}, is_error=True)
         # A legacy callback would silently ignore the identity fields. Its
         # route does not match this path. Never retry on the ordinary URL.
         callback_url += "/confirmed"
-        payload.update(host_instance_id=binding[0], registration_id=binding[1])
+        payload.update(host_instance_id=binding[0], registration_id=binding[1], live_role=role)
     try:
         client = _get_http_client()
         resp = await client.post(callback_url, json=payload, timeout=timeout)
@@ -562,7 +564,9 @@ async def _remote_dispatch(call: ToolCall, metadata: Dict[str, Any]) -> ToolResu
         body = {"output": resp.text}
     if not isinstance(body, dict):
         body = {"output": body}
-    if confirmed and (body.pop("host_instance_id", None), body.pop("registration_id", None)) != binding:
+    if confirmed and (
+        body.pop("host_instance_id", None), body.pop("registration_id", None), body.pop("live_role", None)
+    ) != (*binding, role):
         return ToolResult(call.call_id, call.name, {"error": "unconfirmed tool result"}, is_error=True)
     if not looks_like_tool_envelope(body):
         # Ordinary business dictionary. Former body.get("output", body) passed unchanged;
