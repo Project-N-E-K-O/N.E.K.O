@@ -191,6 +191,18 @@ def test_packaged_ready_uses_the_venv_with_the_shared_runtime_env(monkeypatch, t
     assert "UV_CACHE_DIR" not in env
 
 
+def test_the_packaged_tools_do_not_run_on_the_users_data_root(monkeypatch, tmp_path):
+    """Or a plugin test that loads the config manager would move the user's old memory here."""
+    from utils.config_manager import ConfigManager
+
+    env = tools._packaged_cli_env(_resources(monkeypatch, tmp_path / "resources"), UV)
+    for name in ("NEKO_STORAGE_SELECTED_ROOT", "NEKO_STORAGE_ANCHOR_ROOT"):
+        monkeypatch.setenv(name, env[name])
+    manager = ConfigManager()
+    assert str(manager.app_docs_dir) == env["NEKO_STORAGE_SELECTED_ROOT"]
+    assert not manager._runs_on_the_users_root()
+
+
 class _FakeLayer:
     """ensure_tool_runtime() and run_cli() of a packaged build."""
 

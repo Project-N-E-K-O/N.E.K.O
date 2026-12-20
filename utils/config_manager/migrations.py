@@ -1730,7 +1730,24 @@ class MigrationsMixin:
         This method should be called after ``migrate_config_files`` /
         ``migrate_memory_files``, when ``characters.json`` is in place. Any failure is
         only logged, never raised — startup must not be blocked.
+
+        Only the user's own data root may take the memory over: the originals are
+        deleted, and those of a user who keeps the data in Documents are live.
         """  # noqa: DOCSTRING_CJK
+        try:
+            if not self._runs_on_the_users_root():
+                self._log(
+                    "[ConfigManager] migrate_legacy_documents_memory: "
+                    "当前数据目录不是本机 N.E.K.O 使用的那个，跳过本次软迁移"
+                )
+                return
+        except Exception as exc:
+            self._log(
+                f"[ConfigManager] migrate_legacy_documents_memory: "
+                f"无法确认当前数据目录的归属，跳过本次软迁移: {type(exc).__name__}"
+            )
+            return
+
         try:
             # get_legacy_app_root_candidates already excludes current app_docs_dir and deduplicates.
             legacy_roots = list(self.get_legacy_app_root_candidates() or [])

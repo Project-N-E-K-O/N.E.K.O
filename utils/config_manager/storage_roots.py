@@ -96,6 +96,7 @@ class StorageRootsMixin:
         self._verbose = '_NEKO_MAIN_SERVER_INITIALIZED' not in os.environ
         self.docs_dir = self._get_documents_directory()
         default_app_docs_dir = self.docs_dir / self.app_name
+        self._default_app_docs_dir = default_app_docs_dir
 
         # Detect CFA (Windows Controlled Folder Access / ransomware protection):
         # if the original Documents path is readable but unwritable, retain it for reading user data such as models.
@@ -553,6 +554,22 @@ class StorageRootsMixin:
             roots.append(app_root)
         return self._dedupe_paths(roots)
     
+    def _runs_on_the_users_root(self) -> bool:
+        """Whether ``app_docs_dir`` is the root this user's N.E.K.O keeps its data in.
+
+        That root comes from the storage policy at the platform's standard
+        location, or is the default one when none was chosen. The storage
+        environment variables are left out of it on purpose: they also give a
+        single process a root of its own (the packaged plugin tools, a plugin's
+        tests, a second development backend).
+        """
+        from utils.storage_policy import compute_anchor_root, load_storage_policy, paths_equal
+
+        default_root = self._default_app_docs_dir
+        policy = load_storage_policy(self, anchor_root=compute_anchor_root(self, current_root=default_root))
+        chosen_root = str(policy.get("selected_root") or "").strip() if policy else ""
+        return paths_equal(self.app_docs_dir, chosen_root or default_root)
+
     def _get_documents_directory(self):
         """Get the parent directory of the runtime data root.
 
