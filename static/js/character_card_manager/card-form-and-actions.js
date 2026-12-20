@@ -2872,6 +2872,11 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             if (form._autoCreated === temporary) form._autoCreated = null;
         }
         const savedCatgirlName = String(result.character_name || data['档案名'] || '').trim();
+        if (!isNew && result.success === true && result.delete_snapshot && !form._cardPanelClosed
+                && savedCatgirlName === originalName) {
+            const button = form.closest('.catgirl-panel-wrapper')?.querySelector('.card-panel-actions .delete-btn');
+            button?._acceptDeleteSnapshot?.(savedCatgirlName, result.delete_snapshot);
+        }
         if (savedCatgirlName && savedCatgirlName !== data['档案名']) {
             data['档案名'] = savedCatgirlName;
             if (nameInput) nameInput.value = savedCatgirlName;
@@ -3699,10 +3704,12 @@ function catgirlDeleteTargetChangedMessage() {
 
 // 删除猫娘
 // 返回值约定：成功删除返回 true；任何早退/失败/用户取消都返回 false——给调用方据此决定是否关面板
-async function workshopDeleteCatgirl(card, options = {}) {
+function workshopDeleteCatgirl(card, options) {
     // 只读用户点击的存档，跨窗口改名或同名重建时不能从最新名单按名补身份。
-    const name = card?.originalName;
-    const expected = catgirlDeleteIdentity(card?.rawData?._reserved);
+    return confirmCatgirlDeletion(card?.originalName, catgirlDeleteIdentity(card?.rawData?._reserved), options);
+}
+
+async function confirmCatgirlDeletion(name, expected, options = {}) {
     if (!name || !expected) {
         await showAlertDialog(catgirlDeleteTargetChangedMessage(), { type: 'warning' });
         return false;

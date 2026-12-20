@@ -968,16 +968,10 @@ function openCatgirlPanel(card, originEl) {
         deleteBtn.setAttribute('aria-label', deleteTitle);
         deleteBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>';
         if (window.NekoIcons) window.NekoIcons.hydrate(deleteBtn);
-        deleteBtn.onclick = async function (e) {
-            e.stopPropagation();
-            // 不再用打开面板时快照的 isCurrentChara 拦截——workshopDeleteCatgirl 内部会用权威当前角色名做判断，
-            // 这样跨窗口切换、用户取消、后端拒绝等情况都会被正确处理，且只有真正删除成功后才关面板，避免提前关掉丢未保存改动
-            const deleted = await workshopDeleteCatgirl(card);
-            if (deleted) {
-                closeCatgirlPanel();
-            }
-        };
-        if (card.originalName) actions.appendChild(deleteBtn);
+        if (card.originalName) {
+            bindCatgirlPanelDelete(deleteBtn, name, rawData);
+            actions.appendChild(deleteBtn);
+        }
 
         leftSection.appendChild(actions);
     }
@@ -1265,6 +1259,23 @@ function openNewCatgirlPanel() {
 }
 window.openNewCatgirlPanel = openNewCatgirlPanel;
 
+function bindCatgirlPanelDelete(button, name, rawData) {
+    let expected = catgirlDeleteIdentity(rawData?._reserved);
+    button._acceptDeleteSnapshot = (savedName, snapshot) => {
+        // 同名甚至同 ID 都可能是另一份存档。只沿本次写入回执给出的版本链前进。
+        if (savedName !== name || !expected?.expected_character_id
+                || snapshot?.previous_revision !== expected.expected_character_revision) return;
+        const next = catgirlDeleteIdentity(snapshot);
+        if (next?.expected_character_id === expected.expected_character_id) expected = next;
+    };
+    button.onclick = async function (e) {
+        e.stopPropagation();
+        // 已打开的确认框仍持有点击时的身份对象，保存回执只影响下一次点击。
+        const deleted = await confirmCatgirlDeletion(name, expected);
+        if (deleted && button.isConnected) closeCatgirlPanel();
+    };
+}
+
 function buildCreatedCatgirlPanelActions(name, rawData) {
     const actions = document.createElement('div');
     actions.className = 'card-panel-actions';
@@ -1297,13 +1308,7 @@ function buildCreatedCatgirlPanelActions(name, rawData) {
     deleteBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>'
         + '<span data-i18n="character.deleteCard">' + (window.t ? window.t('character.deleteCard') : '删除') + '</span>';
     if (window.NekoIcons) window.NekoIcons.hydrate(deleteBtn);
-    deleteBtn.onclick = async function (e) {
-        e.stopPropagation();
-        const deleted = await workshopDeleteCatgirl({ originalName: name, rawData });
-        if (deleted) {
-            closeCatgirlPanel();
-        }
-    };
+    bindCatgirlPanelDelete(deleteBtn, name, rawData);
     actions.appendChild(deleteBtn);
 
     return actions;

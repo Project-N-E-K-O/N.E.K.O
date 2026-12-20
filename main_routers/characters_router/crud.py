@@ -2784,8 +2784,21 @@ async def _update_catgirl(name: str, request: Request, *, expected: str | None =
 
         # Another window may own the creation receipt. Even an identical PUT
         # adopts this profile, and runtime refresh can fail after persistence.
-        retain_profile(characters['猫娘'][name])
+        saved_role = characters['猫娘'][name]
+        retain_profile(saved_role)
         await _config_manager.asave_characters(characters)
+
+        # The still-open panel can advance only its own selection. A later
+        # roster fetch by name might already refer to a different legacy card.
+        delete_snapshot = None
+        if get_character_uid(saved_role) is None and get_character_uid(previous_catgirl_data) is None:
+            local_id = normalize_character_id(get_reserved(saved_role, "character_id"))
+            if local_id and local_id == normalize_character_id(get_reserved(previous_catgirl_data, "character_id")):
+                delete_snapshot = {
+                    "character_id": local_id,
+                    "previous_revision": _legacy_card_revision(previous_catgirl_data),
+                    "delete_revision": _legacy_card_revision(saved_role),
+                }
 
         new_voice_id = read_legacy_voice_id(get_reserved(characters['猫娘'][name], 'voice_id', default='', legacy_keys=('voice_id',)))
         voice_id_changed = voice_id_in_payload and old_voice_id != new_voice_id
@@ -2858,6 +2871,7 @@ async def _update_catgirl(name: str, request: Request, *, expected: str | None =
     return {
         "success": True,
         **context_refresh_result,
+        **({"delete_snapshot": delete_snapshot} if delete_snapshot else {}),
         "voice_id_changed": voice_id_changed,
         "session_restarted": session_ended,
         "ignored_reserved_fields": ignored_reserved_fields,

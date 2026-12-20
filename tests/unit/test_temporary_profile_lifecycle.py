@@ -226,6 +226,43 @@ async def test_failed_numeric_preflight_can_retry_only_until_a_confirmed_delete(
         assert delete.await_count == 2
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_only_a_saved_legacy_role_refreshes_the_delete_confirmation(lifecycle, legacy):
+    app, manager, _, delete = lifecycle
+    async with client(app) as editor:
+        await create(editor, "A", temporary=False)
+        if legacy:
+            registry = await manager.aload_characters()
+            registry["猫娘"]["A"]["_reserved"].pop("character_uid")
+            await manager.asave_characters(registry)
+
+        async def selected():
+            response = await editor.get("/api/characters", params={"language": "zh-CN"})
+            return response.json()["猫娘"]["A"]["_reserved"]
+
+        before = await selected()
+        response = await editor.put(BASE + "/A", json={"昵称": "Edited"})
+        assert response.status_code == 200
+        if not legacy:
+            assert "delete_snapshot" not in response.json()
+            return
+        after = await selected()
+        snapshot = response.json()["delete_snapshot"]
+        assert snapshot == {
+            "character_id": before["character_id"],
+            "previous_revision": before["delete_revision"],
+            "delete_revision": after["delete_revision"],
+        }
+        assert snapshot["previous_revision"] != snapshot["delete_revision"]
+        body = {"name": "A", "purpose": "confirmed", "expected_character_id": snapshot["character_id"]}
+        stale = await editor.post(DELETE, json={**body, "expected_character_revision": before["delete_revision"]})
+        assert stale.status_code == 409
+        delete.assert_not_awaited()
+        fresh = await editor.post(DELETE, json={**body, "expected_character_revision": snapshot["delete_revision"]})
+        assert fresh.status_code == 200
+        delete.assert_awaited_once()
+
+
 async def test_committed_cancellation_cannot_rearm_placeholder_cleanup(lifecycle):
     app, _, _, delete = lifecycle
 

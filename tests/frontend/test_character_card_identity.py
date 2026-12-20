@@ -49,12 +49,17 @@ def _mount_cards(page, *, profiles=None, files=(), conflict=False, creations=())
         elif request.method == "DELETE" or path == "/api/characters/catgirl/delete":
             pytest.fail("the card manager must never use a name-only deletion endpoint")
         elif request.method == "POST" and path == CHECKED_DELETE:
-            writes.append((request.method, path, request.post_data_json))
-            if conflict:
+            body = request.post_data_json
+            writes.append((request.method, path, body))
+            selected = roster["猫娘"].get(body["name"], {}).get("_reserved", {})
+            stale_revision = "expected_character_id" in body and (
+                body["expected_character_id"] != selected.get("character_id")
+                or body.get("expected_character_revision") != selected.get("delete_revision")
+            )
+            if conflict or stale_revision:
                 route.fulfill(status=409, json={"error_code": "character_delete_target_changed"})
             else:
-                name = request.post_data_json["name"]
-                roster["猫娘"].pop(name, None)
+                roster["猫娘"].pop(body["name"], None)
                 route.fulfill(json={"success": True})
         else:
             return False
@@ -158,6 +163,94 @@ def test_delete_uses_identity_seen_before_confirmation(page: Page, view, name, r
     notice.locator(".nk-btn--primary").click()
     expect(origin.locator(".delete-btn")).to_be_enabled()
     assert writes == [("POST", CHECKED_DELETE, {"name": name, "purpose": "confirmed", **expected})]
+
+
+@pytest.mark.parametrize(
+    "scenario,revision",
+    [
+        ("saved", "b"),
+        ("rebuilt", "b"),
+        ("different_id", "a"),
+        ("different_previous_revision", "a"),
+        ("unconfirmed", "a"),
+        ("confirm_pending", "a"),
+        ("reopened", "a"),
+    ],
+)
+def test_legacy_panel_delete_advances_only_on_its_own_save(page: Page, scenario, revision):
+    identity = "character_" + "1" * 32
+    profile = {"档案名": "Archive", "性格": "before",
+               "_reserved": {"character_id": identity, "delete_revision": "a" * 64}}
+    writes = _mount_cards(page, profiles={"Archive": profile})
+
+    def save(route):
+        assert route.request.method == "PUT"
+        assert route.request.post_data_json["性格"] == "after"
+        snapshot = {"character_id": identity, "previous_revision": "a" * 64, "delete_revision": "b" * 64}
+        if scenario == "different_id":
+            snapshot["character_id"] = "character_" + "2" * 32
+        if scenario == "different_previous_revision":
+            snapshot["previous_revision"] = "c" * 64
+        # A newer roster read is never authority for a deletion from the old panel.
+        profile["性格"] = "after"
+        profile["_reserved"]["delete_revision"] = "b" * 64
+        route.fulfill(json={"success": scenario != "unconfirmed", "delete_snapshot": snapshot})
+
+    page.route("**/api/characters/catgirl/Archive", save)
+    card = page.locator(".chara-card-item").filter(has_text="Archive").locator(".card-name")
+    if scenario == "rebuilt":
+        page.evaluate("""async () => {
+            openNewCatgirlPanel();
+            await rebuildSavedCatgirlPanel(document.querySelector('#catgirl-panel-wrapper form'), 'Archive');
+        }""")
+    else:
+        card.click()
+    panel = page.locator("#catgirl-panel-wrapper")
+    delete = panel.locator(".card-panel-actions .delete-btn")
+    form = panel.locator("form").element_handle()
+    delayed = scenario in {"confirm_pending", "reopened"}
+    if delayed:
+        page.evaluate("""() => {
+            const send = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await send(...args);
+                if (args[0] === '/api/characters/catgirl/Archive' && args[1]?.method === 'PUT'
+                        && !window.finishProfileSave) {
+                    await new Promise(resolve => { window.finishProfileSave = resolve; });
+                }
+                return response;
+            };
+        }""")
+    panel.locator('textarea[name="性格"]').fill("after")
+    panel.locator("#save-button").click()
+    if delayed:
+        page.wait_for_function("() => !!window.finishProfileSave")
+        if scenario == "confirm_pending":
+            delete.click()
+            expect(page.locator(".ccm-modal-dialog:visible .nk-btn--danger")).to_be_visible()
+        else:
+            panel.locator(".panel-close-btn").click()
+            expect(panel).to_have_count(0)
+            card.click()
+        page.evaluate("window.finishProfileSave()")
+    page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=6000)
+    if scenario != "confirm_pending":
+        delete.click()
+    page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
+    if revision == "b":
+        expect(panel).to_have_count(0)
+    else:
+        expect(page.locator(".ccm-modal-dialog:visible .ccm-modal-desc")).to_contain_text("本地角色已变更")
+    payload = {"name": "Archive", "purpose": "confirmed", "expected_character_id": identity}
+    assert writes == [("POST", CHECKED_DELETE, {**payload, "expected_character_revision": revision * 64})]
+    if scenario == "confirm_pending":
+        # A new explicit confirmation now sees the acknowledged version. Never retry on the user's behalf.
+        page.locator(".ccm-modal-dialog:visible .nk-btn--primary").click()
+        delete.click()
+        page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
+        expect(panel).to_have_count(0)
+        assert len(writes) == 2
+        assert writes[1] == ("POST", CHECKED_DELETE, {**payload, "expected_character_revision": "b" * 64})
 
 
 def test_unidentified_card_cannot_delete_and_successful_delete_leaves_file(page: Page):
