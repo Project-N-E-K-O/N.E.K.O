@@ -151,6 +151,8 @@ def migrate_github_actions(
 
 
 _PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.neko-plugin")
+# The key, bare or quoted, not a value that merely contains the word.
+_PACKAGE_NAME_KEY_RE = re.compile(r"""(?:^|[\s{,])["']?package-name["']?\s*:""")
 _YAML_SPECIAL_PREFIXES = ("&", "*", "!", "[", "]", "{", "}", ",", "|", ">", "%", "@", "`", "'", '"')
 
 
@@ -222,7 +224,7 @@ def release_package_name(content: str, plugin_id: str) -> str | None:
     )
     if name:
         return name
-    if any("package-name" in line.partition("#")[0] for line in content.splitlines()):
+    if any(_PACKAGE_NAME_KEY_RE.search(line.partition("#")[0]) for line in content.splitlines()):
         return None
     return f"{plugin_id}.neko-plugin"
 

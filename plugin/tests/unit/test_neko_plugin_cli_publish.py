@@ -1429,8 +1429,9 @@ def test_publish_takes_the_package_name_from_the_commit_it_tags(
         "      plugin-id: publish_demo\n      package-name: demo-${{ github.ref_name }}.neko-plugin\n",
         "      plugin-id: publish_demo\n      package-name: demo.neko-plugin # renamed\n",
         "      package-name: demo.neko-plugin\n      plugin-id: publish_demo\n",
+        '      plugin-id: publish_demo\n      "package-name": demo.neko-plugin\n',
     ],
-    ids=["quoted", "expression", "comment", "above-plugin-id"],
+    ids=["quoted", "expression", "comment", "above-plugin-id", "quoted-key"],
 )
 def test_publish_says_how_to_write_a_package_name_it_cannot_read(
     inputs: str,
@@ -1456,11 +1457,16 @@ def test_publish_says_how_to_write_a_package_name_it_cannot_read(
     assert "--upgrade-github-actions" not in error
 
 
-def test_a_commented_out_package_name_keeps_the_default() -> None:
-    standard = render_release_workflow(PluginSpec(plugin_id="publish_demo"))
-    assert release_package_name(standard, "publish_demo") == "publish_demo.neko-plugin"
-    commented = standard + "      # package-name: demo.neko-plugin\n"
-    assert release_package_name(commented, "publish_demo") == "publish_demo.neko-plugin"
+def test_a_release_workflow_that_sets_no_package_name_keeps_the_default() -> None:
+    spec = PluginSpec(plugin_id="publish_demo")
+    standard = render_release_workflow(spec)
+    for workflow in (
+        standard,
+        standard + "      # package-name: demo.neko-plugin\n",
+        # The word in a value is not the input.
+        render_release_workflow(spec, plugin_directory="plugins/package-name-tool"),
+    ):
+        assert release_package_name(workflow, "publish_demo") == "publish_demo.neko-plugin"
 
 
 def test_release_workflow_hint_names_the_directory_behind_a_placeholder(

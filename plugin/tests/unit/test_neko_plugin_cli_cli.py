@@ -3459,10 +3459,13 @@ def test_plugin_tests_import_their_own_vendor_wherever_the_plugin_is(tmp_path, m
     # Already while conftest.py loads, as a plugin module may import it at the top.
     (tests_dir / "conftest.py").write_text("import neko_vendored_probe  # noqa: F401\n", encoding="utf-8")
     (tests_dir / "test_vendor.py").write_text(
-        "import importlib.util\n\nimport neko_vendored_probe\n\n\n"
+        "import importlib.util\nimport logging\n\nimport neko_vendored_probe\n\n\n"
         "def test_only_the_own_vendor_is_importable():\n"
         "    assert neko_vendored_probe.OWNER == 'vendor_demo'\n"
-        "    assert importlib.util.find_spec('neko_sibling_probe') is None\n",
+        "    assert importlib.util.find_spec('neko_sibling_probe') is None\n\n\n"
+        "def test_the_import_hook_opened_no_log_file():\n"
+        "    handlers = [h for name in logging.root.manager.loggerDict for h in logging.getLogger(name).handlers]\n"
+        "    assert not [h for h in handlers if isinstance(h, logging.FileHandler)]\n",
         encoding="utf-8",
     )
     # The stand-in checkout holds no N.E.K.O code; the test run finds it here.

@@ -11,6 +11,7 @@ to the directory, without anything being written to the checkout.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -19,7 +20,6 @@ from plugin.core.source_imports import (
     expose_plugin_vendor,
     install_source_imports,
 )
-from plugin.logging_config import get_logger
 
 PLUGIN_ID_ENV = "NEKO_PLUGIN_TEST_ID"
 PLUGIN_SOURCE_ENV = "NEKO_PLUGIN_TEST_SOURCE"
@@ -30,7 +30,11 @@ def pytest_load_initial_conftests() -> None:
     # this hook, so the imports are in place before they import the plugin.
     source = Path(os.environ[PLUGIN_SOURCE_ENV])
     plugin_id = os.environ[PLUGIN_ID_ENV]
-    logger = get_logger("plugin-tests")
+    # Not plugin.logging_config: its first message opens log files in the user's
+    # data directory. The helpers only log progress, with {} placeholders that
+    # this logger would not fill in.
+    logger = logging.getLogger("neko-plugin-tests")
+    logger.setLevel(logging.WARNING)
     expose_plugin_vendor(source, logger)
     mounted = Path(__file__).resolve().parents[1] / "plugins" / plugin_id
     if mounted.resolve() == source.resolve():
