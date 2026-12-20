@@ -216,6 +216,21 @@ async def test_a_request_with_images_carries_no_note_once_they_rule_out_tools():
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_a_turn_whose_tools_went_away_before_it_was_sent_carries_no_note(provider):
+    from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart
+
+    client = _client(provider, handler=_handler)
+    client._tool_definitions = [_tool()]
+    client.script = [[_text("好。"), _text("", "stop")] if provider == "openai" else [_GenaiChunk([_GenaiPart(text="好。")])]]
+    context = with_task_note(_manager(client), None, client, "音量调小点")
+    assert context.task_note == _NOTE
+    client._tool_definitions = []
+    await client.stream_text("音量调小点", turn_context=context)
+
+    assert _noted_requests(client, provider) == [False]
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
 async def test_the_closing_request_after_the_last_tool_round_carries_no_note(provider):
     from tests.unit.test_offline_turn_cancellation_e2e import _gemini_calls
     from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart
@@ -244,7 +259,7 @@ def test_the_note_is_in_the_language_of_the_session_and_in_every_language():
 
 
 async def test_a_filed_task_shows_as_her_own_call_in_the_reply_she_agreed_in():
-    manager = _manager(_session("好，这就调。", "在呢。", "都好。"))
+    manager = _manager(_session("好，这就调。", "在呢。", "都好。", "嗯。"))
     key = await _say(manager, "音量调小点")
     # The check takes its time: the user has said something else by then.
     await _say(manager, "你在吗")
@@ -265,8 +280,14 @@ async def test_a_filed_task_shows_as_her_own_call_in_the_reply_she_agreed_in():
     assert "extra_content" not in said["tool_calls"][0]
     # Only what the model is shown: the saved history keeps the plain reply.
     assert _history(manager.session)[:len(saved)] == saved
-    # And once only, though the check may report twice.
-    assert manager.record_filed_task(_filed(key)) is False
+    # The report may be delivered again: on record already, and shown once. Not
+    # so another task under the same turn.
+    assert manager.record_filed_task(_filed(key)) is True
+    assert manager.record_filed_task(_filed(key, receipt="已受理：另一件")) is False
+    assert manager.record_filed_task(_filed(key, task="另一件")) is False
+    await _say(manager, "好")
+    calls = [call for _role, _text_, calls in _seen(manager.session.requests[-1]) for call in calls]
+    assert calls == [(DISPATCH_TOOL_NAME, {"task": "把音量调小一点"})]
 
 
 @pytest.mark.parametrize("case", [
@@ -599,6 +620,31 @@ async def test_transcribed_words_with_frames_carry_the_note(promoted, frames_los
     ) is True
     submit = session.submit_external_voice_turn if frames_lost else session.submit_multimodal_turn
     assert submit.await_args.kwargs["turn_context"].task_note == _NOTE
+
+
+async def test_words_handed_to_a_session_swapped_in_meanwhile_are_still_named():
+    """Their reply gets an id of its own there, after they were put on record."""
+    from main_logic.self_settings.turn_check import get_live_conversation_id
+
+    session = _spoken_session()
+    session.prepare_external_voice_turn = AsyncMock(return_value=False)
+    manager = _handoff_manager(session)
+    manager.is_active, manager.session_start_time = True, datetime(2026, 12, 20, tzinfo=timezone.utc)
+    manager.current_speech_id, manager._user_turn_serial = "s3", 3
+    manager._user_turn_serial_by_speech_id = {"s3": 3}
+
+    async def rotate():
+        manager.current_speech_id = "fresh"
+
+    manager.handle_new_message = rotate
+    turn = SimpleNamespace(transcript="音量调小点", source="screen", images=("frame",), turn_id="t1")
+    assert await manager._handoff_to_offline_vlm_and_submit(
+        turn, expected_session=session, prepared_session=object(), operation_is_current=lambda: True,
+        cached_turns_before_final=[], visual_still_owned=lambda: True,
+    ) is True
+
+    context = session.submit_multimodal_turn.await_args.kwargs["turn_context"]
+    assert context.turn_key == user_turn_key(get_live_conversation_id(manager), 3, "音量调小点") != ""
 
 
 async def test_a_turn_she_starts_herself_carries_no_note():

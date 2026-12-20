@@ -30,6 +30,7 @@ from websockets import exceptions as web_exceptions
 from fastapi import WebSocket
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.toolkit.turn_check import carry_user_turn_serial
 from main_logic.turn_context import with_task_note
 from main_logic.session_state import (
     rotate_manager_speech_id,
@@ -1157,12 +1158,18 @@ class LifecycleMixin:
                             or self.session is not current
                         ):
                             return False
+                        previous_speech_id = getattr(self, 'current_speech_id', None)
                         await self.handle_new_message()
                         if (
                             not operation_is_current()
                             or self.session is not current
                         ):
                             return False
+                        # The words were put on record under the id before this
+                        # rotation; the reply under the new one answers them.
+                        carry_user_turn_serial(
+                            self, previous_speech_id, getattr(self, 'current_speech_id', None),
+                        )
                     submit = getattr(current, 'submit_multimodal_turn', None)
                     if not callable(submit):
                         return False

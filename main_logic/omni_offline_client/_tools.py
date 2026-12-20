@@ -582,9 +582,10 @@ class _ToolingMixin(_TurnContextMixin):
         other failure, or one after a chunk was already received, propagates
         unchanged.
 
-        ``build_messages`` builds the request view; it is called again for the
-        retry, after ``before_retry`` (screen consent revalidation) ran, so a
-        capture released while the refused request was pending is not resent.
+        ``build_messages(with_tools)`` builds the request view for a request
+        that carries tools or not; it is called again for the retry, after
+        ``before_retry`` (screen consent revalidation) ran, so a capture
+        released while the refused request was pending is not resent.
 
         ``make_cache_retry_guard`` (preferred, called fresh on every pass right
         before ``build_messages``) or ``before_cache_retry`` guards the client's
@@ -600,7 +601,7 @@ class _ToolingMixin(_TurnContextMixin):
         active_cache_retry = (
             make_cache_retry_guard() if make_cache_retry_guard is not None else before_cache_retry
         )
-        messages = build_messages()
+        messages = build_messages("tools" in overrides)
         permissions = self._resident_permissions_for_request(messages)
         received_any = False
         cache_retry_vetoed = False
@@ -1961,8 +1962,7 @@ class _ToolingMixin(_TurnContextMixin):
                 # Rebuilt for the retry-after-tools-refusal too, after a fresh
                 # consent check: a screen capture released while the refused
                 # request was pending must not ride the retry.
-                # A refusal takes "tools" out of ``overrides`` before that.
-                lambda: request_view(messages, with_tools="tools" in overrides),
+                lambda with_tools: request_view(messages, with_tools=with_tools),
                 overrides,
                 response_generation=response_generation,
                 before_request=_before_request,
@@ -2228,7 +2228,7 @@ class _ToolingMixin(_TurnContextMixin):
             return
         # No tools here, so only the cache-retry guard of this helper applies.
         async for chunk in self._astream_declining_tools(
-            lambda: request_view(messages, with_tools=False),
+            lambda with_tools: request_view(messages, with_tools=with_tools),
             final_overrides,
             response_generation=response_generation,
             before_request=_before_request,

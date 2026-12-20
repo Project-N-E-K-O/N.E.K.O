@@ -212,7 +212,7 @@ class _GenaiMixin:
                 break
             self._ensure_genai_client()
             system_instruction, contents = _genai_messages_to_contents(
-                _slop_reduced_for_genai(request_view(messages))
+                _slop_reduced_for_genai(request_view(messages, with_tools=bool(tools_payload)))
             )
             cfg_kw = dict(gen_config_kw)
             if system_instruction:

@@ -311,11 +311,16 @@ class _TurnContextMixin:
 
         False, with nothing changed, when that turn cannot be told for
         certain (not this session's, wiped, answered with more than words),
-        when it has one already, or when ``tool`` is not hers to call now.
+        when it has another task already, or when ``tool`` is not hers to call
+        now. The report of a task may come twice: the second time is True too.
         """
         turn = next((item for item in self._spoken_turns() if key and item.key == key), None)
-        if turn is None or turn.round is not None or not str(receipt or "").strip():
+        if turn is None or not str(receipt or "").strip():
             return False
+        function = {"name": tool, "arguments": json.dumps(arguments, ensure_ascii=False)}
+        if turn.round is not None:
+            said, told = turn.round
+            return said["tool_calls"][0]["function"] == function and told["content"] == str(receipt)
         if not self.offers_tool(tool):
             return False
         history = self._history_snapshot()
@@ -325,11 +330,7 @@ class _TurnContextMixin:
         ):
             return False
         call_id = f"call_{uuid4().hex[:24]}"
-        call = {
-            "id": call_id,
-            "type": "function",
-            "function": {"name": tool, "arguments": json.dumps(arguments, ensure_ascii=False)},
-        }
+        call = {"id": call_id, "type": "function", "function": function}
         # Her words and the call in one message: the line first, then the call,
         # as she is to do it. A call put before her words teaches her to call
         # without a word (2026-12-20, 30 of 30 replies).
