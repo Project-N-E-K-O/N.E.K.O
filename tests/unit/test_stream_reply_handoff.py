@@ -368,3 +368,99 @@ async def test_abandoned_text_cannot_discard_a_new_sessions_image(chat, monkeypa
     assert successor._pending_images == [photo]
     assert list(chat._request_staged_images) == [(frame["request_id"], photo)]
     assert not chat._should_drop_magic_command_image(frame["request_id"])
+
+
+@pytest.mark.parametrize("boundary", ["fit", "transcript"])
+@pytest.mark.parametrize("voice_finishes_first", [False, True])
+async def test_slow_text_cannot_displace_an_external_voice_reply(monkeypatch, boundary, voice_finishes_first):
+    from main_logic.omni_offline_client import _streaming
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    del manager.send_lanlan_response
+    manager.send_user_activity = AsyncMock()
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    manager.use_tts = True
+    session.on_text_delta = manager.handle_text_data
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    paused, resume = asyncio.Event(), asyncio.Event()
+    speaking, finish = asyncio.Event(), asyncio.Event()
+    target, method = (
+        (_streaming, "fit_images_to_turn_budget") if boundary == "fit"
+        else (manager, "handle_input_transcript")
+    )
+    original = getattr(target, method)
+
+    async def delay_text(*args, **kwargs):
+        paused.set()
+        await resume.wait()
+        return await original(*args, **kwargs)
+
+    async def hold_voice():
+        speaking.set()
+        await finish.wait()
+
+    monkeypatch.setattr(target, method, delay_text)
+    session.script = [
+        [_text("voice first "), hold_voice, _text("and last"), _text("", "stop")],
+        [_text("stale"), _text("", "stop")],
+    ]
+    next_photo = _png_b64(24, 24)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        await manager.stream_data({"input_type": "user_image", "request_id": "old", "data": _png_b64(16, 16)})
+        old = tasks.create_task(manager.stream_data(_message(manager, "text")))
+        await paused.wait()
+        # Independent ASR interrupts at speech onset, before submitting its final.
+        await manager._interrupt_offline_reply(session)
+        await manager.handle_new_message()
+        voice_sid = manager.current_speech_id
+        voice = tasks.create_task(session.submit_external_voice_turn("voice", turn_id="asr-1"))
+        await speaking.wait()
+        await manager.stream_data({"input_type": "user_image", "request_id": "next", "data": next_photo})
+        if voice_finishes_first:
+            finish.set()
+            await voice
+        resume.set()
+        await old
+        finish.set()
+
+    assert len(session.requests) == 1
+    assert manager.current_speech_id == voice_sid
+    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    assert {(m["turn_id"], m.get("request_id")) for m in frames} == {(voice_sid, None)}
+    assert "".join(m["text"] for m in frames) == "voice first and last"
+    assert {sid for sid, _ in manager.tts_pending_chunks} == {voice_sid}
+    assert "".join(text for _, text in manager.tts_pending_chunks) == "voice first and last"
+    expected = [("turn abandoned", "old"), ("turn end", None)]
+    if voice_finishes_first:
+        expected.reverse()
+    assert [(m["data"], m.get("request_id")) for m in _system(manager)] == expected
+    assert session._pending_images == [next_photo]
+    assert list(manager._request_staged_images) == [("next", next_photo)]
+
+
+@pytest.mark.parametrize("successor", ["carried", "pending_text"])
+async def test_submitted_text_survives_a_rotation_without_a_new_reply(chat, successor):
+    await chat.stream_data(_message(chat, "text"))
+    check_submission = chat.session.stream_text.await_args.kwargs["check_submission"]
+    async with chat.lock:
+        if successor == "carried":
+            previous = chat.current_speech_id
+            chat.current_speech_id = "carried"
+            chat._carry_reply_turn(previous)
+        else:
+            coordinator = chat.reply_turn_coordinator
+            coordinator.claim_user_speech(coordinator.next_text_input())
+    check_submission()
+
+
+@pytest.mark.parametrize("proactive", [False, True])
+async def test_speech_rotation_preserves_an_unrelated_text_reservation(chat, proactive):
+    chat.send_user_activity = AsyncMock()
+    chat._begin_reply_turn(speech_id=chat.current_speech_id, request_id="old")
+    chat._active_text_request_id = "old" if proactive else "newer"
+    assert await chat.handle_new_message(still_owned=(lambda: True) if proactive else None)
+    assert chat._active_text_request_id == ("old" if proactive else "newer")
+    chat._send_turn_abandoned.assert_not_awaited()

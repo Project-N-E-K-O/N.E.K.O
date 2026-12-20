@@ -516,6 +516,8 @@ class TurnMixin:
                 return False
             previous_sid = getattr(self, "current_speech_id", None) if asr_turn is not None else None
             new_sid = rotate_manager_speech_id(self, str(uuid4()))
+            if still_owned is None:
+                ReplyTurnCoordinator.for_manager(self).release_text_for_voice()
             if asr_turn is not None:
                 # Capture under the same lock. Sampling either side of the await
                 # in the ASR dispatcher could include another speaker's turn.

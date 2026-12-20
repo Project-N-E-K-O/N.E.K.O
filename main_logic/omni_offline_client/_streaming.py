@@ -891,6 +891,7 @@ class _StreamingMixin:
         auto_capture_epoch: Optional[int] = None,
         turn_id: Optional[str] = None,
         on_turn_committed: Optional[Callable[[], None]] = None,
+        on_attachments_restored: Optional[Callable[[], None]] = None,
         check_submission: Optional[Callable[[], None]] = None,
         thinking_on: bool = False,
         input_transcript_callback: Optional[Callable[[str], Awaitable[None]]] = None,
@@ -958,6 +959,10 @@ class _StreamingMixin:
         displacing begin), ``InterruptedReply.owner`` hands it back, so the
         caller closes this reply and not whatever its shared state holds then.
 
+        ``on_attachments_restored`` lets the caller synchronously reserve
+        returned photos before closing a replaced client can yield to the
+        next request.
+
         ``check_submission`` raises if a later text reached this client while
         images or the transcript were pending. Once generation starts, the
         normal generation owner handles interruption and completion.
@@ -1012,18 +1017,19 @@ class _StreamingMixin:
             pending = self._pending_images
             if not before_dequeue:
                 pending[:0] = attachment_images
-                return
-
-            # Reinsert only what we took. Surviving reservations anchor the
-            # original order; a concurrent consumer may have removed others
-            # or queued new images at the tail while this turn was suspended.
-            cursor = 0
-            for image in before_dequeue:
-                if id(image) in reserved_image_ids:
-                    cursor = max(cursor, _find_by_identity(pending, cursor, image) + 1)
-                else:
-                    pending.insert(cursor, image)
-                    cursor += 1
+            else:
+                # Reinsert only what we took. Surviving reservations anchor the
+                # original order; a concurrent consumer may have removed others
+                # or queued new images at the tail while this turn was suspended.
+                cursor = 0
+                for image in before_dequeue:
+                    if id(image) in reserved_image_ids:
+                        cursor = max(cursor, _find_by_identity(pending, cursor, image) + 1)
+                    else:
+                        pending.insert(cursor, image)
+                        cursor += 1
+            if on_attachments_restored is not None:
+                on_attachments_restored()
 
         if not text or not text.strip():
             # If only images without text, use a default prompt

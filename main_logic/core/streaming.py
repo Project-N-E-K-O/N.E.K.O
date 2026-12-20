@@ -744,12 +744,14 @@ class StreamingMixin:
         # Slash mini-game shortcuts (/一起看, /足球, etc.) need no LLM session; handle before session-readiness
         # checks, automatic creation, and realtime→offline handoff. Otherwise creation failure
         # disables commands, and typing /一起看 in a voice session would first tear it down.
-        if (
-            input_type == "text"
-            and not self._is_sticker_stream_message(message)
-            and await self._maybe_handle_mini_game_magic_command(message)
-        ):
-            return
+        text_order = None
+        if input_type == "text" and not self._is_sticker_stream_message(message):
+            # Reserve live order before the first await. A buffered batch
+            # instead owns the dispatch order until its FIFO replay completes.
+            message.pop("_text_input_order", None)
+            text_order = ReplyTurnCoordinator.for_manager(self).next_text_input()
+            if await self._maybe_handle_mini_game_magic_command(message):
+                return
         # Check whether session is ready.
         async with self.input_cache_lock:
             if (
@@ -825,7 +827,9 @@ class StreamingMixin:
                     logger.warning("⚠️ Session启动失败，放弃本次数据流")
                     return
         
-        # Session ready: process directly.
+        # Only the private live copy carries a reservation into dispatch.
+        if text_order is not None:
+            message["_text_input_order"] = text_order
         await self._process_stream_input(message)
 
     async def _ensure_offline_session_for_text_input(
@@ -971,6 +975,11 @@ class StreamingMixin:
         """Internal method: the actual stream_data processing logic"""
         data = message.get("data")
         input_type = message.get("input_type")
+        if input_type == "text":
+            coordinator = ReplyTurnCoordinator.for_manager(self)
+            if not self._is_sticker_stream_message(message):
+                # Internal callers can enter here without passing through stream_data.
+                text_order = message.get("_text_input_order") or coordinator.next_text_input()
         if input_type in _IMAGE_INPUT_TYPES and "data" not in message:
             return  # This buffered attachment was retired after the batch detached.
         if input_type == "audio" and any(
@@ -1149,23 +1158,22 @@ class StreamingMixin:
                             attachment_ids.difference_update(self._sticker_owners(items))
                         return count
 
-                    def restore_borrowed_stickers(staged=()):
+                    def restore_borrowed_stickers(*, failed=False):
+                        nonlocal borrowed_stickers
                         if not borrowed_stickers:
                             return
                         if message.get("_internal_sticker_batch") is _INTERNAL_STICKER_BATCH_TOKEN:
                             message["_stickers_restored"] = True
                         items, meta = borrowed_stickers
-                        if not requeue_stickers(items, meta) or not staged or not stream_owner.is_current(self):
-                            return
-                        # The client puts the photos back. Another input may have
-                        # pruned their reservations while they were out of the queue.
-                        owners = self._sticker_owners(items)
-                        pending = {id(image) for image in self.session._pending_images}
-                        tracked = {id(image) for _, image in self._request_staged_images}
-                        for rid, image in staged:
-                            if rid in owners and id(image) in pending and id(image) not in tracked:
-                                self._record_request_staged_image(rid, image)
-                                tracked.add(id(image))
+                        if failed:
+                            # A persistently bad photo must not break every future
+                            # text. Only count preparation failures, per queued item.
+                            items = [dict(item, _prepare_retry=True) for item in items
+                                     if not item.get("_prepare_retry")]
+                            if not items:
+                                borrowed_stickers = None
+                                return
+                        requeue_stickers(items, meta)
 
                     async def acknowledge_queued(count):
                         nonlocal replay_on_cancel
@@ -1269,6 +1277,33 @@ class StreamingMixin:
                                         else clean_sticker_mem
                                     )
 
+                    _turn_context_job = None
+                    if not is_sticker_msg:
+                        async def abandon_text(reply=None):
+                            nonlocal replay_on_cancel
+                            # For a cached input this is a terminal decision, even
+                            # if cancellation interrupts the abandonment notice.
+                            if replay_on_cancel and any(
+                                item is message for item in getattr(self, "_pending_input_flush_batch", ())
+                            ):
+                                on_dispatch_attempted()
+                                replay_on_cancel = False
+                            # Only the stickers are reusable. Discard this request's
+                            # attachments, including any still being validated.
+                            restore_borrowed_stickers()
+                            request_id = message.get("request_id")
+                            if str(attachment_id) in attachment_ids and stream_owner.is_current(self):
+                                self.discard_text_attachments(attachment_id)
+                            await coordinator.abandon_superseded_input(
+                                request_id, context_job=_turn_context_job, reply_turn=reply,
+                            )
+
+                        # Resolving stickers can yield to a later submission.
+                        # Do not interrupt its role work or start a stale retrieval.
+                        if coordinator.text_superseded(text_order):
+                            await abandon_text()
+                            return
+
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
                     local_read = False
@@ -1360,29 +1395,7 @@ class StreamingMixin:
                     if hasattr(self.session, 'update_max_response_length'):
                         self.session.update_max_response_length(self._get_text_guard_max_length())
 
-                    coordinator = ReplyTurnCoordinator.for_manager(self)
                     if not is_sticker_msg:
-                        text_order = coordinator.next_text_input()
-
-                        async def abandon_text(reply=None):
-                            nonlocal replay_on_cancel
-                            # For a cached input this is a terminal decision, even
-                            # if cancellation interrupts the abandonment notice.
-                            if replay_on_cancel and any(
-                                item is message for item in getattr(self, "_pending_input_flush_batch", ())
-                            ):
-                                on_dispatch_attempted()
-                                replay_on_cancel = False
-                            # Only the stickers are reusable. Discard this request's
-                            # attachments, including any still being validated.
-                            restore_borrowed_stickers()
-                            request_id = message.get("request_id")
-                            if str(attachment_id) in attachment_ids and stream_owner.is_current(self):
-                                self.discard_text_attachments(attachment_id)
-                            await coordinator.abandon_superseded_input(
-                                request_id, context_job=_turn_context_job, reply_turn=reply,
-                            )
-
                         if local_read:
                             if await coordinator.interrupt_for_text_input(still_owned=_same_read_turn):
                                 await self._emit_agent_callback_turn_end(message.get("request_id"))
@@ -1814,6 +1827,21 @@ class StreamingMixin:
                             )
                             if reserved:
                                 stream_text_kwargs["reserved_image_ids"] = reserved
+                            if staged and attachment_ids:
+                                def reserve_restored_images():
+                                    # The client may await retirement of an old model
+                                    # before propagating the error. Protect rolled-back
+                                    # photos immediately, including borrowed sticker photos.
+                                    if not stream_owner.is_current(self):
+                                        return
+                                    pending = {id(image) for image in self.session._pending_images}
+                                    tracked = {id(image) for _, image in self._request_staged_images}
+                                    for rid, image in staged:
+                                        if rid in attachment_ids and id(image) in pending and id(image) not in tracked:
+                                            self._record_request_staged_image(rid, image)
+                                            tracked.add(id(image))
+
+                                stream_text_kwargs["on_attachments_restored"] = reserve_restored_images
                             observation_token = _reply_observation_owner.set(reply_turn)
                             # The page's listening observation for this message,
                             # read only if the reply calls toolkit music.status.
@@ -1827,7 +1855,9 @@ class StreamingMixin:
                                 borrowed_stickers = None
                                 attachment_ids.clear()
                             except (asyncio.CancelledError, Exception) as exc:
-                                restore_borrowed_stickers(staged)
+                                restore_borrowed_stickers(
+                                    failed=not isinstance(exc, (asyncio.CancelledError, TextSubmissionSuperseded)),
+                                )
                                 # A failed vision switch restores dequeued images. Drop
                                 # this request's originals before yielding, even if a
                                 # concurrent prune removed them from the live ledger.

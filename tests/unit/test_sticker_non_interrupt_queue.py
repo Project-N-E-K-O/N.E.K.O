@@ -415,6 +415,79 @@ async def test_absorbed_sticker_photos_survive_failed_image_preparation(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["cancel", "superseded"])
+async def test_sticker_photo_failure_allows_one_retry_per_item(monkeypatch, interruption):
+    from main_logic.core.reply_turn import TextSubmissionSuperseded
+    from main_logic.omni_offline_client import _streaming
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+    manager.send_status = AsyncMock()
+    manager._resolve_sticker_items_text = AsyncMock(return_value=("wave", "wave", 1))
+    fit = AsyncMock()
+    photos = {}
+    monkeypatch.setattr(_streaming, "fit_images_to_turn_budget", fit)
+
+    def enqueue(name, size):
+        owner = f"socket:{name}"
+        image = photos[name] = _png_b64(size, size)
+        session._pending_images.append(image)
+        manager._record_request_staged_image(owner, image)
+        manager._enqueue_deferred_stickers({
+            "request_id": name, "_attachment_request_id": owner, "sticker_items": [name],
+        })
+
+    def assert_pending(*names):
+        assert [item["id"] for item in manager._pending_sticker_items] == list(names)
+        assert session._pending_images == [photos[name] for name in names]
+        assert sorted(manager._request_staged_images) == sorted((f"socket:{name}", photos[name]) for name in names)
+
+    async def submit(text):
+        await manager.stream_data({"input_type": "text", "data": text, "request_id": text})
+
+    async def first_failure(*args):
+        enqueue("new", 24)
+        raise RuntimeError("image preparation failed")
+
+    enqueue("old", 16)
+    fit.side_effect = first_failure
+    with monkeypatch.context() as patch:
+        # A failed automatic flush must wait for a new input, never spin.
+        fire = Mock(side_effect=lambda coro: coro.close())
+        patch.setattr(manager, "_fire_task", fire)
+        await manager._flush_deferred_stickers()
+        fire.assert_not_called()
+        assert not manager._pending_sticker_flush_scheduled
+    assert_pending("old", "new")
+
+    manager._schedule_deferred_sticker_flush = Mock()
+    if interruption == "cancel":
+        fit.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await submit("A")
+    else:
+        fit.side_effect = TextSubmissionSuperseded()
+        await submit("A")
+    assert_pending("old", "new")
+
+    # Only the older item has failed twice. The newcomer gets its own retry.
+    fit.side_effect = RuntimeError("image preparation failed")
+    await submit("B")
+    assert_pending("new")
+    await submit("C")
+    assert_pending()
+    assert not session.requests
+
+    session.script = [[_text("ok"), _text("", "stop")]]
+    await submit("plain")
+    assert fit.await_count == 4
+    assert len(session.requests) == 1 and session.requests[0][-1].content == "plain"
+
+
+@pytest.mark.asyncio
 async def test_an_empty_resolved_batch_is_terminal_and_a_retired_flush_cannot_consume_the_next_queue(monkeypatch):
     from tests.unit.test_offline_reply_ownership import _wire_text_path
 

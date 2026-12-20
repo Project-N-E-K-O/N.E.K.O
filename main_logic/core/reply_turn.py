@@ -29,7 +29,7 @@ from .session_records import SessionIdentity
 
 
 class TextSubmissionSuperseded(Exception):
-    """A newer text reached the client while this one was preparing its request."""
+    """A newer submission or another speaker took over during text preparation."""
 
 
 class ReplyTurnCoordinator(SessionCollaborator):
@@ -59,6 +59,10 @@ class ReplyTurnCoordinator(SessionCollaborator):
         self._text_arrivals += 1
         return self._text_arrivals
 
+    def text_superseded(self, order: int) -> bool:
+        """A pending input loses its place only once a later text reaches the client."""
+        return order <= self._submitted_text
+
     def note_text_speech(self, order: int, speech_id: str) -> None:
         self._text_speech = order, speech_id
 
@@ -85,11 +89,11 @@ class ReplyTurnCoordinator(SessionCollaborator):
         # A first interrupt can follow the same reply across a hot swap.
         # A second interrupt targets a different reply in the original session.
         retry = False
-        while order > self._submitted_text:
+        while not self.text_superseded(order):
             ready = await self._interrupt_speech(target, still_owned=same_session if retry else None)
             before_claim = host.current_speech_id
             async with host.lock:
-                if order <= self._submitted_text or (retry and not same_session()):
+                if self.text_superseded(order) or (retry and not same_session()):
                     return None
                 if ready and self.input_can_replace_speech(before_claim):
                     return self.claim_user_speech(order)
@@ -105,14 +109,16 @@ class ReplyTurnCoordinator(SessionCollaborator):
                 retry = True
         return None
 
-    def can_submit_text(self, order: int, speech_id: str) -> bool:
+    def _text_owns_speech(self, speech_id: str | None) -> bool:
         # A second text can claim its id first and still be preparing. The
         # earlier text may start until the later one actually reaches the
         # client. Speech taken by a non-text turn is never ours to replace.
-        return order > self._submitted_text and (
-            self.same_reply_speech(speech_id)
-            or (self._text_speech is not None and self.same_reply_speech(self._text_speech[1]))
+        return self.same_reply_speech(speech_id) or (
+            self._text_speech is not None and self.same_reply_speech(self._text_speech[1])
         )
+
+    def can_submit_text(self, order: int, speech_id: str) -> bool:
+        return not self.text_superseded(order) and self._text_owns_speech(speech_id)
 
     def prepare_text_reply(self, order: int, speech_id: str, request_id: str | None) -> _ReplyTurn:
         """A later text may already have bound its pending request during our setup."""
@@ -133,10 +139,20 @@ class ReplyTurnCoordinator(SessionCollaborator):
             host._active_text_request_id = reply_turn.request_id
 
         def check_submission() -> None:
-            if order != self._submitted_text:
+            if order != self._submitted_text or not self._text_owns_speech(reply_turn.speech_id):
                 raise TextSubmissionSuperseded
 
         return check_submission
+
+    def release_text_for_voice(self) -> None:
+        """Keep unbound voice output from inheriting a pending text's request id."""
+        host = self._host
+        pending = getattr(host, "_open_reply_turn", None)
+        if pending is not None and pending.request_id and (
+            pending.request_id == getattr(host, "_active_text_request_id", None)
+        ):
+            # The text still owns its snapshot and will send its own abandonment.
+            host._active_text_request_id = None
 
     def input_can_replace_speech(self, speech_id: str | None) -> bool:
         """An assistant-initiated greeting or proactive turn yields to user input."""

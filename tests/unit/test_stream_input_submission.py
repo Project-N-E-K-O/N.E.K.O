@@ -129,6 +129,7 @@ async def test_two_texts_interrupting_the_same_speech_keep_the_newer_request(mon
 
 
 @pytest.mark.parametrize(("queued_sticker", "boundary"), [
+    (False, "command_check"), (True, "resolve_stickers"),
     (False, "fit"), (True, "fit"), (True, "transcript"),
 ])
 async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, queued_sticker, boundary):
@@ -145,10 +146,15 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, qu
     monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
     paused, resume_input = asyncio.Event(), asyncio.Event()
     streaming, finish = asyncio.Event(), asyncio.Event()
-    target, method = (
-        (_streaming, "fit_images_to_turn_budget") if boundary == "fit"
-        else (manager, "handle_input_transcript")
-    )
+    if queued_sticker:
+        manager._resolve_sticker_items_text = AsyncMock(return_value=("wave", "wave", 1))
+    target, method = {
+        # Simulate a yielding command check that ultimately declines the ordinary text.
+        "command_check": (manager, "_maybe_handle_mini_game_magic_command"),
+        "resolve_stickers": (manager, "_resolve_sticker_items_text"),
+        "fit": (_streaming, "fit_images_to_turn_budget"),
+        "transcript": (manager, "handle_input_transcript"),
+    }[boundary]
     original = getattr(target, method)
 
     async def pause_first_input(*args, **kwargs):
@@ -169,7 +175,6 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, qu
     if queued_sticker:
         # Hold automatic replay so the next ordinary text can consume the restored sticker.
         manager._schedule_deferred_sticker_flush = Mock()
-        manager._resolve_sticker_items_text = AsyncMock(return_value=("wave", "wave", 1))
         sticker_photo = _png_b64(32, 32)
         sticker = {"request_id": "S", "_attachment_request_id": "socket:S"}
         await manager.stream_data({**sticker, "input_type": "user_image", "data": sticker_photo})
@@ -182,7 +187,9 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, qu
         first = tasks.create_task(submit("A", 16))
         await paused.wait()
         if queued_sticker:
-            assert not manager._pending_sticker_items and not session._pending_images
+            assert not manager._pending_sticker_items
+            # Sticker resolution precedes dequeuing either of A's images.
+            assert len(session._pending_images) == (2 if boundary == "resolve_stickers" else 0)
         tasks.create_task(submit("B", 24))
         await streaming.wait()
         second_sid = manager.current_speech_id
@@ -194,6 +201,8 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, qu
         await first
         finish.set()
 
+    if boundary in ("command_check", "resolve_stickers"):
+        assert [call.args[0] for call in manager._start_turn_context.call_args_list] == ["B"]
     assert len(session.requests) == 1
     assert [_decode(image).size for image in _attached_b64(session.requests)] == [(24, 24)]
     assert [part["text"] for part in session.requests[0][-1].content if part["type"] == "text"] == ["B"]
