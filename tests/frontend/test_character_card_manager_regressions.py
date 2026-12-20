@@ -1,7 +1,7 @@
 from urllib.parse import unquote
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 
 def _open_character_card_manager(page: Page, running_server: str) -> None:
@@ -3133,7 +3133,20 @@ def test_a_failed_autosave_and_a_failed_button_save_show_one_notice(mock_page: P
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("chat", ["open", "closed"])
+def test_each_card_that_was_not_saved_gets_its_own_notice_in_turn(mock_page: Page, running_server: str):
+    _open_character_card_manager(mock_page, running_server)
+    notices = mock_page.locator(".modal-overlay")
+    mock_page.evaluate("() => [['A', 'first'], ['B', 'second'], ['A', 'again']].forEach(([name, message]) => tellCardSaveProblem(name, message))")
+    for name, message in (("A", "first"), ("B", "second")):
+        expect(notices.locator(".modal-title")).to_have_text(name)
+        expect(notices.locator(".modal-body")).to_have_text(message)
+        expect(notices).to_have_count(1)
+        notices.locator(".modal-btn-primary").click()
+    expect(notices).to_have_count(0)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("chat", ["open", "minimized", "closed"])
 def test_companion_says_a_failed_save_in_the_chat_instead_of_a_notice(mock_page: Page, running_server: str, chat: str):
     held = _open_card_and_hold_its_saves(mock_page, running_server)
     panel = mock_page.locator("#catgirl-panel-wrapper")
@@ -3147,12 +3160,14 @@ def test_companion_says_a_failed_save_in_the_chat_instead_of_a_notice(mock_page:
     _wait_for_save(mock_page, held, 1)
     if chat == "closed":
         mock_page.evaluate("() => { _companionTeardown(_cardCompanion); _companionDestroy(_cardCompanion); }")
+    elif chat == "minimized":
+        mock_page.evaluate("() => _companionSetMinimized(_cardCompanion, true)")
     held[0].fulfill(status=503, json={"success": False, "error": "disk full"})
     mock_page.evaluate("() => window.companionSaving")
     reason, retry = mock_page.evaluate(
         "() => [t('character.saveFailedWithError', { error: 'disk full' }), t('character.aiCompanionAutoSaveFailed')]")
-    if chat == "closed":
-        # Nobody can read the chat any more, so the notice takes over.
+    if chat != "open":
+        # Nobody can read the chat, so the notice takes over.
         assert mock_page.locator(".modal-overlay .modal-body").inner_text() == reason
     else:
         assert mock_page.locator(".card-companion-bubble-system").all_inner_texts()[-2:] == [reason, retry]
@@ -3188,7 +3203,7 @@ def test_companion_answer_during_a_cancel_goes_into_the_new_form(mock_page: Page
     assert len(held) == 1
     if step == "chat":
         # The reply itself does not need the form, so it is already there.
-        assert mock_page.locator(".card-companion-bubble-assistant").last.text_content().strip() == "好"
+        expect(mock_page.locator(".card-companion-bubble-assistant").last).to_have_text("好")
     held[0].fulfill(json={"success": True})
 
     _wait_for_save(mock_page, held, 2)

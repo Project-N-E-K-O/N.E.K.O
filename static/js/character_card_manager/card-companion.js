@@ -1245,8 +1245,9 @@ async function _companionTryAutoSave(state) {
         try {
             // 助手只更新已有目标，保存后原地重建表单；是否使用临时卡回执由表单决定。
             const ret = await saveCatgirlFromPanel(state.form, state.originalName, false, {
-                // 聊天窗已经关掉就没地方写了，交回去弹窗
-                tellProblem: message => !state.closed && _companionAppendSystem(state, message, 'warning'),
+                // 聊天窗关掉或收起来了，写在里面看不到，交回去弹窗
+                tellProblem: message => !state.closed && !state.minimized
+                    && _companionAppendSystem(state, message, 'warning'),
             });
             if (ret === false) ok = false;
         } catch (e) {

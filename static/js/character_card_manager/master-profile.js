@@ -34,17 +34,17 @@ async function tellMasterSaveFailed(resp) {
     }
 }
 
-let _cardSaveProblemShown = false;
+const _cardSaveProblems = new Set();
+let _cardSaveNotice = Promise.resolve();
 
-/** 角色卡没存上，标题写是哪张卡。自动保存和手动保存共用，已经在说了就不再叠一个 */
-async function tellCardSaveProblem(catgirlName, message) {
-    if (_cardSaveProblemShown) return;
-    _cardSaveProblemShown = true;
-    try {
-        await showAlert(message, catgirlName);
-    } finally {
-        _cardSaveProblemShown = false;
-    }
+/** 角色卡没存上，标题写是哪张卡。自动保存和手动保存共用：同一张卡已经在说了就不再说，别的卡等前一个弹窗点掉再弹 */
+function tellCardSaveProblem(catgirlName, message) {
+    if (_cardSaveProblems.has(catgirlName)) return;
+    _cardSaveProblems.add(catgirlName);
+    _cardSaveNotice = _cardSaveNotice
+        .then(() => showAlert(message, catgirlName))
+        .catch(e => console.error('保存失败的弹窗没能显示:', e))
+        .finally(() => _cardSaveProblems.delete(catgirlName));
 }
 
 /** 左栏窄，删除钮只放一个小图标 */

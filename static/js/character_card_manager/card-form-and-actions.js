@@ -2779,7 +2779,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew, options = {}) {
     // 猫猫辅助生成自己写在聊天里，写了就返回真值，不再弹。弹窗不等人点掉，免得表单一直算在提交中
     const tellProblem = message => {
         if (options.tellProblem?.(message)) return;
-        void tellCardSaveProblem(originalName || form.querySelector('input[name="档案名"]')?.value.trim(), message);
+        tellCardSaveProblem(originalName || form.querySelector('input[name="档案名"]')?.value.trim(), message);
     };
     const pendingCreation = form._autoCreated;
     // Save grants only the choice visible at this click, before any async form work.
