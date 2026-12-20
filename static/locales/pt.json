@@ -5087,6 +5087,7 @@
             "allowInterrupt": "Permitir interrupção",
             "mergeMessages": "Mesclar mensagens",
             "avatarReactionBubble": "Bolha de Expressão",
+            "avatarBubbleText": "Texto na bolha",
             "focusCognition": "Modo de concentração",
             "focusCognitionTooltip": "Quando ativado, ela se concentra e pensa mais profundamente quando você desabafa ou pergunta algo complexo; desativado desliga a concentração.",
             "autoMemoryRecall": "Lembrar automaticamente",
@@ -9307,6 +9308,7 @@
             "avatar": {
                 "expressionGroup": "Expressão",
                 "bubbleHint": "Balões de pensamento e humor",
+                "bubbleTextHint": "Com o chat em novelo, o que ela diz aparece ao lado da cabeça",
                 "trackingHint": "O olhar dela segue o ponteiro do mouse",
                 "edgePeek": "Espiar pela borda",
                 "edgePeekHint": "Ficar na borda da tela e aparecer quando você interage",

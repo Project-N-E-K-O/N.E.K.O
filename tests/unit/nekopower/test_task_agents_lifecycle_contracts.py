@@ -314,9 +314,9 @@ async def test_commission_cleanup_specs_match_init_and_scopes(tmp_path: Path) ->
         )
 
 
-def test_take_place_and_session_free_for_have_zero_await() -> None:
-    """``_take_place`` and ``_session_free_for`` must stay synchronous with zero await suspension points."""
-    for method_name in ("_take_place", "_session_free_for"):
+def test_taking_a_place_and_queueing_have_zero_await() -> None:
+    """``_take_place``, ``_session_free_for`` and ``_queue_as_filed`` must stay synchronous with zero await suspension points."""
+    for method_name in ("_take_place", "_session_free_for", "_queue_as_filed"):
         fn = _find_manager_method(method_name)
         assert isinstance(fn, ast.FunctionDef), f"{method_name} must be a synchronous def (not async def)"
         async_nodes = [

@@ -5087,6 +5087,7 @@
             "allowInterrupt": "允許打斷",
             "mergeMessages": "合併消息",
             "avatarReactionBubble": "表情氣泡",
+            "avatarBubbleText": "氣泡文字",
             "focusCognition": "凝神模式",
             "focusCognitionTooltip": "開啟後，遇到你傾訴脆弱或複雜的話題時她會更專注地深入思考；關閉則不再進入凝神。",
             "autoMemoryRecall": "自動想起記憶",
@@ -9307,6 +9308,7 @@
             "avatar": {
                 "expressionGroup": "神態",
                 "bubbleHint": "她頭頂冒出來的思考和情緒小氣泡",
+                "bubbleTextHint": "聊天收成毛線球時，她說的話寫在頭邊的氣泡裡",
                 "trackingHint": "她的視線會跟著你的滑鼠移動",
                 "edgePeek": "貼邊探身",
                 "edgePeekHint": "平時貼在螢幕邊緣，互動時再探出身子",

@@ -3464,6 +3464,61 @@ def test_plugin_tests_import_their_own_vendor_wherever_the_plugin_is(tmp_path, m
     assert release_cmd._run_tests(plugin_dir, plugin_id="vendor_demo", defaults=defaults, skip_tests=False) == "passed"
 
 
+def _stand_in_checkout(tmp_path, monkeypatch) -> CliDefaults:
+    """A checkout with only a pytest.ini; the test run finds the N.E.K.O code here."""
+    root = tmp_path / "checkout"
+    (root / "plugin" / "plugins").mkdir(parents=True)
+    (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(neko_plugin_cli.resolve_default_paths().repo_root))
+    return CliDefaults(root / "plugin", tmp_path / "target", root / "plugin" / "plugins", tmp_path / "profiles")
+
+
+def test_tests_of_a_plugin_in_its_own_directory_do_not_look_at_the_directories_around_it(tmp_path, monkeypatch):
+    defaults = _stand_in_checkout(tmp_path, monkeypatch)
+    plugin_dir = tmp_path / "elsewhere" / "demo"
+    (plugin_dir / "tests").mkdir(parents=True)
+    (plugin_dir / "tests" / "test_demo.py").write_text("def test_demo():\n    pass\n", encoding="utf-8")
+    # Stands for a system directory, or one that another program is deleting:
+    # pytest looks for __init__.py in each directory it collects, and that raises.
+    (tmp_path / "elsewhere" / "unreadable").mkdir()
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    (probe_dir / "neko_unreadable_probe.py").write_text(
+        "import pytest\n\n\n"
+        "@pytest.hookimpl(tryfirst=True)\n"
+        "def pytest_collect_directory(path):\n"
+        "    if path.name == 'unreadable':\n"
+        "        raise OSError(f'cannot read {path}')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([os.environ["PYTHONPATH"], str(probe_dir)]))
+    monkeypatch.setenv("PYTEST_PLUGINS", "neko_unreadable_probe")
+
+    assert release_cmd._run_tests(plugin_dir, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
+
+
+# The checkout may also hold the plugin under its Market repository name.
+@pytest.mark.parametrize("directory", ["demo", "n.e.k.o_plugin_demo"])
+def test_tests_of_a_plugin_in_the_checkout_load_the_checkout_conftest(tmp_path, monkeypatch, directory):
+    defaults = _stand_in_checkout(tmp_path, monkeypatch)
+    # The real one turns usage reporting off and blocks writes to the user's data.
+    (defaults.plugin_root / "conftest.py").write_text(
+        "import os\n\nos.environ['NEKO_CHECKOUT_CONFTEST_PROBE'] = 'loaded'\n", encoding="utf-8"
+    )
+    tests_dir = defaults.plugins_root / directory / "tests"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_demo.py").write_text(
+        "import os\n\n\n"
+        "def test_demo():\n"
+        "    assert os.environ.get('NEKO_CHECKOUT_CONFTEST_PROBE') == 'loaded'\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        release_cmd._run_tests(tests_dir.parent, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
+    )
+
+
 def test_external_repository_can_use_a_plugin_plugins_subdirectory(tmp_path):
     from plugin.neko_plugin_cli.commands import release_cmd
     root = tmp_path / "external"

@@ -92,6 +92,15 @@ test('defaults match the page: masking and visit voice are on until switched off
     assert.equal(p.store.get('slopFilterEnabled'), true);
 });
 
+test('the words beside her head are on until switched off, and the switch tells her page', async () => {
+    const p = page();
+    assert.equal(p.store.get('avatarBubbleTextEnabled'), true);
+    await p.store.set('avatarBubbleTextEnabled', false);
+    assert.equal(p.window.avatarBubbleTextEnabled, false);
+    assert.equal(p.window.appState.avatarBubbleTextEnabled, false);
+    assert.deepEqual(p.calls, ['save', 'event:neko-avatar-bubble-text-setting-changed', 'event:neko:settings-changed']);
+});
+
 test('"allow interrupt" is stored as the opposite flag', async () => {
     const p = page((window) => { window.focusModeEnabled = true; });
     assert.equal(p.store.get('allowInterrupt'), false);

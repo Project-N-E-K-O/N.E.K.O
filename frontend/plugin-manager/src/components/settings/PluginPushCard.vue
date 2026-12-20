@@ -39,6 +39,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SettingCard from '@/components/console/SettingCard.vue'
 import SettingRow from '@/components/console/SettingRow.vue'
+import { consoleErrorCode } from '@/api/console'
 import { changePushToolScope, getPushToolScope } from '@/api/pluginPush'
 import type { PushToolScope } from '@/api/pluginPush'
 import { describeConsoleError } from '@/components/power/powerFormat'
@@ -72,9 +73,10 @@ async function save(change: Parameters<typeof changePushToolScope>[0]) {
   try {
     scope.value = await changePushToolScope(change)
     failure.value = ''
-  } catch {
-    // What is shown stays what the host has.
-    failure.value = w('pushes.failed')
+  } catch (error) {
+    failure.value = w(consoleErrorCode(error) === 'PLUGIN_PERMISSION_SOURCE_UNKNOWN' ? 'pushes.sourceUnknown' : 'pushes.failed')
+    // Part of a change of several may be in force: show what the host has.
+    try { scope.value = await getPushToolScope() } catch { /* stays as it was */ }
   } finally {
     saving.value = false
   }

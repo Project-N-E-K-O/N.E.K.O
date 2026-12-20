@@ -17,16 +17,18 @@ the test expands the local imports of frontend/react-neko-chat/src/styles.css fo
 rules (font, pre-wrap, the theme package's font size and line height). A missing stylesheet fails
 the test. The tests check what people see:
 
-- the close button sits beside the first line instead of taking a row of its own, also when a
-  theme package makes the text larger;
-- with task rows above her words, the rows run the bubble's full width (only the top one leaves
-  room for the close button, which stays clickable);
-- the bubble is as wide as its widest line, and wrapped lines are balanced;
-- the tail points at the ball, also when the ball is at a screen edge, and the bubble stays inside;
+- the glass card that holds her words is as wide as its widest line, and wrapped lines are balanced;
+- while helpers are at work their card hangs between her words and the ball, each row with a mark,
+  a title, a second line and its buttons inside the card;
+- the yarn runs from the ball to the card, also when the ball is at a screen edge, and the cards stay
+  inside the page;
+- the close button shows only when the bubble was opened with the keyboard, beside her words;
+- leaving half way and coming back never leaves pieces behind;
 - the desktop bubble keeps its own height in a window taller than it, and reports a long message's
   full height to the shell;
-- a long message that scrolls fades its last visible line until it is scrolled to the end;
-- the colors come from the style library's tokens in both themes.
+- a long message shows eight lines and fades at whichever end still has words;
+- the surface and the ink are the style library's sky glass, in both themes, and a theme package's
+  bubble colors still win.
 
 Run with the bundled Chromium or with the system Chrome (``--browser-channel chrome``).
 """
@@ -125,22 +127,28 @@ MEASURE = """() => {
     if (line) { line.left = Math.min(line.left, rect.left); line.right = Math.max(line.right, rect.right); line.bottom = Math.max(line.bottom, rect.bottom); }
     else lines.push({ top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right });
   }
-  const lineHeight = parseFloat(getComputedStyle(text).lineHeight);
-  const style = getComputedStyle(frame);
-  const tail = getComputedStyle(frame, '::after');
-  const frameBox = box(frame);
-  const root = getComputedStyle(document.documentElement);
   const copy = frame.querySelector('.neko-minimized-message-copy');
+  const card = frame.querySelector('.neko-minimized-card-copy');
+  const tasks = frame.querySelector('.neko-minimized-card-tasks');
+  const close = frame.querySelector('.neko-minimized-message-close');
+  const cardStyle = getComputedStyle(card);
+  // Where the still yarn starts (inside the ball) and ends (on the nearest card's edge), on the page.
+  const frameBox = box(frame);
+  const yarn = frame.querySelector('.neko-minimized-thread-core').getAttribute('d').slice(1).split('L')
+    .map((p) => p.split(' ').map(Number)).map(([x, y]) => [frameBox.left + x, frameBox.top + y]);
   return {
     viewport: { width: innerWidth, height: innerHeight },
     frame: frameBox,
+    card: box(card),
+    tasks: tasks.hidden ? null : box(tasks),
     copy: box(copy),
-    close: box(frame.querySelector('.neko-minimized-message-close')),
-    lines: lines.map((l) => ({ top: l.top, width: l.right - l.left, center: (l.top + l.bottom) / 2 })),
-    lineHeight,
-    tailTip: frameBox.left + parseFloat(style.borderLeftWidth) + parseFloat(tail.left),
-    background: style.backgroundColor,
-    surface: root.getPropertyValue('--nk-surface-solid').trim(),
+    close: getComputedStyle(close).display === 'none' ? null : box(close),
+    lines: lines.map((l) => ({ top: l.top, width: l.right - l.left, left: l.left, right: l.right })),
+    lineHeight: parseFloat(getComputedStyle(copy).lineHeight),
+    yarnStart: yarn[0],
+    yarnEnd: yarn[yarn.length - 1],
+    background: cardStyle.backgroundImage,
+    color: cardStyle.color,
     copyMask: getComputedStyle(copy).maskImage,
     copyOverflow: frame.hasAttribute('data-copy-overflow'),
   };
@@ -185,13 +193,13 @@ def _assert_styles_loaded(missing):
 def _settle(page: Page):
     page.wait_for_function(
         """() => { const f = document.querySelector('.neko-minimized-message-frame[data-preview-open]');
-                   return !!f && f.getAnimations().length === 0; }"""
+                   return !!f && f.getAnimations({ subtree: true }).length === 0; }"""
     )
     page.wait_for_timeout(80)
 
 
 def _open_web(page: Page, text, *, theme="light", size=(1280, 800), ball_at=None, theme_package="", tasks=None,
-              tasks_heading=True):
+              keyboard=False):
     page.set_viewport_size({"width": size[0], "height": size[1]})
     html = WEB_HTML.replace("%THEME%", ' data-theme="dark"' if theme == "dark" else "")
     missing = _route_repo(page, html.replace("%THEME_PACKAGE%", theme_package))
@@ -199,23 +207,25 @@ def _open_web(page: Page, text, *, theme="light", size=(1280, 800), ball_at=None
     _assert_styles_loaded(missing)
     left, top = ball_at or ((size[0] - BALL) // 2, size[1] - 140)
     page.evaluate(
-        """([left, top, text, tasks, heading]) => {
+        """([left, top, text, tasks]) => {
             const ball = document.getElementById('ball');
             ball.style.left = left + 'px';
             ball.style.top = top + 'px';
             window.__parts.getBallTasksPreview = () => tasks;
-            if (!heading) window.__parts.getI18nText = (key, fallback) => (key === 'chat.minimizedTasksHeading' ? '' : fallback);
             window.__parts.handleMinimizedChatMessageChange({ key: 'reply-1', text });
         }""",
-        [left, top, text, tasks or [], tasks_heading],
+        [left, top, text, tasks or []],
     )
     page.mouse.move(2, 2)
-    page.mouse.move(left + BALL / 2, top + BALL / 2, steps=3)
+    if keyboard:
+        page.keyboard.press("Tab")
+    else:
+        page.mouse.move(left + BALL / 2, top + BALL / 2, steps=3)
     _settle(page)
-    return left + BALL / 2
+    return left + BALL / 2, top + BALL / 2
 
 
-def _open_desktop(page: Page, text, *, theme="light", ball_center=600, work_width=1200, tasks=None, tasks_heading=True):
+def _open_desktop(page: Page, text, *, theme="light", ball_center=600, work_width=1200, tasks=None):
     """Show the desktop page the way the shell does: fixed width, height from the reported layout."""
     page.add_init_script(DESKTOP_BRIDGE)
     missing = _route_repo(page)
@@ -230,8 +240,6 @@ def _open_desktop(page: Page, text, *, theme="light", ball_center=600, work_widt
                "shadowInset": SHADOW_INSET, "dark": theme == "dark", "previewOpen": True, "openId": 1,
                "chatLabel": "Chat", "closeLabel": "Close", "tasks_preview": tasks or [],
                **(TASK_LABELS if tasks else {})}
-    if not tasks_heading:
-        message["tasksLabel"] = ""
     page.evaluate("(message) => window.__sendPreview(message)", message)
     _settle(page)
     for _ in range(3):
@@ -257,141 +265,260 @@ def _show(page: Page, host, text, **kwargs):
     return page.evaluate(MEASURE)
 
 
-def test_close_button_sits_beside_the_first_line(page: Page, host):
-    m = _show(page, host, TWO_LINES)
-    first = m["lines"][0]
-    # Same row as the first line: it starts above the line's bottom and is centered on it.
-    assert m["close"]["top"] < first["top"] + m["lineHeight"], m
-    assert abs((m["close"]["top"] + m["close"]["bottom"]) / 2 - first["center"]) <= 2, m
-    # And to the right of the text, not over it.
-    assert m["close"]["left"] >= m["copy"]["right"] - 0.5, m
-
-
-def test_close_button_follows_a_theme_package_that_enlarges_the_text(page: Page):
-    # A theme package (Theme Studio) may set the chat text's size and line height; the bubble's text
-    # follows them (frontend/react-neko-chat/src/styles/messages-and-markdown.css, .message-block-text), so must the button.
-    _open_web(page, TWO_LINES, theme_package=":root { --nts-font-size: 24px; --nts-line-height: 2; }")
-    m = page.evaluate(MEASURE)
-    first = m["lines"][0]
-    assert m["lineHeight"] == 48, m
-    assert abs((m["close"]["top"] + m["close"]["bottom"]) / 2 - first["center"]) <= 2, m
-
-
-MEASURE_TASKS = """() => {
-  const frame = document.querySelector('.neko-minimized-message-frame');
-  const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
-  const close = frame.querySelector('.neko-minimized-message-close');
-  const closeBox = box(close);
-  // The button's whole disc, not only the icon in its middle: the task block shares this column and comes
-  // later in the document, so without a z-index it lies over everything of the button but the icon.
-  const cx = (closeBox.left + closeBox.right) / 2, cy = (closeBox.top + closeBox.bottom) / 2;
-  const closeIsOnTop = [[cx, cy], [closeBox.left + 4, cy], [closeBox.right - 4, cy], [cx, closeBox.top + 4], [cx, closeBox.bottom - 4]]
-    .every(([x, y]) => { const hit = document.elementFromPoint(x, y); return hit === close || close.contains(hit); });
-  const style = getComputedStyle(frame);
-  const frameBox = box(frame);
-  return {
-    // The inner edges of the border: what the padding is measured from.
-    inner: { left: frameBox.left + parseFloat(style.borderLeftWidth), right: frameBox.right - parseFloat(style.borderRightWidth) },
-    close: closeBox,
-    closeIsOnTop,
-    top: box(frame.querySelector('.neko-minimized-tasks > :first-child')),
-    rows: [...frame.querySelectorAll('.neko-minimized-task-item')].map(box),
-    headlines: [...frame.querySelectorAll('.neko-minimized-task-headline')].map((el) => ({ shown: el.clientWidth, full: el.scrollWidth })),
-    copy: box(frame.querySelector('.neko-minimized-message-copy')),
-  };
-}"""
-
-
-@pytest.mark.parametrize("heading", [True, False])
-def test_task_rows_run_the_full_width_and_leave_the_close_button_alone(page: Page, host, heading):
-    # The close button is one line high, at the top right. Only the top row of the tasks (their
-    # heading, or the first task when the host sends no heading) has to stop short of it; the rows
-    # below used to stop there too, and lost a third of their titles to an empty column.
-    _show(page, host, TWO_LINES, tasks=TASKS, tasks_heading=heading)
-    m = page.evaluate(MEASURE_TASKS)
-    assert len(m["rows"]) == 3, m
-    left_inset = m["rows"][0]["left"] - m["inner"]["left"]
-    below = m["rows"] if heading else m["rows"][1:]
-    for row in below:
-        # As far from the right edge as from the left one, not held back by the button's column.
-        assert abs((m["inner"]["right"] - row["right"]) - left_inset) <= 1, (row, m)
-        assert row["right"] > m["close"]["left"], (row, m)
-        assert row["top"] >= m["close"]["bottom"] - 0.5, (row, m)
-    # The top row stops before the button, and the button is the thing under the pointer there.
-    assert m["top"]["right"] <= m["close"]["left"] - 4 + 0.5, m
-    assert m["closeIsOnTop"], m
-    # Her words below keep their own column beside the button's.
-    assert m["copy"]["right"] <= m["close"]["left"] + 0.5, m
-
-
-def test_wrapped_lines_are_balanced_and_the_bubble_hugs_them(page: Page, host):
+def test_wrapped_lines_are_balanced_and_the_card_hugs_them(page: Page, host):
     m = _show(page, host, TWO_LINES)
     widths = [line["width"] for line in m["lines"]]
     assert len(widths) == 2, m
-    assert min(widths) >= 0.75 * max(widths), widths
-    # Beside the widest line there is only the border and padding (16 + 8), the gap (4) and the close button.
+    assert min(widths) >= 0.7 * max(widths), widths
+    # Beside the widest line there is only the border and the padding, the same on both sides.
     assert m["copy"]["width"] <= max(widths) + 2, m
-    assert m["copy"]["left"] - m["frame"]["left"] <= 16 + 2 + 1, m
-    assert m["close"]["left"] - m["copy"]["right"] <= 4 + 1, m
-    assert m["frame"]["right"] - m["close"]["right"] <= 8 + 2 + 1, m
+    assert abs((m["copy"]["left"] - m["card"]["left"]) - (m["card"]["right"] - m["copy"]["right"])) <= 1, m
+    assert m["copy"]["left"] - m["card"]["left"] <= 20 + 2 + 1, m
+
+
+def test_a_word_is_not_split_between_two_lines(page: Page):
+    _open_web(page, "外面好像停雨了，要不要一起出去走走？我想去上次那家店看看有没有新出的布丁。")
+    split = page.evaluate(
+        """() => [...document.querySelectorAll('.neko-minimized-word')].filter((w) => w.getClientRects().length > 1).length"""
+    )
+    assert split == 0
+    # Marking the words does not change what is there to read or copy.
+    assert page.evaluate("() => document.querySelector('.message-block-text').textContent") == (
+        "外面好像停雨了，要不要一起出去走走？我想去上次那家店看看有没有新出的布丁。"
+    )
 
 
 def test_a_short_reply_is_a_short_bubble(page: Page, host):
+    # One line, its margins and a hairline on each side, nothing more.
     m = _show(page, host, SHORT)
     assert len(m["lines"]) == 1, m
-    assert m["frame"]["width"] < 130, m
-    assert m["frame"]["height"] < 60, m
+    assert m["card"]["width"] < 130, m
+    assert m["card"]["height"] < 60, m
 
 
-@pytest.mark.parametrize("where", ["middle", "left edge", "right edge"])
-def test_tail_points_at_the_ball_and_the_bubble_stays_inside(page: Page, where):
+def test_helpers_have_a_card_of_their_own_between_her_words_and_the_ball(page: Page, host):
+    m = _show(page, host, TWO_LINES, tasks=TASKS)
+    assert m["tasks"]["top"] >= m["card"]["bottom"] + 8, m
+    assert abs(m["yarnEnd"][1] - m["tasks"]["bottom"]) <= 1, m
+    rows = page.evaluate(
+        """() => [...document.querySelectorAll('.neko-minimized-task-item')].map((row) => {
+            const card = row.closest('.neko-minimized-card').getBoundingClientRect();
+            const inside = [...row.querySelectorAll('button')].every((b) => { const r = b.getBoundingClientRect(); return r.left >= card.left && r.right <= card.right; });
+            const read = (name) => row.querySelector('.neko-minimized-task-' + name)?.textContent;
+            return { inside, headline: read('headline'), detail: read('detail'), mark: row.querySelector('.neko-minimized-task-mark').dataset.status,
+                     glyph: row.querySelector('.neko-minimized-task-mark').textContent,
+                     reply: !!row.querySelector('[data-preview-action="focus_chat"]') };
+        })"""
+    )
+    assert [row["mark"] for row in rows] == ["running", "waiting_user", "completed"]
+    assert all(row["inside"] for row in rows), rows
+    # Neither page here loads the icon registry (the Linux preview window may not): the mark falls back to a character.
+    assert rows[1]["glyph"] == "?", rows
+    # Who and what on the first line, what she is asked on the second, in full rather than after a cut-off title.
+    assert rows[1]["headline"] == "猫爪 · 把书架上的旧书列成清单"
+    assert rows[1]["detail"] == "想问你杂志算不算"
+    assert [row["reply"] for row in rows] == [False, True, False]
+
+
+@pytest.mark.parametrize("where", ["middle", "left edge", "right edge", "top"])
+def test_yarn_runs_from_the_ball_to_the_card_and_the_card_stays_inside(page: Page, where):
     width, height = 390, 844
-    left = {"middle": 170, "left edge": 2, "right edge": width - BALL - 2}[where]
-    ball_center = _open_web(page, TWO_LINES, size=(width, height), ball_at=(left, 600))
+    left = {"middle": 170, "left edge": 2, "right edge": width - BALL - 2, "top": 170}[where]
+    top = 10 if where == "top" else 600
+    ball = _open_web(page, TWO_LINES, size=(width, height), ball_at=(left, top))
     m = page.evaluate(MEASURE)
-    assert abs(m["tailTip"] - ball_center) <= 1, (ball_center, m)
-    assert m["frame"]["left"] >= 8 - 0.5 and m["frame"]["right"] <= width - 8 + 0.5, m
+    # Starts behind the ball, ends on the card's edge.
+    assert abs(m["yarnStart"][0] - ball[0]) <= BALL / 2 and abs(m["yarnStart"][1] - ball[1]) <= BALL / 2, (ball, m)
+    edge = m["card"]["top"] if where == "top" else m["card"]["bottom"]
+    assert abs(m["yarnEnd"][1] - edge) <= 1, m
+    assert m["card"]["left"] + 20 <= m["yarnEnd"][0] <= m["card"]["right"] - 20, m
+    assert m["card"]["left"] >= 8 - 0.5 and m["card"]["right"] <= width - 8 + 0.5, m
+    assert m["card"]["top"] >= 0 and m["card"]["bottom"] <= height, m
 
 
 @pytest.mark.parametrize("ball_center", [28, 600, 1172])
-def test_desktop_tail_points_at_the_ball_inside_a_fixed_width_window(page: Page, ball_center):
+def test_desktop_yarn_points_at_the_ball_inside_a_fixed_width_window(page: Page, ball_center):
     _, ball_in_window = _open_desktop(page, TWO_LINES, ball_center=ball_center)
     m = page.evaluate(MEASURE)
-    assert abs(m["tailTip"] - ball_in_window) <= 1, (ball_in_window, m)
-    assert m["frame"]["left"] >= SHADOW_INSET - 0.5 and m["frame"]["right"] <= WINDOW_WIDTH - SHADOW_INSET + 0.5, m
+    assert abs(m["yarnStart"][0] - ball_in_window) <= 4, (ball_in_window, m)
+    # The ball is in the next window; the yarn runs to this one's edge.
+    assert m["yarnStart"][1] >= m["viewport"]["height"], m
+    assert m["card"]["left"] >= SHADOW_INSET - 0.5 and m["card"]["right"] <= WINDOW_WIDTH - SHADOW_INSET + 0.5, m
 
 
-def test_desktop_bubble_keeps_its_height_in_a_taller_window(page: Page):
-    # The shell never makes the window lower than 72 + insets; a one-line bubble is lower than that.
-    _open_desktop(page, SHORT)
+def test_the_close_button_shows_only_for_the_keyboard_and_beside_her_words(page: Page):
+    _open_web(page, TWO_LINES)
+    assert page.evaluate(MEASURE)["close"] is None
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => document.querySelector('.neko-minimized-message-frame').hidden")
+    _open_web(page, TWO_LINES, keyboard=True)
     m = page.evaluate(MEASURE)
-    assert m["viewport"]["height"] == 72 + 2 * SHADOW_INSET
-    assert m["frame"]["height"] < 60, m
-    # It sits on the ball's side of the window, so the tail still reaches the ball.
-    assert abs(m["frame"]["bottom"] - (m["viewport"]["height"] - SHADOW_INSET)) <= 1, m
+    assert m["close"] is not None
+    assert m["close"]["left"] >= max(line["right"] for line in m["lines"]) - 0.5, m
+    assert m["close"]["right"] <= m["card"]["right"] and m["close"]["top"] >= m["card"]["top"], m
 
 
-def test_desktop_reports_a_long_message_at_full_height(page: Page):
-    _open_desktop(page, LONG)
-    heights = page.evaluate("() => window.__gestures.filter((g) => g[0] === 'layout').map((g) => g[1].height)")
-    assert heights[-1] == 280, heights
-    assert page.viewport_size["height"] == 280 + 2 * SHADOW_INSET
+def test_going_back_and_forth_leaves_nothing_behind(page: Page):
+    x, y = _open_web(page, TWO_LINES)
+    for wait in (60, 140, 260, 40, 320, 110):
+        page.mouse.move(2, 2)
+        page.wait_for_timeout(180 + wait)
+        page.mouse.move(x, y)
+        page.wait_for_timeout(wait)
+    page.mouse.move(2, 2)
+    page.wait_for_function("() => document.querySelector('.neko-minimized-message-frame').hidden")
+    assert page.evaluate("() => document.querySelectorAll('.neko-minimized-message-frame').length") == 1
+    page.mouse.move(x, y)
+    _settle(page)
+    assert page.evaluate("() => document.querySelectorAll('.neko-minimized-message-frame > svg').length") == 2
+    assert page.evaluate("() => getComputedStyle(document.querySelector('.neko-minimized-pack')).opacity") == "1"
 
 
-def test_a_long_message_fades_until_it_is_scrolled_to_the_end(page: Page, host):
-    m = _show(page, host, LONG)
-    assert m["copyOverflow"], m
-    assert m["copyMask"] not in ("", "none"), m
-    page.evaluate("() => { const c = document.querySelector('.neko-minimized-message-copy'); c.scrollTop = c.scrollHeight; }")
-    page.wait_for_timeout(80)
-    assert page.evaluate(MEASURE)["copyMask"] == "none"
+def test_the_pointer_can_travel_along_the_yarn(page: Page):
+    x, y = _open_web(page, TWO_LINES)
+    card = page.evaluate(MEASURE)["card"]
+    page.mouse.move(x, (card["bottom"] + y - BALL / 2) / 2)
+    page.wait_for_timeout(400)
+    page.mouse.move(x, card["bottom"] - 20)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => document.querySelector('.neko-minimized-message-frame').hasAttribute('data-preview-open')")
+
+
+# A theme package gives its line height without a unit.
+@pytest.mark.parametrize("theme_package", ["", ":root { --nts-font-size: 15px; --nts-line-height: 1.6; }"])
+@pytest.mark.parametrize("text", ["", TWO_LINES, LONG])
+def test_a_low_window_lets_the_helpers_rows_scroll(page: Page, text, theme_package):
+    rows_overflow = """() => {
+        const rows = document.querySelector('.neko-minimized-tasks');
+        rows.scrollTop = 9999;
+        const last = rows.lastElementChild.getBoundingClientRect(), seen = rows.getBoundingClientRect();
+        return { scrolls: rows.scrollTop > 0, lastInside: last.bottom <= seen.bottom + 1, overflow: getComputedStyle(rows).overflowY };
+    }"""
+    _open_web(page, text, size=(480, 300), ball_at=(200, 146), tasks=TASKS, theme_package=theme_package)
+    tasks = page.evaluate("() => { const r = document.querySelector('.neko-minimized-card-tasks').getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }")
+    assert tasks["top"] >= 0 and tasks["bottom"] <= 300, tasks
+    assert page.evaluate(rows_overflow) == {"scrolls": True, "lastInside": True, "overflow": "auto"}
+    if text:
+        # One line of her words stays readable.
+        m = page.evaluate(MEASURE)
+        assert m["card"]["top"] >= 0 and abs(m["copy"]["height"] - m["lineHeight"]) <= 0.5, m
+
+
+def test_the_helpers_rows_are_not_a_scrolling_box_when_they_fit(page: Page, host):
+    _show(page, host, TWO_LINES, tasks=TASKS)
+    # A scrolling box would cut off the glow around the lit button.
+    assert page.evaluate("() => getComputedStyle(document.querySelector('.neko-minimized-tasks')).overflowY") == "visible"
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_bubble_uses_the_style_library_surface(page: Page, host, theme):
-    m = _show(page, host, SHORT, theme=theme)
-    surface = page.evaluate(
-        "(value) => { const p = document.createElement('p'); p.style.color = value; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; }",
-        m["surface"],
+def test_the_reply_button_answers_the_pointer(page: Page, theme):
+    _open_web(page, TWO_LINES, theme=theme, tasks=TASKS)
+    look = "() => { const s = getComputedStyle(document.querySelector('.neko-minimized-task-btn-primary')); return [s.filter, s.boxShadow]; }"
+    still = page.evaluate(look)
+    page.hover(".neko-minimized-task-btn-primary")
+    page.wait_for_timeout(400)
+    assert page.evaluate(look) != still
+
+
+def test_desktop_closing_cut_short_by_a_resize_is_still_reported(page: Page):
+    _open_desktop(page, TWO_LINES)
+    size = page.viewport_size
+    _desktop_says(page, TWO_LINES, previewOpen=False, closeId=7)
+    page.set_viewport_size({"width": size["width"] - 90, "height": size["height"]})
+    page.wait_for_function("() => window.__gestures.some((g) => g[0] === 'closed')")
+    assert page.evaluate("() => window.__gestures.filter((g) => g[0] === 'closed').map((g) => g[1].closeId)") == [7]
+
+
+def _desktop_says(page: Page, text, **more):
+    page.evaluate(
+        """([text, shadowInset, more]) => window.__sendPreview({ key: 'reply-1', text, previewSide: 'above', tailOffset: 120, shadowInset,
+            dark: false, chatLabel: 'Chat', closeLabel: 'Close', tasks_preview: [], ...more })""",
+        [text, SHADOW_INSET, more],
     )
-    assert m["background"] == surface, m
+
+
+def test_words_arriving_while_it_opens_or_closes_do_not_cut_the_motion_short(page: Page):
+    _open_desktop(page, SHORT)
+    progress = """() => { const f = document.querySelector('.neko-minimized-message-frame');
+        const a = document.querySelector('.neko-minimized-pack').getAnimations()[0];
+        return { motion: f.dataset.threadMotion || null, at: a ? a.currentTime : null,
+                 card: document.querySelector('.neko-minimized-card-copy').offsetWidth,
+                 closed: window.__gestures.filter((g) => g[0] === 'closed').map((g) => g[1].closeId) }; }"""
+    _desktop_says(page, SHORT, previewOpen=False, closeId=3)
+    page.wait_for_timeout(120)
+    _desktop_says(page, TWO_LINES, previewOpen=False, closeId=3)
+    m = page.evaluate(progress)
+    assert m["motion"] == "close" and m["at"] >= 60 and m["closed"] == [], m
+    page.wait_for_function("() => window.__gestures.some((g) => g[0] === 'closed')")
+    page.wait_for_timeout(100)
+    assert page.evaluate(progress)["closed"] == [3]
+
+    _desktop_says(page, SHORT, previewOpen=True, openId=2)
+    page.wait_for_timeout(250)
+    _desktop_says(page, TWO_LINES, previewOpen=True, openId=2)
+    m = page.evaluate(progress)
+    assert m["motion"] == "open" and 150 <= m["at"] < 900, m
+    _settle(page)
+    wide = page.evaluate(progress)["card"]
+    # The card was fitted while it was tilted and scaled: it has the width it would have standing still.
+    _desktop_says(page, SHORT, previewOpen=True, openId=2)
+    _desktop_says(page, TWO_LINES, previewOpen=True, openId=2)
+    page.wait_for_timeout(100)
+    assert page.evaluate(progress)["card"] == wide == m["card"]
+
+
+def test_desktop_bubble_keeps_its_height_in_a_taller_window(page: Page):
+    _open_desktop(page, SHORT)
+    page.set_viewport_size({"width": WINDOW_WIDTH, "height": 200})
+    page.wait_for_timeout(120)
+    m = page.evaluate(MEASURE)
+    assert m["card"]["height"] < 60, m
+    # It sits on the ball's side of the window, so the yarn still reaches the ball.
+    assert abs(m["frame"]["bottom"] - (200 - SHADOW_INSET)) <= 1, m
+    assert abs(m["yarnEnd"][1] - m["card"]["bottom"]) <= 1, m
+
+
+def test_desktop_reports_a_long_message_at_full_height(page: Page):
+    _open_desktop(page, LONG, tasks=TASKS)
+    heights = page.evaluate("() => window.__gestures.filter((g) => g[0] === 'layout').map((g) => g[1].height)")
+    assert heights[-1] == 280, heights
+    assert page.viewport_size["height"] == 280 + 2 * SHADOW_INSET
+    # Her words give way to the helpers' rows, not the other way round.
+    m = page.evaluate(MEASURE)
+    assert m["card"]["top"] >= SHADOW_INSET - 0.5 and m["tasks"]["bottom"] <= m["frame"]["bottom"], m
+    assert m["copyOverflow"], m
+
+
+def test_a_long_message_shows_eight_lines_and_fades_where_there_is_more(page: Page):
+    _open_web(page, LONG)
+    m = page.evaluate(MEASURE)
+    assert m["copyOverflow"], m
+    assert abs(m["copy"]["height"] - 8 * m["lineHeight"]) <= 1, m
+    fades = """() => { const m = getComputedStyle(document.querySelector('.neko-minimized-message-copy')).maskImage;
+                       const stops = m.match(/rgba?\\([^)]*\\)/g); return [stops[0], stops[stops.length - 1]].map((c) => c === 'rgba(0, 0, 0, 0)'); }"""
+    assert page.evaluate(fades) == [False, True]
+    page.evaluate("() => { const c = document.querySelector('.neko-minimized-message-copy'); c.scrollTop = c.scrollHeight / 3; }")
+    page.wait_for_timeout(80)
+    assert page.evaluate(fades) == [True, True]
+    page.evaluate("() => { const c = document.querySelector('.neko-minimized-message-copy'); c.scrollTop = c.scrollHeight; }")
+    page.wait_for_timeout(80)
+    assert page.evaluate(fades) == [True, False]
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_bubble_uses_the_style_library_sky_glass(page: Page, host, theme):
+    m = _show(page, host, SHORT, theme=theme)
+    expected = page.evaluate(
+        """() => { const p = document.createElement('p'); p.style.background = 'var(--nk-glass-sky)'; p.style.color = 'var(--nk-ink-sky)';
+                  document.body.append(p); const c = getComputedStyle(p); const out = [c.backgroundImage, c.color]; p.remove(); return out; }"""
+    )
+    assert expected[0] in m["background"], (expected, m)
+    assert m["color"] == expected[1], (expected, m)
+
+
+def test_a_theme_package_still_colors_the_bubble_and_sizes_its_text(page: Page):
+    _open_web(page, TWO_LINES, theme_package=":root { --nts-ai-bubble-bg: rgb(1, 2, 3); --nts-ai-bubble-text: rgb(4, 5, 6); --nts-font-size: 24px; --nts-line-height: 2; }")
+    m = page.evaluate(MEASURE)
+    assert m["lineHeight"] == 48, m
+    assert m["color"] == "rgb(4, 5, 6)", m
+    assert page.evaluate("() => getComputedStyle(document.querySelector('.neko-minimized-card-copy')).backgroundColor") == "rgb(1, 2, 3)"

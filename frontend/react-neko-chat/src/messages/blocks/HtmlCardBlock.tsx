@@ -8,6 +8,11 @@ import { getCardErrorMessage } from './htmlCardErrors';
 // owns DOM listeners; do not add allow-scripts to this iframe.
 const DOCUMENT = '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'; frame-src \'none\'; form-action \'none\'"></head><body></body></html>';
 
+// An entry without a timeout of its own may run for 300 s. The proxy in
+// main_routers/plugin_card_router.py waits 310 s and this card 315 s, so the
+// entry's own answer arrives first.
+const CARD_ACTION_TIMEOUT_MS = 315000;
+
 type PendingAction = {
   binding: string;
   controller: AbortController;
@@ -213,7 +218,7 @@ export default function HtmlCardBlock({ block }: { block: HtmlCard }) {
       const controller = new AbortController();
       const pending: PendingAction = {
         binding: JSON.stringify(action), controller,
-        timeout: window.setTimeout(() => controller.abort('timeout'), 30000),
+        timeout: window.setTimeout(() => controller.abort('timeout'), CARD_ACTION_TIMEOUT_MS),
       };
       requests.set(actionId, pending);
       feedbackOwner = pending;

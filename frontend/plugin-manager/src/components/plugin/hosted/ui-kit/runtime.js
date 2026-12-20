@@ -9,6 +9,19 @@ let effectQueue = [];
 let renderQueued = false;
 const __localState = new Map();
 
+// A form in a panel runs its onSubmit and does nothing beyond that. The browser's own submission of a form without an
+// action would reload the panel and lose what was typed. Capture on window, so that a handler that stops the event
+// cannot skip this; method="dialog" only closes its dialog. Read through the prototype, because a field hides the
+// form's own property of the same name: "method", but also "getAttribute".
+window.addEventListener('submit', (event) => {
+  const method = (event.submitter && event.submitter.formMethod) || Element.prototype.getAttribute.call(event.target, 'method');
+  if (String(method).toLowerCase() !== 'dialog') event.preventDefault();
+}, true);
+// form.submit() dispatches no event for that listener to see.
+window.HTMLFormElement.prototype.submit = function() {
+  console.warn('[plugin-ui] form.submit() does nothing in a panel: handle onSubmit and call props.api.');
+};
+
 // The default texts of the components below, in the language of the interface. This runtime sits in a sandboxed page
 // and cannot load a language pack: the host puts the words in front of it (uiKitBundle.ts), with the English word
 // wherever a language lacks one.
@@ -2034,10 +2047,16 @@ function createHostedAbortError() {
   error.name = 'AbortError';
   return error;
 }
+// An entry without a timeout of its own may run for 300 s (PLUGIN_EXECUTION_TIMEOUT).
+// The panel waits a little longer, so the answer at that limit still arrives.
+const HOSTED_CALL_TIMEOUT_MS = 315000;
+const HOSTED_REQUEST_TIMEOUT_MS = 30000;
 function requestHost(method, payload, options) {
   const requestId = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const requestedTimeoutMs = Number(options && options.timeoutMs);
-  const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0 ? requestedTimeoutMs : 30000;
+  const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
+    ? requestedTimeoutMs
+    : method === 'call' ? HOSTED_CALL_TIMEOUT_MS : HOSTED_REQUEST_TIMEOUT_MS;
   const signal = options && options.signal;
   if (signal && signal.aborted) return Promise.reject(createHostedAbortError());
   return new Promise((resolve, reject) => {

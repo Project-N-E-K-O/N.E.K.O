@@ -60,6 +60,7 @@ const messages: SettingsMessages = {
     exemptNone: '없음',
     exemptUnread: '지금은 목록을 읽을 수 없어 바꿀 수 없어요',
     failed: '저장하지 못했어요. 다시 시도해 주세요',
+    sourceUnknown: '저장하지 못했어요. 이 플러그인을 어디서 설치했는지 아직 알 수 없어요. N.E.K.O를 다시 시작한 뒤 다시 설정해 주세요',
   },
   usage: {
     limit: '일 하나의 사용량 한도',

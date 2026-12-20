@@ -2338,9 +2338,18 @@ describe('HostedSurfaceFrame open-path scope and action confirmation', () => {
     expect(nekoOpenPath).toHaveBeenCalledWith({ path: `${dataRoot}/x.txt` })
   })
 
-  it('keeps the hosted-tsx panel sandbox without allow-modals', async () => {
+  it('lets a hosted-tsx panel submit forms, to its own handlers only, and nothing more', async () => {
     apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
     const frame = await mountFrame(makeHostedSurface())
+    expect(frame.iframe()?.getAttribute('sandbox')).toBe('allow-scripts allow-forms')
+    expect(frame.iframe()?.getAttribute('srcdoc')).toContain(
+      `<meta http-equiv="Content-Security-Policy" content="form-action 'none'" />`,
+    )
+  })
+
+  it('keeps forms off for a markdown page, which has no handlers to run', async () => {
+    apiMocks.getPluginHostedSurfaceSource.mockResolvedValue({ source: '# Guide' })
+    const frame = await mountFrame({ ...makeHostedSurface(), mode: 'markdown' })
     expect(frame.iframe()?.getAttribute('sandbox')).toBe('allow-scripts')
   })
 
