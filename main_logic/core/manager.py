@@ -28,6 +28,7 @@ from main_logic.session_state import SessionStateMachine, SessionEvent
 from main_logic.lifecycle_bus import LifecycleEventBus
 from main_logic.proactive_delivery import ProactiveDeliveryManager
 from config import MEMORY_SERVER_PORT, AVATAR_INTERACTION_DEDUPE_MAX_ITEMS
+from config.ws_events import WsEventType
 from utils.config_manager import get_config_manager
 from queue import Queue
 from threading import Thread
@@ -575,10 +576,7 @@ class LLMSessionManager(
             ):
                 return
             try:
-                await ws.send_json({
-                    'type': 'activity_context_prompt',
-                    'context': context,
-                })
+                await ws.send_json(WsEventType.ACTIVITY_CONTEXT_PROMPT.frame(context=context))
             except Exception as e:
                 logger.debug(
                     '[%s] activity_context_prompt WS send failed: %s',

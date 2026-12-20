@@ -1883,7 +1883,7 @@ async def test_host_register_foreign_owner_rejected(monkeypatch, registry):
 
 @pytest.mark.asyncio
 async def test_host_register_main_server_unavailable(monkeypatch, registry):
-    import httpx
+    import httpx2 as httpx
 
     from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_register
 
@@ -1917,7 +1917,7 @@ async def test_host_register_main_server_unavailable(monkeypatch, registry):
 async def test_host_separates_unreachable_from_unknown_outcome(monkeypatch, registry, op, exc_name, error):
     """Only failures where the request cannot have reached main_server are
     'unavailable'; a read/write timeout may have been applied."""
-    import httpx
+    import httpx2 as httpx
 
     from plugin.server.messaging.handlers.llm_tools import (
         handle_llm_tool_register,
@@ -2217,7 +2217,7 @@ async def test_host_unregister_foreign_owner_reported(monkeypatch, registry):
 
 @pytest.mark.asyncio
 async def test_host_unregister_main_server_unavailable_keeps_tracking(monkeypatch, registry):
-    import httpx
+    import httpx2 as httpx
 
     from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_unregister
 
@@ -2434,7 +2434,7 @@ async def test_end_to_end_cleanup_after_the_entry_deadline_is_busy_not_timeout(m
 
 @pytest.mark.asyncio
 async def test_end_to_end_main_server_unavailable(monkeypatch, registry):
-    import httpx
+    import httpx2 as httpx
 
     plugin, ctx = _make_plugin()
     dispatcher = _wire_rpc(ctx)
@@ -2657,7 +2657,7 @@ async def test_register_in_flight_when_the_plugin_stops_is_withdrawn(monkeypatch
 
 @pytest.mark.asyncio
 async def test_register_after_the_stop_whose_withdrawal_fails_says_so(monkeypatch, registry):
-    import httpx
+    import httpx2 as httpx
     from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_register
 
     server = _use_main_server(monkeypatch, registry, _HeldMainServer())
@@ -2746,7 +2746,7 @@ async def test_register_cancelled_after_it_was_sent_is_withdrawn(monkeypatch, re
 async def test_register_cancelled_and_not_withdrawn_stays_tracked(monkeypatch, registry):
     """The withdrawal fails too: main_server may hold the tool, so the host
     keeps it tracked (model calls stay routable; unregister / stop clean it)."""
-    import httpx
+    import httpx2 as httpx
 
     from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_register
 
@@ -2788,7 +2788,7 @@ async def test_unregister_cancelled_after_it_was_sent_is_retried(monkeypatch, re
 
 @pytest.mark.asyncio
 async def test_unregister_cancelled_and_retry_failed_keeps_tracking(monkeypatch, registry):
-    import httpx
+    import httpx2 as httpx
 
     from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_unregister
 
@@ -2867,7 +2867,7 @@ async def test_failed_withdrawal_tracks_the_new_registration_over_an_earlier_one
     """A cancelled re-register whose withdrawal also failed. main_server most likely holds the new registration (sent last,
     stored with replace semantics), so the host tracks it with its own
     ``timeout_seconds`` instead of keeping the earlier entry's."""
-    import httpx
+    import httpx2 as httpx
 
     from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_register
 
@@ -3002,7 +3002,7 @@ class _RegisterAnswerLost(_HeldMainServer):
 
 
 def _lost_answer(kind: str):
-    import httpx
+    import httpx2 as httpx
 
     return {
         "read_timeout": httpx.ReadTimeout("no answer"),
@@ -3054,7 +3054,7 @@ async def test_register_answer_lost_and_withdrawal_failed_tracks_the_new_registr
     tracks this registration, with its own timeout (also over an earlier
     entry of the name), and model calls are routed instead of answered with
     "not registered"."""
-    import httpx
+    import httpx2 as httpx
 
     if earlier is not None:
         async with registry._lock:
@@ -3078,7 +3078,7 @@ async def test_register_answer_lost_and_withdrawal_failed_tracks_the_new_registr
 async def test_definite_register_failure_while_running_is_not_withdrawn(monkeypatch, registry, path, kind):
     """A failure whose outcome is known (nothing sent, an error status, or
     ``ok: false``) is reported as before: no withdrawal, tracking unchanged."""
-    import httpx
+    import httpx2 as httpx
 
     failure = {
         "not_sent": httpx.ConnectError("refused"),
@@ -3134,7 +3134,7 @@ async def test_register_answer_lost_and_plugin_stopped_during_the_withdrawal_is_
     lost: nothing is tracked afterwards (the stop's cleanup owns what is
     left), and the call fails with ``plugin_stopped`` like any register that
     ended after the stop, saying whether the withdrawal was confirmed."""
-    import httpx
+    import httpx2 as httpx
 
     from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_register
 
@@ -3163,7 +3163,7 @@ async def test_register_answer_lost_and_plugin_stopped_during_the_withdrawal_is_
 async def test_notification_register_answer_lost_and_stopped_during_the_withdrawal_logs_no_traceback(
     monkeypatch, registry, withdrawal_fails,
 ):
-    import httpx
+    import httpx2 as httpx
 
     from plugin.core.communication import PluginCommunicationResourceManager as Comm
 
@@ -3197,7 +3197,7 @@ async def test_notification_register_answer_lost_and_stopped_during_the_withdraw
 async def test_register_answer_lost_error_says_what_the_host_did(monkeypatch, registry, withdrawal_fails, kind):
     """The original error is raised, carrying a note with the withdrawal's
     outcome (shown in the traceback the notification path logs)."""
-    import httpx
+    import httpx2 as httpx
 
     server = _use_main_server(monkeypatch, registry, _RegisterAnswerLost(_lost_answer(kind)))
     if withdrawal_fails:
@@ -3219,7 +3219,7 @@ async def test_register_answer_lost_error_says_what_the_host_did(monkeypatch, re
 async def test_a_failing_reconcile_does_not_replace_the_register_error(monkeypatch, registry):
     """Should the reconcile itself raise, the register's own error is still
     the one raised (the reconcile counts as not withdrawn)."""
-    import httpx
+    import httpx2 as httpx
 
     async def broken_reconcile(**_):
         raise RuntimeError("reconcile broke")
@@ -3244,7 +3244,7 @@ async def test_sdk_cleanup_after_the_hosts_withdrawal_of_a_lost_answer_is_harmle
     """Request path end to end: the host withdraws the register whose answer
     was lost, then the SDK's own cleanup removes the same id again; main_server
     answers ``removed: false`` and the SDK reports the cleanup as ok."""
-    import httpx
+    import httpx2 as httpx
 
     plugin, ctx = _make_plugin()
     dispatcher = _wire_rpc(ctx)

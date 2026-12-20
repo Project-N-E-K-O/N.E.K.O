@@ -33,6 +33,7 @@ import uuid
 from functools import partial
 from typing import Any, Callable
 
+from config.ws_events import WsEventType
 from main_logic.toolkit.registry import ActionOutcome, ActionSpec, ComponentSpec, ParamSpec
 from utils.logger_config import get_module_logger
 
@@ -127,15 +128,14 @@ async def play(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
         return ActionOutcome("stale")
     name = str(track.get("name") or song)[:200]
     track_artist = str(track.get("artist") or artist)[:200]
-    payload = {
-        "type": "music_command",
-        "op": "play",
-        "request_id": uuid.uuid4().hex,
-        "name": name,
-        "artist": track_artist,
-        "url": str(track.get("url") or "")[:_TRACK_FIELD_LIMIT],
-        "cover": str(track.get("cover") or "")[:_TRACK_FIELD_LIMIT],
-    }
+    payload = WsEventType.MUSIC_COMMAND.frame(
+        op="play",
+        request_id=uuid.uuid4().hex,
+        name=name,
+        artist=track_artist,
+        url=str(track.get("url") or "")[:_TRACK_FIELD_LIMIT],
+        cover=str(track.get("cover") or "")[:_TRACK_FIELD_LIMIT],
+    )
     if not payload["url"]:
         return ActionOutcome("unavailable")
     # The window that already plays music takes the new song itself; the
@@ -167,7 +167,7 @@ async def stop(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
     # A play of this or an earlier turn still looking up its song must not
     # start after this stop.
     manager._toolkit_music_stop_generation = getattr(manager, "_toolkit_music_stop_generation", 0) + 1
-    payload = {"type": "music_command", "op": "stop", "request_id": uuid.uuid4().hex}
+    payload = WsEventType.MUSIC_COMMAND.frame(op="stop", request_id=uuid.uuid4().hex)
     if live and state.get("playback_id"):
         payload["playback_id"] = str(state.get("playback_id"))[:200]
     # Sent even when nothing is known to play: a player that has not

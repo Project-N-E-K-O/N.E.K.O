@@ -30,7 +30,7 @@ import json
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import RedirectResponse, Response, JSONResponse, StreamingResponse
 from cachetools import TTLCache
-import httpx
+import httpx2 as httpx
 from main_routers import local_access
 from utils import music_groove_meter
 from utils.music_crawlers import (

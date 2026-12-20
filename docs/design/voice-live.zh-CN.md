@@ -43,8 +43,9 @@
 - `ClientBootstrapCoordinator` 在创建语音客户端时读取进程环境变量。普通语音下，`NEKO_GEMINI_LIVE_1=1` 将 Gemini 的 `gemini-3.8-live` 切为 `gemini-live-1`，`NEKO_OPENAI_LIVE=1` 将 OpenAI 的 `gpt-realtime-2.1` 切为 `gpt-live-1.2`。自定义端点、其他型号、免费线路和直播模式不受开关影响。两个变量不切换服务商，也不写回个人配置。
 - 试用时在已有对应提供方配置的环境里选择一条线路。例如在 PowerShell 中运行 `$env:NEKO_GEMINI_LIVE_1='1'`，再运行 `uv run python launcher.py` 并进入语音。OpenAI 测试改用 `$env:NEKO_OPENAI_LIVE='1'`。**启用后实际连接可能计费**，模型可用性和费用取决于账户。退出程序并在未设置开关的终端重启即可回退。若曾手工填写新模型名，还需换回原型号。
 - 手动给 GPT-Live 配置非本机的 `ws://` 地址时，密钥和语音以明文传输。启动语音时只提醒一次，仍允许连接。建议使用 `wss://`。加密连接和本机回环不会显示该提示。
-- Gemini 复用 Bidi、原生工具和轮次处理。Gemini Live 1 预热新连接时就带上固定的交接提示。交接时如果没有新增内容，直接接手，无须额外请求。若转写把半句话续写到已发送的记录里，原来的前文已经变了，继续用旧连接。若新增了完整对话或被动提示，只有能完整更新才交接。项目锁定的 `google-genai 1.75.0` 缺少更新接口，这时保留旧连接，等后续机会再换。旧连接到期前如果始终没有空隙，仍可能短暂中断。
-- [google-genai 2.32.0](https://github.com/googleapis/python-genai/releases/tag/v2.32.0) 提供 `send_context_update`。在隔离环境里，真实 SDK 可以为增量生成一条上下文更新，不会生成一条用户发言。该接口[替换系统提示](https://aistudio.google.com/docs/live-api/session-management#context-updates)，需连同原提示一并发送。同一连接的更新按顺序执行，下一条从上次成功更新后的内容继续。换连接时，旧更新不能覆盖新连接的提示。更新可能影响前缀缓存。这里没有改项目依赖，未验证线上长聊、首音和计费。
+- Gemini Live 1 沿用 Bidi、原生工具和轮次处理。新连接在预热时收到固定的交接提示。没有变化时直接接手，不额外请求。若新增了完整的话或被动消息，使用当前锁定的 `google-genai 3.12.0` 在预热连接上调用 `send_context_update`。若同一句转写仍在补字、服务不支持更新或更新失败，继续使用原连接。若到期前一直无法完成交接，仍可能短暂中断。
+- [上下文更新会替换整个系统提示](https://aistudio.google.com/docs/live-api/session-management#context-updates)。交接时须带上原有提示，这会增加输入量，也可能影响缓存。同一连接按顺序更新，新一条继承上次成功写入的提示。旧连接的延迟结果不能改写新连接。这个接口仅用于交接，聊天中不定时重发提示，也不把背景事实冒充成用户发言。
+- #5071 原来的 `google-genai 1.75.0` 缺少该接口。回退时一起恢复原有依赖、锁文件、安装清单及对应代码，按原锁重新安装。有增量时旧版会保留原连接。单独关闭试用开关只恢复语音型号选择，不能回退 HTTP 依赖。
 - OpenAI 使用独立 Live 连接，24 kHz PCM16，按连接收集转写、输出、委托和时长。两路转写分别处理，暂按 800 毫秒安静间隔和估算播放尾部结算交流。音频不等待委托。切换连接、改口和中断会使过时的读取结果失效。[每次追加最多 500 token](https://developers.openai.com/api/reference/resources/live/fork-websocket#session-thinking-append)。本地复用项目的 `o200k_base` 计数器，计入编号、引号和转义。缺少词表时才回退为保守估计。用户打字和主动播报仍可分段，只有末段要求开口。这个上限只管单条追加事件，和启动提示、模型输出长度无关。
 - GPT-Live 会话不接收新插件工具。外部注册请求在写入角色注册表和重建记录前按角色拒绝，其他角色可以继续注册。已有工具可以删除。内置的 `recall_memory` 等仍在本地，切回文字等支持工具的会话可用。GPT-Live 不能自行调用这些工具。切回后需重新注册此前被拒绝的插件工具。
 - GPT-Live 委托仅能读取当前角色已准备的判断，未提供读取器时可读取工作模式和计时状态。依赖已启用的角色运行时及相应组件。不根据委托 ID 执行写操作，不额外请求大模型。任务通知沿用原回调队列。收到对应的播报回执后，还要有原生音频或同一次发言的合成音频成功发往前端。[主连接的原生音频不带时间戳](https://developers.openai.com/api/reference/resources/live/fork-websocket)，仍即时播放。确认通知时还要核对同一轮的非空输出转写，其起点不能早于回执的时间边界。转写缺失或跨轮迟到时会保留通知，可能重试。协议没有逐条播报的播放证明。发送音频前还会记录通知本身，旧帧即使和新通知共用发言编号也不能确认新通知。只在句末或流末标注发言编号的合成器，还要等匹配的结束标记。无标记、连接切换或超时不能证明送达。GPT-Live 暂不支持需要主动播报的带图任务通知，图文会一起保留给支持的线路，不会单发文字或自动切换模型。
@@ -95,7 +96,7 @@
 - 两条线路均能在插话后改讲新话题。GPT-Live 仍观察到单句拆分和相邻问句合并。Gemini 曾把附和听成问候，慢查询期间取消时曾重复告别。结果不能代表普遍准确率。
 - Gemini 同一连接运行约 12 分钟，完成 19 次输入。另用相同的七条短句对比，增加约 4271 个文本 token 后，依据可见用量和当时公开价格估算的费用约翻倍。GPT-Live 的 WebSocket 静默时仍有时长增长。二者均不宜用长期开着的连接代替本地待机。
 - 追加验证见 `tests/unit/test_voice_live_standby_prompt.py`。合成一轮对话，经实际本地队列、临时近期历史文件和记忆路由写入与读回。模拟远端检查 GPT-Live 启动帧和 Gemini SDK 配置，用户原话及回答各出现一次。另验早醒、角色和连接切换、写入失败、超时及重复待机。未将离线验证计作线上效果或费用实测。
-- 换线验证见 `tests/unit/test_voice_live_swap.py`。项目原环境用 `uv run python -m pytest -q tests/unit/test_voice_live_swap.py`。可用 `uv run --no-sync --with "google-genai==2.32.0" python -m pytest -q tests/unit/test_voice_live_swap.py -k gemini_live_swap` 单独检查新版 SDK。两次都构造真实 Gemini SDK 配置与会话，替换远端连接，核对实际发出的消息类型、次数和内容。GPT-Live 用合成回调验证先待机与先换线、过期、被替换、拒收、超时、断线重试和等待回执期间到达的新消息。
+- 换线验证见 `tests/unit/test_voice_live_swap.py`。运行 `uv run --locked python -m pytest -q tests/unit/test_voice_live_swap.py -k gemini_live_swap`，使用实际 SDK 和模拟远端核对四种输入变化、发送内容与交接结果。另以合成背景和中文音频在真实 Gemini Live 1 上验证过单次更新，后续回答使用了更新后的事实。这项试验没有包含本机声纹、热切换的完整时序或账单核对。GPT-Live 用合成回调验证待机和换线交错、过期、替换、拒收、超时、断线重试和等待回执时的新消息。
 - 计费说明见 [Gemini 价格](https://aistudio.google.com/docs/pricing#gemini-live-1)、[多轮上下文与静音](https://aistudio.google.com/docs/live-api/best-practices#session-context-window) 和 [GPT-Live 价格](https://developers.openai.com/api/docs/models/gpt-live-1.2)。本地估算不等于账单。
 
 ### 回执与中断

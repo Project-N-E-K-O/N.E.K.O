@@ -177,7 +177,7 @@ _BRIDGE_BACKOFF_SECONDS = 20.0
 
 def _post_capture_bridge(cancel_event: threading.Event | None) -> Any:
     """Ask the Electron shell for a screenshot, giving up at once when the call is stopped."""
-    import httpx
+    import httpx2 as httpx
 
     from config import MAIN_SERVER_PORT
 
@@ -239,7 +239,7 @@ def _post_capture_bridge(cancel_event: threading.Event | None) -> Any:
 
 def capture_frame(cancel_event: threading.Event | None = None) -> Any:
     """Return the desktop as a PIL image: the Electron bridge where there is one, else the native grab."""
-    import httpx
+    import httpx2 as httpx
     from PIL import Image
 
     from utils.desktop_capture import DesktopCaptureError, capture_desktop_screenshot

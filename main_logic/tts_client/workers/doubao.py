@@ -73,7 +73,7 @@ def doubao_tts_worker(
     configured_voice=None,
     context_texts=None,
 ):
-    import httpx
+    import httpx2 as httpx
 
     resource = (resource_id or DOUBAO_TTS_DEFAULT_RESOURCE_ID).strip()
     api_url = doubao_tts_url(base_url or DOUBAO_TTS_DEFAULT_BASE_URL)

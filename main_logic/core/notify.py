@@ -190,10 +190,9 @@ class NotifyMixin:
             ):
                 if interrupted_speech_id is None:
                     interrupted_speech_id = self.current_speech_id
-                message = {
-                    "type": "user_activity",
-                    "interrupted_speech_id": interrupted_speech_id,  # Tell frontend which speech_id to discard.
-                }
+                message = WsEventType.USER_ACTIVITY.frame(
+                    interrupted_speech_id=interrupted_speech_id,  # Tell frontend which speech_id to discard.
+                )
                 await self.websocket.send_json(message)
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.

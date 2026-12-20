@@ -5,7 +5,7 @@ import math
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+import httpx2 as httpx
 from .push_message_schema import _normalize_part
 
 

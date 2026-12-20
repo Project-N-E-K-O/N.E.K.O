@@ -6,7 +6,7 @@ import ast
 import time
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI, Request as FastAPIRequest, WebSocket
 from fastapi.testclient import TestClient
@@ -636,15 +636,15 @@ def _iter_ast_calls(tree: ast.AST):
 
 
 def _collect_httpx_import_bindings(tree: ast.AST) -> tuple[set[str], set[str], set[str]]:
-    mod_aliases = {"httpx"}
+    mod_aliases = {"httpx", "httpx2"}
     async_client_aliases = {"AsyncClient"}
     sync_client_aliases = {"Client"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "httpx":
+                if alias.name in {"httpx", "httpx2"}:
                     mod_aliases.add(alias.asname or alias.name)
-        elif isinstance(node, ast.ImportFrom) and node.module == "httpx":
+        elif isinstance(node, ast.ImportFrom) and node.module in {"httpx", "httpx2"}:
             for alias in node.names:
                 if alias.name == "AsyncClient":
                     async_client_aliases.add(alias.asname or alias.name)

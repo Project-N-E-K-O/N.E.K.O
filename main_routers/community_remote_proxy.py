@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urljoin
 
 import anyio
 
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 

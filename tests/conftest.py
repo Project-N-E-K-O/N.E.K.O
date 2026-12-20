@@ -780,7 +780,7 @@ def mock_memory_server():
     def get_memory(character: str):
         return PlainTextResponse(f"Mock memory context for {character}.")
 
-    import httpx
+    import httpx2 as httpx
 
     def _is_memory_server_ready(timeout_seconds: float = 1.0) -> bool:
         # HTTP readiness is better than raw TCP connect: it proves FastAPI is serving,

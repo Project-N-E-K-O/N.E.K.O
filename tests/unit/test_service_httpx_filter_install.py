@@ -12,10 +12,11 @@ from utils.logger_config import RateLimitedEndpointFilter
 
 @pytest.mark.unit
 @pytest.mark.parametrize("module_name", ["app.agent_server._shared", "app.memory_server._shared"])
-def test_service_logging_setup_installs_httpx_filter(monkeypatch, module_name):
+@pytest.mark.parametrize("logger_name", ["httpx2", "httpx"])
+def test_service_logging_setup_installs_httpx_filter(monkeypatch, module_name, logger_name):
     # Agent and Memory run in their own processes, so their logging setup must
     # attach the filter itself instead of relying on Main having done it.
-    httpx_logger = logging.getLogger("httpx")
+    httpx_logger = logging.getLogger(logger_name)
     monkeypatch.setattr(httpx_logger, "filters", [])
     monkeypatch.setattr(httpx_logger, "_neko_httpx_filter_installed", False, raising=False)
 

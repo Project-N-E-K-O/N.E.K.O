@@ -24,7 +24,7 @@ from plugin.server.application.plugins.market_install.source import (
 from plugin.server.infrastructure.package_sources import DownloadPreferences
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2 as httpx
     from .market_bridge import MarketInstallRequest, MarketManualTakeoverConfirmationResponse, MarketOverrideConfirmationResponse
 
 def _inspect_package_sync(package_path: Path):
@@ -124,7 +124,7 @@ def market_client_options(url: str) -> dict[str, Any]:
     if not secure:
         # Plain loopback HTTP has no TLS; never fail it on a CA setting.
         return {"trust_env": False}
-    import httpx
+    import httpx2 as httpx
 
     return {"trust_env": False, "verify": httpx.create_ssl_context(trust_env=True)}
 

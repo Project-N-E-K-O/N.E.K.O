@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from config.visit_settings import VISIT_GOODBYE_MAX_CHARS
+from config.ws_events import WsEventType
 from services.visit.host import HostBinding
 from services.visit.runtime.room import IncomingLineDone, IncomingLineStart, LineRef, RoomEffects
 from services.visit.runtime.ports import names
@@ -393,11 +394,11 @@ class ReceiveMixin:
             from config.visit_settings import VISIT_ACCEPT_TIMEOUT_S
 
             self._accept_deadline = now + VISIT_ACCEPT_TIMEOUT_S
-            self._invite_frame = {
-                "type": "visit_invite", "visit_id": self.visit_id, "peer_name": self.peer.ui_display,
-                "peer_short_id": self.peer.short_id, "cross_region": bool(creds and creds.cross_region),
-                "expires_at": self.wall() + VISIT_ACCEPT_TIMEOUT_S,
-            }
+            self._invite_frame = WsEventType.VISIT_INVITE.frame(
+                visit_id=self.visit_id, peer_name=self.peer.ui_display,
+                peer_short_id=self.peer.short_id, cross_region=bool(creds and creds.cross_region),
+                expires_at=self.wall() + VISIT_ACCEPT_TIMEOUT_S,
+            )
             self._post_display(dict(self._invite_frame))  # Same ordered queue as phase frames.
             # Fill peer_vid (subscription remains false: no viewing before reception).
             await self.send_media()
@@ -494,13 +495,13 @@ class ReceiveMixin:
             self._remember_peer_line(ln, meta)
         meta = meta or {"sp": "c", "ad": None, "rt": "", "wu": False, "lp": lp}
         ad_side, ad_kind = decode_addressee(meta.get("ad"))
-        self._post_display({
-            "type": "visit_line_delta", "visit_id": self.visit_id, "line_id": ln, "i": m.get("i"),
-            "lp": lp, "text": defang_markdown_media(str(m.get("txt") or "")),
-            "speaker": self.speaker_payload(self.peer_side, "human" if meta.get("sp") == "h" else "cat"),
-            "addressee": {"side": ad_side, "kind": ad_kind}, "goodbye": bool(meta.get("wu")),
-            "ts": self.wall(), "paced": "audio",
-        }, droppable=True)
+        self._post_display(WsEventType.VISIT_LINE_DELTA.frame(
+            visit_id=self.visit_id, line_id=ln, i=m.get("i"),
+            lp=lp, text=defang_markdown_media(str(m.get("txt") or "")),
+            speaker=self.speaker_payload(self.peer_side, "human" if meta.get("sp") == "h" else "cat"),
+            addressee={"side": ad_side, "kind": ad_kind}, goodbye=bool(meta.get("wu")),
+            ts=self.wall(), paced="audio",
+        ), droppable=True)
 
     def _display_backlogged(self) -> bool:
         """Whether the display queue is full, so new reliable frames would only pile up."""
@@ -579,8 +580,10 @@ class ReceiveMixin:
 
         def drop_bubble() -> None:
             if show:
-                self._post_display({"type": "visit_line_abort", "visit_id": self.visit_id, "line_id": ln,
-                                    "i_done": 0, "reason": "rejected", "ts": self.wall()})
+                self._post_display(WsEventType.VISIT_LINE_ABORT.frame(
+                    visit_id=self.visit_id, line_id=ln,
+                    i_done=0, reason="rejected", ts=self.wall(),
+                ))
 
         # Same checks as before _rx_text accounting: lp range/regression, one line per lp, line text quota.
         if self._lp_rejected(self.room.observe_lp(lp, ln=ln, reliable=True, closes_line=True)):
@@ -688,20 +691,20 @@ class ReceiveMixin:
             return
         self._deltas.drop(str(ln))  # Stop displaying fragments after speech stops (text still finalizes normally).
         self.apply_effects(self.room.on_incoming_abort(ln, now, m.get("reason")))
-        self._post_display({
-            "type": "visit_line_abort", "visit_id": self.visit_id, "line_id": ln,
-            "i_done": m.get("i_done"), "reason": m.get("reason"), "ts": self.wall(),
-        })
+        self._post_display(WsEventType.VISIT_LINE_ABORT.frame(
+            visit_id=self.visit_id, line_id=ln,
+            i_done=m.get("i_done"), reason=m.get("reason"), ts=self.wall(),
+        ))
 
     async def _rx_typing(self, m: dict, from_vid: str, now: float) -> None:
         # typing is only a UI hint: validate lp range / large regression without advancing local clocks.
         if self.room is not None and self._lp_rejected(self.room.check_lp(m.get("lp"))):
             return
         kind = "human" if m.get("sp") == "h" else "cat"
-        self._post_display({
-            "type": "visit_typing", "visit_id": self.visit_id,
-            "speaker": self.speaker_payload(self.peer_side, kind), "on": m.get("on", True) is not False,
-        }, droppable=True)
+        self._post_display(WsEventType.VISIT_TYPING.frame(
+            visit_id=self.visit_id,
+            speaker=self.speaker_payload(self.peer_side, kind), on=m.get("on", True) is not False,
+        ), droppable=True)
 
     async def _rx_stats(self, m: dict, from_vid: str, now: float) -> None:
         return None
@@ -712,14 +715,13 @@ class ReceiveMixin:
             return
         # Ownership comes from the verified, vid-bound sender.  The wire
         # schema deliberately accepts no actor-side authority from the peer.
-        self._post_display({
-            "type": "visit_cat_scene",
-            "visit_id": self.visit_id,
-            "actor": "peer",
-            "kind": m["kind"],
-            "seq": m["seq"],
-            "seed": m["seed"],
-        })
+        self._post_display(WsEventType.VISIT_CAT_SCENE.frame(
+            visit_id=self.visit_id,
+            actor="peer",
+            kind=m["kind"],
+            seq=m["seq"],
+            seed=m["seed"],
+        ))
 
     async def _rx_cat_motion(self, m: dict, from_vid: str, now: float) -> None:
         if (not self.cat_scene_active or not self.ready_exchanged
@@ -756,15 +758,14 @@ class ReceiveMixin:
         if intent_id <= self._cat_world_intent_cursor["peer"]:
             return
         self._cat_world_intent_cursor["peer"] = intent_id
-        self._post_display({
-            "type": "visit_cat_world_intent",
-            "visit_id": self.visit_id,
-            "actor": "peer",
-            "intent_id": intent_id,
-            "kind": m["kind"],
-            "x_q16": m["x_q16"],
-            "y_q16": m["y_q16"],
-        })
+        self._post_display(WsEventType.VISIT_CAT_WORLD_INTENT.frame(
+            visit_id=self.visit_id,
+            actor="peer",
+            intent_id=intent_id,
+            kind=m["kind"],
+            x_q16=m["x_q16"],
+            y_q16=m["y_q16"],
+        ))
 
     async def _rx_cat_world_pointer(self, m: dict, from_vid: str, now: float) -> None:
         if self.side != "host":
@@ -772,15 +773,14 @@ class ReceiveMixin:
             return
         if not self._cat_world_active():
             return
-        self._post_display({
-            "type": "visit_cat_world_intent",
-            "visit_id": self.visit_id,
-            "actor": "peer",
-            "intent_id": m["intent_id"],
-            "kind": "pointer",
-            "x_q16": m["x_q16"],
-            "y_q16": m["y_q16"],
-        }, droppable=True)
+        self._post_display(WsEventType.VISIT_CAT_WORLD_INTENT.frame(
+            visit_id=self.visit_id,
+            actor="peer",
+            intent_id=m["intent_id"],
+            kind="pointer",
+            x_q16=m["x_q16"],
+            y_q16=m["y_q16"],
+        ), droppable=True)
 
     async def _rx_cat_world_frame(self, m: dict, from_vid: str, now: float) -> None:
         # Shared-object state is computed and published only by the host.
@@ -817,8 +817,10 @@ class ReceiveMixin:
             # stop displaying fragments, remove partial bubbles, and remove room unfinished status.
             self._deltas.close(m)
             if self._peer_lines.pop(ln, None) is not None:
-                self._post_display({"type": "visit_line_abort", "visit_id": self.visit_id, "line_id": ln,
-                                    "i_done": 0, "reason": "rejected", "ts": self.wall()})
+                self._post_display(WsEventType.VISIT_LINE_ABORT.frame(
+                    visit_id=self.visit_id, line_id=ln,
+                    i_done=0, reason="rejected", ts=self.wall(),
+                ))
             self.apply_effects(self.room.on_incoming_abort(str(ln), now, "rejected"))
             return
         if self._lp_reused(ln, lp):
@@ -845,8 +847,10 @@ class ReceiveMixin:
         if eff.violation == "line_meta_mismatch":
             self.apply_effects(eff)  # Record anomaly and enforce cleanup for consecutive violations.
             # Fragments may already be visible: remove the bubble, leaving no permanently incomplete utterance.
-            self._post_display({"type": "visit_line_abort", "visit_id": self.visit_id, "line_id": ln,
-                                "i_done": 0, "reason": "rejected", "ts": self.wall()})
+            self._post_display(WsEventType.VISIT_LINE_ABORT.frame(
+                visit_id=self.visit_id, line_id=ln,
+                i_done=0, reason="rejected", ts=self.wall(),
+            ))
             return
         # Apply speech stopping, pending-reply cancellation, and cleanup immediately without awaiting disk; only replies await history insertion.
         reply, say_goodbye = eff.reply, eff.say_goodbye
@@ -914,14 +918,14 @@ class ReceiveMixin:
         reply_to: str, goodbye: bool, text: str, truncated: bool, i_done: Any = 0,
         trunc_reason: Optional[str] = None, request_id: Any = None,
     ) -> dict:
-        payload = {
-            "type": "visit_line", "visit_id": self.visit_id, "line_id": ln, "lp": lp,
-            "speaker": self.speaker_payload(side, kind), "addressee": {"side": ad_side, "kind": ad_kind},
-            "reply_to": reply_to, "goodbye": bool(goodbye), "text": defang_markdown_media(text),
-            "final": True, "truncated": bool(truncated),
-            "i_done": i_done if isinstance(i_done, int) and not isinstance(i_done, bool) else 0,
-            "ts": self.wall(),
-        }
+        payload = WsEventType.VISIT_LINE.frame(
+            visit_id=self.visit_id, line_id=ln, lp=lp,
+            speaker=self.speaker_payload(side, kind), addressee={"side": ad_side, "kind": ad_kind},
+            reply_to=reply_to, goodbye=bool(goodbye), text=defang_markdown_media(text),
+            final=True, truncated=bool(truncated),
+            i_done=i_done if isinstance(i_done, int) and not isinstance(i_done, bool) else 0,
+            ts=self.wall(),
+        )
         if trunc_reason:
             payload["trunc_reason"] = trunc_reason
         if isinstance(request_id, str) and request_id:
@@ -941,13 +945,13 @@ class ReceiveMixin:
         if frame is not None:
             return dict(frame)
         kind = "human" if speaker_from.endswith("_human") else "cat"
-        return {
-            "type": "visit_line", "visit_id": self.visit_id, "lp": record.get("lp"),
+        return WsEventType.VISIT_LINE.frame(
+            visit_id=self.visit_id, lp=record.get("lp"),
             # Upload records omit ln: retrieve original line_id by (lp, side), or derive a unique one if absent.
-            "line_id": self._ln_by_key.get((record.get("lp"), side)) or f"{side}:{record.get('lp')}",
-            "speaker": self.speaker_payload(side, kind), "text": defang_markdown_media(str(record.get("text") or "")),
-            "final": True, "truncated": bool(record.get("truncated")), "ts": record.get("ts"),
-        }
+            line_id=self._ln_by_key.get((record.get("lp"), side)) or f"{side}:{record.get('lp')}",
+            speaker=self.speaker_payload(side, kind), text=defang_markdown_media(str(record.get("text") or "")),
+            final=True, truncated=bool(record.get("truncated")), ts=record.get("ts"),
+        )
 
 
 _HANDLERS = {

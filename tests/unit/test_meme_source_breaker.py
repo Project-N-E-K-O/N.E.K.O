@@ -11,7 +11,7 @@ import ssl
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from config import MEME_SOURCE_COOLDOWN_SECONDS, MEME_SOURCE_FAILURE_THRESHOLD

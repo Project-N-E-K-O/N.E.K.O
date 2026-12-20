@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from config import USER_NOTIFICATION_ERROR_MAX_CHARS
+from config.ws_events import WsEventType
 from main_logic import core, cross_server
 from main_logic.agent_event_bus import notify_turn_check_ack
 from main_logic.reply_tail import bind_image_validation
@@ -1248,7 +1249,7 @@ def _broadcast_summary_alert_status(msg) -> "bool | asyncio.Task[bool]":
 
     import json as _json
 
-    data = _json.dumps({"type": "status", "message": msg})
+    data = _json.dumps(WsEventType.STATUS.frame(message=msg))
 
     async def _deliver_all() -> bool:
         delivered_any = False
@@ -1573,7 +1574,7 @@ async def _broadcast_vmc_enabled(enabled: bool) -> None:
         return
     try:
         delivered = await _broadcast_to_all_connected(
-            {"type": "vmc_state_changed", "enabled": True}
+            WsEventType.VMC_STATE_CHANGED.frame(enabled=True)
         )
         logger.info("VMC enable broadcast delivered to %d session(s)", delivered)
     except Exception as exc:
@@ -1594,16 +1595,15 @@ async def _send_nekopower_question(event: dict) -> bool:
     was delivered to at least one connected WebSocket.
     """
     question = event.get("question")
-    payload: dict[str, Any] = {
-        "type": "nekopower_question",
-        "task_id": str(event.get("task_id") or ""),
-        "title": str(event.get("title") or ""),
-        "route": event.get("route"),
-        "lanlan_name": event.get("lanlan_name"),
-        "question": question if isinstance(question, dict) else None,
+    payload: dict[str, Any] = WsEventType.NEKOPOWER_QUESTION.frame(
+        task_id=str(event.get("task_id") or ""),
+        title=str(event.get("title") or ""),
+        route=event.get("route"),
+        lanlan_name=event.get("lanlan_name"),
+        question=question if isinstance(question, dict) else None,
         # Of one that stopped waiting: which question that was ("" where it is not known).
-        "question_id": str((question.get("id") if isinstance(question, dict) else event.get("question_id")) or ""),
-    }
+        question_id=str((question.get("id") if isinstance(question, dict) else event.get("question_id")) or ""),
+    )
     if isinstance(event.get("commission_ref"), dict) and event["commission_ref"]:
         payload["commission_ref"] = event["commission_ref"]
     if not payload["task_id"]:
@@ -1732,18 +1732,17 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             activity = event.get("activity")
             if isinstance(activity, dict):
                 await _broadcast_to_all_connected(
-                    {"type": "agent_builtin_activity", "activity": activity}
+                    WsEventType.AGENT_BUILTIN_ACTIVITY.frame(activity=activity)
                 )
             return
 
         # Agent status updates may be broadcast (lanlan_name omitted).
         if event_type == "agent_status_update":
             snapshot = event.get("snapshot", {})
-            payload = {
-                "type": "agent_status_update",
-                "snapshot": snapshot,
-                "lanlan_name": lanlan or "",
-            }
+            payload = WsEventType.AGENT_STATUS_UPDATE.frame(
+                snapshot=snapshot,
+                lanlan_name=lanlan or "",
+            )
             mgr_for_status = _get_session_manager(lanlan)
             if isinstance(snapshot, dict):
                 flags = snapshot.get("flags")
@@ -1803,7 +1802,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                     "code": "AGENT_QUOTA_EXCEEDED",
                 }
             )
-            quota_payload = {"type": "status", "message": status_message}
+            quota_payload = WsEventType.STATUS.frame(message=status_message)
             mgr_for_quota = _get_session_manager(lanlan)
             if lanlan and mgr_for_quota is not None:
                 ws_for_quota = getattr(mgr_for_quota, "websocket", None)
@@ -1836,7 +1835,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
         mgr = _get_session_manager(lanlan)
         if not mgr and event_type == "task_update":
             # Broadcast task_update to all connected sessions when lanlan is unresolvable
-            task_payload = {"type": "agent_task_update", "task": event.get("task", {})}
+            task_payload = WsEventType.AGENT_TASK_UPDATE.frame(task=event.get("task", {}))
             delivered = await _broadcast_to_all_connected(task_payload)
             if delivered == 0:
                 logger.warning(
@@ -1848,13 +1847,11 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
         elif event_type == "music_allowlist_add":
             # Music allowlist is a global UI state, broadcast to all active sessions
             targets = [mgr] if mgr else [m for _, m in _iter_session_managers()]
-            payload = {
-                "type": "music_allowlist_add",
-                "domains": event.get("domains")
-                or event.get("metadata", {}).get("domains", []),
-                "http_urls": event.get("http_urls")
-                or event.get("metadata", {}).get("http_urls", []),
-            }
+            metadata = event.get("metadata") or {}
+            payload = WsEventType.MUSIC_ALLOWLIST_ADD.frame(
+                domains=event.get("domains") or metadata.get("domains", []),
+                http_urls=event.get("http_urls") or metadata.get("http_urls", []),
+            )
 
             async def _send_allowlist(target_mgr):
                 if (
@@ -1882,12 +1879,11 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
         elif event_type == "music_play_url":
             # Music playback is a global UI action, broadcast to all active sessions
             targets = [mgr] if mgr else [m for _, m in _iter_session_managers()]
-            payload = {
-                "type": "music_play_url",
-                "url": event.get("url"),
-                "name": event.get("name") or "Plugin Music",
-                "artist": event.get("artist") or "External",
-            }
+            payload = WsEventType.MUSIC_PLAY_URL.frame(
+                url=event.get("url"),
+                name=event.get("name") or "Plugin Music",
+                artist=event.get("artist") or "External",
+            )
 
             async def _send_play(target_mgr):
                 if (
@@ -1923,16 +1919,15 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                 return
             targets = [mgr]
             action = str(event.get("action") or "").strip().lower()
-            payload = {
-                "type": "jukebox_control",
-                "command": {
+            payload = WsEventType.JUKEBOX_CONTROL.frame(
+                command={
                     "action": action,
                     "query": event.get("query") or "",
                     "value": event.get("value"),
                     "mode": event.get("mode") or "",
                 },
-                "source": event.get("source") or "",
-            }
+                source=event.get("source") or "",
+            )
 
             async def _send_jukebox_control(target_mgr):
                 if (
@@ -2564,12 +2559,11 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                             lanlan_name=getattr(mgr, "lanlan_name", "") or "",
                             master_name=getattr(mgr, "master_name", "") or "",
                         )
-                        notif = {
-                            "type": "agent_notification",
-                            "text": notif_text,
-                            "source": "brain",
-                            "status": cb_status,
-                        }
+                        notif = WsEventType.AGENT_NOTIFICATION.frame(
+                            text=notif_text,
+                            source="brain",
+                            status=cb_status,
+                        )
                         if event.get("task_id"):
                             notif["task_id"] = str(event["task_id"])
                         if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
@@ -2607,12 +2601,11 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             ws = getattr(mgr, "websocket", None)
             if _is_websocket_connected(ws):
                 try:
-                    notif = {
-                        "type": "agent_notification",
-                        "text": event.get("text", ""),
-                        "source": event.get("source", "brain"),
-                        "status": event.get("status", "error"),
-                    }
+                    notif = WsEventType.AGENT_NOTIFICATION.frame(
+                        text=event.get("text", ""),
+                        source=event.get("source", "brain"),
+                        status=event.get("status", "error"),
+                    )
                     if event.get("task_id"):
                         notif["task_id"] = str(event["task_id"])
                     if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
@@ -2635,7 +2628,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                     lanlan,
                 )
         elif event_type == "task_update":
-            task_payload = {"type": "agent_task_update", "task": event.get("task", {})}
+            task_payload = WsEventType.AGENT_TASK_UPDATE.frame(task=event.get("task", {}))
             ws = getattr(mgr, "websocket", None)
             if _is_websocket_connected(ws):
                 try:
@@ -2940,7 +2933,7 @@ async def _init_character_resources(
                     ):
                         import json as _json
 
-                        data = _json.dumps({"type": "status", "message": msg})
+                        data = _json.dumps(WsEventType.STATUS.frame(message=msg))
 
                         # cross_server runs on our main loop. Returning the tracked Task[bool]
                         # lets awaiting callers (summary alert forwarding) observe true delivery

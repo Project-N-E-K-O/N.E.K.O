@@ -202,7 +202,7 @@ async def _call_local_install(
     on_conflict: str,
 ) -> int:
     """Call the local Plugin Server's /market/install endpoint."""
-    import httpx
+    import httpx2 as httpx
 
     bridge = _load_bridge_info()
     if bridge is None:

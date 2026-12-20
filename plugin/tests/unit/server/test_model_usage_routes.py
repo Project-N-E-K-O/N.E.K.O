@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi import FastAPI, HTTPException
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.auth import verify_admin_code

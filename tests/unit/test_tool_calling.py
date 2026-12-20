@@ -20,7 +20,7 @@ import json
 import sys
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 import main_logic.omni_offline_client as _ofc_package

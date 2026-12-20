@@ -185,7 +185,7 @@ async def test_sdk_download_rejection_returns_a_terminal_reason(monkeypatch):
 @pytest.mark.parametrize("wrong", [{"app_id": 1}, {"publishedfileid": "1"}, {"publishedfileid": int(ITEM)},
                                    {"source": "neko_workshop"}, {}, {"model_format": "unknown"}])
 async def test_main_rechecks_catalog_identity_before_waiting(monkeypatch, wrong):
-    import httpx
+    import httpx2 as httpx
     client_class = httpx.AsyncClient
     detail = {"source": "steam_workshop", "app_id": 4099310, "publishedfileid": ITEM, "model_format": "live2d"}
     def respond(request):

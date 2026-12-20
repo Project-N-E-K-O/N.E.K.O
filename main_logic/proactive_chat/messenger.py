@@ -24,7 +24,7 @@ import os
 import re
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from config import (
     PROACTIVE_FOR_OWNER_QUEUE_MAX_TOKENS,

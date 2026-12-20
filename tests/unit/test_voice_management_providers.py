@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from utils.voice_management.providers import get_adapter

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.tool_calling import ToolDefinition, ToolRegistry

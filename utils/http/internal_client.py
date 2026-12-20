@@ -55,7 +55,7 @@ import threading
 import weakref
 from typing import Optional
 
-import httpx
+import httpx2 as httpx
 
 logger = logging.getLogger(__name__)
 

@@ -30,7 +30,7 @@ import wave
 import inspect
 from fastapi import Request
 from fastapi.responses import JSONResponse
-import httpx
+import httpx2 as httpx
 import websockets
 from config.prompts.prompts_sys import _loc
 from config.prompts.prompts_voice import VOICE_PREVIEW_TEXTS

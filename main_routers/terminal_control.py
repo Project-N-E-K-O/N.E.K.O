@@ -50,6 +50,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -320,7 +321,7 @@ def reset_for_tests() -> None:
 
 
 def _control_frame(event: str, **fields: Any) -> str:
-    return json.dumps({"type": CONTROL_TYPE, "event": event, **fields}, ensure_ascii=False)
+    return json.dumps(WsEventType.TERMINAL_CONTROL.frame(event=event, **fields), ensure_ascii=False)
 
 
 def _enqueue(terminal: Terminal, text: str) -> None:
@@ -559,7 +560,7 @@ def mirror_user_text(lanlan_name: str, websocket: Any, text: str) -> None:
         return
     if not roster.readers() or not isinstance(text, str) or not text.strip():
         return
-    frame = json.dumps({"type": "user_transcript", "text": text.strip()}, ensure_ascii=False)
+    frame = json.dumps(WsEventType.USER_TRANSCRIPT.frame(text=text.strip()), ensure_ascii=False)
     for reader in roster.readers():
         _enqueue(reader, frame)
 
@@ -576,7 +577,7 @@ def mirror_emotion(lanlan_name: str, emotion: Any, confidence: Any) -> None:
         if roster is None or not roster.readers():
             return
         frame = json.dumps(
-            {"type": "emotion", "emotion": emotion, "confidence": confidence},
+            WsEventType.EMOTION.frame(emotion=emotion, confidence=confidence),
             ensure_ascii=False,
         )
 

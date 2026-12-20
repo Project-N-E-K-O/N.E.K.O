@@ -1966,7 +1966,7 @@ async def test_fetch_weibo_trending_isolates_auth_cookies_from_shared_client_and
     monkeypatch,
 ):
     """B19-001: Weibo auth Set-Cookie must not leak into shared fallback or subsequent unauth calls."""
-    import httpx
+    import httpx2 as httpx
 
     seen_requests: list[tuple[str, str | None]] = []
 

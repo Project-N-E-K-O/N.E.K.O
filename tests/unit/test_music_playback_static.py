@@ -188,13 +188,10 @@ def test_exact_http_allowlist_is_carried_without_enabling_http_proxy():
     bridge_source = (ROOT / "plugin" / "server" / "messaging" / "proactive_bridge.py").read_text(
         encoding="utf-8"
     )
-    runtime_source = (ROOT / "app" / "main_server" / "character_runtime.py").read_text(
-        encoding="utf-8"
-    )
 
     assert 'ui_part["http_urls"] = list(md_local["http_urls"])' in schema_source
     assert '"http_urls": list(http_urls)' in bridge_source
-    assert '"http_urls": event.get("http_urls")' in runtime_source
+    # Actual server frames and metadata fallback are covered by test_music_allowlist_event.py.
     assert "response.http_urls || []" in websocket_source
     assert "getHttpUrls: () => [...pluginHttpUrls]" in source
     assert "trackInfo.url = normalizeMusicUrlEscapes(trackInfo.url);" in source

@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.neko_plugin_cli.templates.generator import PluginSpec, render_release_workflow

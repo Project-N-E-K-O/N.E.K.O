@@ -159,7 +159,7 @@ def test_native_capture_preflight_is_local_only_and_reports_helper(monkeypatch):
 @pytest.mark.asyncio
 async def test_the_switch_puts_the_plugins_on_for_the_session_as_the_agent_process_does(monkeypatch):
     """The main server's copy of the switches follows the same rule: on brings the plugins on, off takes all off."""
-    import httpx
+    import httpx2 as httpx
 
     from main_routers import agent_router
 
@@ -217,7 +217,7 @@ async def test_the_switch_puts_the_plugins_on_for_the_session_as_the_agent_proce
 @pytest.mark.asyncio
 async def test_a_switch_that_never_reached_the_agent_process_leaves_the_session_as_it_was(monkeypatch):
     """The main server writes its copy of the switches before it sends the command on: not sent, they go back."""
-    import httpx
+    import httpx2 as httpx
 
     from main_routers import agent_router
 
@@ -258,7 +258,7 @@ async def test_a_switch_that_never_reached_the_agent_process_leaves_the_session_
 @pytest.mark.asyncio
 async def test_taking_a_switch_back_leaves_what_another_request_wrote_meanwhile(monkeypatch):
     """Only what this request wrote goes back, and only where it still says so."""
-    import httpx
+    import httpx2 as httpx
 
     from main_routers import agent_router
 
@@ -303,7 +303,7 @@ async def test_two_switches_that_never_reached_the_agent_process_leave_the_sessi
     """Neither was taken: the second does not take the first one's unconfirmed value for what was there."""
     import asyncio
 
-    import httpx
+    import httpx2 as httpx
 
     from main_routers import agent_router
 
@@ -354,7 +354,7 @@ async def test_a_switch_another_command_was_answered_for_is_not_taken_back_by_on
     """Two commands write the same value; one is taken, the other is not, in either order: it stays."""
     import asyncio
 
-    import httpx
+    import httpx2 as httpx
 
     from main_routers import agent_router
 
@@ -409,7 +409,7 @@ async def test_a_command_that_failed_does_not_undo_what_the_flags_route_wrote_me
     """The browser was on; a command to switch it off is under way; the flags route switches it off and is taken."""
     import asyncio
 
-    import httpx
+    import httpx2 as httpx
 
     from main_routers import agent_router
 
@@ -466,7 +466,7 @@ async def test_a_command_that_failed_does_not_undo_what_the_flags_route_wrote_me
 
 def _router_under_test(monkeypatch, manager, agent):
     """Put the command route on a stand-in agent process and one session manager; returns the module."""
-    import httpx
+    import httpx2 as httpx
 
     from main_routers import agent_router
 
@@ -506,7 +506,7 @@ async def test_a_command_that_failed_while_another_was_under_way_leaves_the_swit
     """On is asked for, then off; off is not taken first, on is taken after it: the switch is on."""
     import asyncio
 
-    import httpx
+    import httpx2 as httpx
 
     manager = _Switches(agent_enabled=True, browser_use_enabled=False)
 
@@ -529,7 +529,7 @@ async def test_a_command_that_failed_while_another_was_under_way_leaves_the_swit
 @pytest.mark.asyncio
 async def test_a_command_whose_answer_never_came_does_not_stand_in_the_way_of_the_next(monkeypatch):
     """On times out (it may have been taken, and stays); off is then refused a connection and goes back to on."""
-    import httpx
+    import httpx2 as httpx
 
     manager = _Switches(agent_enabled=True, browser_use_enabled=False)
     answers = [httpx.ReadTimeout("no answer"), httpx.ConnectError("refused")]
@@ -564,7 +564,7 @@ async def test_a_switch_says_what_was_written_last_among_the_writes_that_did_not
     import asyncio
     import json
 
-    import httpx
+    import httpx2 as httpx
 
     manager = _Switches(agent_enabled=True, browser_use_enabled=False)
 
@@ -601,7 +601,7 @@ async def test_what_the_flags_route_wrote_stands_over_commands_that_were_under_w
     import asyncio
     import json
 
-    import httpx
+    import httpx2 as httpx
 
     manager = _Switches(agent_enabled=True, browser_use_enabled=False)
 
@@ -645,7 +645,7 @@ async def test_what_the_session_did_not_take_for_a_switch_is_not_noted_as_writte
     """The flags route is sent something that is no true or false: the session leaves it out, and so does the record."""
     import asyncio
 
-    import httpx
+    import httpx2 as httpx
 
     class Strict(_Switches):
         def update_agent_flags(self, flags: dict) -> None:

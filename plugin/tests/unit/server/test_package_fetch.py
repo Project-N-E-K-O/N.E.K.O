@@ -14,7 +14,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.server.infrastructure import package_download as download_io

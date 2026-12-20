@@ -57,7 +57,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from config.visit_settings import (
     VISIT_REPORTS_DIRNAME,

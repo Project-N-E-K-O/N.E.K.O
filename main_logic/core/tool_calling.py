@@ -875,7 +875,7 @@ class ToolCallingMixin:
         HTTP client applies its timeout to connecting, sending and reading
         each on their own, which could add up to several times that.
         """
-        import httpx
+        import httpx2 as httpx
 
         from config import TOOL_SERVER_PORT
         from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS

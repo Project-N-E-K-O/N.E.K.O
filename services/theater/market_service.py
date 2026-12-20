@@ -145,7 +145,7 @@ async def request_market_pair_code() -> str:
     # Pairing is issued by the running Plugin Server, never its re-imported module.
     from config import network
     from utils.internal_http_client import internal_service_event_hooks
-    import httpx
+    import httpx2 as httpx
 
     plugin_base = network.resolve_user_plugin_base()
     async with httpx.AsyncClient(

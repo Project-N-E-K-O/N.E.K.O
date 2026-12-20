@@ -223,7 +223,7 @@ asyncio.run(main())
 
 @pytest.mark.asyncio
 async def test_saved_chat_and_compaction_sync_once_without_idle_reads_or_upload_echo(tmp_path, monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from memory.recent_sync import RecentMemoryAdapter
     from tests.unit.test_chat_sync_runtime import SyntheticService, setup_runtime
     from tests.unit.test_recent_memory_sync import Server, OWNER, UID, row

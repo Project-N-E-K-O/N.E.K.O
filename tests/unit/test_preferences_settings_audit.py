@@ -495,7 +495,7 @@ def test_source_ack_failure_is_distinct_only_after_durable_v2_handoff(isolated, 
 @pytest.mark.parametrize("field,value", [("origin", []), ("origin", {}), ("revision", []),
                                          ("occurred_at", []), ("occurred_at", 10 ** 400)])
 async def test_damaged_journal_preserved_while_worker_uploads_other_facts_and_closes(isolated, field, value):
-    import httpx
+    import httpx2 as httpx
     from main_logic.recommendation_feedback import RecommendationStore
     from services.proactive_feedback.host import owner_from_snapshot
     from services.proactive_feedback.protocol import COMMUNITY_ORIGIN
@@ -722,7 +722,7 @@ def test_restore_and_prechecked_writer_share_journal_lock_through_rollback(
 
 @pytest.mark.asyncio
 async def test_status_confirms_journal_after_an_older_http_receipt(isolated):
-    import httpx
+    import httpx2 as httpx
     from main_logic.recommendation_feedback import RecommendationStore
     from services.proactive_feedback.host import owner_from_snapshot
     from services.proactive_feedback.protocol import COMMUNITY_ORIGIN
@@ -803,7 +803,7 @@ async def test_status_confirms_journal_after_an_older_http_receipt(isolated):
 async def test_external_preferences_lock_timeout_preserves_journal_and_worker_retries(isolated, monkeypatch):
     import sys
     from pathlib import Path
-    import httpx
+    import httpx2 as httpx
     from main_logic.recommendation_feedback import RecommendationStore
     from services.proactive_feedback.host import owner_from_snapshot
     from services.proactive_feedback.protocol import COMMUNITY_ORIGIN

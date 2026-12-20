@@ -99,7 +99,7 @@ import importlib  # noqa
 import inspect  # noqa
 import logging  # noqa
 import atexit  # noqa
-import httpx  # noqa
+import httpx2 as httpx  # noqa
 import time  # noqa
 import signal  # noqa
 from datetime import datetime, timezone  # noqa
