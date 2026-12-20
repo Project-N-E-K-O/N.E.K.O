@@ -240,6 +240,7 @@ class ToolRegisterRequest(BaseModel):
     # A caller that sends its own can target it in /unregister even when it
     # never got this request's answer (e.g. it timed out).
     registration_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    live_confirmation: bool = False
     permissions: Optional[List[str]] = None
     risk_tier: Optional[Literal["high", "medium", "low", "safe"]] = None
 
@@ -514,6 +515,19 @@ async def _remote_dispatch(call: ToolCall, metadata: Dict[str, Any]) -> ToolResu
     }
     if call.host_reply is not None:
         payload["host_reply"] = call.host_reply
+    confirmed = "live_confirmation" in call.provider_meta
+    if confirmed:
+        binding = (metadata.get("host_instance_id"), metadata.get("registration_id"))
+        route = urlparse(callback_url)
+        expected = f"/api/llm-tools/callback/{source.removeprefix('plugin:')}/{call.name}"
+        if (not metadata.get("live_confirmation") or not all(binding)
+                or call.provider_meta["live_confirmation"] != binding
+                or route.path != expected or route.params or route.query or route.fragment):
+            return ToolResult(call.call_id, call.name, {"error": "registration changed"}, is_error=True)
+        # A legacy callback would silently ignore the identity fields. Its
+        # route does not match this path. Never retry on the ordinary URL.
+        callback_url += "/confirmed"
+        payload.update(host_instance_id=binding[0], registration_id=binding[1])
     try:
         client = _get_http_client()
         resp = await client.post(callback_url, json=payload, timeout=timeout)
@@ -548,6 +562,8 @@ async def _remote_dispatch(call: ToolCall, metadata: Dict[str, Any]) -> ToolResu
         body = {"output": resp.text}
     if not isinstance(body, dict):
         body = {"output": body}
+    if confirmed and (body.pop("host_instance_id", None), body.pop("registration_id", None)) != binding:
+        return ToolResult(call.call_id, call.name, {"error": "unconfirmed tool result"}, is_error=True)
     if not looks_like_tool_envelope(body):
         # Ordinary business dictionary. Former body.get("output", body) passed unchanged;
         # tool_result_from_envelope would dismantle search-tool
@@ -848,6 +864,7 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
             "role": req.role,
             "registration_id": registration_id,
             **host_metadata,
+            **({"live_confirmation": True} if req.live_confirmation and host_metadata and req.registration_id else {}),
             **({"reply_tail": True} if req.reply_tail else {}),
             **({"permissions": list(req.permissions)} if req.permissions is not None else {}),
             **({"risk_tier": req.risk_tier} if req.risk_tier is not None else {}),

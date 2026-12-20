@@ -26,9 +26,17 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def _binding(tool):
+    meta = tool.metadata
+    if meta.get("live_confirmation") and meta.get("host_instance_id") and meta.get("registration_id"):
+        return meta["host_instance_id"], meta["registration_id"]
+    return None
+
+
 def _eligible(tool):
     return (str(tool.metadata.get("source", "")).startswith("plugin:")
-            and not tool.metadata.get("offline_only") and not tool.metadata.get("reply_tail"))
+            and not tool.metadata.get("offline_only") and not tool.metadata.get("reply_tail")
+            and (tool.handler is not None or _binding(tool) is not None))
 
 
 def _shortlist(text, tools):
@@ -79,15 +87,18 @@ def _decode(raw, tools):
             return None
         types = {
             "string": (str,), "boolean": (bool,), "number": (int, float),
-            "integer": (int,), "array": (list,), "object": (dict,),
+            "integer": (int,), "array": (list,), "object": (dict,), "null": (type(None),),
         }
         for key, arg in args.items():
             spec = props[key]
             if not isinstance(spec, dict):
                 return None
-            kind = spec.get("type")
-            if kind is not None and type(arg) not in types.get(kind, ()):
-                return None
+            if "type" in spec:
+                kind = spec["type"]
+                allowed = kind if isinstance(kind, list) else [kind]
+                if (any(not isinstance(k, str) or k not in types for k in allowed)
+                        or not any(type(arg) in types[k] for k in allowed)):
+                    return None
             if "enum" in spec and arg not in spec["enum"]:
                 return None
         # Keep the displayed arguments identical to the ones dispatched.
@@ -143,8 +154,9 @@ def bind_live_plugin(host, session):
         if not enabled():
             return None
         controller = action_confirm.Controller(host)
+        serial = getattr(host, "_user_turn_serial", None)
         marks = getattr(host, "_turn_provisional_acts", None)
-        if (owner is None or not owner.current() or not isinstance(marks, set)
+        if (owner is None or not owner.current() or type(serial) is not int
                 or not controller.current(host) or action_confirm.is_remote_backend_deployment()):
             return None
         revision, generation = owner.input_revision, owner.reload_generation
@@ -159,13 +171,18 @@ def bind_live_plugin(host, session):
                 return (
                     current() and enabled() and controller.current(host)
                     and host.session is session and session.ws is connection
+                    and host._user_turn_serial == serial
                     and host.tool_registry is registry and owner.current()
                     and owner.input_revision == revision and owner.reload_generation == generation
                 )
 
+            # The input can outlive a short acknowledgment. Its old provisional
+            # set may no longer be installed. Never mark a later reply's set.
             if (not text.strip() or len(text) > 500 or not valid()
-                    or host._turn_provisional_acts is not marks
-                    or marks or host._turn_acted_through_tools or action_confirm.pending(owner)):
+                    or getattr(host, "_last_live_action_serial", None) == serial
+                    or not isinstance(marks, set) or marks or host._turn_acted_through_tools
+                    or host._turn_provisional_acts
+                    or action_confirm.pending(owner)):
                 return False
             # Reserve the same post-turn slot as a normal in-flight tool.
             # Once the turn ends, a second path must not repeat a pending action.
@@ -178,9 +195,11 @@ def bind_live_plugin(host, session):
                 if proposal is None or not valid():
                     return False
                 tool, arguments, question = proposal
+                binding = _binding(tool)
 
                 def same_tool():
-                    return valid() and registry.get(tool.name) is tool and _eligible(tool)
+                    return (valid() and registry.get(tool.name) is tool and _eligible(tool)
+                            and _binding(tool) == binding)
 
                 async def dispatch():
                     if not same_tool():
@@ -188,6 +207,7 @@ def bind_live_plugin(host, session):
                     call = ToolCall(
                         name=tool.name, call_id=uuid4().hex, arguments=json.loads(arguments),
                         may_run=lambda name: name == tool.name and same_tool(),
+                        provider_meta={"live_confirmation": binding},
                     )
                     result = await session._execute_tool_call(call)
                     # The execution receipt belongs to the original request.

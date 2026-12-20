@@ -600,7 +600,11 @@ async def _register_remote_tool_locked(
     generation: int,
     permissions: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
+    from plugin.core.state import state
+
     callback_url = build_callback_url(plugin_id, name)
+    with state.acquire_plugin_hosts_read_lock():
+        registered_host = state.plugin_hosts.get(plugin_id)
     httpx = await ensure_httpx()
     host = _tool_host_instance
     try:
@@ -647,6 +651,8 @@ async def _register_remote_tool_locked(
             host_instance_id=host.instance_id, host_pid=host.pid,
             host_process_started_at=host.started_at,
         )
+        if registered_host is not None:
+            payload["live_confirmation"] = True
         host.registration_attempted = True
 
     try:
@@ -661,6 +667,7 @@ async def _register_remote_tool_locked(
                     # Which registration we track; an unregister aimed at an
                     # older one must not drop it (see unregister_remote_tool).
                     "registration_id": body.get("registration_id") or registration_id,
+                    **({"live_host": registered_host} if payload.get("live_confirmation") else {}),
                 }
     except asyncio.CancelledError:
         # Possibly stored on main_server, never tracked here.
@@ -1236,6 +1243,16 @@ def get_plugin_tool_names(plugin_id: str) -> List[str]:
     ``main_server`` was restarted without restarting the plugin server.
     """
     return sorted(_plugin_tools.get(plugin_id, {}).keys())
+
+
+def matches_confirmed_tool(plugin_id: str, name: str, registration_id: str, host: Any) -> bool:
+    """No name-only replay while registration or withdrawal is in flight."""
+    entry = _plugin_tools.get(plugin_id, {}).get(name)
+    return bool(
+        entry and registration_id and entry.get("registration_id") == registration_id
+        and host is not None and entry.get("live_host") is host
+        and (plugin_id, name) not in _name_locks
+    )
 
 
 def has_plugin_tool(plugin_id: str, name: str) -> bool:

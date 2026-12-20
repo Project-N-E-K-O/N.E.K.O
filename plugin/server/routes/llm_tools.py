@@ -41,6 +41,8 @@ from plugin.logging_config import get_logger
 from plugin.server.messaging.llm_tool_registry import (
     get_plugin_tool_timeout,
     has_plugin_tool,
+    matches_confirmed_tool,
+    tool_host_instance_id,
 )
 
 logger = get_logger("server.routes.llm_tools")
@@ -122,6 +124,23 @@ async def reply_completed_callback(
     return {"ok": True}
 
 
+@router.post("/callback/{plugin_id}/{tool_name}/confirmed")
+async def confirmed_llm_tool_callback(
+    plugin_id: str, tool_name: str, body: Dict[str, Any] = Body(...),
+) -> Dict[str, Any]:
+    """Require both identities before invoking the captured host."""
+    instance = body.get("host_instance_id")
+    registration = body.get("registration_id")
+    if not instance or instance != tool_host_instance_id() or body.get("name") != tool_name:
+        raise HTTPException(status_code=409, detail="Tool host changed")
+    with state.acquire_plugin_hosts_read_lock():
+        host = state.plugin_hosts.get(plugin_id)
+        if not matches_confirmed_tool(plugin_id, tool_name, registration, host):
+            raise HTTPException(status_code=409, detail="Tool registration changed")
+    result = await _invoke_tool(plugin_id, tool_name, body, host)
+    return {**result, "host_instance_id": instance, "registration_id": registration}
+
+
 @router.post("/callback/{plugin_id}/{tool_name}")
 async def llm_tool_callback(
     plugin_id: str,
@@ -145,6 +164,10 @@ async def llm_tool_callback(
     because a 5xx makes the model see a dispatcher failure rather than a
     tool-level failure.
     """
+    return await _invoke_tool(plugin_id, tool_name, body)
+
+
+async def _invoke_tool(plugin_id, tool_name, body, host_obj=None):
     arguments = body.get("arguments")
     if not isinstance(arguments, dict):
         # Defensive: the LLM might emit an empty arguments object as a
@@ -185,9 +208,9 @@ async def llm_tool_callback(
     # without clearing its tools (e.g. process kill), main_server still
     # has the registration but we can't dispatch — surface that as a
     # tool-level error.
-    host_obj = None
-    with state.acquire_plugin_hosts_read_lock():
-        host_obj = state.plugin_hosts.get(plugin_id)
+    if host_obj is None:
+        with state.acquire_plugin_hosts_read_lock():
+            host_obj = state.plugin_hosts.get(plugin_id)
     if host_obj is None:
         logger.warning(
             "llm_tool_callback: plugin not running plugin_id={}, tool={}",

@@ -61,7 +61,10 @@ async def test_one_model_call_at_most_and_quota(monkeypatch, allow):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["yes", "no", "changed", "replaced", "closed", "chat", "disabled", "off"])
+@pytest.mark.parametrize("case", [
+    "yes", "no", "changed", "replaced", "closed", "chat", "disabled", "off",
+    "after_reply", "after_action", "new_input",
+])
 async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0" if case == "off" else "1")
     monkeypatch.setenv("NEKO_OPENAI_LIVE_PLUGINS", "0" if case == "disabled" else "1")
@@ -90,17 +93,27 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
         live = client.ws
         await live.handle(caption("save my note"))
         await live.dialogue.commit_input()
+        if case in ("after_reply", "after_action", "new_input"):
+            from main_logic.core.turn import TurnMixin
+
+            host._turn_toolkit_outcomes = []
+            host._turn_acted_through_tools = case == "after_action"
+            assert TurnMixin._close_turn_tool_state(host) == (case == "after_action")
+            if case == "new_input":
+                host._user_turn_serial += 1
         await live.handle(delegation("one"))
         await live.handle(delegation("one"))
         await asyncio.gather(*live.pending)
         await asyncio.sleep(0)
         plugin.assert_not_called()
         assert "tools" not in sock.sent[0]["session"]
-        if case in ("chat", "disabled", "off"):
+        if case in ("chat", "disabled", "off", "after_action", "new_input"):
             choose.assert_not_called()
             host.websocket.send_json.assert_not_called()
             return
         choose.assert_awaited_once()
+        if case == "after_reply":
+            assert not host._turn_provisional_acts
         card = host.websocket.send_json.await_args.args[0]
         assert "blue" in card["question"]["question"]
         if case == "changed":
@@ -117,9 +130,9 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
             )
 
         result = await answer("no" if case == "no" else "yes")
-        assert (result == "applied") == (case == "yes")
+        assert (result == "applied") == (case in ("yes", "after_reply"))
         assert await answer("yes") == "not_taken"
-        if case == "yes":
+        if case in ("yes", "after_reply"):
             plugin.assert_awaited_once_with({"title": "blue"})
             assert json.loads(sock.sent[-1]["content"]) == {"tool": "save", "ok": True, "result": "saved"}
         else:
@@ -159,6 +172,7 @@ async def test_registration_to_original_window_confirmation_and_host_dispatch(mo
 
     async def deliver(call, metadata):
         assert metadata["source"] == "plugin:notes"
+        assert call.provider_meta["live_confirmation"] == ("service", "registration")
         return ToolResult(call.call_id, call.name, "saved")
 
     plugin = AsyncMock(side_effect=deliver)
@@ -169,7 +183,9 @@ async def test_registration_to_original_window_confirmation_and_host_dispatch(mo
     monkeypatch.setattr(tool_router, "_remote_tool_ledger", {})
     request = tool_router.ToolRegisterRequest(
         name="save", source="plugin:notes", description="save a note", role="synthetic",
-        parameters=SCHEMA, callback_url="http://127.0.0.1:48912/notes",
+        parameters=SCHEMA, callback_url="http://127.0.0.1:48912/api/llm-tools/callback/notes/save",
+        host_instance_id="service", host_pid=123, host_process_started_at=1,
+        registration_id="registration", live_confirmation=True,
     )
     client.on_live_intent = AsyncMock(return_value="plugin")
 
@@ -200,3 +216,11 @@ async def test_registration_to_original_window_confirmation_and_host_dispatch(mo
     finally:
         await client.close()
         await runtime.close_all([host])
+
+
+@pytest.mark.parametrize(("value", "accepted"), [('"one"', True), ("null", True), ("0", False), ("true", False)])
+def test_plugin_candidate_accepts_nullable_schema(value, accepted):
+    item = candidate()
+    item.parameters = {"type": "object", "properties": {"title": {"type": ["string", "null"]}}}
+    raw = '{"index":0,"arguments":{"title":' + value + '}}'
+    assert (live_plugin._decode(raw, [item]) is not None) == accepted

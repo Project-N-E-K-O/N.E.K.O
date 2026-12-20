@@ -1208,6 +1208,10 @@ class TurnMixin:
         else:
             # No turn end named it (a session end, a turn closed without one).
             serial, noted = getattr(self, "_user_turn_serial", 0), False
+        if acted and getattr(getattr(self, "session", None), "supports_live_plugin_proposals", False) is True:
+            # A delayed classification must not re-offer an already handled
+            # action after this response's provisional marks have been reset.
+            self._last_live_action_serial = serial
         from main_logic.toolkit.turn_check import call_serial, counted_calls
 
         # Only this user turn's calls close with it: an overtaken reply ending

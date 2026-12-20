@@ -135,3 +135,82 @@ async def test_live_memory_uses_current_role_original_recall_pipeline(monkeypatc
         assert "蓝色" in json.loads(sock.sent[-1]["content"])["result"]
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_later_delegation_receives_cached_tool_fact_after_first_id_expired(monkeypatch):
+    from main_logic.omni_realtime_client._live_dialogue import LiveDelegation
+
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def recall(_):
+        entered.set()
+        await finish.wait()
+        return "blue"
+
+    host, client, sock = await _ready(monkeypatch, "memory", "recall_memory", AsyncMock(side_effect=recall))
+    client.on_live_delegation = AsyncMock(return_value=None)
+    live = client.ws
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(entered.wait(), 1)
+        loop = asyncio.get_running_loop()
+        now = loop.time
+        # Simulate an older request near expiry without extending the
+        # independent timeout for the in-flight memory read.
+        await live.judgment.read(LiveDelegation("early", 100, "question"), deadline=now() + 0.5)
+        monkeypatch.setattr(loop, "time", lambda: now() + 1)
+        finish.set()
+        await asyncio.gather(*live.pending)
+        assert len(sock.sent) == 1
+        await live.handle(delegation("late"))
+        await asyncio.gather(*live.pending)
+        writes = [item for item in sock.sent if item.get("delegation_id")]
+        assert [item["delegation_id"] for item in writes] == ["late"]
+        assert json.loads(writes[0]["content"])["result"] == "blue"
+        client.on_live_intent.assert_awaited_once()
+        client.on_live_delegation.assert_awaited_once()
+        host.tool_registry.get("recall_memory").handler.assert_awaited_once()
+    finally:
+        finish.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["noise", "speech", "interrupt"])
+async def test_read_without_delegation_keeps_result_through_inflight_pcm(monkeypatch, case):
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def recall(_):
+        entered.set()
+        await finish.wait()
+        return "blue"
+
+    handler = AsyncMock(side_effect=recall)
+    host, client, sock = await _ready(monkeypatch, "memory", "recall_memory", handler)
+    live = client.ws
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(entered.wait(), 1)
+        async with live.updates.lock:
+            size = 12000 if case == "speech" else 1600
+            sending = asyncio.create_task(client.stream_audio(b"\x00\x10" * size))
+            await asyncio.sleep(0)
+            assert not sending.done()
+            finish.set()
+            # The read completes before the outstanding frame clears.
+            async with asyncio.timeout(1):
+                while live.judgment._tool_result is None:
+                    await asyncio.sleep(0)
+            if case == "interrupt":
+                live.dialogue.interrupt()
+        await sending
+        await asyncio.wait_for(asyncio.gather(*live.pending), 1)
+        handler.assert_awaited_once()
+        sent = [item for item in sock.sent if item["type"] == "session.commentary.append"]
+        assert len(sent) == int(case == "noise")
+    finally:
+        finish.set()
+        await client.close()

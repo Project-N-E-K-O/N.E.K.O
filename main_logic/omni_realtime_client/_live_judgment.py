@@ -61,8 +61,8 @@ class LiveJudgment:
             await self.read(request, deadline=deadline)
 
     async def _ready_for_read(self, deadline):
-        # Only formal requests have a deadline and can wait for a pending
-        # frame. The caller bounds the entire read, including admission.
+        # Formal requests and completed lookups carry their own deadlines.
+        # A speculative state pre-read must never hold the microphone.
         if deadline is not None and self._same_input():
             await self.live.dialogue.wait_for_pending_pcm(self.revision)
             if asyncio.get_running_loop().time() >= deadline:
@@ -131,18 +131,18 @@ class LiveJudgment:
             return
         # A provider request can get ready facts before the router finishes.
         # A specific lookup adds new information. Its retries reuse the read.
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(5) as window:
             result = await lookup(route, self.text, self.current)
             if not isinstance(result, LiveResult):
                 return
             async with self.read_lock:
                 if not self._same_input() or (result.valid and not result.valid()):
                     return
-                request, deadline = self._latest_request or (None, None)
-                if deadline is not None and asyncio.get_running_loop().time() >= deadline:
-                    return
+                # A request's deadline limits delivery to that ID. The result
+                # belongs to the admitted input and can satisfy a later request.
                 self._tool_result = result
                 self._last_fact = self._waiting_lookup = None
+                request, deadline = self._latest_request or (None, window.when())
             await self.read(request, deadline=deadline)
 
     async def _submit(self, content, *, fact_write=None, deadline=None, valid=None, **kwargs):
