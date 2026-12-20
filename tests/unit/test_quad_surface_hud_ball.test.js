@@ -1804,6 +1804,28 @@ test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped 
     assert.equal(hudSnapshots.length, 2);
 });
 
+test('app-websocket.js agent_notification hands the task HUD only what main_server marked as hud_notice, in the page language', () => {
+    const body = handlerBody(WS_SOURCE, 'agent_notification');
+    const statusCalls = [];
+    const notices = [];
+    const win = {
+        t: (key, params) => (key === 'agent.hudNotice.lowDisk' ? `磁盘 ${params.disk} 快满了` : key),
+        setFloatingAgentStatus: (msg) => statusCalls.push(msg),
+        AgentHUD: { showNotice: (source, text) => notices.push([source, text]) },
+    };
+    const ctx = vm.createContext({ window: win, Object, Array, String, Boolean, Date });
+    const runNotif = vm.runInContext(`(function(response){ ${body} })`, ctx);
+    const source = { kind: 'system', id: 'low_disk', name: '' };
+    runNotif({
+        type: 'agent_notification', status: 'completed', text: 'Disk D: is almost full.', hud_notice: source,
+        ui_notice: { parts: [{ key: 'agent.hudNotice.lowDisk', params: { disk: 'D:' }, fallback: 'Disk D: is almost full.' }] },
+    });
+    runNotif({ type: 'agent_notification', status: 'completed', text: 'The result of a task.' });
+    assert.deepEqual(notices, [[source, '磁盘 D: 快满了']]);
+    // The status line of the small panel still gets both.
+    assert.deepEqual(statusCalls, ['磁盘 D: 快满了', 'The result of a task.']);
+});
+
 test('app-websocket.js agent_task_update clears stale ui_notice when a failed task resumes and then succeeds', () => {
     const body = handlerBody(WS_SOURCE, 'agent_task_update');
 

@@ -12,6 +12,8 @@ check what people see while it moves:
 - a press right after an answer does not answer the next question that slid under the pointer;
 - rows show up in order of their distance from the sill, in both themes, opening down and up;
 - with reduced motion everything is in place at once;
+- a notice meant for the HUD alone is said in the one bubble and leaves; with no task it comes
+  out by itself to say it, without changing whether the user keeps the panel open;
 - the #agent-task-hud frame holds every visible part (the desktop shell reads only its box),
   takes no pointer itself, and is gone when no task is left.
 
@@ -802,3 +804,204 @@ def test_a_capped_bubble_turns_into_its_card_and_back_without_leaving_the_glass(
         over = [s["over"] for s in _stop_sampler(page) if "over" in s]
         assert over and max(abs(o) for o in over) <= 2.5, over
     assert page.evaluate(BUBBLE_REACH)["missed"] == []
+
+
+NOTICE = [{"kind": "plugin", "id": "weather", "name": "天气查询"}, "今晚有大风，记得关窗"]
+LONG_NOTICE = [
+    {"kind": "system", "id": "low_disk", "name": ""},
+    "磁盘 D: 只剩 1.2 GB，喵能力先不接新任务，定时任务也先不跑。腾到 5 GB 以上就恢复，可以去喵能力控制台「设置」里的「存储」清理。",
+]
+
+
+def _notify(page: Page, notice):
+    page.evaluate("([source, text]) => { window.AgentHUD.showAgentTaskHUD(); window.AgentHUD.showNotice(source, text); }", notice)
+
+
+def _look(page: Page):
+    return page.evaluate(
+        """() => {
+            const v = window.AgentHUD._view, b = v && v.debugBubble();
+            const pages = [...document.querySelectorAll('.nkm-bub__page:not(.is-leaving)')];
+            return {
+                shown: document.getElementById('agent-task-hud').style.display !== 'none',
+                state: v.root.dataset.state,
+                bubble: b.shown && b.v['--bv'] > .9 ? pages.map((p) => p.innerText.trim()).join('') : '',
+                seats: v.debugSeats().length,
+                rows: [...document.querySelectorAll('.nkh-item')].map((n) => n.dataset.taskId),
+                summary: document.querySelector('.nkh-head__status').textContent,
+                chosen: localStorage.getItem('agent-task-hud-collapsed-v2'),
+            };
+        }"""
+    )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_with_no_task_a_notice_brings_the_hud_out_to_say_it_and_it_leaves(page: Page, theme):
+    _open_harness(page, theme=theme, collapsed=False)
+    _notify(page, NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    said_at = time.monotonic()
+    look = _look(page)
+    # Folded with one bubble, though the user keeps the panel open; nothing is counted as a task.
+    assert look["state"] == "closed"
+    assert look["bubble"].split("\n") == ["天气查询 · 刚刚", "今晚有大风，记得关窗"]
+    assert (look["seats"], look["summary"], look["chosen"]) == (1, "", "false")
+    page.wait_for_function("() => document.getElementById('agent-task-hud').style.display === 'none'", timeout=12000)
+    assert 2.5 < time.monotonic() - said_at
+    # The next task finds the panel open, as the user left it.
+    _feed(page, [RUN_A])
+    assert (_look(page)["state"], _look(page)["rows"]) == ("open", ["a1"])
+
+
+@pytest.mark.frontend
+def test_a_task_coming_while_a_notice_is_said_opens_the_panel_as_the_user_left_it(page: Page):
+    _open_harness(page, collapsed=False)
+    _notify(page, NOTICE)
+    page.wait_for_timeout(900)
+    assert _look(page)["state"] == "closed"
+    _feed(page, [RUN_A])
+    page.wait_for_function("() => document.querySelector('.nkm').dataset.state === 'open'", timeout=8000)
+    page.wait_for_function("() => document.querySelectorAll('.nkh-item').length === 2", timeout=3000)
+    look = _look(page)
+    assert (look["bubble"], look["summary"], look["chosen"]) == ("", "1 件在办", "false")
+    assert look["rows"] == ["a1", "notice:plugin:weather"]
+
+
+@pytest.mark.frontend
+def test_folded_with_a_task_the_bubble_comes_and_goes_and_waits_for_the_pointer(page: Page):
+    _open_harness(page)
+    _feed(page, [RUN_A])
+    page.mouse.move(5, 5)
+    _notify(page, LONG_NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    look = _look(page)
+    assert (look["state"], look["seats"]) == ("closed", 2)
+    # The whole sentence, not cut off, inside the window.
+    assert look["bubble"].replace("\n", "").endswith(LONG_NOTICE[1])
+    box = page.evaluate("() => { const r = document.querySelector('.nkm-bub__page').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }")
+    assert box[0] >= 0 and box[1] >= 0 and box[2] <= 1280 and box[3] <= 800
+    # The pointer on it: it stays, and it is still the same bubble.
+    page.mouse.move((box[0] + box[2]) / 2, (box[1] + box[3]) / 2, steps=5)
+    page.evaluate("() => { window.AgentHUD._notices[0].left = 300; }")
+    page.wait_for_timeout(1500)
+    assert _look(page)["bubble"] == look["bubble"]
+    page.mouse.move(5, 5)
+    page.wait_for_function("() => window.AgentHUD._view.debugSeats().length === 1", timeout=5000)
+    _settle(page, 600)
+    assert (_look(page)["bubble"], _look(page)["shown"]) == ("", True)
+
+
+@pytest.mark.frontend
+def test_a_notice_does_not_take_the_bubble_from_an_answer_being_typed(page: Page):
+    _open_harness(page)
+    ask = _ask_task("w1", "messenger", "设一个提醒", {"id": "q-w1", "kind": "report", "question": "几点提醒你？"})
+    _feed(page, [ask])
+    field = page.locator(".nkm-bub .nkh-askbox input, .nkm-bub .nkh-askbox textarea").first
+    field.click()
+    page.keyboard.type("明早")
+    page.mouse.move(5, 5)
+    _notify(page, NOTICE)
+    page.wait_for_timeout(1200)
+    page.keyboard.type("八点")
+    assert field.input_value() == "明早八点"
+    assert "几点提醒你" in _look(page)["bubble"]
+    # Done typing: now it is said, with its time still whole.
+    page.evaluate("() => document.activeElement.blur()")
+    page.wait_for_function("() => document.querySelector('.nkm-bub__page:not(.is-leaving)').innerText.includes('今晚有大风')", timeout=5000)
+    assert page.evaluate("() => window.AgentHUD._notices[0].left") > 2500
+
+
+@pytest.mark.frontend
+def test_a_task_done_while_a_notice_is_said_tells_its_result_first_then_the_notice_goes_on(page: Page):
+    _open_harness(page)
+    _feed(page, [RUN_A])
+    page.mouse.move(5, 5)
+    _notify(page, LONG_NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    assert LONG_NOTICE[1] in _look(page)["bubble"]
+    _feed(page, [{**RUN_A, "status": "completed", "outcome_brief": "分好了，一共 6 类"}])
+    page.wait_for_timeout(400)
+    look = _look(page)
+    assert "分好了，一共 6 类" in look["bubble"] and LONG_NOTICE[1] not in look["bubble"]
+    # Its own time does not run while the result has the bubble.
+    left = page.evaluate("() => window.AgentHUD._notices[0].left")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("() => window.AgentHUD._notices[0].left") == left > 2500
+    # The result has had its four seconds: the same notice again, until its time is up.
+    page.wait_for_function("(text) => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.innerText.includes(text); }",
+                           arg=LONG_NOTICE[1], timeout=5000)
+    page.wait_for_function("() => window.AgentHUD._view.debugSeats().length === 1", timeout=15000)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("done_before", [0, 5])
+def test_with_a_full_sill_a_task_done_while_a_notice_is_said_still_has_a_seat_to_tell_its_result(page: Page, done_before):
+    _open_harness(page)
+    tasks = [_run_task(f"t{i}", "general", f"差事 {i}") for i in range(6)]
+    _feed(page, tasks)
+    # Finished a while ago and still there (they brought something back): their results have been told.
+    tasks = [{**t, "status": "completed", "has_artifacts": True, "outcome_brief": "早就好了"} for t in tasks[:done_before]] + tasks[done_before:]
+    if done_before:
+        _feed(page, tasks)
+        page.wait_for_timeout(4200)
+    assert page.evaluate("() => window.AgentHUD._view.debugSeats().length") == 6
+    page.mouse.move(5, 5)
+    _notify(page, LONG_NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    _feed(page, tasks[:5] + [{**tasks[5], "status": "completed", "outcome_brief": "分好了，一共 6 类"}])
+    page.wait_for_function("() => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.innerText.includes('分好了，一共 6 类'); }", timeout=3000)
+    keys = [s["key"] for s in _seats(page)]
+    assert "t:t5" in keys and "t:notice:system:low_disk" in keys and keys[-1] == "more", keys
+
+
+@pytest.mark.frontend
+def test_in_the_open_panel_a_notice_waits_unseen_while_text_is_being_composed(page: Page):
+    _open_harness(page, collapsed=False)
+    _feed(page, [_ask_task("w1", "messenger", "设一个提醒", {"id": "q-w1", "kind": "report", "question": "几点提醒你？"})])
+    page.mouse.move(5, 5)
+    page.evaluate("() => document.querySelector('.nkm input, .nkm textarea').dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))")
+    _notify(page, NOTICE)
+    page.wait_for_timeout(1200)
+    row = "notice:plugin:weather"
+    left = "() => [window.AgentHUD._notices[0].rowLeft, window.AgentHUD.TERMINAL_LINGER_MS]"
+    assert row not in _look(page)["rows"]
+    now, whole = page.evaluate(left)
+    assert now == whole
+    # The text is in: the row is drawn, and its time runs from there.
+    page.evaluate("() => document.querySelector('.nkm input, .nkm textarea').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))")
+    page.wait_for_function("(id) => [...document.querySelectorAll('.nkh-item')].some((n) => n.dataset.taskId === id)", arg=row, timeout=3000)
+    page.wait_for_function("() => window.AgentHUD._notices[0].rowLeft < window.AgentHUD.TERMINAL_LINGER_MS", timeout=3000)
+    # Newer news of the same plugin while composing again: the row still shows the old words.
+    page.evaluate("() => document.querySelector('.nkm input, .nkm textarea').dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))")
+    _notify(page, [NOTICE[0], "风停了"])
+    page.wait_for_timeout(1200)
+    assert page.evaluate("() => document.querySelector('[data-task-id=\"notice:plugin:weather\"]').innerText").find(NOTICE[1]) >= 0
+    now, whole = page.evaluate(left)
+    assert now == whole
+
+
+@pytest.mark.frontend
+def test_a_wall_of_text_from_a_plugin_stays_a_small_bubble_and_is_whole_in_the_open_panel(page: Page):
+    _open_harness(page)
+    _feed(page, [RUN_A])
+    page.mouse.move(5, 5)
+    height = "() => [window.AgentHUD._view.debugBubble().v['--bh'], document.querySelector('.nkm-bub__page:not(.is-leaving)').classList.contains('is-tight')]"
+    for text in ("明天多云转晴，" * 170, "一行\n" * 60 + "完"):
+        page.evaluate("() => { window.AgentHUD._notices = []; window.AgentHUD._noticePops = new Map(); window.AgentHUD._noticeTick(); }")
+        _notify(page, [NOTICE[0], text])
+        page.wait_for_function("(t) => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.textContent.includes(t) && window.AgentHUD._view.debugBubble().v['--bv'] > .95; }", arg=text)
+        tall, tight = page.evaluate(height)
+        assert 150 < tall < 230 and tight is False, (tall, tight)
+    page.click(".nkm-star")
+    _settle(page, 500)
+    row = page.evaluate("() => { const t = document.querySelector('[data-task-id=\"notice:plugin:weather\"] .nkh-title'); return [t.scrollHeight - t.clientHeight, t.clientHeight]; }")
+    assert row[0] <= 1 and row[1] > 1000
+    # What NekoPower says of itself is never cut: its last words are often where to go.
+    page.click(".nkm-star")
+    _settle(page, 500)
+    page.evaluate("() => { window.AgentHUD._notices = []; window.AgentHUD._noticeTick(); }")
+    _notify(page, [LONG_NOTICE[0], LONG_NOTICE[1] * 2 + "\n" + LONG_NOTICE[1]])
+    page.wait_for_function("() => document.querySelector('.nkm-bub__page:not(.is-leaving) [data-source=\"system\"]')")
+    said = page.evaluate("() => { const e = document.querySelector('[data-source=\"system\"]'); return [e.scrollHeight - e.clientHeight, e.clientHeight]; }")
+    assert said[0] <= 1 and said[1] > 8 * 21

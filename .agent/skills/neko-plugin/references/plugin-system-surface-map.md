@@ -160,6 +160,10 @@ if not result["submitted"]:
 - `submitted=True` means handed over, not spoken. A `respond` push waits until
   she is free and is dropped after 90 s. `payload_too_large` fails again when
   repeated; other reasons may pass later.
+- `"hud"` is one line in the task HUD for about 4 s, three times a minute at
+  most. Keep it short: a folded HUD shows its first 8 lines only. It shows only
+  without `"chat"` and with `"read"` or `"blind"`. Use `"chat"` for what the
+  user must see.
 - For news that gets old: `coalesce_key="<plugin id>:score"` replaces a waiting
   push, `metadata={"expires_in_s": 60}` drops it.
 - Without `target_lanlan`, it goes to the only connected character; with none

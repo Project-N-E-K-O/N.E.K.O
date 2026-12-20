@@ -54,6 +54,17 @@ def _resolve_delivery_mode(visibility: list[str], ai_behavior: str) -> str:
     return "silent"
 
 
+def _plugin_display_name(plugin_id: str) -> str:
+    """The plugin's name as the user knows it, or "" when it cannot be read now. Never blocks."""
+    try:
+        from plugin.core.read_facade import get_plugin_host_read_facade
+
+        return (get_plugin_host_read_facade().get_plugin_display_name_nowait(plugin_id) or "").strip()
+    except Exception as exc:
+        logger.debug("plugin display name unavailable: plugin={} error={}", plugin_id, type(exc).__name__)
+        return ""
+
+
 def _positive_finite_float(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -532,6 +543,11 @@ class ProactiveBridge:
                 "priority": priority,
                 "coalesce_key": coalesce_key,
             }
+            if "hud" in visibility and plugin_id:
+                # Who a text in the HUD is from, by the name the user knows.
+                label = _plugin_display_name(str(plugin_id))
+                if label:
+                    proactive_event["source_label"] = label
             if expires_in_s is not None:
                 proactive_event["expires_in_s"] = expires_in_s
             if speech_only:

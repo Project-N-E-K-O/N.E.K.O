@@ -68,9 +68,17 @@ The older parameters (`message_type`, `content`, `binary_data`, `delivery`, `rep
 |---|---|
 | `[]` (default) | Nothing from your plugin, only her reply if there is one |
 | `["chat"]` | Text and images in a chat bubble with your plugin ID on it |
-| `["hud"]` | The text in the status line of the small panel that opens from the **NekoPower** button next to her. Nothing pops up and the next status replaces the text, so the user hardly ever sees it |
+| `["hud"]` | One line in the task HUD, the small floating window that shows running tasks, with your plugin's name on it. It leaves after about 4 seconds, a long text a little later. With no task running, the HUD comes out by itself to say it |
 
-Use `"chat"` for everything the user must see. Both need her page, the window that shows her, to be open at that moment. Otherwise the text is lost.
+Use `"chat"` for everything the user must see: a line in the HUD is gone after a few seconds. Both need her page, the window that shows her, to be open at that moment. Otherwise the text is lost.
+
+Five things to know about the line in the HUD:
+
+- It is for text the user can see nowhere else. If you also pass `"chat"`, or use `ai_behavior="respond"`, no line appears. The text then only reaches the status line of the small panel behind the **NekoPower** button.
+- Keep it short. While the HUD is folded, at most the first 8 lines show. The user sees the whole text by opening the HUD.
+- Only your newest text counts. A push that arrives while your previous line is showing waits for it to end, and replaces any other that waits.
+- Your plugin can make the line pop up three times a minute at most. After that, the newest text waits.
+- The user can turn the task HUD off. Then nothing shows.
 
 | `ai_behavior` | What she does |
 |---|---|
