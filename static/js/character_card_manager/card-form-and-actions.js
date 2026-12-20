@@ -2721,16 +2721,13 @@ async function _loadPanelGsvVoices(selectEl, currentVoiceId, isLatestLoad) {
     }
 }
 
-// 角色名 → 这张卡还没有结果的保存。发出它的面板关掉以后也还算在里面。新建的卡还没有名字，不记
+// 角色名 → 这张卡在本页发出过的所有保存都有结果。新建的卡还没有名字，不记。
+// 有了结果也留着：存过以后列表里那份只是推测，再打开这张卡、或点取消，都要以后端存着的为准
 const _catgirlSaves = new Map();
 
 function trackCatgirlSave(name, saving) {
     if (!name) return saving;
-    const all = Promise.allSettled([_catgirlSaves.get(name), saving]);
-    _catgirlSaves.set(name, all);
-    all.then(() => {
-        if (_catgirlSaves.get(name) === all) _catgirlSaves.delete(name);
-    });
+    _catgirlSaves.set(name, Promise.allSettled([_catgirlSaves.get(name), saving]));
     return saving;
 }
 
@@ -2748,7 +2745,7 @@ async function loadStoredCatgirl(name) {
 
 /**
  * 锁住表单，等这张卡的保存都有了结果，再按后端存着的内容换一张新表单。
- * 打开以后没有存过东西就不用重读；读不到，或同名的已经是另一张卡，就用手上的
+ * 没有存过东西就不用重读；读不到，或同名的已经是另一张卡，就用手上的
  */
 function reloadCatgirlForm(form, name, opened) {
     const identityOf = card => catgirlDeleteIdentity(card?._reserved);
@@ -2760,8 +2757,12 @@ function reloadCatgirlForm(form, name, opened) {
     form.inert = true;
     form._reloading = (async () => {
         let card = opened;
-        if (form._saveSent || _catgirlSaves.has(name)) {
-            while (_catgirlSaves.has(name)) await _catgirlSaves.get(name);
+        if (_catgirlSaves.has(name)) {
+            let waited;
+            while (waited !== _catgirlSaves.get(name)) {
+                waited = _catgirlSaves.get(name);
+                await waited;
+            }
             const stored = await loadStoredCatgirl(name);
             const listed = window.characterCards?.find?.(item => item?.originalName === name)?.rawData;
             card = [stored, listed].find(isOpenedCard) || opened;
@@ -2913,7 +2914,6 @@ async function saveCatgirlFromPanel(form, originalName, isNew, options = {}) {
         // A lost response or a failed refresh cannot authorize deleting it.
         const earlierSaveUncertain = temporary?.saveUnconfirmed;
         if (temporary) temporary.saveUnconfirmed = true;
-        form._saveSent = true;
         const response = await fetch(url, {
             method: effectiveIsNew ? 'POST' : 'PUT',
             headers: { 'Content-Type': 'application/json' },

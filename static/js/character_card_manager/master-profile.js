@@ -410,7 +410,6 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
     });
     let saved = false;
     let result = null;
-    form._saveSent = true;
     try {
         const resp = await fetch('/api/characters/catgirl/' + encodeURIComponent(catgirlName), {
             method: 'PUT',
@@ -422,11 +421,9 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
     } catch (e) {
         console.error('自动保存猫娘字段失败:', e);
     }
-    // 几次回应可能先后颠倒，记住更晚发出的那一份
-    const superseded = autoSave.order < (form._autoSaved?.order || 0);
     if (!saved) {
-        // 每次都是整份存，更晚发出的已经存上，这一次没存上也不缺什么
-        if (superseded) return;
+        // 几次回应可能先后颠倒。每次都是整份存，更晚发出的已经存上，这一次没存上也不缺什么
+        if (autoSave.order < (form._autoSavedOrder || 0)) return;
         autoSave.reject();
         showActionButtons(true);
         // 面板已经关掉，或者点了取消（表单锁着等这次结果，或已经换了一张新的），
@@ -438,8 +435,8 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
         return;
     }
     panelSave.accept(result);
-    if (!superseded) form._autoSaved = { order: autoSave.order, data, fieldOrder };
-    panelSave.publish(catgirlName, buildLocalCatgirlRawData(catgirlName, form._autoSaved.data, form._autoSaved.fieldOrder));
+    panelSave.publish(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
+    form._autoSavedOrder = Math.max(autoSave.order, form._autoSavedOrder || 0);
     if (autoSave.accept() && !form._hasManualOnlyEdits) showActionButtons(false);
 }
 

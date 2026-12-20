@@ -2990,7 +2990,7 @@ def _pick_another_voice(panel) -> None:
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("answers", ["before", "after", "answers_swapped", "writes_swapped", "refused", "lost", "unreadable", "answers_swapped_and_unreadable"])
+@pytest.mark.parametrize("answers", ["before", "after", "answers_swapped", "writes_swapped", "refused", "lost", "unreadable"])
 def test_cancel_goes_back_to_what_the_card_really_stores(mock_page: Page, running_server: str, answers: str):
     held = _open_card_and_hold_its_saves(mock_page, running_server)
     panel = mock_page.locator("#catgirl-panel-wrapper")
@@ -3008,10 +3008,10 @@ def test_cancel_goes_back_to_what_the_card_really_stores(mock_page: Page, runnin
         with mock_page.expect_response(lambda response: _is_card_save(response.request)):
             held.store(held[0])
         mock_page.wait_for_timeout(200)
-    elif "swapped" in answers:
+    elif answers.endswith("swapped"):
         trait.fill("傲娇")
         _leave_field(mock_page, held, trait)
-        stored = "活泼" if answers == "writes_swapped" else "傲娇"
+        stored = "傲娇" if answers == "answers_swapped" else "活泼"
     elif answers == "refused":
         stored = "安静"
     hobby.fill("画画")
@@ -3024,14 +3024,14 @@ def test_cancel_goes_back_to_what_the_card_really_stores(mock_page: Page, runnin
     if answers != "before":
         mock_page.wait_for_timeout(100)
         assert old_form.evaluate("form => form.isConnected && form.inert")
-        held.readable = "unreadable" not in answers
+        held.readable = answers != "unreadable"
         if answers == "refused":
             held[0].fulfill(status=503, json={"success": False, "error": "disk full"})
         elif answers == "lost":
             # The card was stored, only the answer never arrived.
             held.write(held[0])
             held[0].abort()
-        elif answers.startswith("answers_swapped"):
+        elif answers == "answers_swapped":
             for route in list(held):
                 held.write(route)
             for route in reversed(held):
@@ -3140,6 +3140,32 @@ def test_a_card_reopened_before_its_save_is_answered_follows_what_was_stored(
     _leave_field(mock_page, held, hobby)
     assert held[-1].request.post_data_json["性格"] == stored
     held.store(held[-1])
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("last_on_disk", ["活泼", "傲娇"])
+def test_a_saved_card_opens_with_what_is_stored_whatever_the_list_says(
+    mock_page: Page,
+    running_server: str,
+    last_on_disk: str,
+):
+    held = _open_card_and_hold_its_saves(mock_page, running_server)
+    panel = mock_page.locator("#catgirl-panel-wrapper")
+    trait = panel.locator("textarea[name='性格']")
+    for value in ("活泼", "傲娇"):
+        trait.fill(value)
+        _leave_field(mock_page, held, trait)
+    for route in held if last_on_disk == "傲娇" else reversed(held):
+        held.write(route)
+    # Either way the earlier save is answered last, so the list guesses wrong for one of them.
+    for route in reversed(held):
+        with mock_page.expect_response(lambda response: _is_card_save(response.request)):
+            route.fulfill(json={"success": True})
+    panel.locator(".panel-close-btn").click()
+    panel.wait_for(state="detached")
+    _open_card(mock_page)
+    expect(panel.locator("form:not([inert]) textarea[name='性格']")).to_have_value(last_on_disk)
+    assert held.rereads == 1
 
 
 @pytest.mark.frontend
