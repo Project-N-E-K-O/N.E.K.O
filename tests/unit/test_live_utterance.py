@@ -400,3 +400,92 @@ async def test_no_config_retains_the_original_live_fact_lookup(monkeypatch):
         assert sock.sent[-1]["content"] == "original"
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_late_caption_cannot_judge_a_superseded_microphone_burst(monkeypatch, delegated):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="task")
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("old fact"))
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("first", 300))
+        if delegated:
+            await live.handle(delegation("old", 400))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        assert live.dialogue.committed_sequence < client._voice_handoff_input_sequence
+        client.on_live_intent.assert_not_called()
+        client.on_live_delegation.assert_not_called()
+        assert not client.live_reply_pending()
+        assert not any(e["type"] == "session.thinking.append" for e in sock.sent)
+
+        await live.handle(caption("second", 2500))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_live_intent.assert_awaited_once_with("second")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["commit", "interrupt", "silent", "stalled"])
+async def test_early_delegation_during_media_wait_without_native_decisions(monkeypatch, outcome):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value=None)
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("current fact"))
+    try:
+        await _pcm(client, 10, loud=True)
+        await _pcm(client, 12, loud=False)
+        client._last_local_loud_time = 0
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        now = 0.0
+        live.dialogue.clock = lambda: now
+        monkeypatch.setattr(loop, "time", lambda: start + now)
+        await live.handle(delegation("early", 100))
+        await asyncio.sleep(0)
+        if outcome != "silent":
+            now = 3.0
+            await live.handle(caption("question"))
+            now = 3.9
+            await live.dialogue.settle()
+            client.on_input_transcript.assert_not_called()
+
+        async def drain():
+            # Run due timers, wake the waiter and drain its done callback.
+            for _ in range(5):
+                await asyncio.sleep(0)
+
+        now = 5.1
+        await drain()
+        assert bool(live.pending) == (outcome != "silent")
+        client.on_live_delegation.assert_not_called()
+        if outcome != "commit":
+            if outcome == "interrupt":
+                live.dialogue.interrupt()
+            elif outcome == "stalled":
+                now = 9.1
+            await drain()
+            assert not live.pending
+            client.on_live_delegation.assert_not_called()
+            client.on_live_intent.assert_not_called()
+            return
+        now = 5.9
+        await live.dialogue.settle()
+        await asyncio.gather(*live.pending)
+        client.on_live_intent.assert_awaited_once_with("question")
+        client.on_live_delegation.assert_awaited_once()
+        assert sock.sent[-1]["delegation_id"] == "early"
+        assert sock.sent[-1]["content"] == "current fact"
+    finally:
+        await client.close()

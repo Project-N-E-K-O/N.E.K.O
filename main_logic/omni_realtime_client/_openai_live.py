@@ -145,15 +145,20 @@ class LiveConnection:
         callback = self.client.on_live_delegation
         if callback is None or input_epoch != self.dialogue.input_epoch:
             return
-        async with asyncio.timeout(5):
-            await self.dialogue.delegation_ready(offset).wait()
+        deadline = await self.dialogue.wait_for_delegation_input(offset)
+        revision = self.dialogue.revision
+
+        def current():
+            return (
+                self.current() and self.dialogue.input_ready.is_set()
+                and input_epoch == self.dialogue.input_epoch
+                and self.dialogue.revision == revision and not self.dialogue.muted
+                and self.dialogue.committed_input_current()
+            )
+
+        async with asyncio.timeout_at(deadline):
             await asyncio.sleep(0)  # Deferred role providers can publish now.
-            revision = self.dialogue.revision
-            if (
-                not self.current()
-                or not self.dialogue.input_ready.is_set()
-                or input_epoch != self.dialogue.input_epoch
-            ):
+            if not current():
                 return
             text = self.dialogue.delegation_text(offset)
             if not text or len(text) > 500:
@@ -162,16 +167,11 @@ class LiveConnection:
             if self.judgment is not None and self.judgment.attach(request):
                 return
             result = await callback(request)
-        if (
-            isinstance(result, LiveResult)
-            and self.current()
-            and self.dialogue.revision == revision
-            and not self.dialogue.muted
-        ):
-            submitted = await self.append(
-                result.content, announce=result.announce, delegation_id=request_id
+        if isinstance(result, LiveResult) and current():
+            submitted = await self.updates.submit(
+                result.content, announce=result.announce, delegation_id=request_id, guard=current
             )
-            if submitted and self.dialogue.revision == revision:
+            if submitted and current():
                 self.client._note_live_result_sent()
 
     def _submitted(self, task):

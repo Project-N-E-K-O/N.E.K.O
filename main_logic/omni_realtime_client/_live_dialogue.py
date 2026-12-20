@@ -305,18 +305,42 @@ class LiveDialogue:
             return self.client._native_audio and sent is True
         return False
 
+    def committed_input_current(self):
+        """New microphone speech supersedes a delayed caption even before the next transcript."""
+        return self.external_input is not None or self.committed_sequence == getattr(
+            self.client, "_voice_handoff_input_sequence", 0
+        )
+
+    async def wait_for_delegation_input(self, offset):
+        """Keep the original lookup deadline unless a partial utterance is still settling."""
+        ready = self.delegation_ready(offset)
+        deadline = asyncio.get_running_loop().time() + 5
+        try:
+            async with asyncio.timeout_at(deadline):
+                await ready.wait()
+        except TimeoutError:
+            # No extra time for silence or a later question. A partial transcript
+            # can still be waiting on the bounded PCM and media extensions.
+            if not self.user.parts or any(start > offset for start, _, _ in self.user.parts):
+                raise
+            deadline += 2 * self.MAX_AUDIO_EXTENSION_S
+            async with asyncio.timeout_at(deadline):
+                await ready.wait()
+        return deadline
+
     def delegation_ready(self, offset):
         """A later request may precede its own transcript. Never clear
         another request's readiness merely because a loud packet arrived.
         """
-        if (
-            self.external_input is None
-            and self.input_ready.is_set()
-            and offset > self.committed_end_ms
-            and getattr(self.client, "_voice_handoff_input_sequence", 0)
-            > self.committed_sequence
-        ):
-            return self.next_commit
+        if self.external_input is None:
+            # A native waiter must also wake on interruption. An external
+            # transcript instead becomes ready on its matching receipt.
+            if not self.input_ready.is_set() or (
+                offset > self.committed_end_ms
+                and getattr(self.client, "_voice_handoff_input_sequence", 0)
+                > self.committed_sequence
+            ):
+                return self.next_commit
         return self.input_ready
 
     def delegation_text(self, offset):

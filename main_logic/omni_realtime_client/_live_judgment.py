@@ -15,7 +15,6 @@ class LiveJudgment:
         self.text = text
         self.revision = live.dialogue.revision
         self.epoch = live.dialogue.input_epoch
-        self.sequence = getattr(live.client, "_voice_handoff_input_sequence", 0)
         self.request = None
         self.done = False
         self.answered = False
@@ -26,7 +25,7 @@ class LiveJudgment:
             self.live.current() and self.live.judgment is self
             and dialogue.input_epoch == self.epoch and dialogue.revision == self.revision
             and not dialogue.muted and dialogue.input_ready.is_set()
-            and self.sequence == getattr(self.live.client, "_voice_handoff_input_sequence", 0)
+            and dialogue.committed_input_current()
         )
 
     def attach(self, request):
