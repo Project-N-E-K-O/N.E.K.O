@@ -11,10 +11,10 @@ const __localState = new Map();
 
 // A form in a panel runs its onSubmit and does nothing beyond that. The browser's own submission of a form without an
 // action would reload the panel and lose what was typed. Capture on window, so that a handler that stops the event
-// cannot skip this; method="dialog" only closes its dialog. The attribute, because a field named "method" hides the
-// form's property.
+// cannot skip this; method="dialog" only closes its dialog. Read through the prototype, because a field hides the
+// form's own property of the same name: "method", but also "getAttribute".
 window.addEventListener('submit', (event) => {
-  const method = (event.submitter && event.submitter.formMethod) || event.target.getAttribute('method');
+  const method = (event.submitter && event.submitter.formMethod) || Element.prototype.getAttribute.call(event.target, 'method');
   if (String(method).toLowerCase() !== 'dialog') event.preventDefault();
 }, true);
 // form.submit() dispatches no event for that listener to see.

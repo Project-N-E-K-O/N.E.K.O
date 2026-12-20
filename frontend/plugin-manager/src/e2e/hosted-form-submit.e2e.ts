@@ -35,6 +35,13 @@ export default function Panel(props) {
     <form onSubmit={(event) => event.stopPropagation()}><button id="stopped">stopped</button></form>
     <button id="by-script" type="button" onClick={() => document.getElementById('bare-form').submit()}>submit()</button>
     <button id="by-request" type="button" onClick={() => document.getElementById('bare-form').requestSubmit()}>requestSubmit()</button>
+    <button id="by-hiding-field" type="button" onClick={() => {
+      // Made on the click: Playwright calls getAttribute of the forms it meets, and this field hides it.
+      const form = document.createElement('form')
+      form.innerHTML = '<input type="hidden" name="getAttribute">'
+      document.body.append(form)
+      form.requestSubmit()
+    }}>hiding field</button>
     <form id="outside" method="post" action="${OUTSIDE}/collect"><input name="secret" value="1" /><button id="post-outside">post</button></form>
     <button id="script-outside" type="button" onClick={() => document.getElementById('outside').submit()}>script</button>
     <button id="nested-outside" type="button" onClick={() => {
@@ -140,7 +147,7 @@ test('a form left to itself neither reloads the panel nor loses what was typed',
   const { frame, token } = await openPanel(page)
   await frame.locator('#draft').fill('keep me')
   await frame.locator('#draft').press('Enter')
-  for (const id of ['bare', 'stopped', 'by-request', 'by-script']) await frame.locator(`#${id}`).click()
+  for (const id of ['bare', 'stopped', 'by-request', 'by-script', 'by-hiding-field']) await frame.locator(`#${id}`).click()
   // A reload starts after the event; give it the time to show.
   await page.waitForTimeout(500)
   await expect(frame.locator('#document-token')).toHaveText(token!)
