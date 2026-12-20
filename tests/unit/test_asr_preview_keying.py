@@ -80,12 +80,14 @@ async def test_user_transcript_removal_is_repaired_backend_side():
         "type": "user_transcript_preview", "text": "new text",
         "turn_id": "speech-8", "asr_turn_id": current_id,
     }
-    assert runtime.websocket.send_json.await_args_list == [
+    sent = runtime.websocket.send_json.await_args_list
+    assert sent == [
         call(preview),
         call({"type": "user_transcript_preview", "text": "", "turn_id": old_id, "asr_turn_id": old_id}),
         call(preview),
         call({"type": "user_transcript_preview", "text": "", "turn_id": current_id, "asr_turn_id": current_id}),
     ]
+    assert all(type(item.args[0]["type"]) is str for item in sent)
 
 
 def _run_preview_node_harness(script: str) -> subprocess.CompletedProcess[str]:

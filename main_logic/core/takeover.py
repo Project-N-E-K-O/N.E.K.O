@@ -155,7 +155,16 @@ class TakeoverMixin:
         self._takeover_active = False
         self._takeover_input_dispatcher = None
         self._takeover_callback_sink = None
+        self._resume_deferred_callbacks()
         return is_current
+
+    def _resume_deferred_callbacks(self) -> None:
+        """A callback hold may outlive the takeover itself."""
+        if getattr(self, "_takeover_active", False) or getattr(self, "_callback_hold_token", None) is not None:
+            return
+        delivery = getattr(self, "_proactive_delivery", None)
+        if delivery is not None:
+            delivery.resume_after_takeover(self)
 
     def takeover_owner(self) -> Optional[str]:
         """Owner of the current takeover, or None when nobody holds it."""
@@ -201,4 +210,5 @@ class TakeoverMixin:
             return False
         self._callback_hold_token = None
         self._callback_hold_sink = None
+        self._resume_deferred_callbacks()
         return True

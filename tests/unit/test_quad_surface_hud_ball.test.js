@@ -461,6 +461,7 @@ test('4C/3B render: light has zero input, words has input+send+detail and NO den
     planBox.querySelector('[data-ask-action="focus-chat"]').click();
     assert.equal(focusedCalls.length, 1);
     assert.equal(focusedCalls[0].taskId, 'c_plan');
+    assert.equal(focusedCalls[0].reason, 'heavy_ask');
     planBox.querySelector('[data-ask-action="open-detail"]').click();
     assert.deepEqual(JSON.parse(JSON.stringify(openedRefs.at(-1))), { page: 'commission', commission: 'c_plan', tab: 'plan' });
 
