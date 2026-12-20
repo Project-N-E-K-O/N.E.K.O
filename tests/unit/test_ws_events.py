@@ -354,6 +354,230 @@ def test_batch_factory_defined_later_uses_the_return_as_the_cutoff():
     assert {event.name for event in events} == {"pong", "new_wire_value"}
 
 
+def test_break_paths_keep_other_bindings_and_do_not_run_the_same_loop_else():
+    events = _events("""
+        frame = {"type": "pong"}
+        for item in records:
+            if stop:
+                frame = {"type": "new_wire_value"}
+                break
+            frame = {"type": "overwritten"}
+        else:
+            frame = {"type": "audio_chunk"}
+        ws.send_json(frame)
+    """)
+    assert {event.name for event in events} == {"new_wire_value", "audio_chunk"}
+    assert sorted(e.name for e in events if validate_event(REGISTRY, SOURCE, e)) == ["audio_chunk", "new_wire_value"]
+
+
+def test_conditional_break_preserves_the_pre_loop_binding_when_no_row_arrives():
+    events = _events("""
+        frame = {"type": "pong"}
+        for item in records:
+            if stop:
+                frame = {"type": "new_wire_value"}
+                break
+        ws.send_json(frame)
+    """)
+    assert {e.name for e in events} == {"pong", "new_wire_value"}
+
+
+@pytest.mark.parametrize("reader", ["len", "json.dumps", "len if check else tuple"])
+def test_known_reader_aliases_do_not_invalidate_list_slots(reader):
+    events = _events(f"""
+        frames = [{{"type": "new_wire_value"}}]
+        read = {reader}
+        inspect = read
+        inspect(frames)
+        ws.send_json(frames[0])
+    """)
+    assert {event.name for event in events} == {"new_wire_value"}
+
+
+def test_reader_alias_with_an_opaque_alternative_cannot_guarantee_a_slot():
+    events = _events("""
+        frames = [{"type": "unused"}, {"type": "pong"}]
+        inspect = len if check else reorder
+        inspect(frames)
+        ws.send_json(frames[0])
+    """)
+    assert not events
+
+
+@pytest.mark.parametrize("call", ["pass", "if reset: discard()"])
+def test_captured_mutation_occurs_only_on_the_path_that_calls_the_helper(call):
+    events = _events(f"""
+        frames = [{{"type": "pong"}}]
+        def discard():
+            frames.clear()
+        {call}
+        for row in frames:
+            ws.send_json({{"type": "new_wire_value"}})
+            ws.send_json(row)
+    """)
+    assert {event.name for event in events} == {"pong", "new_wire_value"}
+
+
+def test_captured_mutations_follow_each_call_in_order():
+    events = _events("""
+        def publish():
+            frames = [{"type": "before"}]
+            def drain():
+                for row in frames:
+                    ws.send_json(row)
+                frames.clear()
+            def push(kind):
+                frames.append({"type": kind})
+
+            drain()
+            for row in frames:
+                ws.send_json({"type": "already_drained"})
+            push("after")
+            drain()
+            push("too_late")
+    """)
+    assert {event.name for event in events} == {"before", "after"}
+
+
+def test_captured_mutations_before_a_send_apply_within_that_call():
+    events = _events("""
+        frames = [{"type": "not_sent"}]
+        def replace():
+            frames.clear()
+            frames.append({"type": "inside"})
+            for row in frames:
+                ws.send_json(row)
+        replace()
+        ws.send_json(frames[0])
+    """)
+    assert {event.name for event in events} == {"inside"}
+
+
+@pytest.mark.parametrize("edit", ["frames.extend(extra)", "frames += extra"])
+def test_extend_joins_known_alternatives_without_losing_per_row_fields(edit):
+    events = _events(f"""
+        frames = []
+        extra = [{{"type": "audio_chunk"}}] if check else [{{"type": "new_wire_value"}}]
+        {edit}
+        for row in frames:
+            ws.send_json(row)
+    """)
+    assert sorted(event.name for event in events if validate_event(REGISTRY, SOURCE, event)) == [
+        "audio_chunk", "new_wire_value",
+    ]
+
+
+def test_extended_factory_returns_preserve_each_invocations_arguments():
+    events = _events("""
+        def make(kind):
+            if check:
+                return [{"type": kind}]
+            return [{"type": "pong"}]
+        unused = make("ordinary_business_record")
+        frames = []
+        frames.extend(make("new_wire_value"))
+        ws.send_json(frames[0])
+    """)
+    assert {event.name for event in events} == {"new_wire_value", "pong"}
+
+
+@pytest.mark.parametrize("exit_code", ["break", "if stop: break\nelse: break"])
+def test_only_the_first_row_can_reach_a_send_before_guaranteed_break(exit_code):
+    source = 'frames = [{"type": "pong"}, {"type": "ordinary_business_record"}]\n'
+    source += 'for row in frames:\n    ws.send_json(row)\n    ' + exit_code.replace("\n", "\n    ")
+    assert {event.name for event in _events(source)} == {"pong"}
+
+
+def test_conditional_break_or_continue_can_reach_later_rows():
+    events = _events("""
+        for row in [{"type": "pong"}, {"type": "at_conditional_break"}]:
+            ws.send_json(row)
+            if stop:
+                break
+        for other in [{"type": "pong"}, {"type": "after_continue"}]:
+            if skip:
+                continue
+            ws.send_json(other)
+            break
+    """)
+    assert {e.name for e in events} == {"pong", "at_conditional_break", "after_continue"}
+
+
+@pytest.mark.parametrize("patch", [
+    'frames[0]["speech_id"] = "ok"',
+    'frames[0].update(speech_id="ok")',
+    'row = frames[0]; row["speech_id"] = "ok"',
+])
+def test_factory_member_patches_are_local_to_the_returned_batch(patch):
+    events = _events(f"""
+        def make_frames(kind):
+            return [{{"type": kind}}]
+        frames = make_frames("audio_chunk")
+        other = make_frames("audio_chunk")
+        {patch}
+        ws.send_json(frames[0])
+        ws.send_json(other[0])
+    """)
+    assert sorted(e.fields == frozenset({"type", "speech_id"}) for e in events) == [False, True]
+
+
+def test_no_argument_factory_patch_is_not_retroactive_or_shared():
+    events = _events("""
+        def emit():
+            frames = make_frames()
+            ws.send_json(frames[0])
+            frames[0].update(speech_id="ok")
+            ws.send_json(frames[0])
+            ws.send_json(make_frames()[0])
+
+        def make_frames():
+            return [{"type": "audio_chunk"}]
+    """)
+    assert {e.fields for e in events} == {frozenset({"type"}), frozenset({"type", "speech_id"})}
+
+
+def test_local_helper_that_writes_its_list_argument_is_not_a_reader():
+    events = _events("""
+        frames = [{"type": "ordinary_business_record"}]
+        def inspect(values):
+            values.clear()
+        inspect(frames)
+        for row in frames:
+            ws.send_json(row)
+    """)
+    assert not events
+
+
+@pytest.mark.parametrize("write", [
+    'alias[0] = {"type": "pong"}',
+    'alias[0]["type"] = "pong"',
+])
+def test_factory_batch_replacement_discards_the_unsent_tag(write):
+    events = _events(f"""
+        def make(kind):
+            return [{{"type": kind}}]
+        frames = make("ordinary_business_record")
+        alias = frames
+        {write}
+        ws.send_json(frames[0])
+    """)
+    assert {event.name for event in events} == {"pong"}
+
+
+def test_factory_updates_crossing_a_helper_observe_each_call_time():
+    events = _events("""
+        def make(kind):
+            return [{"type": kind}]
+        def emit(rows):
+            ws.send_json(rows[0])
+        frames = make("audio_chunk")
+        emit(frames)
+        frames[0].update(speech_id="ok")
+        emit(frames)
+    """)
+    assert {e.fields for e in events} == {frozenset({"type"}), frozenset({"type", "speech_id"})}
+
+
 def test_batch_membership_follows_edits_and_stops_at_the_selection():
     events = _events("""
         batch = [{"type": "removed"}]
