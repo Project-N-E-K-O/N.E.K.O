@@ -554,8 +554,9 @@ async def test_split_caption_does_not_restore_input_after_stop_or_replacement(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pause_frames", [0, 12])
 @pytest.mark.parametrize("frames", [1, 8])
-async def test_only_sustained_new_speech_supersedes_a_current_read(monkeypatch, frames):
+async def test_only_sustained_new_speech_supersedes_a_current_read(monkeypatch, frames, pause_frames):
     from main_logic.omni_realtime_client._live_dialogue import LiveResult
 
     client, sock = await open_client(monkeypatch)
@@ -571,7 +572,7 @@ async def test_only_sustained_new_speech_supersedes_a_current_read(monkeypatch, 
     client.on_live_delegation = AsyncMock(return_value=LiveResult("time left"))
     try:
         await _pcm(client, 8, loud=True)
-        await _pcm(client, 12, loud=False)
+        await _pcm(client, pause_frames, loud=False)
         await live.handle(caption("first", 300))
         await live.dialogue.commit_input()
         await asyncio.wait_for(entered.wait(), 1)
@@ -677,4 +678,45 @@ async def test_explicit_id_can_join_an_inflight_read_or_retry_an_unsent_fact(mon
         client.on_live_intent.assert_awaited_once()
     finally:
         release.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["settling", "admission", "lookup"])
+async def test_sustained_continuation_while_admitting_or_reading_never_sends_a_stale_fact(monkeypatch, when):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    now = 0.0
+    live.dialogue.clock = lambda: now
+
+    async def admit(_):
+        if when == "admission":
+            await _pcm(client, 8, loud=True)
+        return True
+
+    async def read(_):
+        if when == "lookup":
+            await _pcm(client, 8, loud=True)
+        return LiveResult("old fact")
+
+    client.on_input_transcript = AsyncMock(side_effect=admit)
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(side_effect=read)
+    try:
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("first", 300))
+        await live.handle(delegation("old", 400))
+        if when == "settling":
+            await _pcm(client, 8, loud=True)
+        now = 5.0
+        await live.dialogue.settle()
+        await asyncio.gather(*live.pending)
+        assert len(live.dialogue.timeline.spans) == 1
+        client.on_input_transcript.assert_awaited_once_with("first")
+        assert client.on_live_delegation.await_count == int(when == "lookup")
+        assert not any(e["type"] == "session.thinking.append" for e in sock.sent)
+        assert not client.live_reply_pending()
+    finally:
         await client.close()

@@ -31,13 +31,20 @@ class SpeechTimeline:
             self.spans[-1].sequence = sequence
             self.spans[-1].voiced_ms += end - start
 
-    def newer_speech(self, sequence, sustain_s):
-        # Count voiced samples only. A single transient followed by quiet is
-        # not a new utterance. Actual input transcripts supersede immediately.
-        return any(
-            span.first_sequence > sequence and span.voiced_ms >= sustain_s * 1000
-            for span in reversed(self.spans)
-        )
+    @property
+    def voiced_ms(self):
+        return self.spans[-1].voiced_ms if self.spans else 0
+
+    def newer_speech(self, sequence, voiced_ms, sustain_s):
+        # The committed turn can end mid-span. Only subtract its prefix in
+        # that same span. Gaps and earlier bursts do not count as new speech.
+        for span in reversed(self.spans):
+            if span.sequence <= sequence:
+                break
+            prefix = voiced_ms if span.first_sequence <= sequence else 0
+            if span.voiced_ms - prefix >= sustain_s * 1000:
+                return True
+        return False
 
     def at(self, start, end):
         # Prefer the most recent local burst overlapping this caption range.

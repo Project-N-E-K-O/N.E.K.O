@@ -77,6 +77,7 @@ class LiveDialogue:
         self.input_epoch = 0
         self.input_sequence = None
         self.committed_sequence = 0
+        self.input_voiced_ms = self.committed_voiced_ms = 0
         self.committed_end_ms = 0
         self.next_commit = asyncio.Event()
         self.observation = None
@@ -123,6 +124,7 @@ class LiveDialogue:
             self.input_sequence = getattr(
                 self.client, "_voice_handoff_input_sequence", 0
             )
+            self.input_voiced_ms = self.timeline.voiced_ms
             self.input_ready.clear()
             self.advice = None
             self.timeline.caption_sample = self.timeline.output_samples
@@ -174,6 +176,7 @@ class LiveDialogue:
         self.delegation_offset = None
         self.input_deadline = None
         sequence = self.input_sequence
+        voiced_ms = self.input_voiced_ms
         text = user.text()
         if not text:
             return
@@ -184,7 +187,8 @@ class LiveDialogue:
         span = self.timeline.at(min(start for start, _, _ in user.parts), end_ms)
         if span is not None and span is not self.timeline.spans[-1]:
             # Delayed older captions cannot close a newer microphone burst.
-            sequence = min(sequence, span.sequence)
+            if sequence > span.sequence:
+                sequence, voiced_ms = span.sequence, span.voiced_ms
         sample = getattr(client, "_voice_handoff_loud_end_sample", None)
         if (
             sample is not None
@@ -199,7 +203,7 @@ class LiveDialogue:
                 and min(start for start, _, _ in user.parts) <= audio_end_ms
                 and audio_end_ms <= end_ms + self.QUIET_S * 1000
             ):
-                sequence = sent
+                sequence, voiced_ms = sent, self.timeline.voiced_ms
                 end_ms = max(end_ms, audio_end_ms)
         readers = []
         client._scoped_transcript_task = asyncio.current_task()
@@ -214,6 +218,7 @@ class LiveDialogue:
             return
         client._note_voice_handoff_input_boundary(expected_sequence=sequence)
         self.input_sequence = self.committed_sequence = sequence
+        self.committed_voiced_ms = voiced_ms
         self.committed_end_ms = end_ms
         self.next_commit.set()
         self.next_commit = asyncio.Event()
@@ -316,7 +321,7 @@ class LiveDialogue:
         if observed > getattr(self.client, "_voice_handoff_sent_input_sequence", 0):
             return False
         return not self.timeline.newer_speech(
-            self.committed_sequence, self.client._speech_sustain_threshold
+            self.committed_sequence, self.committed_voiced_ms, self.client._speech_sustain_threshold
         )
 
     async def wait_for_delegation_input(self, offset):
