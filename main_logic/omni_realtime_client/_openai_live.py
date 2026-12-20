@@ -136,8 +136,7 @@ class LiveConnection:
             self._judging.cancel()
         self.judgment = LiveJudgment(self, text)
         self._judging = asyncio.create_task(self.judgment.run(judge))
-        self.pending.add(self._judging)
-        self._judging.add_done_callback(self._submitted)
+        self.track(self._judging)
 
     async def _delegate(self, request_id, offset, input_epoch):
         # A delegation has a timestamp, not a transcript. It can arrive before
@@ -167,7 +166,7 @@ class LiveConnection:
             request = LiveDelegation(request_id, offset, text)
             judgment = self.judgment
             if judgment is not None and judgment.text == text and judgment.current():
-                await judgment.read(request)
+                await judgment.read(request, deadline=deadline)
                 return
             result = await callback(request)
         if isinstance(result, LiveResult) and current():
@@ -176,6 +175,10 @@ class LiveConnection:
             )
             if submitted and current():
                 self.client._note_live_result_sent()
+
+    def track(self, task):
+        self.pending.add(task)
+        task.add_done_callback(self._submitted)
 
     def _submitted(self, task):
         self.pending.discard(task)
@@ -262,8 +265,7 @@ class LiveConnection:
                 task = asyncio.create_task(
                     self._delegate(request_id, offset, self.dialogue.input_epoch)
                 )
-                self.pending.add(task)
-                task.add_done_callback(self._submitted)
+                self.track(task)
         elif kind == "error" and not self.updates.reject(event):
             raise ConnectionError("Live session returned an error")
 
@@ -425,13 +427,15 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
             samples=samples,
             input_sequence=handoff_input_sequence,
         )
-        if loud:
-            end = client._voice_handoff_audio_samples
-            connection.dialogue.timeline.sent(
-                (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity
-            )
-            if connection.dialogue.input_ready.is_set():
-                connection.dialogue.notify_input_change()
+        end = client._voice_handoff_audio_samples
+        connection.dialogue.timeline.sent(
+            (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity,
+            loud=loud,
+            # Ignore resampler tails produced by digitally silent input.
+            soft=not loud and audio_chunk.count(0) < len(audio_chunk),
+        )
+        if loud and connection.dialogue.input_ready.is_set():
+            connection.dialogue.notify_input_change()
         return True if require_output_commit else None
 
     async def clear_audio_buffer(self, client):

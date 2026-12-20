@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
+from typing import Literal
 
 
 @dataclass(slots=True)
@@ -12,6 +13,8 @@ class VoicedSpan:
     first_sequence: int
     voiced_ms: int
     route: tuple[str, str, str] | None
+    source_generation: int
+    source_state: Literal["pending", "verified", "disputed"] = "pending"
 
 
 class SpeechTimeline:
@@ -20,16 +23,45 @@ class SpeechTimeline:
     def __init__(self, quiet_s):
         self.quiet_ms = round(quiet_s * 1000)
         self.spans = deque(maxlen=32)
+        self._source = Ellipsis
+        self._source_generation = 0
+        self._source_start_ms = None
+        self._soft_from_ms = None
         self.output_samples = 0
         self.caption_sample = 0
 
-    def sent(self, start, end, sequence, route):
+    def _advance_source(self):
+        self._source_generation += 1
+        self._source_start_ms = None
+        self._soft_from_ms = None
+
+    def sent(self, start, end, sequence, route, *, loud=True, soft=False):
+        # None (ordinary chat) may occur both before and after a game.
+        # Observe even quiet frames so returning to it cannot revive old proof.
+        if self._source is not Ellipsis and self._source != route:
+            self._advance_source()
+        self._source = route
+        if self._source_start_ms is None:
+            self._source_start_ms = start
+        if not loud:
+            # The server can recognize quieter audio than the local onset
+            # detector. Retain timing only, without changing the onset gate.
+            if soft and self._soft_from_ms is None:
+                self._soft_from_ms = max(start, self._source_start_ms + self.quiet_ms)
+            return
+        # A later loud frame cannot revoke earlier soft audio from this source.
         if not self.spans or start - self.spans[-1].end >= self.quiet_ms:
-            self.spans.append(VoicedSpan(start, end, sequence, sequence, end - start, route))
+            self.spans.append(VoicedSpan(
+                start, end, sequence, sequence, end - start, route, self._source_generation
+            ))
         else:
-            self.spans[-1].end = end
-            self.spans[-1].sequence = sequence
-            self.spans[-1].voiced_ms += end - start
+            span = self.spans[-1]
+            if span.source_generation != self._source_generation:
+                # A single continuous burst contains more than one source.
+                span.source_state = "disputed"
+            span.end = end
+            span.sequence = sequence
+            span.voiced_ms += end - start
 
     @property
     def voiced_ms(self):
@@ -54,6 +86,69 @@ class SpeechTimeline:
             if span.start <= end:
                 return span
         return None
+
+    def _dispute_pending(self):
+        self._advance_source()
+        for item in self.spans:
+            if item.source_state == "pending":
+                item.source_state = "disputed"
+        return False, None
+
+    def _claim_unmatched(self, start_ms, captured):
+        if self._source is Ellipsis:
+            return True, None if captured is Ellipsis else captured
+        if self._source_generation:
+            # After a switch, neither elapsed time nor a silent upload alone
+            # establishes ownership. Keep the guard local to this recording.
+            if self._soft_from_ms is None or start_ms < self._soft_from_ms:
+                return False, None
+            if any(
+                s.source_state == "pending" and s.source_generation != self._source_generation
+                for s in self.spans
+            ):
+                return self._dispute_pending()
+        if captured is not Ellipsis and captured != self._source:
+            return self._dispute_pending()
+        return True, self._source
+
+    def claim_route(self, span, captured, *, start_ms):
+        """A time estimate cannot override the sources recorded at upload."""
+        if span is None:
+            return self._claim_unmatched(start_ms, captured)
+
+        if span.source_state == "disputed":
+            return False, None
+        stale = span.source_generation != self._source_generation
+        conflict = captured is not Ellipsis and captured != span.route
+        if span.source_state == "verified":
+            # A conflicting tail does not invalidate the newer recording.
+            if stale:
+                return False, None
+            if conflict:
+                span.source_state = "disputed"
+                return self._dispute_pending()
+            return True, span.route
+
+        # A quiet game can separate two ordinary-chat spans without adding a
+        # span of its own. Compare the recorded generations, not just routes.
+        prefix = [
+            item for item in self.spans
+            if item.source_state == "pending" and item.first_sequence <= span.first_sequence
+        ]
+        conflict = conflict or any(item.source_generation != span.source_generation for item in prefix)
+        if stale:
+            # A distinct game instance has its own ID for the host to check.
+            # Ordinary chat (None) and a repeated owner cannot identify an old
+            # occurrence. Retire only its prefix, preserving newer recordings.
+            if conflict or span.route is None or span.route == self._source:
+                for item in prefix:
+                    item.source_state = "disputed"
+                return False, None
+        elif conflict:
+            return self._dispute_pending()
+        for item in prefix:
+            item.source_state = "verified"
+        return True, span.route
 
     def separates(self, parts, start, end):
         # Overlap is an estimate, not clock synchronization. Require distinct
