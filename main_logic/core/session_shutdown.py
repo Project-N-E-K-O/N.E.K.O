@@ -570,6 +570,8 @@ class SessionShutdownCoordinator(SessionCollaborator):
                                 owner, listener, TimeoutError("interrupted listener stop"), operation=operation,
                             )
                     except TimeoutError:
+                        # finish_listener_timeout detaches in its finally block.
+                        # Preserve the original cancellation if that cleanup times out.
                         pass
                 elif host._swap_session_is_dead(owner.session):
                     host.session = None
@@ -759,7 +761,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
                     except Exception as asr_error:
                         logger.warning("Final Swap Sequence: ASR teardown failed: %s", type(asr_error).__name__)
                     if not owns_slot() or host.session is not None or host._session_generation != timed_out_audio_generation:
-                        return
+                        return None
                     await host.send_session_ended_by_server()
                 if owns_slot():
                     await host.send_status(json.dumps({"code": "INTERNAL_UPDATE_FAILED", "details": {"error": str(error)}}))
@@ -773,19 +775,19 @@ class SessionShutdownCoordinator(SessionCollaborator):
 
             # Status, retirement and reset can each yield to a restart or reconnect.
             if not owns_slot():
-                return
+                return None
             await host._cleanup_pending_session_resources()
             if not owns_slot():
-                return
+                return None
             await host._reset_preparation_state(clear_main_cache=True)
             if not owns_slot():
-                return
+                return None
             dead = host._swap_session_is_dead(host.session)
             if dead:
                 host.session = None
                 set_manager_session_active(host, False)
             if cancelled and (removed_extras or removed_passive_cbs):
-                return
+                return None
             if (host.is_active and host.session and hasattr(host.session, "handle_messages")
                     and (not host.message_handler_task or host.message_handler_task.done())):
                 host.message_handler_task = asyncio.create_task(host.session.handle_messages())
