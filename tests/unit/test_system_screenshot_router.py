@@ -10,6 +10,7 @@ from PIL import Image
 from main_routers.system_router import screenshot as system_router_module
 from main_routers.system_router import _shared as system_router_shared
 from main_routers.shared_state import init_shared_state
+from tests.support.desktop_contract import desktop_fields
 from utils import capture_bridge
 
 
@@ -204,6 +205,7 @@ def test_backend_screenshot_on_linux_does_not_require_pyautogui(monkeypatch):
     assert response.status_code == 200
     assert response.json()["success"] is True
     assert response.json()["data"].startswith("data:image/jpeg;base64,")
+    assert {"success", "data"} <= desktop_fields(SCREENSHOT_ENDPOINT, "response") <= response.json().keys()
 
 
 @pytest.mark.unit
