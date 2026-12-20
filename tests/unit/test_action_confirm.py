@@ -22,7 +22,7 @@ async def roles(monkeypatch):
     for name in ("A", "B"):
         managers[name] = manager = SimpleNamespace(
             lanlan_name=name, lanlan_basic_config={name: {"_reserved": {"character_uid": name.lower() * 32}}},
-            session=object(), websocket=AsyncMock(), user_language="en",
+            session=object(), websocket=AsyncMock(query_params={"pid": "page-a"}), user_language="en",
             apply=AsyncMock(return_value=True), target_revision=1,
         )
         runtime.get_runtime(manager)
@@ -56,15 +56,41 @@ async def _ask(manager):
     return opening
 
 
-async def _reply(frame, **kwargs):
+async def _reply(frame, *, terminal_pid="page-a", **kwargs):
     return await agent_router.proxy_commission_answer(
-        frame["task_id"], {"question_id": frame["question_id"], **kwargs},
+        frame["task_id"], {"question_id": frame["question_id"], **kwargs}, terminal_pid=terminal_pid,
     )
 
 
-async def _waiting():
-    snapshot = await agent_router.proxy_questions(local_only=True)
+async def _waiting(terminal_pid="page-a"):
+    snapshot = await agent_router.proxy_questions(local_only=True, terminal_pid=terminal_pid)
     return [row for row in snapshot["questions"] if action_confirm.is_task_id(row["task_id"])]
+
+
+async def test_only_originating_page_can_sync_or_answer_even_for_the_same_role(roles):
+    a = roles["A"]
+    frame = await _ask(a)
+    assert frame["terminal_pid"] == "page-a"
+    for other in ("page-b", ""):
+        assert not await _waiting(other)
+        for choice in ("no", "yes"):
+            response = await _reply(frame, choice=choice, terminal_pid=other)
+            assert response.status_code == 409
+            assert json.loads(response.body)["detail"]["code"] == "not_taken"
+    assert await _waiting() == [frame]
+    a.apply.assert_not_awaited()
+    assert await _reply(frame, choice="yes") == {"success": True, "applied": True}
+    a.apply.assert_awaited_once_with()
+
+
+async def test_unlabelled_socket_keeps_its_direct_question_out_of_http_snapshots(roles):
+    a = roles["A"]
+    a.websocket.query_params = {}
+    frame = await _ask(a)
+    assert not await _waiting("")
+    assert not await _waiting("page-b")
+    assert await _reply(frame, terminal_pid="", choice="no") == {"success": True, "applied": False}
+    a.apply.assert_not_awaited()
 
 
 async def test_independent_roles_one_card_per_turn_one_click_only(roles):
@@ -129,6 +155,21 @@ async def test_stale_question_never_applies(roles, monkeypatch, change):
     assert (await _reply(frame, choice="yes")).status_code == 409
     a.apply.assert_not_awaited()
     assert not await _waiting()
+
+
+async def test_deadline_reached_while_closing_after_yes_vetoes_execution(roles):
+    a = roles["A"]
+    frame = await _ask(a)
+    card = action_confirm._open[frame["task_id"]]
+
+    async def close(message):
+        assert message["question"] is None
+        card.deadline = asyncio.get_running_loop().time()
+
+    a.websocket.send_json.side_effect = close
+    assert (await _reply(frame, choice="yes")).status_code == 409
+    assert (await _reply(frame, choice="yes")).status_code == 409
+    a.apply.assert_not_awaited()
 
 
 async def test_correction_during_close_after_yes_vetoes_execution(roles):

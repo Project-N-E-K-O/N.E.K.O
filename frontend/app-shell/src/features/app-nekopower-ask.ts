@@ -574,6 +574,17 @@ export function init(): void {
         return parts.join(' · ');
     }
 
+    // Browser tabs use the same per-page pid as their /ws connection. Desktop
+    // chat followers borrow the pet's socket, so use the pid on its live frame.
+    var forwardedPid = '';
+
+    function rolePageHeaders(): Record<string, string> {
+        var page: { terminal_pid?: string } = {};
+        window.nekoTerminalControl?.stampPage?.(page);
+        var pid = forwardedPid || page.terminal_pid;
+        return pid ? { 'X-Neko-Terminal-Pid': pid } : {};
+    }
+
     async function mutationHeaders(anew: boolean) {
         var headers: Record<string, string> = { 'Content-Type': 'application/json' };
         var security = window.nekoLocalMutationSecurity;
@@ -619,7 +630,9 @@ export function init(): void {
                 }, ANSWER_MS);
             });
             var work = (async function () {
-                var init: RequestInit = { method: 'POST', headers: await mutationHeaders(anew), body: JSON.stringify(body) };
+                var headers = await mutationHeaders(anew);
+                if (taskId.startsWith('role-action:')) Object.assign(headers, rolePageHeaders());
+                var init: RequestInit = { method: 'POST', headers, body: JSON.stringify(body) };
                 if (gate) init.signal = gate.signal;
                 var sent = await fetch('/api/agent/commissions/' + encodeURIComponent(taskId) + '/answer', init);
                 var said: AnswerResponse | null = null;
@@ -724,7 +737,7 @@ export function init(): void {
                 resolve(null);
             }, READ_MS);
         });
-        var fetchOpts: RequestInit = gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' };
+        var fetchOpts: RequestInit = { cache: 'no-store', headers: rolePageHeaders(), signal: gate?.signal };
         var read = (async function () {
             try {
                 var response = await fetch('/api/agent/questions', fetchOpts);
@@ -1692,6 +1705,10 @@ export function init(): void {
         if (ofAnother(character(), frame.lanlan_name)) {
             takeAway(String(frame.task_id));
             return;
+        }
+        if (frame.task_id.startsWith('role-action:') && window.__NEKO_MULTI_WINDOW__ === true
+                && !isElectronPetMultiWindowHost()) {
+            forwardedPid = text(frame.terminal_pid);
         }
         show(String(frame.task_id), frame.title, question, frame.route, frame.lanlan_name);
     }

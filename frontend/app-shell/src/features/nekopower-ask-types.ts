@@ -118,6 +118,7 @@ export interface WaitingQuestion {
 
 export type QuestionFrame = Omit<WaitingQuestion, 'question'> & {
     type?: 'nekopower_question';
+    terminal_pid?: string;
     question?: AgentQuestion | null;
     question_id?: string;
 };
@@ -349,6 +350,7 @@ export interface AskWindow {
     location: Location;
     lanlan_config?: { lanlan_name?: string };
     __NEKO_MULTI_WINDOW__?: boolean;
+    nekoTerminalControl?: { stampPage?(page: { terminal_pid?: string }): void };
     nekoPet?: { focusChatWindow?(options: { reason: 'heavy_ask'; taskId: string; questionId: string }): void };
     nekoLocalMutationSecurity?: {
         refreshToken?(): Promise<unknown>;

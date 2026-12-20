@@ -352,6 +352,25 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
 
 
 @pytest.mark.asyncio
+async def test_role_confirmation_stays_on_controller_socket(monkeypatch) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    try:
+        for task_id in ("role-action:local", "self-settings:one", "nekopower-enable:two", "ordinary"):
+            for question in ({"kind": "confirmation"}, None):
+                await manager.websocket.send_json({
+                    "type": "nekopower_question", "task_id": task_id, "question": question,
+                })
+        await _until(lambda: any(f.get("task_id") == "ordinary" and f["question"] is None for f in b.frames()))
+        assert [f.get("task_id") for f in a.frames()].count("role-action:local") == 2
+        assert [f["task_id"] for f in b.frames() if f.get("type") == "nekopower_question"] == [
+            "self-settings:one", "self-settings:one", "nekopower-enable:two", "nekopower-enable:two",
+            "ordinary", "ordinary",
+        ]
+    finally:
+        await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_visit_frames_reach_only_readers_that_passed_visit_bind(monkeypatch) -> None:
     # Visit frames (invite codes, transcripts) go only to sockets that passed
     # visit_bind; a read-only page that did not must not get them as copies.
