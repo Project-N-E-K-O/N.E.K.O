@@ -730,9 +730,11 @@ def admit(
     roster.session_id_map = session_id_map
     roster.session_manager = session_manager
     try:
-        roster.loop = asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
     except RuntimeError:
-        pass
+        loop = None
+    else:
+        roster.loop = loop
     tid, pid = read_identity(websocket)
     terminal = Terminal(lanlan_name, websocket, session_uuid, tid, pid, ROLE_READONLY, next(_connect_seq),
                         on_demoted=on_demoted, on_promoted=on_promoted)
@@ -801,8 +803,15 @@ def admit(
             # without a pid cannot be told apart, so it does not.
             _clear_opening(roster)
         roster.holder = terminal
-        _grant_action_scope(terminal)
         _cancel_reservation(roster)
+
+    # Synchronous hosts can register ownership without a live transport.
+    # Only a connection on a running loop can receive a grant or start a pump.
+    if loop is None:
+        return terminal
+
+    if terminal.role == ROLE_CONTROLLER:
+        _grant_action_scope(terminal)
         if roster.readers():
             _install_mirror(roster, websocket)
         if takeover_from is not None and (roster.check is not None or roster.approved):

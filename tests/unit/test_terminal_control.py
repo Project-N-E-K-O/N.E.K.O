@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -351,6 +352,24 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
     await _close((a, a_task), (b, b_task))
 
 
+def test_sync_admission_tracks_controller_and_reader_without_starting_senders(monkeypatch) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager.websocket = _LiveSocket("tid-a", "pid-a")
+    roster = dict(session_id_map={}, session_manager={"Lan": manager})
+    controller = terminal_control.admit("Lan", manager.websocket, uuid.uuid4(), **roster)
+    reader = terminal_control.admit("Lan", _LiveSocket("tid-b", "pid-b"), uuid.uuid4(), **roster)
+
+    assert terminal_control.current_viewing_controller(manager) is controller
+    assert terminal_control.is_readonly(reader)
+    assert terminal_control.readonly_count("Lan") == 1
+    for terminal in (controller, reader):
+        assert terminal.queue is None and terminal.pump is None
+        assert not getattr(terminal.websocket, "_neko_action_scope", None)
+        assert terminal.websocket.frames() == []
+
+
 @pytest.mark.asyncio
 async def test_action_scope_follows_control_not_the_shared_page_stamp(monkeypatch) -> None:
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
@@ -387,6 +406,8 @@ async def test_action_scope_rotates_on_same_page_reconnect(monkeypatch) -> None:
     next_task = _connect(again)
     try:
         await _until(lambda: bool(again.control("action_scope")))
+        await _settle()
+        assert len(original.control("action_scope")) == len(again.control("action_scope")) == 1
         assert again.control("action_scope")[0]["action_scope"] != initial
         assert not original._neko_action_scope
         assert manager.websocket is again
