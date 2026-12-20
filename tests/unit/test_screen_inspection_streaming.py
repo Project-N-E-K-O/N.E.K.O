@@ -21,7 +21,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.mark.parametrize("prefix_size", [0, 32])
 @pytest.mark.parametrize("visual", ["none", "attachment", "proactive", "plugin"])
-def test_attachments_keep_existing_pipe_guard(
+def test_a_title_with_pipes_comes_out_whole_with_any_attachment(
     prefix_size, visual, monkeypatch
 ):
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
@@ -82,7 +82,7 @@ def test_attachments_keep_existing_pipe_guard(
         c._astream_visible_with_tools = stream
         await c.stream_text("Read the title")
         actual = "".join(call.args[0] for call in c.on_text_delta.await_args_list)
-        expected = "CS336 | Spring 2026 "
+        expected = "CS336 | Spring 2026 | Lecture 6."
         assert requests == [visual != "none"]
         assert actual == expected
         assert c._conversation_history[-1].content == expected
@@ -165,11 +165,8 @@ def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(tool_n
             assert image_counts == [0, 1, 2, 3, 4]
         else:
             assert image_counts[-1] > 0  # images reached the final request
-        # Only screen images relax the pipe guard; other tools' images keep it.
-        expected = (
-            "Title | Part one | Part two." if is_screen
-            else "Title | Part one "
-        )
+        # Literal pipes pass whichever tool the image came from.
+        expected = "Title | Part one | Part two."
         assert "".join(_emitted(client)) == expected
         assert client._conversation_history[-1].content == expected
 
