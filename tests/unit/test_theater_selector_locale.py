@@ -684,6 +684,51 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_SWITCH_DURING_SAVE_POST_FIRST_RECOVERS_LIST_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
+  const isState = request => /\/cast\/state$/.test(request.url);
+  const isSave = request => /\/cast\/options$/.test(request.url) && request.options.method === 'POST';
+  const isStories = request => /\/theater-numeric\/stories(\?|$)/.test(request.url);
+  // 同上一个场景，但保存响应先于切换发出的开关读取返回：收尾判定时那份读取仍在途，
+  // 只按“读取过期后补标记”处理会漏掉，必须按被作废的视图本身判断。
+  select.value = 'cast_b';
+  select.listeners.change.call(select);
+  for (let i = 0; i < 8 && !requests.some(isSave); i += 1) await tick();
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  assert.equal(requests.filter(isState).length, 1, '角色切换应发出一次开关读取（场景前提）');
+  const saveIndex = requests.findIndex(isSave);
+  assert.ok(saveIndex >= 0, '保存请求应仍在途');
+  const [saveRequest] = requests.splice(saveIndex, 1);
+  saveRequest.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: true, character_id: 'cast_b' }) });
+  for (let i = 0; i < 10 && !requests.some(isStories); i += 1) await tick();
+  assert.ok(requests.some(isStories), '保存先返回时收尾也必须按被作废的视图重读列表');
+  const reloadIndex = requests.findIndex(isStories);
+  const [reload] = requests.splice(reloadIndex, 1);
+  reload.resolve({ status: 200, ok: true, json: async () => ({ ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] }) });
+  for (let i = 0; i < 6; i += 1) await tick();
+  // 切换发出的那份读取此时已过期：返回后不得再改写绑定或再发列表请求。
+  const staleIndex = requests.findIndex(isState);
+  assert.ok(staleIndex >= 0, '切换发出的开关读取应仍在途');
+  const [staleState] = requests.splice(staleIndex, 1);
+  staleState.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: false, character_id: '' }) });
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.equal(requests.filter(isStories).length, 0, '过期读取不得再补发列表请求');
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.equal(element('#theater-cast-toggle').checked, true, '过期读取不得改写已确认的开关状态');
+  assert.equal(element('#theater-start-btn').disabled, false, '保存先返回时重读列表后开演入口应恢复可用');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_SWITCH_DURING_IMPORT_KEEPS_IMPORTED_STORY_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
   const isStories = request => /\/theater-numeric\/stories(\?|$)/.test(request.url);
   // 角色切换的选角读取在途时导入新剧本：导入后的列表刷新仍在途，切换确认不得另起重载把它作废。
@@ -3534,6 +3579,10 @@ def test_selector_reloads_stories_when_the_character_switch_invalidated_the_view
 
 def test_selector_keeps_the_imported_story_when_the_character_switched_during_the_import_refresh():
     _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_DURING_IMPORT_KEEPS_IMPORTED_STORY_SCENARIO)
+
+
+def test_selector_reloads_stories_when_the_save_response_arrives_before_the_switch_read():
+    _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_DURING_SAVE_POST_FIRST_RECOVERS_LIST_SCENARIO)
 
 
 def test_selector_confirms_binding_before_reloading_stories_after_character_switch():
