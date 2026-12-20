@@ -104,9 +104,20 @@ export type MessageTarget =
     | { source: 'host'; message: ChatMessage }
     | { source: 'pending'; message: QueuedMessage };
 
+/**
+ * 她这段话里的一截，见 app-chat-text-utils.ts 的 splitCaptionParts。
+ * source：这一截在并成一行的全文（text）里占几个字；spoken：代码块、表格她念起来要念几个字；
+ * held：还可能变成代码块或表格，这一段话说完之前先别拿去显示。
+ */
+export type CaptionPart = { source: number; held?: boolean } & (
+    | { text: string; block?: undefined }
+    | { block: 'code' | 'table'; spoken: number }
+);
+
 export interface CaptionSegment {
     segmentId: string;
     text: string;
+    parts?: CaptionPart[];
 }
 
 export interface CompactCaption {
@@ -469,7 +480,10 @@ export interface AdapterWindow extends MasterNames, Partial<LegacyTurnFields>,
     openReactPowerDetail?: AppChat['openPowerDetail'];
     appChat?: Partial<AppChat>;
     appChatAvatar?: Pick<ChatAvatar, 'getCurrentAvatarDataUrl'>;
-    appChatTextUtils: { looksLikeStructuredRichText(text: string): boolean };
+    appChatTextUtils: {
+        looksLikeStructuredRichText(text: string): boolean;
+        splitCaptionParts?(text: string): CaptionPart[];
+    };
     appMutedLipSync?: { appendText(text: string, turnId: string, newSegment: boolean): void };
     nekoReplyTail?: {
         changed(): void;

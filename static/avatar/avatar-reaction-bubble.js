@@ -591,7 +591,7 @@
         words.setPlayback(window.NekoSpeechPlaybackState || null);
         if (spoken.turnId === turnId) {
             spoken.segments.forEach(function (segment) {
-                words.setText(turnId, segment.id, segment.text);
+                words.setText(turnId, segment.id, segment.text, segment.parts);
             });
             if (spoken.ended) {
                 words.settle(turnId);
@@ -736,8 +736,9 @@
         var more = !known || known.text !== text;
         if (known) {
             known.text = text;
+            known.parts = detail.parts;
         } else {
-            spoken.segments.push({ id: id, text: text });
+            spoken.segments.push({ id: id, text: text, parts: detail.parts });
         }
         // 当她说完了、正要收，或者停顿太久已经收了，这一轮却又来了字：不收了，接着写
         if (more && wordsDoneTurnId === turnId && (isWriting() || !spoken.ended)) {
@@ -752,7 +753,7 @@
             }
         }
         if (isWriting()) {
-            words.setText(turnId, id, text);
+            words.setText(turnId, id, text, detail.parts);
         } else if (detail.__replay !== true) {
             resumeSilentWords();
         }

@@ -8,6 +8,8 @@
  *     说完以后一颗星从她头边飞回毛线球上。
  *
  * 字从哪来：neko-compact-caption-update（和聊天条里她那一行同一份，一轮分几段，每段给的是到目前为止的全文）。
+ * 代码块和表格不写内容：一轮里第一次碰到时另起一行写一句「写在聊天里了」，之后再碰到就跳过去。哪几截是代码、表格，
+ * 是发字的那一头趁换行还在时分好的（app-chat-text-utils.ts 的 splitCaptionParts），这里不猜。
  * 节奏从哪来：neko-speech-playback-state（播放进度，和聊天条同一套换算）；没有声音时按固定速度走。
  *
  * 一页最多三行、每行最多 MAX_LINE 宽；短句两行以内才并成一页。一轮里气泡只长不缩：翻一页胀缩一次会晃眼。
@@ -108,11 +110,13 @@
         if (!wordSplitter && typeof Intl !== 'undefined' && Intl.Segmenter) {
             wordSplitter = new Intl.Segmenter(undefined, { granularity: 'word' });
         }
-        if (!wordSplitter) return text.match(new RegExp(`[A-Za-z0-9'’-]+(?!\\p{M})\\s*|${ONE_CHARACTER}`, 'gu')) || [];
+        if (!wordSplitter) return text.match(new RegExp(`[A-Za-z0-9'’-]+(?:\\.[A-Za-z0-9'’-]+)*(?!\\p{M})\\s*|${ONE_CHARACTER}`, 'gu')) || [];
         const words = [];
         for (const part of wordSplitter.segment(text)) {
-            // 标点、空格跟着前一个词走，不落到行首
-            if (!part.isWordLike && words.length) words[words.length - 1] += part.segment;
+            // 标点、空格跟着前一个词走，不落到行首；文件名、网址里的点不断开（新版 Chrome 把 app.ts 分成三个词）
+            const last = words[words.length - 1];
+            const follows = !part.isWordLike || (/[A-Za-z0-9]\.$/.test(last) && /^[A-Za-z0-9]/.test(part.segment));
+            if (last && follows) words[words.length - 1] += part.segment;
             else words.push(part.segment);
         }
         return words;
@@ -198,8 +202,18 @@
     const isFinished = (text) => FINISHED.test(text) && !/^\s*\d{1,2}\.\s*$/.test(text);
     const CLAUSES = /[^，、：,:]+[，、：,:]*\s*|[，、：,:]+\s*/g;
 
-    /** 几段话分成几页，每页是几行字。一段一段地接，句子尽量不拆；一句就超过一页的，在逗号处分。 */
-    function paginate(paragraphs, fits, maxRows, sharedRows) {
+    // 代码、表格的内容在聊天里，头边只说一声
+    function noteText() {
+        const key = 'chat.headWordsInChat';
+        const text = typeof window.t === 'function' ? window.t(key) : '';
+        return typeof text === 'string' && text && text !== key ? text : '写在聊天里了';
+    }
+
+    /**
+     * 几段话分成几页，每页是几行字。一段一段地接，句子尽量不拆；一句就超过一页的，在逗号处分。
+     * note：「写在聊天里了」那一段，它跟着引出它的话，这一页还放得下就不另翻一页。
+     */
+    function paginate(paragraphs, fits, maxRows, sharedRows, note) {
         const rowsOf = (list) => list.reduce((n, part) => n + wrapLines(part, fits).length, 0);
         const pages = [];
         let page = [];
@@ -213,7 +227,7 @@
                 const joined = i === 0 || !page.length
                     ? page.concat(sentence)
                     : page.slice(0, -1).concat(page[page.length - 1] + sentence);
-                if (rowsOf(joined) <= (page.length ? sharedRows : maxRows)) {
+                if (rowsOf(joined) <= (page.length && paragraph !== note ? sharedRows : maxRows)) {
                     page = joined;
                     return;
                 }
@@ -293,7 +307,7 @@
         el('div', 'avatar-speech-words-face', root);
 
         const st = {
-            active: false, turnId: null, segments: [], settled: false,
+            active: false, turnId: null, segments: [], runs: [], note: '', noteAt: -1, settled: false, waiting: false,
             pages: [], total: 0, laidOut: '', shown: 0, carry: 0, pageAt: -1, pageEl: null,
             textWidth: 0, textHeight: 0, geometry: null, side: 'left',
             timer: 0, lastTick: 0, holdUntil: 0, textAt: 0, firstTextAt: 0, movedAt: 0,
@@ -321,12 +335,47 @@
         if (doc.fonts && typeof doc.fonts.addEventListener === 'function') doc.fonts.addEventListener('loadingdone', forgetRuler);
 
         /* ---------- 排版 ---------- */
-        const textLength = () => st.segments.reduce((n, segment) => n + segment.text.length, 0);
+        const textLength = () => st.runs.reduce((n, run) => n + run.text.length, 0);
+
+        /**
+         * 到了的字拼成头边要写的几段（runs）：text 写什么；spoken 她念起来要念几个字；source 在聊天条里占几个字。
+         * 还说不准是不是代码、表格的那一截（held）先不写，等它那一段话说完再算。
+         */
+        function compose() {
+            const runs = [];
+            st.noteAt = -1;
+            st.segments.forEach((segment, i) => {
+                let words = null;
+                for (const part of segment.parts) {
+                    if (part.held && !segment.closed && i === st.segments.length - 1) break;
+                    if (part.block) {
+                        runs.push({ block: true, text: '', spoken: part.spoken, source: part.source });
+                        words = null;
+                        continue;
+                    }
+                    if (!words) runs.push(words = { block: false, text: '', spoken: 0, source: 0 });
+                    words.text += part.text;
+                    words.source += part.source;
+                }
+            });
+            let at = 0;
+            for (const run of runs) {
+                if (!run.block) {
+                    run.text = run.text.replace(/\s+/g, ' ').trim();      // 一行就是一行：里面不留换行
+                    run.spoken = run.text.length;
+                } else if (st.noteAt < 0) {
+                    run.text = st.note;
+                    st.noteAt = at;
+                }
+                at += run.text.length;
+            }
+            st.runs = runs;
+        }
 
         // 没写完的那句先不拿去排：它后面再来几个字，前面几行的断法就会变。露到它跟前了才排
         function readyParagraphs() {
-            const paragraphs = st.segments.map((segment) => segment.text);
-            if (st.settled || !paragraphs.length) return paragraphs;
+            const paragraphs = st.runs.map((run) => run.text);
+            if (st.settled || !paragraphs.length || st.runs[st.runs.length - 1].block) return paragraphs;
             const sentences = paragraphs[paragraphs.length - 1].match(SENTENCES) || [];
             if (sentences.length && !isFinished(sentences[sentences.length - 1])) sentences.pop();
             const before = paragraphs.slice(0, -1).reduce((n, text) => n + text.length, 0);
@@ -393,8 +442,9 @@
                 lines = next;
             }
             lines = lines.slice(0, MAX_ROWS);
-            const length = lines.reduce((n, line) => n + line.length, 0);
-            return { lines, rest: [ahead.slice(length - before)].concat(later) };
+            const left = ahead.slice(lines.reduce((n, line) => n + line.length, 0) - before);
+            if (!left && later[0] === st.note && lines.length < MAX_ROWS) lines = lines.concat(wrapLines(later.shift(), fits));
+            return { lines, rest: [left].concat(later) };
         }
 
         function layout() {
@@ -402,11 +452,12 @@
             const key = paragraphs.join('\n');
             if (key === st.laidOut) return;
             st.laidOut = key;
-            // 已经翻到的页不动，只排它后面的字。正看着的那一页排到了最后、话还没说完时例外：跟着往下长
+            // 已经翻到的页不动，只排它后面的字。正看着的那一页排到了最后、话还没说完，或者后面接的就是「写在聊天里了」时例外：跟着往下长
             const seen = st.pages.slice(0, st.pageAt + 1);
             const last = seen[seen.length - 1];
             let at = seen.reduce((n, page) => n + page.length, 0);
-            const unfinished = last && (!isFinished(last.lines.join('')) || STARTS_JOINED.test(paragraphs.join('').slice(at)));
+            const noted = st.noteAt >= 0 && at === st.noteAt + st.note.length;
+            const unfinished = last && !noted && (at === st.noteAt || !isFinished(last.lines.join('')) || STARTS_JOINED.test(paragraphs.join('').slice(at)));
             const growing = unfinished && seen.length === st.pages.length ? seen.pop() : null;
             if (growing) at -= growing.length;
             let skip = at;
@@ -422,7 +473,7 @@
                 at += length;
                 rest = grown.rest;
             }
-            st.pages = seen.concat(paginate(rest, fits, MAX_ROWS, SHARED_ROWS).map((lines) => {
+            st.pages = seen.concat(paginate(rest, fits, MAX_ROWS, SHARED_ROWS, st.note).map((lines) => {
                 const page = { start: at, lines, length: lines.reduce((n, line) => n + line.length, 0) };
                 at += page.length;
                 return page;
@@ -558,18 +609,31 @@
             return { time, start: state.playbackStartAudioTime, duration: state.playbackEndAudioTime - state.playbackStartAudioTime };
         }
 
+        // 声音念到第 spoken 个字时，头边该露到第几个字。她念表格的那一会儿（waiting）停在「写在聊天里了」等她，后面的话不抢着露
+        function reachedBy(spoken) {
+            let shown = 0;
+            for (const run of st.runs) {
+                if (spoken < run.spoken) return { shown: shown + (run.block ? run.text.length : spoken), waiting: run.block };
+                spoken -= run.spoken;
+                shown += run.text.length;
+            }
+            return { shown, waiting: false };
+        }
+
         function speed(now) {
-            const length = textLength();
+            st.waiting = false;
             const playback = playbackNow();
             if (playback) {
                 if (playback.time < playback.start) return 0;
                 st.speechStarted = true;
                 st.movedAt = now;
-                if (!(playback.duration > 0.05)) return TIMING.maxCharsPerSecond;
+                const length = st.runs.reduce((n, run) => n + run.spoken, 0);
+                if (!(playback.duration > 0.05) || !length) return TIMING.maxCharsPerSecond;
                 const rate = length / Math.max(playback.duration, length / TIMING.maxCharsPerSecond);
-                const expected = length * Math.min(1, (playback.time - playback.start) / playback.duration);
-                if (expected - st.shown > 6) return rate * TIMING.catchUpRatio;
-                return st.shown - expected > 8 ? rate * TIMING.aheadRatio : rate;
+                const expected = reachedBy(length * Math.min(1, (playback.time - playback.start) / playback.duration));
+                st.waiting = expected.waiting && st.shown >= expected.shown;
+                if (expected.shown - st.shown > 6) return rate * TIMING.catchUpRatio;
+                return st.shown - expected.shown > 8 ? rate * TIMING.aheadRatio : rate;
             }
             if (st.speechStarted) return TIMING.afterSpeechCharsPerSecond;
             if (st.silent || now - st.firstTextAt >= TIMING.noSpeechDelayMs) return TIMING.maxCharsPerSecond;
@@ -589,7 +653,8 @@
                 const rate = speed(now);
                 const page = st.pages[Math.max(0, st.pageAt)];
                 const pageEnd = page ? page.start + page.length : st.total;
-                if (st.pageAt >= 0 && st.shown >= pageEnd && st.pageAt < st.pages.length - 1) {
+                if (st.waiting) st.carry = 0;
+                else if (st.pageAt >= 0 && st.shown >= pageEnd && st.pageAt < st.pages.length - 1) {
                     showPage(st.pageAt + 1);
                     st.carry = 0;
                 } else if (rate > 0) {
@@ -651,7 +716,8 @@
             begin(turnId) {
                 api.stop();
                 Object.assign(st, {
-                    active: true, turnId: String(turnId), segments: [], settled: false, pages: [], total: 0, laidOut: '',
+                    active: true, turnId: String(turnId), segments: [], runs: [], note: noteText(), noteAt: -1,
+                    settled: false, waiting: false, pages: [], total: 0, laidOut: '',
                     shown: 0, carry: 0, textWidth: 46, textHeight: 26, geometry: null, lastTick: Date.now(), holdUntil: 0,
                     textAt: Date.now(), firstTextAt: 0, movedAt: 0, speechStarted: false, silent: false, finished: false
                 });
@@ -659,15 +725,17 @@
                 root.dataset.kind = 'thinking';
                 applyGeometry();
             },
-            /** 一段话到目前为止的全文。 */
-            setText(turnId, segmentId, text) {
-                const clean = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';      // 一行就是一行：里面不留换行
+            /** 一段话到目前为止的全文。parts：它分成的几截（splitCaptionParts）；没给就当整段都是普通话。 */
+            setText(turnId, segmentId, text, parts) {
+                const clean = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';
                 if (!st.active || String(turnId) !== st.turnId || !clean) return;
                 const id = segmentId === undefined || segmentId === null || segmentId === '' ? '' : String(segmentId);
                 const known = st.segments.find((segment) => segment.id === id);
                 if (known && known.text === clean) return;
-                if (known) known.text = clean;
-                else st.segments.push({ id, text: clean });
+                const heard = { text: clean, parts: Array.isArray(parts) ? parts : [{ text: clean, source: clean.length }] };
+                if (known) Object.assign(known, heard);
+                else st.segments.push({ id, closed: false, ...heard });
+                compose();
                 st.textAt = Date.now();
                 if (!st.firstTextAt) st.firstTextAt = st.textAt;
                 if (st.finished) unfinish();
@@ -676,7 +744,10 @@
             },
             /** 这一轮的字都到齐了。 */
             settle(turnId) {
-                if (st.active && String(turnId) === st.turnId) st.settled = true;
+                if (!st.active || String(turnId) !== st.turnId) return;
+                st.settled = true;
+                for (const segment of st.segments) segment.closed = true;
+                compose();
             },
             /** 这一轮没有声音。 */
             markSilent(turnId) {
@@ -694,8 +765,18 @@
             /** 中途才轮到头边来写（聊天条刚收成球）：从聊天条露到的第 walked 个字接着。 */
             catchUp(walked) {
                 // 按这一轮已经到了的全文算，不按排好的那几页：没写完的那句还没排，走到它跟前才排（readyParagraphs）
-                const length = textLength();
-                st.shown = Math.floor(Math.max(0, Math.min(length, Number(walked) || 0) - TIMING.overlapChars));
+                let left = Number(walked) || 0;
+                let reached = 0;
+                for (const run of st.runs) {
+                    // 聊天条正走在代码、表格的原文里：从「写在聊天里了」写起
+                    if (left < run.source) {
+                        if (!run.block) reached += Math.min(left, run.text.length);
+                        break;
+                    }
+                    left -= run.source;
+                    reached += run.text.length;
+                }
+                st.shown = Math.floor(Math.max(0, reached - TIMING.overlapChars));
                 if (!playbackNow() && walked > 0) st.silent = true;
                 layout();
                 if (!st.total) return;

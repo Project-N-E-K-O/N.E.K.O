@@ -3966,3 +3966,66 @@ test('CodeRabbit Minor pc=4960427600: retired WS game_window_state_change closed
     });
     assert.equal(oldSock._nekoDroppedClosedGameSessionIds['sess-game-A'], undefined);
 });
+
+// The bubble beside her head leaves the contents of code blocks and tables out
+// (static/avatar/avatar-speech-words.js). Where they are can only be told while the line breaks are still there.
+const captionOutline = (event) => Array.from(event.parts || []).map((part) => (part.held ? '?' : '') + (part.block || part.text.trim())).filter((text) => text !== '');
+
+test('a caption says which parts of it are code blocks and tables, also when they are still arriving', () => {
+    const h = createPipelineHarness();
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-parts' });
+    const outlines = [];
+    const chunks = ['先装依赖。\n``', '`bash\nnpm', ' i\n```\n改 `app.ts`。\n| 名字 ', '| 价格 |\n|--', '-|---|\n| 苹果 | 3 |\n', '完了。'];
+    chunks.forEach((text, i) => {
+        h.window.appendMessage(text, 'gemini', i === 0, { turn_id: 'turn-parts' });
+        outlines.push(captionOutline(h.captionEvents.at(-1)));
+    });
+    assert.deepEqual(outlines, [
+        ['先装依赖。', '?'],
+        ['先装依赖。', 'code'],
+        ['先装依赖。', 'code', '改 app.ts。', '?| 名字'],
+        ['先装依赖。', 'code', '改 app.ts。', '?| 名字 | 价格 | |--'],
+        ['先装依赖。', 'code', '改 app.ts。', 'table'],
+        ['先装依赖。', 'code', '改 app.ts。', 'table', '完了。'],
+    ]);
+    assert.equal(h.captionEvents.at(-1).text, '先装依赖。 ```bash npm i ``` 改 `app.ts`。 | 名字 | 价格 | |---|---| | 苹果 | 3 | 完了。', 'the text itself stays as it was');
+});
+
+test('a long reply that switches to a spoken summary inside a code block: the summary is not code', () => {
+    const h = createPipelineHarness();
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-cut' });
+    h.window.appendMessage('写好了。\n```js\nconst a = 1;', 'gemini', true, { turn_id: 'turn-cut' });
+    h.window.appendMessage('\nconst b = 2;\n```\n', 'gemini', false, { turn_id: 'turn-cut', tts_enabled: false });
+    h.window.appendMessage('它先算 a，', 'gemini', false, { turn_id: 'turn-cut', ui_enabled: false, tts_enabled: true, tts_cutover: true });
+    h.window.appendMessage('再算 b。', 'gemini', false, { turn_id: 'turn-cut', ui_enabled: false, tts_enabled: true });
+    assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['写好了。', 'code', '它先算 a，再算 b。']);
+    // The next part of the turn starts afresh.
+    h.window.appendMessage('| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n', 'gemini', true, { turn_id: 'turn-cut' });
+    assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['table']);
+});
+
+test('putting a reply back after a failed character switch still knows its code blocks', () => {
+    for (const withHost of [true, false]) {
+        const h = createPipelineHarness();
+        const pipeline = h.window.AssistantTurnPipeline;
+        // The chat window hands back the text of each segment and nothing else.
+        if (withHost) {
+            let kept = null;
+            h.host.setCompactCaption = (cap) => { kept = cap && { ...cap, segments: [{ segmentId: cap.segmentId, text: cap.text }] }; };
+            h.host.getCompactCaption = () => kept;
+        }
+        pipeline.beginTurn({ turnId: 'turn-back' });
+        h.window.appendMessage('写好了。\n```js\nconst a = 1;\n```\n', 'gemini', true, { turn_id: 'turn-back' });
+        const snapshot = pipeline.captureSwitchSnapshot();
+        pipeline.reset('character-switch');
+        assert.equal(pipeline.restoreSwitchSnapshot(snapshot), true);
+        assert.equal(h.captionEvents.at(-1).__replay, true);
+        assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['写好了。', 'code']);
+        // A bare snapshot has only the reply's own text to go by.
+        pipeline.reset('character-switch');
+        assert.equal(pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null }), true);
+        assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['写好了。', 'code']);
+    }
+});

@@ -9,6 +9,7 @@ const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
 
 const TWO = '外面好像停雨了，要不要一起出去走走？我想去上次那家店看看有没有新出的布丁。';
@@ -71,6 +72,7 @@ function load(t, { folded = true, face, text, desktop = false, late = false } = 
         w.eval(read('static/avatar/avatar-speech-words.js'));
     }
     w.eval(read('static/avatar/avatar-reaction-bubble.js'));
+    w.eval(flatDomainScript('static/app/app-chat-text-utils.js'));
     const page = {
         w, clock, announced, heartbeats,
         fire: (name, detail) => w.dispatchEvent(new w.CustomEvent(name, { detail })),
@@ -80,6 +82,10 @@ function load(t, { folded = true, face, text, desktop = false, late = false } = 
         current: () => [...w.document.querySelectorAll('.avatar-speech-words-page')].filter((el) => !el.classList.contains('is-leaving')).at(-1),
         lines: () => [...(page.current()?.children || [])].map((line) => line.textContent),
         said: () => [...(page.current()?.children || [])].map((line) => line.children[0].textContent + line.children[1].textContent).join(''),
+        // 她说的原文，连同换行和 Markdown；发出去的样子和 app-chat-adapter.ts 一样：全文并成一行，哪几截是代码、表格另外带着
+        write: (turnId, raw, segmentId = 's1') => page.fire('neko-compact-caption-update', {
+            turnId, segmentId, text: raw.replace(/\s+/g, ' ').trim(), parts: w.appChatTextUtils.splitCaptionParts(raw),
+        }),
         hideChat: (on) => { w.document.getElementById('react-chat-window-overlay').hidden = on; },
         fold: (on) => w.document.getElementById('react-chat-window-shell').classList.toggle('is-minimized', on),
         // 一轮话：字一段一段到，声音从现在起放 seconds 秒，每 200 毫秒报一次进度
@@ -950,4 +956,187 @@ test('the bubble steps aside for the buttons beside her, outwards first', async 
     buttons.style.display = 'none';
     await page.clock.run(400);
     assert.deepEqual(shift().map((v) => v || 0), [0, 0]);
+});
+
+/* ---------- 代码块和表格：不写内容，只写一句「写在聊天里了」 ---------- */
+
+const NOTE = '写在聊天里了';
+const CODE = '```bash\nnpm install\nnpm run dev -- --port 4173 | tee log\n```';
+const TABLE = '| 名字 | 价格 |\n|---|---|\n| 苹果 | 3 元 |\n| 香蕉 | 2 元 |';
+
+// 一拍一拍看着走，直到收起来：露出来的字只许在原来那一行往后长，翻过去的页不许回头。返回每一页最后写成的样子
+async function follow(page, { feed = () => {}, steps = 2000 } = {}) {
+    const pages = [];
+    const rows = new Map();
+    let shown = '';
+    for (let i = 0; i < steps; i += 1) {
+        feed(i);
+        await page.clock.run(50);
+        if (i > 20 && !page.visible()) break;
+        const at = page.current();
+        if (!at) continue;
+        if (pages.at(-1)?.at !== at) {
+            assert.ok(!rows.has(at), 'a page that was turned does not come back');
+            rows.set(at, []);
+            pages.push({ at });
+            shown = '';
+        }
+        const before = rows.get(at);
+        const now = [...at.children].map((line) => line.children[0].textContent + line.children[1].textContent);
+        before.forEach((text, row) => assert.ok((now[row] || '').startsWith(text), `row ${row}: ${text} -> ${now[row]}`));
+        assert.ok(now.join('').startsWith(shown), `${shown} -> ${now.join('')}`);
+        shown = now.join('');
+        rows.set(at, now);
+        pages.at(-1).text = now.map((text) => text.trim()).filter(Boolean);
+    }
+    return pages.map(({ text }) => text).filter((text) => text?.length);
+}
+
+// 一次来几个字，隔几拍来一次，来完这一轮就结束。隔四拍（一秒五个字）比露字慢，来一个露一个，抢先露出来的藏不住
+const typed = (page, raw, perStep = 1, every = 1) => (i) => {
+    if (i % every) return;
+    const size = (i / every + 1) * perStep;
+    if (size < raw.length + perStep) page.write('t1', raw.slice(0, size));
+    if (size >= raw.length && size < raw.length + perStep) page.fire('neko-assistant-turn-end', { turnId: 't1' });
+};
+
+const start = async (t, options) => {
+    const page = await ready(t, options);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    return page;
+};
+
+test('a code block that arrives piece by piece is one short sentence; the words around it are written as usual', async (t) => {
+    const plain = `先装一下依赖。\n\n${CODE}\n\n装好以后打开页面就行了。`;
+    const inList = '先装一下依赖。\n1. ```bash\n   npm install\n   ```\n\n装好以后打开页面就行了。';
+    for (const [raw, perStep, every] of [[plain, 1, 1], [plain, 3, 1], [plain, 200, 1], [plain, 1, 4], [inList, 1, 4]]) {
+        const page = await start(t);
+        page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+        assert.deepEqual(await follow(page, { feed: typed(page, raw, perStep, every) }), [['先装一下依赖。', NOTE], ['装好以后打开页面就行了。']], `${perStep} every ${every}`);
+    }
+});
+
+test('a table that arrives piece by piece shows none of its cells, not even its first row', async (t) => {
+    const raw = `三个价格我列出来了。\n\n${TABLE}\n你挑一个吧。`;
+    for (const [perStep, every] of [[1, 1], [4, 1], [1, 4]]) {
+        const page = await start(t);
+        page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+        assert.deepEqual(await follow(page, { feed: typed(page, raw, perStep, every) }), [['三个价格我列出来了。', NOTE], ['你挑一个吧。']], `${perStep} every ${every}`);
+    }
+});
+
+test('a reply that is nothing but code says where it is and then leaves', async (t) => {
+    for (const perStep of [1, 500]) {
+        const page = await start(t);
+        assert.deepEqual(await follow(page, { feed: typed(page, CODE, perStep) }), [[NOTE]]);
+        assert.equal(page.visible(), false);
+        await page.clock.run(1000);
+        assert.deepEqual(page.announced.at(-1), ['end', 't1']);
+    }
+});
+
+test('the sentence stays with the words that lead up to it as long as the page has a row left', async (t) => {
+    for (const every of [0, 4]) {
+        const page = await start(t);
+        page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+        const raw = `这一段我重新写了一遍，比原来短多了：\n${CODE}`;
+        const pages = await follow(page, { feed: every ? typed(page, raw, 1, every) : typed(page, raw, 500) });
+        assert.equal(pages.length, 1, JSON.stringify(pages));
+        assert.equal(pages[0].length, 3);
+        assert.equal(pages[0].at(-1), NOTE);
+    }
+});
+
+test('several blocks in one reply: the sentence is written once, also when a later block comes in another part of the reply', async (t) => {
+    const page = await start(t);
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.write('t1', `先装依赖：\n${CODE}\n再看看价格。\n\n${TABLE}\n\n最后重启。`);
+    page.write('t1', `还有一段：\n${CODE}\n没别的了。`, 's2');
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    const pages = await follow(page);
+    assert.deepEqual(pages.flat().filter((row) => row === NOTE), [NOTE]);
+    assert.equal(pages.flat().join('').replace(NOTE, ''), '先装依赖：再看看价格。最后重启。还有一段：没别的了。');
+});
+
+test('short code inside a sentence is part of the sentence, without its back quotes', async (t) => {
+    const page = await start(t);
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    assert.deepEqual(await follow(page, { feed: typed(page, '改 `app.ts` 就行，\n```npm i``` 不用跑。') }), [['改 app.ts 就行，', 'npm i 不用跑。']]);
+});
+
+test('a file name is not broken in two at its dot, whatever the browser takes for a word', async (t) => {
+    // Chrome 159 takes config.ts for three words, older ones and Node for one.
+    const splitsAtDots = `{ const Real = Intl.Segmenter; Intl.Segmenter = class {
+        constructor(locale, options) { this.real = new Real(locale, options); }
+        segment(text) {
+            return [...this.real.segment(text)].flatMap((part) => part.segment.split(/(\\.)/).filter(Boolean)
+                .map((segment) => ({ segment, isWordLike: part.isWordLike && segment !== '.' })));
+        }
+    }; }`;
+    for (const browser of ['', splitsAtDots, 'Intl.Segmenter = undefined']) {
+        const { w } = await ready(t);
+        w.eval(browser);
+        const rows = Array.from(w.NekoSpeechWords.wrapLines('再改一行 config.ts 里的端口：', (text) => text.trimEnd().length <= 14));
+        assert.equal(rows.length, 2);
+        assert.ok(rows.some((row) => row.includes('config.ts')), rows.join('/'));
+    }
+});
+
+test('a row of bars that never becomes a table is written once she is through', async (t) => {
+    const page = await start(t);
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    const raw = '两个都行。\n| 甲 | 乙 |';
+    page.write('t1', raw);
+    await page.clock.run(6000);
+    assert.equal(page.said(), '两个都行。');
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    assert.deepEqual(await follow(page), [['| 甲 | 乙 |']]);
+});
+
+test('a code block takes none of her voice: the words after it come up when she says them', async (t) => {
+    const before = '我写好了，你拿去跑跑看。';
+    const after = '不对的地方再叫我改，我一直都在这里。';
+    const page = await start(t);
+    page.write('t1', `${before}\n\`\`\`js\n${'const value = compute(1);\n'.repeat(40)}\`\`\`\n${after}`);
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    // 一秒念五个字，代码不念
+    page.speak('t1', (before.length + after.length) / 5);
+    await page.clock.run(before.length * 200 - 400);
+    assert.ok(before.startsWith(page.said()) && page.said().length >= 8, page.said());
+    await page.clock.run(400 + after.length * 100);
+    const half = page.lines().join('') === after && page.said().length;
+    assert.ok(half >= 2 && half <= 12, `${page.said()} / ${page.lines()}`);
+    await page.clock.run(after.length * 100 + 1200);
+    assert.equal(page.said(), after);
+});
+
+test('while she reads a table out the words after it wait for her', async (t) => {
+    const before = '三个价格我列出来了。';
+    const after = '你挑一个吧，我都可以的。';
+    const page = await start(t);
+    const rows = Array.from({ length: 10 }, (_, i) => `| 第${i}种水果 | ${i} 元一斤 |`).join('\n');
+    const raw = `${before}\n\n| 名字 | 价格 |\n|---|---|\n${rows}\n\n${after}`;
+    page.write('t1', raw);
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    const table = page.w.appChatTextUtils.splitCaptionParts(raw).find((part) => part.block).spoken;
+    page.speak('t1', (before.length + table + after.length) / 5);
+    const tableStarts = before.length * 200;
+    await page.clock.run(tableStarts + 3000);
+    assert.deepEqual(page.lines(), [before, NOTE]);
+    assert.equal(page.said(), before + NOTE);
+    await page.clock.run(table * 200 - 3000 - 400);
+    assert.equal(page.said(), before + NOTE, 'still reading the table');
+    await page.clock.run(400 + 1500);
+    assert.ok(page.lines().join('').startsWith('你挑一个吧') && page.said().length >= 3, page.said());
+});
+
+test('folding the chat while the bar is inside the code goes on with the sentence, then with what follows', async (t) => {
+    const page = await start(t, { folded: false, face: false });
+    page.write('t1', `先装一下依赖。\n${CODE}\n装好以后打开页面就行了。`);
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(4000);      // 聊天条露了三十来个字，正走在代码里
+    page.fold(true);
+    const pages = await follow(page);
+    assert.deepEqual(pages, [['先装一下依赖。', NOTE], ['装好以后打开页面就行了。']]);
 });

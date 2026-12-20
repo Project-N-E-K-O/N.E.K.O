@@ -1059,6 +1059,7 @@
         "cardPreviewLabel": "[カード]",
         "copyCode": "コピー",
         "codeCopied": "コピー済み",
+        "headWordsInChat": "チャットに書いたよ",
         "ballBadgeWaitingCount": "返信待ち {{count}} 件",
         "ballBadgeFailedCount": "エラー {{count}} 件",
         "ballBadgeRunningCount": "使い魔 {{count}} 体実行中",

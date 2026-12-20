@@ -45,6 +45,7 @@
 - 这类台词流式播完、状态变成已发送的那一刻，回退返回 `null`，胶囊里的字幕就没了。普通回复有事件来源兜着，不受影响。
 - 没有 `turnId` 的相邻消息会按创建时间窗口合并成一条字幕；`getCompactMessagePreview` 里对 `yui-guide-` 消息单独加了边界，不和相邻消息合并。
 - 新增一种「自己往聊天里推台词」的功能时，先决定字幕走哪条：要和真实回复一样稳定，就带上 `turnId` 并派发 `neko-compact-caption-update`（新用户破冰 `static/tutorial/icebreaker/new-user-icebreaker.js` 是这么做的）。
+- `neko-compact-caption-update` 的 `text` 已经并成一行，看不出代码块和表格。要区别对待它们（她头边的气泡就不写它们的内容），用同一个事件里的 `parts`：发送时趁换行还在，由 `app-chat-text-utils.ts` 的 `splitCaptionParts()` 分好；`held: true` 的一截还可能变，那一段话说完之前别拿去显示。台词是纯文字时可以不带 `parts`。
 
 ## 5. 直接 `host.appendMessage()` 的消息不会自动带 `turnId`
 

@@ -9,7 +9,7 @@
  */
 import type {
     AdapterWindow, AppChat, AppendOptions, AssistantTurnPipeline, BeginOptions, BubbleOptions,
-    CaptionEvent, CaptionOptions, CaptionSegment, ChatBlocksPayload, ChatMessage,
+    CaptionEvent, CaptionOptions, CaptionPart, CaptionSegment, ChatBlocksPayload, ChatMessage,
     CompactCaption, DrainOptions, DrainPromise, DrainResult, DrainWaiter, GameWindowDetail,
     HtmlCard, IngestOptions, LegacyTurnFields, MessageBlock, MessageStatus, MessageTarget,
     MessageUpdateOptions, NoticePart, OutcomeFrame, OutcomeReceipt, PendingOutcome, PowerDetailRef,
@@ -873,6 +873,9 @@ export function init(): void {
         return _state.turnId ? String(_state.turnId) : '';
     }
 
+    // 长回复说到一半换成念摘要：这一段的口播文本从第几个字起是摘要。前后两截各看各的，前一截可能断在代码块中间
+    let _spokenCut = { segmentId: '', at: 0 };
+
     function beginCompactCaptionSegment() {
         var turnId = getCurrentAssistantTurnId();
         if (_state.captionSegmentTurnId !== turnId) {
@@ -1167,7 +1170,8 @@ export function init(): void {
                 if (!segText) continue;
                 clonedSegments.push({
                     segmentId: seg && seg.segmentId ? String(seg.segmentId) : ('segment-' + i),
-                    text: segText
+                    text: segText,
+                    parts: seg.parts
                 });
             }
         }
@@ -1195,7 +1199,7 @@ export function init(): void {
         return out;
     }
 
-    function _recordCaptionSegment(turnId: string, segmentId: string, cleanText: string) {
+    function _recordCaptionSegment(turnId: string, segmentId: string, cleanText: string, parts?: CaptionPart[]) {
         if (_state.captionSegmentsTurnId !== turnId) {
             _state.captionSegmentsTurnId = turnId;
             _state.captionSegments = [];
@@ -1209,18 +1213,29 @@ export function init(): void {
         }
         for (var i = 0; i < _state.captionSegments.length; i += 1) {
             if (_state.captionSegments[i].segmentId === resolvedSegId) {
-                _state.captionSegments[i] = { segmentId: resolvedSegId, text: cleanText };
+                _state.captionSegments[i] = { segmentId: resolvedSegId, text: cleanText, parts: parts };
                 return;
             }
         }
-        _state.captionSegments.push({ segmentId: resolvedSegId, text: cleanText });
+        _state.captionSegments.push({ segmentId: resolvedSegId, text: cleanText, parts: parts });
+    }
+
+    function _withoutMusicCommands(text: string) {
+        return String(text || '').replace(/\[play_music:[^\]]*(\]|$)/g, '');
     }
 
     function _cleanCompactCaptionText(text: string) {
-        return String(text || '')
-            .replace(/\[play_music:[^\]]*(\]|$)/g, '')
-            .replace(/\s+/g, ' ')
-            .trim();
+        return _withoutMusicCommands(text).replace(/\s+/g, ' ').trim();
+    }
+
+    // 哪几截是代码块、表格：换行还在的时候分好，随字幕文本一起发出去
+    function _captionParts(text: string, cut: number): CaptionPart[] | undefined {
+        var split = window.appChatTextUtils && window.appChatTextUtils.splitCaptionParts;
+        if (typeof split !== 'function') return undefined;
+        if (!cut) return split(_withoutMusicCommands(text));
+        return split(_withoutMusicCommands(text.slice(0, cut)))
+            .map(function (part): CaptionPart { return Object.assign({}, part, { held: false }); })
+            .concat(split(_withoutMusicCommands(text.slice(cut))));
     }
 
     function emitCompactCaptionUpdate(text: string, options?: CaptionOptions) {
@@ -1231,7 +1246,8 @@ export function init(): void {
         if (!normalizedTurnId || !cleanText) return;
         if (_revokedGameCaptionTurnIds[normalizedTurnId] === true) return;
         var segmentId = _state.captionSegmentId || '';
-        _recordCaptionSegment(turnId, segmentId, cleanText);
+        var parts = _captionParts(text, _spokenCut.segmentId === segmentId ? _spokenCut.at : 0);
+        _recordCaptionSegment(turnId, segmentId, cleanText, parts);
         var isEnded = opts.isEnded === true;
         var isTurnEnded = isEnded && opts.isTurnEnded === true;
         var syncedToStore = _syncCompactCaptionToHost({
@@ -1245,6 +1261,7 @@ export function init(): void {
             turnId: turnId,
             segmentId: segmentId,
             text: cleanText,
+            parts: parts,
             __syncedToStore: syncedToStore
         };
         if (opts.replay === true) {
@@ -2170,6 +2187,7 @@ export function init(): void {
                 if (ttsCutover === true && prevSpoken && !/\s$/.test(prevSpoken)) {
                     prevSpoken += ' ';
                 }
+                if (ttsCutover === true) _spokenCut = { segmentId: _state.captionSegmentId, at: prevSpoken.length };
                 _state.spokenText = prevSpoken + normalizeGeminiText(text);
                 var spokenClean = _state.spokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
                 if (spokenClean) {
@@ -2177,7 +2195,7 @@ export function init(): void {
                     if (typeof window.updateSubtitleStreamingText === 'function') {
                         window.updateSubtitleStreamingText(spokenClean);
                     }
-                    emitCompactCaptionUpdate(spokenClean);
+                    emitCompactCaptionUpdate(_state.spokenText);
                     _syncSpokenStreamTextToActiveBubble(spokenClean, resolvedTurnId);
                 }
                 _notifySubscribers({ type: 'spoken-chunk', turnId: resolvedTurnId || _state.turnId });
@@ -2294,7 +2312,7 @@ export function init(): void {
                 } else if (typeof window.updateSubtitleStreamingText === 'function') {
                     window.updateSubtitleStreamingText(spokenStreamingText);
                 }
-                emitCompactCaptionUpdate(spokenStreamingText);
+                emitCompactCaptionUpdate(_state.spokenSplit ? _state.spokenText : _state.fullText);
             }
         }
 
@@ -3087,6 +3105,15 @@ export function init(): void {
                 isTurnEnded: Boolean(_state.endSealed)
             });
         }
+        // 聊天窗那边存的只有文本
+        if (capturedCaption && capturedCaption.segments) {
+            capturedCaption.segments.forEach(function (seg) {
+                var known = _state.captionSegments.find(function (own) {
+                    return own.segmentId === seg.segmentId && own.text === seg.text;
+                });
+                if (known) seg.parts = known.parts;
+            });
+        }
         return {
             turnId: currentTurnId,
             assistantTurnId: (appState && appState.assistantTurnId) ? String(appState.assistantTurnId) : null,
@@ -3166,7 +3193,7 @@ export function init(): void {
             if (updateLocalSegments && Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0) {
                 _state.captionSegmentsTurnId = targetTurnId;
                 _state.captionSegments = restoredSlice.segments.map(function (seg) {
-                    return { segmentId: seg.segmentId, text: seg.text };
+                    return { segmentId: seg.segmentId, text: seg.text, parts: seg.parts };
                 });
             }
             var syncedToStore = _syncCompactCaptionToHost(restoredSlice);
@@ -3179,6 +3206,7 @@ export function init(): void {
                     turnId: restoredSlice.turnId,
                     segmentId: replaySegments[segIdx].segmentId || '',
                     text: replaySegments[segIdx].text,
+                    parts: replaySegments[segIdx].parts,
                     __syncedToStore: syncedToStore,
                     __replay: true
                 };
@@ -3197,7 +3225,7 @@ export function init(): void {
             return false;
         }
         if (updateLocalSegments) {
-            emitCompactCaptionUpdate(cleanFallbackText, {
+            emitCompactCaptionUpdate(fallbackText, {
                 isEnded: Boolean(fallbackEnded),
                 isTurnEnded: Boolean(fallbackEnded),
                 replay: true
@@ -3220,6 +3248,7 @@ export function init(): void {
                 turnId: targetTurnId,
                 segmentId: segId,
                 text: cleanFallbackText,
+                parts: _captionParts(fallbackText, 0),
                 isEnded: Boolean(fallbackEnded),
                 isTurnEnded: Boolean(fallbackEnded),
                 __syncedToStore: syncedFallback,
