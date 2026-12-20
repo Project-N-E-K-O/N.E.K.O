@@ -253,6 +253,165 @@ def test_legacy_panel_delete_advances_only_on_its_own_save(page: Page, scenario,
         assert writes[1] == ("POST", CHECKED_DELETE, {**payload, "expected_character_revision": "b" * 64})
 
 
+@pytest.mark.parametrize(
+    "scenario,revision",
+    [
+        ("set_voice", "c"),
+        ("clear_rebuilt", "c"),
+        ("idle", "c"),
+        ("voice_and_idle", "d"),
+        ("broken_chain", "b"),
+        ("rejected_voice", "b"),
+    ],
+)
+def test_legacy_delete_follows_acknowledged_voice_and_motion_writes(page: Page, scenario, revision):
+    identity = "character_" + "1" * 32
+    # Keep the exact roster key across all three writes, even with a trimmed namesake.
+    name = "  Archive " if scenario == "voice_and_idle" else "Archive"
+    role = {"档案名": name, "性格": "original", "voice_id": "voice-stellar-1",
+            "_reserved": {"character_id": identity, "delete_revision": "a" * 64}}
+    motion = scenario in {"idle", "voice_and_idle", "broken_chain"}
+    if motion:
+        role.update(model_type="live2d", live2d="Synthetic")
+    profiles = {name: role}
+    if name != name.strip():
+        profiles[name.strip()] = {"档案名": name.strip(), "_reserved": {"character_uid": "2" * 32}}
+    writes = _mount_cards(page, profiles=profiles)
+    profile = ("PUT", f"/api/characters/catgirl/{name}")
+    voice = ("PUT", f"/api/characters/catgirl/voice_id/{name}")
+    remove = ("POST", f"/api/characters/catgirl/{name}/unregister_voice")
+    idle = ("PUT", f"/api/characters/catgirl/l2d/{name}")
+    mutations = []
+
+    def change(route):
+        request = route.request
+        key = (request.method, unquote(urlparse(request.url).path))
+        if key not in (profile, voice, remove, idle):
+            if request.method == "PUT":
+                mutations.append(key)
+            return route.fallback()
+        if key == voice:
+            assert request.post_data_json == {"voice_id": "voice-stellar-2"}
+        if key == idle:
+            assert request.post_data_json == {"live2d_idle_animation": "idle.motion3.json"}
+        mutations.append(key)
+        before = role["_reserved"]["delete_revision"]
+        after = {"a": "b", "b": "c", "c": "d"}[before[0]] * 64
+        if key == voice and scenario == "broken_chain":
+            before = "e" * 64
+        successful = not (key == voice and scenario == "rejected_voice")
+        if successful:
+            role["_reserved"]["delete_revision"] = after
+        route.fulfill(json={"success": successful, "delete_snapshot": {
+            "character_id": identity, "previous_revision": before, "delete_revision": after,
+        }})
+
+    page.route("**/api/characters/catgirl/**", change)
+    if scenario == "clear_rebuilt":
+        page.evaluate("""async () => {
+            openNewCatgirlPanel();
+            await rebuildSavedCatgirlPanel(document.querySelector('#catgirl-panel-wrapper form'), 'Archive');
+        }""")
+    else:
+        page.locator(f'.chara-card-item[data-card-key="saved {name} 0"] .card-name').click()
+    panel = page.locator("#catgirl-panel-wrapper")
+    form = panel.locator("form").element_handle()
+    form.evaluate("form => form._voicesLoadPromise")
+    expected = [profile]
+    clearing = scenario == "clear_rebuilt"
+    selection = "" if clearing else "voice-stellar-1" if scenario == "idle" else "voice-stellar-2"
+    panel.locator('select[name="voice_id"]').select_option(selection, force=True, timeout=4000)
+    if scenario != "idle":
+        expected.append(remove if clearing else voice)
+    if motion:
+        # Populate the actual preview selector without fetching or rendering a model.
+        panel.locator("#preview-motion-select").evaluate("""select => {
+            select.replaceChildren(new Option('Idle', 'idle.motion3.json', true, true));
+            select.disabled = false;
+            select.dataset.userChanged = 'true';
+        }""", timeout=5000)
+        expected.append(idle)
+    panel.locator("#save-button").click(timeout=5000)
+    page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=6000)
+    assert mutations == expected
+    panel.locator(".card-panel-actions .delete-btn").click()
+    page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
+    assert writes == [("POST", CHECKED_DELETE, {
+        "name": name, "purpose": "confirmed",
+        "expected_character_id": identity, "expected_character_revision": revision * 64,
+    })]
+    if scenario == "broken_chain":
+        expect(page.locator(".ccm-modal-dialog:visible .ccm-modal-desc")).to_contain_text("本地角色已变更")
+    else:
+        expect(panel).to_have_count(0)
+
+
+@pytest.mark.parametrize("action", ["blur", "save", "cancel", "invalid", "rejected"])
+def test_legacy_profile_field_blur_respects_panel_action(page: Page, action):
+    identity = "character_" + "1" * 32
+    role = {"档案名": "Archive", "性格": "before",
+            "_reserved": {"character_id": identity, "delete_revision": "a" * 64}}
+    writes = _mount_cards(page, profiles={"Archive": role})
+    updates = []
+
+    def update(route):
+        assert route.request.method == "PUT"
+        updates.append(route.request.post_data_json["性格"])
+        if action == "rejected" and len(updates) == 1:
+            route.fulfill(status=400, json={"success": False, "error": "synthetic"})
+            return
+        previous = role["_reserved"]["delete_revision"]
+        role["_reserved"]["delete_revision"] = "b" * 64
+        route.fulfill(json={"success": True, "delete_snapshot": {
+            "character_id": identity, "previous_revision": previous, "delete_revision": "b" * 64,
+        }})
+
+    page.route("**/api/characters/catgirl/Archive", update)
+    page.locator(".chara-card-item").filter(has_text="Archive").locator(".card-name").click()
+    panel = page.locator("#catgirl-panel-wrapper")
+    field = panel.locator('textarea[name="性格"][data-auto-save-attached="true"]')
+    field.fill("after")
+    form = panel.locator("form").element_handle()
+    if action == "cancel":
+        panel.locator("#cancel-button").click()
+        expect(field).to_have_value("before")
+    elif action == "invalid":
+        # A duplicate setting fails validation before a profile request.
+        form.evaluate("""form => {
+            const extra = document.createElement('textarea');
+            extra.name = '性格';
+            extra.value = 'duplicate';
+            form.appendChild(extra);
+        }""")
+        panel.locator("#save-button").click()
+        page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=4000)
+        form.evaluate("form => form.lastElementChild.remove()")
+        expect(field).to_have_value("after")
+    if action in {"blur", "cancel", "invalid"}:
+        assert not updates
+        field.fill("edited again")
+        field.blur()
+        page.wait_for_function("input => !hasInputChanged(input)", arg=field.element_handle(), timeout=4000)
+        expected = ["edited again"]
+    else:
+        panel.locator("#save-button").click()
+        page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=4000)
+        if action == "rejected":
+            assert updates == ["after"]
+            expect(field).to_have_value("after")
+            panel.locator("#save-button").click()
+            page.wait_for_function("form => form.dataset.submitting === 'false'", arg=form, timeout=4000)
+        expected = ["after", "after"] if action == "rejected" else ["after"]
+    panel.locator(".card-panel-actions .delete-btn").click()
+    page.locator(".ccm-modal-dialog:visible .nk-btn--danger").click()
+    assert updates == expected
+    assert writes == [("POST", CHECKED_DELETE, {
+        "name": "Archive", "purpose": "confirmed",
+        "expected_character_id": identity, "expected_character_revision": "b" * 64,
+    })]
+    expect(panel).to_have_count(0)
+
+
 def test_unidentified_card_cannot_delete_and_successful_delete_leaves_file(page: Page):
     writes = _mount_cards(
         page,

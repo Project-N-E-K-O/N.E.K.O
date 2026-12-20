@@ -11,7 +11,7 @@ from main_routers.characters_router import _temporary_profiles as profiles
 from main_routers.characters_router import crud
 from main_routers.visit_router import character_hooks
 from tests.unit.test_character_uid import _backfilled_manager
-from utils.config_manager import get_character_uid
+from utils.config_manager import get_character_uid, set_reserved
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 BASE = "/api/characters/catgirl"
@@ -260,6 +260,74 @@ async def test_only_a_saved_legacy_role_refreshes_the_delete_confirmation(lifecy
         delete.assert_not_awaited()
         fresh = await editor.post(DELETE, json={**body, "expected_character_revision": snapshot["delete_revision"]})
         assert fresh.status_code == 200
+        delete.assert_awaited_once()
+
+
+@pytest.mark.parametrize("legacy", [True, False], ids=["local-id", "uid"])
+async def test_editor_save_chain_keeps_delete_confirmation_current(lifecycle, monkeypatch, legacy):
+    from main_routers.characters_router import live2d_models, voice_registry
+
+    app, manager, init, delete = lifecycle
+    for module in (voice_registry, live2d_models):
+        monkeypatch.setattr(module, "get_config_manager", lambda: manager)
+        monkeypatch.setattr(module, "character_config_mutation_lock", crud.character_config_mutation_lock)
+        monkeypatch.setattr(module, "get_init_one_catgirl", lambda: init)
+    monkeypatch.setattr(voice_registry, "get_session_manager", lambda: {})
+    monkeypatch.setattr(manager, "validate_voice_id", lambda value: value == "new-voice")
+
+    async with client(app) as editor:
+        created = await create(editor, "A", temporary=False)
+        registry = await manager.aload_characters()
+        role = registry["猫娘"]["A"]
+        if legacy:
+            role["_reserved"].pop("character_uid")
+        set_reserved(role, "avatar", "model_type", "live2d")
+        await manager.asave_characters(registry)
+
+        async def selected():
+            response = await editor.get("/api/characters", params={"language": "zh-CN"})
+            assert response.status_code == 200
+            return response.json()["猫娘"]["A"]["_reserved"]
+
+        current = await selected()
+        confirmation = {**created, "purpose": "confirmed"}
+        if legacy:
+            confirmation = {
+                "name": "A",
+                "purpose": "confirmed",
+                "expected_character_id": current["character_id"],
+                "expected_character_revision": current["delete_revision"],
+            }
+
+        for method, path, payload in (
+            ("PUT", "/A", {"昵称": "Edited"}),
+            ("PUT", "/voice_id/A", {"voice_id": "new-voice"}),
+            ("POST", "/A/unregister_voice", None),
+            ("PUT", "/l2d/A", {"live2d_idle_animation": "motions/wait.motion3.json"}),
+        ):
+            response = await editor.request(method, BASE + path, json=payload)
+            assert response.status_code == 200, path
+            saved = response.json()
+            assert saved["success"], path
+            if path != "/A":
+                assert saved["idle_animation_updated" if path == "/l2d/A" else "voice_id_changed"], path
+            current = await selected()
+            if not legacy:
+                assert "delete_snapshot" not in saved
+                assert current["character_uid"] == confirmation["expected_character_uid"]
+                continue
+            receipt = saved.get("delete_snapshot")
+            assert receipt == {
+                "character_id": confirmation["expected_character_id"],
+                "previous_revision": confirmation["expected_character_revision"],
+                "delete_revision": current["delete_revision"],
+            }, path
+            assert current["character_id"] == receipt["character_id"]
+            assert (await editor.post(DELETE, json=confirmation)).status_code == 409
+            delete.assert_not_awaited()
+            confirmation["expected_character_revision"] = receipt["delete_revision"]
+
+        assert (await editor.post(DELETE, json=confirmation)).status_code == 200
         delete.assert_awaited_once()
 
 

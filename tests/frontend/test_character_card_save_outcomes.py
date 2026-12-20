@@ -74,6 +74,102 @@ def _open_temporary_card(page, *, saves=(), rollback=200, uid=UID, delay_creatio
     return calls
 
 
+def _apply_companion_edit(page, value="first"):
+    page.evaluate("""async value => {
+        if (!window._cardCompanion) openCardAssistCompanion(window.testForm, null, true);
+        const state = window._cardCompanion;
+        _companionApplyActions(state, [{type: 'add_field', field_key: 'Synthetic', value}]);
+        _companionRefreshFormSnapshot(state);
+        await _companionTryAutoSave(state);
+    }""", value)
+
+
+@pytest.mark.parametrize("model_saved", [True, False])
+def test_companion_adopts_temporary_card_then_edits_the_saved_profile(page: Page, model_saved):
+    calls = _open_temporary_card(page, saves=[200, 200])
+    if model_saved:
+        # A model save releases rollback ownership, but keeps this form's original creation identity.
+        page.evaluate("""() => {
+            const receipt = window.testForm._autoCreated;
+            receipt.popup._modelManagerHasSaved = true;
+            observeTemporaryModelManager(window.testForm, receipt, receipt.popup);
+        }""")
+    _apply_companion_edit(page)
+    assert calls == ["create", CHECKED]
+    assert page.evaluate("""() => !window.testForm._temporaryCatgirls.size
+        && !!window._cardCompanion?.overlay.isConnected && !window.testForm.isConnected""")
+    assert page.locator('#catgirl-panel-wrapper textarea[name="Synthetic"]').input_value() == "first"
+    _apply_companion_edit(page, "second")
+    assert calls == ["create", CHECKED, ("PUT", BASE + "/A", {})]
+    assert page.locator('#catgirl-panel-wrapper textarea[name="Synthetic"]').input_value() == "second"
+    page.evaluate("() => closeCatgirlPanel()")
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("status", [TARGET_CHANGED, 404, "offline", 400])
+def test_companion_checked_save_failure_does_not_fall_back_or_rebind(page: Page, status):
+    calls = _open_temporary_card(page, saves=[status, 200])
+    _apply_companion_edit(page)
+    assert calls == ["create", CHECKED]
+    assert page.evaluate("() => window.testForm.isConnected")
+    if status in (TARGET_CHANGED, 404):
+        _apply_companion_edit(page, "retry")
+        assert calls == ["create", CHECKED]
+    page.evaluate("() => closeCatgirlPanel()")
+    assert calls == ["create", CHECKED] + ([ROLLBACK] if status == 400 else [])
+
+
+@pytest.mark.parametrize("discard", [True, False])
+def test_companion_cannot_save_with_a_revoked_or_mismatched_receipt(page: Page, discard):
+    calls = _open_temporary_card(page)
+    if discard:
+        page.evaluate("() => rollbackAutoCreatedCatgirl(window.testForm)")
+    else:
+        # The user has changed the name but the blur/change event has not fired yet.
+        page.evaluate("""() => { window.testForm.querySelector('[name="档案名"]').value = 'B'; }""")
+    _apply_companion_edit(page)
+    assert calls == ["create"] + ([ROLLBACK] if discard else [])
+    page.evaluate("() => closeCatgirlPanel()")
+    assert calls == ["create", ROLLBACK]
+
+
+def test_companion_save_loses_creation_receipt_while_waiting_for_voice_load(page: Page):
+    calls = _open_temporary_card(page)
+    page.evaluate("""() => {
+        const form = window.testForm;
+        form._voicesLoadPromise = new Promise(resolve => { window.deliverVoices = resolve; });
+        openCardAssistCompanion(form, null, true);
+        window.pendingEdit = _companionTryAutoSave(window._cardCompanion);
+    }""")
+    page.wait_for_function("window.testForm.dataset.submitting === 'true'")
+    page.evaluate("() => rollbackAutoCreatedCatgirl(window.testForm)")
+    page.evaluate("() => { window.deliverVoices(); return window.pendingEdit; }")
+    assert calls == ["create", ROLLBACK]
+
+
+def test_companion_can_edit_a_real_profile_literally_named_null(page: Page):
+    updates = []
+
+    def respond(route):
+        request = route.request
+        path = urlparse(request.url).path
+        if path == "/api/characters":
+            route.fulfill(json={"猫娘": {"null": {"档案名": "null", "性格": "before"}}})
+        elif request.method == "PUT" and path.startswith(BASE + "/"):
+            updates.append((path, request.post_data_json["Synthetic"]))
+            route.fulfill(json={"success": True})
+        else:
+            return False
+        return True
+
+    _mount_character_card_manager(page, api_handler=respond)
+    page.locator(".chara-card-item .card-name").click()
+    page.locator("#panel-ai-assist-catgirl-btn").click()
+    _apply_companion_edit(page, "ordinary")
+    assert updates == [(BASE + "/null", "ordinary")]
+    assert page.locator('#catgirl-panel-wrapper textarea[name="Synthetic"]').input_value() == "ordinary"
+
+
 def test_confirm_during_temporary_creation_stays_open_for_a_checked_retry(page: Page):
     calls = _open_temporary_card(page, saves=[200], delay_creation=True)
     assert not page.evaluate(SAVE)

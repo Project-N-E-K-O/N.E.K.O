@@ -20,6 +20,7 @@ reload notifications.
 Split out of the former monolithic ``main_routers/characters_router.py``.
 """
 
+from ._card_identity import legacy_card_identity, legacy_card_revision, legacy_delete_receipt
 from ._shared import (
     CHARACTER_RESERVED_FIELD_SET,
     _json_no_store_response,
@@ -41,7 +42,6 @@ from config import CHARACTER_GENDER_FIELD_KEYS, CHARACTER_NICKNAME_FIELD_KEYS
 from .voice_registry import _is_current_catgirl_voice_session_starting, _voice_session_starting_response
 
 import functools
-import hashlib
 import inspect
 import json
 import os
@@ -616,28 +616,15 @@ def _sync_catgirl_field_order(catgirl_data: dict, requested_order: list[str] | N
     set_reserved(catgirl_data, "field_order", field_order)
 
 
-def _legacy_card_revision(role: dict) -> str:
-    """Bind a legacy delete confirmation to the selected card, independent of ID write-back."""
-    from utils.config_manager.reserved_schema import migrate_catgirl_reserved
-
-    content = copy.deepcopy(role)
-    migrate_catgirl_reserved(content)
-    # The local ID may have been issued in memory and later carried across
-    # a roster rewrite. Check it separately from the actual selected content.
-    content["_reserved"].pop("character_id", None)
-    content["_reserved"].pop("delete_revision", None)
-    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def _flatten_catgirl_for_response(catgirl_data: dict) -> dict:
     """Prepend the field order before flattening reserved fields, so the frontend renders in creation order."""
     if not isinstance(catgirl_data, dict):
         return catgirl_data
     data = copy.deepcopy(catgirl_data)
     _sync_catgirl_field_order(data)
-    if get_character_uid(catgirl_data) is None and normalize_character_id(get_reserved(catgirl_data, "character_id")):
+    if identity := legacy_card_identity(catgirl_data):
         # Only the response copy carries this version. Translation happens later.
-        data["_reserved"]["delete_revision"] = _legacy_card_revision(catgirl_data)
+        data["_reserved"]["delete_revision"] = identity[1]
     return flatten_reserved(data)
 
 
@@ -2791,15 +2778,7 @@ async def _update_catgirl(name: str, request: Request, *, expected: str | None =
 
         # The still-open panel can advance only its own selection. A later
         # roster fetch by name might already refer to a different legacy card.
-        delete_snapshot = None
-        if get_character_uid(saved_role) is None and get_character_uid(previous_catgirl_data) is None:
-            local_id = normalize_character_id(get_reserved(saved_role, "character_id"))
-            if local_id and local_id == normalize_character_id(get_reserved(previous_catgirl_data, "character_id")):
-                delete_snapshot = {
-                    "character_id": local_id,
-                    "previous_revision": _legacy_card_revision(previous_catgirl_data),
-                    "delete_revision": _legacy_card_revision(saved_role),
-                }
+        delete_receipt = legacy_delete_receipt(legacy_card_identity(previous_catgirl_data), saved_role)
 
         new_voice_id = read_legacy_voice_id(get_reserved(characters['猫娘'][name], 'voice_id', default='', legacy_keys=('voice_id',)))
         voice_id_changed = voice_id_in_payload and old_voice_id != new_voice_id
@@ -2872,7 +2851,7 @@ async def _update_catgirl(name: str, request: Request, *, expected: str | None =
     return {
         "success": True,
         **context_refresh_result,
-        **({"delete_snapshot": delete_snapshot} if delete_snapshot else {}),
+        **delete_receipt,
         "voice_id_changed": voice_id_changed,
         "session_restarted": session_ended,
         "ignored_reserved_fields": ignored_reserved_fields,
@@ -2903,8 +2882,10 @@ async def _delete_by_body(request: Request, *, checked: bool):
         return JSONResponse({'success': False, 'error': '请求体必须是合法的JSON格式'}, status_code=400)
     if not isinstance(data, dict):
         return JSONResponse({'success': False, 'error': '请求体必须是合法的JSON格式'}, status_code=400)
-    name = str((data or {}).get('name') or '').strip()
-    if not name:
+    # Checked requests identify the exact roster key, including historical padding.
+    # Keep the original name-only endpoint's whitespace normalization.
+    name = data.get('name') if checked else str(data.get('name') or '').strip()
+    if not isinstance(name, str) or not name.strip():
         return JSONResponse({'success': False, 'error': '猫娘名称不能为空'}, status_code=400)
     # A JSON null is an invalid confirmation, never an old name-only request.
     if any(key in data and data[key] is None for key in _DELETE_IDENTITY_FIELDS):
@@ -3208,7 +3189,7 @@ async def _load_confirmed_characters(
     role = roles.get(name) if isinstance(roles, dict) else None
     if not isinstance(role, dict):
         return None
-    if revision is not None and _legacy_card_revision(role) != revision:
+    if revision is not None and legacy_card_revision(role) != revision:
         return None
     if not _matches_delete_target(published, name, expected):
         # A pending legacy migration is the only case in which the editor
@@ -3224,7 +3205,7 @@ async def _load_confirmed_characters(
     if not _matches_delete_target(characters, name, expected):
         return None
     role = characters["猫娘"][name]
-    if revision is not None and _legacy_card_revision(role) != revision:
+    if revision is not None and legacy_card_revision(role) != revision:
         return None
     if temporary and not is_unchanged_placeholder(config_manager, name, role, for_update=temporary == "update"):
         return None

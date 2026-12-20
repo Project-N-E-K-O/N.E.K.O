@@ -223,3 +223,56 @@ async def test_authoritative_snapshot_is_rechecked_before_retiring_visits(cards,
     monkeypatch.setattr(crud, "_aload_authoritative_characters", load)
     _assert_untouched(cards, await _send(cards, "Lan", expected_character_uid=selected), before)
     load.assert_awaited_once_with(cards.manager)
+
+
+@pytest.mark.parametrize("name", ["  Lan", "Lan  ", "  Lan  "])
+@pytest.mark.parametrize("identity", ["uid", "legacy-id"])
+async def test_checked_delete_matches_the_exact_padded_key_beside_its_trimmed_sibling(cards, name, identity):
+    padded = cards.roles.pop(".")
+    cards.roles[name] = padded
+    if identity == "legacy-id":
+        padded["_reserved"].pop("character_uid")
+    before = _publish(cards)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=cards.app), base_url="http://test") as client:
+        roster = await client.get("/api/characters", params={"language": "zh-CN"})
+        listed = roster.json()["猫娘"]
+        assert name in listed and "Lan" in listed
+        body = {"name": name, "purpose": "confirmed"}
+        selected = listed[name]["_reserved"]
+        if identity == "uid":
+            body["expected_character_uid"] = selected["character_uid"]
+        else:
+            body["expected_character_id"] = selected["character_id"]
+            body["expected_character_revision"] = selected["delete_revision"]
+
+        response = await client.post(BASE + "delete-checked", json=body)
+        assert response.status_code == 200 and response.json()["success"], response.text
+        cards.visit.assert_awaited_once_with(cards.manager, name, get_character_uid(padded))
+        cards.delete.assert_awaited_once()
+        assert cards.delete.await_args.args[2] == name
+        assert cards.path.read_bytes() == before
+
+
+async def test_checked_delete_never_resolves_a_padded_name_to_the_trimmed_owner(cards):
+    cards.roles["  Lan"] = cards.roles.pop(".")
+    before = _publish(cards)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=cards.app), base_url="http://test") as client:
+        payload = {"name": "  Lan", "purpose": "confirmed", "expected_character_uid": get_character_uid(cards.roles["Lan"])}
+        _assert_untouched(cards, await client.post(BASE + "delete-checked", json=payload), before)
+
+
+async def test_body_delete_rejects_blank_names_and_keeps_legacy_name_trimming(cards):
+    cards.roles["  Lan"] = cards.roles.pop(".")
+    before = _publish(cards)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=cards.app), base_url="http://test") as client:
+        blank = {"name": " \t\u3000"}
+        checked = {**blank, "purpose": "confirmed", "expected_character_uid": get_character_uid(cards.roles["Lan"])}
+        for endpoint, payload in [("delete", blank), ("delete-checked", checked)]:
+            assert (await client.post(BASE + endpoint, json=payload)).status_code == 400
+        assert cards.path.read_bytes() == before
+        cards.delete.assert_not_awaited()
+        cards.visit.assert_not_awaited()
+        response = await client.post(BASE + "delete", json={"name": "  Lan"})
+        assert response.status_code == 200
+        cards.delete.assert_awaited_once()
+        assert cards.delete.await_args.args[2] == "Lan"

@@ -2753,11 +2753,12 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
     // 返回 true 表示真正落库成功；false 表示任一失败/早退分支（重复提交、
     // 校验失败、HTTP 错、success:false）。调用方（如 card-assist 的"应用并保存"）
     // 依赖这个返回值决定是否关闭面板/弹成功提示，否则会出现保存失败但 UI 报成功的假象。
-    if (form.dataset.submitting === 'true' || (isNew && form._creatingTemporary)) {
+    if (form.dataset.submitting === 'true' || form._creatingTemporary) {
         console.log('表单正在提交中，忽略重复提交');
         return false;
     }
     form.dataset.submitting = 'true';
+    const pendingCreation = form._autoCreated;
     // Save grants only the choice visible at this click, before any async form work.
     // A disabled/loading preference stays unknown; a late load cannot authorize history.
     const syncChoice = form.querySelector('[name="chat_sync_enabled"]');
@@ -2794,19 +2795,26 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             : String(voiceSelect?.value || form._selectedVoiceId || '').trim();
         const previousVoiceId = form._previousVoiceId || '';
         const { data, duplicateKey, fieldOrder } = collectCharacterFields(form, {
-            baseData: { '档案名': nameInput.value.trim() },
+            // 旧档案的原名可能带空格。更新和后续单独保存必须使用同一个名册键。
+            baseData: { '档案名': isNew || pendingCreation ? nameInput.value.trim() : originalName },
             excludeFieldNames: ['档案名', 'voice_id', 'chat_sync_enabled'],
         });
         if (duplicateKey) {
             showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
-            return;
+            return false;
         }
         attachCharacterFieldOrderPayload(data, fieldOrder);
 
-        // 如果新建猫娘已被临时保存（自动创建），则改用 PUT 更新
+        // 助手保存后留在当前面板，但临时卡仍必须按最初的创建回执更新。
         const shouldSelectAfterSave = !!isNew;
         const profileName = data['档案名'];
-        let temporary = isNew ? form._autoCreated : null;
+        let temporary = form._autoCreated;
+        if (!isNew && (temporary !== pendingCreation || (temporary
+                ? temporary.name !== profileName
+                : !originalName || form._isNew))) {
+            showMessage(catgirlDeleteTargetChangedMessage(), 'warning');
+            return false;
+        }
         if (isNew && temporary?.name !== profileName) {
             // Editing the name and changing it back must not turn a failed
             // cleanup into a POST that silently creates another copy.
@@ -2871,19 +2879,21 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             form._temporaryCatgirls.delete(temporary);
             if (form._autoCreated === temporary) form._autoCreated = null;
         }
-        const savedCatgirlName = String(result.character_name || data['档案名'] || '').trim();
-        if (!isNew && result.success === true && result.delete_snapshot && !form._cardPanelClosed
-                && savedCatgirlName === originalName) {
-            const button = form.closest('.catgirl-panel-wrapper')?.querySelector('.card-panel-actions .delete-btn');
-            button?._acceptDeleteSnapshot?.(savedCatgirlName, result.delete_snapshot);
-        }
+        const savedCatgirlName = effectiveIsNew ? String(result.character_name || profileName).trim() : profileName;
+        // 通用保存和后续音色、待机动作依次写入同一档案，每次只接收后端确认的下一版。
+        const acceptDeleteSnapshot = saved => {
+            if (!isNew && savedCatgirlName === originalName) {
+                acceptCatgirlPanelSave(form, savedCatgirlName, saved);
+            }
+        };
+        acceptDeleteSnapshot(result);
         if (savedCatgirlName && savedCatgirlName !== data['档案名']) {
             data['档案名'] = savedCatgirlName;
             if (nameInput) nameInput.value = savedCatgirlName;
         }
         const localRawData = buildLocalCatgirlRawData(savedCatgirlName, data, fieldOrder);
-        if (isNew) {
-            const uid = effectiveIsNew ? result.character_uid : temporary?.uid;
+        if (isNew || temporary) {
+            const uid = effectiveIsNew ? result.character_uid : temporary.uid;
             if (uid) {
                 localRawData._reserved = { ...localRawData._reserved, character_uid: uid };
             }
@@ -2926,6 +2936,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                             'error'
                         );
                     } else {
+                        acceptDeleteSnapshot(voiceResult);
                         savedVoiceIdForLocalRawData = selectedVoiceId;
                         applyLocalVoiceIdToRawData(localRawData, savedVoiceIdForLocalRawData);
                     }
@@ -2952,6 +2963,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                             'error'
                         );
                     } else {
+                        acceptDeleteSnapshot(clearResult);
                         savedVoiceIdForLocalRawData = '';
                         applyLocalVoiceIdToRawData(localRawData, savedVoiceIdForLocalRawData);
                     }
@@ -3018,6 +3030,8 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                         const l2dResult = await l2dResp.json().catch(() => ({}));
                         if (!l2dResp.ok || l2dResult.success === false) {
                             console.warn('[saveCatgirlFromPanel] 保存待机动作失败:', l2dResult.error || l2dResp.statusText);
+                        } else {
+                            acceptDeleteSnapshot(l2dResult);
                         }
                     } catch (l2dErr) {
                         console.warn('[saveCatgirlFromPanel] 保存待机动作请求失败:', l2dErr);
@@ -3124,6 +3138,12 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         form.dataset.submitting = 'false';
         if (form._cardPanelClosed) await rollbackAutoCreatedCatgirl(form);
     }
+}
+
+function acceptCatgirlPanelSave(form, name, result) {
+    if (form._cardPanelClosed || result?.success !== true || !result.delete_snapshot) return;
+    const button = form.closest('.catgirl-panel-wrapper')?.querySelector('.card-panel-actions .delete-btn');
+    button?._acceptDeleteSnapshot?.(name, result.delete_snapshot);
 }
 
 async function ensureCanModifyCardsOutsideVoiceMode() {

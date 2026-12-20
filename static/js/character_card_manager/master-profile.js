@@ -330,6 +330,9 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
             body: JSON.stringify(data)
         });
         if (resp.ok) {
+            const result = await resp.json().catch(() => null);
+            if (result?.success === false) return;
+            acceptCatgirlPanelSave(form, catgirlName, result);
             syncCharacterCardCache(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
             storeOriginalValue(input);
             const allInputs = form.querySelectorAll('input, textarea');
@@ -720,13 +723,17 @@ function panelAttachAutoSaveListener(input, catgirlName) {
     if (input.dataset.autoSaveAttached === 'true') return;
     input.dataset.autoSaveAttached = 'true';
     storeOriginalValue(input);
+    const handlesEdit = target => {
+        if (target?.closest?.('.btn.delete, #cancel-button, #rename-catgirl-btn')) return true;
+        const save = target?.closest?.('#save-button');
+        return save && save.form === input.form;
+    };
     input.addEventListener('blur', function (e) {
-        if (!hasInputChanged(input)) return;
-        const relatedTarget = e.relatedTarget;
-        if (relatedTarget && (relatedTarget.closest('.btn.delete') || relatedTarget.closest('#cancel-button') || relatedTarget.closest('#rename-catgirl-btn'))) return;
+        // 同一张表单的保存按钮将提交全部字段，不能在 click 前并发写入相同内容。
+        if (!hasInputChanged(input) || handlesEdit(e.relatedTarget)) return;
         setTimeout(() => {
-            const activeEl = document.activeElement;
-            if (activeEl && (activeEl.closest('.btn.delete') || activeEl.closest('#cancel-button') || activeEl.closest('#rename-catgirl-btn'))) return;
+            // 表单重建也会触发 blur，旧表单不能再次写回。
+            if (!input.isConnected || handlesEdit(document.activeElement)) return;
             if (hasInputChanged(input)) {
                 panelAutoSaveCatgirlField(input, catgirlName);
             }
