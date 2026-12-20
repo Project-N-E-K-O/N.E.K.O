@@ -1311,3 +1311,40 @@ def test_staging_failure_retains_donor_deletion_until_candidate_commit(tmp_path,
     with sqlite3.connect(runtime.state.path.parent / 'sources.sqlite3') as conn:
         assert conn.execute('SELECT message_id FROM source_recovery_delete_ids').fetchone()[0] == '1' * 32
     assert queued_deletions(runtime.ledger, domain) == []
+
+
+@pytest.mark.asyncio
+async def test_installation_recovery_clears_quarantine_preserves_role_gate_and_is_idempotent(tmp_path):
+    """Installation recovery restores writer authority without bypassing per-role verification."""
+    from services.chat_sync.recovery import role_pending
+
+    runtime, domain, _, _ = deletion_recovery_task(tmp_path, 0)
+    try:
+        runtime.ledger.queue_deletion(domain, ['1' * 32])
+        runtime.writer.path.write_text('{broken')
+        assert (await runtime.status())['writerRecoveryRequired'] is True
+
+        result = await runtime.recover_writer_installation()
+        assert result == {'deletions': {'count': 0}}
+        runtime.writer.check()
+        status = await runtime.status()
+        assert status['writerRecoveryRequired'] is False
+
+        revoked = runtime.state.binding(domain.character_uid)
+        assert revoked['enabled'] == 0 and revoked['binding_id'] is None
+        assert role_pending(runtime, domain.character_uid) is True
+        assert staged_deletion_ids(runtime, domain) == ['1' * 32]
+        assert queued_deletions(runtime.ledger, domain) == []
+
+        # Calling installation recovery on an already healthy runtime is a safe no-op
+        # that preserves active bindings and device identity.
+        active = runtime.state.activate(runtime.state.prepare_binding(domain), 'b' * 32)
+        device_before = runtime.state.settings()['device_id']
+        assert await runtime.recover_writer_installation() == {'deletions': {'count': 0}}
+        assert runtime.state.binding(domain.character_uid) == active
+        assert runtime.state.settings()['device_id'] == device_before
+    finally:
+        await runtime.close()
+
+    with pytest.raises(ValueError, match='chat_sync_closing'):
+        await runtime.recover_writer_installation()

@@ -1232,3 +1232,131 @@ def test_cloud_delete_browser_flow_in_light_and_dark_themes(theme, width):
             assert "已从云端永久删除" in modal.get_by_role("status").inner_text()
         finally:
             browser.close()
+
+
+def test_cloud_import_offers_installation_and_role_recovery_when_quarantined():
+    """Quarantined cloud list and pending-role import both offer direct recovery inside cloudImport."""
+    run_script(r"""
+        (async()=>{
+            let quarantined=true, rolePending=true, refreshedCards=0;
+            window.loadCharacterCards=async()=>{refreshedCards++;};
+            global.fetch=async(path,init)=>{
+                calls.push({path,init});
+                if(path==='/api/chat-sync/cloud/characters'){
+                    if(quarantined)return{ok:false,json:async()=>({detail:'chat_sync_writer_recovery_required'})};
+                    return{ok:true,json:async()=>({characters:[
+                        {characterSyncId:uid,displayName:'CloudCat',boundLocally:false,locallyDeleted:true},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/recovery/preview'){
+                    assert.equal(init.method,'POST');
+                    assert.equal(init.body,undefined);
+                    quarantined=false;
+                    return{ok:true,json:async()=>({deletions:{count:0}})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/profile'){
+                    return{ok:true,json:async()=>({profile,revision:2,profileHash:'f'.repeat(64)})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/import'){
+                    if(rolePending)return{ok:false,json:async()=>({detail:'chat_sync_writer_recovery_required'})};
+                    return{ok:true,json:async()=>({characterSyncId:uid,displayName:'CloudCat',existing:false,enabled:true})};
+                }
+                if(path==='/api/chat-sync/status'){
+                    return{ok:true,json:async()=>({writerRecoveryRequired:false,characters:[
+                        {displayName:'CloudCat',characterSyncId:uid,binding:{writerRecoveryRequired:rolePending}},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/characters/'+uid+'/recovery/preview'){
+                    assert.equal(init.method,'POST');
+                    assert.equal(init.body,undefined);
+                    rolePending=false;
+                    return{ok:true,json:async()=>({deletions:{count:0}})};
+                }
+                throw new Error('Unexpected path: '+path);
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel=body.children[0];
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.writerRecoveryRequired'));
+            const installRecover=flatten(panel).find(n=>n.dataset.syncAction==='recover');
+            assert(installRecover && installRecover.textContent==='chatSync.recoverWriter');
+
+            // Clicking recover runs installation recovery and reloads the cloud character list.
+            await installRecover.events.click();
+            assert(!flatten(panel).some(n=>n.dataset.syncAction==='recover'));
+            const roleBtn=button(panel,'chatSync.cloudRoleLocallyDeleted');
+            assert(roleBtn);
+
+            // Clicking import when the role still has pending recovery evidence refreshes cards
+            // and offers per-role recovery directly.
+            await roleBtn.events.click();
+            await button(panel,'chatSync.cloudCreate').events.click();
+            assert.equal(refreshedCards,1);
+            const roleRecover=flatten(panel).find(n=>n.dataset.syncAction==='recover');
+            assert(roleRecover);
+            await roleRecover.events.click();
+            assert(calls.some(c=>c.path==='/api/chat-sync/characters/'+uid+'/recovery/preview'));
+            assert(button(panel,'chatSync.cloudRoleLocallyDeleted'));
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 375)])
+def test_cloud_import_installation_recovery_browser_flow(theme, width):
+    """Real Chromium verification of quarantined cloudImport recovery in light/dark themes."""
+    from playwright.sync_api import sync_playwright
+
+    labels = json.loads((ROOT / "static/locales/zh-CN.json").read_text(encoding="utf-8"))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 700})
+            page.route("**/*", lambda route: route.abort())
+            page.set_content(f'<html data-theme="{theme}"><body></body></html>')
+            page.add_style_tag(path=str(ROOT / "static/css/chat_sync.css"))
+            page.add_style_tag(path=str(ROOT / "static/css/neko-ui.css"))
+            page.evaluate("""labels => {
+                window.quarantined = true;
+                window.recoveryCalls = [];
+                window.t = (key, values) => {
+                    const [ns, name] = key.split('.');
+                    let text = (labels[ns] && labels[ns][name]) || key;
+                    if (values) {
+                        for (const [k, v] of Object.entries(values)) {
+                            text = text.replaceAll('{{' + k + '}}', String(v));
+                        }
+                    }
+                    return text;
+                };
+                window.fetch = async (path, init) => {
+                    if (path === '/api/chat-sync/cloud/characters') {
+                        if (window.quarantined) {
+                            return {ok: false, json: async () => ({detail: 'chat_sync_writer_recovery_required'})};
+                        }
+                        return {ok: true, json: async () => ({characters: [
+                            {characterSyncId: 'b'.repeat(32), displayName: 'RecoveredCat', boundLocally: false, locallyDeleted: true},
+                        ]})};
+                    }
+                    if (path === '/api/chat-sync/recovery/preview' && init && init.method === 'POST') {
+                        window.recoveryCalls.push(path);
+                        window.quarantined = false;
+                        return {ok: true, json: async () => ({deletions: {count: 0}})};
+                    }
+                    return {ok: false, json: async () => ({detail: 'unexpected'})};
+                };
+            }""", labels)
+            _install_profile_sync(page)
+            page.evaluate("window.nekoCharacterProfileSync.cloudImport()")
+            modal = page.locator("#character-profile-sync-dialog")
+            modal.wait_for(state="visible")
+            recover_btn = modal.locator('[data-sync-action="recover"]')
+            recover_btn.wait_for(state="visible")
+            bounds = modal.bounding_box()
+            assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width + 1
+            assert labels["chatSync"]["writerRecoveryRequired"] in modal.get_by_role("status").inner_text()
+            recover_btn.click()
+            page.wait_for_function("window.recoveryCalls.length === 1")
+            modal.locator(".chat-sync-role-list button").wait_for(state="visible")
+            assert modal.locator('[data-sync-action="recover"]').count() == 0
+            assert "RecoveredCat" in modal.locator(".chat-sync-role-list button").inner_text()
+        finally:
+            browser.close()
