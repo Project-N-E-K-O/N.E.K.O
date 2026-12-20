@@ -6644,17 +6644,106 @@ async def test_role_settings_pending_promise_survives_only_host_renewal(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["judge", "extract"])
+@pytest.mark.parametrize("finish", [
+    "promote", "restart", "reload", "write", "cancel", "timeout", "replace", "swap", "manager", "failed",
+])
+async def test_role_settings_during_provider_promotion(action_env, monkeypatch, phase, finish):
+    from utils.turn_check import TurnVerdict
+
+    env = action_env
+    mgr = env.mgr
+    mgr._session_generation = 1
+    promoted = asyncio.Event()
+    swap = asyncio.get_running_loop().create_future()
+    calls = []
+    now = 100.0
+
+    def promote():
+        nonlocal now
+        if finish == "timeout":
+            now += ss_turn_check.SELF_SETTINGS_TURN_CHECK_TTL_SECONDS - 0.1
+        mgr.final_swap_task = swap
+        mgr.session = object()  # published, but the final TTS/ASR handoff is pending
+        promoted.set()
+
+    async def judge(*args):
+        calls.append("judge")
+        if phase == "judge":
+            promote()
+        return TurnVerdict(
+            kind="promised", task="enable subtitles", model_calls=1, scope="settings", raw_scope="settings",
+        )
+
+    def extract(kwargs):
+        calls.append("extract")
+        if phase == "extract":
+            promote()
+        return {
+            "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+        }, "", False, kwargs["raw_user_text"]
+
+    monkeypatch.setattr(ss_turn_check, "judge_turn_with_llm", judge)
+    _mock_extractor_llm(monkeypatch, extract)
+    task = asyncio.create_task(ss_turn_check.run_local_self_settings_turn_check(
+        lanlan_name="Lan", user_text="enable subtitles", reply_text="I will enable subtitles",
+        llm=object(), ledger=env.ledger, config_manager=env.cm, clock=lambda: now,
+    ))
+    try:
+        await asyncio.wait_for(promoted.wait(), 3)
+        assert not task.done()
+        assert not await env.ledger.list_changes()
+        if finish == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            if finish == "restart":
+                mgr._session_generation += 1
+            elif finish == "reload":
+                mgr._reload_generation = 1
+            elif finish == "write":
+                service.bump_settings_write_generation()
+            elif finish == "replace":
+                mgr.session = object()
+            elif finish == "swap":
+                mgr.final_swap_task = asyncio.get_running_loop().create_future()
+                mgr.final_swap_task.set_result(None)
+            elif finish == "manager":
+                env.managers["Lan"] = _FakeManager("Lan", conversation_id=mgr.conversation_id)
+            if finish == "failed":
+                swap.set_exception(RuntimeError("provider handoff failed"))
+            elif finish != "timeout":
+                swap.set_result(None)
+            outcome = await asyncio.wait_for(task, 3)
+            assert outcome.aborted_stale == (finish != "promote")
+        applied = finish == "promote"
+        assert len(await env.ledger.list_changes()) == int(applied)
+        assert len(mgr.passive_callbacks) == int(applied)
+        assert not mgr.proactive_callbacks
+        assert calls == (["judge", "extract"] if applied or phase == "extract" else ["judge"])
+        if finish in ("cancel", "timeout"):
+            assert not swap.done()
+    finally:
+        if not swap.done():
+            swap.cancel()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_role_settings_one_renewal_cannot_transfer_a_promise_twice(action_env):
     mgr = action_env.mgr
     mgr._session_generation = 1
-    current = ss_turn_check._pending_promise_check(mgr, mgr.conversation_id)
+    promise = ss_turn_check._PendingPromise(mgr, mgr.conversation_id)
     mgr.session = object()
     mgr.final_swap_task = asyncio.get_running_loop().create_future()
     mgr.final_swap_task.set_result(None)
-    assert current()
-    assert current()
+    assert await promise.ready(time.time(), time.time)
+    assert promise.current()
     mgr.session = object()
-    assert not current()
+    assert not await promise.ready(time.time(), time.time)
 
 
 @pytest.mark.asyncio
