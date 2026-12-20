@@ -720,8 +720,11 @@
             // 核对期间角色切换被暂缓的重载也要在确认后补上，确保先核对再按确认绑定重载。
             var reloadForDeferredCharacter = castCharacterReloadDeferred;
             castCharacterReloadDeferred = false;
+            // 保存期间当前角色被切换、视图已作废时 state.characterId 为空；没有在途列表接手就必须在这里重读，
+            // 否则选角设置补读只恢复绑定配置、列表仍属于旧视图，开始与选角入口会一直因绑定未就绪而锁住。
+            var reloadForInvalidatedView = !state.characterId && !hasStoriesRequestInFlightForCurrentEpoch();
             // 重载期间控件保持停用，避免用尚未更新的页面绑定开始演绎。
-            if (reloadForDeferredCharacter || bindingRestored || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
+            if (reloadForDeferredCharacter || reloadForInvalidatedView || bindingRestored || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
                 await reloadStoriesForCharacter();
             }
             // 首次状态读取若在保存期间作废，或保存期间有读取被丢弃（例如同时在别处切了角色），
@@ -2884,7 +2887,11 @@
             // 再按确认后的绑定重载列表；过期链路直接退出，避免再次作废更新链路的视图。
             invalidateCharacterView();
             loadCastOptions().then(function (outcome) {
+                // 保存期间发出的读取一定过期：保存收尾会按服务端确认的绑定重载，届时再重读列表。
                 if (outcome.stale) return;
+                // 确认期间已有按同一世代发出的列表请求（例如导入成功后的刷新）时，由它接手续读并保留
+                // 它携带的新剧本选择；这里再重载会作废这次读取，页面提示导入成功却仍选中旧剧本。
+                if (hasStoriesRequestInFlightForCurrentEpoch()) return;
                 return reloadStoriesForCharacter();
             }).catch(function () {});
         }

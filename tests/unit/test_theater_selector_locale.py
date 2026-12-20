@@ -634,6 +634,91 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_SWITCH_DURING_SAME_BINDING_SAVE_RECOVERS_LIST_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
+  const isState = request => /\/cast\/state$/.test(request.url);
+  const isRoster = request => /\/cast\/options$/.test(request.url) && request.options.method !== 'POST';
+  const isSave = request => /\/cast\/options$/.test(request.url) && request.options.method === 'POST';
+  const isStories = request => /\/theater-numeric\/stories(\?|$)/.test(request.url);
+  // 重新选择下拉框里已选中的角色：提交值与页面原值相同，保存收尾不会因绑定变化重载列表。
+  select.value = 'cast_b';
+  select.listeners.change.call(select);
+  for (let i = 0; i < 8 && !requests.some(isSave); i += 1) await tick();
+  assert.ok(requests.some(isSave), '重新选择同一角色也应发出保存请求（场景前提）');
+  // 保存期间切了猫娘：切换发出的读取一定被保存作废，旧视图随作废清空。
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  const stateIndex = requests.findIndex(isState);
+  assert.ok(stateIndex >= 0, '角色切换后应读取选角开关状态');
+  const [stateRequest] = requests.splice(stateIndex, 1);
+  stateRequest.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: true, character_id: 'cast_b' }) });
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.equal(requests.some(isRoster), false, '保存期间作废的读取不得继续读取候选名册');
+  assert.equal(requests.some(isStories), false, '保存期间作废的读取不得自行重载列表');
+  // 保存确认值与原值相同：收尾仍须按确认绑定重读列表，否则当前角色为空、开始与选角入口永久停用。
+  const saveIndex = requests.findIndex(isSave);
+  assert.ok(saveIndex >= 0, '保存请求应仍在途');
+  const [saveRequest] = requests.splice(saveIndex, 1);
+  saveRequest.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: true, character_id: 'cast_b' }) });
+  for (let i = 0; i < 10 && !requests.some(isStories); i += 1) await tick();
+  assert.ok(requests.some(isStories), '视图被作废后保存收尾必须重读列表');
+  const reloadIndex = requests.findIndex(isStories);
+  const [reload] = requests.splice(reloadIndex, 1);
+  assert.match(reload.url, /character_id=cast_b$/, '重载必须使用保存确认的绑定');
+  reload.resolve({ status: 200, ok: true, json: async () => ({ ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] }) });
+  for (let i = 0; i < 6; i += 1) await tick();
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  // 保存收尾补读被作废的开关状态与候选名册。
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.equal(element('#theater-start-btn').disabled, false, '视图被作废后保存收尾重读列表应恢复开演入口');
+  assert.equal(element('#theater-cast-toggle').disabled, false, '保存收尾重读列表后选角开关应恢复可用');
+  assert.equal(element('#theater-cast-select').value, 'cast_b', '补读应保留已确认的登台角色');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_SWITCH_DURING_IMPORT_KEEPS_IMPORTED_STORY_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
+  const isStories = request => /\/theater-numeric\/stories(\?|$)/.test(request.url);
+  // 角色切换的选角读取在途时导入新剧本：导入后的列表刷新仍在途，切换确认不得另起重载把它作废。
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  const input = element('#theater-import-input');
+  input.files = [{ text: async () => JSON.stringify({ story_id: 'story_new' }) }];
+  input.listeners.change.call(input);
+  await respond(/\/packages\/import$/, { ok: true, package: { story_id: 'story_new' } });
+  for (let i = 0; i < 8 && !requests.some(isStories); i += 1) await tick();
+  assert.equal(requests.filter(isStories).length, 1, '导入成功后应按当前绑定刷新一次列表');
+  // 切换的选角读取返回且绑定不变：导入的列表请求在途，确认后不得另发列表请求取代它。
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await tick(); await tick();
+  assert.equal(requests.filter(isStories).length, 1, '切换确认不得另发列表请求取代在途的导入刷新');
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_new', title: 'Imported', revision: 1, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_new&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_new&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  const cards = element('#theater-story-list').children;
+  const imported = cards.find(card => card.dataset.storyId === 'story_new');
+  assert.ok(imported, '导入的剧本应出现在列表');
+  assert.equal(imported.getAttribute('aria-selected'), 'true', '切换确认不得把选择退回导入前的剧本');
+  assert.match(element('#theater-inline-feedback').textContent, /导入成功/, '导入应提示成功');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_ACTIVE_SCENARIO = "async function run() {\n" + _CAST_LOADING.replace(
     "{ ok: true, session: null }",
     "{ ok: true, session: { session_id: 'session_a', status: 'active', revision: 3 } }",
@@ -1307,14 +1392,24 @@ _CAST_SWITCH_STALE_BINDING_READ_DOES_NOT_RELOAD_NEW_VIEW_SCENARIO = "async funct
   ] });
   assert.equal(requests.some(request => /\/stories\?character_id=cast_b$/.test(request.url)), false,
     '最新绑定确认后不得再按旧登台角色请求列表');
-  await respond(/\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cat_a', stories: [
+  await respond(/\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [
     { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
   ] });
   await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
   await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_c$/, { ok: true, archives: [] });
   await respond(/\/memory\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [] });
+  assert.equal(element('#theater-inline-feedback').hidden, true,
+    '列表与记忆剧本返回同一个当前角色时不得显示记忆剧本读取失败');
   assert.equal(element('#theater-cast-select').value, 'cast_c', '最新绑定应落到下拉框');
   assert.equal(element('#theater-start-btn').disabled, false, '最新绑定重载完成后开演入口应可用');
+  // 开演请求必须使用最新绑定对应的当前角色，不能退回切换前的角色。
+  element('#theater-start-btn').listeners.click();
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await tick(); await tick();
+  const startRequest = requests.find(request => request.url.includes('/session/start'));
+  assert.ok(startRequest, '最新绑定重载完成后应能开演');
+  assert.equal(JSON.parse(startRequest.options.body).character_id, 'cast_c',
+    '开演请求必须带最新绑定对应的当前角色');
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -3431,6 +3526,14 @@ def test_selector_waits_for_confirmed_casting_before_prompting_for_the_active_re
 
 def test_selector_rereads_the_cast_options_when_the_character_switched_during_a_save():
     _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_DURING_SAVE_SCENARIO)
+
+
+def test_selector_reloads_stories_when_the_character_switch_invalidated_the_view_during_a_save():
+    _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_DURING_SAME_BINDING_SAVE_RECOVERS_LIST_SCENARIO)
+
+
+def test_selector_keeps_the_imported_story_when_the_character_switched_during_the_import_refresh():
+    _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_DURING_IMPORT_KEEPS_IMPORTED_STORY_SCENARIO)
 
 
 def test_selector_confirms_binding_before_reloading_stories_after_character_switch():
