@@ -5769,11 +5769,11 @@ def test_pin_stays_effective_when_retention_marker_cannot_be_written(tmp_path, m
     assert store._read(path)["pinned"] is True
 
 
-def test_retention_marker_write_failure_keeps_written_receipt_and_staged_archive(
+def test_retention_marker_write_failure_does_not_block_receipt_handoff(
     tmp_path,
     monkeypatch,
 ):
-    """A failed retention marker write must not discard the staged copy and advance the receipt."""
+    """A durable publish must complete even when the retention retry marker cannot be written."""
 
     store = NumericV2ArchiveStore(tmp_path)
     binding = {
@@ -5809,15 +5809,16 @@ def test_retention_marker_write_failure_keeps_written_receipt_and_staged_archive
 
     monkeypatch.setattr(NumericV2ArchiveStore, "_write", staticmethod(fail_marker_write))
 
-    with pytest.raises(NumericV2ArchiveError, match="numeric_end_receipt_write_failed"):
-        store.commit_staged_public_archive(first_receipt)
-    assert store._staged_archive_path(first_receipt["receipt_id"]).is_file()
-    assert store.has_pending_public_archive(first_receipt) is True
+    # 可见副本已写入即发布完成；写不了保留重试标记只是维护降级，不能让暂存和旧回执继续挂住后继交接。
+    assert store.commit_staged_public_archive(first_receipt).status == "complete"
+    published = store._read(store._public_archive_path(first.session_id))
+    assert published["revision"] == 0
+    assert store._staged_archive_path(first_receipt["receipt_id"]).is_file() is False
+    assert store.has_pending_public_archive(first_receipt) is False
 
     takeover = store.create_or_get(session(1))
-    assert takeover["receipt_id"] == first_receipt["receipt_id"]
-    assert store._read(store._session_path(first.session_id))["receipt_id"] == first_receipt["receipt_id"]
-    assert store._staged_archive_path(first_receipt["receipt_id"]).is_file()
+    assert takeover["receipt_id"] != first_receipt["receipt_id"]
+    assert store._read(store._session_path(first.session_id))["receipt_id"] == takeover["receipt_id"]
 
 
 def test_numeric_superseded_written_receipt_does_not_overwrite_a_newer_cold_archive(tmp_path):

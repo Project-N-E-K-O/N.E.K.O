@@ -1168,11 +1168,17 @@ class NumericV2ArchiveStore:
                 if existing.get("created_at"):
                     archive["created_at"] = str(existing.get("created_at"))
             self._write(public_path, archive)
-        removed = self._prune_public_archives_with_retry(
-            story_id=str(archive.get("story_id") or ""),
-            character_id=str(archive.get("character_id") or ""),
-            legacy_catgirl_name=str(archive.get("catgirl_name") or ""),
-        )
+        try:
+            removed = self._prune_public_archives_with_retry(
+                story_id=str(archive.get("story_id") or ""),
+                character_id=str(archive.get("character_id") or ""),
+                legacy_catgirl_name=str(archive.get("catgirl_name") or ""),
+            )
+        except (NumericV2ArchiveError, OSError):
+            # 可见副本已经写入或核实，发布完成；清理是维护副作用。写不了重试标记时不得让已完成的发布回失败，
+            # 否则暂存与旧回执会一直挂着「待发布」，后继回执再也接不上，玩家拿不到新结局的保存回执。
+            logger.warning("Numeric v2 cannot finish retention after publishing", exc_info=True)
+            removed = 0
         # Publication is complete once the visible copy is written or verified. Retention
         # cleanup keeps its own retry marker, so an unrelated corrupt archive cannot keep
         # this staged copy and block successor receipts.

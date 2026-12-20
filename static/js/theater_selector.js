@@ -2233,8 +2233,10 @@
                 if (pendingStorySelection === pending) return;
             }
         }
-        async function settlePublishedArchiveList(publishedEpoch, feedbackOwnerEpoch) {
+        async function settlePublishedArchiveList(publishedEpoch, feedbackOwnerEpoch, options) {
             if (feedbackOwnerEpoch === undefined) feedbackOwnerEpoch = feedbackEpoch;
+            // 收尾确认类入口自己发布“保存成功但刷新失败”的提示，不能让通用档案错误先推进反馈世代、把那条提示挡掉。
+            var reportFailure = !options || options.reportFailure !== false;
             await waitForPendingSelectionSameScope();
             if (!promptScopeMatches()) return false;
             while (true) {
@@ -2263,7 +2265,8 @@
                 return await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt') === true;
             } catch (_) {
                 // 补读失败同样只归属发起时的反馈：清空提示不推进世代，若期间已有新的可见提示（例如开演失败），不得改写它。
-                if (promptScopeMatches() && !state.sessionStatusUnknown && feedbackEpoch === feedbackOwnerEpoch) {
+                // 收尾确认入口（reportFailure=false）自行发布“已记下但刷新失败”，这里不能先写通用错误。
+                if (reportFailure && promptScopeMatches() && !state.sessionStatusUnknown && feedbackEpoch === feedbackOwnerEpoch) {
                     showArchiveListLoadError();
                 }
                 // null 专指“补读真的失败了”；false 只表示请求已被更新世代取代，调用方不得把后者报成失败。
@@ -2320,7 +2323,9 @@
             // 收尾补读与已发布补发走同一口径：结束/保存确认和收藏刷新可能同时在读列表，先等在途的有效请求并采用其结果，
             // 再按需补读。直接补读会推进请求世代，把仍会更新收藏状态的成功响应作废；随后补读失败时收藏按钮会停在旧状态。
             publishedArchiveRequestEpoch = memoryArchivesRequestEpoch;
-            var loaded = await settlePublishedArchiveList(publishedArchiveRequestEpoch, feedbackOwnerEpoch);
+            // 保存已经确认成功，这条结论由本入口负责发布；补读失败也只提示“已记下但刷新失败”，
+            // 不让 helper 的通用档案错误先占掉反馈世代。
+            var loaded = await settlePublishedArchiveList(publishedArchiveRequestEpoch, feedbackOwnerEpoch, { reportFailure: false });
             if (loaded === true) {
                 if (promptScopeMatches() && feedbackEpoch === feedbackOwnerEpoch) {
                     setFeedback(t('theater.memorySaved', '本次演绎已记下。'));

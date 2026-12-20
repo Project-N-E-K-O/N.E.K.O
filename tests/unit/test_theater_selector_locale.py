@@ -912,6 +912,50 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_DECIDED_SAVE_REPORTS_SAVE_WHEN_LIST_REFRESH_FAILS_SCENARIO = r"""async function run() {
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+  });
+  await respond(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/, '应当询问是否写入记忆');
+
+  element('#theater-modal-confirm').listeners.click();
+  await respond(/\/session\/archive$/, { ok: true });
+  await settle();
+  const reread = requests.find(request => /\/memory\/archives\?/.test(request.url));
+  assert.ok(reread, '回执消费后应补读档案列表');
+  reread.resolve({ status: 503, ok: false, json: async () => ({ ok: false }) });
+  await settle();
+
+  const feedback = element('#theater-inline-feedback').textContent;
+  assert.match(feedback, /已记下/, '列表刷新失败时仍要告诉玩家本次演绎已记下');
+  assert.match(feedback, /刷新失败/, '应提示档案列表刷新失败');
+  assert.doesNotMatch(feedback, /档案列表读取失败/, '不得只报通用读取错误而抹掉已确认的保存结论');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_FORGET_CONFIRM_SCENARIO = r"""async function run() {
   docListeners.DOMContentLoaded();
   window.HTMLElement = FakeElement;
@@ -3756,6 +3800,10 @@ def test_selector_unlocks_the_cast_controls_after_the_end_receipt_is_handled():
 
 def test_selector_decided_save_takes_over_an_in_flight_pin_refresh():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _CAST_DECIDED_SAVE_TAKES_OVER_IN_FLIGHT_PIN_REFRESH_SCENARIO)
+
+
+def test_selector_decided_save_keeps_the_save_result_when_the_list_refresh_fails():
+    _run_node(_OPTIONS_HARNESS + _CAST_DECIDED_SAVE_REPORTS_SAVE_WHEN_LIST_REFRESH_FAILS_SCENARIO)
 
 
 def test_selector_verifies_an_ambiguous_save_before_offering_save_or_skip():
