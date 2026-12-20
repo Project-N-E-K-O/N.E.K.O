@@ -552,6 +552,18 @@ async def test_handle_text_data_forwards_ui_tts_split_and_cutover_flags() -> Non
     assert mgr._current_ai_turn_text == ai_text_before_summary
     assert tts_enqueued[-1] == ("turn-42", "Short spoken summary.")
 
+    # 4. The reply was cut inside a code block, which is not spoken: the voice gets the closing fence
+    #    before the summary, whether the prefix was already sent or still waits; the page gets only the summary.
+    for ready in (True, False):
+        tts_enqueued.clear()
+        mgr.tts_ready = ready
+        mgr._tts_replay_chunks = [("turn-41", "```"), ("turn-42", "Here it is.\n```js\n")]
+        mgr.tts_pending_chunks = [] if ready else [("turn-42", "const a = 1;\n")]
+        await mgr.handle_text_data("It sets a.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
+        got = tts_enqueued if ready else mgr.tts_pending_chunks
+        assert got[-1] == ("turn-42", "\n```\nIt sets a.")
+        assert ws.sent[-1]["text"] == "It sets a."
+
 
 @pytest.mark.asyncio
 async def test_offline_emit_text_delta_degrades_cleanly_for_legacy_callbacks() -> None:

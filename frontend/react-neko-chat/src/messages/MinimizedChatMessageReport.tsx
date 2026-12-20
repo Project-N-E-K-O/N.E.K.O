@@ -1,19 +1,20 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useChatScreenVisibility } from './ChatScreenVisibility';
-import { extractBlockPreviewParts, hasRichCompanionPreviewBlock } from './messagePreview';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock, spokenWords } from './messagePreview';
 import type { ChatMessage } from '../message-schema';
 
 type PreviewMessage = { key: string; text: string };
 
 function getMessagePreviewText(message: ChatMessage): string {
+  const streaming = message.status === 'streaming';
   if (typeof message.spokenStreamText === 'string') {
-    const spoken = message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
+    const spoken = spokenWords(message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, ''), streaming);
     const companionParts = extractBlockPreviewParts(message.blocks, { skipText: true })
       .map((part) => part.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim())
       .filter(Boolean);
     return [spoken, ...companionParts].filter(Boolean).join('\n').trim();
   }
-  return extractBlockPreviewParts(message.blocks)
+  return extractBlockPreviewParts(message.blocks, { streaming })
     .join('\n')
     .replace(/\[play_music:[^\]]*(\]|$)/g, '')
     .trim();

@@ -630,6 +630,47 @@ describe('compact speech and captions', () => {
     }
   });
 
+  it('waits where the caption leaves a table out until her voice has read it', async () => {
+    vi.useFakeTimers();
+    const turnId = 'compact-caption-table-turn';
+    const before = '三家店的布丁我都比过了。';
+    const after = '我最想去河边那家，你呢？';
+    const table = 40;
+    const start = Date.now();
+    const send = (name: string, detail: Record<string, unknown>) => window.dispatchEvent(new CustomEvent(name, { detail: { turnId, ...detail } }));
+    const seconds = (before.length + table + after.length) / 5;
+    const beat = () => send('neko-speech-playback-state', {
+      active: true, playbackTurnId: turnId, audioContextTime: (Date.now() - start) / 1000,
+      playbackStartAudioTime: 0, playbackEndAudioTime: seconds, updatedAt: Date.now(),
+    });
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
+      act(() => {
+        send('neko-assistant-turn-start', { source: 'test' });
+        send('neko-compact-caption-update', { segmentId: 's0', text: '来。' });
+        send('neko-compact-caption-update', { segmentId: 's1', text: `${before} ${after}`, pauses: [{ at: before.length, spoken: table }] });
+        beat();
+      });
+      const shownAfter = async (ms: number) => {
+        for (const until = start + ms; Date.now() < until;) {
+          await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+          act(beat);
+        }
+        return container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+      };
+      // The words before the table keep up with her voice instead of being spread over the whole reply.
+      const early = await shownAfter(1600);
+      expect(early.length).toBeGreaterThanOrEqual(6);
+      expect(await shownAfter(4000)).toBe(`来。 ${before}`);
+      expect(await shownAfter((before.length + table) * 200)).toBe(`来。 ${before}`);
+      const later = await shownAfter((before.length + table) * 200 + 2400);
+      expect(later.length).toBeGreaterThan(before.length + 5);
+      expect(`来。 ${before} ${after}`.startsWith(later)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // 大模型的字是一小段一小段连着来的，间隔远小于露一个字要的 125 毫秒。
   // 每来一段单独走一次 act：外层套一个大 act 的话，中间的更新会攒到最后才一起渲染，测不出来一段就打断一次的问题
   const createDenseCaption = (turnId: string, text: string, everyMs: number) => {

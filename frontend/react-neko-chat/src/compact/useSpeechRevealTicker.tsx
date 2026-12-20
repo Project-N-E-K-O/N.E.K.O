@@ -1,9 +1,11 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import type { CaptionPause } from '../chat-store';
 import type { CompactMessagePreview } from './message-preview';
 import { type SpeechPlaybackState, useSpeechPlaybackSync } from './useSpeechPlaybackSync';
 
 const COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND = 8;
 const COMPACT_SPEECH_FALLBACK_REVEAL_DELAY_MS = 700;
+const NO_PAUSES: readonly CaptionPause[] = [];
 
 function splitCompactPreviewGraphemes(text: string): string[] {
   const segmenter = (Intl as typeof Intl & {
@@ -21,6 +23,23 @@ function splitCompactPreviewGraphemes(text: string): string[] {
 function getCompactSpeechRevealDuration(textLength: number, audioDuration: number): number {
   const readableDuration = textLength / COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND;
   return Math.max(audioDuration, readableDuration, 0.05);
+}
+
+// How many characters her voice speaks for this caption: the ones it shows and
+// the ones it leaves out.
+function getSpokenLength(text: string, pauses: readonly CaptionPause[]): number {
+  return pauses.reduce((length, pause) => length + pause.spoken, text.length);
+}
+
+// How far the caption may go: while she reads out something it leaves out, the
+// words that follow wait for her.
+function getSpeechRevealLimit(text: string, pauses: readonly CaptionPause[], progress: number): number {
+  let spokenAt = getSpokenLength(text, pauses) * progress;
+  for (const pause of pauses) {
+    if (spokenAt < pause.at + pause.spoken) return pause.at;
+    spokenAt -= pause.spoken;
+  }
+  return text.length;
 }
 
 function getEstimatedSpeechAudioTime(state: SpeechPlaybackState): number {
@@ -102,6 +121,8 @@ export function useSpeechRevealTicker({
     compactPreviewIsStreaming ? '' : compactPreviewText,
   );
   const compactPreviewAllowsScroll = compactPreviewIsStreaming || !!compactMessagePreview?.isGuide;
+  const compactPauses = compactMessagePreview?.pauses ?? NO_PAUSES;
+  const compactSpokenLength = getSpokenLength(compactPreviewText, compactPauses);
   const compactPreviewSpeechDuration = useMemo(() => {
     if (!compactPreviewIsStreaming || !compactMatchedSpeechPlaybackState) {
       return null;
@@ -111,8 +132,8 @@ export function useSpeechRevealTicker({
     if (!Number.isFinite(audioDuration) || audioDuration <= 0.05) {
       return null;
     }
-    return getCompactSpeechRevealDuration(compactPreviewText.length, audioDuration);
-  }, [compactMatchedSpeechPlaybackState, compactPreviewIsStreaming, compactPreviewText.length]);
+    return getCompactSpeechRevealDuration(compactSpokenLength, audioDuration);
+  }, [compactMatchedSpeechPlaybackState, compactPreviewIsStreaming, compactSpokenLength]);
   const compactPreviewDisplayText = useMemo(() => {
     if (!compactPreviewIsStreaming) {
       if (!isCompactSurface || compactMessagePreview?.isGuide || compactMessagePreview?.isRichCompanion) {
@@ -479,14 +500,27 @@ export function useSpeechRevealTicker({
       const deltaSeconds = Math.max(0, (frameTime - compactSpeechLastFrameTimeRef.current) / 1000);
       compactSpeechLastFrameTimeRef.current = frameTime;
 
-      const charsPerSecond = playbackState?.active && audioDuration > 0.05
-        ? compactPreviewText.length / getCompactSpeechRevealDuration(compactPreviewText.length, audioDuration)
+      const followsVoice = !!playbackState?.active && audioDuration > 0.05;
+      const charsPerSecond = followsVoice
+        ? compactSpokenLength / getCompactSpeechRevealDuration(compactSpokenLength, audioDuration)
         : COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND;
+      const revealLimit = followsVoice
+        ? getSpeechRevealLimit(
+          compactPreviewText,
+          compactPauses,
+          (estimatedAudioTime - playbackState.playbackStartAudioTime) / audioDuration,
+        )
+        : compactPreviewText.length;
+      if (compactSpeechVisibleLengthRef.current >= revealLimit) {
+        stopRevealClock();
+        compactSpeechAnimationFrameRef.current = window.requestAnimationFrame(tick);
+        return;
+      }
       compactSpeechRevealCarryRef.current += charsPerSecond * deltaSeconds;
       const step = Math.floor(compactSpeechRevealCarryRef.current);
       if (step > 0) {
         compactSpeechRevealCarryRef.current -= step;
-        const nextLength = Math.min(compactPreviewText.length, compactSpeechVisibleLengthRef.current + step);
+        const nextLength = Math.min(revealLimit, compactSpeechVisibleLengthRef.current + step);
         if (nextLength > compactSpeechVisibleLengthRef.current) {
           compactSpeechVisibleLengthRef.current = nextLength;
           setCompactSpeechVisibleLength(nextLength);

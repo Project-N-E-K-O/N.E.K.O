@@ -1059,7 +1059,7 @@
         "cardPreviewLabel": "[Карточка]",
         "copyCode": "Копировать",
         "codeCopied": "Скопировано",
-        "headWordsInChat": "Смотри в чате",
+        "writtenInChat": "Смотри в чате",
         "ballBadgeWaitingCount": "Ожидают ответа: {{count}}",
         "ballBadgeFailedCount": "С ошибкой: {{count}}",
         "ballBadgeRunningCount": "Фамильяров в работе: {{count}}",

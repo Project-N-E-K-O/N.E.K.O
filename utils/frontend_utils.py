@@ -666,11 +666,16 @@ class TtsMarkdownStripper:
     Call :meth:`flush` once before turn end, stripping pending content and removing remaining isolated
     marker characters (``*`` ``_`` ``~`` ``\\``` ``[`` ``]`` ``(`` ``)``) before emitting.
 
+    Code blocks are not held but dropped as they arrive: from the end of the opening fence's line to the
+    closing fence, however long that is, or to the end of the turn when the fence never closes. The chat
+    renders the same stretch as code.
+
     Deliberately best-effort: nested emphasis and complex cross-fence cases are not guaranteed perfect; LLMs
-    rarely produce them, and overengineering is not worthwhile. Never swallows user content (worst case: unstripped markup).
+    rarely produce them, and overengineering is not worthwhile. Never swallows user content other than
+    code blocks (worst case: unstripped markup).
     """
 
-    __slots__ = ("_pending",)
+    __slots__ = ("_pending", "_in_code_block")
 
     # Pending byte limit prevents unbounded accumulation when the model never closes a marker; emit + reset on overflow.
     _MAX_PENDING = 256
@@ -711,16 +716,32 @@ class TtsMarkdownStripper:
 
     def __init__(self):
         self._pending = ""
+        self._in_code_block = False
 
     def reset(self) -> None:
         """Clear pending. Call on a new speech_id or interruption."""
         self._pending = ""
+        self._in_code_block = False
 
     def feed(self, chunk: str) -> str:
         """Feed a new chunk and return stripped text currently safe to emit."""
         if not chunk:
             return ""
         buf = self._pending + chunk
+
+        if self._in_code_block:
+            closing = buf.find("```")
+            if closing < 0:
+                # The closing fence may arrive in pieces: keep its first backticks.
+                self._pending = buf[len(buf.rstrip("`")):]
+                return ""
+            self._in_code_block = False
+            buf = buf[closing + 3:]
+        opening = self._open_code_block(buf)
+        if opening >= 0:
+            self._in_code_block = True
+            self._pending = buf[len(buf.rstrip("`")):]
+            return self._strip(buf[:opening])
 
         # Pending-capacity fallback: force emit + reset if the model never closes the marker, avoiding memory growth.
         if len(buf) > self._MAX_PENDING:
@@ -744,6 +765,8 @@ class TtsMarkdownStripper:
         ``strip_tts_muted_symbols``, which knows how the previous chunk ended.
         """
         # "3", "~5": deleting ~ here joins them as "35"; leave it to symbol filtering to insert a space.
+        if self._in_code_block:
+            self.reset()
         if not self._pending:
             return ""
         out = self._strip(self._pending)
@@ -751,6 +774,21 @@ class TtsMarkdownStripper:
         out = dangling.sub("", out)
         self._pending = ""
         return out
+
+    @staticmethod
+    def _open_code_block(buf: str) -> int:
+        """Where a code block starts whose closing fence has not arrived yet, or -1.
+
+        The opening fence counts once its line is complete; until then it may
+        still turn out to be inline (``` ```X``` ```).
+        """
+        start = buf.find("```")
+        while start >= 0:
+            closing = buf.find("```", start + 3)
+            if closing < 0:
+                return start if "\n" in buf[start + 3:] else -1
+            start = buf.find("```", closing + 3)
+        return -1
 
     @classmethod
     def _safe_split(cls, buf: str) -> int:
@@ -761,6 +799,10 @@ class TtsMarkdownStripper:
         """
         split = len(buf)
         work = list(buf)
+
+        # Two backticks at the end may be a code fence still missing its third.
+        if buf.endswith("``") and not buf.endswith("```"):
+            split = len(buf) - 2
 
         # Multicharacter markers: check parity and black out pairs to prevent recounting individual characters.
         for marker in cls._MULTI_MARKERS:

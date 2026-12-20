@@ -2,12 +2,13 @@
  * Shared rich text detection for the chat adapter, subtitles and streaming lifecycle.
  * Installed at the original text-utils slot, before the chat adapter.
  */
-import type { CaptionPart } from './adapter-contracts';
+import type { CaptionPart, CaptionPause } from './adapter-contracts';
 
 interface ChatTextUtils {
     normalizeGeminiText(s?: string | null): string;
     looksLikeStructuredRichText(text?: string | null): boolean;
     splitCaptionParts(text?: string | null): CaptionPart[];
+    captionLine(parts: CaptionPart[], note: string): { text: string; pauses: CaptionPause[] };
 }
 
 export function init(): void {
@@ -35,9 +36,10 @@ export function init(): void {
     }
 
     // ---- 她这段话里哪几截是代码块、哪几截是表格 ----
-    // 头边的气泡不写它们的内容（static/avatar/avatar-speech-words.js）。字幕文本发出去之前换行会并成空格，边界就看不出来了，
-    // 所以要趁还有换行时按 Markdown 的写法分好。算不算代码块、表格，和聊天记录里渲染出来的一致（remark-gfm），
-    // 只有一处不同：表格下面紧跟着、不带竖线的一行，渲染时并进表格，这里算她说的话。
+    // 它们的内容只在展开的聊天记录里看：她头边的气泡、聊天条、毛线球上的气泡都不写。字幕文本发出去之前换行会并成空格，
+    // 边界就看不出来了，所以要趁还有换行时按 Markdown 的写法分好。算不算代码块、表格，和聊天记录里渲染出来的一致（remark-gfm），
+    // 有两处不同：表格下面紧跟着、不带竖线的一行，渲染时并进表格，这里算她说的话；「代码如下：```js」这样开头写在一句话
+    // 后面的，渲染不成代码块，这里算（念的时候也算，见 utils/frontend_utils.py 的 TtsMarkdownStripper）。
 
     // 引用、列表里也可以写代码块：`> ```js`、`1. ```js`
     const FENCE_OPEN = /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(?:(`{3,})[^`]*|(~{3,}).*)$/;
@@ -69,7 +71,7 @@ export function init(): void {
     }
 
     /**
-     * 把到目前为止的全文分成几截。普通话原样给（去掉反引号、空白并成一个）；代码块、表格只说是什么、她念它要念几个字。
+     * 把到目前为止的全文分成几截。普通话原样给，只去掉反引号；代码块、表格只说是什么、她念它要念几个字。
      * held：再来几个字就可能变成代码块或表格的一截，按「到此为止」的读法给。这一段话说完之前先别拿去显示。
      * 后面再来字，没有标 held 的几截只会往后长，不会变。
      */
@@ -81,34 +83,34 @@ export function init(): void {
         lines.reduce((at, line) => (starts.push(at), at + line.length + 1), 0);
         const lastLine = lines.length - 1;
         const lineEnd = (i: number) => starts[i] + lines[i].length;
-        const squash = (part: string) => part.replace(/\s+/g, ' ');
         const push = (part: CaptionPart, from: number) => parts.push(from >= sure ? { ...part, held: true } : part);
         let sure = s.length;      // 从这里往后还可能变
         let written = 0;
         const pushText = (until: number) => {
             for (const [from, to] of [[written, Math.min(until, sure)], [Math.max(written, sure), until]]) {
-                const raw = squash(s.slice(from, Math.max(from, to)));
-                if (raw) push({ text: raw.replace(/`/g, ''), source: raw.length }, from);
+                const said = s.slice(from, Math.max(from, to)).replace(/`/g, '');
+                if (said) push({ text: said }, from);
             }
         };
         const pushBlock = (block: 'code' | 'table', from: number, to: number, spoken: number) => {
             pushText(from);
-            push({ block, source: squash(s.slice(from, to)).length, spoken }, from);
+            push({ block, spoken }, from);
             written = to;
         };
 
         for (let i = 0; i <= lastLine; i += 1) {
             const line = lines[i];
             const fence = line.match(FENCE_OPEN);
-            if (fence) {
-                // 反引号后面再冒出一个反引号，这一行就是行内代码，不是开头
-                if (i === lastLine) sure = Math.min(sure, starts[i]);
-                const mark = fence[1] || fence[2];
-                const close = new RegExp(`^[\\s>]*\\${mark[0]}{${mark.length},}\\s*$`);
+            const inside = !fence && line.split('```').length % 2 === 0 ? starts[i] + line.lastIndexOf('```') : -1;
+            // 反引号后面再冒出一个反引号，这一行就是行内代码，不是开头
+            if (i === lastLine && (fence || inside >= 0)) sure = Math.min(sure, fence ? starts[i] : inside);
+            if (fence || (inside >= 0 && i < lastLine)) {
+                const mark = fence ? fence[1] || fence[2] : '```';
+                const close = fence ? new RegExp(`^[\\s>]*\\${mark[0]}{${mark.length},}\\s*$`) : /`{3,}\s*$/;
                 let end = i + 1;
                 while (end <= lastLine && !close.test(lines[end])) end += 1;
                 const last = Math.min(end, lastLine);
-                pushBlock('code', starts[i], lineEnd(last), 0);      // 代码她不念（utils/frontend_utils.py 的 TtsMarkdownStripper）
+                pushBlock('code', fence ? starts[i] : inside, lineEnd(last), 0);      // 代码她不念
                 i = last;
                 continue;
             }
@@ -123,7 +125,7 @@ export function init(): void {
                     let last = i + 1;
                     while (last < lastLine && isRow(tableRow(lines[last + 1]))) last += 1;
                     const said = [line, ...lines.slice(i + 2, last + 1)]
-                        .map((row) => tableCells(tableRow(row)).map((cell) => squash(cell).trim()).filter(Boolean).join(' ')).join(' ');
+                        .map((row) => tableCells(tableRow(row)).map((cell) => cell.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ')).join(' ');
                     pushBlock('table', from, lineEnd(last), said.length);
                     i = last;
                     // 没画左边框的表格，没写完的一行要等到竖线来了才知道是不是下一行
@@ -140,9 +142,29 @@ export function init(): void {
         return parts;
     }
 
+    /**
+     * 聊天条里她那一行写什么：只留她说的话。她念表格的那一会儿这一行没有新的字，停在 pauses 记的地方等她。
+     * note：什么都没说就先来了代码、表格时写的那一句，免得空着。
+     */
+    function captionLine(parts: CaptionPart[], note: string): { text: string; pauses: CaptionPause[] } {
+        const pauses: CaptionPause[] = [];
+        let text = '';
+        for (const part of parts) {
+            if (part.held) break;
+            if (part.block === undefined) {
+                text = (text + part.text).replace(/\s+/g, ' ').trimStart();
+                continue;
+            }
+            text = `${text.trimEnd() || note} `;
+            if (part.spoken > 0) pauses.push({ at: text.length - 1, spoken: part.spoken });
+        }
+        return { text: text.trim(), pauses };
+    }
+
     const host = window as Window & { appChatTextUtils?: Partial<ChatTextUtils> };
     host.appChatTextUtils = host.appChatTextUtils || {};
     host.appChatTextUtils.normalizeGeminiText = normalizeGeminiText;
     host.appChatTextUtils.looksLikeStructuredRichText = looksLikeStructuredRichText;
     host.appChatTextUtils.splitCaptionParts = splitCaptionParts;
+    host.appChatTextUtils.captionLine = captionLine;
 }

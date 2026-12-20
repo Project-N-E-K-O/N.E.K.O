@@ -105,19 +105,24 @@ export type MessageTarget =
     | { source: 'pending'; message: QueuedMessage };
 
 /**
- * 她这段话里的一截，见 app-chat-text-utils.ts 的 splitCaptionParts。
- * source：这一截在并成一行的全文（text）里占几个字；spoken：代码块、表格她念起来要念几个字；
- * held：还可能变成代码块或表格，这一段话说完之前先别拿去显示。
+ * 她这段话里的一截，见 app-chat-text-utils.ts 的 splitCaptionParts。spoken：代码块、表格她念起来要念几个字；
+ * held：还可能变成代码块或表格，这一段话说完之前先别拿去显示（说完时会再发一次不带 held 的）。
  */
-export type CaptionPart = { source: number; held?: boolean } & (
+export type CaptionPart = { held?: boolean } & (
     | { text: string; block?: undefined }
     | { block: 'code' | 'table'; spoken: number }
 );
 
+// 露到第 at 个字时停下来，等她念完没写出来的 spoken 个字（表格）
+export interface CaptionPause {
+    at: number;
+    spoken: number;
+}
+
 export interface CaptionSegment {
     segmentId: string;
     text: string;
-    parts?: CaptionPart[];
+    pauses?: CaptionPause[];
 }
 
 export interface CompactCaption {
@@ -128,11 +133,14 @@ export interface CompactCaption {
     isTurnEnded: boolean;
     segments?: CaptionSegment[];
     lastSegmentText?: string;
+    pauses?: CaptionPause[];
 }
 
-export type CaptionOptions = { isEnded?: boolean; isTurnEnded?: boolean; replay?: boolean };
+// final：这一段话说完了，说不准的那一截按普通话或者代码、表格定下来
+export type CaptionOptions = { isEnded?: boolean; isTurnEnded?: boolean; replay?: boolean; final?: boolean };
 export type CaptionEvent = CaptionSegment & {
     turnId: string;
+    parts?: CaptionPart[];
     __syncedToStore: boolean;
     __replay?: boolean;
     isEnded?: boolean;
@@ -483,6 +491,7 @@ export interface AdapterWindow extends MasterNames, Partial<LegacyTurnFields>,
     appChatTextUtils: {
         looksLikeStructuredRichText(text: string): boolean;
         splitCaptionParts?(text: string): CaptionPart[];
+        captionLine?(parts: CaptionPart[], note: string): { text: string; pauses: CaptionPause[] };
     };
     appMutedLipSync?: { appendText(text: string, turnId: string, newSegment: boolean): void };
     nekoReplyTail?: {

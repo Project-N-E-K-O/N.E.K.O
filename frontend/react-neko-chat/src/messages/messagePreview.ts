@@ -46,16 +46,36 @@ export function formatTaskOutcomePreviewText(
   return [block.title.trim(), firstHighlight || statusLabel].filter(Boolean).join(' · ');
 }
 
+type CaptionPart = { held?: boolean } & (
+  | { text: string; block?: undefined }
+  | { block: 'code' | 'table' }
+);
+
+/**
+ * What is left of a reply for the chat bar and the yarn ball: her words. Code blocks and tables are for
+ * the open chat; a reply that has nothing else says where it is. While it is still arriving, the end that
+ * may yet turn into either is left out as well (`held`, see splitCaptionParts in app-chat-text-utils.ts).
+ */
+export function spokenWords(text: string, streaming = false): string {
+  const split = (window as Window & {
+    appChatTextUtils?: { splitCaptionParts?: (text: string) => CaptionPart[] };
+  }).appChatTextUtils?.splitCaptionParts;
+  if (typeof split !== 'function') return text.trim();
+  const parts = split(text).filter((part) => !streaming || !part.held);
+  const words = parts.map((part) => (part.block ? '\n\n' : part.text)).join('').replace(/\n\s*\n/g, '\n\n').trim();
+  return words || (parts.some((part) => part.block) ? i18n('chat.writtenInChat', "It's in the chat") : '');
+}
+
 export function extractBlockPreviewParts(
   blocks: MessageBlock[],
-  options: { includeStatusAndLink?: boolean; skipText?: boolean } = {},
+  options: { includeStatusAndLink?: boolean; skipText?: boolean; streaming?: boolean } = {},
 ): string[] {
   const includeStatusAndLink = options.includeStatusAndLink === true;
   const skipText = options.skipText === true;
   return blocks.flatMap((block) => {
     switch (block.type) {
       case 'text':
-        return skipText ? [] : [block.text];
+        return skipText ? [] : [spokenWords(block.text, options.streaming)];
       case 'status':
         return includeStatusAndLink ? [block.text] : [];
       case 'link':

@@ -204,7 +204,7 @@
 
     // 代码、表格的内容在聊天里，头边只说一声
     function noteText() {
-        const key = 'chat.headWordsInChat';
+        const key = 'chat.writtenInChat';
         const text = typeof window.t === 'function' ? window.t(key) : '';
         return typeof text === 'string' && text && text !== key ? text : '写在聊天里了';
     }
@@ -338,26 +338,25 @@
         const textLength = () => st.runs.reduce((n, run) => n + run.text.length, 0);
 
         /**
-         * 到了的字拼成头边要写的几段（runs）：text 写什么；spoken 她念起来要念几个字；source 在聊天条里占几个字。
-         * 还说不准是不是代码、表格的那一截（held）先不写，等它那一段话说完再算。
+         * 到了的字拼成头边要写的几段（runs）：text 写什么；spoken 她念起来要念几个字。
+         * 还说不准是不是代码、表格的那一截（held）先不写；那一段话说完时会再来一次定下来的。
          */
         function compose() {
             const runs = [];
             st.noteAt = -1;
-            st.segments.forEach((segment, i) => {
+            for (const segment of st.segments) {
                 let words = null;
                 for (const part of segment.parts) {
-                    if (part.held && !segment.closed && i === st.segments.length - 1) break;
+                    if (part.held) break;
                     if (part.block) {
-                        runs.push({ block: true, text: '', spoken: part.spoken, source: part.source });
+                        runs.push({ block: true, text: '', spoken: part.spoken });
                         words = null;
                         continue;
                     }
-                    if (!words) runs.push(words = { block: false, text: '', spoken: 0, source: 0 });
+                    if (!words) runs.push(words = { block: false, text: '', spoken: 0 });
                     words.text += part.text;
-                    words.source += part.source;
                 }
-            });
+            }
             let at = 0;
             for (const run of runs) {
                 if (!run.block) {
@@ -728,13 +727,13 @@
             /** 一段话到目前为止的全文。parts：它分成的几截（splitCaptionParts）；没给就当整段都是普通话。 */
             setText(turnId, segmentId, text, parts) {
                 const clean = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';
-                if (!st.active || String(turnId) !== st.turnId || !clean) return;
+                if (!st.active || String(turnId) !== st.turnId || (!clean && !Array.isArray(parts))) return;
                 const id = segmentId === undefined || segmentId === null || segmentId === '' ? '' : String(segmentId);
                 const known = st.segments.find((segment) => segment.id === id);
-                if (known && known.text === clean) return;
-                const heard = { text: clean, parts: Array.isArray(parts) ? parts : [{ text: clean, source: clean.length }] };
+                const heard = { text: clean, parts: Array.isArray(parts) ? parts : [{ text: clean }] };
+                if (known && known.text === clean && JSON.stringify(known.parts) === JSON.stringify(heard.parts)) return;
                 if (known) Object.assign(known, heard);
-                else st.segments.push({ id, closed: false, ...heard });
+                else st.segments.push({ id, ...heard });
                 compose();
                 st.textAt = Date.now();
                 if (!st.firstTextAt) st.firstTextAt = st.textAt;
@@ -744,10 +743,7 @@
             },
             /** 这一轮的字都到齐了。 */
             settle(turnId) {
-                if (!st.active || String(turnId) !== st.turnId) return;
-                st.settled = true;
-                for (const segment of st.segments) segment.closed = true;
-                compose();
+                if (st.active && String(turnId) === st.turnId) st.settled = true;
             },
             /** 这一轮没有声音。 */
             markSilent(turnId) {
@@ -765,18 +761,9 @@
             /** 中途才轮到头边来写（聊天条刚收成球）：从聊天条露到的第 walked 个字接着。 */
             catchUp(walked) {
                 // 按这一轮已经到了的全文算，不按排好的那几页：没写完的那句还没排，走到它跟前才排（readyParagraphs）
-                let left = Number(walked) || 0;
-                let reached = 0;
-                for (const run of st.runs) {
-                    // 聊天条正走在代码、表格的原文里：从「写在聊天里了」写起
-                    if (left < run.source) {
-                        if (!run.block) reached += Math.min(left, run.text.length);
-                        break;
-                    }
-                    left -= run.source;
-                    reached += run.text.length;
-                }
-                st.shown = Math.floor(Math.max(0, reached - TIMING.overlapChars));
+                // 聊天条里没有「写在聊天里了」这一句（什么都没说就先来代码、表格时才有）：走到了它后面的，把它补上
+                const onlyHere = st.noteAt > 0 && walked >= st.noteAt ? st.note.length : 0;
+                st.shown = Math.floor(Math.max(0, Math.min(textLength(), (Number(walked) || 0) + onlyHere) - TIMING.overlapChars));
                 if (!playbackNow() && walked > 0) st.silent = true;
                 layout();
                 if (!st.total) return;

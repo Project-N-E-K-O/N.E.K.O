@@ -398,6 +398,18 @@ class MirrorSpeechStream:
         await mgr._interrupt_mirror_stream(self._speech_id)
 
 
+def _end_code_block_before_summary(mgr, speech_id: str | None, summary: str) -> str:
+    """The summary as the TTS should get it: after a closing fence if the reply was cut inside a code block.
+
+    Code is not spoken, so without the fence the summary would be dropped as
+    more of the code. The fence is part of the chunk because buffered and
+    replayed chunks go through the stripper again. Read under ``tts_cache_lock``.
+    """
+    chunks = [*getattr(mgr, "_tts_replay_chunks", ()), *getattr(mgr, "tts_pending_chunks", ())]
+    said = "".join(text for sid, text in chunks if sid == speech_id)
+    return f"\n```\n{summary}" if said.count("```") % 2 else summary
+
+
 class TurnMixin:
     """Conversation turn pipeline methods (see module docstring)."""
 
@@ -781,17 +793,22 @@ class TurnMixin:
                     return
                 spoken_turn_id = input_sid
                 TurnMixin._begin_retry_audio_locked(self, input_sid, text)
+                tts_text = (
+                    _end_code_block_before_summary(self, input_sid, text)
+                    if tts_cutover
+                    else text
+                )
                 # Check TTS readiness.
                 if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                     # Ready: send directly.
                     try:
-                        self._enqueue_tts_text_chunk(spoken_turn_id, text)
+                        self._enqueue_tts_text_chunk(spoken_turn_id, tts_text)
                         tts_accepted = True
                     except Exception as e:
                         logger.warning(f"⚠️ 发送TTS请求失败: {e}")
                 else:
                     # Unready: buffer, deferring normalization to _flush_tts_pending_chunks.
-                    self.tts_pending_chunks.append((spoken_turn_id, text))
+                    self.tts_pending_chunks.append((spoken_turn_id, tts_text))
                     tts_accepted = True
                     if len(self.tts_pending_chunks) == 1:
                         logger.info("TTS未就绪，开始缓存文本chunk...")

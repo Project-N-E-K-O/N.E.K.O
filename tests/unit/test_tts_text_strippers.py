@@ -308,6 +308,42 @@ def test_markdown_pending_overflow_force_emit():
     assert s._pending == ""  # Pending cleared.
 
 
+LONG_CODE = "\n".join(f"def step_{i}(value):\n    return value * {i} + 1" for i in range(40))
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 4000])
+@pytest.mark.parametrize("opening", ["```python\n", "代码如下：```\n"])
+def test_markdown_code_block_is_not_spoken_however_long(size, opening):
+    """No code is spoken, and the words after the block are, wherever the chunks are cut."""
+    assert len(LONG_CODE) > TtsMarkdownStripper._MAX_PENDING * 4
+    text = f"写好了。\n{opening}{LONG_CODE}\n```\n跑一下试试。再来一段：\n```\n{LONG_CODE}\n```\n完了。"
+    out = _feed_chunks(TtsMarkdownStripper(), [text[i:i + size] for i in range(0, len(text), size)])
+    said = "".join(out.split())
+    assert said == "写好了。" + opening.split("```")[0] + "跑一下试试。再来一段：完了。"
+
+
+def test_markdown_words_after_a_code_block_do_not_wait_for_the_end_of_the_turn():
+    s = TtsMarkdownStripper()
+    for line in f"```js\n{LONG_CODE}\n".splitlines(keepends=True):
+        assert s.feed(line) == ""
+    assert s.feed("```\n").strip() == ""
+    assert s.feed("跑一下试试。") == "跑一下试试。"
+
+
+def test_markdown_code_block_that_never_closes_is_not_spoken():
+    s = TtsMarkdownStripper()
+    assert _feed_chunks(s, ["写好了。\n```js\n", "const a = 1;"]).strip() == "写好了。"
+    # The next turn starts outside the block.
+    assert s.feed("你好。") == "你好。"
+    s.feed("```js\nconst a = 1;")
+    s.reset()
+    assert s.feed("你好。") == "你好。"
+
+
+def test_markdown_fence_inside_a_line_is_still_spoken():
+    assert _feed_chunks(TtsMarkdownStripper(), ["跑 ```npm", " i``` 就行"]) == "跑 npm i 就行"
+
+
 def test_markdown_chained_with_bracket_link_intact():
     """After Markdown converts link to plain text, bracket stripper preserves link text.
 

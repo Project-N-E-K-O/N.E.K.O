@@ -713,7 +713,8 @@
         var turnId = normalizeTurnId(detail && detail.turnId);
         // 换行和连着的空白并成一个空格，和聊天条一样（app-chat-adapter.ts 的 _cleanCompactCaptionText）
         var text = detail && typeof detail.text === 'string' ? detail.text.replace(/\s+/g, ' ').trim() : '';
-        if (!turnId || !text) {
+        // 只来了代码、表格时聊天条里没有字（text 是空的），头边要说一声
+        if (!turnId || (!text && !(detail.parts || []).some(function (part) { return part.block; }))) {
             return;
         }
         if (spoken.turnId !== turnId) {
@@ -733,12 +734,13 @@
         }
         var id = detail.segmentId === undefined || detail.segmentId === null ? '' : String(detail.segmentId);
         var known = spoken.segments.find(function (segment) { return segment.id === id; });
-        var more = !known || known.text !== text;
+        var more = !known || known.text !== text || JSON.stringify(known.parts) !== JSON.stringify(detail.parts);
         if (known) {
             known.text = text;
             known.parts = detail.parts;
+            known.pauses = detail.pauses || [];
         } else {
-            spoken.segments.push({ id: id, text: text, parts: detail.parts });
+            spoken.segments.push({ id: id, text: text, parts: detail.parts, pauses: detail.pauses || [] });
         }
         // 当她说完了、正要收，或者停顿太久已经收了，这一轮却又来了字：不收了，接着写
         if (more && wordsDoneTurnId === turnId && (isWriting() || !spoken.ended)) {
@@ -769,10 +771,21 @@
         return spoken.segments.reduce(function (sum, segment) { return sum + segment.text.length; }, 0);
     }
 
+    // 聊天条里没写、她要念出来的（表格）：每处在第几个字后面、要念几个字
+    function spokenPauses() {
+        var before = 0;
+        return spoken.segments.reduce(function (list, segment) {
+            var start = before;
+            before += segment.text.length;
+            return list.concat(segment.pauses.map(function (pause) { return { at: start + pause.at, spoken: pause.spoken }; }));
+        }, []);
+    }
+
     // 把聊天条露到第几个字算到现在；返回是不是已经到的字都走完了。算法和聊天条一样（useSpeechRevealTicker.tsx）：
-    // 没有声音按固定速度走；有声音跟着声音走，声音念得再快也不超过那个速度。一段一段累加，后来的字多了不影响前面走过的
+    // 没有声音按固定速度走；有声音跟着声音走，声音念得再快也不超过那个速度，她念表格时停着等。一段一段累加，后来的字多了不影响前面走过的
     function walkSpoken() {
         var length = spokenLength();
+        var limit = length;
         var at = now();
         if (window.NekoSpeechWords && at > spoken.walkedAt) {
             var rate = window.NekoSpeechWords.TIMING.maxCharsPerSecond;
@@ -781,12 +794,23 @@
             if (voice) {
                 var seconds = voice.playbackEndAudioTime - voice.playbackStartAudioTime;
                 if (seconds > 0.05) {
-                    rate = Math.min(rate, length / seconds);
+                    var pauses = spokenPauses();
+                    var said = pauses.reduce(function (sum, pause) { return sum + pause.spoken; }, length);
+                    rate = Math.min(rate, said / seconds);
+                    var voiceAt = said * (voice.audioContextTime + (at - voice.updatedAt) / 1000 - voice.playbackStartAudioTime) / seconds;
+                    pauses.some(function (pause) {
+                        if (voiceAt < pause.at + pause.spoken) {
+                            limit = pause.at;
+                            return true;
+                        }
+                        voiceAt -= pause.spoken;
+                        return false;
+                    });
                 }
                 // 排好了、还没念到的那一会儿不走
                 from = Math.max(from, voice.updatedAt + (voice.playbackStartAudioTime - voice.audioContextTime) * 1000 || 0);
             }
-            spoken.walked = Math.min(length, spoken.walked + Math.max(0, at - from) / 1000 * rate);
+            spoken.walked = Math.max(spoken.walked, Math.min(limit, spoken.walked + Math.max(0, at - from) / 1000 * rate));
             spoken.walkedAt = at;
         }
         return spoken.walked >= length;

@@ -1059,7 +1059,7 @@
         "cardPreviewLabel": "[Card]",
         "copyCode": "Copy",
         "codeCopied": "Copied",
-        "headWordsInChat": "It's in the chat",
+        "writtenInChat": "It's in the chat",
         "ballBadgeWaitingCount": "{{count}} waiting for reply",
         "ballBadgeFailedCount": "{{count}} failed",
         "ballBadgeRunningCount": "{{count}} familiar(s) running",

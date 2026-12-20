@@ -82,10 +82,12 @@ function load(t, { folded = true, face, text, desktop = false, late = false } = 
         current: () => [...w.document.querySelectorAll('.avatar-speech-words-page')].filter((el) => !el.classList.contains('is-leaving')).at(-1),
         lines: () => [...(page.current()?.children || [])].map((line) => line.textContent),
         said: () => [...(page.current()?.children || [])].map((line) => line.children[0].textContent + line.children[1].textContent).join(''),
-        // 她说的原文，连同换行和 Markdown；发出去的样子和 app-chat-adapter.ts 一样：全文并成一行，哪几截是代码、表格另外带着
-        write: (turnId, raw, segmentId = 's1') => page.fire('neko-compact-caption-update', {
-            turnId, segmentId, text: raw.replace(/\s+/g, ' ').trim(), parts: w.appChatTextUtils.splitCaptionParts(raw),
-        }),
+        // 她说的原文，连同换行和 Markdown；发出去的样子和 app-chat-adapter.ts 的 emitCompactCaptionUpdate 一样。final：这一段话说完了
+        write: (turnId, raw, { segmentId = 's1', final = false } = {}) => {
+            const parts = [...w.appChatTextUtils.splitCaptionParts(raw)].map((part) => (final ? { ...part, held: false } : part));
+            const line = w.appChatTextUtils.captionLine(parts, segmentId === 's1' ? NOTE : '');
+            if (line.text || parts.some((part) => part.block && !part.held)) page.fire('neko-compact-caption-update', { turnId, segmentId, ...line, parts });
+        },
         hideChat: (on) => { w.document.getElementById('react-chat-window-overlay').hidden = on; },
         fold: (on) => w.document.getElementById('react-chat-window-shell').classList.toggle('is-minimized', on),
         // 一轮话：字一段一段到，声音从现在起放 seconds 秒，每 200 毫秒报一次进度
@@ -996,8 +998,11 @@ async function follow(page, { feed = () => {}, steps = 2000 } = {}) {
 const typed = (page, raw, perStep = 1, every = 1) => (i) => {
     if (i % every) return;
     const size = (i / every + 1) * perStep;
-    if (size < raw.length + perStep) page.write('t1', raw.slice(0, size));
-    if (size >= raw.length && size < raw.length + perStep) page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    if (size >= raw.length + perStep) return;
+    page.write('t1', raw.slice(0, size));
+    if (size < raw.length) return;
+    page.write('t1', raw, { final: true });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
 };
 
 const start = async (t, options) => {
@@ -1051,11 +1056,26 @@ test('several blocks in one reply: the sentence is written once, also when a lat
     const page = await start(t);
     page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
     page.write('t1', `先装依赖：\n${CODE}\n再看看价格。\n\n${TABLE}\n\n最后重启。`);
-    page.write('t1', `还有一段：\n${CODE}\n没别的了。`, 's2');
+    page.write('t1', `还有一段：\n${CODE}\n没别的了。`, { segmentId: 's2' });
     page.fire('neko-assistant-turn-end', { turnId: 't1' });
     const pages = await follow(page);
     assert.deepEqual(pages.flat().filter((row) => row === NOTE), [NOTE]);
     assert.equal(pages.flat().join('').replace(NOTE, ''), '先装依赖：再看看价格。最后重启。还有一段：没别的了。');
+});
+
+test('a later part of the reply that is only code is mentioned beside her head, though the chat bar has nothing new', async (t) => {
+    for (const folded of [true, false]) {
+        const page = await start(t, { folded, face: folded });
+        page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+        page.write('t1', '我查一下。');
+        page.write('t1', CODE, { segmentId: 's2' });
+        page.fire('neko-assistant-turn-end', { turnId: 't1' });
+        if (!folded) {
+            await page.clock.run(300);
+            page.fold(true);
+        }
+        assert.deepEqual(await follow(page), [['我查一下。', NOTE]]);
+    }
 });
 
 test('short code inside a sentence is part of the sentence, without its back quotes', async (t) => {
@@ -1089,6 +1109,7 @@ test('a row of bars that never becomes a table is written once she is through', 
     page.write('t1', raw);
     await page.clock.run(6000);
     assert.equal(page.said(), '两个都行。');
+    page.write('t1', raw, { final: true });
     page.fire('neko-assistant-turn-end', { turnId: 't1' });
     assert.deepEqual(await follow(page), [['| 甲 | 乙 |']]);
 });
@@ -1130,13 +1151,32 @@ test('while she reads a table out the words after it wait for her', async (t) =>
     assert.ok(page.lines().join('').startsWith('你挑一个吧') && page.said().length >= 3, page.said());
 });
 
-test('folding the chat while the bar is inside the code goes on with the sentence, then with what follows', async (t) => {
+test('folding the chat right where the bar has left the code out: beside her head the sentence comes first', async (t) => {
     const page = await start(t, { folded: false, face: false });
     page.write('t1', `先装一下依赖。\n${CODE}\n装好以后打开页面就行了。`);
     page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
     page.fire('neko-assistant-turn-end', { turnId: 't1' });
-    await page.clock.run(4000);      // 聊天条露了三十来个字，正走在代码里
+    await page.clock.run(1000);      // 七个字：「先装一下依赖。」刚露完
     page.fold(true);
-    const pages = await follow(page);
-    assert.deepEqual(pages, [['先装一下依赖。', NOTE], ['装好以后打开页面就行了。']]);
+    await page.clock.run(100);
+    assert.deepEqual(page.lines(), ['先装一下依赖。', NOTE]);
+    assert.ok(page.said().length >= 7 && page.said().length <= 9, page.said());
+    assert.deepEqual((await follow(page)).at(-1), ['装好以后打开页面就行了。']);
+});
+
+test('folding the chat while she reads a table out: the words after it have not been said yet', async (t) => {
+    const before = '三个价格我列出来了。';
+    const page = await start(t, { folded: false, face: false });
+    const rows = Array.from({ length: 10 }, (_, i) => `| 第${i}种水果 | ${i} 元一斤 |`).join('\n');
+    const raw = `${before}\n\n| 名字 | 价格 |\n|---|---|\n${rows}\n\n你挑一个吧，我都可以的。`;
+    page.write('t1', raw);
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    const table = page.w.appChatTextUtils.splitCaptionParts(raw).find((part) => part.block).spoken;
+    page.speak('t1', (before.length + table + 12) / 5);
+    await page.clock.run((before.length + table) * 200 - 2500);
+    page.fold(true);
+    await page.clock.run(1500);
+    assert.deepEqual(page.lines(), [before, NOTE]);
+    await page.clock.run(3500);
+    assert.ok(page.lines().join('').startsWith('你挑一个吧'), page.lines().join('/'));
 });

@@ -1059,7 +1059,7 @@
         "cardPreviewLabel": "[카드]",
         "copyCode": "복사",
         "codeCopied": "복사됨",
-        "headWordsInChat": "채팅에 적어 뒀어",
+        "writtenInChat": "채팅에 적어 뒀어",
         "ballBadgeWaitingCount": "답변 대기 {{count}}건",
         "ballBadgeFailedCount": "실행 오류 {{count}}건",
         "ballBadgeRunningCount": "사역마 {{count}}기 진행 중",
