@@ -471,7 +471,10 @@ class DuplexConnection:
         finally:
             self._end_receive()
             self._clear_playback()
-            tasks = [task for task in (pending, self._admission) if task is not None]
+            tasks = []
+            for task in (pending, self._admission):
+                if task is not None:
+                    tasks.append(task)
             self._admission = None
             for task in tasks:
                 task.cancel()
