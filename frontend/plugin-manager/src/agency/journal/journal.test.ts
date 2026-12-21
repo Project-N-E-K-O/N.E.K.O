@@ -409,6 +409,26 @@ describe('an open journal', () => {
     expect(written()).toEqual(['2', 'half a wo'])
   })
 
+  it('goes by the newer of the two, its first entry or its line in the table of contents, when it says whether a turn is over', async () => {
+    host([[1, 1, 9]])
+    const journal = openJournal('s')
+    await journal.load()
+    await journal.ensure('t1')
+    const late = (entry: string) => journal.add({ session: 's', entry, type: 'reply', turn: 't1', commission: 'c1', offset: 0, text: 'and on' })
+    const written = () => holdOf(journal, 't1').drafts.value.map((draft) => draft.id)
+    // Taken up again while nothing was heard: its first entry lies before the page at the end.
+    host([[1, 1, 12, null]])
+    await journal.load()
+    late('on')
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()).toEqual(['on'])
+    // Over, by an entry that is newer than the table of contents.
+    journal.put({ type: 'turn', id: 't1', cursor: 1, rev: 20, at: 1, turn: 't1', commission: 'c1', ended_at: 2, end: 'stopped' })
+    late('off')
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()).toEqual([])
+  })
+
   it('says where a piece in between was missed, and closes the hole when it is read', async () => {
     host([[1, 1, 2, null]])
     const journal = openJournal('s')

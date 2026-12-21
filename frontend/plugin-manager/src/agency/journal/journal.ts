@@ -177,9 +177,10 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     }
     for (const [id, list] of byTurn) {
       const mine = hold(id, true)
+      // Over, by the newer of the two that say so, nothing is written in it any more: this was on its way still.
       const head = mine.entries.value.find((each) => each.type === 'turn')
-      // Over, nothing is written in it any more: this was on its way still.
-      if (head ? head.ended_at !== null : mine.outline.value?.ended_at) continue
+      const told = mine.outline.value
+      if ((head && head.rev >= (told?.rev ?? 0) ? head : told)?.ended_at) continue
       const drafts = [...mine.drafts.value]
       for (const delta of list) {
         const at = drafts.map((draft) => draft.id).lastIndexOf(delta.entry)

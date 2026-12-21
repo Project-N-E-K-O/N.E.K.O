@@ -565,9 +565,32 @@ test('refused with a word, and it could not be stopped: both are said', async ({
   const said = page.locator('.session__draft.is-bad')
   await expect.poll(() => refused).toBe(1)
   await page.waitForTimeout(200)
-  await expect(said).toContainText(/补的那句没送到.{8,}/)
+  await expect(said).toContainText('补的那句没送到')
+  await expect(said).toContainText('喵能力服务没有回应')
   // Whole, however many lines that takes.
   expect(await said.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0)
+})
+
+test('to be stopped, the next thing in hand does not wait for the last one, which is still being stopped', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const held: string[] = []
+  // The host goes on putting away what the first one left behind.
+  await page.route('**/stop', (route) => { held.push(new URL(route.request().url()).pathname.split('/').slice(-2)[0]!) })
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  const { ask, commission } = structuredClone({ ask: row.ask, commission: row.commission })
+  const refuse = async () => {
+    await page.getByTestId('ask-more').click()
+    await page.locator('[data-answer="stop"]').click()
+    await expect(card(page)).toHaveCount(0)
+  }
+  await refuse()
+  await expect.poll(() => held).toEqual([commission.id])
+  Object.assign(row, { state: 'waiting_user', ask: { ...ask, id: 'q-next' }, commission: { ...commission, id: 'c-next' }, rev: mock.state.cursor += 1 })
+  mock.push('sessions', { sessions: [row] })
+  await expect(card(page)).toBeVisible()
+  await refuse()
+  await expect.poll(() => held).toEqual([commission.id, 'c-next'])
 })
 
 test('refused and to be stopped, it is stopped also where only the reply to the refusal got lost', async ({ page }) => {

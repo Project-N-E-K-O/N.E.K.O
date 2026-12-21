@@ -24,7 +24,7 @@
             </div>
             <!-- Kept while a question stands in its place: what was typed stays typed. -->
             <ComposerBox
-              v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="stopping"
+              v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="busy && stopping === commission"
               @send="(text, how) => store.say(session, text, how)" @stop="onStop" @typed="typedAt = Date.now()"
             />
           </div>
@@ -171,10 +171,11 @@ async function back(id: number) {
 }
 
 // -- stop, and call back ---------------------------------------------------------------------------
-const stopping = ref(false)
+/** The commission that is being stopped: the next one does not wait for it. */
+const stopping = ref('')
 async function stop(of: string = commission.value) {
-  if (!of || stopping.value) return
-  stopping.value = true
+  if (!of || stopping.value === of) return
+  stopping.value = of
   try {
     await stopCommission(of)
     if (!store.live) await store.loadSessions()
@@ -182,7 +183,7 @@ async function stop(of: string = commission.value) {
     // Behind what is said of the answer it came with.
     said.value = [said.value, describe(failure)].filter(Boolean).join(' ')
   } finally {
-    stopping.value = false
+    if (stopping.value === of) stopping.value = ''
   }
 }
 /** Pressed by itself. After an answer, what is said of that answer stays. */
