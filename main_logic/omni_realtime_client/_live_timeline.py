@@ -119,8 +119,11 @@ class SpeechTimeline:
         blocks the next caption while it could still own it: a shifted
         timestamp may move words into this recording, but not make them last
         longer than what was recorded. Quiet time bounds what the onset
-        detector can miss around a recording.
+        detector can miss around a recording. Duplex stamps captions with
+        their arrival, which can stretch, so its captions prove nothing here.
         """
+        if not self.shared_media_clock:
+            return False
         old = [item for item in prefix if item.source_generation != span.source_generation]
         if not old or (captured is not Ellipsis and captured != span.route
                        and all(captured != item.route for item in old)):
