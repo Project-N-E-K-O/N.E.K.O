@@ -901,13 +901,27 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             and not _terminals.input_blocked(_terminal)
         )
 
-    def _waiting_start_current(manager, operation):
-        return (
-            _waiting_socket_current(manager)
-            and manager._start_operation is operation and operation.valid
-            and not operation.finished.is_set()
-            and manager._starting_session_count > 0
+    async def _can_join_voice_start(manager, operation, request_id):
+        """Silence a departed requester, but settle a live one's request."""
+        if not _waiting_socket_current(manager):
+            return False
+        same_start = manager._start_operation is operation and operation.valid
+        if same_start and operation.native_audio_only is False:
+            if not operation.finished.is_set() and manager._starting_session_count > 0:
+                return True
+            # A successful start remains joinable. A renewal can replace its
+            # connection without changing the most recent start operation.
+            if manager.session is not None and manager.is_active:
+                record = manager._connection_record(manager.session)
+                if record is not None and record.operation is operation and not record.retired:
+                    return True
+
+        from main_logic.core.asr_pipeline import reject_duplicate_voice_start
+
+        await reject_duplicate_voice_start(
+            websocket, request_id, incompatible=same_start and operation.native_audio_only is True,
         )
+        return False
 
     async def _resume_voice_start(message, manager, operation, request_id):
         from main_logic.core.asr_pipeline import reject_duplicate_voice_start
@@ -919,14 +933,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             if _waiting_socket_current(manager):
                 await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
             return
-        if not _waiting_socket_current(manager):
-            return
-        if not _waiting_start_current(manager, operation) or operation.native_audio_only is not False:
-            await reject_duplicate_voice_start(
-                websocket, request_id, incompatible=operation.native_audio_only is True,
-            )
-            return
-        await _dispatch_start(message, manager, request_id, pending=operation)
+        if await _can_join_voice_start(manager, operation, request_id):
+            await _dispatch_start(message, manager, request_id, pending=operation)
 
     def _waiting_start_done(task):
         nonlocal waiting_start, waiting_request_id
@@ -1363,19 +1371,23 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             )
 
         async def dispatch(mode):
-            start = session_manager[lanlan_name].start_session(
-                websocket, message.get("new_session", False), mode,
-                user_initiated=True, request_id=request_id,
+            options = dict(
+                request_id=request_id,
                 handshake_override=request_handshake_override,
                 resource_optimization_override=request_optimization_override,
                 provider_preference_override=request_provider_preference_override,
             )
-            if pending is None:
-                _fire_task(start)
-            else:
-                # Enter deduplication in the tracked task itself. No detached
-                # start may wake up after this socket has cancelled its request.
-                await start
+            if pending is not None:
+                await current_mgr.session_start_guard_coordinator.acknowledge_duplicate(
+                    websocket, mode, inflight_operation=pending, deadline=pending.deadline,
+                    check_request=lambda: _can_join_voice_start(current_mgr, pending, request_id),
+                    **options,
+                )
+                return
+            _fire_task(session_manager[lanlan_name].start_session(
+                websocket, message.get("new_session", False), mode,
+                user_initiated=True, **options,
+            ))
 
         if input_type in _SESSION_INPUT_TYPES:
             # The owning route decides this start (re-asked if it is
@@ -1385,9 +1397,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 lanlan_name,
                 {"input_type": input_type, "request_id": request_id},
             )
-            if pending is not None and not _waiting_start_current(current_mgr, pending):
-                return
             if claim is RouteClaim.CLAIMED:
+                return
+            if pending is not None and not await _can_join_voice_start(current_mgr, pending, request_id):
                 return
             if session_id.get(lanlan_name) != this_session_id:
                 # A newer window took the session while the route
@@ -1432,7 +1444,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 if input_type == "audio":
                     logger.info("[%s] %s route active: starting ordinary realtime as STT provider for route voice", lanlan_name, external_route.kind)
                     _claim_voice_input_connection()
-                    if session_manager[lanlan_name]._starting_session_count == 0:
+                    if pending is None and session_manager[lanlan_name]._starting_session_count == 0:
                         session_manager[lanlan_name].reset_session_start_circuit()
                     # Announced through the registry, so a route that
                     # ends or is replaced before this task runs is not
@@ -1473,9 +1485,15 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     authorized = await ensure_voice_input_authorized(
                         str(this_session_id)
                     )
-                    if pending is not None and not _waiting_start_current(current_mgr, pending):
+                    if pending is not None and not await _can_join_voice_start(current_mgr, pending, request_id):
                         return
                     if not authorized:
+                        if pending is not None:
+                            from main_logic.core.asr_pipeline import reject_duplicate_voice_start
+
+                            await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
+                            if not _waiting_socket_current(current_mgr):
+                                return
                         await session_manager[lanlan_name].send_status(
                             json.dumps(
                                 {
@@ -1502,7 +1520,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             # its failure count as first again, preventing breakers from ever opening.
             # Let that running attempt handle itself; the new start_session exits early
             # under _starting_session_count > 0.
-            if session_manager[lanlan_name]._starting_session_count == 0:
+            if pending is None and session_manager[lanlan_name]._starting_session_count == 0:
                 session_manager[lanlan_name].reset_session_start_circuit()
             await dispatch(mode)
         else:
@@ -1819,9 +1837,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # choosing a client. No need to wait for the handshake or ASR.
                     operation = getattr(current_mgr, "_start_operation", None)
                     ready = getattr(operation, "voice_target_ready", None)
-                    if ready is not None and not ready.is_set():
-                        # Never wait for model selection in the socket reader:
-                        # the next frame can be a stop or a mute.
+                    if ready is not None and (
+                        not ready.is_set() or operation.native_audio_only is False
+                    ):
+                        # Pin the duplicate before route and mic admission, even
+                        # when selection already finished. Neither an await here
+                        # nor a late fresh start may outlive a stop on this socket.
                         waiting_request_id = request_id
                         waiting_start = _fire_task(
                             _resume_voice_start(message, current_mgr, operation, request_id)

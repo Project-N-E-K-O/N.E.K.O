@@ -26,7 +26,7 @@ import asyncio
 import json
 import time
 from datetime import datetime
-from typing import Any, Callable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 from main_logic import core as _core_facade
 from main_logic.provider_failure_signals import classify_provider_failure_text, extract_safety_violation_error_code
@@ -659,6 +659,115 @@ class SessionStartGuardCoordinator:
             self._host.check_start_operation()
             self._host.clear_failed_start_input_state()
 
+    async def acknowledge_duplicate(
+        self,
+        websocket: Any,
+        input_mode: str,
+        *,
+        inflight_operation: Any,
+        request_id: Any,
+        handshake_override: Any,
+        resource_optimization_override: Any,
+        provider_preference_override: Any,
+        deadline: float,
+        check_request: Callable[[], Awaitable[bool]] | None = None,
+    ) -> None:
+        """Reply for the pinned start, even if it settled during admission.
+
+        A duplicate can only join the original session. It must never launch a
+        replacement. A deferred socket request owns its cancellation and any
+        rejection of a retired connection, including after the routing await.
+        """
+        aio = self._host.get_asyncio_module()
+
+        def inflight_is_current() -> bool:
+            return inflight_operation is None or (
+                inflight_operation.valid
+                and self._host.get_start_operation() is inflight_operation
+            )
+
+        async def fail_deduped_request() -> None:
+            if request_id is not None:
+                await self._host.send_session_failed(
+                    input_mode,
+                    request_id=request_id,
+                    also_notify=websocket,
+                )
+
+        _lease_at_request = self._host.get_voice_lease_connection_id()
+        response_deadline = deadline - (0.25 if request_id is not None else 0)
+        loop = aio.get_running_loop()
+        lifecycle = self._host.get_stage2_lifecycle()
+        lifecycle_signal = lifecycle.lifecycle_changed if lifecycle is not None else None
+        if (
+            self._host.get_starting_session_count() > 0
+            and inflight_is_current()
+            and loop.time() < response_deadline
+        ):
+            try:
+                async with aio.timeout_at(response_deadline):
+                    while (
+                        self._host.get_starting_session_count() > 0
+                        and inflight_is_current()
+                    ):
+                        if lifecycle_signal is not None:
+                            gen = lifecycle_signal.generation
+                            if (
+                                self._host.get_starting_session_count() <= 0
+                                or not inflight_is_current()
+                            ):
+                                break
+                            await lifecycle_signal.wait_change(gen)
+                        else:
+                            await aio.sleep(0.05)
+            except TimeoutError:
+                pass  # Dedup polling wait timed out; proceed to verify state.
+        if check_request is not None and not await check_request():
+            return
+        if not inflight_is_current():
+            await fail_deduped_request()
+            return
+        if (
+            self._host.get_starting_session_count() == 0
+            and self._host.get_session()
+            and self._host.is_session_active()
+        ):
+            # The client may have been selected while this duplicate
+            # waited. Reject only its requester, never the active recorder.
+            if (
+                input_mode == "audio" and handshake_override is True
+                and getattr(self._host.get_session(), "_is_gemini_duplex", False) is True
+            ):
+                from .asr_pipeline import reject_duplicate_voice_start
+
+                await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
+                return
+            routed = await self._host.rerun_route_for_deduped_start(
+                input_mode,
+                lease_connection_id=_lease_at_request,
+                remaining_deadline_seconds=(
+                    deadline - aio.get_running_loop().time()
+                ),
+                handshake_override=handshake_override,
+                resource_optimization_override=resource_optimization_override,
+                provider_preference_override=provider_preference_override,
+            )
+            if check_request is not None and not await check_request():
+                return
+            if routed is False or not inflight_is_current():
+                await fail_deduped_request()
+                return
+            _lease_now = self._host.get_voice_lease_connection_id()
+            _lease_moved = bool(_lease_now) and _lease_now != _lease_at_request
+            await self._host.send_session_started(
+                input_mode,
+                request_id=request_id,
+                also_notify=websocket,
+                microphone_route_override="blocked" if _lease_moved else None,
+            )
+        else:
+            await fail_deduped_request()
+
     async def handle_inflight(
         self,
         websocket: Any,
@@ -689,95 +798,19 @@ class SessionStartGuardCoordinator:
         deadline = deadline or (
             aio.get_running_loop().time() + self._host.get_frontend_start_timeout_s()
         )
-        inflight_operation = self._host.get_start_operation()
-
-        def inflight_is_current() -> bool:
-            return inflight_operation is None or (
-                inflight_operation.valid
-                and self._host.get_start_operation() is inflight_operation
-            )
-
-        async def fail_deduped_request() -> None:
-            if request_id is not None:
-                await self._host.send_session_failed(
-                    input_mode,
-                    request_id=request_id,
-                    also_notify=websocket,
-                )
-
         if (self._host.get_starting_input_mode() or input_mode) == input_mode:
             logger.warning(
                 "⚠️ Session正在启动中，等 in-flight 启动落定后给本请求补发 session_started"
             )
-            _lease_at_request = self._host.get_voice_lease_connection_id()
-            response_deadline = deadline - (0.25 if request_id is not None else 0)
-            loop = aio.get_running_loop()
-            lifecycle = self._host.get_stage2_lifecycle()
-            lifecycle_signal = lifecycle.lifecycle_changed if lifecycle is not None else None
-            if (
-                self._host.get_starting_session_count() > 0
-                and inflight_is_current()
-                and loop.time() < response_deadline
-            ):
-                try:
-                    async with aio.timeout_at(response_deadline):
-                        while (
-                            self._host.get_starting_session_count() > 0
-                            and inflight_is_current()
-                        ):
-                            if lifecycle_signal is not None:
-                                gen = lifecycle_signal.generation
-                                if (
-                                    self._host.get_starting_session_count() <= 0
-                                    or not inflight_is_current()
-                                ):
-                                    break
-                                await lifecycle_signal.wait_change(gen)
-                            else:
-                                await aio.sleep(0.05)
-                except TimeoutError:
-                    pass  # Dedup polling wait timed out; proceed to verify state.
-            if not inflight_is_current():
-                await fail_deduped_request()
-                return True
-            if (
-                self._host.get_starting_session_count() == 0
-                and self._host.get_session()
-                and self._host.is_session_active()
-            ):
-                # The client may have been selected while this duplicate
-                # waited. Reject only its requester, never the active recorder.
-                if (
-                    input_mode == "audio" and handshake_override is True
-                    and getattr(self._host.get_session(), "_is_gemini_duplex", False) is True
-                ):
-                    from .asr_pipeline import reject_duplicate_voice_start
-
-                    await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
-                    return True
-                routed = await self._host.rerun_route_for_deduped_start(
-                    input_mode,
-                    lease_connection_id=_lease_at_request,
-                    remaining_deadline_seconds=(
-                        deadline - aio.get_running_loop().time()
-                    ),
-                    handshake_override=handshake_override,
-                    resource_optimization_override=resource_optimization_override,
-                    provider_preference_override=provider_preference_override,
-                )
-                if routed is False or not inflight_is_current():
-                    await fail_deduped_request()
-                    return True
-                _lease_now = self._host.get_voice_lease_connection_id()
-                _lease_moved = bool(_lease_now) and _lease_now != _lease_at_request
-                await self._host.send_session_started(
-                    input_mode,
-                    request_id=request_id,
-                    also_notify=websocket,
-                    microphone_route_override="blocked" if _lease_moved else None,
-                )
-            else:
-                await fail_deduped_request()
+            await self.acknowledge_duplicate(
+                websocket, input_mode,
+                inflight_operation=self._host.get_start_operation(),
+                request_id=request_id,
+                handshake_override=handshake_override,
+                resource_optimization_override=resource_optimization_override,
+                provider_preference_override=provider_preference_override,
+                deadline=deadline,
+            )
         elif user_initiated and _allow_cross_mode_restart:
             logger.warning(
                 "⚠️ Session正在启动中（跨模式），等 in-flight 落定后改起 %s 会话",
