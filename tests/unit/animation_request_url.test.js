@@ -86,13 +86,14 @@ test('MMD / VRM: workshop animation paths are escaped per segment', () => {
     assert.equal(vrmToRequestUrl('/workshop/123/Folder #1/a?.vrma'), '/workshop/123/Folder%20%231/a%3F.vrma');
 });
 
-function loadMMDPlayer(loadAsync, parse) {
+function loadMMDPlayer(loadAsync, parse, abort) {
     class FileLoader {
         setResponseType(type) {
             assert.equal(type, 'arraybuffer');
             return this;
         }
         loadAsync(url) { return loadAsync(url); }
+        abort() { abort(); }
     }
     const local = loadContext({ THREE: { FileLoader } });
     const MMDAnimation = vm.runInContext('MMDAnimation', local);
@@ -109,6 +110,18 @@ test('MMD player hands the escaped URL to FileLoader', async () => {
     });
     await assert.rejects(animation.loadAnimation('/user_mmd/animation/Dance #1.vmd'), /fixture stop/);
     assert.deepEqual(loaded, ['/user_mmd/animation/Dance%20%231.vmd']);
+});
+
+test('MMD player aborts the download and ignores bytes returned after cancellation', async () => {
+    const controller = new AbortController();
+    let aborted = false;
+    const animation = loadMMDPlayer(async () => {
+        controller.abort();
+        return new ArrayBuffer(3);
+    }, () => assert.fail('cancelled motion must not be parsed'), () => { aborted = true; });
+    const clip = await animation.loadAnimation('/idle.vmd', { signal: controller.signal });
+    assert.equal(aborted, true);
+    assert.equal(clip, null);
 });
 
 test('VRM player requests the escaped URL for .vrma and .vrma.gz', async () => {

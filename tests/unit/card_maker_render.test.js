@@ -227,14 +227,15 @@ test('reuses a valid layered snapshot and its measured bounds for every render',
     assert.deepEqual(calls[0].slice(1, 5), [5, 5, 50, 70]);
 });
 
-async function loadMMDPreview(mode, character) {
+async function loadMMDPreview(mode, character, overrides = {}) {
     const calls = [];
     const manager = {
         renderer: {},
         async loadModel() { calls.push('model'); },
-        async loadAnimation(path) {
+        async loadAnimation(path, options) {
             calls.push(path);
             if (path === '/missing.vmd') throw new Error('missing motion');
+            if (overrides.loadAnimation) return overrides.loadAnimation(path, options);
             return { name: path };
         },
         playAnimation(mode) { calls.push(`play:${mode}`); },
@@ -246,7 +247,10 @@ async function loadMMDPreview(mode, character) {
         window: { mmdManager: manager, mmdModuleLoaded: true },
         currentCharaName: 'test',
         isEmbedMode: mode === 'embed',
-        fetch: async () => ({ ok: true, json: async () => ({ '猫娘': { test: character } }) }),
+        fetch: overrides.fetch || (async () => ({ ok: true, json: async () => ({ '猫娘': { test: character } }) })),
+        AbortController,
+        setTimeout: overrides.setTimeout || setTimeout,
+        clearTimeout: overrides.clearTimeout || clearTimeout,
         waitForCondition() {},
         resizeModelRendererForCard() {},
         centerThreeCamera() { calls.push('center'); },
@@ -271,6 +275,32 @@ test('MMD card export plays the bundled idle when the selected motion is missing
 test('MMD embed keeps the first idle frame paused before measuring the model', async () => {
     const calls = await loadMMDPreview('embed', { mmd_idle_animation: '/idle.vmd' });
     assert.deepEqual(calls, ['model', '/idle.vmd', 'pause', 'frame']);
+});
+
+test('MMD preview stops waiting for stalled settings or motions and ignores late results', async () => {
+    for (const stage of ['settings', 'motion', 'fallback']) {
+        const character = { mmd_idle_animation: stage === 'fallback' ? '/missing.vmd' : '/idle.vmd' };
+        let finish, signal;
+        const stall = (url, options) => {
+            signal = options?.signal;
+            return new Promise(resolve => { finish = resolve; });
+        };
+        const calls = await loadMMDPreview('maker', character, {
+            // Expire the single deadline after all immediately available responses.
+            setTimeout: setImmediate,
+            clearTimeout: clearImmediate,
+            [stage === 'settings' ? 'fetch' : 'loadAnimation']: stall
+        });
+        assert.equal(signal.aborted, true);
+        const expected = ['model'];
+        if (stage === 'motion') expected.push('/idle.vmd');
+        if (stage === 'fallback') expected.push('/missing.vmd', '/static/mmd/animation/wait03.vmd');
+        expected.push('center');
+        assert.deepEqual(calls, expected);
+        finish({ ok: true, json: async () => ({ '猫娘': { test: character } }) });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(calls, expected);
+    }
 });
 
 test('does not clear a newer model context when an older save completes', async () => {

@@ -756,9 +756,27 @@
     }
 
     async function loadMMDIdleAnimation(mgr) {
+        // 角色配置、选定动作和备用动作共用一个期限，不能一直阻塞制卡和自动保存。
+        const controller = new AbortController();
+        let timer;
+        const deadline = new Promise(resolve => {
+            timer = setTimeout(() => {
+                controller.abort();
+                resolve();
+            }, 8000);
+        });
+        try {
+            await Promise.race([applyMMDIdleAnimation(mgr, controller.signal), deadline]);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    async function applyMMDIdleAnimation(mgr, signal) {
+        const model = mgr.currentModel;
         let idleAnimation = '';
         try {
-            const response = await fetch('/api/characters');
+            const response = await fetch('/api/characters', { signal });
             if (response.ok) {
                 const characters = await response.json();
                 const character = characters?.['猫娘']?.[currentCharaName];
@@ -767,16 +785,19 @@
                 idleAnimation = paths.find(path => typeof path === 'string' && path.trim()) || '';
             }
         } catch (error) {
+            if (signal.aborted) return;
             console.warn('[CardExport] 获取 MMD 待机姿势失败，使用内置姿势:', error);
         }
         const fallbackAnimation = '/static/mmd/animation/wait03.vmd';
         const candidates = [idleAnimation, fallbackAnimation]
             .filter((path, index, values) => path && values.indexOf(path) === index);
         for (const path of candidates) {
+            if (signal.aborted || mgr.currentModel !== model) return;
             try {
-                const clip = await mgr.loadAnimation(path, { immediate: true, fadeDuration: 0 });
-                if (!clip) return; // 加载已被新的请求取代
+                const clip = await mgr.loadAnimation(path, { immediate: true, fadeDuration: 0, signal });
+                if (!clip || signal.aborted || mgr.currentModel !== model) return;
             } catch (error) {
+                if (signal.aborted) return;
                 console.warn('[CardExport] MMD 待机姿势加载失败:', path, error);
                 continue;
             }
