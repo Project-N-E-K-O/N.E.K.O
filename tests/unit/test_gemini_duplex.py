@@ -81,6 +81,10 @@ def test_duplex_is_separate_from_minimal_free_and_custom(monkeypatch):
     assert _voice_model("gemini", "gemini-live-1") == "gemini-live-1"
     assert make_client("gemini-live-1", "gemini")._realtime_transport().kind == RealtimeTransportKind.GEMINI_LIVE
     assert make_client(MODEL, "free")._realtime_transport().kind == RealtimeTransportKind.WEBSOCKET
+    monkeypatch.delenv("NEKO_GEMINI_LIVE_DUPLEX")
+    assert _voice_model("gemini", "gemini-3.8-live") == "gemini-live-1"
+    monkeypatch.delenv("NEKO_GEMINI_LIVE_1")
+    assert _voice_model("gemini", "gemini-3.8-live") == "gemini-3.8-live"
 
 
 @pytest.mark.asyncio

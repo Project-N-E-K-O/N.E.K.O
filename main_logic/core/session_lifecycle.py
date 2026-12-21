@@ -718,6 +718,9 @@ class SessionOwnershipMixin:
             if registered_here:
                 record.callbacks.discard(task)
 
+    def cancel_waiting_replacement(self, operation: StartOperation) -> None:
+        SessionShutdownCoordinator.for_manager(self).cancel_waiting_replacement(operation)
+
     def request_end_session(
         self, by_server=False, *, expected_session=None, reset_starting_count=True,
         after_memory_settlement=None, memory_settlement_timeout=15.0,

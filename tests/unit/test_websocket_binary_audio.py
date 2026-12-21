@@ -4375,3 +4375,159 @@ async def test_duplex_handoff_preserves_original_until_ack_and_scopes_cleanup(mo
         operation.finished.set()
         socket.release.set()
         await asyncio.gather(endpoint, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplex", [True, False])
+async def test_delayed_start_keeps_control_frames_out_until_ack(monkeypatch, duplex):
+    from types import SimpleNamespace
+
+    from main_logic.core.session_records import StartOperation
+    from main_logic.core.session_start_guard import ManagerSessionStartGuardHost, SessionStartGuardCoordinator
+
+    manager = _ProtocolManager()
+    manager.websocket_lock = asyncio.Lock()
+    manager._voice_lease_connection_id = "original"
+    manager._starting_session_count = 1
+    manager._starting_input_mode = "audio"
+    manager._asr_route_mode = "native" if duplex else "blocked"
+    manager._read_asr_config = lambda: SimpleNamespace(slot_may_override=False)
+    manager.core_api_type = "gemini" if duplex else "qwen"
+    manager.is_active = True
+    manager.session = SimpleNamespace(_is_gemini_duplex=duplex)
+    manager.session_start_guard_coordinator = SessionStartGuardCoordinator(ManagerSessionStartGuardHost(manager))
+    manager._rerun_route_for_deduped_start = AsyncMock(return_value=True)
+    manager.send_session_started = AsyncMock()
+    manager.send_session_failed = AsyncMock()
+    op = manager._start_operation = StartOperation(
+        manager, 1, object(), "original", "audio", asyncio.get_running_loop().time() + 5, asyncio.current_task(),
+    )
+    op.select_voice_target(manager.session)
+    record = SimpleNamespace(operation=op, retired=False)
+    manager._connection_record = lambda _session: record
+    socket = _TwoPhaseWebSocket([
+        {"action": "start_session", "input_type": "audio", "request_id": "second",
+         "independent_asr_enabled": not duplex},
+    ], [_ENGAGED_LEASE_SYNC_MESSAGE, _PCM_MESSAGE, {"action": "ping"}])
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
+    first_wait, entering, proceed, closing = (asyncio.Event() for _ in range(4))
+    wait, send, receive = op.finished.wait, socket.send_text, socket.receive
+
+    async def wait_for_original():
+        first_wait.set()
+        await wait()
+
+    async def authorize(_connection):
+        entering.set()
+        await proceed.wait()
+        return not any(name == "control" for name, _ in manager.calls)
+
+    async def send_frame(raw):
+        if json.loads(raw)["type"] == "session_started":
+            entering.set()
+            await proceed.wait()
+        await send(raw)
+
+    async def next_frame():
+        if socket._delivered == 4:
+            await closing.wait()
+        return await receive()
+
+    monkeypatch.setattr(op.finished, "wait", wait_for_original)
+    manager._ensure_voice_input_session_authorized = authorize
+    socket.receive, socket.send_text = next_frame, send_frame
+    task = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    try:
+        async with asyncio.timeout(3):
+            await first_wait.wait()
+            manager._starting_session_count = 0
+            op.finished.set()
+            await entering.wait()
+            socket.release.set()
+            while not any(json.loads(raw)["type"] == "pong" for raw in socket.sent_text):
+                await asyncio.sleep(0)
+            assert not any(k in ("control", "stream_data") for k, _ in manager.calls)
+            if duplex:
+                assert manager._voice_lease_connection_id == "original"
+            proceed.set()
+            while not (manager.send_session_started.await_count or
+                       any(json.loads(raw)["type"] == "session_started" for raw in socket.sent_text)):
+                await asyncio.sleep(0)
+            manager.send_session_failed.assert_not_awaited()
+            assert not manager.statuses
+    finally:
+        op.finished.set()
+        proceed.set()
+        closing.set()
+        socket.release.set()
+        await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["memory", "retiring"])
+async def test_failed_voice_request_cancels_only_replacement_before_install(monkeypatch, phase):
+    from tests.unit.session_handoff_harness import ProviderClient, drain_manager, make_full_manager
+
+    manager, created, clients = await make_full_manager(monkeypatch)
+    manager._init_session_lifecycle_state()
+    old = manager.session = ProviderClient()
+    manager._register_connection(old)
+    manager.is_active = True
+    manager.input_mode = "text"
+    manager.send_session_failed = AsyncMock()
+    manager.cleanup = AsyncMock()
+    abandoned = manager._user_session_abandon_epoch
+    memory = asyncio.get_running_loop().create_future()
+    if phase == "memory":
+        manager._idle_memory_barriers.add(memory)
+    else:
+        await manager.lock.acquire()
+    socket = _TwoPhaseWebSocket([
+        {"action": "start_session", "request_id": "replacement", "input_type": "audio"},
+    ], [
+        {"action": "end_session", "failed_start_request_id": "replacement"},
+        {"action": "end_session", "failed_start_request_id": "replacement"},
+        {"action": "ping"},
+    ])
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
+    closing = asyncio.Event()
+    receive = socket.receive
+
+    async def next_frame():
+        if socket._delivered == 4:
+            await closing.wait()
+        return await receive()
+
+    socket.receive = next_frame
+    endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    op = None
+    try:
+        async with asyncio.timeout(3):
+            while manager._start_operation is None or (phase == "retiring" and not manager._session_retirements):
+                await asyncio.sleep(0)
+            op = manager._start_operation
+            assert op.previous_session is manager.session is old
+            socket.release.set()
+            while not any(json.loads(raw)["type"] == "pong" for raw in socket.sent_text):
+                await asyncio.sleep(0)
+            assert manager._user_session_abandon_epoch == abandoned + 1
+            assert not op.valid
+            await op.finished.wait()
+            assert manager._starting_session_count == 0
+            if phase == "memory":
+                assert manager.session is old and not manager._connection_record(old).retired
+                assert not memory.cancelled()
+            else:
+                assert len(manager._session_retirements) == 1
+            assert not clients and created.empty()
+    finally:
+        manager._idle_memory_barriers.discard(memory)
+        if not memory.done():
+            memory.set_result(None)
+        if phase == "retiring" and manager.lock.locked():
+            manager.lock.release()
+        socket.release.set()
+        closing.set()
+        await endpoint
+        await drain_manager(manager, clients, *([op.task] if op else []))
+    assert created.empty()

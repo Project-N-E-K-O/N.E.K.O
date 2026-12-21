@@ -7,7 +7,7 @@ $env:NEKO_GEMINI_LIVE_DUPLEX = '1'
 uv run python launcher.py
 ```
 
-- 在 Gemini 内置 `gemini-3.8-live` 预设中，Duplex 开关优先于 Minimal。也可直接指定 `gemini-live-duplex-1`。关闭开关并换回原型号重启，即恢复原线路。当前试用需要原生麦克风输入。启动预检发现独立语音识别已开启或识别槽位已配置时，会在连接 Google 前拒绝启动。如果预检通过后设置发生变化，激活时会再次检查。此时若发现冲突，麦克风仍不会放行，会话会被关闭。已经建立连接时，Google 可能已收到会话提示和工具声明，这次连接是否计费尚未实测。关闭独立识别并清空槽位，或切换到兼容线路后即可重试。
+- 在 Gemini 内置 `gemini-3.8-live` 预设中，Duplex 开关优先于 Minimal。也可直接指定 `gemini-live-duplex-1`。要恢复内置 `gemini-3.8-live`，请同时关闭 `NEKO_GEMINI_LIVE_DUPLEX` 和 `NEKO_GEMINI_LIVE_1`，手动选过型号的用户还需换回 `gemini-3.8-live`，然后重启。若只关闭 Duplex 而保留 Minimal 开关，内置预设会使用 `gemini-live-1`。当前试用需要原生麦克风输入。启动预检发现独立语音识别已开启或识别槽位已配置时，会在连接 Google 前拒绝启动。如果预检通过后设置发生变化，激活时会再次检查。此时若发现冲突，麦克风仍不会放行，会话会被关闭。已经建立连接时，Google 可能已收到会话提示和工具声明，这次连接是否计费尚未实测。关闭独立识别并清空槽位，或切换到兼容线路后即可重试。
 - 使用 [Google Live Interactions](https://aistudio.google.com/docs/live-api/live-interactions) 和 [Duplex 1](https://aistudio.google.com/docs/live-api/duplex) 的 `v1beta` 接口，`store=false`，思考档为 `low`。不额外启动 N.E.K.O. 的 GPT-Live 预判，不启用 Google 搜索、摄像头或屏幕视频。连接创建时一次性声明当前语音工具。重新连接同一 interaction 时不重放已发音频或重复执行相同编号的工具。
 - 两个窗口使用同一角色的 Duplex 语音时，后开的窗口先确认识别设置兼容，再等语音就绪。原窗口在交接前继续录音。后一个窗口在收到成功回执前取消或超时，不会结束原会话。如果收到回执后本机麦克风初始化失败，两边都会退出这次语音，需要手动重开。请同时更新前端和服务端，旧页面无法区分设备失败和等待超时。
 - 16 kHz PCM 输入，24 kHz PCM 输出。手动进入语音或声纹激活后，在麦克风没有新帧的间隔补全零音频。**静音仍占用连接并可能计费。** 回到声纹待机并结束当前响应后关闭连接，结束语音也会关闭。请用耳机或开启回声消除，避免扬声器回灌。

@@ -883,12 +883,14 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
     waiting_start = None
     waiting_request_id = None
+    waiting_handoff = False
     capture_handoff = None
 
     def _cancel_waiting_start():
-        nonlocal waiting_start, waiting_request_id
+        nonlocal waiting_start, waiting_request_id, waiting_handoff
         task, waiting_start = waiting_start, None
         waiting_request_id = None
+        waiting_handoff = False
         if task is not None and not task.done():
             task.cancel()
 
@@ -956,10 +958,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             await _dispatch_start(message, manager, request_id, pending=operation, deadline=deadline)
 
     def _waiting_start_done(task):
-        nonlocal waiting_start, waiting_request_id
+        nonlocal waiting_start, waiting_request_id, waiting_handoff
         voice_control_tasks.discard(task)
         if waiting_start is task:
             waiting_start = waiting_request_id = None
+            waiting_handoff = False
         if not task.cancelled() and task.exception() is not None:
             logger.warning("Deferred voice start stopped (%s)", type(task.exception()).__name__)
 
@@ -1770,12 +1773,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
             action = message.get("action")
 
-            # A frame from a waiting window must not sidestep the handoff.
-            # The original recorder continues to own its controls and audio.
+            # A legacy or blocked route can claim the lease before the
+            # authorization await. Keep fencing incoming controls through
+            # that await, without muting an already recording requester.
             pending_handoff = (
-                capture_handoff is None and waiting_start is not None and not waiting_start.done()
-                and not _owns_voice_connection()
-                and bool(getattr(session_manager[lanlan_name], "_voice_lease_connection_id", None))
+                waiting_handoff and capture_handoff is None
+                and waiting_start is not None and not waiting_start.done()
             )
             if waiting_start is not None and (
                 action in ("start_session", "pause_session")
@@ -1941,6 +1944,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         from main_logic.core._shared import FRONTEND_START_SESSION_TIMEOUT_SECONDS
 
                         waiting_request_id = request_id
+                        waiting_handoff = bool(
+                            getattr(current_mgr, "_voice_lease_connection_id", None)
+                            and not _owns_voice_connection()
+                        )
                         deadline = asyncio.get_running_loop().time() + FRONTEND_START_SESSION_TIMEOUT_SECONDS
                         waiting_start = _fire_task(
                             _resume_voice_start(message, current_mgr, operation, request_id, deadline)
@@ -2211,6 +2218,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         if operation.finished.is_set():
                             continue
                     else:
+                        if expected is getattr(operation, "previous_session", None) and not operation.finished.is_set():
+                            # The requester owns only the reservation. A plain
+                            # end here would retire the previous session too.
+                            manager.cancel_waiting_replacement(operation)
+                            continue
                         record = manager._connection_record(expected)
                         if record is None or record.operation is not operation or record.retired:
                             continue
