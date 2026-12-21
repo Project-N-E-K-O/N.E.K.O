@@ -9,7 +9,7 @@ import request from '@/utils/request'
 import type { ErrorDisplayRequestConfig } from '@/utils/request'
 import { API_BASE_URL } from '@/utils/constants'
 import type {
-  FullRef, JournalOutline, JournalPage, JournalText, KindListing, SessionList, StreamEvents,
+  FullRef, JournalChanges, JournalOutline, JournalPage, JournalText, KindListing, SessionList, StreamEvents,
 } from './types'
 
 const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
@@ -22,6 +22,7 @@ export const getSessions = (params: { archived?: boolean; before?: number } = {}
 export const getOutline = (session: string) => get<JournalOutline>(`${of(session)}/journal/outline`)
 export const getJournal = (session: string, before?: number, limit = 80) =>
   get<JournalPage>(`${of(session)}/journal`, before === undefined ? { limit } : { before, limit })
+export const getChanges = (session: string, since: number, limit = 200) => get<JournalChanges>(`${of(session)}/journal`, { since, limit })
 export const getWhole = (session: string, ref: FullRef, offset = 0) =>
   get<JournalText>(`${of(session)}/journal/content`, { commission: ref.commission, seq: ref.seq, field: ref.field, offset })
 export const markRead = (session: string, cursor: number) => post<{ success: boolean }>(`${of(session)}/read`, { cursor })

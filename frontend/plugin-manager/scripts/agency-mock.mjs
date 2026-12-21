@@ -264,8 +264,15 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         return json({ text, next: offset + 2000 < whole.length ? offset + 2000 : null, size: whole.length })
       }
       if (what === 'journal') {
-        const before = Number(url.searchParams.get('before') ?? Infinity)
         const limit = Number(url.searchParams.get('limit') ?? 80)
+        if (url.searchParams.has('since')) {
+          // By their changes, the oldest first. What one row changed is not torn apart.
+          const changed = entries.filter((each) => each.rev > Number(url.searchParams.get('since'))).sort((a, b) => a.rev - b.rev)
+          const last = changed[limit - 1]?.rev ?? Infinity
+          const page = changed.filter((each) => each.rev <= last)
+          return json({ entries: page, next: changed.length > page.length ? last : null })
+        }
+        const before = Number(url.searchParams.get('before') ?? Infinity)
         const older = entries.filter((each) => each.cursor < before).sort((a, b) => a.cursor - b.cursor)
         const page = older.slice(-limit)
         return json({ entries: page, before: older.length > page.length ? page[0].cursor : null })

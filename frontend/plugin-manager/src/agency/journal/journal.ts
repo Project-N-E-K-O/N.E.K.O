@@ -7,10 +7,10 @@
  */
 import { computed, ref, shallowReactive, shallowRef } from 'vue'
 import type { ComputedRef, Ref, ShallowRef } from 'vue'
-import { getJournal, getOutline } from './client'
+import { getChanges, getJournal, getOutline } from './client'
 import { turnView } from './turns'
 import type { Draft, TurnView } from './turns'
-import type { BriefEntry, DeltaEvent, JournalEntry, JournalOutline, JournalPage, TurnOutline } from './types'
+import type { BriefEntry, DeltaEvent, JournalChanges, JournalEntry, JournalOutline, JournalPage, TurnOutline } from './types'
 
 export interface TurnHold {
   id: string
@@ -40,10 +40,8 @@ export interface Journal {
   ready: Ref<boolean>
   /** Why it could not be read, while nothing of it is there. */
   failed: Ref<unknown>
-  /** Read the table of contents and what is at the end: at first, after something was missed, while nothing is pushed. Whether that worked. */
+  /** At first, read the table of contents and what is at the end; after something was missed, and while nothing is pushed, what changed since. Whether that worked. */
   load: () => Promise<boolean>
-  /** Something may have been missed, nobody knows what: nothing that was read before is taken for certain any more. */
-  missed: () => void
   ensure: (turn: string) => Promise<void>
   put: (entry: JournalEntry) => void
   add: (delta: DeltaEvent) => void
@@ -68,7 +66,8 @@ function lengthOf(entry: JournalEntry): number {
 /**
  * Answers and what is pushed come in any order. Nothing here keeps count of which was first: every entry and
  * every line of the table of contents says how new it is (`rev`), every piece of a text where it belongs
- * (`offset`), and there is one way in for each (`place`, `putOutline`, `flush`).
+ * (`offset`), and there is one way in for each (`place`, `putOutline`, `flush`). What was missed is not guessed
+ * at: the host is asked what changed since the newest that was read.
  *
  * `heard`: something was read, or the user's own words came in.
  */
@@ -144,19 +143,23 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     place(entry)
     if (entry.type === 'brief' && entry.from === 'user') heard()
   }
+  /** What is whole now stays on the screen from here on. */
+  function arrived() {
+    for (const each of holds.values()) if (each.loaded.value) each.drawn.value = true
+    heard()
+  }
   /** `before`: the page was read from there back; without, it is the one at the end. */
   function putPage(page: JournalPage, before?: number) {
     for (const entry of page.entries) place(entry)
-    cover(page.before === null ? 0 : page.entries[0]?.cursor ?? Number.MAX_SAFE_INTEGER, before === undefined ? page.entries[page.entries.length - 1]?.cursor ?? 0 : before - 1)
-    for (const each of holds.values()) if (each.loaded.value) each.drawn.value = true
-    heard()
+    cover(page.before === null ? 0 : page.entries[0]?.cursor ?? Number.MAX_SAFE_INTEGER, before === undefined ? newest(page.entries) : before - 1)
+    arrived()
   }
   function putOutline(answer: JournalOutline) {
     for (const each of answer.turns) {
       const mine = hold(each.turn)
-      if (mine.outline.value && mine.outline.value.rev >= each.rev) continue
-      mine.outline.value = each
+      // What could not be read is tried again.
       mine.failed.value = false
+      if (!mine.outline.value || mine.outline.value.rev < each.rev) mine.outline.value = each
     }
     for (const entry of answer.between) place(entry)
   }
@@ -200,21 +203,45 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     timer ??= setTimeout(flush, DRAW_MS)
   }
 
-  function missed() {
-    read.value = []
-    for (const each of holds.values()) {
-      each.checked.value = null
-      each.failed.value = false
-    }
+  /** Whatever changed up to this row is here, or lies where nothing was read yet. */
+  let known = 0
+  async function begin() {
+    const [outline, page] = await Promise.all([getOutline(session), getJournal(session)])
+    if (closed) return
+    known = newest(page.entries)
+    putOutline(outline)
+    putPage(page)
+    ready.value = true
   }
+  /** What changed since then: all of it, or nothing. The table of contents is read first, so that nothing it tells of is missing. */
+  async function follow() {
+    const outline = await getOutline(session)
+    const from = known
+    const changed: JournalEntry[] = []
+    for (let since: number | null = from; since !== null;) {
+      const more: JournalChanges = await getChanges(session, since)
+      if (closed) return
+      changed.push(...more.entries)
+      since = more.next !== null && more.next > since ? more.next : null
+    }
+    for (const entry of changed) place(entry)
+    cover(from + 1, newest(changed))
+    known = Math.max(known, newest(changed))
+    putOutline(outline)
+    arrived()
+  }
+  let first: Promise<void> | null = null
   async function load(): Promise<boolean> {
     try {
-      const [outline, page] = await Promise.all([getOutline(session), getJournal(session)])
-      if (closed) return true
-      putOutline(outline)
-      // What changed before this page is read when it comes near the screen.
-      putPage(page)
-      ready.value = true
+      if (first) {
+        // Still on its way, it may have been asked for before what was missed just now.
+        await first
+        await follow()
+      } else {
+        first = begin()
+        first.catch(() => { first = null })
+        await first
+      }
       failed.value = null
       return true
     } catch (failure) {
@@ -248,7 +275,7 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     if (!closed && !mine.failed.value && !mine.loaded.value) await ensure(turn)
   }
   return {
-    session, turns, ready, failed, load, missed, ensure, put, add,
+    session, turns, ready, failed, load, ensure, put, add,
     last: computed(() => [...holds.values()].reduce((most, each) => Math.max(most, each.outline.value?.rev ?? 0, newest(each.entries.value)), 0)),
     said: () => turns.value.flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user')),
     since: () => read.value[read.value.length - 1]?.from ?? 0,

@@ -164,10 +164,6 @@ export const useAgencyStore = defineStore('agency', () => {
       else void catchUp()
     }, POLL_MS)
   }
-  function missed() {
-    journal.value?.missed()
-    void catchUp()
-  }
   function connect() {
     line?.close()
     line = openStream(journal.value?.session ?? null, {
@@ -177,7 +173,7 @@ export const useAgencyStore = defineStore('agency', () => {
         live.value = true
         if (!lost) return
         lost = false
-        missed()
+        void catchUp()
       },
       lost: () => {
         // Every try that fails says so: asking for it instead has begun already.
@@ -189,7 +185,7 @@ export const useAgencyStore = defineStore('agency', () => {
           void catchUp()
         }, PATIENCE_MS)
       },
-      gap: missed,
+      gap: () => void catchUp(),
       sessions: (event) => {
         for (const row of event.sessions) putRow(row)
         if (!event.gone?.length) return

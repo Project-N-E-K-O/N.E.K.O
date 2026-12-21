@@ -393,6 +393,20 @@ describe('between two turns', () => {
   })
 })
 
+describe('a turn that could not be read again', () => {
+  it('says so also under what was read before, and only as long as something of it is missing', async () => {
+    const view = turnView('c-1/1', dsh.entries as unknown as JournalEntry[], [], null, true)
+    const again = vi.fn()
+    const hold = (loaded: boolean) => markRaw({ id: 'c-1/1', view: ref(view), entries: ref([]), failed: ref(true), loaded: ref(loaded) })
+    const { host, set } = show(TurnBlock, { hold: hold(false), row, latest: false, fresh: false, onAgain: again })
+    expect(host.querySelector('.reply')).not.toBeNull()
+    host.querySelector<HTMLElement>('.turn__failed button')!.click()
+    expect(again).toHaveBeenCalledTimes(1)
+    await set({ hold: hold(true) })
+    expect(host.querySelector('.turn__failed')).toBeNull()
+  })
+})
+
 describe('why one is stuck', () => {
   const entries = stuck.entries as unknown as JournalEntry[]
   const head = entries.filter((entry) => entry.type === 'turn').pop()!

@@ -7,13 +7,13 @@ import builtin from '../fixtures/journal-builtin.json'
 import dsh from '../fixtures/journal-dsh.json'
 import stream from '../fixtures/stream.json'
 import { changesOf, onlyChanged } from './changes'
-import { getJournal, getOutline } from './client'
+import { getChanges, getJournal, getOutline } from './client'
 import { languageOf, piecesOf } from './highlight'
 import { isBetween, openJournal } from './journal'
 import { countSteps, namedKinds, spanOf, turnView } from './turns'
-import type { DeltaEvent, EntryEvent, JournalEntry, ToolEntry, TurnOutline } from './types'
+import type { DeltaEvent, EntryEvent, JournalChanges, JournalEntry, JournalPage, ToolEntry, TurnOutline } from './types'
 
-vi.mock('./client', () => ({ getJournal: vi.fn(), getOutline: vi.fn() }))
+vi.mock('./client', () => ({ getChanges: vi.fn(), getJournal: vi.fn(), getOutline: vi.fn() }))
 const entriesOf = (file: { entries: unknown[] }) => structuredClone(file.entries) as JournalEntry[]
 const turnOf = (entries: JournalEntry[], commission: string) => {
   const head = entries.find((entry) => entry.type === 'turn' && entry.commission === commission)!
@@ -130,6 +130,16 @@ describe('an open journal', () => {
       const entries = older.slice(-4)
       return { entries: structuredClone(entries), before: older.length > entries.length ? entries[0]!.cursor : null }
     })
+    // Of all the pages there are, what is newer than the row that is asked about.
+    vi.mocked(getChanges).mockImplementation(async (session, since) => {
+      const entries: JournalEntry[] = []
+      for (let before: number | null | undefined; before !== null;) {
+        const page: JournalPage = await getJournal(session, before)
+        entries.push(...page.entries)
+        before = page.before !== null && page.before < (before ?? Infinity) ? page.before : null
+      }
+      return { entries: entries.filter((entry) => entry.rev > since).sort((a, b) => a.rev - b.rev), next: null }
+    })
   })
   afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
 
@@ -203,7 +213,7 @@ describe('an open journal', () => {
     expect(rowsOf(journal, 't1')).toEqual(range(1, 10))
   })
 
-  it('reads a turn again that went on while nothing was heard, also where it lies before the page at the end', async () => {
+  it('has what happened while nothing was heard, also where it lies before the page at the end', async () => {
     host([[1, 1, 3, null]])
     const journal = openJournal('s')
     await journal.load()
@@ -211,12 +221,11 @@ describe('an open journal', () => {
     host([[1, 1, 5], [2, 6, 14]])
     await journal.load()
     const first = holdOf(journal, 't1')
-    expect(first.loaded.value).toBe(false)
-    // What was read stays on the screen until the rest is there.
-    expect(first.view.value.loaded).toBe(true)
-    await journal.ensure('t1')
+    expect(first.loaded.value).toBe(true)
     expect(rowsOf(journal, 't1')).toEqual(range(1, 5))
     expect(first.view.value.end).toBe('done')
+    expect(rowsOf(journal, 't2')).toEqual(range(6, 14))
+    expect(holdOf(journal, 't2').loaded.value).toBe(true)
   })
 
   it('goes on from what it has: a long turn at work is not read over and over', async () => {
@@ -230,12 +239,13 @@ describe('an open journal', () => {
     // Its first entry says how it ended, and stands far up.
     host([[1, 1, 12]])
     await journal.load()
-    expect(holdOf(journal, 't1').loaded.value).toBe(false)
-    await journal.ensure('t1')
+    expect(holdOf(journal, 't1').loaded.value).toBe(true)
     expect(holdOf(journal, 't1').view.value.end).toBe('done')
+    // Each time from where the last answer ended.
+    expect(vi.mocked(getChanges).mock.calls.map(([, since]) => since)).toEqual([9, 11])
   })
 
-  it('does not count what is pushed as read: what was missed before it is seen to be missing', async () => {
+  it('does not count what is pushed as read: what was missed before it is asked for all the same', async () => {
     host([[1, 1, 3, null]])
     const journal = openJournal('s')
     await journal.load()
@@ -243,8 +253,7 @@ describe('an open journal', () => {
     const catching = journal.load()
     journal.put({ type: 'reply', id: 't1:13', cursor: 13, rev: 13, at: 1, turn: 't1', commission: 'c1', text: '13' })
     await catching
-    expect(holdOf(journal, 't1').loaded.value).toBe(false)
-    await journal.ensure('t1')
+    expect(getChanges).toHaveBeenLastCalledWith('s', 3)
     expect(rowsOf(journal, 't1')).toEqual(range(1, 13))
   })
 
@@ -300,6 +309,7 @@ describe('an open journal', () => {
     await journal.load()
     const older = journal.load()
     const newer = journal.load()
+    await vi.advanceTimersByTimeAsync(0)
     answers[1]!(told(10, { steps: 7 }))
     await newer
     answers[0]!(told(8, { steps: 5, end: null }))
@@ -307,7 +317,7 @@ describe('an open journal', () => {
     expect(holdOf(journal, 't1').outline.value).toMatchObject({ rev: 10, steps: 7, end: 'done' })
   })
 
-  it('reads a turn again where something changed in its midst, though it is no longer than before', async () => {
+  it('has what changed in the midst of a turn, though it is no longer than before', async () => {
     host([[1, 1, 9], [2, 11, 13]])
     const journal = openJournal('s')
     await journal.load()
@@ -319,8 +329,6 @@ describe('an open journal', () => {
     })
     vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 20 }, { ...outline(2, 11, 13), rev: 14 }], between: [] })
     await journal.load()
-    expect(holdOf(journal, 't1').loaded.value).toBe(false)
-    await journal.ensure('t1')
     expect(holdOf(journal, 't1').entries.value[4]).toMatchObject({ text: 'landed' })
     expect(holdOf(journal, 't1').loaded.value).toBe(true)
   })
@@ -448,27 +456,60 @@ describe('an open journal', () => {
     expect(written()).toMatch(/abcdefghijkl$/)
   })
 
-  it('reads a turn again after something was missed: one new entry says nothing of the others', async () => {
+  /** One that was there already, as it is after row `rev`. */
+  const changed = (cursor: number, rev: number, text = 'changed'): JournalEntry => ({ type: 'reply', id: `t1:${cursor}`, cursor, rev, at: 1, turn: 't1', commission: 'c1', text })
+  const textOf = (journal: ReturnType<typeof openJournal>, cursor: number) => holdOf(journal, 't1').entries.value.find((entry) => entry.cursor === cursor)
+
+  it('has everything that changed, not only the newest: on as many pages as that takes, or not at all', async () => {
     host([[1, 1, 9, null]])
     const journal = openJournal('s')
     await journal.load()
     await journal.ensure('t1')
-    const text = (cursor: number, words: string, rev: number): JournalEntry => ({ type: 'reply', id: `t1:${cursor}`, cursor, rev, at: 1, turn: 't1', commission: 'c1', text: words })
-    // Two of them changed meanwhile: the page at the end has the later one only.
-    const pages = vi.mocked(getJournal).getMockImplementation()!
-    vi.mocked(getJournal).mockImplementation(async (...asked) => {
-      const page = await pages(...asked)
-      return { ...page, entries: page.entries.map((entry) => (entry.cursor === 3 ? text(3, 'changed', 201) : entry.cursor === 9 ? text(9, 'changed as well', 202) : entry)) }
-    })
     vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 202, ended_at: null, end: null }], between: [] })
-    journal.missed()
-    await journal.load()
-    expect(holdOf(journal, 't1').loaded.value).toBe(false)
-    // What was there stays on the screen until then.
-    expect(holdOf(journal, 't1').view.value.loaded).toBe(true)
-    await journal.ensure('t1')
+    const page = (since: number): JournalChanges => (since < 201 ? { entries: [changed(3, 201)], next: 201 } : { entries: [changed(9, 202)], next: null })
+    vi.mocked(getChanges).mockReset().mockImplementationOnce(async (_session, since) => page(since)).mockRejectedValueOnce(new Error('busy'))
+    expect(await journal.load()).toBe(false)
+    expect(textOf(journal, 3)).toMatchObject({ text: '3' })
+    vi.mocked(getChanges).mockImplementation(async (_session, since) => page(since))
+    expect(await journal.load()).toBe(true)
+    expect(vi.mocked(getChanges).mock.calls.map(([, since]) => since)).toEqual([9, 201, 9, 201])
+    expect([textOf(journal, 3), textOf(journal, 9)]).toMatchObject([{ text: 'changed' }, { text: 'changed' }])
     expect(holdOf(journal, 't1').loaded.value).toBe(true)
-    expect(holdOf(journal, 't1').entries.value.find((entry) => entry.cursor === 3)).toMatchObject({ text: 'changed' })
+  })
+
+  it('is not taken back by a page that was on its way when something was missed', async () => {
+    host([[1, 1, 9, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    const slow = holdBack()
+    const reading = journal.ensure('t1')
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getChanges).mockResolvedValue({ entries: [changed(3, 201), changed(9, 202)], next: null })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 202, ended_at: null, end: null }], between: [] })
+    await journal.load()
+    for (let at = 0; at < 4; at += 1) {
+      slow[at]?.()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    await reading
+    expect(textOf(journal, 3)).toMatchObject({ text: 'changed' })
+    expect(rowsOf(journal, 't1')).toEqual(range(1, 9))
+    expect(holdOf(journal, 't1').loaded.value).toBe(true)
+  })
+
+  it('asks for what was missed while it was being read for the first time', async () => {
+    host([[1, 1, 3, null]])
+    const slow = holdBack()
+    const journal = openJournal('s')
+    const reading = journal.load()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.mocked(getChanges).mockResolvedValue({ entries: [changed(2, 8)], next: null })
+    const catching = journal.load()
+    slow[0]!()
+    expect(await reading).toBe(true)
+    expect(await catching).toBe(true)
+    expect(textOf(journal, 2)).toMatchObject({ text: 'changed' })
+    expect(getChanges).toHaveBeenCalledTimes(1)
   })
 
   it('is as far as the latest that anything in it says', async () => {

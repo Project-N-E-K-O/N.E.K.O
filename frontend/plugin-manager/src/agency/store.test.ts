@@ -5,13 +5,13 @@ import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from './fixtures/sessions.json'
 import { askEphemeralCommission, tellCommission } from '@/api/console'
-import { getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
+import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
 import type { StreamHandlers } from './journal/client'
 import type { BriefEntry, SessionList, SessionRow } from './journal/types'
 import { useAgencyStore } from './store'
 
 vi.mock('./journal/client', () => ({
-  getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(),
+  getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(), getChanges: vi.fn(),
   markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
 }))
 vi.mock('@/api/console', () => ({ tellCommission: vi.fn(async () => ({})), redirectCommission: vi.fn(async () => ({})), askEphemeralCommission: vi.fn(async () => ({})) }))
@@ -41,6 +41,7 @@ beforeEach(() => {
   vi.mocked(getSessions).mockResolvedValue(list(row('a'), row('b')))
   vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [] })
   vi.mocked(getJournal).mockResolvedValue({ entries: [brief(1, '早先的')], before: null })
+  vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null })
   store = useAgencyStore()
 })
 afterEach(() => { store.stop(); vi.useRealTimers(); vi.clearAllMocks() })
@@ -168,47 +169,51 @@ describe('the list', () => {
     const slow = later<SessionList>()
     vi.mocked(getSessions).mockReturnValueOnce(slow.answer)
     pushed.gap({})
-    vi.mocked(getJournal).mockRejectedValueOnce(new Error('busy'))
+    vi.mocked(getChanges).mockRejectedValueOnce(new Error('busy'))
     pushed.gap({})
     await settle()
     slow.give(list(row('a'), row('b')))
     await settle()
-    vi.mocked(getJournal).mockClear()
+    vi.mocked(getChanges).mockClear()
     await vi.advanceTimersByTimeAsync(3_100)
-    expect(getJournal).toHaveBeenCalledTimes(1)
+    expect(getChanges).toHaveBeenCalledTimes(1)
     // Read, once is enough.
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(getJournal).toHaveBeenCalledTimes(1)
+    expect(getChanges).toHaveBeenCalledTimes(1)
   })
 
-  it('takes nothing that was read for certain after something was missed, or the connection was lost', async () => {
+  it('asks what changed after something was missed, or the connection was lost for longer than a moment', async () => {
     store.show('a')
     await store.start()
-    const missed = vi.spyOn(store.journal!, 'missed')
     pushed.open()
     pushed.gap({})
-    expect(missed).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(getChanges).toHaveBeenCalledTimes(1)
     pushed.lost()
     await vi.advanceTimersByTimeAsync(1_000)
     // Back before long, what came meanwhile is sent again.
     pushed.open()
-    expect(missed).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(getChanges).toHaveBeenCalledTimes(1)
     pushed.lost()
     await vi.advanceTimersByTimeAsync(3_000)
+    vi.mocked(getChanges).mockClear()
     pushed.open()
-    expect(missed).toHaveBeenCalledTimes(2)
+    await settle()
+    expect(getChanges).toHaveBeenCalledTimes(1)
+    expect(getJournal).toHaveBeenCalledTimes(1)
   })
 
   it('asks again when what was missed could not be read', async () => {
     await store.start()
     store.show('a')
     await settle()
-    vi.mocked(getJournal).mockRejectedValueOnce(new Error('busy'))
+    vi.mocked(getChanges).mockRejectedValueOnce(new Error('busy'))
     pushed.gap({})
     await settle()
-    vi.mocked(getJournal).mockClear()
+    vi.mocked(getChanges).mockClear()
     await vi.advanceTimersByTimeAsync(3_100)
-    expect(getJournal).toHaveBeenCalledTimes(1)
+    expect(getChanges).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -220,7 +225,7 @@ describe('what the user said', () => {
     await settle()
   })
   it('is there once, also where nothing is pushed and the journal is asked for instead', async () => {
-    vi.mocked(getJournal).mockResolvedValue({ entries: [brief(1, '早先的'), brief(8, '排一下')], before: null })
+    vi.mocked(getChanges).mockResolvedValue({ entries: [brief(8, '排一下')], next: null })
     // `live` is false until the connection stands: what was said is asked for at once.
     await store.say('a', '排一下', 'start')
     await settle()
@@ -288,7 +293,7 @@ describe('what the user said', () => {
     pushed.open()
     vi.mocked(startCommission).mockRejectedValueOnce({ response: { status: 409 } })
     await store.say('a', '排一下', 'start')
-    vi.mocked(getJournal).mockResolvedValue({ entries: [brief(30, '别的')], before: 30 })
+    vi.mocked(getChanges).mockResolvedValue({ entries: [brief(30, '别的')], next: null })
     pushed.gap({})
     await settle()
     expect(store.sent.map((each) => each.state)).toEqual(['failed'])

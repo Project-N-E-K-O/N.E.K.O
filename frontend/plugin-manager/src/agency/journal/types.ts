@@ -244,6 +244,12 @@ export interface JournalPage {
   /** Passed as `before` for what is older; null at the beginning. */
   before: number | null
 }
+/** What has a newer row than the one asked about, whether it is new or was changed: the oldest change first. */
+export interface JournalChanges {
+  entries: JournalEntry[]
+  /** Passed as `since` for the rest; null where that is all. */
+  next: number | null
+}
 export interface JournalText {
   text: string
   /** Passed as `offset` for what follows; null at the end. */
