@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -390,6 +391,12 @@ async def _show(desk, key, detail=""):
         )
 
 
+def _cannot_reserve(desk, item, op):
+    # Ask a throwaway copy, so the rules stay those the click is held to later.
+    return (op in ("remind", "on-stuck")
+            and copy.copy(item).answer(desk, op)[0] in ("needFocus", "needNext", "dismissed"))
+
+
 def _commit(desk, item, command, ticket):
     """Only a protocol command, an accepted change or a reserved hint reaches here."""
     if not ticket.claim():
@@ -492,6 +499,9 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
     elif op in ("read", "hint", "next_step"):
         await _show(desk, *item.answer(desk, op))
     elif command.explicit or op == "stuck":
+        await commit()
+    elif _cannot_reserve(desk, item, op):
+        # Nothing to confirm. The refused commit changes nothing and says why.
         await commit()
     else:
         await propose(unavailable)
