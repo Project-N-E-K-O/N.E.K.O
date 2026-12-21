@@ -95,3 +95,52 @@ test('预设文案：男卡用 context 读 _male 那条', () => {
     // 预设自己的文案一条都不走普通的 translate
     assert.doesNotMatch(source, /[^.\w]translate\(\s*(`\$\{baseKey\}|`memory\.characterSelection\.\$\{presetId\}|key, fallback\))/);
 });
+
+/** 「选择风格」的点击处理，连同它等保存用的函数 */
+function styleButton({ connected = () => true } = {}) {
+    const slice = (from, to) => {
+        const start = FORM.indexOf(from);
+        const end = FORM.indexOf(to, start);
+        assert.ok(start > 0 && end > start, from);
+        return FORM.slice(start, end);
+    };
+    const log = [];
+    const button = new Element('button');
+    const context = vm.createContext({
+        name: 'Ren', isNew: false, setTimeout, Promise, Map, personalitySelectBtn: button,
+        form: { get isConnected() { return connected(); } },
+        window: { CharacterPersonalityOnboarding: { openFromSettings: async name => { log.push('open ' + name); } } },
+    });
+    vm.runInContext(slice('const _catgirlSaves = new Map();', '/** 重读这张卡在后端存着的内容 */')
+        + slice("personalitySelectBtn.addEventListener('click'", 'const personalityClearBtn')
+        + '\nthis.track = trackCatgirlSave;', context);
+    const click = () => { if (!button.disabled) return Promise.all(button.listeners.click.map(fn => fn())); };
+    return { log, button, click, track: context.track };
+}
+
+const later = (ms, fn) => new Promise(resolve => setTimeout(() => { fn(); resolve(); }, ms));
+
+test('改完性别马上点「选择风格」：等保存有了结果再打开，等的时候点不动', async () => {
+    const { log, button, click, track } = styleButton();
+    // 失焦的自动保存隔一拍才发出去；存的时候又排进来一次
+    setTimeout(() => track('Ren', later(20, () => {
+        log.push('saved gender');
+        track('Ren', later(10, () => log.push('saved again')));
+    })), 0);
+    const opening = click();
+    assert.equal(button.disabled, true);
+    assert.equal(click(), undefined);
+    await opening;
+    assert.deepEqual(log, ['saved gender', 'saved again', 'open Ren']);
+    assert.equal(button.disabled, false);
+});
+
+test('保存失败也打开；等的时候面板关了就不打开', async () => {
+    const failed = styleButton();
+    failed.track('Ren', Promise.reject(new Error('offline'))).catch(() => {});
+    await failed.click();
+    assert.deepEqual(failed.log, ['open Ren']);
+    const closed = styleButton({ connected: () => false });
+    await closed.click();
+    assert.deepEqual(closed.log, []);
+});

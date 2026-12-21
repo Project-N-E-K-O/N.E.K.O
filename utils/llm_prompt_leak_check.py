@@ -97,8 +97,9 @@ logger = get_module_logger(__name__)
 # in this codebase but are also not the bug shape we're chasing.
 _PLACEHOLDER_RE = re.compile(r"(?<!\{)\{[A-Za-z_][A-Za-z_0-9]*\}(?!\})")
 
-# A gender span that nothing resolved (``config.prompts._gender``).
-_GENDER_SPAN_RE = re.compile("\u27e6[^\u27e6\u27e7]*\\|[^\u27e6\u27e7]*\u27e7")
+# A gender span that nothing resolved (``config.prompts._gender``). One line only,
+# like the spans themselves, so it cannot take in whole paragraphs around it.
+_GENDER_SPAN_RE = re.compile("\u27e6[^\u27e6\u27e7\n]*\\|[^\u27e6\u27e7\n]*\u27e7")
 
 # Roles where a placeholder leak is plausible. Keep narrow on purpose — see the
 # module docstring.
@@ -162,19 +163,27 @@ def _report(leaks: list[str], where: str) -> None:
     ``where`` is a short tag identifying the call-site (e.g. ``"_params:
     model=gpt-4o-mini, msg[0]"``). Kept free-form since callers know best
     what context to surface.
+
+    A gender-span match may be something the user typed: every role is scanned,
+    and a system message carries memories too. The log therefore only counts
+    those; the text itself appears in the test-mode error alone.
     """
     if not leaks:
         return
     # Dedupe for the message body but preserve count for the summary so we
     # don't bury a 50-instance leak under a tidy "{master}".
     unique = sorted(set(leaks))
-    msg = (
-        f"LLM payload contains {len(leaks)} unresolved placeholder occurrence(s) "
-        f"({len(unique)} unique): {unique} at {where}"
-    )
     if _is_test_or_forced():
-        raise AssertionError(msg)
-    logger.warning(msg)
+        raise AssertionError(
+            f"LLM payload contains {len(leaks)} unresolved placeholder occurrence(s) "
+            f"({len(unique)} unique): {unique} at {where}"
+        )
+    spans = sum(1 for leak in leaks if _GENDER_SPAN_RE.fullmatch(leak))
+    named = [leak for leak in unique if not _GENDER_SPAN_RE.fullmatch(leak)]
+    logger.warning(
+        f"LLM payload contains {len(leaks) - spans} unresolved placeholder occurrence(s) {named} "
+        f"and {spans} unresolved gender span(s) at {where}"
+    )
 
 
 def check_messages_for_leaks(messages: Any, context: str = "") -> None:

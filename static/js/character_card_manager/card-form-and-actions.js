@@ -1123,6 +1123,15 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
             return;
         }
+        // 预设按卡上存着的性别给名字。刚改完性别就点过来时，那次保存可能还没发出去（失焦后隔一拍才发）
+        personalitySelectBtn.disabled = true;
+        try {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            await catgirlSavesSettled(name);
+        } finally {
+            personalitySelectBtn.disabled = false;
+        }
+        if (!form.isConnected) return;
         await window.CharacterPersonalityOnboarding.openFromSettings(name);
     });
 
@@ -2813,6 +2822,15 @@ function trackCatgirlSave(name, saving) {
     return saving;
 }
 
+/** 等这张卡排着的保存都有结果，等的时候又排进来的也一起等 */
+async function catgirlSavesSettled(name) {
+    let waited;
+    while (waited !== _catgirlSaves.get(name)) {
+        waited = _catgirlSaves.get(name);
+        await waited;
+    }
+}
+
 /** 重读这张卡在后端存着的内容 */
 async function loadStoredCatgirl(name) {
     try {
@@ -2844,11 +2862,7 @@ function reloadCatgirlForm(form, name, opened) {
     form._reloading = (async () => {
         let card = opened;
         if (_catgirlSaves.has(name)) {
-            let waited;
-            while (waited !== _catgirlSaves.get(name)) {
-                waited = _catgirlSaves.get(name);
-                await waited;
-            }
+            await catgirlSavesSettled(name);
             const stored = await loadStoredCatgirl(name);
             card = [stored, listedCatgirl(name)].find(isOpenedCard) || opened;
         }
