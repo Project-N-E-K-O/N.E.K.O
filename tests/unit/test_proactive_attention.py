@@ -723,3 +723,36 @@ async def test_session_change_expires_only_its_opening_and_unread_facts(reload_r
         assert peer_fact() == "peer"
     finally:
         await runtime.close_all([mgr, peer])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line, mode", [
+    ("陪我玩游戏吧", "game"), ("陪我看视频吧", "game"), ("一起工作吧", "work"),
+])
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_asking_for_company_does_not_silence_openings_for_good(pool, monkeypatch, line, mode, explicit):
+    """Nothing ends "play with me", and a real game already holds openings back."""
+    from main_logic.role_runtime import install_work
+
+    if not explicit:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    mgr = _manager()
+    owner = runtime.get_runtime(mgr)
+    install_work.install(owner)
+    try:
+        runtime.interrupt(mgr)
+        expression.begin(owner, line, "text")
+        desk = owner.component("work")
+        assert desk.mode == mode
+        opening = Opportunity.capture(mgr)
+        assert opening.current()
+        if mode == "game" and not explicit:
+            opening.admit_candidate()
+            desk.control("feedback", ("less", None, None))
+            with pytest.raises(DispatchSkipped):
+                Opportunity.capture(mgr).admit_candidate()
+        else:
+            with pytest.raises(DispatchSkipped):
+                opening.admit_candidate()
+    finally:
+        await owner.aclose()

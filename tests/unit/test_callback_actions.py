@@ -537,3 +537,48 @@ async def test_wrapped_writer_keeps_only_the_confirmed_delta(manager, monkeypatc
     assert "Second part." not in _saved_text(client)
     ack = update[DELIVERY_ACK_FUTURE_KEY]
     assert (ack.done() and ack.result()) is bool(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("change", ["next_line", "game", "work", "resting"])
+async def test_default_keeps_the_documented_wait_for_plugin_pushes(manager, monkeypatch, explicit, change):
+    """docs/plugins/push-message.md: only 90 busy seconds drop a push. Resting has no limit."""
+    from main_logic import proactive_delivery
+    from tests.fake_clock import patch_module_clock
+
+    if not explicit:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    now = 100.0
+    patch_module_clock(monkeypatch, proactive_delivery, monotonic=lambda: now)
+    manager.proactive_manager = ProactiveDeliveryManager(deliver=manager._deliver_proactive_batch)
+    push, alarm = _cue("plugin:feed"), _alarm()
+    manager.goodbye_silent = change == "resting"
+    if change in ("game", "work"):
+        runtime.get_runtime(manager).component("work").read()["mode"] = change
+    for cue in (push, alarm):
+        manager.submit_proactive_callback(cue)
+    if change == "next_line":
+        runtime.interrupt(manager)
+    if change == "resting":
+        now += 120
+        manager.goodbye_silent = False
+        waiting = manager.pending_agent_callbacks
+    else:
+        waiting = manager.proactive_manager.drain_pending()
+    kept = manager.filter_deliverable_callbacks(list(waiting))
+    assert kept == ([alarm] if explicit else [push, alarm])
+
+
+@pytest.mark.asyncio
+async def test_default_still_drops_a_plugin_push_after_ninety_busy_seconds(manager, monkeypatch):
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    manager.proactive_manager = queue = ProactiveDeliveryManager(deliver=manager._deliver_proactive_batch)
+    now = 100.0
+    queue._now = lambda: now
+    push = _cue("plugin:feed")
+    manager.submit_proactive_callback(push)
+    now += 91
+    queue._drop_stale()
+    assert not queue.drain_pending()
+    assert push[DELIVERY_ACK_FUTURE_KEY].result() is False

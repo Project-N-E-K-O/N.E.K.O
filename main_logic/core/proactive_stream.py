@@ -89,6 +89,11 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         from main_logic.role_runtime.actions import capture
 
         source = _callback_source(callback)
+        if source == "ambient" and callback.get("plugin_push") and not settings.full_enabled():
+            # Plugins were promised that a push waits while she is resting and
+            # survives the user's next line. By default the pacing queue alone
+            # decides, with the deadlines documented for ``push_message``.
+            return
         action = capture(
             self._host, "callback", source=source, scope="turn" if source == "ambient" else "role",
         )

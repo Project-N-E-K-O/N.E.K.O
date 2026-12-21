@@ -10,7 +10,7 @@ import pytest
 from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
 from main_logic.omni_realtime_client import OmniRealtimeClient, _gemini_support
 from main_logic.role_runtime.runtime import get_runtime
-from main_logic.tool_calling import ToolResult
+from main_logic.tool_calling import ToolDefinition, ToolResult
 from main_routers.game_router import runtime as game
 from tests.unit.game_route_test_helpers import gr_patch_all
 from tests.unit.test_realtime_tool_ownership import (
@@ -568,3 +568,87 @@ async def test_game_input_expires_ready_live_progress(monkeypatch):
         manager._post_to_task_system.assert_awaited_once()
     finally:
         await owner.aclose()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["raw", "proxy"])
+@pytest.mark.parametrize("mode, event, kept", [
+    (None, "late_transcript", True), ("0", "late_transcript", True), ("1", "late_transcript", False),
+    (None, "typed_in_game", False), (None, "session_replaced", False),
+])
+async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, event, kept):
+    """The words that asked for the plugin may be transcribed only while it runs."""
+    started, release = asyncio.Event(), asyncio.Event()
+    manager = _voice_query_manager(monkeypatch, started, release, mode)
+    manager._clear_tts_pipeline = AsyncMock()
+    manager.send_user_activity = AsyncMock()
+    observed = asyncio.Event()
+
+    async def accept(text, **kwargs):
+        result = await manager.handle_input_transcript(text, **kwargs)
+        observed.set()
+        return result
+
+    callbacks = dict(
+        get_host_turn_id=manager.read_current_speech_id, on_input_transcript_with_route=accept,
+        on_input_transcript=accept, on_new_message=manager.handle_new_message,
+        on_sid_rotate=manager.rotate_speech_id_for_response_done,
+    )
+    client = manager.session = _no_server_vad_client(**callbacks) if provider == "proxy" else OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt",
+        on_response_done=AsyncMock(), **callbacks,
+    )
+    runs = []
+
+    async def weather(_):
+        runs.append(1)
+        started.set()
+        await release.wait()
+        return {"weather": "SUNNY"}
+
+    manager.tool_registry.register(ToolDefinition(
+        name="weather", description="Fixture", handler=weather, metadata={"source": "plugin:fixture"},
+    ))
+    owner = get_runtime(manager)
+    client.on_tool_call = manager._make_tool_call_handler(client)
+    results = []
+    handle = client.on_tool_call
+
+    async def record(call):
+        results.append(await handle(call))
+        return results[-1]
+
+    client.on_tool_call = record
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    receive = asyncio.create_task(client.handle_messages())
+    try:
+        async with asyncio.timeout(4):
+            socket.feed({"type": "input_audio_buffer.speech_started", "item_id": "A"})
+            socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "A"})
+            socket.feed({"type": "response.created", "response": {"id": "r1"}})
+            socket.feed({**_raw_tool_event("c1", "r1"), "name": "weather", "arguments": "{}"})
+            await started.wait()
+            if event == "late_transcript":
+                socket.feed({
+                    "type": "conversation.item.input_audio_transcription.completed",
+                    "item_id": "A", "transcript": "what is the weather",
+                })
+                await observed.wait()
+            elif event == "typed_in_game":
+                await _game_message(monkeypatch, manager, {"data": "Let's focus on the match instead."})
+            else:
+                manager.session = object()
+            release.set()
+            while not results:
+                await asyncio.sleep(0)
+    finally:
+        release.set()
+        socket.finish()
+        await asyncio.wait_for(receive, 2)
+        if owner is not None:
+            await owner.aclose()
+    assert runs == [1]
+    expected = {"weather": "SUNNY"} if kept else {"error": "plugin_outcome_unknown", "retry": False}
+    assert results[0].output == expected

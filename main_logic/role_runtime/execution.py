@@ -27,8 +27,8 @@ _MESSENGER = Partition("messenger", priority=40, ttl=35, max_bytes=8192)
 tool_action: ContextVar[tuple[actions.Ticket, str | None] | None] = ContextVar("tool_action", default=None)
 
 
-def capture_tool_action(manager, call, capability):
-    ticket = actions.capture(manager, capability)
+def capture_tool_action(manager, call, capability, *, scope="turn"):
+    ticket = actions.capture(manager, capability, scope=scope)
     call_id = call.call_id
     # Offline clients synthesize call_0, call_1, ... afresh in every round.
     # Those positions cannot distinguish two real actions in the same turn.

@@ -23,8 +23,13 @@ def unavailable(call, *, attempted=False):
     )
 
 
-def capture(manager, session, call):
-    """Keep the current plugin and dialogue through the existing wait bubble."""
+def capture(manager, session, call, *, native=False):
+    """Keep the current plugin and dialogue through the existing wait bubble.
+
+    A ``native`` voice client cancels its own tools on a new utterance, and the
+    transcript of the utterance being answered can arrive while its tool runs.
+    Only input that bypasses that client supersedes such a call.
+    """
     tool = manager.tool_registry.get(call.name)
     if tool is None or not str((tool.metadata or {}).get("source", "")).startswith("plugin:"):
         return None
@@ -33,7 +38,9 @@ def capture(manager, session, call):
         return unavailable(call)
 
     try:
-        ticket, key = capture_tool_action(manager, call, f"plugin:{call.name}")
+        ticket, key = capture_tool_action(
+            manager, call, f"plugin:{call.name}", scope="session" if native else "turn",
+        )
         host = ticket.owner
     except Exception:
         return decline
@@ -41,10 +48,12 @@ def capture(manager, session, call):
         # Only a live legacy ticket may bypass role dispatch.
         return None if ticket.current() else decline
     parent = host.root
+    direct_input = host.direct_input_revision
 
     def current():
         return (
             ticket.current()
+            and host.direct_input_revision == direct_input
             and host.root is parent and getattr(manager, "session", None) is session
             and manager.tool_registry.get(call.name) is tool
         )
