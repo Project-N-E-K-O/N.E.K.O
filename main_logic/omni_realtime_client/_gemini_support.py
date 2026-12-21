@@ -997,13 +997,16 @@ class _GeminiMixin:
             # ``on_tool_call`` and return all results together via ``send_tool_response``
             # (Gemini Live expects a batch response, rather than individual responses).
             session = provider_session if provider_session is not None else self._gemini_session
+            # A local interruption can advance the tool scope while this
+            # reply still owns its terminal. Only a replacement connection
+            # or an actual successor reply supersedes the frame itself.
+            event_epoch = self._current_turn_epoch
+
             def event_owner_is_current() -> bool:
-                return bool(
-                    provider_session is None
-                    or (
-                        session is self._gemini_session
-                        and connection_generation == self._connection_generation
-                    )
+                return (
+                    self._current_turn_epoch == event_epoch
+                    and connection_generation == self._connection_generation
+                    and (provider_session is None or session is self._gemini_session)
                 )
 
             def settle_event_outcome(error_msg=None) -> None:
@@ -1089,14 +1092,13 @@ class _GeminiMixin:
                 or getattr(server_content, 'output_transcription', None)
             )
             starts_reply = has_ai_content and self._gemini_starts_reply()
+            if starts_reply:
+                # Discard stale cancellation before either tools or external
+                # ASR can attribute this reply's interruption to an old tail.
+                self._consume_cancelled_terminal()
             retire_tools = self._gemini_interrupt_retires_tools(
                 starts_reply=starts_reply, collector=collector,
                 interrupted=was_interrupted, complete=complete,
-            )
-            # A recognized successor invalidates old cancellation debt even
-            # when its first content and terminal arrive in a single frame.
-            _owed_to_cancelled = (
-                (was_interrupted or complete) and not starts_reply and self._consume_cancelled_terminal()
             )
             if (
                 (vad_signal_type is not None and str(getattr(vad_signal_type, 'value', vad_signal_type)).endswith("_SOS"))
@@ -1118,28 +1120,12 @@ class _GeminiMixin:
 
                 # Warning: detect turn start whichever arrives first, model_turn or output_transcription.
                 if has_ai_content and not self._is_responding:
-                    # The epoch bump below has no reader on this path today: a
-                    # Gemini client never enqueues through the arbiter (every
-                    # entry point takes an ``_is_gemini`` branch first), so
-                    # ``_on_arbiter_stuck_release`` — the epoch's only consumer
-                    # — cannot fire here. Maintained anyway because the
-                    # invariant is "every turn start advances the epoch", not
-                    # "every turn start something currently reads": once a turn
-                    # start stops advancing it, a release that DOES run cannot
-                    # tell that turn from its successor. The host-turn sample
-                    # (#2612) is maintained here for the same reason and is
-                    # equally unread today — this path ends its turn by calling
-                    # ``on_response_done`` directly rather than through
-                    # ``_notify_turn_finished``, which is where the comparison
-                    # lives. Tracked with the rest of that divergence.
-                    #
-                    # Kept above the assignment, not between it and the bump:
-                    # ``test_every_turn_start_advances_the_epoch`` discovers
-                    # turn starts by proximity, so a comment wedged in there
-                    # reads as a missing bump.
+                    # Even a continuation owns its callbacks. Only a confirmed
+                    # start may claim a new voice-handoff input marker.
                     self._is_responding = True
                     self._turn_epoch += 1
                     self._current_turn_epoch = self._turn_epoch
+                    event_epoch = self._current_turn_epoch
                     self._current_turn_host_id = self._read_host_turn_id()
                     if starts_reply:
                         # Only a recognized new response may claim this input.
@@ -1150,13 +1136,6 @@ class _GeminiMixin:
                             self, "_voice_handoff_input_sequence", 0,
                         )
                         self._voice_handoff_response_input_sequence = handoff_input_sequence
-                        # Keep cancellation debt through ambiguous old tails:
-                        # settling a successor's token early would admit proactive
-                        # speech during its answer. A confirmed start clears it.
-                        self._gemini_cancelled_terminal_pending = False
-                        self._gemini_cancelled_terminal_deadline = None
-                        self._gemini_cancelled_terminal_awaiting_delivery = False
-                        self._gemini_cancelled_terminal_id = None
                         self._interrupted = False
                         # Send accumulated user input before the AI starts responding.
                         if self._gemini_user_transcript and (
@@ -1233,6 +1212,11 @@ class _GeminiMixin:
                                     await self.on_audio_delta(part.inline_data.data)
                                     if not event_owner_is_current():
                                         return
+
+                # The output callbacks may have interrupted this very reply.
+                # Their ownership checks exclude a successor's cancellation.
+                # A combined interrupted/complete frame spends one record.
+                _owed_to_cancelled = (was_interrupted or complete) and self._consume_cancelled_terminal()
 
                 # Warning: deliberately do **not** trigger on_audio_done here (issue #1566's audio-completion signal;
                 # see _transport.py's response.audio.done branch). Gemini (native +

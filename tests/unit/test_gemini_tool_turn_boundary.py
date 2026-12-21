@@ -34,7 +34,7 @@ async def gemini(monkeypatch):
         if activity:
             event.voice_activity = SimpleNamespace(voice_activity_type=activity)
         if content:
-            event.server_content = SimpleNamespace(model_turn=None, **content)
+            event.server_content = SimpleNamespace(**{"model_turn": None, **content})
         await client._process_gemini_response(event, provider_session=session, connection_generation=generation)
 
     return client, session, receive
@@ -277,3 +277,85 @@ async def test_gemini_confirmed_new_content_settles_same_frame_interruption(gemi
     assert not client.is_active_response()
     closed.assert_called_once()
     assert closed.call_args.kwargs["payload"]["close_reason"] == "interrupted"
+
+
+@pytest.mark.parametrize("callback", ["on_new_message", "on_text_delta", "on_audio_delta"])
+@pytest.mark.parametrize("bare_completion", [False, True])
+async def test_gemini_terminal_releases_local_cancel_during_output(gemini, callback, bare_completion):
+    client, session, receive = gemini
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(*_):
+        entered.set()
+        await release.wait()
+
+    setattr(client, callback, hold)
+    content = {"output_transcription": SimpleNamespace(text="Finishing")}
+    if callback == "on_audio_delta":
+        content = {"model_turn": SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"pcm"))])}
+    ending = asyncio.create_task(receive(**content, turn_complete=True))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await client.prepare_external_voice_turn(turn_id="next")
+        assert client._gemini_cancelled_terminal_pending
+    finally:
+        release.set()
+        await ending
+
+    await client.submit_external_voice_turn("Next question", turn_id="next")
+    assert client._gemini_external_outcome_token is not None
+    if bare_completion:
+        await receive(turn_complete=True)
+    else:
+        await receive(output_transcription=SimpleNamespace(text="Reply"), turn_complete=True)
+    assert session.client_contents == [True]
+    assert not client.is_active_response()
+
+
+@pytest.mark.parametrize("complete", [False, True])
+async def test_gemini_confirmed_tool_reply_drops_debt_from_cancelled_tail(gemini, complete):
+    client, session, receive = gemini
+    client.on_text_delta = AsyncMock()
+    await receive(output_transcription=SimpleNamespace(text="Answered"), turn_complete=True)
+    await receive(output_transcription=SimpleNamespace(text="tail"))
+    assert client._is_responding and client._gemini_reply_scope is None
+    client.note_user_turn_started()
+    await client.handle_interruption()
+    assert client._gemini_cancelled_terminal_pending
+    client._ai_recent_activity_time = 0
+    async with _pending_lookup(client, receive, "next"):
+        await receive(
+            output_transcription=SimpleNamespace(text="New answer"),
+            interrupted=True, turn_complete=complete,
+        )
+    assert not client._gemini_cancelled_terminal_pending
+    assert not session.tool_responses
+
+
+async def test_gemini_terminal_callback_cannot_consume_successor_cancellation(gemini):
+    client, _, receive = gemini
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(*_):
+        entered.set()
+        await release.wait()
+
+    client.on_text_delta = hold
+    ending = asyncio.create_task(receive(output_transcription=SimpleNamespace(text="First"), turn_complete=True))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await client.prepare_external_voice_turn(turn_id="next")
+        await client.submit_external_voice_turn("Next question", turn_id="next")
+        client.on_text_delta = AsyncMock()
+        client._ai_recent_activity_time = 0
+        await receive(output_transcription=SimpleNamespace(text="Successor"))
+        assert not client._gemini_cancelled_terminal_pending
+        await client.handle_interruption()
+        successor = client._gemini_cancelled_terminal_id
+        assert successor is not None
+    finally:
+        release.set()
+        await ending
+
+    assert client._gemini_cancelled_terminal_id is successor
+    assert client._gemini_cancelled_terminal_pending
