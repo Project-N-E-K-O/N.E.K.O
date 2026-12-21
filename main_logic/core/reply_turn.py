@@ -37,7 +37,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
 
     __slots__ = (
         "open_reply", "wrap_up_owed", "setup_depth", "continuations",
-        "_text_arrivals", "_submitted_text", "_text_speech", "response_done_rotation",
+        "_text_arrivals", "_submitted_text", "_text_speech", "response_done_rotation", "_caption_waits",
     )
     _slot = "_reply_turn"
 
@@ -51,6 +51,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         self.continuations: dict[str, str] = {}
         self._text_arrivals = 0
         self._submitted_text = 0
+        self._caption_waits: dict[asyncio.Future, tuple[object, int | None]] = {}
         self._text_speech: tuple[int, str] | None = None
         self.response_done_rotation: tuple[str | None, str] | None = None
 
@@ -63,11 +64,48 @@ class ReplyTurnCoordinator(SessionCollaborator):
         """A later text, game launch or voice takeover supersedes pending input."""
         return order <= self._submitted_text
 
+    async def wait_for_photos(self, session, order, uploads) -> bool:
+        """Stop waiting on takeover without cancelling a shared image upload."""
+        # Closing can precede the first scheduling of the caption task.
+        record = next((r for r in getattr(self._host, "_connection_records", ()) if r.session is session), None)
+        if record is not None and record.retired:
+            return False
+        remaining = set(uploads)
+        if not remaining:
+            return True
+        ready = asyncio.get_running_loop().create_future()
+
+        def finished(task):
+            remaining.discard(task)
+            if not remaining and not ready.done():
+                ready.set_result(True)
+
+        self._caption_waits[ready] = session, order
+        try:
+            for task in remaining:
+                task.add_done_callback(finished)
+            return await ready and (record is None or not record.retired)
+        finally:
+            del self._caption_waits[ready]
+            for task in remaining:
+                task.remove_done_callback(finished)
+
+    def retire_waiting_captions(self, *, closing=None) -> None:
+        for ready, (session, order) in self._caption_waits.items():
+            if not ready.done() and (
+                session is closing or (order is not None and self.text_superseded(order))
+            ):
+                ready.set_result(False)
+
+    def _commit_input(self, order: int) -> None:
+        self._submitted_text = order
+        self.retire_waiting_captions()
+
     def commit_mini_game(self, order: int) -> bool:
         """A command takes its place in input order only once it can launch."""
         if self.text_superseded(order):
             return False
-        self._submitted_text = order
+        self._commit_input(order)
         return True
 
     def note_text_speech(self, order: int, speech_id: str) -> None:
@@ -136,7 +174,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         return host._begin_reply_turn(speech_id=speech_id, request_id=request_id)
 
     def note_text_submission(self, order: int, reply_turn: _ReplyTurn) -> Callable[[], None]:
-        self._submitted_text = order
+        self._commit_input(order)
         host = self._host
         # Keep the later request reserved while its preparation is suspended.
         # On its own submission it reclaims both fields, even if an earlier
@@ -156,7 +194,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         # A voice takeover commits immediately. Give it a distinct order so a
         # subsequent text claim cannot revive even the last submitted text.
         # Buffered inputs get their order only when dispatched from the FIFO.
-        self._submitted_text = self.next_text_input()
+        self._commit_input(self.next_text_input())
         host = self._host
         pending = getattr(host, "_open_reply_turn", None)
         if pending is not None and pending.request_id and (

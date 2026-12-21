@@ -761,11 +761,18 @@ class StreamingMixin:
         if caption and source_socket is not None:
             message = {**message, _TEXT_SOURCE_SOCKET: source_socket}
         if self.session is session and pending:
-            if caption and not self._is_sticker_stream_message(message):
-                order = ReplyTurnCoordinator.for_manager(self).next_text_input()
-                message = {**message, _RESERVED_TEXT_ORDER: order}
-            # Cancelling a waiter must not cancel a photo another text can consume.
-            await asyncio.wait(pending)
+            if caption:
+                coordinator = ReplyTurnCoordinator.for_manager(self)
+                order = None
+                if not self._is_sticker_stream_message(message):
+                    order = coordinator.next_text_input()
+                    message = {**message, _RESERVED_TEXT_ORDER: order}
+                if not await coordinator.wait_for_photos(session, order, pending):
+                    await self._abandon_photo_caption(message, session=session)
+                    return
+            else:
+                # Preserve upload order without propagating cancellation.
+                await asyncio.wait(pending)
         if self.session is session:
             await self.stream_data(message)
         elif caption:

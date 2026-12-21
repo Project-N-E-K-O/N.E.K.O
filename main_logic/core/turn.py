@@ -2455,9 +2455,9 @@ class TurnMixin:
             await abandon()
             return
         await self._emit_agent_callback_turn_end(request_id)
-        # Sealing can yield to a newer command. Do not abandon a sealed
-        # request again, or let it reopen an older game on top of the new one.
-        if not coordinator.commit_mini_game(order):
+        # Sealing can yield to another command or to the first voice packet
+        # of a new turn. A sealed request needs no second end or abandonment.
+        if not speech_current(speech_id) or not coordinator.commit_mini_game(order):
             return
         await self._push_mini_game_magic_command_launch(game_type)
         logger.info(

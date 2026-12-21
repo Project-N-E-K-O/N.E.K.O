@@ -40,7 +40,68 @@ async def test_partial_dequeue_restores_order_after_failure(monkeypatch, stage):
     assert pending == [reserved, attachment, "new"]
 
 
-async def test_cancelled_fit_skips_consumed_reservations_and_keeps_new_images(monkeypatch):
+@pytest.mark.parametrize(("second", "reenter"), [("text", False), ("asr", False), ("asr", True)])
+@pytest.mark.parametrize("first_failure", ["A", "B"])
+async def test_overlapping_rollbacks_keep_the_original_attachment_order(first_failure, second, reenter):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+
+    client = _client()
+    client.script = [[_text("ok"), _text("", "stop")]]
+    original, reserved, later = (_png_b64(size, size) for size in (16, 24, 32))
+    await client.stream_image(original)
+    await client.stream_image(reserved)
+    switching = asyncio.Queue()
+
+    async def fail_switch(*args, **kwargs):
+        release = asyncio.Event()
+        switching.put_nowait(release)
+        await release.wait()
+        raise RuntimeError("switch failed")
+
+    async def submit(turn):
+        with pytest.raises(RuntimeError, match="switch failed"):
+            await turn
+
+    client.vision_model = "vision"
+    client.switch_model = fail_switch
+    pending = client._pending_images
+    expected = [original, reserved, later]
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        a = tasks.create_task(submit(client.stream_text("A", reserved_image_ids=frozenset({id(reserved)}))))
+        release_a = await switching.get()
+        assert pending == [reserved]
+        turn = (client.stream_text("B") if second == "text" else
+                client.submit_multimodal_turn("B", _png_b64(40, 40), turn_id="asr"))
+        b = tasks.create_task(submit(turn))
+        release_b = await switching.get()
+        assert not pending
+        client.vision_model = None
+        if first_failure == "B":
+            a, b = b, a
+            release_a, release_b = release_b, release_a
+        release_a.set()
+        await a
+        if reenter:
+            # A successful third turn owns the image already returned to the queue.
+            consumed = expected.pop(0 if first_failure == "A" else 1)
+            await client.stream_text("C")
+            assert [_decode(img).width for img in _attached_b64(client.requests)] == [_decode(consumed).width]
+        await client.stream_image(later)
+        release_b.set()
+        await b
+
+    assert client._pending_images is pending
+    assert pending == expected
+    await client.stream_text("retry")
+    sent = _attached_b64(client.requests[-1:])
+    assert [_decode(img).width for img in sent] == [_decode(img).width for img in expected]
+    await client.stream_text("next")
+    assert client.requests[-1][-1].content == "next" and not pending
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+async def test_cancelled_fit_skips_consumed_reservations_and_keeps_new_images(monkeypatch, reuse):
     client, _ = _make_client()
     first, second, third = (bytearray(b"same image").decode() for _ in range(3))
     pending = client._pending_images
@@ -59,14 +120,15 @@ async def test_cancelled_fit_skips_consumed_reservations_and_keeps_new_images(mo
         await asyncio.wait_for(fitting.wait(), timeout=2)
         removed = pending.pop(1)
         assert removed is second
-        pending.append("new")
+        latest = removed if reuse else "new"
+        await client.stream_image(latest)
     finally:
         turn.cancel()
         with pytest.raises(asyncio.CancelledError):
             await turn
 
-    assert pending == [first, "a", "b", third, "new"]
-    assert pending[0] is first and pending[3] is third
+    assert pending == [first, "a", "b", third, latest]
+    assert pending[0] is first and pending[3] is third and pending[4] is latest
 
 
 @pytest.mark.parametrize("shared_images", [False, True])

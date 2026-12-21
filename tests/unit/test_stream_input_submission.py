@@ -174,6 +174,68 @@ async def test_manual_photo_waits_for_its_consumer_without_reordering_text(monke
     assert not session._pending_images and not manager._request_staged_images
 
 
+@pytest.mark.parametrize("takeover", ["voice", "close"])
+@pytest.mark.parametrize("bound", [False, True])
+async def test_retired_text_stops_waiting_for_a_shared_photo(monkeypatch, takeover, bound):
+    from main_routers import websocket_router as router
+    from tests.unit.test_core_game_route_memory_contract import _FakeConnectedWebSocket
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _bind_like_lifecycle, _client, _drain, _text, _wire_text_path
+
+    old, manager, _ = _wire_text_path(monkeypatch)
+    old.close = AsyncMock()
+    manager._register_connection(old)
+    source = manager.websocket
+    shared = _png_b64(16, 16)
+    validating, release = asyncio.Event(), asyncio.Event()
+
+    async def validate(data):
+        if data == shared:
+            validating.set()
+            await release.wait()
+        return data
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    owner = {"request_id": "A", "_attachment_request_id": "old:A"}
+    if bound:
+        await manager.stream_data({**owner, "input_type": "user_image", "data": _png_b64(24, 24)})
+        assert len(old._pending_images) == 1
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        monkeypatch.setattr(router, "_fire_task", tasks.create_task)
+        assert await router._queue_visual_input(manager, {
+            "input_type": "screen", "input_kind": "image_only", "request_id": "photo", "data": shared,
+        })
+        await validating.wait()
+        assert await router._queue_visual_input(manager, {**owner, "input_type": "text", "data": "A"})
+        await asyncio.sleep(0)  # Reserve A's input order and suspend on the photo.
+        manager.websocket = _FakeConnectedWebSocket()
+        if takeover == "voice":
+            manager.reply_turn_coordinator.release_text_for_voice()
+        else:
+            await manager._close_owned_session(old)
+            old.close.assert_awaited_once()
+        await _drain()
+        before_release = list(source.sent)
+        if takeover == "close":
+            manager.session = _client()
+            _bind_like_lifecycle(manager, manager.session)
+        release.set()
+
+    assert not manager.websocket.sent and not old.requests
+    assert old._pending_images == ([shared] if takeover == "voice" else [])
+    current = manager.session
+    current.script = [[_text("ok"), _text("", "stop")]]
+    await manager.stream_data({"input_type": "text", "request_id": "B", "data": "B"})
+    assert len(current.requests) == 1
+    if takeover == "voice":
+        assert [_decode(image).width for image in _attached_b64(current.requests)] == [16]
+    else:
+        assert current.requests[0][-1].content == "B"
+    assert not current._pending_images and not manager._request_staged_images
+    assert before_release == source.sent == [{"type": "system", "data": "turn abandoned", "request_id": "A"}]
+
+
 @pytest.mark.parametrize("fresh_bound", [False, True])
 @pytest.mark.parametrize(("slow_kind", "replace_socket"), [
     ("screen", False), ("screen", True), ("camera", True),

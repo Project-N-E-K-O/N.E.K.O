@@ -329,11 +329,14 @@ async def test_delayed_game_cannot_replace_newer_game(monkeypatch, boundary):
             receipt = manager.pair_visual_input(command)
             upload = tasks.create_task(manager.stream_data(photo))
             await manager.stream_after_attachments(command, [upload], session, source_socket=old_socket)
-            assert receipt.retired and not session._pending_images and not manager._request_staged_images
+            assert receipt.retired
         else:
             manager._emit_agent_callback_turn_end = pause_after_seal
             await manager.stream_data(command)
 
+    # An early withdrawal may prevent this lightweight host from ever
+    # creating a ledger. No attachment may survive the completed upload.
+    assert not session._pending_images and not getattr(manager, "_request_staged_images", None)
     assert [m["game_type"] for m in manager.websocket.sent if m.get("action") == "open_game"] == ["soccer"]
     assert manager.websocket.sent[0] == {"type": "system", "data": "turn end agent_callback", "request_id": "next"}
     assert len(manager.websocket.sent) == 2
@@ -341,6 +344,35 @@ async def test_delayed_game_cannot_replace_newer_game(monkeypatch, boundary):
     assert old_socket.sent == [{"type": "system", "data": old_notice, "request_id": "old"}]
     assert session._pending_plugin_images == [fresh]
     assert not session.requests
+
+
+@pytest.mark.parametrize("voice_input", [False, True])
+async def test_game_rechecks_realtime_input_after_sealing(chat, voice_input):
+    session = chat.session = object.__new__(core.OmniRealtimeClient)
+    session._has_server_vad = False
+    session._connection_generation = 1
+    session._current_turn_host_id = chat.current_speech_id
+    session.get_host_turn_id = chat.read_current_speech_id
+    session.on_response_done = AsyncMock()
+    session.on_sid_rotate = chat.rotate_speech_id_for_response_done
+
+    async def seal(_):
+        if voice_input:
+            session._note_voice_handoff_input_open()
+        else:
+            await session._notify_turn_finished()
+
+    chat._emit_agent_callback_turn_end.side_effect = seal
+    await chat.stream_data(_message(chat, "game"))
+    chat._emit_agent_callback_turn_end.assert_awaited_once_with("old")
+    chat._send_turn_abandoned.assert_not_awaited()
+    if voice_input:
+        assert chat.current_speech_id == "old-speech"
+        chat._push_mini_game_magic_command_launch.assert_not_awaited()
+        assert chat.reply_turn_coordinator._submitted_text == 0
+    else:
+        assert chat.current_speech_id != "old-speech"
+        chat._push_mini_game_magic_command_launch.assert_awaited_once_with("watch-together")
 
 
 async def test_mini_game_handoff_rechecks_live_client_after_taking_lock(monkeypatch):

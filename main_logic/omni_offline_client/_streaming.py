@@ -87,6 +87,7 @@ from ._media import (
     _IMAGE_KIND_UNKNOWN,
     _history_image_kinds,
     _is_live_history_image,
+    _take_pending_images,
 )
 
 from utils.llm_client.genai_support import (
@@ -998,36 +999,17 @@ class _StreamingMixin:
         # Consume and copy in one synchronous step with no await: if switch_model() yields below,
         # another concurrent plain-text request can copy the same attachments, sending the same images twice;
         # later prefix deletion could then remove someone else's queue entries.
-        before_dequeue = ()
         if own_images:
-            attachment_images = []
-        elif reserved_image_ids:
-            # Another request staged these exact objects and still owns them.
-            # Equal image contents need not belong to the same request.
-            before_dequeue = tuple(self._pending_images)
-            attachment_images = [image for image in before_dequeue if id(image) not in reserved_image_ids]
-            self._pending_images[:] = [image for image in before_dequeue if id(image) in reserved_image_ids]
+            attachment_images, restore_images = (), None
         else:
-            attachment_images = list(self._pending_images)
-            del self._pending_images[:len(attachment_images)]
+            attachment_images, restore_images = _take_pending_images(self, reserved_image_ids)
 
         def _restore_attachments() -> None:
-            if not attachment_images:
+            nonlocal restore_images
+            if restore_images is None:
                 return
-            pending = self._pending_images
-            if not before_dequeue:
-                pending[:0] = attachment_images
-            else:
-                # Reinsert only what we took. Surviving reservations anchor the
-                # original order; a concurrent consumer may have removed others
-                # or queued new images at the tail while this turn was suspended.
-                cursor = 0
-                for image in before_dequeue:
-                    if id(image) in reserved_image_ids:
-                        cursor = max(cursor, _find_by_identity(pending, cursor, image) + 1)
-                    else:
-                        pending.insert(cursor, image)
-                        cursor += 1
+            restore_images()
+            restore_images = None
             if on_attachments_restored is not None:
                 on_attachments_restored()
 
@@ -1411,6 +1393,7 @@ class _StreamingMixin:
         # A concurrent turn still heading to the provider keeps its own frames.
         self._strip_answered_live_frames(skip_in_flight=True)
         self._conversation_history.append(user_message)
+        restore_images = None
         history_replacement_index = len(self._conversation_history) - 1
         user_message_ref = [user_message]
         # Drop the bare local binding once boxed into user_message_ref so any
