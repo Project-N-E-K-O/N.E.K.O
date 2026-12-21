@@ -63,7 +63,7 @@ def build_proactive_response(source_tag: str, ctx: dict) -> tuple[str, list]:
     """Resolve the effective delivery channel and its selected source links."""
     primary_channel = "unknown"
     source_links = []
-    lanlan_name = ctx.get("lanlan_name", "System")
+    character_name = ctx.get("lanlan_name", "System")
 
     match source_tag:
         case "CHAT":
@@ -75,45 +75,45 @@ def build_proactive_response(source_tag: str, ctx: dict) -> tuple[str, list]:
                 source_links.append(_public_web_link(web_link))
                 logger.debug(
                     "[%s] Phase 2 确定选择 WEB (子通道: %s)，已添加链接",
-                    lanlan_name,
+                    character_name,
                     primary_channel,
                 )
         case "MUSIC":
             primary_channel = "music"
             if ctx.get("selected_music_link"):
                 source_links.append(ctx["selected_music_link"])
-                logger.debug("[%s] Phase 2 确定选择 MUSIC，已添加链接", lanlan_name)
+                logger.debug("[%s] Phase 2 确定选择 MUSIC，已添加链接", character_name)
         case "MEME":
             primary_channel = "meme"
             if ctx.get("selected_meme_link"):
                 source_links.append(ctx["selected_meme_link"])
-                logger.debug("[%s] Phase 2 确定选择 MEME，已添加相关链接", lanlan_name)
+                logger.debug("[%s] Phase 2 确定选择 MEME，已添加相关链接", character_name)
             else:
                 logger.warning(
                     "[%s] Phase 2 AI 选择 MEME 但无可用表情包链接，回退处理",
-                    lanlan_name,
+                    character_name,
                 )
                 if ctx.get("selected_web_link"):
                     primary_channel = ctx["selected_web_link"].get("mode", "web")
                     source_links.append(_public_web_link(ctx["selected_web_link"]))
                     logger.debug(
                         "[%s] Phase 2 回退到 WEB 通道 (子通道: %s)",
-                        lanlan_name,
+                        character_name,
                         primary_channel,
                     )
                 elif ctx.get("vision_content"):
                     primary_channel = "vision"
-                    logger.debug("[%s] Phase 2 回退到 VISION 通道", lanlan_name)
+                    logger.debug("[%s] Phase 2 回退到 VISION 通道", character_name)
                 else:
                     logger.debug(
                         "[%s] Phase 2 MEME 无表情包且无回退通道，将跳过链接展示",
-                        lanlan_name,
+                        character_name,
                     )
     return primary_channel, source_links
 
 
 def _decide_manager_entry_guard(
-    lanlan_name: Any,
+    character_name: Any,
     *,
     manager_exists: bool,
     goodbye_silent: bool = False,
@@ -123,7 +123,7 @@ def _decide_manager_entry_guard(
         return ProactiveChatResult(
             body=_proactive_error_body(
                 PROACTIVE_REASON_ERROR_CHARACTER_NOT_FOUND,
-                error=f"角色 {lanlan_name} 不存在",
+                error=f"角色 {character_name} 不存在",
             ),
             status_code=404,
         )
@@ -422,7 +422,7 @@ def _has_phase1_candidate(mode: str, source: Any) -> bool:
 
 
 def _select_weighted_sources(
-    lanlan_name: str,
+    character_name: str,
     enabled_modes: Any,
     available_channels: Any,
     *,
@@ -438,7 +438,7 @@ def _select_weighted_sources(
     ]
     if has_reminiscence:
         candidates.append("reminiscence")
-    weights = _compute_source_weights(lanlan_name, candidates) if candidates else {}
+    weights = _compute_source_weights(character_name, candidates) if candidates else {}
     suppressed = _filter_sources_by_weight(weights)
     if opening is not None:
         eligible = [
@@ -480,7 +480,7 @@ _SOURCE_WEIGHT_WINDOW = _RECENT_CHAT_MAX_AGE_SECONDS
 
 
 def _compute_source_weights(
-    lanlan_name: str,
+    character_name: str,
     candidate_channels: list[str],
 ) -> dict[str, float]:
     """Compute normalized freshness weights for candidate source channels."""
@@ -493,13 +493,13 @@ def _compute_source_weights(
         channel: 0.0 for channel in candidate_channels
     }
 
-    for timestamp, _message, channel in _recent_proactive_chat_entries(lanlan_name):
+    for timestamp, _message, channel in _recent_proactive_chat_entries(character_name):
         age = now - timestamp
         if age <= _SOURCE_WEIGHT_WINDOW and channel in raw_scores:
             raw_scores[channel] += math.exp(-_SOURCE_WEIGHT_DECAY_LAMBDA * age)
 
     if 'reminiscence' in raw_scores:
-        for timestamp in _reminiscence_usage_entries(lanlan_name):
+        for timestamp in _reminiscence_usage_entries(character_name):
             age = now - timestamp
             if age <= _SOURCE_WEIGHT_WINDOW:
                 raw_scores['reminiscence'] += math.exp(

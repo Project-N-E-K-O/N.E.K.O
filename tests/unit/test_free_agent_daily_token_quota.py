@@ -3244,7 +3244,8 @@ async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_
     when _meter raises OSError, and never let unpaid ephemeral borrow main prepaid_requests."""
     from datetime import datetime
     from nekopower.host.service import HostShuttingDown
-    from nekopower.host.task_agents.types import RUNTIME_BUILTIN, _Session, _until_tomorrow
+    from nekopower.host.runtimes import RUNTIME_BUILTIN
+    from nekopower.host.task_agents.types import _Session, _until_tomorrow
     from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 
     day1_night = datetime(2026, 11, 30, 23, 59, 59).timestamp()

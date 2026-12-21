@@ -38,6 +38,8 @@ class WsEventType(StrEnum):
     AGENT_NOTIFICATION = "agent_notification", "source", "status", "text"
     AGENT_STATUS_UPDATE = "agent_status_update", "snapshot"
     AGENT_TASK_UPDATE = "agent_task_update", "task"
+    # Streaming assistant reply from every provider.
+    ASSISTANT_RESPONSE = "assistant_response", "text", "isNewMessage"
     AUDIO_CHUNK = "audio_chunk", "speech_id"
     AUDIO_DONE = "audio_done", "speech_id"
     AUTO_CLOSE_MIC = "auto_close_mic", "message"
@@ -60,7 +62,6 @@ class WsEventType(StrEnum):
     FOCUS_THINKING = "focus_thinking", "active"
     GAME_ROUTE_SPEECH_CANCEL = "game_route_speech_cancel", "game_type", "session_id", "sdk_speech_correlation_id"
     GAME_WINDOW_STATE_CHANGE = "game_window_state_change", "action", "game_type"
-    GEMINI_RESPONSE = "gemini_response", "text", "isNewMessage"
     JUKEBOX_CONTROL = "jukebox_control", "command"
     MINI_GAME_INVITE_OPTIONS = "mini_game_invite_options", "game_type", "session_id", "options"
     MINI_GAME_INVITE_RESOLVED = "mini_game_invite_resolved", "action", "session_id"

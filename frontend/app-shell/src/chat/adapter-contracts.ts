@@ -240,24 +240,24 @@ export type SwitchSnapshot = Pick<TurnState,
 };
 
 export interface LegacyTurnFields {
-    _realisticGeminiQueue: QueueItem[];
-    _realisticGeminiVersion: number;
+    _assistantReplyQueue: QueueItem[];
+    _assistantReplyVersion: number;
     _realisticProcessingOwner: string | null;
     _isProcessingRealisticQueue: boolean;
-    _realisticGeminiBuffer: string;
-    _geminiTurnFullText: string;
-    _geminiTurnEndSealed: boolean;
-    currentGeminiMessage: TrackedBubble | null;
-    currentTurnGeminiBubbles: TrackedBubble[];
-    currentTurnGeminiAttachments: Node[];
+    _assistantReplyBuffer: string;
+    _assistantTurnFullText: string;
+    _assistantTurnEndSealed: boolean;
+    currentAssistantMessage: TrackedBubble | null;
+    currentTurnAssistantBubbles: TrackedBubble[];
+    currentTurnAssistantAttachments: Node[];
     _pendingMusicCommand: string;
     _turnIsStructured: boolean;
-    _structuredGeminiStreaming: boolean;
-    _geminiTurnSpokenText: string;
-    _geminiTurnSpokenSplit: boolean;
+    _structuredAssistantStreaming: boolean;
+    _assistantTurnSpokenText: string;
+    _assistantTurnSpokenSplit: boolean;
     _nekoAssistantTurnId: string | null;
     _lastBubbleTime: number;
-    _geminiTurnSpokenAwaitingBubble: boolean;
+    _assistantTurnSpokenAwaitingBubble: boolean;
     _nekoCompactCaptionSegmentTurnId: string;
     _nekoCompactCaptionSegmentSeq: number;
     _nekoCompactCaptionSegmentId: string;
@@ -385,7 +385,7 @@ export interface GameWindowDetail {
 
 interface ChatCommands {
     appendMessage(text: string, sender: string, isNewMessage?: boolean, options?: AppendOptions): boolean;
-    createGeminiBubble(text: string, options?: BubbleOptions): TrackedBubble;
+    createAssistantBubble(text: string, options?: BubbleOptions): TrackedBubble;
     processRealisticQueue(version?: number): Promise<void>;
     renderVisitLine(spec: VisitLine): boolean;
     openPowerDetail(ref: PowerDetailRef): void;
@@ -452,7 +452,7 @@ export interface AppChat extends ChatCommands {
     commitReactTaskOutcome: AssistantTurnPipeline['commitTaskOutcome'];
     handleTaskOutcomeStage: AssistantTurnPipeline['stageTaskOutcome'];
     handleTaskOutcomeCommit: AssistantTurnPipeline['commitTaskOutcome'];
-    getGeminiTurnSpokenText: AssistantTurnPipeline['getSpokenText'];
+    getAssistantTurnSpokenText: AssistantTurnPipeline['getSpokenText'];
     setReactMessageStatus: AssistantTurnPipeline['setMessageStatus'];
 }
 
@@ -473,9 +473,9 @@ interface MasterNames {
 export interface AdapterWindow extends MasterNames, Partial<LegacyTurnFields>,
     Pick<Window, 'location' | 'addEventListener' | 'dispatchEvent'>,
     Partial<Pick<AppChat, 'getCurrentTimeString' | 'checkAndUnlockFirstDialogueAchievement' |
-        'appendMessage' | 'createGeminiBubble' | 'processRealisticQueue' | 'setReactMessageStatus' |
+        'appendMessage' | 'createAssistantBubble' | 'processRealisticQueue' | 'setReactMessageStatus' |
         'appendReactTopicHint' | 'appendReactChatBlocks' | 'removeReactTopicHint' |
-        'stageReactTaskOutcome' | 'commitReactTaskOutcome' | 'getGeminiTurnSpokenText'>> {
+        'stageReactTaskOutcome' | 'commitReactTaskOutcome' | 'getAssistantTurnSpokenText'>> {
     appState?: Partial<AssistantSession> & {
         assistantTurnCompletedId?: string;
         assistantTurnSettledId?: string;

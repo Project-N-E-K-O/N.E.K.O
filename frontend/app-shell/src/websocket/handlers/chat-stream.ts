@@ -11,7 +11,8 @@ export function createChatStreamHandlers(services: WebSocketServices) {
     } = services.assistant;
 
     return {
-        gemini_response(response) {
+        // 所有厂商的助手回复流都走这个类型。
+        assistant_response(response) {
             // 串门期间普通会话可能已关闭，但邀请询问、自家猫娘台词、回家仪式语
             // 和复盘语都通过正式助手消息链路送达。仅按完整的服务端 mirror 身份
             // 放行这些串门回复；suppression 锁不解除，其他迟到回复仍会被丢弃。
@@ -28,7 +29,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             var isTtsOnlyChunk = response.ui_enabled === false && response.tts_enabled === true;
             if (isTtsOnlyChunk) {
                 if (typeof window.appendMessage === 'function') {
-                    window.appendMessage(response.text, 'gemini', false, {
+                    window.appendMessage(response.text, 'assistant', false, {
                         ui_enabled: response.ui_enabled,
                         tts_enabled: response.tts_enabled,
                         tts_cutover: response.tts_cutover,
@@ -96,8 +97,10 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                     && S.assistantTurnAwaitingBubble
                     && (getRenderableAssistantChunkText(response.text)
                         || hasStructuredResponseBlocks)) {
+                // 桌面壳 forge-dropper 按字符串精确匹配 assistant_response_first_chunk /
+                // assistant_response_visible_bubble 这两个来源标签，决定能否掉落。
                 ensureAssistantTurnStarted(
-                    'gemini_response_first_chunk',
+                    'assistant_response_first_chunk',
                     response.turn_id,
                     assistantResponseMeta,
                     response.request_id
@@ -108,7 +111,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                 if (hasStructuredResponseBlocks && !hasStreamRoutingMeta) {
                     createdVisibleBubble = window.appendMessage(
                         response.text,
-                        'gemini',
+                        'assistant',
                         isNewMessage,
                         { blocks: response.blocks }
                     ) === true;
@@ -123,12 +126,12 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                     if (Array.isArray(response.delivery_ids)) appendOpts.delivery_ids = response.delivery_ids;
                     createdVisibleBubble = window.appendMessage(
                         response.text,
-                        'gemini',
+                        'assistant',
                         isNewMessage,
                         appendOpts
                     ) === true;
                 } else {
-                    createdVisibleBubble = window.appendMessage(response.text, 'gemini', isNewMessage) === true;
+                    createdVisibleBubble = window.appendMessage(response.text, 'assistant', isNewMessage) === true;
                 }
             }
             if (createdVisibleBubble && response.request_id) {
@@ -142,14 +145,14 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             }
             if (!S.assistantTurnId && S.assistantTurnAwaitingBubble && createdVisibleBubble) {
                 ensureAssistantTurnStarted(
-                    'gemini_response_visible_bubble',
+                    'assistant_response_visible_bubble',
                     response.turn_id,
                     assistantResponseMeta,
                     response.request_id
                 );
             }
             if (response.turn_id) {
-                window.realisticGeminiCurrentTurnId = response.turn_id;
+                window.assistantReplyCurrentTurnId = response.turn_id;
                 // 如果有暂存的主动搭话附件，立即展示
                 if (window.appProactive && typeof window.appProactive._flushProactiveAttachments === 'function') {
                     window.appProactive._flushProactiveAttachments(response.turn_id);
@@ -215,7 +218,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.discardCurrentTurn === 'function') {
                 window.AssistantTurnPipeline.discardCurrentTurn();
             }
-            window.realisticGeminiCurrentTurnId = null;
+            window.assistantReplyCurrentTurnId = null;
 
             // 推进 epoch 并清空入站音频队列，防止在途 TTS blob 被消费播放
             S.incomingAudioEpoch += 1;
@@ -233,7 +236,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             //   RESPONSE_LENGTH_TRUNCATED  — reroll exhausted but text was salvaged
             //                                by truncating to the last sentence-end;
             //                                the truncated text arrives via the
-            //                                normal gemini_response stream, so we
+            //                                normal assistant_response stream, so we
             //                                must NOT rollback the input here.
             var _isResponseTooLong = false;
             var _isLengthTruncated = false;
@@ -250,7 +253,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             }
 
             if (_isResponseTooLong) {
-                // Suppress toast — backend sends cute text via gemini_response
+                // Suppress toast — backend sends cute text via assistant_response
                 // Only rollback user input here
                 if (window.reactChatWindowHost && typeof window.reactChatWindowHost.rollbackLastDraft === 'function') {
                     window.reactChatWindowHost.rollbackLastDraft(response.request_id);

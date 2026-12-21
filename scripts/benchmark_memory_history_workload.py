@@ -100,7 +100,7 @@ async def _sample(mode, size, sample_id, received):
     try:
         cache = await _flush(
             queue, _user(first),
-            {"type": "json", "data": {"type": "gemini_response", "text": reply, "isNewMessage": True}},
+            {"type": "json", "data": {"type": "assistant_response", "text": reply, "isNewMessage": True}},
             {"type": "system", "data": "turn end"},
         )
         settle = await _flush(

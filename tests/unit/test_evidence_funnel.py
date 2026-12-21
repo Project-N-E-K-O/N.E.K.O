@@ -28,17 +28,17 @@ import pytest
 # ── helpers ──────────────────────────────────────────────────────────
 
 
-_LANLAN_NAME = "小天"
+_CHARACTER_NAME = "小天"
 
 
-def _events_file_for(tmpdir: str, name: str = _LANLAN_NAME) -> str:
+def _events_file_for(tmpdir: str, name: str = _CHARACTER_NAME) -> str:
     """Mirror EventLog._events_path: <memory_dir>/<name>/events.ndjson."""
     char_dir = os.path.join(tmpdir, name)
     os.makedirs(char_dir, exist_ok=True)
     return os.path.join(char_dir, "events.ndjson")
 
 
-def _write_events(tmpdir: str, events: list[dict], name: str = _LANLAN_NAME) -> str:
+def _write_events(tmpdir: str, events: list[dict], name: str = _CHARACTER_NAME) -> str:
     """Write a list of event records to the character's events.ndjson.
 
     Each event is `{type, ts, payload}` (event_id is auto-filled).
@@ -93,7 +93,7 @@ def _empty_buckets() -> dict:
     }
 
 
-def _run(tmpdir, since, until, name=_LANLAN_NAME):
+def _run(tmpdir, since, until, name=_CHARACTER_NAME):
     cm = _patched_funnel(tmpdir)
     with patch("memory.evidence_analytics.get_config_manager", return_value=cm):
         from memory.evidence_analytics import funnel_counts

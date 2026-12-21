@@ -15,7 +15,7 @@
   │── start_session(audio|text) ──>│── 创建 / 连接 ──────────────>│
   │<─ session_preparing / started ─│                              │
   │── stream_data ────────────────>│── 文本或 PCM 输入 ──────────>│
-  │<─ gemini_response 增量 ────────│<─ 文本 / 输出回调 ───────────│
+  │<─ assistant_response 增量 ─────│<─ 文本 / 输出回调 ───────────│
   │<─ audio_chunk 头 ──────────────│<─ 原生音频或外部 TTS ────────│
   │<─ 二进制 PCM 帧 ───────────────│                              │
   │<─ system: turn end ────────────│<─ 响应完成 ──────────────────│
@@ -53,7 +53,7 @@
 | 类型 | 用途 |
 |---|---|
 | `session_preparing`、`session_started`、`session_failed` | 带 `input_mode` 的启动状态 |
-| `gemini_response` | 流式助手文本；历史名称在不同 provider 下继续沿用 |
+| `assistant_response` | 所有 provider 的流式助手文本 |
 | `user_transcript` | 识别出的用户语音 |
 | `audio_chunk` | 包含 `speech_id` 的头；下一帧是二进制 PCM |
 | `system` + `turn end` 或 `turn end agent_callback` | 轮次完成 |

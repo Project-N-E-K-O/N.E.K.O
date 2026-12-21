@@ -114,6 +114,7 @@ class SessionsMixin:
         row["forked_event_rowid"] = None
         row["model_set"] = ""
         row["adhoc"] = 0
+        row["wanted_runtime"] = ""
         row.update(values)
         if row.get("forked_from"):
             if row.get("forked_event_rowid") is None:
@@ -428,12 +429,14 @@ class SessionsMixin:
         preset: str | None = None,
         duty: Any = None,
         seat: str | None = None,
+        wanted_runtime: str | None = None,
     ) -> tuple[Commission, Session]:
         """Give a commission the session it is worked on in, and return both.
 
         ``preset``, ``duty`` (what it takes, the first line of its card,
-        put down as written by whoever made it) and ``seat`` are for a
-        session that is made here; one that is there already keeps its own.
+        put down as written by whoever made it), ``seat`` and
+        ``wanted_runtime`` are for a session that is made here; one that is
+        there already keeps its own.
 
         One that has a session keeps it. Otherwise, for ``kind``
         ``"project"``, it gets the session of its project for its
@@ -482,6 +485,7 @@ class SessionsMixin:
                         "preset": preset or "",
                         "duty": duty or "",
                         "seat": seat or "",
+                        "wanted_runtime": wanted_runtime or "",
                     },
                 )
             if commission.session_id != session.id:
@@ -2409,8 +2413,10 @@ class SessionsMixin:
                     "parent_id": given.get("parent_id"),
                     "preset": session.preset,
                     "agent_id": agent.id,
-                    # Which model the user set it to goes with it, as its card does.
+                    # Which model the user set it to goes with it, as its card does,
+                    # and which runtime it was asked to run in.
                     "model_set": session.model_set,
+                    "wanted_runtime": session.wanted_runtime,
                     "created_at": at,
                     "last_active_at": at,
                     **{name: getattr(session, name) for name in sorted(_CARD_COLUMNS)},

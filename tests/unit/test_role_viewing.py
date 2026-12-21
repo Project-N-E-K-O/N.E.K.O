@@ -14,7 +14,7 @@ def roles(monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setattr(composition, "install", install_viewing.install)
     managers = [
-        SimpleNamespace(lanlan_name=name, lanlan_basic_config={
+        SimpleNamespace(lanlan_name=name, character_basic_config={
             name: {"_reserved": {"character_uid": key * 32}},
         })
         for name, key in (("Fern", "a"), ("Pine", "b"))
@@ -36,7 +36,7 @@ def activity(reader):
 
 def test_host_off(monkeypatch):
     monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
-    manager = SimpleNamespace(lanlan_name="A", lanlan_basic_config={
+    manager = SimpleNamespace(lanlan_name="A", character_basic_config={
         "A": {"_reserved": {"character_uid": "a" * 32}},
     })
     assert runtime.get_runtime(manager) is None

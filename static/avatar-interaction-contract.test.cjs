@@ -145,7 +145,7 @@ test('assistant lifecycle forwards legacy and mirror response metadata', () => {
   );
   assert.match(
     websocketSource,
-    /ensureAssistantTurnStarted\(\s*'gemini_response_first_chunk',\s*response\.turn_id,\s*assistantResponseMeta\s*,/,
+    /ensureAssistantTurnStarted\(\s*'assistant_response_first_chunk',\s*response\.turn_id,\s*assistantResponseMeta\s*,/,
   );
   assert.match(
     websocketSource,

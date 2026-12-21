@@ -269,11 +269,11 @@ def _drawing_guess_round_memory_consent(
 ) -> str:
     """Resolve legacy consent or the SDK host-owned memory policy."""
     if sdk_route_instance_id:
-        lanlan_name = str(data.get("lanlan_name") or "").strip()
+        character_name = str(data.get("lanlan_name") or "").strip()
         session_id = str(data.get("session_id") or "").strip()
         route_state = (
-            get_active_route_state_fn(lanlan_name, "drawing_guess")
-            if lanlan_name
+            get_active_route_state_fn(character_name, "drawing_guess")
+            if character_name
             else None
         )
         route_matches = isinstance(route_state, dict) and not mismatch_reason_fn(
@@ -321,7 +321,7 @@ def _build_drawing_guess_memory_summary(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     correct: bool,
     answer: DrawingGuessWord,
     guessed_word: DrawingGuessWord | None,
@@ -329,7 +329,7 @@ def _build_drawing_guess_memory_summary(
 ) -> str:
     """Render a compact localized round summary sentence for recent memory."""
     normalized_locale = _normalize_locale(locale)
-    display_name = str(lanlan_name or session.get("lanlan_name") or "").strip()
+    display_name = str(character_name or session.get("lanlan_name") or "").strip()
     if not display_name:
         display_name = {
             "zh-CN": "当前角色",
@@ -503,7 +503,7 @@ def _build_drawing_guess_memory_summary(
 
 
 async def _post_drawing_guess_memory_summary(
-    lanlan_name: str,
+    character_name: str,
     summary: str,
     *,
     timeout_seconds: float = MEMORY_SUMMARY_TIMEOUT_SECONDS,
@@ -511,9 +511,9 @@ async def _post_drawing_guess_memory_summary(
     memory_server_port: int | None = None,
 ) -> dict[str, Any]:
     """POST a sanitized Drawing Guess round summary to the memory server cache."""
-    safe_lanlan_name = str(lanlan_name or "").strip()
+    safe_character_name = str(character_name or "").strip()
     safe_summary = _sanitize_memory_summary_text(summary)
-    if not safe_lanlan_name or not safe_summary:
+    if not safe_character_name or not safe_summary:
         return {"status": "skipped", "reason": "missing_lanlan_or_summary"}
 
     if memory_server_port is None:
@@ -531,7 +531,7 @@ async def _post_drawing_guess_memory_summary(
 
     messages = [{"type": "human", "data": {"content": safe_summary}}]
     response = await client.post(
-        f"http://127.0.0.1:{port}/cache/{quote(safe_lanlan_name, safe='')}",
+        f"http://127.0.0.1:{port}/cache/{quote(safe_character_name, safe='')}",
         json={"input_history": json.dumps(messages, ensure_ascii=False)},
         timeout=timeout_seconds,
     )
@@ -555,7 +555,7 @@ async def _maybe_write_drawing_guess_memory_summary(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     correct: bool,
     answer: DrawingGuessWord,
     guessed_word: DrawingGuessWord | None,
@@ -585,7 +585,7 @@ async def _maybe_write_drawing_guess_memory_summary(
     summary = build_summary_fn(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         correct=correct,
         answer=answer,
         guessed_word=guessed_word,
@@ -599,13 +599,13 @@ async def _maybe_write_drawing_guess_memory_summary(
     async def _write_summary() -> dict[str, Any]:
         try:
             return await post_summary_fn(
-                lanlan_name or str(session.get("lanlan_name") or ""),
+                character_name or str(session.get("lanlan_name") or ""),
                 summary,
             )
         except Exception as exc:
             active_log.info(
                 "drawing_guess memory summary unavailable: lanlan=%s session=%s err=%s",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
                 type(exc).__name__,
             )
@@ -613,11 +613,11 @@ async def _maybe_write_drawing_guess_memory_summary(
 
     generation = str(session.get("_sdk_route_instance_id") or "").strip()
     if generation:
-        route_lanlan = str(session.get("lanlan_name") or lanlan_name or "")
-        async with get_route_lock_fn(route_lanlan, "drawing_guess"):
+        route_character = str(session.get("lanlan_name") or character_name or "")
+        async with get_route_lock_fn(route_character, "drawing_guess"):
             if not is_current_fn(session):
                 return {"status": "skipped", "reason": "stale_route_instance"}
-            route_state = get_active_route_state_fn(route_lanlan, "drawing_guess")
+            route_state = get_active_route_state_fn(route_character, "drawing_guess")
             if (
                 not isinstance(route_state, dict)
                 or route_state.get("game_memory_enabled") is not True

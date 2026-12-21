@@ -155,7 +155,7 @@ async def test_a_proactive_reply_displaced_mid_stream_is_sealed_before_the_typed
 
     async def on_text_delta(text, is_first, **_kw):
         mgr._current_ai_turn_text += text
-        mgr.websocket.sent.append({"type": "gemini_response", "text": text})
+        mgr.websocket.sent.append({"type": "assistant_response", "text": text})
 
     session.on_text_delta = on_text_delta
     callback_streaming, typed_began = asyncio.Event(), asyncio.Event()
@@ -192,11 +192,11 @@ async def test_a_proactive_reply_displaced_mid_stream_is_sealed_before_the_typed
         {"type": "system", "data": "turn end agent_callback"},
         {"type": "system", "data": "turn end", "request_id": "req-B"},
     ]
-    relevant = [m for m in mgr.websocket.sent if m["type"] in ("system", "gemini_response")]
+    relevant = [m for m in mgr.websocket.sent if m["type"] in ("system", "assistant_response")]
     assert relevant == [
-        {"type": "gemini_response", "text": "任务查完了，"},
+        {"type": "assistant_response", "text": "任务查完了，"},
         {"type": "system", "data": "turn end agent_callback"},
-        {"type": "gemini_response", "text": "好的。"},
+        {"type": "assistant_response", "text": "好的。"},
         {"type": "system", "data": "turn end", "request_id": "req-B"},
     ]
 

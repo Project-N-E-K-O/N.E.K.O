@@ -42,7 +42,7 @@ class Host(_Runtime, NotifyMixin):
         super().__init__()
         self.lanlan_name = "Lan"
         self.master_name = "Master"
-        self.lanlan_prompt = "synthetic persona"
+        self.character_prompt = "synthetic persona"
         self.memory_server_port = 48912
         self.user_language = self._conversation_render_language = "zh-CN"
         self.is_active = self.session_ready = True

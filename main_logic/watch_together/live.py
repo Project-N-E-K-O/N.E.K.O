@@ -285,7 +285,7 @@ async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
     empty = watch_live_template(WATCH_LIVE_EMPTY_TEXT, language)
     # WATCH_LIVE_SYSTEM_PROMPT already tells the character how to handle these messages.
     messages = _build_callback_instruction(
-        callbacks, lang=language, lanlan_name=character, master_name=master,
+        callbacks, lang=language, character_name=character, master_name=master,
         spoken=True, include_plugin_guidance=False,
     ) if callbacks else ""
     events = video.get("events") or []
@@ -293,7 +293,7 @@ async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
         events = [event for event in events if event["at"] <= position]
     reactions = "\n".join(f"{event['at']:.0f}s {event['text']}" for event in events if event.get("text"))
     system = _fill(watch_live_template(WATCH_LIVE_SYSTEM_PROMPT, language), character=character, master=master,
-                   persona=await bounded(getattr(manager, "lanlan_prompt", ""), PERSONA_TOKEN_BUDGET) or empty)
+                   persona=await bounded(getattr(manager, "character_prompt", ""), PERSONA_TOKEN_BUDGET) or empty)
     values = {
         "character": character,
         "title": await bounded(video.get("title"), TITLE_TOKEN_BUDGET) or empty,

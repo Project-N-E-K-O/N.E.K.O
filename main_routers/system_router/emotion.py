@@ -600,10 +600,10 @@ def _normalize_emotion_label(raw_emotion, raw_confidence=None):
     return "neutral"
 
 
-def _push_emotion_update(lanlan_name, emotion, confidence):
+def _push_emotion_update(character_name, emotion, confidence):
     # Read-only terminals skip their own emotion request; copy this one to them.
     from main_routers.terminal_control import mirror_emotion
-    mirror_emotion(lanlan_name, emotion, confidence)
+    mirror_emotion(character_name, emotion, confidence)
 
 
 # One emoji grapheme, matched whole as an emoji sequence: a keycap, a flag, a
@@ -633,7 +633,7 @@ def _reaction_emoji(emotion, model_emoji):
     return random.choice(candidates) if candidates else None
 
 
-def _emotion_response(emotion, confidence, lanlan_name=None, model_emoji=None):
+def _emotion_response(emotion, confidence, character_name=None, model_emoji=None):
     response = {
         "emotion": emotion,
         "confidence": confidence,
@@ -641,14 +641,14 @@ def _emotion_response(emotion, confidence, lanlan_name=None, model_emoji=None):
     }
     # Optional annotation failures must not discard the avatar decision.
     try:
-        if (not lanlan_name or emotion not in _EMOTION_CANONICAL_LABELS
+        if (not character_name or emotion not in _EMOTION_CANONICAL_LABELS
                 or emotion == "neutral" or not math.isfinite(confidence)
                 or confidence < MESSAGE_REACTION_CONFIDENCE_THRESHOLD):
             return response
         emoji = _reaction_emoji(emotion, model_emoji)
         if not emoji:
             return response
-        response["reaction"] = {"emoji": emoji, "author": lanlan_name}
+        response["reaction"] = {"emoji": emoji, "author": character_name}
     except Exception as exc:
         print(f"[Emotion] reaction selection failed: {type(exc).__name__}")
     return response
@@ -900,21 +900,21 @@ def _infer_emotion_from_text(text):
     return best_emotion, best_score
 
 
-def _resolve_emotion_prompt_language(text, lanlan_name=None):
+def _resolve_emotion_prompt_language(text, character_name=None):
     # detect_language merges Simplified/Traditional as zh, formerly giving Traditional users Simplified prompts.
     # detect_prompt_language refines zh by interface language, leaving other languages as short codes.
     #
     # Prefer this character session's user_language, set from authoritative frontend i18n;
     # the process global comes from Steam/system locale. When they differ (Traditional on a Simplified machine,
     # or vice versa), globals are wrong in either direction. Fall back globally only without a session.
-    return detect_prompt_language(text, ui_language=_session_user_language(lanlan_name))
+    return detect_prompt_language(text, ui_language=_session_user_language(character_name))
 
 
-def _session_user_language(lanlan_name):
-    if not lanlan_name:
+def _session_user_language(character_name):
+    if not character_name:
         return None
     try:
-        session = get_session_manager().get(lanlan_name)
+        session = get_session_manager().get(character_name)
     except Exception:
         return None
     return getattr(session, 'user_language', None)
@@ -936,7 +936,7 @@ def _strip_markdown_fence(result_text):
     return result_text
 
 
-def _respond_with_pending_reaction(text, label, confidence, lanlan_name, make_emoji, on_drop=None):
+def _respond_with_pending_reaction(text, label, confidence, character_name, make_emoji, on_drop=None):
     """Answer with the emotion now; a reaction, if any, follows through POST /emotion/reaction.
 
     *make_emoji* is awaited in the background for the model's emoji (any single
@@ -945,8 +945,8 @@ def _respond_with_pending_reaction(text, label, confidence, lanlan_name, make_em
     emotion, confidence, reaction_eligible, _ = _interpret_model_result(
         text, json.dumps({"emotion": label, "confidence": confidence}),
     )
-    _push_emotion_update(lanlan_name, emotion, confidence)
-    response = _emotion_response(emotion, confidence, lanlan_name if reaction_eligible else None)
+    _push_emotion_update(character_name, emotion, confidence)
+    response = _emotion_response(emotion, confidence, character_name if reaction_eligible else None)
     if response.get("reaction") is None:
         return response, False
     from .emotion_decision import REACTION_EMOJI_WAIT_SECONDS, register_pending_reaction
@@ -969,7 +969,7 @@ def _respond_with_pending_reaction(text, label, confidence, lanlan_name, make_em
     return response, True
 
 
-async def _fast_emotion(text, messages, lanlan_name, *, chat_config, config_manager):
+async def _fast_emotion(text, messages, character_name, *, chat_config, config_manager):
     """The response from a decision question or a first-token reading, or ``None`` for the chat prompt.
 
     Vendors with a native decision model ask the decision question (D21);
@@ -990,7 +990,7 @@ async def _fast_emotion(text, messages, lanlan_name, *, chat_config, config_mana
         async def _emoji_chat():
             return await ed.pick_emoji(text, chat_config=chat_config)
 
-        response, _pending = _respond_with_pending_reaction(text, label, confidence, lanlan_name, _emoji_chat)
+        response, _pending = _respond_with_pending_reaction(text, label, confidence, character_name, _emoji_chat)
         return response
 
     if not ed.first_token_reading_usable(chat_config):
@@ -1010,8 +1010,8 @@ async def _fast_emotion(text, messages, lanlan_name, *, chat_config, config_mana
         emotion, confidence, reaction_eligible, model_emoji = _interpret_model_result(
             text, _strip_markdown_fence(full),
         )
-        _push_emotion_update(lanlan_name, emotion, confidence)
-        return _emotion_response(emotion, confidence, lanlan_name if reaction_eligible else None, model_emoji)
+        _push_emotion_update(character_name, emotion, confidence)
+        return _emotion_response(emotion, confidence, character_name if reaction_eligible else None, model_emoji)
 
     label, confidence = ed.read_against_neutral(reading.probs)
 
@@ -1027,7 +1027,7 @@ async def _fast_emotion(text, messages, lanlan_name, *, chat_config, config_mana
         return body.get("emoji")
 
     response, pending = _respond_with_pending_reaction(
-        text, label, confidence, lanlan_name, _model_emoji, on_drop=reading.cancel,
+        text, label, confidence, character_name, _model_emoji, on_drop=reading.cancel,
     )
     if not pending:
         reading.cancel()  # no reaction: the rest of the answer is not needed
@@ -1153,12 +1153,12 @@ async def emotion_analysis(request: Request):
             return {"error": "请求体中必须包含text字段"}
         
         text = data['text']
-        lanlan_name = data.get('lanlan_name')
+        character_name = data.get('lanlan_name')
         if text is None or str(text).strip() == "":
             emotion = "neutral"
             confidence = 0.5
-            _push_emotion_update(lanlan_name, emotion, confidence)
-            return _emotion_response(emotion, confidence, lanlan_name)
+            _push_emotion_update(character_name, emotion, confidence)
+            return _emotion_response(emotion, confidence, character_name)
 
         api_key = data.get('api_key')
         model = data.get('model')
@@ -1181,7 +1181,7 @@ async def emotion_analysis(request: Request):
         if not model:
             return {"error": "情绪分析模型配置缺失: 模型名称未提供且配置中未设置默认模型"}
        
-        prompt_lang = _resolve_emotion_prompt_language(text, lanlan_name)
+        prompt_lang = _resolve_emotion_prompt_language(text, character_name)
 
         # Build request messages.
         messages = [
@@ -1202,7 +1202,7 @@ async def emotion_analysis(request: Request):
             fast = await _fast_emotion(
                 text,
                 messages,
-                lanlan_name,
+                character_name,
                 chat_config={
                     "model": model,
                     "base_url": emotion_base_url,
@@ -1233,9 +1233,9 @@ async def emotion_analysis(request: Request):
         # Parse the response.
         result_text = _strip_markdown_fence(result.content)
         emotion, confidence, reaction_eligible, model_emoji = _interpret_model_result(text, result_text)
-        _push_emotion_update(lanlan_name, emotion, confidence)
+        _push_emotion_update(character_name, emotion, confidence)
         return _emotion_response(
-            emotion, confidence, lanlan_name if reaction_eligible else None, model_emoji
+            emotion, confidence, character_name if reaction_eligible else None, model_emoji
         )
             
     except Exception as e:

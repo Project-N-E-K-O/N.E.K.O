@@ -52,7 +52,7 @@ def test_response_discarded_visible_in_react_chat():
     assert "window.reactChatWindowHost.appendMessage({" in helper_block
     assert "document.createElement('div')" not in helper_block
     assert "status: 'failed'" in helper_block
-    assert "window.currentGeminiMessage" not in helper_block
+    assert "window.currentAssistantMessage" not in helper_block
 
     response_discarded_block = source.split("// -------- response_discarded --------", 1)[1].split(
         "// -------- user_transcript --------",

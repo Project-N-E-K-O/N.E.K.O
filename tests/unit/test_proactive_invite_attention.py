@@ -88,7 +88,7 @@ async def test_invite_turn_owns_its_preparation_and_delivery(monkeypatch, case):
             for name in ("B", "C"):
                 assert stack.enter_context(pool.attempt(name, "deliberation"))
         result = await invites._run_mini_game_invite_short_circuit(
-            lanlan_name="Yui", mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh", master_name="阿八",
+            character_name="Yui", mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh", master_name="阿八",
             user_toggle_enabled=not theater, theater_toggle_enabled=theater, dispatch=dispatch,
         )
 
@@ -178,7 +178,7 @@ async def test_expired_unsent_invite_only_finalizes_its_own_round(monkeypatch, c
     mgr.feed_tts_chunk = AsyncMock(side_effect=pytest.fail)
     mgr.finish_proactive_delivery = AsyncMock(side_effect=pytest.fail)
     result = await invites._run_mini_game_invite_short_circuit(
-        lanlan_name="Yui", mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh", master_name="阿八",
+        character_name="Yui", mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh", master_name="阿八",
         round_id="invite", dispatch=None if case == "legacy-user" else ProactiveDispatch("A", current),
     )
     mgr.prepare_proactive_delivery.assert_awaited_once()
@@ -224,7 +224,7 @@ async def test_invite_rechecks_role_before_text_publication(monkeypatch, case):
     mgr.use_tts = declined
     mgr.feed_tts_chunk = AsyncMock(return_value=False) if declined else None
     mgr.handle_new_message = AsyncMock()
-    mgr.lanlan_basic_config = {mgr.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
+    mgr.character_basic_config = {mgr.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setattr(composition, "install", lambda owner: None)
     owner = runtime.get_runtime(mgr)
@@ -267,10 +267,10 @@ async def test_invite_rechecks_role_before_text_publication(monkeypatch, case):
     if case == "other-refusal":
         monkeypatch.setattr(invites, "_release_proactive_turn", AsyncMock(return_value=True))
     mgr.prepare_proactive_delivery = prepare
-    mgr.send_lanlan_response = publish
+    mgr.send_character_response = publish
     try:
         task = asyncio.create_task(invites._run_mini_game_invite_short_circuit(
-            lanlan_name=mgr.lanlan_name, mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh",
+            character_name=mgr.lanlan_name, mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh",
             master_name="阿八", round_id="invite", dispatch=dispatch,
         ))
         try:
@@ -322,7 +322,7 @@ async def test_invite_validates_work_after_waiting_for_first_audio_lock(monkeypa
     mgr._enqueue_tts_text_chunk = Mock(side_effect=FirstHandoff)
     mgr.handle_new_message = AsyncMock()
     mgr.finish_proactive_delivery = AsyncMock(side_effect=pytest.fail)
-    mgr.lanlan_basic_config = {mgr.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
+    mgr.character_basic_config = {mgr.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setattr(composition, "install", lambda owner: None)
     owner = runtime.get_runtime(mgr)
@@ -360,7 +360,7 @@ async def test_invite_validates_work_after_waiting_for_first_audio_lock(monkeypa
         async with lock:
             monkeypatch.setattr(lock, "acquire", observe_acquire)
             task = asyncio.create_task(invites._run_mini_game_invite_short_circuit(
-                lanlan_name=mgr.lanlan_name, mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh",
+                character_name=mgr.lanlan_name, mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh",
                 master_name="阿八", round_id="invite", dispatch=dispatch,
             ))
             await asyncio.wait_for(waiting.wait(), 1)

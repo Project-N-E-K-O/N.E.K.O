@@ -129,7 +129,7 @@ test('task_outcome stage + attach binds to matching turn bubble and survives mer
         block: sampleOutcomeBlock(),
     }), true);
 
-    h.window.appendMessage('First part. ', 'gemini', true);
+    h.window.appendMessage('First part. ', 'assistant', true);
     assert.equal(h.messages.length, 1);
     assert.equal(h.messages[0].turnId, 't_1');
 
@@ -143,7 +143,7 @@ test('task_outcome stage + attach binds to matching turn bubble and survives mer
     assert.equal(h.messages[0].blocks[1].type, 'task_outcome');
 
     // Streaming continuation must preserve the attached task_outcome block.
-    h.window.appendMessage('Second part.', 'gemini', false);
+    h.window.appendMessage('Second part.', 'assistant', false);
     assert.equal(h.messages[0].blocks.length, 2);
     assert.equal(h.messages[0].blocks[0].text, 'First part. Second part.');
     assert.equal(h.messages[0].blocks[1].type, 'task_outcome');
@@ -160,7 +160,7 @@ test('task_outcome commit(attach) arriving before first bubble queues and attach
     assert.equal(h.messages.length, 0);
 
     h.window._nekoAssistantTurnId = 't_early';
-    h.window.appendMessage('All done!', 'gemini', true);
+    h.window.appendMessage('All done!', 'assistant', true);
     assert.equal(h.messages.length, 1);
     assert.equal(h.messages[0].blocks.length, 2);
     assert.equal(h.messages[0].blocks[1].commissionId, 'c_early');
@@ -188,38 +188,38 @@ test('task_outcome standalone uses fallback block when stage was missed, and wit
     assert.equal(h.messages.length, 1);
 });
 
-test('gemini_response splits ui_enabled=false/tts_enabled=true into spokenStreamText without duplicating body', () => {
+test('assistant_response splits ui_enabled=false/tts_enabled=true into spokenStreamText without duplicating body', () => {
     const h = createAdapterHarness({ mergeMessages: true });
     h.window._nekoAssistantTurnId = 't_split';
 
     // 1. Normal opening piece
-    h.window.appendMessage('Opening line.', 'gemini', true);
+    h.window.appendMessage('Opening line.', 'assistant', true);
     assert.equal(h.subtitleUpdates.at(-1), 'Opening line.');
     assert.equal(h.captionEvents.at(-1).text, 'Opening line.');
 
     // 2. UI-only detail piece (tts_enabled: false): enters bubble, NOT subtitle or compact caption
     const subCountBefore = h.subtitleUpdates.length;
     const capCountBefore = h.captionEvents.length;
-    h.window.appendMessage(' Long code details.', 'gemini', false, { tts_enabled: false });
+    h.window.appendMessage(' Long code details.', 'assistant', false, { tts_enabled: false });
     assert.equal(h.messages[0].blocks[0].text, 'Opening line. Long code details.');
     assert.equal(h.subtitleUpdates.length, subCountBefore);
     assert.equal(h.captionEvents.length, capCountBefore);
 
     // 3. Spoken-only summary piece (ui_enabled: false, tts_enabled: true): updates spokenStreamText & caption, not bubble body
-    h.window.appendMessage('Here is the spoken summary.', 'gemini', false, {
+    h.window.appendMessage('Here is the spoken summary.', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
         tts_cutover: true,
     });
     assert.equal(h.messages[0].blocks[0].text, 'Opening line. Long code details.');
     assert.equal(h.messages[0].spokenStreamText, 'Opening line. Here is the spoken summary.');
-    assert.equal(h.window.getGeminiTurnSpokenText(), 'Opening line. Here is the spoken summary.');
-    assert.equal(h.window._geminiTurnSpokenSplit, true);
+    assert.equal(h.window.getAssistantTurnSpokenText(), 'Opening line. Here is the spoken summary.');
+    assert.equal(h.window._assistantTurnSpokenSplit, true);
     assert.equal(h.subtitleUpdates.at(-1), 'Opening line. Here is the spoken summary.');
     assert.equal(h.captionEvents.at(-1).text, 'Opening line. Here is the spoken summary.');
 });
 
-test('renderStructuredGeminiMessage preserves task_outcome blocks attached to earlier bubbles collapsed when merge is off', () => {
+test('renderStructuredAssistantMessage preserves task_outcome blocks attached to earlier bubbles collapsed when merge is off', () => {
     const h = createAdapterHarness({
         mergeMessages: false,
         looksLikeStructuredRichText: (text) => typeof text === 'string' && text.includes('```'),
@@ -227,7 +227,7 @@ test('renderStructuredGeminiMessage preserves task_outcome blocks attached to ea
     h.window._nekoAssistantTurnId = 't_collapse';
 
     // 1. First sentence bubble gets outcome c_early_1 attached.
-    h.window.createGeminiBubble('First sentence.', { turnId: 't_collapse' });
+    h.window.createAssistantBubble('First sentence.', { turnId: 't_collapse' });
     h.window.stageReactTaskOutcome({
         delivery_id: 'd_c1',
         block: sampleOutcomeBlock({ commissionId: 'c_early_1' }),
@@ -239,7 +239,7 @@ test('renderStructuredGeminiMessage preserves task_outcome blocks attached to ea
     }), true);
 
     // 2. Second sentence bubble gets outcome c_early_2 attached.
-    h.window.createGeminiBubble('Second sentence.', { turnId: 't_collapse' });
+    h.window.createAssistantBubble('Second sentence.', { turnId: 't_collapse' });
     h.window.stageReactTaskOutcome({
         delivery_id: 'd_c2',
         block: sampleOutcomeBlock({ commissionId: 'c_early_2' }),
@@ -251,7 +251,7 @@ test('renderStructuredGeminiMessage preserves task_outcome blocks attached to ea
     }), true);
 
     // 3. Third sentence bubble (surviving bubble) gets outcome c_surviving attached.
-    h.window.createGeminiBubble('Third sentence.', { turnId: 't_collapse' });
+    h.window.createAssistantBubble('Third sentence.', { turnId: 't_collapse' });
     h.window.stageReactTaskOutcome({
         delivery_id: 'd_c3',
         block: sampleOutcomeBlock({ commissionId: 'c_surviving' }),
@@ -263,11 +263,11 @@ test('renderStructuredGeminiMessage preserves task_outcome blocks attached to ea
     }), true);
 
     assert.equal(h.messages.length, 3);
-    assert.equal(h.window.currentTurnGeminiBubbles.length, 3);
+    assert.equal(h.window.currentTurnAssistantBubbles.length, 3);
 
-    // 4. Structured markdown chunk triggers renderStructuredGeminiMessage, collapsing bubbles 1 & 2 into bubble 3.
-    h.window._geminiTurnFullText = 'First sentence. Second sentence. Third sentence.';
-    h.window.appendMessage('\n```js\nconsole.log(1);\n```', 'gemini', false);
+    // 4. Structured markdown chunk triggers renderStructuredAssistantMessage, collapsing bubbles 1 & 2 into bubble 3.
+    h.window._assistantTurnFullText = 'First sentence. Second sentence. Third sentence.';
+    h.window.appendMessage('\n```js\nconsole.log(1);\n```', 'assistant', false);
 
     assert.equal(h.messages.length, 1);
     const outcomeIds = Array.from(h.messages[0].blocks)
@@ -325,23 +325,23 @@ test('failed host writes keep pending attach and staged standalone blocks for re
 
     failNextAppend = true;
     h.window._nekoAssistantTurnId = 't_retry';
-    h.window.appendMessage('Will fail once.', 'gemini', true);
+    h.window.appendMessage('Will fail once.', 'assistant', true);
     assert.equal(h.messages.length, 1); // still only standalone card
 
     // Next attempt succeeds and attaches the preserved pending outcome block.
-    h.window.appendMessage('Second try succeeds.', 'gemini', true);
+    h.window.appendMessage('Second try succeeds.', 'assistant', true);
     assert.equal(h.messages.length, 2);
     assert.equal(h.messages[1].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_retry_attach'), true);
 });
 
-test('renderStructuredGeminiMessage keeps earlier bubbles and outcomes intact when host update or append fails, then collapses on retry', () => {
+test('renderStructuredAssistantMessage keeps earlier bubbles and outcomes intact when host update or append fails, then collapses on retry', () => {
     const h = createAdapterHarness({
         mergeMessages: false,
         looksLikeStructuredRichText: (text) => typeof text === 'string' && text.includes('```'),
     });
     h.window._nekoAssistantTurnId = 't_fail_collapse';
 
-    h.window.createGeminiBubble('First sentence.', { turnId: 't_fail_collapse' });
+    h.window.createAssistantBubble('First sentence.', { turnId: 't_fail_collapse' });
     h.window.stageReactTaskOutcome({
         delivery_id: 'd_fc1',
         block: sampleOutcomeBlock({ commissionId: 'c_fc1' }),
@@ -352,7 +352,7 @@ test('renderStructuredGeminiMessage keeps earlier bubbles and outcomes intact wh
         turn_id: 't_fail_collapse',
     }), true);
 
-    h.window.createGeminiBubble('Second sentence.', { turnId: 't_fail_collapse' });
+    h.window.createAssistantBubble('Second sentence.', { turnId: 't_fail_collapse' });
     assert.equal(h.messages.length, 2);
 
     // Fail the first updateMessage during structured upgrade.
@@ -366,18 +366,18 @@ test('renderStructuredGeminiMessage keeps earlier bubbles and outcomes intact wh
         return origUpdate(id, patch);
     };
 
-    h.window._geminiTurnFullText = 'First sentence. Second sentence.';
-    h.window.appendMessage('\n```js\n1 + 1\n```', 'gemini', false);
+    h.window._assistantTurnFullText = 'First sentence. Second sentence.';
+    h.window.appendMessage('\n```js\n1 + 1\n```', 'assistant', false);
 
     // Earlier bubble and window bubble tracking must stay untouched after failure.
     assert.equal(h.messages.length, 2);
-    assert.equal(h.window.currentTurnGeminiBubbles.length, 2);
+    assert.equal(h.window.currentTurnAssistantBubbles.length, 2);
     assert.equal(h.messages[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_fc1'), true);
 
     // Next structured chunk succeeds, preserves c_fc1, and collapses earlier bubble.
-    h.window.appendMessage('\n// ok', 'gemini', false);
+    h.window.appendMessage('\n// ok', 'assistant', false);
     assert.equal(h.messages.length, 1);
-    assert.equal(h.window.currentTurnGeminiBubbles.length, 1);
+    assert.equal(h.window.currentTurnAssistantBubbles.length, 1);
     assert.equal(h.messages[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_fc1'), true);
 });
 
@@ -386,11 +386,11 @@ test('realistic spoken split mutes earlier bubbles in the same segment without d
     h.window._nekoAssistantTurnId = 't_seg_iso';
 
     // Segment 1: two bubbles in one split segment
-    h.window.createGeminiBubble('Intro.', { turnId: 't_seg_iso' });
-    h.window._geminiTurnSpokenText = 'Intro.';
-    h.window._geminiTurnSpokenSplit = true;
-    h.window.createGeminiBubble('Long UI table.', { turnId: 't_seg_iso' });
-    h.window.appendMessage('Done', 'gemini', false, {
+    h.window.createAssistantBubble('Intro.', { turnId: 't_seg_iso' });
+    h.window._assistantTurnSpokenText = 'Intro.';
+    h.window._assistantTurnSpokenSplit = true;
+    h.window.createAssistantBubble('Long UI table.', { turnId: 't_seg_iso' });
+    h.window.appendMessage('Done', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
         tts_cutover: true,
@@ -400,9 +400,9 @@ test('realistic spoken split mutes earlier bubbles in the same segment without d
     assert.equal(h.messages[1].spokenStreamText, 'Intro. Done');
 
     // Segment 2 on the same turnId (isNewMessage = true resets segment bubbles only)
-    h.window.appendMessage('Second segment UI details.', 'gemini', true, { tts_enabled: false });
-    h.window.createGeminiBubble('Second segment UI details.', { turnId: 't_seg_iso' });
-    h.window.appendMessage('Intro. Done again', 'gemini', false, {
+    h.window.appendMessage('Second segment UI details.', 'assistant', true, { tts_enabled: false });
+    h.window.createAssistantBubble('Second segment UI details.', { turnId: 't_seg_iso' });
+    h.window.appendMessage('Intro. Done again', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
     });
@@ -425,8 +425,8 @@ test('pending host queue stops batch on transient failure to preserve FIFO order
         mode: 'attach',
         turn_id: 't_queued_flush',
     }), true);
-    const bubbleA = h.window.createGeminiBubble('Queued bubble A.', { turnId: 't_queued_flush' });
-    const bubbleB = h.window.createGeminiBubble('Queued bubble B.', { turnId: 't_queued_flush' });
+    const bubbleA = h.window.createAssistantBubble('Queued bubble A.', { turnId: 't_queued_flush' });
+    const bubbleB = h.window.createAssistantBubble('Queued bubble B.', { turnId: 't_queued_flush' });
 
     assert.equal(h.window.commitReactTaskOutcome({
         delivery_id: 'd_q_solo',
@@ -465,8 +465,8 @@ test('pending host queue stops batch on transient failure to preserve FIFO order
     // Now verify an item that permanently fails is dropped after 3 retries and unblocks later queued items.
     const h2 = createAdapterHarness({ hostReady: false, mergeMessages: false });
     h2.window._nekoAssistantTurnId = 't_exhaust';
-    const badRef = h2.window.createGeminiBubble('Bad bubble', { turnId: 't_exhaust' });
-    const goodRef = h2.window.createGeminiBubble('Good bubble', { turnId: 't_exhaust' });
+    const badRef = h2.window.createAssistantBubble('Bad bubble', { turnId: 't_exhaust' });
+    const goodRef = h2.window.createAssistantBubble('Good bubble', { turnId: 't_exhaust' });
     const badId = badRef.dataset.reactChatMessageId;
     const goodId = goodRef.dataset.reactChatMessageId;
     const origAppend2 = h2.host.appendMessage.bind(h2.host);
@@ -493,8 +493,8 @@ test('_syncSpokenStreamTextToActiveBubble keeps earlier bubble spokenStreamText 
     h.window._nekoAssistantTurnId = 't_mute_after_write';
 
     // Bubble A is written and holds spoken text.
-    h.window.createGeminiBubble('Segment part A.', { turnId: 't_mute_after_write' });
-    h.window.appendMessage('Initial spoken', 'gemini', false, {
+    h.window.createAssistantBubble('Segment part A.', { turnId: 't_mute_after_write' });
+    h.window.appendMessage('Initial spoken', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
         tts_cutover: true,
@@ -512,19 +512,19 @@ test('_syncSpokenStreamTextToActiveBubble keeps earlier bubble spokenStreamText 
         }
         return origAppend(msg);
     };
-    h.window.createGeminiBubble('Segment part B.', { turnId: 't_mute_after_write' });
+    h.window.createAssistantBubble('Segment part B.', { turnId: 't_mute_after_write' });
     assert.equal(h.messages.length, 1);
 
     // Subsequent spoken-only delta targets missing B: A must NOT be muted because B failed to receive it.
-    h.window.appendMessage(' more', 'gemini', false, {
+    h.window.appendMessage(' more', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
     });
     assert.equal(h.messages[0].spokenStreamText, 'Initial spoken');
 
     // Once a new bubble C succeeds, C owns the cumulative spoken text and A is muted cleanly.
-    h.window.createGeminiBubble('Segment part C.', { turnId: 't_mute_after_write' });
-    h.window.appendMessage(' final', 'gemini', false, {
+    h.window.createAssistantBubble('Segment part C.', { turnId: 't_mute_after_write' });
+    h.window.appendMessage(' final', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
     });
@@ -545,8 +545,8 @@ test('queued bubble defers muting earlier segment bubbles until host flush succe
     // Part A: B is queued behind a blocker and eventually exhausts retries -> A stays unmuted.
     const h1 = createAdapterHarness({ mergeMessages: false });
     h1.window._nekoAssistantTurnId = 't_defer_drop';
-    h1.window.createGeminiBubble('Bubble A body', { turnId: 't_defer_drop' });
-    h1.window.appendMessage('Spoken A', 'gemini', false, {
+    h1.window.createAssistantBubble('Bubble A body', { turnId: 't_defer_drop' });
+    h1.window.appendMessage('Spoken A', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
         tts_cutover: true,
@@ -577,12 +577,12 @@ test('queued bubble defers muting earlier segment bubbles until host flush succe
     h1.window.reactChatWindowHost = h1.host;
 
     // Creating B triggers flush (blocker fails once), so B queues behind blocker with deferred mute [A].
-    const refB = h1.window.createGeminiBubble('Bubble B body', { turnId: 't_defer_drop' });
+    const refB = h1.window.createAssistantBubble('Bubble B body', { turnId: 't_defer_drop' });
     queuedBId = refB.dataset.reactChatMessageId;
     assert.equal(h1.messages[0].spokenStreamText, 'Spoken A');
 
     // A spoken-only delta patching queued B must still NOT mute A before B reaches host.
-    h1.window.appendMessage(' more', 'gemini', false, { ui_enabled: false, tts_enabled: true });
+    h1.window.appendMessage(' more', 'assistant', false, { ui_enabled: false, tts_enabled: true });
     assert.equal(h1.messages[0].spokenStreamText, 'Spoken A');
 
     // Exhaust retries for B (1: blocker succeeds & B fails #1; 2: B fails #2; 3: B fails #3; 4: B dropped).
@@ -596,14 +596,14 @@ test('queued bubble defers muting earlier segment bubbles until host flush succe
     // Part B: B2 is queued in Segment 1, Segment 2 starts before B2 flushes -> flushing B2 only mutes Segment 1's A2.
     const h2 = createAdapterHarness({ mergeMessages: false });
     h2.window._nekoAssistantTurnId = 't_defer_ok';
-    const refA2 = h2.window.createGeminiBubble('Seg1 A2', { turnId: 't_defer_ok' });
-    h2.window.appendMessage('Seg1 spoken', 'gemini', false, {
+    const refA2 = h2.window.createAssistantBubble('Seg1 A2', { turnId: 't_defer_ok' });
+    h2.window.appendMessage('Seg1 spoken', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
         tts_cutover: true,
     });
     h2.window.reactChatWindowHost = null;
-    const refB2 = h2.window.createGeminiBubble('Seg1 B2', { turnId: 't_defer_ok' });
+    const refB2 = h2.window.createAssistantBubble('Seg1 B2', { turnId: 't_defer_ok' });
     // Still unmuted while B2 has not flushed yet.
     assert.equal(h2.messages.find((m) => m.id === refA2.dataset.reactChatMessageId).spokenStreamText, 'Seg1 spoken');
 
@@ -618,9 +618,9 @@ test('queued bubble defers muting earlier segment bubbles until host flush succe
         }
         return origAppend2(msg);
     };
-    h2.window.appendMessage('Seg2 UI', 'gemini', true, { tts_enabled: false });
-    const refC = h2.window.createGeminiBubble('Seg2 C', { turnId: 't_defer_ok' });
-    h2.window.appendMessage('Seg2 spoken', 'gemini', false, {
+    h2.window.appendMessage('Seg2 UI', 'assistant', true, { tts_enabled: false });
+    const refC = h2.window.createAssistantBubble('Seg2 C', { turnId: 't_defer_ok' });
+    h2.window.appendMessage('Seg2 spoken', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
         tts_cutover: true,
@@ -641,12 +641,12 @@ test('attach targets newer pending same-turn bubble over earlier host bubble and
     h.window._nekoAssistantTurnId = 't_mixed_target';
 
     // Bubble A is already in host.
-    const refA = h.window.createGeminiBubble('Bubble A in host', { turnId: 't_mixed_target' });
+    const refA = h.window.createAssistantBubble('Bubble A in host', { turnId: 't_mixed_target' });
     assert.equal(h.messages.length, 1);
 
     // Put a newer same-turn Bubble B into the pending queue (host momentarily unavailable).
     h.window.reactChatWindowHost = null;
-    const refB = h.window.createGeminiBubble('Bubble B in pending', { turnId: 't_mixed_target' });
+    const refB = h.window.createAssistantBubble('Bubble B in pending', { turnId: 't_mixed_target' });
     h.window.reactChatWindowHost = h.host;
 
     // Commit attach while B is still pending -> must attach to newer B, not older A in host.
@@ -739,8 +739,8 @@ test('spoken-only first frame after turn_end starts a fresh segment without over
     h.window._nekoAssistantTurnId = 't_post_seal';
 
     // Segment 1 completes with its own spoken summary.
-    h.window.createGeminiBubble('Segment 1 UI body.', { turnId: 't_post_seal' });
-    h.window.appendMessage('Seg1 spoken', 'gemini', false, {
+    h.window.createAssistantBubble('Segment 1 UI body.', { turnId: 't_post_seal' });
+    h.window.appendMessage('Seg1 spoken', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
         tts_cutover: true,
@@ -749,13 +749,13 @@ test('spoken-only first frame after turn_end starts a fresh segment without over
     assert.equal(h.messages[0].spokenStreamText, 'Seg1 spoken');
 
     // Seal Segment 1 (simulating turn_end), then arrive Segment 2 starting with spoken-only frames first.
-    h.window._geminiTurnEndSealed = true;
-    h.window.appendMessage('Seg2 spoken part1', 'gemini', false, {
+    h.window._assistantTurnEndSealed = true;
+    h.window.appendMessage('Seg2 spoken part1', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
         turn_id: 't_post_seal',
     });
-    h.window.appendMessage(' part2', 'gemini', false, {
+    h.window.appendMessage(' part2', 'assistant', false, {
         ui_enabled: false,
         tts_enabled: true,
         turn_id: 't_post_seal',
@@ -763,10 +763,10 @@ test('spoken-only first frame after turn_end starts a fresh segment without over
 
     // Segment 1 bubble must NOT be overwritten; Segment 2 keeps its own spoken buffer.
     assert.equal(h.messages[0].spokenStreamText, 'Seg1 spoken');
-    assert.equal(h.window.getGeminiTurnSpokenText(), 'Seg2 spoken part1 part2');
+    assert.equal(h.window.getAssistantTurnSpokenText(), 'Seg2 spoken part1 part2');
 
     // When Segment 2 creates its UI bubble, it carries Segment 2's spoken summary while Segment 1 stays intact.
-    h.window.createGeminiBubble('Segment 2 UI body.', { turnId: 't_post_seal' });
+    h.window.createAssistantBubble('Segment 2 UI body.', { turnId: 't_post_seal' });
     assert.equal(h.messages.length, 2);
     assert.equal(h.messages[0].spokenStreamText, 'Seg1 spoken');
     assert.equal(h.messages[1].spokenStreamText, 'Seg2 spoken part1 part2');
@@ -783,7 +783,7 @@ test('dropping a queued message after 4 consecutive flush failures un-commits it
         mode: 'attach',
         turn_id: 't_drop_recover',
     }), true);
-    h1.window.createGeminiBubble('Queued bubble that fails 4 times', { turnId: 't_drop_recover' });
+    h1.window.createAssistantBubble('Queued bubble that fails 4 times', { turnId: 't_drop_recover' });
 
     let shouldFail = true;
     const origAppend1 = h1.host.appendMessage.bind(h1.host);
@@ -802,7 +802,7 @@ test('dropping a queued message after 4 consecutive flush failures un-commits it
 
     // Host recovers: pending attach was restored and _committedDeliveryIds was cleared, so next bubble or retry succeeds.
     shouldFail = false;
-    h1.window.createGeminiBubble('Recovered bubble', { turnId: 't_drop_recover' });
+    h1.window.createAssistantBubble('Recovered bubble', { turnId: 't_drop_recover' });
     assert.equal(h1.messages.length, 1);
     assert.equal(
         h1.messages[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_drop_attach'),
@@ -841,7 +841,7 @@ test('dropping a queued message after 4 consecutive flush failures un-commits it
     assert.equal(h2.messages[0].id, 'task-outcome-d_drop_solo');
 });
 
-test('createGeminiBubble prepares pending task_outcomes after flushing so bubble B immediately receives D when flush drops bubble A', () => {
+test('createAssistantBubble prepares pending task_outcomes after flushing so bubble B immediately receives D when flush drops bubble A', () => {
     const h = createAdapterHarness({ hostReady: false, mergeMessages: false });
     h.window._nekoAssistantTurnId = 't_flush_order';
 
@@ -854,7 +854,7 @@ test('createGeminiBubble prepares pending task_outcomes after flushing so bubble
         mode: 'attach',
         turn_id: 't_flush_order',
     }), true);
-    const refA = h.window.createGeminiBubble('Bubble A failing permanently', { turnId: 't_flush_order' });
+    const refA = h.window.createAssistantBubble('Bubble A failing permanently', { turnId: 't_flush_order' });
     const idA = refA.dataset.reactChatMessageId;
 
     // Host rejects bubble A on every flush attempt, while accepting bubble B.
@@ -873,7 +873,7 @@ test('createGeminiBubble prepares pending task_outcomes after flushing so bubble
 
     // Creating bubble B runs attempt 4 via _tryFlushPendingHostMessages() FIRST, dropping A and restoring D,
     // so bubble B immediately picks up D and renders it to host.
-    const refB = h.window.createGeminiBubble('Bubble B receives restored D', { turnId: 't_flush_order' });
+    const refB = h.window.createAssistantBubble('Bubble B receives restored D', { turnId: 't_flush_order' });
     assert.equal(h.messages.length, 1);
     assert.equal(h.messages[0].id, refB.dataset.reactChatMessageId);
     assert.equal(
@@ -914,7 +914,7 @@ test('withdraw cancels queued pending outcome delivery and restore metadata whil
         mode: 'attach',
         turn_id: 't_withdraw_pending',
     }), true);
-    const refA = h.window.createGeminiBubble('Queued bubble A', { turnId: 't_withdraw_pending' });
+    const refA = h.window.createAssistantBubble('Queued bubble A', { turnId: 't_withdraw_pending' });
     const idA = refA.dataset.reactChatMessageId;
 
     assert.equal(h.window.commitReactTaskOutcome({
@@ -948,7 +948,7 @@ test('withdraw cancels queued pending outcome delivery and restore metadata whil
     assert.equal(h.messages.some((m) => m.id === 'task-outcome-d_solo_withdraw'), false);
 
     // Bubble B receives ONLY un-withdrawn c_kept, NOT withdrawn c_withdrawn.
-    const refB = h.window.createGeminiBubble('Bubble B after drop', { turnId: 't_withdraw_pending' });
+    const refB = h.window.createAssistantBubble('Bubble B after drop', { turnId: 't_withdraw_pending' });
     const msgB = h.messages.find((m) => m.id === refB.dataset.reactChatMessageId);
     assert.ok(msgB);
     assert.equal(
@@ -975,8 +975,8 @@ test('flushing already-queued bubble B attaches task_outcome D restored when ear
         mode: 'attach',
         turn_id: 't_both_queued',
     }), true);
-    const refA = h.window.createGeminiBubble('Already queued bubble A', { turnId: 't_both_queued' });
-    const refB = h.window.createGeminiBubble('Already queued bubble B', { turnId: 't_both_queued' });
+    const refA = h.window.createAssistantBubble('Already queued bubble A', { turnId: 't_both_queued' });
+    const refB = h.window.createAssistantBubble('Already queued bubble B', { turnId: 't_both_queued' });
     const idA = refA.dataset.reactChatMessageId;
     const idB = refB.dataset.reactChatMessageId;
     assert.equal(h.messages.length, 0);

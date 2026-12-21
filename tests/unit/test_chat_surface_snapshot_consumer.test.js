@@ -561,7 +561,7 @@ test('A6.2: rejected command (accepted: false) still consumes accompanying snaps
 // =====================================================================
 
 test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even when compact view was destroyed during /chat_full switch, reconciles empty init, and respects gameRouteStateRevision', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><head></head><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><head></head><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -571,7 +571,7 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
   const dispatchedCommands = [];
   let fetchResponder = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ active: false }) });
 
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: '', gameRouteStateRevision: 0 };
   w.fetch = () => fetchResponder();
   w.nekoDesktopHost = {
@@ -595,7 +595,7 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
   const sync = w.nekoGameRouteSync;
   assert.equal(sync.getRole(), 'pet');
   assert.equal(sync.isAuthoritativeUploader(), true);
-  assert.equal(sync.getState().waitingForLanlan, true, 'must wait event-driven for lanlan_name without 100ms polling');
+  assert.equal(sync.getState().waitingForCharacter, true, 'must wait event-driven for lanlan_name without 100ms polling');
   // Zero 100ms recursive timers; only 1 bounded 15s wait timer exists.
   assert.equal(clock.intervals.length, 0);
   assert.equal(clock.timers.size, 1);
@@ -604,7 +604,7 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
   w.appState.lanlan_name = 'Lan';
   w.dispatchEvent(new w.CustomEvent('neko:config-injected', { detail: { lanlan_name: 'Lan' } }));
   await flush();
-  assert.equal(sync.getState().waitingForLanlan, false);
+  assert.equal(sync.getState().waitingForCharacter, false);
   assert.equal(clock.timers.size, 0, '15s timeout must be cleared once config arrives');
   assert.equal(dispatchedCommands.length, 1);
   assert.equal(dispatchedCommands[0].kind, 'reconcile-game-state');
@@ -646,7 +646,7 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
 });
 
 test('GameRouteSync event-driven wait stops cleanly at 15s upper bound without infinite 100ms recursion', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><head></head><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><head></head><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -655,7 +655,7 @@ test('GameRouteSync event-driven wait stops cleanly at 15s upper bound without i
   const clock = installManualClock(w);
   let fetchCount = 0;
 
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: '', gameRouteStateRevision: 0 };
   w.fetch = () => {
     fetchCount += 1;
@@ -664,14 +664,14 @@ test('GameRouteSync event-driven wait stops cleanly at 15s upper bound without i
 
   w.eval(foundationScript('game-route-sync'));
   assert.equal(w.nekoGameRouteSync.INIT_WAIT_TIMEOUT_MS, 15000);
-  assert.equal(w.nekoGameRouteSync.getState().waitingForLanlan, true);
+  assert.equal(w.nekoGameRouteSync.getState().waitingForCharacter, true);
 
   await clock.advance(14999);
-  assert.equal(w.nekoGameRouteSync.getState().waitingForLanlan, true);
+  assert.equal(w.nekoGameRouteSync.getState().waitingForCharacter, true);
   assert.equal(fetchCount, 0);
 
   await clock.advance(2);
-  assert.equal(w.nekoGameRouteSync.getState().waitingForLanlan, false);
+  assert.equal(w.nekoGameRouteSync.getState().waitingForCharacter, false);
   assert.equal(clock.timers.size, 0, 'zero timers left after 15s ceiling');
   assert.equal(fetchCount, 0);
 
@@ -852,15 +852,15 @@ test('templates/chat.html and templates/index.html have zero legacy inline polli
   }
 });
 
-test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads reconcile-game-state without claiming managesOwnAutoOpen, consuming snapshots, or mounting chat overlay', async (t) => {
+test('Electron Pet host (index.html with __NEKO_IS_ELECTRON_PET__) uploads reconcile-game-state without claiming managesOwnAutoOpen, consuming snapshots, or mounting chat overlay', async (t) => {
   const dom = new JSDOM(
-    '<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"><div id="react-chat-window-overlay" hidden><div id="react-chat-window-shell"><div id="react-chat-window-root"></div></div></div></body></html>',
+    '<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"><div id="react-chat-window-overlay" hidden><div id="react-chat-window-shell"><div id="react-chat-window-root"></div></div></div></body></html>',
     { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
   );
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
   const dispatched = [];
   w.nekoDesktopHost = {
@@ -927,13 +927,13 @@ test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads rec
 
 test('GameRouteSync does not send active:false on HTTP 5xx/4xx transient failure, and reconciles once valid JSON returns', async (t) => {
   const dom = new JSDOM(
-    '<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>',
+    '<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>',
     { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
   );
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
 
   const dispatched = [];
@@ -1093,14 +1093,14 @@ test('standalone-window-adapter falls back to legacy getBounds/setBounds when ma
 });
 
 test('GameRouteSync invalidates in-flight bootstrap fetch when an external opened event arrives (even without gameRouteStateRevision bump)', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
 
   let resolveBootstrapFetch = null;
@@ -1644,7 +1644,7 @@ test('standalone-window-adapter keeps standalone min-height sizing when authorit
 });
 
 test('GameRouteSync reconciles when `/` pageConfigReady populates lanlan_name after 15s with zero DOM ready events', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -1652,7 +1652,7 @@ test('GameRouteSync reconciles when `/` pageConfigReady populates lanlan_name af
 
   const w = dom.window;
   const clock = installManualClock(w);
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: '', gameRouteStateRevision: 0 };
   w.lanlan_config = { lanlan_name: '' };
 
@@ -1708,14 +1708,14 @@ test('index.html avatar-visibility listener replays cached active route when Gam
   indexDom.window.close();
   assert.ok(avatarScript, 'templates/index.html must contain the avatar game-window visibility inline script');
 
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
   w.fetch = async () => ({
     ok: true,
@@ -1747,7 +1747,7 @@ test('index.html avatar-visibility listener replays cached active route when Gam
 });
 
 test('GameRouteSync defers local opened dispatch until DOMContentLoaded while document is loading, while Pet uploads reconcile-game-state immediately', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -1759,7 +1759,7 @@ test('GameRouteSync defers local opened dispatch until DOMContentLoaded while do
     configurable: true,
     get: () => readyStateValue,
   });
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
   w.fetch = async () => ({
     ok: true,
@@ -1807,7 +1807,7 @@ test('GameRouteSync defers local opened dispatch until DOMContentLoaded while do
 });
 
 test('GameRouteSync clears cached route when character switches before queued DOMContentLoaded event flushes', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -1819,7 +1819,7 @@ test('GameRouteSync clears cached route when character switches before queued DO
     configurable: true,
     get: () => readyStateValue,
   });
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'charA', gameRouteStateRevision: 0 };
   w.fetch = async () => ({
     ok: true,
@@ -1924,14 +1924,14 @@ test('surfaceProtocol ignores delayed in-flight command reply snapshots and capa
 });
 
 test('GameRouteSync discards stale startup fetch on mid-fetch character switch (re-reconciling new character) and keeps shared gameRouteStateRevision read-only so concurrent WS reconnect completes appState repair', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'charA', gameRouteStateRevision: 0, proactiveChatEnabled: true, gameRouteActive: false };
 
   let resolveFetchA = null;
@@ -1991,14 +1991,14 @@ test('GameRouteSync discards stale startup fetch on mid-fetch character switch (
 });
 
 test('GameRouteSync dispatches local closed event when reconcileNow confirms active -> inactive transition while sending one upstream clear', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
 
   let fetchStep = 0;
@@ -2076,7 +2076,7 @@ function mountRealWsGameRouteReconcileHelpers(w) {
     extractBracedFunctionFromSource(wsSource, 'function advanceSharedGameRouteQueryGeneration() {'),
     extractBracedFunctionFromSource(wsSource, 'function readAppliedGameRouteQueryGeneration() {'),
     extractBracedFunctionFromSource(wsSource, 'function markAppliedGameRouteQueryGeneration(gen) {'),
-    extractBracedFunctionFromSource(wsSource, 'function readCurrentGameRouteLanlanName() {'),
+    extractBracedFunctionFromSource(wsSource, 'function readCurrentGameRouteCharacterName() {'),
     extractBracedFunctionFromSource(wsSource, 'function pruneRecentlyEndedGameRouteIdentities() {'),
     extractBracedFunctionFromSource(wsSource, 'function rememberEndedGameRouteIdentity(gameType, sessionId, routeInstanceId) {'),
     extractBracedFunctionFromSource(wsSource, 'function repairGameRouteAppStateFromSnapshot(data, lan, options) {'),
@@ -2088,20 +2088,20 @@ function mountRealWsGameRouteReconcileHelpers(w) {
 }
 
 test('Shared gameRouteQueryGeneration orders concurrent WS reconnect and GameRouteSync reads in BOTH directions while preserving appState repair and ended_route tombstone', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = {
     lanlan_name: 'xiao8',
     gameRouteStateRevision: 0,
     gameRouteActive: true,
     gameRouteGameType: 'drawing-guess',
-    gameRouteLanlanName: 'xiao8',
+    gameRouteCharacterName: 'xiao8',
     gameRouteSessionId: 's-ended',
     gameRouteInstanceId: 'r-ended',
     gameRouteRecentlyEndedIdentities: [],
@@ -2280,7 +2280,7 @@ test('Shared gameRouteQueryGeneration orders concurrent WS reconnect and GameRou
 });
 
 test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer WS reconnect query fails, and drops it only when a newer result actually applies', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -2292,7 +2292,7 @@ test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer 
     configurable: true,
     get: () => fakeReadyState,
   });
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0, gameRouteActive: false };
 
   let repairCalls = 0;
@@ -2397,14 +2397,14 @@ test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer 
 });
 
 test('Symmetric applied-watermark never blocks or drops valid replies when a newer WS or GameRouteSync query hangs/fails, and WS reconnect drops late previous-character replies', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = {
     lanlan_name: 'charA',
     gameRouteStateRevision: 0,
@@ -2924,14 +2924,14 @@ test('game-route-sync gives explicit nekoChatWindow supportsSurfaceSnapshot:fals
 });
 
 test('GameRouteSync character-switch fallback is suppressed only by a newer shared query for the new character', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = {
     lanlan_name: 'charA',
     gameRouteStateRevision: 0,
@@ -2961,7 +2961,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   w.__testSyncGameWindowStateOnWsConnect();
   assert.equal(fetchCalls.length, 2, 'WS connect query for charA');
   assert.ok(fetchCalls[1].url.includes('lanlan_name=charA'));
-  assert.equal(w.appState.gameRouteQueryGenerationLanlanName, 'charA');
+  assert.equal(w.appState.gameRouteQueryGenerationCharacterName, 'charA');
 
   // 2) User switches from charA to charB (100ms before charB WS reconnect).
   w.appState.lanlan_name = 'charB';
@@ -2975,7 +2975,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   assert.equal(localEvents.length, 0, 'charA startup reply must be dropped after switching to charB');
   assert.equal(fetchCalls.length, 3, 'in-flight charA WS query must NOT suppress charB character-switch fallback');
   assert.ok(fetchCalls[2].url.includes('lanlan_name=charB'));
-  assert.equal(w.appState.gameRouteQueryGenerationLanlanName, 'charB');
+  assert.equal(w.appState.gameRouteQueryGenerationCharacterName, 'charB');
 
   // 4) charB's subsequent WS reconnect starts and fails with HTTP 503; charB's fallback still applies charB's route!
   w.__testSyncGameWindowStateOnWsConnect();
@@ -3001,7 +3001,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   assert.equal(localEvents.length, 1);
   assert.equal(localEvents[0].lanlanName, 'charB');
   assert.equal(w.appState.gameRouteActive, true);
-  assert.equal(w.appState.gameRouteLanlanName, 'charB');
+  assert.equal(w.appState.gameRouteCharacterName, 'charB');
 
   // 5) Conversely, if a newer query for charC has ALREADY started before charB's query resolves, do NOT spawn a duplicate fetch.
   const pCharB = w.nekoGameRouteSync.reconcileNow('check-b');
@@ -3011,7 +3011,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   w.__testSyncGameWindowStateOnWsConnect();
   assert.equal(fetchCalls.length, 6);
   assert.ok(fetchCalls[5].url.includes('lanlan_name=charC'));
-  assert.equal(w.appState.gameRouteQueryGenerationLanlanName, 'charC');
+  assert.equal(w.appState.gameRouteQueryGenerationCharacterName, 'charC');
 
   fetchCalls[4].resolve({
     ok: true,

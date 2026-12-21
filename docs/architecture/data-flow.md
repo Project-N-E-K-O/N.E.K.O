@@ -15,7 +15,7 @@ Client                         Main Server                    LLM client
   │── start_session(audio|text) ──>│── create/connect ───────────>│
   │<─ session_preparing / started ─│                              │
   │── stream_data ────────────────>│── text or PCM input ────────>│
-  │<─ gemini_response deltas ──────│<─ text/output callbacks ─────│
+  │<─ assistant_response deltas ───│<─ text/output callbacks ─────│
   │<─ audio_chunk header ──────────│<─ native or external TTS ────│
   │<─ binary PCM frame ────────────│                              │
   │<─ system: turn end ────────────│<─ response completion ───────│
@@ -53,7 +53,7 @@ Important JSON message types include:
 | Type | Purpose |
 |---|---|
 | `session_preparing`, `session_started`, `session_failed` | Session startup state with `input_mode` |
-| `gemini_response` | Streaming assistant text; the historical name is retained across providers |
+| `assistant_response` | Streaming assistant text from every provider |
 | `user_transcript` | Recognized user speech |
 | `audio_chunk` | Header containing `speech_id`; the next WebSocket frame is binary PCM |
 | `system` with `turn end` or `turn end agent_callback` | Turn completion |

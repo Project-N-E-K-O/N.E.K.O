@@ -719,19 +719,19 @@ def test_strip_proactive_screen_tag_leak_preserves_inline_known_prefix_words():
 
 
 def test_recent_proactive_prompt_has_strong_paired_boundaries():
-    lanlan = "测试娘"
-    snapshot = sr._proactive_chat_history.get(lanlan)
-    sr._proactive_chat_history[lanlan] = deque(
+    character = "测试娘"
+    snapshot = sr._proactive_chat_history.get(character)
+    sr._proactive_chat_history[character] = deque(
         [(sr.time.time(), "最近忙啥呢，这么久没见。", "chat")],
         maxlen=10,
     )
     try:
-        rendered = sr._format_recent_proactive_chats(lanlan, "zh")
+        rendered = sr._format_recent_proactive_chats(character, "zh")
     finally:
         if snapshot is None:
-            sr._proactive_chat_history.pop(lanlan, None)
+            sr._proactive_chat_history.pop(character, None)
         else:
-            sr._proactive_chat_history[lanlan] = snapshot
+            sr._proactive_chat_history[character] = snapshot
 
     assert "======以下为近期搭话记录" in rendered
     assert "想不到新切入点就必须 [PASS]" in rendered
@@ -759,9 +759,9 @@ def test_recent_proactive_prompt_keeps_source_and_text_in_separate_fields(monkey
 
 
 def test_recent_proactive_similarity_blocks_at_90_percent():
-    lanlan = "测试娘-repeat"
-    snapshot = sr._proactive_chat_history.get(lanlan)
-    sr._proactive_chat_history[lanlan] = deque(
+    character = "测试娘-repeat"
+    snapshot = sr._proactive_chat_history.get(character)
+    sr._proactive_chat_history[character] = deque(
         [(sr.time.time(), "最近别太累啦，记得喝口水休息一下。", "chat")],
         maxlen=10,
     )
@@ -769,24 +769,24 @@ def test_recent_proactive_similarity_blocks_at_90_percent():
     sr._PROACTIVE_SIMILARITY_THRESHOLD = 0.90
     try:
         is_duplicate, score = sr._is_similar_to_recent_proactive_chat(
-            lanlan,
+            character,
             "最近别太累啦，记得喝口水休息一下!",
         )
     finally:
         sr._PROACTIVE_SIMILARITY_THRESHOLD = old_threshold
         if snapshot is None:
-            sr._proactive_chat_history.pop(lanlan, None)
+            sr._proactive_chat_history.pop(character, None)
         else:
-            sr._proactive_chat_history[lanlan] = snapshot
+            sr._proactive_chat_history[character] = snapshot
 
     assert is_duplicate is True
     assert score >= 0.90
 
 
 def test_recent_proactive_similarity_exposes_best_match_evidence():
-    lanlan = "测试娘-repeat-evidence"
-    snapshot = sr._proactive_chat_history.get(lanlan)
-    sr._proactive_chat_history[lanlan] = deque(
+    character = "测试娘-repeat-evidence"
+    snapshot = sr._proactive_chat_history.get(character)
+    sr._proactive_chat_history[character] = deque(
         [
             (sr.time.time(), "今晚也要记得喝水呀。", "chat"),
             (sr.time.time(), "最近别太累啦，记得喝口水休息一下。", "chat"),
@@ -797,19 +797,19 @@ def test_recent_proactive_similarity_exposes_best_match_evidence():
     sr._PROACTIVE_SIMILARITY_THRESHOLD = 0.90
     try:
         match = sr._find_similar_recent_proactive_chat(
-            lanlan,
+            character,
             "最近别太累啦，记得喝口水休息一下!",
         )
         compatibility = sr._is_similar_to_recent_proactive_chat(
-            lanlan,
+            character,
             "最近别太累啦，记得喝口水休息一下!",
         )
     finally:
         sr._PROACTIVE_SIMILARITY_THRESHOLD = old_threshold
         if snapshot is None:
-            sr._proactive_chat_history.pop(lanlan, None)
+            sr._proactive_chat_history.pop(character, None)
         else:
-            sr._proactive_chat_history[lanlan] = snapshot
+            sr._proactive_chat_history[character] = snapshot
 
     assert match.is_duplicate is True
     assert match.best_score >= 0.90
@@ -865,21 +865,21 @@ def test_format_sections_no_side_effect_tags_is_tagless():
 
 
 def test_recent_proactive_similarity_ignores_expired_history():
-    lanlan = "测试娘-expired"
-    snapshot = sr._proactive_chat_history.get(lanlan)
-    sr._proactive_chat_history[lanlan] = deque(
+    character = "测试娘-expired"
+    snapshot = sr._proactive_chat_history.get(character)
+    sr._proactive_chat_history[character] = deque(
         [(sr.time.time() - sr._RECENT_CHAT_MAX_AGE_SECONDS - 1, "同一句话", "chat")],
         maxlen=10,
     )
     try:
         is_duplicate, score = sr._is_similar_to_recent_proactive_chat(
-            lanlan, "同一句话"
+            character, "同一句话"
         )
     finally:
         if snapshot is None:
-            sr._proactive_chat_history.pop(lanlan, None)
+            sr._proactive_chat_history.pop(character, None)
         else:
-            sr._proactive_chat_history[lanlan] = snapshot
+            sr._proactive_chat_history[character] = snapshot
 
     assert is_duplicate is False
     assert score == 0.0

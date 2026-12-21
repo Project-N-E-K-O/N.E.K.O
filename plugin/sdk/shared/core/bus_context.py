@@ -248,6 +248,8 @@ class SdkBusConversationRecord:
     content: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     turn_type: str | None = None
+    # Legacy name for the character name. Plugins read this field and its key in
+    # ``to_dict``, so it is an external contract and stays.
     lanlan_name: str | None = None
     message_count: int | None = None
     kind: str = "conversation"

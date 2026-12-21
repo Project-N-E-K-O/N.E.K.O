@@ -15,7 +15,7 @@ Client                         Main Server                    LLM client
   │── start_session(audio|text) ──>│── create/connect ───────────>│
   │<─ session_preparing / started ─│                              │
   │── stream_data ────────────────>│── text or PCM input ────────>│
-  │<─ gemini_response deltas ──────│<─ text/output callbacks ─────│
+  │<─ assistant_response deltas ───│<─ text/output callbacks ─────│
   │<─ audio_chunk header ──────────│<─ native or external TTS ────│
   │<─ binary PCM frame ────────────│                              │
   │<─ system: turn end ────────────│<─ response completion ───────│
@@ -53,7 +53,7 @@ Client                         Main Server                    LLM client
 | Type | 用途 |
 |---|---|
 | `session_preparing`、`session_started`、`session_failed` | `input_mode` 付き起動状態 |
-| `gemini_response` | ストリーミング assistant text。歴史的な名前を provider 間で維持 |
+| `assistant_response` | 全 provider のストリーミング assistant text |
 | `user_transcript` | 認識されたユーザー音声 |
 | `audio_chunk` | `speech_id` を持つ header。次フレームが binary PCM |
 | `system` + `turn end` / `turn end agent_callback` | ターン完了 |

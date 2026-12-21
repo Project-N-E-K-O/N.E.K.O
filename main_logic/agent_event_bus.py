@@ -708,12 +708,12 @@ def register_text_user_message_hook(
 
 
 def dispatch_text_user_message(
-    lanlan_name: str, text: str,
+    character_name: str, text: str,
 ) -> Optional[Dict[str, Any]]:
     """Run hooks in registration order; return the first truthy result."""
     for fn in _text_user_message_hooks:
         try:
-            result = fn(lanlan_name, text)
+            result = fn(character_name, text)
             if result:
                 return result
         except Exception as exc:  # pragma: no cover - defensive
@@ -725,7 +725,7 @@ async def _publish_analyze_reliably(
     event_id: str,
     event: Dict[str, Any],
     *,
-    lanlan_name: str,
+    character_name: str,
     label: str,
     ack_timeout_s: float = 0.8,
     retries: int = 1,
@@ -773,7 +773,7 @@ async def _publish_analyze_reliably(
                     "[EventBus] %s acked: event_id=%s lanlan=%s latency_ms=%.1f",
                     label,
                     event_id,
-                    lanlan_name,
+                    character_name,
                     (time.perf_counter() - sent_at) * 1000.0,
                 )
                 return True
@@ -783,7 +783,7 @@ async def _publish_analyze_reliably(
                     label,
                     attempt + 1,
                     event_id,
-                    lanlan_name,
+                    character_name,
                 )
         finally:
             with _ack_waiters_lock:
@@ -794,7 +794,7 @@ async def _publish_analyze_reliably(
 
 
 async def publish_turn_check_reliably(
-    lanlan_name: str,
+    character_name: str,
     *,
     user_text: str,
     reply_text: str,
@@ -836,7 +836,7 @@ async def publish_turn_check_reliably(
         "event_type": "turn_check_request",
         **({"before_text": before_text} if before_text else {}),
         "event_id": event_id,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "user_text": user_text,
         "reply_text": reply_text,
     }
@@ -867,7 +867,7 @@ async def publish_turn_check_reliably(
     return await _publish_analyze_reliably(
         event_id,
         event,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         label="turn_check_request",
         ack_timeout_s=ack_timeout_s,
         retries=retries,
@@ -875,7 +875,7 @@ async def publish_turn_check_reliably(
 
 
 async def publish_turn_check_fallback_reliably(
-    lanlan_name: str,
+    character_name: str,
     *,
     original_event_id: str,
     verdict: str,
@@ -903,7 +903,7 @@ async def publish_turn_check_fallback_reliably(
         "event_type": "turn_check_external_fallback",
         "event_id": fallback_event_id,
         "original_event_id": original_event_id,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "verdict": verdict,
         "task": task,
         "user_text": user_text,
@@ -922,7 +922,7 @@ async def publish_turn_check_fallback_reliably(
     return await _publish_analyze_reliably(
         fallback_event_id,
         event,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         label="turn_check_external_fallback",
         ack_timeout_s=ack_timeout_s,
         retries=retries,
@@ -930,7 +930,7 @@ async def publish_turn_check_fallback_reliably(
 
 
 async def publish_voice_transcript_observed_best_effort(
-    lanlan_name: str,
+    character_name: str,
     transcript: str,
     *,
     metadata: Optional[Dict[str, Any]] = None,
@@ -948,7 +948,7 @@ async def publish_voice_transcript_observed_best_effort(
     event = {
         "event_type": "voice_transcript_observed",
         "event_id": event_id,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "transcript": text,
         "metadata": dict(metadata or {}),
     }
@@ -956,13 +956,13 @@ async def publish_voice_transcript_observed_best_effort(
     if not sent:
         logger.debug(
             "[EventBus] voice_transcript_observed not sent: no main bridge lanlan=%s",
-            lanlan_name,
+            character_name,
         )
     return sent
 
 
 async def publish_provider_frame_observed_best_effort(
-    lanlan_name: Optional[str],
+    character_name: Optional[str],
     *,
     image_base64: str,
     source: str,
@@ -1014,7 +1014,7 @@ async def publish_provider_frame_observed_best_effort(
     event: Dict[str, Any] = {
         "event_type": PROVIDER_FRAME_OBSERVED_EVENT,
         "event_id": uuid.uuid4().hex,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "source": str(source or "unknown"),
         "image_base64": b64,
         "mime": str(mime or "image/jpeg"),
@@ -1054,7 +1054,7 @@ async def publish_provider_frame_observed_best_effort(
     if not sent:
         logger.debug(
             "[EventBus] provider_frame_observed not sent: lanlan=%s source=%s",
-            lanlan_name,
+            character_name,
             event["source"],
         )
     return sent
@@ -1132,14 +1132,14 @@ _CONVERSATION_FACT_MAX_BYTES = 64 * 1024
 
 
 async def publish_conversation_fact_observed_best_effort(
-    lanlan_name: str, *, fact: str, payload: dict,
+    character_name: str, *, fact: str, payload: dict,
 ) -> bool:
     """Publish a detached observation using the existing session channel."""
     try:
         event = {
             "event_type": CONVERSATION_FACT_OBSERVED_EVENT,
             "event_id": uuid.uuid4().hex,
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "fact": fact,
             "payload": dict(payload),
             "ts": time.time(),
@@ -1151,7 +1151,7 @@ async def publish_conversation_fact_observed_best_effort(
 
 
 def schedule_conversation_fact_observed_best_effort(
-    lanlan_name: str, *, fact: str, payload: dict,
+    character_name: str, *, fact: str, payload: dict,
 ) -> bool:
     """Schedule a small fact without awaiting or accumulating unbounded tasks."""
     if len(_conversation_fact_tasks) >= _CONVERSATION_FACT_MAX_TASKS:
@@ -1177,7 +1177,7 @@ def schedule_conversation_fact_observed_best_effort(
     except RuntimeError:
         return False
     coroutine = publish_conversation_fact_observed_best_effort(
-        lanlan_name, fact=fact, payload=dict(payload),
+        character_name, fact=fact, payload=dict(payload),
     )
     try:
         task = loop.create_task(coroutine)
@@ -1194,7 +1194,7 @@ CONVERSATION_TURN_OBSERVED_EVENT = "conversation_turn_observed"
 
 
 async def publish_conversation_turn_observed_best_effort(
-    lanlan_name: Optional[str],
+    character_name: Optional[str],
     *,
     content: str,
     turn_type: str,
@@ -1261,7 +1261,7 @@ async def publish_conversation_turn_observed_best_effort(
     event: Dict[str, Any] = {
         "event_type": CONVERSATION_TURN_OBSERVED_EVENT,
         "event_id": event_id or uuid.uuid4().hex,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "source": str(source or "unknown"),
         "conversation_id": str(conversation_id or ""),
         "turn_type": str(turn_type or "unknown"),
@@ -1280,14 +1280,14 @@ async def publish_conversation_turn_observed_best_effort(
     if not sent:
         logger.debug(
             "[EventBus] conversation_turn_observed not sent: lanlan=%s turn_type=%s",
-            lanlan_name,
+            character_name,
             event["turn_type"],
         )
     return sent
 
 
 async def publish_voice_transcript_request_reliably(
-    lanlan_name: str,
+    character_name: str,
     transcript: str,
     *,
     timeout_s: float = 1.2,
@@ -1302,7 +1302,7 @@ async def publish_voice_transcript_request_reliably(
     compatibility.
     """
     await publish_voice_transcript_observed_best_effort(
-        lanlan_name,
+        character_name,
         transcript,
         metadata=metadata,
     )

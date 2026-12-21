@@ -318,7 +318,7 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
                 terminalRetryCallback = null;
             },
         },
-        getCurrentLanlanName() { return 'test'; },
+        getCurrentCharacterName() { return 'test'; },
         isStandaloneChatPage() { return true; },
         clearYuiGuideChatFlushTimer() {},
         clearIcebreakerBridgeFlushTimer() {},

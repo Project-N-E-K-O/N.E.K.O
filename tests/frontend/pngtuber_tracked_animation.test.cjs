@@ -754,7 +754,7 @@ function viewportRecoveryFixture({ electron = false, imageLoaded = true } = {}) 
         innerWidth: 1920,
         innerHeight: 1080,
         electronScreen: electron ? {} : undefined,
-        __LANLAN_IS_ELECTRON_PET__: electron,
+        __NEKO_IS_ELECTRON_PET__: electron,
         lanlan_config: { model_type: 'pngtuber' },
     });
     const timers = new Map();

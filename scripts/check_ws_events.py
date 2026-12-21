@@ -50,8 +50,10 @@ def read_registry(path: Path) -> Registry:
                                   for v in row):
                 raise ValueError(f"Invalid protocol entry at {path}:{entry.lineno}")
             name, *fields = row
-            if (len(entry.targets) != 1 or not isinstance(entry.targets[0], ast.Name)
-                    or entry.targets[0].id != name.upper() or name in members):
+            target = entry.targets[0] if len(entry.targets) == 1 else None
+            if (not isinstance(target, ast.Name)
+                    or target.id != name.upper()
+                    or name in members):
                 raise ValueError(f"Duplicate or mismatched member {node.name}.{name}")
             if "type" in fields or len(fields) != len(set(fields)) or (fields and node.name != "WsEventType"):
                 raise ValueError(f"Invalid required fields for {node.name}.{name}")

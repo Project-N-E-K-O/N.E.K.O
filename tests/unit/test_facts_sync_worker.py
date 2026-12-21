@@ -220,7 +220,7 @@ async def test_batch_checks_ownership_after_waiting_and_holds_lock_through_post(
     monkeypatch.setattr(lock, "acquire", wait_for_lock)
     monkeypatch.setattr(sync_worker, "_device_bound_to_other_account", lambda: held)
     monkeypatch.setattr(sync_worker, "_post_facts_batch", post_batch)
-    sync = asyncio.create_task(sync_worker._sync_one_lanlan(tmp_path, tmp_path, "client", "unused"))
+    sync = asyncio.create_task(sync_worker._sync_one_character(tmp_path, tmp_path, "client", "unused"))
     try:
         await asyncio.wait_for(waiting.wait(), timeout=3)
         held = held_after_wait
@@ -237,9 +237,9 @@ async def test_failed_facts_remain_retryable_after_diagnostic_threshold(
     tmp_path,
     monkeypatch,
 ) -> None:
-    lanlan_dir = tmp_path / "memory" / "Lanlan"
-    lanlan_dir.mkdir(parents=True)
-    (lanlan_dir / "facts.json").write_text(
+    character_dir = tmp_path / "memory" / "Lanlan"
+    character_dir.mkdir(parents=True)
+    (character_dir / "facts.json").write_text(
         json.dumps(
             [{"hash": "retry-hash-12345678", "text": "private memory", "importance": 8}]
         ),
@@ -257,21 +257,21 @@ async def test_failed_facts_remain_retryable_after_diagnostic_threshold(
     monkeypatch.setattr(sync_worker, "_device_bound_to_other_account", lambda: False)
 
     for _attempt in range(3):
-        await sync_worker._sync_one_lanlan(
+        await sync_worker._sync_one_character(
             tmp_path / "memory",
-            lanlan_dir,
+            character_dir,
             "client-id",
             "https://community.example",
         )
 
     state = json.loads(
-        (lanlan_dir / "facts_sync_state.json").read_text(encoding="utf-8")
+        (character_dir / "facts_sync_state.json").read_text(encoding="utf-8")
     )
     assert state["synced"] == []
     assert state["failed_counts"] == {"retry-hash-12345678": 2}
 
     pending_lines = (
-        lanlan_dir / "facts_sync_pending.jsonl"
+        character_dir / "facts_sync_pending.jsonl"
     ).read_text(encoding="utf-8").splitlines()
     assert len(pending_lines) == 1
     diagnostic = json.loads(pending_lines[0])

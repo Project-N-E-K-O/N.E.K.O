@@ -158,7 +158,7 @@ def test_common_helpers_and_injected_logger() -> None:
             {"secret": "PRIVATE_TEXT_XYZ"},
             game_type="badminton",
             session_id="s-1",
-            lanlan_name="Lan",
+            character_name="Lan",
             source="unit",
             log=custom_logger,
         )
@@ -275,7 +275,7 @@ async def test_badminton_scores_service_persistence_ranking_antitamper_and_threa
         seen_threads.clear()
         board = await svc_scores.aget_badminton_leaderboard(
             "badminton",
-            lanlan_name="Lan",
+            character_name="Lan",
             limit=1,
             offset=0,
             open_db_fn=_open_db,
@@ -379,7 +379,7 @@ def test_memory_policy_visible_events_and_balance_services() -> None:
                 "duel": {"neko_score": 6 + idx, "player_score": 0},
             },
             duel_state,
-            lanlan_prompt=weak_keyword,
+            character_prompt=weak_keyword,
             language="en",
         )
     assert duel_cap.get("cap") == svc_balance._SOCCER_ANGER_PRESSURE_CAP_WEAK
@@ -401,7 +401,7 @@ def test_character_info_and_context_services_standalone() -> None:
             "hobby": ["soccer", "badminton"],
             "bio": "{LANLAN_NAME} likes playing with {{user}}",
         },
-        lanlan_name="Lan",
+        character_name="Lan",
         master_name="Alex",
     )
     assert profile.splitlines() == [
@@ -606,7 +606,7 @@ async def test_router_facades_preserve_late_binding_monkeypatch_seams(tmp_path, 
         lambda _name="": {
             "lanlan_name": "SentinelLan",
             "master_name": "Master",
-            "lanlan_prompt": "kind",
+            "character_prompt": "kind",
             "model": "sentinel-author-model",
             "base_url": "http://127.0.0.1:9999/v1",
             "api_key": "k",
@@ -1055,7 +1055,7 @@ def test_get_badminton_leaderboard_reads_consistent_snapshot_in_transaction(tmp_
     _ = orig_rows_fn
     board = svc_scores.get_badminton_leaderboard(
         "badminton",
-        lanlan_name="Alice",
+        character_name="Alice",
         open_db_fn=lambda gt="badminton": _TxSpyConn(_intercept_open(gt)),
     )
     assert observed_in_tx and all(observed_in_tx), "leaderboard queries ran outside a read transaction"

@@ -73,7 +73,7 @@ Origin 只存指针，不存原文；`speaker` 字段预留为 `None`。Origin �
 
 ### 2.5 现有 `current_lanlan` 的实现（call_chain 要同构）
 
-`_CURRENT_LANLAN` 是模块级 `ContextVar`（`plugin/core/context.py:65`），`PluginContext._lanlan_scope`（583 行）在 `EntryExecutor.invoke` 里设、`finally` 里 reset，`current_lanlan` 属性（591 行）只读当前值。`call_chain` 照这个写：模块级 `_CURRENT_CALL_CHAIN`，`_call_chain_scope(...)` 上下文管理器，只读属性 `call_chain`。
+`_CURRENT_CHARACTER` 是模块级 `ContextVar`（`plugin/core/context.py:65`），`PluginContext._character_scope`（583 行）在 `EntryExecutor.invoke` 里设、`finally` 里 reset，`current_lanlan` 属性（591 行）只读当前值。`call_chain` 照这个写：模块级 `_CURRENT_CALL_CHAIN`，`_call_chain_scope(...)` 上下文管理器，只读属性 `call_chain`。
 
 ### 2.6 plugin_consents.json 的读取
 

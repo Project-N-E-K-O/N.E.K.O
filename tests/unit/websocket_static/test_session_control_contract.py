@@ -146,16 +146,16 @@ def test_session_ended_by_server_stops_assistant_text_output():
         "clearAssistantLifecycleOnDisconnect('session_ended_by_server');"
     )
 
-    gemini_block = websocket_handlers()["gemini_response"]
+    assistant_block = websocket_handlers()["assistant_response"]
     suppression_guard = (
         "if (S.suppressAssistantStreamUntilNextSession\n"
         "                    && !isVisitAssistantMirrorResponse(response))"
     )
-    assert suppression_guard in gemini_block
-    assert gemini_block.index(suppression_guard) < gemini_block.index(
-        "window.appendMessage(response.text, 'gemini', isNewMessage)"
+    assert suppression_guard in assistant_block
+    assert assistant_block.index(suppression_guard) < assistant_block.index(
+        "window.appendMessage(response.text, 'assistant', isNewMessage)"
     )
-    assert "return;" in gemini_block.split(suppression_guard, 1)[1].split(
+    assert "return;" in assistant_block.split(suppression_guard, 1)[1].split(
         "var isNewMessage",
         1,
     )[0]

@@ -178,6 +178,15 @@ function scanBindings(sources: Iterable<readonly [string, string]> = pageSources
       }
       if (ts.isCallExpression(node)) {
         const callee = unwrap(node.expression);
+        // Object.defineProperty(window, 'name', ...) publishes a page name as an accessor.
+        const define = member(callee);
+        const [definedOn, definedKey] = node.arguments;
+        if (define?.receiver === 'Object' && define.name === 'defineProperty' && definedOn && definedKey) {
+          const host = unwrap(definedOn);
+          if (ts.isIdentifier(host) && hostNames.has(host.text) && ts.isStringLiteralLike(definedKey)) {
+            writes.add(definedKey.text);
+          }
+        }
         // Collect independently of the expected methods. A misspelling at one
         // call site must still fail when a second site uses the correct name.
         const prop = staticMember(callee);
@@ -343,6 +352,15 @@ describe('desktop contract v1', () => {
       ['nekoChatWindow.prepareExpandedForTutorial', new Set([0])],
       ['__nekoRequestAvatarPreview', new Set([0])],
     ]));
+  });
+
+  it('counts accessors defined on the window with a literal name as page writes', () => {
+    const { writes } = scanBindings([[protocolFile, `
+      Object.defineProperty(window, 'createAssistantBubble', descriptor);
+      Object.defineProperty(other, 'nekoPet', descriptor);
+      Object.defineProperty(window, computedName, descriptor);
+    `]]);
+    expect(writes).toEqual(new Set(['createAssistantBubble']));
   });
 
   it('uses the current receiver after a nullable alias is reassigned', () => {

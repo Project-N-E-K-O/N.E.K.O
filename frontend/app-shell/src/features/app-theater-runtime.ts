@@ -299,7 +299,7 @@ declare const window: SelectorWindow & Pick<Window, 'document' | 'sessionStorage
         enabled?(): boolean;
         state?(): { active: boolean; host: boolean; sessionId?: string };
     };
-    __LANLAN_IS_ELECTRON_PET__?: boolean;
+    __NEKO_IS_ELECTRON_PET__?: boolean;
     __nekoGalChatHidden?: boolean;
     __nekoGoodbyeChatComposerHidden?: { reason?: string; timestamp?: number; hidden?: boolean };
     appProactive?: { isProactiveSuppressedByPeer?(): boolean; refreshProactiveSuppression?(): void };
@@ -475,7 +475,7 @@ export function init(): void {
         var body = document.body;
         // 桌面端本体页和独立聊天页都会加载本 Runtime；角色必须由现有宿主标记确定，
         // 不能按剧本或窗口名称硬编码，否则会再次出现正文写入不可见窗口的问题。
-        if (window.__LANLAN_IS_ELECTRON_PET__ === true) return 'pet';
+        if (window.__NEKO_IS_ELECTRON_PET__ === true) return 'pet';
         if (!body || !body.classList.contains('neko-electron-runtime')) return '';
         if (!body.classList.contains('electron-chat-window')) return '';
         return String(body.getAttribute('data-chat-host-kind') || 'compact');
@@ -939,7 +939,7 @@ export function init(): void {
         }
         return true;
     }
-    function ownLanlanName() {
+    function ownCharacterName() {
         var config = window.lanlan_config;
         return config && typeof config.lanlan_name === 'string' ? config.lanlan_name.trim() : '';
     }
@@ -950,12 +950,12 @@ export function init(): void {
         // Theater activity is per character (/{lanlan_name} pages for different
         // characters share this channel), so the broadcast names the character the
         // theater is bound to and only that character's windows stop their voice.
-        var name = String(catgirlName || '').trim() || ownLanlanName();
+        var name = String(catgirlName || '').trim() || ownCharacterName();
         postMessage({ action: 'theater:ordinary-voice-stop', catgirl_name: name });
     }
     function isOrdinaryVoiceStopForThisWindow(message: RuntimeMessage) {
         var target = typeof message.catgirl_name === 'string' ? message.catgirl_name.trim() : '';
-        var own = ownLanlanName();
+        var own = ownCharacterName();
         // Without a name on either side this cannot tell the characters apart, so it
         // keeps stopping: an ordinary mic left live mid-theater is the worse failure.
         return !target || !own || target === own;
@@ -2002,7 +2002,7 @@ export function init(): void {
         // The start broadcast went out before the binding was known and named this
         // window's character; repeat it for the bound character if that differs.
         var startedCatgirlName = String(snapshot.participants && snapshot.participants.catgirl_name || '').trim();
-        if (startedCatgirlName && startedCatgirlName !== ownLanlanName()) stopPeerOrdinaryVoiceInput(startedCatgirlName);
+        if (startedCatgirlName && startedCatgirlName !== ownCharacterName()) stopPeerOrdinaryVoiceInput(startedCatgirlName);
         message.token_usage = snapshot.token_usage || null;
         message.launch_action = snapshot.resumed ? 'continue' : (message.replace_existing === true ? 'restart' : 'start');
         message.revision = Number(snapshot.session.revision);

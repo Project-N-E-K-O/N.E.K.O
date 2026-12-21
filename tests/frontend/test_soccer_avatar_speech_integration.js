@@ -110,7 +110,7 @@ async function main() {
   const end = page.indexOf('\n    async function loadSoccerAvatars()', start);
   assert(start >= 0 && end > start);
   vm.runInContext(page.slice(start, end), context);
-  window.__SoccerResolvedLanlanName = 'Neko';
+  window.__SoccerResolvedCharacterName = 'Neko';
   const game = await window.NekoMiniGame.connect({ id: 'soccer', version: '1.0.0',
     requiredCapabilities: ['runtime', 'logging', 'avatar-renderer', 'speech-output'] },
   { transport: host, windowImpl: window, documentImpl: document });

@@ -59,9 +59,9 @@ class _FakeConnectedWS:
 class _FullCoreHarness(SessionOwnershipMixin, LifecycleMixin, TtsLifecycleMixin, TtsRuntimeMixin):
     """Minimal harness combining the core mixins under test."""
 
-    def __init__(self, lanlan_name: str = "Lan") -> None:
-        self.lanlan_name = lanlan_name
-        self.state = SessionStateMachine(lanlan_name=lanlan_name)
+    def __init__(self, character_name: str = "Lan") -> None:
+        self.lanlan_name = character_name
+        self.state = SessionStateMachine(lanlan_name=character_name)
         self.lock = asyncio.Lock()
         self.input_cache_lock = asyncio.Lock()
         self.tts_cache_lock = asyncio.Lock()

@@ -395,6 +395,11 @@ def make_host(tmp_path: Path, server: Any = None, **kwargs: Any) -> Any:
     return NekoPowerHost(**kwargs)
 
 
+def new_work_goes_to(host: Any, name: str) -> None:
+    """Have the user of a host set the runtime new work goes to, before anything is dispatched."""
+    host.runtime_settings._write(name)
+
+
 def allow_leaders(host: Any) -> None:
     """Have the user of a host say yes, at once, whenever a rule of the host asks whether a project gets a leader.
 

@@ -46,13 +46,13 @@ def _memory_server_base_url() -> str:
 
 
 def _build_memory_query_url(*, lanlan_name: str) -> str:
-    safe_lanlan = quote(lanlan_name, safe="")
-    return f"{_memory_server_base_url()}/query_memory/{safe_lanlan}"
+    safe_character = quote(lanlan_name, safe="")
+    return f"{_memory_server_base_url()}/query_memory/{safe_character}"
 
 
 def _build_prompt_locale_url(*, lanlan_name: str) -> str:
-    safe_lanlan = quote(lanlan_name, safe="")
-    return f"{_memory_server_base_url()}/prompt-locale/{safe_lanlan}"
+    safe_character = quote(lanlan_name, safe="")
+    return f"{_memory_server_base_url()}/prompt-locale/{safe_character}"
 
 
 def _recall_budget_ms(timeout: float) -> int:
@@ -201,7 +201,7 @@ class MemoryQueryService:
         block of hits, or an empty string when nothing relevant was found.
         Plugins that need structured hits should use ``MemoryClient.search``.
         """
-        normalized_lanlan_name = _normalize_non_empty_str(lanlan_name, field="lanlan_name")
+        normalized_character_name = _normalize_non_empty_str(lanlan_name, field="lanlan_name")
         normalized_query = _normalize_non_empty_str(query, field="query")
         normalized_timeout = _coerce_timeout(timeout)
         query_len = len(normalized_query)
@@ -242,7 +242,7 @@ class MemoryQueryService:
                         event_hooks=internal_service_event_hooks(),
                     ) as client:
                         response = await client.post(
-                            _build_memory_query_url(lanlan_name=normalized_lanlan_name),
+                            _build_memory_query_url(lanlan_name=normalized_character_name),
                             json=body,
                         )
                         response.raise_for_status()
@@ -253,7 +253,7 @@ class MemoryQueryService:
                         lang = await _fetch_render_language(
                             client,
                             httpx,
-                            lanlan_name=normalized_lanlan_name,
+                            lanlan_name=normalized_character_name,
                             timeout=_locale_lookup_seconds(remaining),
                         )
                 text = await asyncio.to_thread(_render_results, results, lang)
@@ -262,7 +262,7 @@ class MemoryQueryService:
             logger.warning(
                 "query_memory failed with domain error: code={}, lanlan_name={}, query_len={}, details={}",
                 exc.code,
-                normalized_lanlan_name,
+                normalized_character_name,
                 query_len,
                 exc.details,
             )
@@ -272,7 +272,7 @@ class MemoryQueryService:
         except (httpx.TimeoutException, TimeoutError) as exc:
             logger.warning(
                 "query_memory timeout: lanlan_name={}, query_len={}, timeout={}",
-                normalized_lanlan_name,
+                normalized_character_name,
                 query_len,
                 normalized_timeout,
             )
@@ -287,7 +287,7 @@ class MemoryQueryService:
             logger.warning(
                 "query_memory upstream status error: status_code={}, lanlan_name={}, query_len={}",
                 status_code,
-                normalized_lanlan_name,
+                normalized_character_name,
                 query_len,
             )
             if status_code == 503:
@@ -306,7 +306,7 @@ class MemoryQueryService:
         except httpx.RequestError as exc:
             logger.warning(
                 "query_memory connection error: lanlan_name={}, query_len={}, err_type={}, err={}",
-                normalized_lanlan_name,
+                normalized_character_name,
                 query_len,
                 type(exc).__name__,
                 str(exc),
@@ -320,7 +320,7 @@ class MemoryQueryService:
         except (RuntimeError, OSError, ValueError, TypeError, AttributeError, ImportError) as exc:
             logger.error(
                 "query_memory failed: lanlan_name={}, query_len={}, err_type={}, err={}",
-                normalized_lanlan_name,
+                normalized_character_name,
                 query_len,
                 type(exc).__name__,
                 str(exc),

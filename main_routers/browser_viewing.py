@@ -275,7 +275,7 @@ class Viewing:
             return
         self.player = VisiblePlayer(
             self.manager, branch=self.branch, current=self.current, budget=self.budget,
-            cfg=dict(cfg), persona=str(getattr(self.manager, "lanlan_prompt", "") or ""),
+            cfg=dict(cfg), persona=str(getattr(self.manager, "character_prompt", "") or ""),
             character=self.manager.lanlan_name, language=session_language(self.manager),
         )
         await self.send({"kind": "ready"})
@@ -485,22 +485,34 @@ class BrowserHost:
         if self.active and self.active.invitation.controller is socket:
             self.active.close()
 
-    async def guide(self, manager, socket, request_id=None) -> bool:
+    async def guide(self, manager, socket, request_id=None, *, attachment_id=None) -> bool:
         """Intercept only an unpaired /neko watch before chat submission."""
         if not settings.browser_extension():
             return False
-        if not _control_current(manager, socket):
-            return not _same_controller(manager, socket)
+        # Only a caption passed on to chat can still consume its photos.
+        # A handover or cancellation during lookup abandons the caption too.
+        forward = False
         try:
-            info = await self._book.control(
-                settings.browser_extension(), manager, socket, "status", _control_current, self._revoke,
-            )
-        except (OSError, ValueError, RuntimeError):
-            info = {"state": "error"}
-        if not _control_current(manager, socket):
-            return not _same_controller(manager, socket)
-        if info["state"] == "paired":
-            return False
+            if not _control_current(manager, socket):
+                forward = _same_controller(manager, socket)
+                return not forward
+            try:
+                info = await self._book.control(
+                    settings.browser_extension(), manager, socket, "status", _control_current, self._revoke,
+                )
+            except (OSError, ValueError, RuntimeError):
+                info = {"state": "error"}
+            if not _control_current(manager, socket):
+                forward = _same_controller(manager, socket)
+                return not forward
+            forward = info["state"] == "paired"
+            if forward:
+                return False
+        finally:
+            if not forward and attachment_id:
+                discard = getattr(manager, "discard_text_attachments", None)
+                if callable(discard):
+                    discard(attachment_id)
         await _notify(socket, prompt=True, request_id=request_id, **info)
         return True
 

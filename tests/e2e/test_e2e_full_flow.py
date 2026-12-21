@@ -32,7 +32,7 @@ def _wait_for_ai_response(page: Page, previous_count: int, timeout: int = 20000)
     """
     try:
         page.wait_for_function(
-            f"document.querySelectorAll('.message.gemini').length > {previous_count}",
+            f"document.querySelectorAll('.message.assistant').length > {previous_count}",
             timeout=timeout
         )
         # Give a moment for the message content to settle
@@ -40,7 +40,7 @@ def _wait_for_ai_response(page: Page, previous_count: int, timeout: int = 20000)
     except Exception:
         pass  # Timeout — we'll check what we got
     
-    msgs = page.locator(".message.gemini").all_inner_texts()
+    msgs = page.locator(".message.assistant").all_inner_texts()
     return msgs[-1] if msgs and len(msgs) > previous_count else ""
 
 
@@ -127,7 +127,7 @@ def test_full_e2e_flow(mock_page: Page, running_server: str, llm_judger, clean_u
     text_input = page.locator("#textInputBox")
     
     # Count existing AI messages before sending
-    ai_msg_count_before = page.locator(".message.gemini").count()
+    ai_msg_count_before = page.locator(".message.assistant").count()
     
     text_input.fill("你好啊，你最近怎么样？")
     page.locator("#textSendButton").click()
@@ -157,7 +157,7 @@ def test_full_e2e_flow(mock_page: Page, running_server: str, llm_judger, clean_u
     # Step 7: Converse after inserting a screenshot.
     # ---------------------------------------------------------
     print("[E2E] Step 7: Testing fake screenshot insertion...")
-    ai_msg_count_before = page.locator(".message.gemini").count()
+    ai_msg_count_before = page.locator(".message.assistant").count()
     
     page.evaluate('''
         const container = document.createElement('div');
@@ -211,7 +211,7 @@ def test_full_e2e_flow(mock_page: Page, running_server: str, llm_judger, clean_u
     page.evaluate("document.getElementById('resetSessionButton').click()")
     expect(page.locator("#text-input-area")).not_to_have_class("hidden", timeout=10000)
     
-    ai_msg_count_before = page.locator(".message.gemini").count()
+    ai_msg_count_before = page.locator(".message.assistant").count()
     text_input.fill("快速切换后文本仍能使用吗？")
     page.locator("#textSendButton").click()
     

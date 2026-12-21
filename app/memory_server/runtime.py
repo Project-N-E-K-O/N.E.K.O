@@ -80,7 +80,7 @@ from utils.asgi_body_limit import InboundBodySizeLimitMiddleware
 from utils.host_origin_guard import HostOriginGuardMiddleware
 
 from . import gates, locale_state
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 from .lifecycle_gate import (
     CharacterLifecycleGate,
     CharacterWriteMode,
@@ -148,21 +148,21 @@ def __dir__() -> list[str]:
 
 
 def _begin_character_request(
-    lanlan_name: str,
+    character_name: str,
 ) -> Token[frozenset[str]] | None:
     """Atomically admit one foreground request before its first await."""
-    return lifecycle_gate.begin_foreground_request(lanlan_name)
+    return lifecycle_gate.begin_foreground_request(character_name)
 
 
 def _end_character_request(
-    lanlan_name: str,
+    character_name: str,
     context_token: Token[frozenset[str]],
 ) -> None:
-    lifecycle_gate.end_foreground_request(lanlan_name, context_token)
+    lifecycle_gate.end_foreground_request(character_name, context_token)
 
 
-def _finish_character_request(lanlan_name: str) -> None:
-    lifecycle_gate.finish_foreground_request(lanlan_name)
+def _finish_character_request(character_name: str) -> None:
+    lifecycle_gate.finish_foreground_request(character_name)
 
 
 @contextmanager
@@ -184,7 +184,7 @@ async def _acquire_within_deadline(lock: asyncio.Lock, deadline: float) -> bool:
 
 
 async def _wait_for_character_requests(
-    lanlan_name: str,
+    character_name: str,
     deadline: float | None = None,
 ) -> bool:
     """Drain admitted foreground writes; report whether they all finished.
@@ -194,17 +194,17 @@ async def _wait_for_character_requests(
     handler running past that point and dispose engines behind the caller's
     back, so the drain stays strictly inside the caller's window.
     """
-    return await lifecycle_gate.wait_for_foreground_requests(lanlan_name, deadline)
+    return await lifecycle_gate.wait_for_foreground_requests(character_name, deadline)
 
 
 @app.middleware("http")
 async def character_publication_guard(request: Request, call_next):
-    lanlan_name = _character_write_name_from_path(
+    character_name = _character_write_name_from_path(
         request.url.path, request.method,
     )
-    if lanlan_name is None:
+    if character_name is None:
         return await call_next(request)
-    context_token = _begin_character_request(lanlan_name)
+    context_token = _begin_character_request(character_name)
     if context_token is None:
         return JSONResponse(
             {
@@ -217,7 +217,7 @@ async def character_publication_guard(request: Request, call_next):
     try:
         return await call_next(request)
     finally:
-        _end_character_request(lanlan_name, context_token)
+        _end_character_request(character_name, context_token)
 
 
 @app.middleware("http")
@@ -435,21 +435,21 @@ def _defer_time_manager_cleanup(manager: TimeIndexedMemory | None) -> None:
     lifecycle_gate.defer_time_manager_cleanup(manager)
 
 
-def _is_character_publication_admitted(lanlan_name: str) -> bool:
+def _is_character_publication_admitted(character_name: str) -> bool:
     """Keep a released identity from reopening storage before publication."""
-    return lifecycle_gate.is_publication_admitted(lanlan_name)
+    return lifecycle_gate.is_publication_admitted(character_name)
 
 
-def _is_character_engine_admitted(lanlan_name: str) -> bool:
+def _is_character_engine_admitted(character_name: str) -> bool:
     """Allow a request admitted before the publication hold to finish."""
-    return lifecycle_gate.is_engine_admitted(lanlan_name)
+    return lifecycle_gate.is_engine_admitted(character_name)
 
 
 def _dispose_character_engines_across_generations(
-    lanlan_name: str,
+    character_name: str,
 ) -> tuple[int, int]:
     """Release one character from the current and every deferred manager via lifecycle_gate."""
-    return lifecycle_gate.dispose_character_engines_across_generations(lanlan_name)
+    return lifecycle_gate.dispose_character_engines_across_generations(character_name)
 
 
 async def _published_uids(names: set[str]) -> dict[str, str | None]:
@@ -803,7 +803,7 @@ async def release_character_resources(
 ):
     """Proactively release the corresponding SQLite handles before a character rename/delete."""
     try:
-        lanlan_name = validate_lanlan_name(lanlan_name)
+        lanlan_name = validate_character_name_param(lanlan_name)
     except HTTPException as exc:
         logger.warning("[MemoryServer] 拒绝释放非法角色名的 SQLite 引擎: %s", lanlan_name)
         return JSONResponse(
@@ -1057,11 +1057,11 @@ async def _reset_confirmed_at_for_all_characters() -> int:
     return total
 
 
-def _get_settle_lock(lanlan_name: str) -> asyncio.Lock:
+def _get_settle_lock(character_name: str) -> asyncio.Lock:
     """Get the settle lock for the given character (lazily created)"""
-    if lanlan_name not in _settle_locks:
-        _settle_locks[lanlan_name] = asyncio.Lock()
-    return _settle_locks[lanlan_name]
+    if character_name not in _settle_locks:
+        _settle_locks[character_name] = asyncio.Lock()
+    return _settle_locks[character_name]
 
 
 # A settle-lock wait longer than this logs a stall report (see utils/stall_report.py) and keeps waiting.
@@ -1069,20 +1069,20 @@ _SETTLE_STALL_REPORT_AFTER_SECONDS = 10.0
 
 
 @asynccontextmanager
-async def _hold_settle_lock_reporting_stalls(lanlan_name: str, where: str):
+async def _hold_settle_lock_reporting_stalls(character_name: str, where: str):
     """``async with _get_settle_lock(name)`` that logs once when the wait looks stuck.
 
     The wait itself is unchanged (same queue position, no timeout); a timer on
     the loop only reports, including every task's stack, so the holder shows up.
     """
-    lock = _get_settle_lock(lanlan_name)
+    lock = _get_settle_lock(character_name)
     loop = asyncio.get_running_loop()
     started = loop.time()
 
     def _report():
         from utils.stall_report import report_stall
         report_stall(
-            f"{where} 等待角色 {lanlan_name} 的 settle 锁已 {loop.time() - started:.1f}s，仍在等待",
+            f"{where} 等待角色 {character_name} 的 settle 锁已 {loop.time() - started:.1f}s，仍在等待",
             loop=loop,
         )
 
@@ -1906,6 +1906,6 @@ async def replay_character_outbox(lanlan_name: str):
     """Schedule pending work after the caller commits or rolls back a character change."""
     from . import outbox_infra
 
-    name = validate_lanlan_name(lanlan_name)
+    name = validate_character_name_param(lanlan_name)
     outbox_infra._schedule_resumed_outbox_replay(name)
     return {"status": "success"}

@@ -24,7 +24,7 @@ function harness() {
     let now = 1791676800000;
     let timerId = 0;
     const window = {
-        _realisticGeminiQueue: [],
+        _assistantReplyQueue: [],
         requestAnimationFrame(cb) { frames.push(cb); },
         setTimeout(cb, delay) {
             const id = ++timerId;
@@ -95,12 +95,12 @@ test('generation end waits for the last queued sentence and actual render', () =
     const h = harness();
     h.start();
     h.assistant('first', 'turn-A', 1);
-    h.window._realisticGeminiQueue.push({ turnId: 'turn-A', text: 'last' });
+    h.window._assistantReplyQueue.push({ turnId: 'turn-A', text: 'last' });
     h.end();
     h.enqueue();
     h.flush();
     assert.equal(h.attachments.length, 0);
-    h.window._realisticGeminiQueue.length = 0;
+    h.window._assistantReplyQueue.length = 0;
     h.assistant('last', 'turn-A', 2);
     h.visible.delete('last');
     h.window.nekoReplyTail.changed();
@@ -136,7 +136,7 @@ test('late attachment stays before the next request and does not wait for its qu
     h.start('turn-B', 'request-B');
     h.messages.push({ id: 'user-B', role: 'user', sortKey: 2 });
     h.assistant('new', 'turn-B', 3);
-    h.window._realisticGeminiQueue.push({ turnId: 'turn-B', text: 'more' });
+    h.window._assistantReplyQueue.push({ turnId: 'turn-B', text: 'more' });
     h.enqueue();
     h.flush();
     assert.equal(h.attachments.length, 1);
