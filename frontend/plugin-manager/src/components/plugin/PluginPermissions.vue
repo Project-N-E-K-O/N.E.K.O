@@ -774,7 +774,7 @@ const RowFacts = defineComponent({
 .perm-none { display: grid; gap: var(--nk-s-1); margin-top: var(--nk-s-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 
 /* ── One row per permission ── */
-.perm-list { margin-top: var(--nk-s-2); }
+.perm-list { margin-top: var(--nk-s-2); container: perm-list / inline-size; }
 .perm-tab .perm-tier { display: flex; align-items: center; gap: 8px; padding: var(--nk-s-4) 0 0; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .perm-tier__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--perm-tier-color); }
 .perm-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px var(--nk-s-5); align-items: start; padding: 14px 0; }
@@ -843,6 +843,11 @@ const RowFacts = defineComponent({
   .perm-head { display: none; }
   .perm-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .perm-mark { place-items: start; }
+}
+/* Outside Chinese the two selects are wider: they go under the words while the list still has a page beside it. */
+@container perm-list (max-width: 600px) {
+  .perm-line:not(:lang(zh)) { grid-template-columns: minmax(0, 1fr); }
+  .perm-line:not(:lang(zh)) .perm-line__ctl { margin-inline-start: -12px; flex-flow: row-reverse wrap; justify-content: flex-end; }
 }
 @media (prefers-reduced-motion: reduce) { .perm-folded { transition: none; } }
 </style>

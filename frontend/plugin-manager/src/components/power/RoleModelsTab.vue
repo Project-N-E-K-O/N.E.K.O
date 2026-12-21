@@ -126,6 +126,7 @@ const pickFit = computed(() => {
   const rows = view.value?.presets ?? []
   const words = rows.map(row => (selectedProject.value ? t('power.roles.followGlobal') : t('power.roles.default', { what: defaultName(row) })))
   if (rows.some(row => row.can_inherit)) words.push(t('power.roles.inherit'))
+  if (rows.some(row => row.setting && row.setting !== 'inherit' && !known(row.setting))) words.push(t('power.roles.goneSlot'))
   return selectFit([...new Set(words)])
 })
 /** Why a setting or the slots could not be used, in words; the code itself where the page has none for it. */

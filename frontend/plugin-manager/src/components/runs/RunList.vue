@@ -82,11 +82,11 @@ defineExpose({
 </script>
 
 <style scoped>
-/* One set of columns for the head and every row (subgrid, their side padding part of the outer two): the state's is
-   as wide as the longest state shown, in any language. */
+/* One set of columns for the head and every row (subgrid, their side padding part of the outer two). A long state
+   breaks between its words before it takes the room of the entry's name. */
 .run-list {
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, 2fr) auto;
+  grid-template-columns: minmax(min-content, max-content) minmax(88px, 1fr) auto;
   align-content: start;
   min-width: 0;
 }
@@ -101,7 +101,14 @@ defineExpose({
 }
 
 .run-row > .run-status {
+  min-width: 64px;
   max-width: 132px;
+}
+
+.run-list__columns > span:not(:last-child) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .run-list__columns {
@@ -224,10 +231,6 @@ defineExpose({
 }
 
 @container run-workbench (max-width: 380px) {
-  .run-list {
-    grid-template-columns: minmax(max-content, 0.77fr) minmax(0, 2fr) auto;
-  }
-
   .run-list__columns,
   .run-list__rows,
   .run-row {
@@ -240,6 +243,17 @@ defineExpose({
 
   .run-row {
     padding-inline: var(--nk-s-2);
+  }
+}
+
+/* A phone's width: no room to promise the entry its 88px. */
+@container run-workbench (max-width: 270px) {
+  .run-list {
+    grid-template-columns: minmax(min-content, 0.77fr) minmax(0, 2fr) auto;
+  }
+
+  .run-row > .run-status {
+    min-width: 52px;
   }
 }
 

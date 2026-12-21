@@ -95,6 +95,7 @@ const { t } = useI18n()
   display: grid;
   grid-row: 1 / span 3;
   grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* Subtle horizontal track linking step circles */
