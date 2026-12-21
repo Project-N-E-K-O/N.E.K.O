@@ -9,6 +9,7 @@ from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.tool_calling import ToolDefinition, ToolResult
 from tests.unit.test_realtime_tool_ownership import (
     _QueueSocket,
+    _SendGate,
     _no_server_vad_client,
     _raw_tool_event,
     _wait_for_tool_tasks,
@@ -19,11 +20,13 @@ from tests.unit.test_realtime_tool_ownership import (
 @pytest.mark.asyncio
 @pytest.mark.parametrize("proxy", [False, True], ids=["raw", "proxy"])
 @pytest.mark.parametrize("case", [
-    "running", "queued", "completed", "cancel_other", "missing_id", "mixed", "reused_id", "zero",
+    "running", "queued", "enqueuing", "waiting_to_send", "completed", "cancel_other", "missing_id",
+    "mixed", "reused_id", "zero", "waiting_completed",
     "no_definitions", "plugin", "plugin_removed", "builtin_replaced",
 ])
 async def test_cancel_only_the_named_voice_query_reply(proxy, case):
     started, release = asyncio.Event(), asyncio.Event()
+    gate = None
     ran = []
     finished = []
 
@@ -84,15 +87,36 @@ async def test_cancel_only_the_named_voice_query_reply(proxy, case):
                 client.set_tools([])
             elif case == "builtin_replaced":
                 set_query("plugin:test")
-            if case == "queued":
+            if case in {"waiting_to_send", "waiting_completed"}:
+                gate = client._send_semaphore = _SendGate()
+            if case == "queued" or gate is not None:
                 release.set()
                 while client._response_arbiter._current is None:
                     await asyncio.sleep(0.002)
                 assert client._response_arbiter._current.source == "tool_result"
                 assert not socket.sent
+            if gate is not None:
+                # The parent is still known to the client after the arbiter's
+                # bounded wait for its missing terminal expires.
+                arbiter = client._response_arbiter
+                arbiter._server_response_ids["parent"] -= arbiter._server_response_max_age + 1
+                arbiter._release_lane_if_clear()
+                await gate.entered.wait()
             if case == "mixed":
                 socket.feed(_raw_tool_event("sibling", "parent"))
-            if case == "cancel_other":
+            if case == "enqueuing":
+                arbiter = client._response_arbiter
+                enqueue = arbiter.enqueue
+
+                async def enqueue_with_terminal(**kwargs):
+                    # Queue the receive loop just ahead of the sender. The
+                    # sender can then run before collector.cancel() resumes.
+                    arbiter.enqueue = enqueue
+                    socket.feed({"type": "response.done", "response": {"id": "parent", "status": "cancelled"}})
+                    return await enqueue(**kwargs)
+
+                arbiter.enqueue = enqueue_with_terminal
+            elif case == "cancel_other":
                 # B is an independent reply in the same tool scope.
                 socket.feed({"type": "response.created", "response": {"id": "other"}})
                 socket.feed({"type": "response.done", "response": {"id": "parent", "status": "completed"}})
@@ -103,16 +127,25 @@ async def test_cancel_only_the_named_voice_query_reply(proxy, case):
                 # terminal still owes the arbiter a release.
                 socket.feed({"type": "response.done", "response": {"id": "parent", "status": "completed"}})
             else:
-                status = "completed" if case == "completed" else "canceled" if case == "queued" else "cancelled"
+                status = "canceled" if case == "queued" else "cancelled"
+                if case in {"completed", "waiting_completed"}:
+                    status = "completed"
                 await terminal(id=response_id, status=status)
             release.set()
+            if gate is not None:
+                gate.release.set()
             await _wait_for_tool_tasks(client)
             expected = ["lookup", "sibling"] if case == "mixed" else ["lookup"]
             assert ran == expected
             # Siblings execute concurrently. Only their wire outputs are ordered.
             assert sorted(finished) == sorted(expected)
-            if case in {"running", "queued", "zero", "no_definitions", "builtin_replaced"}:
+            if case in {
+                "running", "queued", "enqueuing", "waiting_to_send", "zero", "no_definitions", "builtin_replaced",
+            }:
                 assert socket.sent == []
+                assert client._pending_voice_origin is None
+                if case == "waiting_to_send":
+                    assert client._current_response_id is None and not client._is_responding
                 # A later utterance can use the same call ID on this connection.
                 started.clear()
                 begin("C", "next", "lookup")
@@ -127,5 +160,7 @@ async def test_cancel_only_the_named_voice_query_reply(proxy, case):
             await finish_continuation()
     finally:
         release.set()
+        if gate is not None:
+            gate.release.set()
         socket.finish()
         await asyncio.wait_for(receive, 2)

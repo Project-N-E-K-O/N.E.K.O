@@ -85,6 +85,8 @@ class _ToolBatch:
     # Pulsed when an entry joins or the batch closes, so a collector that has
     # run out of work can wake on either instead of sleeping out a poll.
     changed: asyncio.Event = field(default_factory=asyncio.Event)
+    reply_cancelled: bool = False
+    waiting_for_first_item: bool = False
 
 
 # Payload of the ``function_call_output`` sent for a call the client gave up
@@ -308,13 +310,13 @@ class _ToolingMixin:
         batch.changed.set()
         return entry
 
-    def _cancel_voice_query_reply(self, response_id: str) -> None:
-        """Stop only the unsent continuation, never an executing tool."""
+    def _cancel_voice_query_reply(self, response_id: str) -> bool:
+        """Stop the continuation and report an item-driven reservation before its first write."""
         if (
             response_id != self._current_response_id
             or self._announced_voice_epoch != self._current_turn_epoch
         ):
-            return
+            return False
         key = (self._connection_generation, self._tool_scope_generation, response_id)
         # A sealed collector may already be queued behind the parent, so it
         # is no longer in the open-batch registry. Refuse ambiguous ID reuse.
@@ -323,14 +325,18 @@ class _ToolingMixin:
             if not task.done() and batch.registry_key == key
         ]
         if len(matches) != 1:
-            return
+            return False
         collector, batch = matches[0]
         if batch.closed or not all(entry.cancel_reply_with_parent for entry in batch.entries):
-            return
+            return False
         # The collector owns the exact arbiter ticket. Do not use call IDs:
         # those can recur on the next response or another batch in this turn.
+        # The receive loop releases the parent's lane synchronously. The
+        # queued sender can wake before the collector handles cancellation.
+        batch.reply_cancelled = True
         self._seal_tool_batch(batch)
         collector.cancel()
+        return batch.waiting_for_first_item and self._realtime_protocol_capabilities.responds_to_conversation_items
 
     def close_raw_tool_batch(self, response_id: str | None) -> None:
         """Mark the batch a provider response issued as complete.
@@ -767,7 +773,7 @@ class _ToolingMixin:
             await self._send_tool_results_openai_realtime(
                 results,
                 owner=owner,
-                announced_voice=all(entry.announced_voice for entry in batch.entries),
+                batch=batch,
             )
 
     def _start_gemini_tool_batch(
@@ -948,7 +954,7 @@ class _ToolingMixin:
         results: List[ToolResult],
         *,
         owner: _ToolTaskOwner | None = None,
-        announced_voice: bool = False,
+        batch: _ToolBatch | None = None,
     ) -> None:
         """OpenAI Realtime / GLM Realtime / StepFun / Qwen / Free —
         send every tool result of one provider response as
@@ -971,9 +977,15 @@ class _ToolingMixin:
           internal registry tracking and must never be sent back to the
           server, or the request is likely to be rejected.
         """
-        if owner is not None and not self._tool_task_owner_is_current(owner):
+        def may_send_reply() -> bool:
+            return (batch is None or not batch.reply_cancelled) and (
+                owner is None or self._tool_task_owner_is_current(owner)
+            )
+
+        if not may_send_reply():
             return
 
+        announced_voice = batch is not None and all(entry.announced_voice for entry in batch.entries)
         api = self._tooling_realtime_dialect()
         item_events: List[Dict[str, Any]] = []
         for result in results:
@@ -994,17 +1006,25 @@ class _ToolingMixin:
             return
         arbiter = self._ensure_response_arbiter()
 
+        def mark_voice_origin(_event: Dict[str, Any]) -> None:
+            # Mark only after acquiring the send semaphore and rechecking
+            # ownership. An item-driven reply can start before send_event returns.
+            if batch is not None:
+                batch.waiting_for_first_item = False
+            if owner.scope_generation == self._identified_voice_scope:
+                self._pending_voice_origin = ("tool_result", owner.scope_generation) if announced_voice else None
+
         async def _send_owned_event(event: Dict[str, Any]) -> None:
             is_cancel = event.get("type") == "response.cancel"
-            # An item-driven continuation can start before send_event returns.
-            if not is_cancel and owner.scope_generation == self._identified_voice_scope:
-                self._pending_voice_origin = ("tool_result", owner.scope_generation) if announced_voice else None
+            if batch is not None and event is item_events[0]:
+                batch.waiting_for_first_item = True
             await self.send_event(
                 event,
+                pre_send=None if is_cancel else mark_voice_origin,
                 send_guard=(
                     (lambda: self._tool_task_connection_is_current(owner))
                     if is_cancel
-                    else (lambda: self._tool_task_owner_is_current(owner))
+                    else may_send_reply
                 ),
             )
 
@@ -1013,14 +1033,15 @@ class _ToolingMixin:
             events_before_response=tuple(item_events),
             response_event={"type": "response.create"},
             event_sender=_send_owned_event if owner is not None else None,
+            admission_check=may_send_reply if owner is not None else None,
             priority=5,
         )
         try:
-            if owner is not None and not self._tool_task_owner_is_current(owner):
+            if not may_send_reply():
                 await arbiter.cancel_ticket(ticket, wait=False)
                 return
             await asyncio.shield(ticket.sent)
-            if owner is not None and not self._tool_task_owner_is_current(owner):
+            if not may_send_reply():
                 await arbiter.cancel_ticket(ticket, wait=False)
         except asyncio.CancelledError:
             await asyncio.shield(arbiter.cancel_ticket(ticket, wait=False))

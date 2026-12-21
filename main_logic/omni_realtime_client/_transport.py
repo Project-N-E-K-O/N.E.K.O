@@ -1386,12 +1386,13 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         if isinstance(response, dict)
                         else ""
                     )
+                    cancelled_before_first_item = False
                     if (
                         response_status in {"canceled", "cancelled"}
                         and event_response_id is not None
                         and _response_id_text(response.get("id")) in (None, event_response_id)
                     ):
-                        self._cancel_voice_query_reply(event_response_id)
+                        cancelled_before_first_item = self._cancel_voice_query_reply(event_response_id)
                     self.close_raw_tool_batch(event_response_id)
                     terminal_event = event
                     if self._recovered_voice_response:
@@ -1409,7 +1410,10 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     self._last_response_done_time = time.time()
                     # Parse realtime API token usage.
                     self._record_response_usage(event.get("response"))
-                    if finalize_response is False:
+                    # Item-driven dispatch reserves the lane before the socket
+                    # write. Its cancelled, unwritten item cannot own this
+                    # terminal. Finish the matching parent on the host only.
+                    if finalize_response is False and not cancelled_before_first_item:
                         continue
                     pending_sid = self._cancelled_voice_successor_sid
                     if pending_sid is not None:
