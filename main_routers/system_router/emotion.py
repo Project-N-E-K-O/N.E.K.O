@@ -823,7 +823,7 @@ def _has_heuristic_negation_after(text_value, position):
     )
 
 
-_CYRILLIC_LETTER_RE = re.compile("[а-яё]")
+_CYRILLIC_LETTER_RE = re.compile("[\u0400-\u04ff]")
 
 
 def _is_part_of_cyrillic_word(text_value, start, end):

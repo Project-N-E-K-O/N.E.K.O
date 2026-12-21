@@ -873,9 +873,9 @@ async def _finalize_messenger_phase2_output(
         return None
 
     pipe_count = sum(response_text.count(mark) for mark in ("|", "｜"))
-    if pipe_count >= 2:
+    if pipe_count >= 2 or _writes_out_tool_call(response_text):
         active_logger.info(
-            "[%s] proactive messenger output rejected by pipe fence (count=%d)",
+            "[%s] proactive messenger output rejected by pipe / tool-call fence (pipes=%d)",
             character_name,
             pipe_count,
         )
@@ -3523,7 +3523,7 @@ def _strip_proactive_annotation(line: str) -> str | None:
 
 
 def _writes_out_tool_call(text: str) -> bool:
-    """Whether the reply to a request without tools has a tool call in its text.
+    """Whether the final text of a reply has a tool call in it.
 
     The persona names the tool, so the model may write the call out, in any format and often with a made-up result.
     """
