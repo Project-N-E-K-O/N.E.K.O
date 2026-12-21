@@ -499,7 +499,7 @@ class KnowledgeService(
         if pack.pack_id != path.stem:
             raise KnowledgePackError("pack_id_mismatch")
         entries = list(pack.entries)
-        for language in ("en", "ja", "ko", "ru", "zh-tw"):
+        for language in ("en", "ja", "ko", "ru", "zh-tw", "es", "pt"):
             translation_path = path.with_name(f"neko.project-guide.{language}.json")
             translation = decode_pack_bytes(_read_bounded(translation_path))
             if translation.pack_id != translation_path.stem or len(translation.entries) != len(pack.entries):
@@ -507,7 +507,7 @@ class KnowledgeService(
             entries.extend(translation.entries)
         if len({entry.key for entry in entries}) != len(entries):
             raise KnowledgePackError("duplicate_title")
-        source = replace(pack.source, name="N.E.K.O. 使用指南 / User Guide · 简体中文 / 繁體中文 / English / 日本語 / 한국어 / Русский")
+        source = replace(pack.source, name="N.E.K.O. 使用指南 / User Guide · 简体中文 / 繁體中文 / English / 日本語 / 한국어 / Русский / Español / Português")
         pack = replace(pack, entries=tuple(entries), source=source)
         raw = canonical_pack_bytes(pack)
         digest = pack_sha256(raw)

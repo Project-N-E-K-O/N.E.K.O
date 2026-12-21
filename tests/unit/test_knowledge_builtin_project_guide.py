@@ -22,12 +22,13 @@ from tests.knowledge_fixtures import _import, _pack, _started
 pytestmark = pytest.mark.unit
 PACK_ID = "neko.project-guide.zh-cn"
 GUIDES = Path(__file__).resolve().parents[2] / "assets" / "knowledge"
-TOPICS_PER_EDITION = 133
+TOPICS_PER_EDITION = 134
+LANGUAGES = ("zh-cn", "zh-tw", "en", "ja", "ko", "ru", "es", "pt")
 
 
 def test_each_guide_edition_declares_the_same_distinct_topics():
     topic_sets = []
-    for language in ("zh-cn", "zh-tw", "en", "ja", "ko", "ru"):
+    for language in LANGUAGES:
         path = GUIDES / f"neko.project-guide.{language}.json"
         entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
         editions = [translation(entry["tags"]) for entry in entries]
@@ -43,7 +44,7 @@ def test_each_guide_edition_declares_the_same_distinct_topics():
     assert all(topics == topic_sets[0] for topics in topic_sets)
 
 
-@pytest.mark.parametrize("language", ["zh-cn", "zh-tw", "en", "ja", "ko", "ru"])
+@pytest.mark.parametrize("language", LANGUAGES)
 def test_screen_sharing_help_names_the_current_controls(language):
     locale = {"zh-cn": "zh-CN", "zh-tw": "zh-TW"}.get(language, language)
     path = GUIDES.parents[1] / "static" / "locales" / f"{locale}.json"
@@ -68,7 +69,7 @@ def test_screen_sharing_help_names_the_current_controls(language):
     assert menu["settings"]["voice"]["autoScreen"] in topics["guide-160"]["summary"]
 
 
-@pytest.mark.parametrize("language", ["zh-cn", "zh-tw", "en", "ja", "ko", "ru"])
+@pytest.mark.parametrize("language", LANGUAGES)
 def test_guide_points_to_visible_actions_in_each_language(language):
     root = GUIDES.parents[1]
     locale = {"zh-cn": "zh-CN", "zh-tw": "zh-TW"}.get(language, language)
@@ -84,13 +85,28 @@ def test_guide_points_to_visible_actions_in_each_language(language):
     chat = labels["avatarMenu"]["settings"]["chat"]
     assert chat["surfaceMode"] in topics["guide-116"]["summary"]
     assert chat["surfaceFull"] in topics["guide-116"]["content"]
+    settings = labels["avatarMenu"]["settings"]
+    reply = topics["guide-028"]["summary"]
+    assert reply.index(settings["nav"]["advanced"]) < reply.index(labels["settings"]["toggles"]["textGuardMaxLength"])
+    avatar = settings["avatar"]
+    forms = topics["guide-140"]["content"]
+    assert forms.index(avatar["startupForm"]) < forms.index(avatar["goodbyeForm"]) < forms.index(avatar["formBall"])
+    for topic in ("091", "096", "120", "121", "122", "132"):
+        entry = topics[f"guide-{topic}"]
+        assert labels["chat"]["toolbarEdit"] in entry["summary"] + entry["content"]
+    assert labels["settings"]["menu"]["emoteMaker"] in topics["guide-163"]["summary"]
+    assert labels["settings"]["interval"]["visionInterval"] in topics["guide-034"]["content"]
+    assert labels["memory"]["exportLogs"] in topics["guide-009"]["content"]
     # The chat toolbar and Advanced settings control the same subtitle switch.
     subtitles = topics["guide-120"]["summary"]
     assert labels["chat"]["toolDrawerTranslate"] in subtitles
     assert labels["avatarMenu"]["settings"]["nav"]["advanced"] in subtitles
     assert labels["subtitle"]["enable"] in subtitles
-    # Clearing Recent Chats edits a draft until the user saves it.
+    # Changing the saved language preference clears recent chats.
     memory = labels["memory"]
+    for topic in ("guide-005", "guide-064"):
+        assert memory["tabRecent"].casefold() in topics[topic]["content"].casefold()
+    # Clearing Recent Chats manually edits a draft until the user saves it.
     steps = topics["guide-132"]["summary"]
     recent = steps.index(memory["tabRecent"])
     assert steps.index(memory["recentClear"], recent) < steps.index(memory["save"], recent)
@@ -118,8 +134,19 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
         service = routes._service
         record = load_registry(tmp_path).packs[PACK_ID]
         assert record.enabled and record.auto_context and record.origin == "builtin"
-        assert record.entries == 6 * TOPICS_PER_EDITION
+        assert record.entries == len(LANGUAGES) * TOPICS_PER_EDITION
         for language, question, title in [
+            ("es", "¿Cómo activo el chat proactivo?", "Activar el chat proactivo"),
+            ("pt", "Como ativar o bate-papo proativo?", "Ativar o bate-papo proativo"),
+            ("es", "No quiero que vea mi pantalla", "Privacidad de la pantalla"),
+            ("pt", "Não quero que ela veja minha tela", "Privacidade da tela"),
+            ("es", "¿Cómo creo stickers?", "Crear stickers del personaje"),
+            ("pt", "Como criar figurinhas?", "Criar figurinhas da personagem"),
+            ("zh-CN", "怎么制作表情包", "制作角色表情包"),
+            ("zh-CN", "怎么导出日志", "查看版本和反馈问题"),
+            ("zh-CN", "毛线球怎么展开", "切换聊天窗口形态"),
+            ("zh-CN", "插件没反应怎么办", "查看已安装的插件"),
+            ("zh-CN", "怎么调整感知间隔", "调整主动搭话频率"),
             ("zh-CN", "怎么打开设置", "认识猫娘计划"),
             ("zh-CN", "我想给你换个声音", "注册和应用角色音色"),
             ("zh-CN", "怎么进入知识库", "打开知识库管理页"),
@@ -189,7 +216,7 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
             context = await service.turn_context(text=question, language="zh-CN")
             assert not context["knowledge"]["card_ids"], question
         disabled = await service.set_entry_disabled(PACK_ID, "开启主动搭话", True)
-        assert disabled["disabled_entries"] == 6
+        assert disabled["disabled_entries"] == len(LANGUAGES)
         query = "How do I turn on proactive chat?"
         card_id = f"{PACK_ID}/enabling proactive chat"
         assert card_id not in (await service.query(query=query, language="en"))["card_ids"]
@@ -237,6 +264,12 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
     ("zh-TW", "我不是想讓她主動看螢幕", None),
     ("zh-TW", "我想讓她主動看螢幕", "允許貓娘主動看螢幕"),
     ("zh-CN", "我不是想让她主动看屏幕", None),
+    ("es", "¿Cómo puedo desactivar el chat proactivo?", "Pausar el chat proactivo"),
+    ("pt", "Como posso desativar o bate-papo proativo?", "Pausar o bate-papo proativo"),
+    ("es", "No quiero desactivar el chat proactivo", None),
+    ("pt", "Não quero desativar o bate-papo proativo", None),
+    ("es", "Quiero que vea mi pantalla", "Permitir que vea la pantalla"),
+    ("pt", "Quero que ela veja a minha tela", "Permitir que ela veja a tela"),
     ("en", "Hey, I want her to see my screen", "Allowing automatic screen viewing"),
     ("ja", "自発的会話をオンにしたくない。", None),
     ("ja", "自発的な会話をオンにしたくありません。", None),
@@ -336,6 +369,8 @@ async def test_negated_proactive_chat_requests_retrieve_the_pausing_instructions
             ("en", "never turn on proactive chat", "Pausing unsolicited conversation"),
             ("ja", "自発的会話をオンにしないで", "自発的な声かけを休止する"),
             ("ko", "먼저 말 걸기 켜기 싫어", "먼저 말 걸기 일시 중지"),
+            ("es", "No quiero activar el chat proactivo", "Pausar el chat proactivo"),
+            ("pt", "Não quero ativar o chat proativo", "Pausar o bate-papo proativo"),
             ("ru", "Не включай проактивный чат", "Приостановка инициативных разговоров"),
         ]:
             result = await service.turn_context(text=question, language=language)
@@ -414,13 +449,14 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
     try:
         await service.start()
         record = load_registry(tmp_path).packs[PACK_ID]
-        assert record.entries == 6 * TOPICS_PER_EDITION
+        assert record.entries == len(LANGUAGES) * TOPICS_PER_EDITION
         assert record.installed_at == prior.installed_at
         assert not record.enabled and not record.auto_context and not record.local_embedding
         assert set(record.disabled_titles) == {
             title_key(title) for title in (
                 "开启主动搭话", "開啟主動搭話", "Enabling proactive chat", "自分から話しかけてもらう設定",
                 "먼저 말 걸기 켜기", "Как включить инициативные беседы",
+                "Activar el chat proactivo", "Ativar o bate-papo proativo",
             )
         }
     finally:
@@ -571,11 +607,14 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
             # The original languages are unknowable. Protect all translations
             # of the three recognized topics; unrelated cards stay searchable.
             assert "enabling proactive chat" in current.disabled_titles
-            assert len(current.disabled_titles) == 18
+            assert len(current.disabled_titles) == 3 * len(LANGUAGES)
             if damage == "damaged_only":
                 assert history.read_bytes() == b"{"
         else:
-            assert set(current.disabled_titles) == {*previous.disabled_titles, "隱私模式的作用", "开启主动搭话", new_title}
+            assert set(current.disabled_titles) == {
+                *previous.disabled_titles, "隱私模式的作用", "开启主动搭话", new_title,
+                title_key("Privacidad de la pantalla"), title_key("Privacidade da tela"),
+            }
             assert knowledge_service.pack_sha256(history.read_bytes()) == previous.pack_sha256
         assert not (root / "packs" / previous.file_name).exists()
         result = await service.query(query="How do I turn on proactive chat?", language="en")
@@ -723,6 +762,6 @@ async def test_deferred_legacy_upgrade_remembers_explicit_removal(tmp_path, monk
         if remove:
             assert PACK_ID not in registry.packs
         else:
-            assert registry.packs[PACK_ID].entries == 6 * TOPICS_PER_EDITION
+            assert registry.packs[PACK_ID].entries == len(LANGUAGES) * TOPICS_PER_EDITION
     finally:
         await service.stop()

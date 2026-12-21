@@ -68,7 +68,7 @@
         "translation:guide-005:en"
       ],
       "summary": "On supported desktop versions, “Settings” → “Appearance” → “Interface language” offers Simplified and Traditional Chinese, English, Japanese, Korean, Russian, Spanish and Portuguese.",
-      "content": "For her reply language, select a character in “Settings” → “Character” → “Character card” and adjust “Language Preference” under “Advanced Settings”."
+      "content": "Changing the interface language also sets the current character’s language preference. A change to the saved preference clears her recent chats. Export any chats you want to keep first. For her reply language, select a character in “Settings” → “Character” → “Character card” and adjust “Language Preference” under “Advanced Settings”."
     },
     {
       "title": "Checking the version and sending feedback",
@@ -78,7 +78,9 @@
         ],
         "recognition": [
           "Where can I report a problem?",
-          "Which version am I using?"
+          "Which version am I using?",
+          "How do I export logs?",
+          "Where can I export logs?"
         ]
       },
       "tags": [
@@ -88,7 +90,7 @@
         "translation:guide-009:en"
       ],
       "summary": "On desktop, open “Settings” → “About” for the current version and how to update.",
-      "content": "If “Feedback and suggestions” is available, include your version, steps and what went wrong. Hide private details and keys in screenshots."
+      "content": "If “Feedback and suggestions” is available, include your version, steps and what went wrong. Hide private details and keys in screenshots. On desktop, select “Export logs” at the top of “Memory”. Review logs for private information before sharing."
     },
     {
       "title": "Choosing storage on first launch",
@@ -374,7 +376,7 @@
         "English",
         "translation:guide-028:en"
       ],
-      "summary": "Open “Settings” → “Chat” for “Merge Messages”, “Allow Interrupt” and “Response Length Limit” for text replies.",
+      "summary": "Find “Merge Messages” and “Allow Interrupt” in “Settings” → “Chat”. For shorter text replies, go to “Settings” → “Advanced” → “Chat” and adjust “Response Length Limit”. Voice calls are unaffected.",
       "content": "To change “Expression Bubble”, open “Settings” → “Avatar”."
     },
     {
@@ -514,7 +516,9 @@
           "How do I make her speak first less often?",
           "She talks to me too often. Can I increase the interval?",
           "Can she leave a longer gap between chats?",
-          "How do I change how frequently she approaches me?"
+          "How do I change how frequently she approaches me?",
+          "How do I change the screen viewing interval?",
+          "How often does she look at my screen?"
         ]
       },
       "tags": [
@@ -524,7 +528,7 @@
         "translation:guide-034:en"
       ],
       "summary": "Adjust “How often” in “Settings” → “Chat”. For finer control over time between attempts, use “Settings” → “Advanced” → “Minimum Interval”.",
-      "content": "A longer interval leaves more time between attempts. Speaking, typing or another activity can delay a conversation beyond this minimum."
+      "content": "A longer interval leaves more time between attempts. Speaking, typing or another activity can delay a conversation beyond this minimum. With “Screen viewing” on, “Settings” → “Advanced” → “Perception Interval” controls how often she looks at your screen."
     },
     {
       "title": "Proactive chat is on but silent",
@@ -1051,7 +1055,7 @@
         "translation:guide-064:en"
       ],
       "summary": "Select a character in “Settings” → “Character” → “Character card”, expand “Advanced Settings” and set “Language Preference”.",
-      "content": "The page saves the choice. It influences replies, alongside the persona and the language of the conversation. The interface language is a separate setting."
+      "content": "The page saves the choice. It influences replies, alongside the persona and the language of the conversation. Changing the interface language also sets the current character’s language preference. A change to the saved preference clears her recent chats. Export any chats you want to keep first."
     },
     {
       "title": "When past events come to mind",
@@ -1409,7 +1413,9 @@
           "familiar tasks"
         ],
         "recognition": [
-          "Where can I see my tasks?"
+          "Where can I see my tasks?",
+          "Where are familiar rules and notes?",
+          "How do I switch from colony to list?"
         ]
       },
       "tags": [
@@ -1419,7 +1425,7 @@
         "translation:guide-085:en"
       ],
       "summary": "Open “NekoPower” and check “Familiars” → “Now” for current work and requests awaiting your reply.",
-      "content": "To look up earlier tasks, switch to “Tasks” and open the task for details."
+      "content": "To look up earlier tasks, switch to “Tasks” and open the task for details. Switch between “Colony” and “List” in “Now”. Visit “Rules and notes” to review what familiars have learned."
     },
     {
       "title": "Installing community plugins",
@@ -1450,7 +1456,9 @@
         "recognition": [
           "Where can I see installed plugins?",
           "Where do I check plugin permissions?",
-          "How do I turn off a plugin?"
+          "How do I turn off a plugin?",
+          "My plugin is not responding",
+          "Where is plugin diagnosis?"
         ]
       },
       "tags": [
@@ -1460,7 +1468,7 @@
         "translation:guide-087:en"
       ],
       "summary": "Go to “NekoPower” → “Plugins” → “Installed” to see which plugins are present and running on this device.",
-      "content": "Open plugin details and toggle “Use this plugin”. For regular plugins this also controls startup next time. Choose “Permissions overview” to review permissions."
+      "content": "Open plugin details and toggle “Use this plugin”. For regular plugins this also controls startup next time. Choose “Permissions overview” to review permissions. If a plugin stops responding, open its details and choose a check under “Diagnosis”."
     },
     {
       "title": "Accepting a mini-game invitation",
@@ -1480,7 +1488,7 @@
         "English",
         "translation:guide-091:en"
       ],
-      "summary": "On the compact chat toolbar select “Play together” and pick a game. Play basketball, badminton, football or draw-and-guess together. Select “Let's play!” on a mini-game invitation to start.",
+      "summary": "On the compact chat toolbar select “Play together” and pick a game. Play basketball, badminton, football or draw-and-guess together. Select “Let's play!” on a mini-game invitation to start. If the button is missing, select + (“Arrange”) at the end of the compact toolbar, add it and select “Done”.",
       "content": "Choose “Maybe later” to postpone or “Not feeling it” to decline. Watching together and theater have separate invitations."
     },
     {
@@ -1581,7 +1589,7 @@
         "English",
         "translation:guide-096:en"
       ],
-      "summary": "To start a session yourself, select “Watch together” on the compact chat toolbar. Accept with Let's watch!. Choose Let the companion pick, Browse the library, or paste a supported Bilibili link and choose Prepare.",
+      "summary": "To start a session yourself, select “Watch together” on the compact chat toolbar. Accept with Let's watch!. Choose Let the companion pick, Browse the library, or paste a supported Bilibili link and choose Prepare. If the button is missing, select + (“Arrange”) at the end of the compact toolbar, add it and select “Done”.",
       "content": "After preparation, select the video and start with Watch together. Afterwards revisit clips or pick another video. If preparation fails check the link and source, and make sure the media service is reachable."
     },
     {
@@ -1810,7 +1818,7 @@
         "English",
         "translation:guide-112:en"
       ],
-      "summary": "In “Settings” → “Voice” choose “Microphone” and “Speaker”. Raise “Her volume” if her replies sound too quiet.",
+      "summary": "In “Settings” → “Voice” choose “Microphone” and “Speaker”. Raise “Her volume” if her replies sound too quiet. The quick panel also has a “Her volume” slider.",
       "content": "If she has trouble hearing you, open desktop settings and click “Start” under “Mic test”. Speak and watch the meter. Increase “Microphone Gain” slightly if input is low."
     },
     {
@@ -1842,7 +1850,8 @@
           "subtitle translation"
         ],
         "recognition": [
-          "How do I change the subtitle language?"
+          "How do I change the subtitle language?",
+          "How do I turn on scrolling subtitles?"
         ]
       },
       "tags": [
@@ -1852,7 +1861,7 @@
         "translation:guide-114:en"
       ],
       "summary": "In “Settings” → “Advanced”, enable “Subtitle Translation” and choose “Subtitle language”.",
-      "content": "Adjust “Font size”, colors or opacity where available. The character's preferred reply language is a separate setting."
+      "content": "Adjust “Font size”, colors or opacity where available. The character's preferred reply language is a separate setting. You can also adjust the display in the subtitle bar settings. Enable “Danmaku mode” there for scrolling text if available."
     },
     {
       "title": "Customizing desktop shortcuts",
@@ -1882,7 +1891,9 @@
         "recognition": [
           "How do I open the full chat window?",
           "How do I get the compact chat bar?",
-          "Where did my full chat window go?"
+          "Where did my full chat window go?",
+          "How do I reopen chat from the yarn ball?",
+          "How do I restore the minimized chat bar?"
         ]
       },
       "tags": [
@@ -1892,7 +1903,7 @@
         "translation:guide-116:en"
       ],
       "summary": "Open “Settings” → “Chat” → “Chat window mode”.",
-      "content": "Use “Compact” for the bar and “Full” for the window. Turn off “Collapse after sending with Enter” to keep it open after sending."
+      "content": "Use “Compact” for the bar and “Full” for the window. Turn off “Collapse after sending with Enter” to keep it open after sending. On desktop, click the ball of yarn to reopen the minimized compact chat bar."
     },
     {
       "title": "Editing the chat toolbar",
@@ -1970,7 +1981,7 @@
         "English",
         "translation:guide-120:en"
       ],
-      "summary": "“Subs” on the compact chat toolbar and “Subtitle Translation” under “Settings” → “Advanced” control the same switch. Turn it on to see a translation of her current reply as subtitles.",
+      "summary": "“Subs” on the compact chat toolbar and “Subtitle Translation” under “Settings” → “Advanced” control the same switch. Turn it on to see a translation of her current reply as subtitles. If the button is missing, select + (“Arrange”) at the end of the compact toolbar, add it and select “Done”.",
       "content": "Select “Subs” again to turn subtitles off, including during calls. You can’t use this button to translate a selected message from chat history."
     },
     {
@@ -1989,7 +2000,7 @@
         "English",
         "translation:guide-121:en"
       ],
-      "summary": "Select “Stickers” on the compact chat toolbar.",
+      "summary": "Select “Stickers” on the compact chat toolbar. If the button is missing, select + (“Arrange”) at the end of the compact toolbar, add it and select “Done”.",
       "content": "Pick a sticker to send it. To add your own, import PNG, JPEG, GIF or WebP images up to 4 MB each in the panel."
     },
     {
@@ -2008,7 +2019,7 @@
         "English",
         "translation:guide-122:en"
       ],
-      "summary": "Select “Export” on the compact chat toolbar.",
+      "summary": "Select “Export” on the compact chat toolbar. If the button is missing, select + (“Arrange”) at the end of the compact toolbar, add it and select “Done”.",
       "content": "Select messages or all, then choose “Export Selected”. Check the preview, choose Markdown or an image and export."
     },
     {
@@ -2066,7 +2077,7 @@
         "translation:guide-125:en"
       ],
       "summary": "Open “Settings” → “Character” → “Character card” → “My Profile”.",
-      "content": "Enter your profile name and any optional details to share, then select “Save My Profile”. Edit her character card to change her personality."
+      "content": "Enter your profile name and any optional details to share, then select “Save My Profile”. Edit her character card to change her personality. All characters share this profile."
     },
     {
       "title": "Creating a local character from the cloud",
@@ -2201,7 +2212,7 @@
         "translation:guide-132:en"
       ],
       "summary": "In “Memory”, select the character and open “Recent Chats”. Select “Clear chat”, then “Save” at the bottom to apply the change.",
-      "content": "Before saving, you can select “Discard” to undo your edits. Clearing the chat keeps memos and theater stories. To keep a copy of the chat, use “Export” on the chat toolbar first."
+      "content": "Before saving, you can select “Discard” to undo your edits. Clearing the chat keeps memos and theater stories. To keep a copy of the chat, use “Export” on the chat toolbar first. If the button is missing, select + (“Arrange”) at the end of the compact toolbar, add it and select “Done”."
     },
     {
       "title": "Checking repetitive phrases",
@@ -2359,7 +2370,7 @@
         "translation:guide-140:en"
       ],
       "summary": "Open “Settings” → “Avatar”.",
-      "content": "In “Form at startup” choose a model, cat or breathing orb. Set “Form after she leaves” separately unless you start as a cat, which keeps the away form a cat too."
+      "content": "On desktop, “Form at startup” offers “Model” or “Cat”. For “Form after she leaves” choose “Cat” or “Breathing orb”. Starting as a cat locks the away form to “Cat”."
     },
     {
       "title": "Hiding and locking at the screen edge",
@@ -2523,7 +2534,8 @@
         ],
         "recognition": [
           "How do I quit the desktop app completely?",
-          "Why is it still running after I close the window?"
+          "Why is it still running after I close the window?",
+          "How do I change the startup animation?"
         ]
       },
       "tags": [
@@ -2533,7 +2545,7 @@
         "translation:guide-149:en"
       ],
       "summary": "Open “Settings” → “Desktop”.",
-      "content": "Set “Launch at startup” to choose whether to start with the system. Closing a window can leave the app running. To quit, use the N.E.K.O tray or menu bar menu and confirm if prompted."
+      "content": "Set “Launch at startup” to choose whether to start with the system. Closing a window can leave the app running. To quit, use the N.E.K.O tray or menu bar menu and confirm if prompted. To change the image or video shown at launch, expand “Startup screen”."
     },
     {
       "title": "Keeping the window on top and streaming",
@@ -2799,6 +2811,26 @@
       ],
       "summary": "The quick panel’s “Screen viewing” switch controls whether she can check your screen on her own. Switch it off to prevent automatic capture and active window detection.",
       "content": "For comments about what’s on screen, enable both “Screen viewing” and “Proactive Chat”. In “Settings” → “Chat” → “What she can bring up”, select “Screen Share” and grant capture permission when asked. Other topics work with viewing off. End manual sharing separately. Call auto-sharing has its own switch in “Settings” → “Voice”."
+    },
+    {
+      "title": "Creating character stickers",
+      "terms": {
+        "alias": [
+          "Emote Maker"
+        ],
+        "recognition": [
+          "How do I make stickers?",
+          "How do I create animated stickers?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-163:en"
+      ],
+      "summary": "Open “Settings” → “Character” → “Emote Maker”, choose a template and preview your edits.",
+      "content": "In “Export” choose a still PNG or animated GIF. To send an existing sticker, use “Stickers” on the compact chat bar."
     }
   ]
 }
