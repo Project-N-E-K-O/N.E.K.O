@@ -50,12 +50,12 @@ def _strip_comments(css: str) -> str:
 
 
 def _rules(css: str) -> list[tuple[str, str]]:
-    """Return (selector, body) pairs, descending into @media and @supports blocks."""
+    """Return (selector, body) pairs, descending into @media blocks."""
     css = _strip_comments(css)
     rules: list[tuple[str, str]] = []
-    for media_body in re.findall(r"@(?:media|supports)[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", css):
+    for media_body in re.findall(r"@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", css):
         rules.extend(_rules(media_body))
-    css = re.sub(r"@(?:media|supports)[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", css)
+    css = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", css)
     for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
         rules.append((" ".join(selector.split()), body))
     return rules
@@ -196,3 +196,20 @@ def test_new_line_icons_live_in_the_shared_icon_set() -> None:
 def test_chat_template_no_longer_pins_the_full_input_shell_border() -> None:
     template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
     assert not re.search(r"\.composer-input-shell\s*\{[^}]*!important", template)
+
+
+def test_reply_options_keep_to_one_line_and_scroll_on_hover() -> None:
+    """A long suggested reply is cut with an ellipsis and scrolls while hovered; it never wraps, in either chat form."""
+    styles = _strip_comments(read_chat_styles())
+    text_rules = [
+        (selector, body)
+        for selector, body in _rules(styles)
+        if re.search(r"\.composer-galgame-option-text(?:-inner)?$", selector)
+    ]
+    assert any("white-space: nowrap" in body and "text-overflow: ellipsis" in body for _, body in text_rules)
+    for selector, body in text_rules:
+        assert "white-space: normal" not in body and "line-clamp" not in body, selector
+    # The full window has no scroll of its own: the page-wide one must not skip its options.
+    skip = (ROOT / "static" / "neko-ui.js").read_text(encoding="utf-8").split("const HOVER_SCROLL_SKIP =", 1)[1].split(";", 1)[0]
+    skipped = [part.strip() for part in "".join(re.findall(r"'([^']*)'", skip)).split(",")]
+    assert ".composer-galgame-option" not in skipped

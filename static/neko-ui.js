@@ -2156,7 +2156,7 @@
     const HOVER_SCROLL_ROW = 'button, a, label, li, tr, summary, [role="button"], [role="option"], [role="listitem"], '
         + '[role="menuitem"], [role="menuitemradio"], [role="tab"], [role="row"]';
     const HOVER_SCROLL_SKIP = 'input, textarea, select, [contenteditable="true"], .nk-marquee, [data-neko-marquee], .is-marquee, '
-        + '.composer-galgame-option, .el-tooltip';
+        + '.compact-chat-choice-anchor .composer-galgame-option, .el-tooltip';
     const hoverScroll = { host: null, byFocus: false, timer: 0, items: [], watch: null };
     const hoverScrollOurs = new WeakMap();   // 正在被我们挪滚动位置的元素 → 哪一次；它们的 scroll 事件不往外传
 
