@@ -236,6 +236,50 @@ async def test_character_template_resolves_names_without_owner_profile(language,
     assert '{"example": 1}' in prompt
 
 
+@pytest.mark.parametrize("language", ["es", "pt"])
+@pytest.mark.parametrize("gender", ["female", "male"])
+async def test_configured_persona_uses_requested_character_gender(language, gender, monkeypatch):
+    from config.prompts import _gender
+    from config.prompts.prompts_sys import SESSION_INIT_PROMPT
+    import utils.config_manager as config
+    from utils.dialogue_persona import configured_character_persona
+
+    selected_gender = "female" if gender == "male" else "male"
+    monkeypatch.setattr(_gender, "_recorded", (
+        {"Selected": selected_gender, "Requested": gender}, "Selected",
+    ))
+    card = 'literal ⟦she|he⟧ / {"key": 1}'
+    manager = SimpleNamespace(aget_dialogue_character_prompt=AsyncMock(return_value=card))
+    monkeypatch.setattr(config, "get_config_manager", lambda **kwargs: manager)
+    with _gender.prompt_character("Selected"):
+        prompt = await configured_character_persona("Requested", language=language)
+        assert _gender.current_prompt_gender() == selected_gender
+    expected = _gender.gendered(SESSION_INIT_PROMPT[language], gender).format(name="Requested")
+    assert prompt == expected + card + PLATFORM_DIALOGUE_BOUNDARY
+    assert expected != _gender.gendered(SESSION_INIT_PROMPT[language], selected_gender).format(name="Requested")
+    manager.aget_dialogue_character_prompt.assert_awaited_once_with("Requested")
+
+
+async def test_configured_persona_restores_character_context_after_render_error(monkeypatch):
+    from config.prompts import _gender
+    import utils.config_manager as config
+    from utils import dialogue_persona
+
+    monkeypatch.setattr(_gender, "_recorded", ({"Selected": "female", "Requested": "male"}, "Selected"))
+    manager = SimpleNamespace(aget_dialogue_character_prompt=AsyncMock(return_value="card"))
+    monkeypatch.setattr(config, "get_config_manager", lambda **kwargs: manager)
+
+    def fail_render(*args, **kwargs):
+        assert _gender.current_prompt_gender() == "male"
+        raise ValueError("render_failed")
+
+    monkeypatch.setattr(dialogue_persona, "build_character_dialogue_prompt", fail_render)
+    with _gender.prompt_character("Selected"):
+        with pytest.raises(ValueError, match="render_failed"):
+            await dialogue_persona.configured_character_persona("Requested", language="es")
+        assert _gender.current_prompt_gender() == "female"
+
+
 @pytest.mark.parametrize("actor_scope", [None, "unknown", "per_conversation", "global"])
 @pytest.mark.parametrize("scope_fields,global_owner,dm_owner", [
     ({}, True, True),

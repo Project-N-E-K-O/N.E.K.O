@@ -246,11 +246,14 @@ def test_nekopower_goes_by_its_panel_name(key):
 
 @pytest.mark.parametrize("locale", PROMPT_KEYS)
 @pytest.mark.parametrize("enabled", [False, True])
-async def test_desktop_uses_shared_prefix_without_reinterpreting_rendered_card(monkeypatch, locale, enabled):
+@pytest.mark.parametrize("gender", ["female", "male"])
+async def test_desktop_uses_shared_prefix_without_reinterpreting_rendered_card(monkeypatch, locale, enabled, gender):
     from unittest.mock import Mock
     from config.prompts.character_dialogue import build_character_dialogue_prompt, PLATFORM_DIALOGUE_BOUNDARY
     from main_logic.core import notify
+    from config.prompts import _gender
 
+    monkeypatch.setattr(_gender, "_recorded", ({NAME: gender}, NAME))
     shared = Mock(wraps=build_character_dialogue_prompt)
     monkeypatch.setattr(notify, "build_character_dialogue_prompt", shared)
     session = _Session(_flags(enabled), user_language=locale)
@@ -259,10 +262,13 @@ async def test_desktop_uses_shared_prefix_without_reinterpreting_rendered_card(m
     session.character_prompt = card
     # Match the real manager after the internal rename, without a legacy alias.
     assert not hasattr(session, "lanlan_prompt")
-    parts = await session._build_initial_prompt_parts()
-    expected = (SESSION_INIT_PROMPT_AGENT[locale] if enabled else SESSION_INIT_PROMPT[locale]).format(name=NAME)
+    with _gender.prompt_character(NAME):
+        parts = await session._build_initial_prompt_parts()
+    expected = _gender.gendered(
+        SESSION_INIT_PROMPT_AGENT[locale] if enabled else SESSION_INIT_PROMPT[locale], gender,
+    ).format(name=NAME)
     if not enabled:
-        expected += SESSION_INIT_NO_NEKOPOWER[locale]
+        expected += _gender.gendered(SESSION_INIT_NO_NEKOPOWER[locale], gender)
     assert parts.head == expected + card
     assert PLATFORM_DIALOGUE_BOUNDARY not in parts.head
     shared.assert_called_once_with(NAME, card, language=locale,

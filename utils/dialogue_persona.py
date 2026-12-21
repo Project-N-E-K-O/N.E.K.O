@@ -1,6 +1,7 @@
 """Read-only character projection for non-desktop dialogue entrances."""
 from collections.abc import Awaitable, Callable
 
+from config.prompts._gender import prompt_character
 from config.prompts.character_dialogue import (
     PLATFORM_DIALOGUE_BOUNDARY, build_character_dialogue_prompt,
 )
@@ -22,9 +23,10 @@ async def configured_character_persona(name: str, language: str | None = None) -
     # placeholders; JSON braces and user-authored examples remain literal.
     owner_label = "主人" if normalize_sys_prompt_locale(language) in {"zh", "zh-TW"} else "the owner"
     prompt = prompt.replace("{MASTER_NAME}", owner_label).replace("{LANLAN_NAME}", name)
-    return build_character_dialogue_prompt(
-        name, prompt, language=language, task_mode="unavailable",
-    )
+    with prompt_character(name):
+        return build_character_dialogue_prompt(
+            name, prompt, language=language, task_mode="unavailable",
+        )
 
 
 def bounded_platform_persona(persona: str, max_chars: int) -> str:
