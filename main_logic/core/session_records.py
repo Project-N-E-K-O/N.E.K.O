@@ -28,6 +28,14 @@ class StartOperation:
     children: set = field(default_factory=set)
     pending_inputs: tuple = ()
     previous_session: object = None
+    # Only an overlapping request for independent ASR waits for this choice.
+    # It must not take the active recorder's lease just to discover the model.
+    native_audio_only: bool | None = None
+    voice_target_ready: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def select_voice_target(self, client):
+        self.native_audio_only = getattr(client, "_is_gemini_duplex", False) is True
+        self.voice_target_ready.set()
 
 
 @dataclass(frozen=True, slots=True, eq=False)

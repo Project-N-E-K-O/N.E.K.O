@@ -745,6 +745,16 @@ class SessionStartGuardCoordinator:
                 and self._host.get_session()
                 and self._host.is_session_active()
             ):
+                # The client may have been selected while this duplicate
+                # waited. Reject only its requester, never the active recorder.
+                if (
+                    input_mode == "audio" and handshake_override is True
+                    and getattr(self._host.get_session(), "_is_gemini_duplex", False) is True
+                ):
+                    from .asr_pipeline import reject_duplicate_voice_start
+
+                    await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
+                    return True
                 routed = await self._host.rerun_route_for_deduped_start(
                     input_mode,
                     lease_connection_id=_lease_at_request,

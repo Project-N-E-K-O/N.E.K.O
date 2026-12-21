@@ -3402,46 +3402,76 @@ async def test_optional_review_input_tail_without_initialized_lock(monkeypatch, 
     ("original", False, False),  # A request ID alone does not own a session.
     (None, True, False),         # Failure before the browser claimed a start.
     ("original", True, True),
+    ("swapped", True, False),  # Same request, but the provider has been renewed.
     ("manual", False, True),     # User stop and legacy clients carry no scope.
 ])
 async def test_voice_start_cleanup_only_ends_its_own_session(
     monkeypatch, request_id, same_window, should_end,
 ):
     from types import SimpleNamespace
+    from unittest.mock import Mock
 
     manager = _ProtocolManager()
     manager.websocket_lock = asyncio.Lock()
     active = manager.session = SimpleNamespace(_is_gemini_duplex=True)
     message = {"action": "end_session"}
     if request_id != "manual":
-        message["failed_start_request_id"] = request_id
+        message["failed_start_request_id"] = "original" if request_id == "swapped" else request_id
     socket = _EventWebSocket([message])
     manager._start_operation = SimpleNamespace(
         request_id="original", websocket=socket if same_window else object(),
-        input_mode="audio", valid=True,
+        input_mode="audio", valid=True, finished=asyncio.Event(),
     )
+    manager._start_operation.finished.set()
+    record = SimpleNamespace(
+        operation=None if request_id == "swapped" else manager._start_operation,
+        retired=False,
+    )
+    manager._connection_record = lambda client: record if client is active else None
+    manager.request_end_session = Mock(wraps=manager.request_end_session)
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
     await websocket_router.websocket_endpoint(socket, "Lan")
     await asyncio.sleep(0)
     ends = [name for name, _ in manager.calls if name == "end_session"]
     assert len(ends) == int(should_end)
+    if request_id == "original" and same_window:
+        manager.request_end_session.assert_called_once_with(expected_session=active)
     assert manager.session is active
 
 
 @pytest.mark.asyncio
-async def test_incompatible_duplex_duplicate_and_failure_cleanup_leave_recorder_running(monkeypatch):
+@pytest.mark.parametrize("route", ["native", "blocked", "connecting", "selecting"])
+async def test_incompatible_duplex_duplicate_and_failure_cleanup_leave_recorder_running(monkeypatch, route):
     from types import SimpleNamespace
+
+    from main_logic.core.session_records import StartOperation
 
     manager = _ProtocolManager()
     manager.websocket_lock = asyncio.Lock()
     manager._voice_lease_connection_id = "recorder"
-    manager._asr_route_mode = "native"
+    manager._asr_route_mode = "native" if route == "native" else "blocked"
     manager._starting_session_count = 1
     manager._starting_input_mode = "audio"
     manager.session = SimpleNamespace(_is_gemini_duplex=True)
-    manager._start_operation = SimpleNamespace(
-        request_id="first", websocket=object(), input_mode="audio", valid=True,
+    operation = manager._start_operation = StartOperation(
+        manager, 1, object(), "first", "audio", asyncio.get_running_loop().time() + 3, asyncio.current_task(),
     )
+    if route in ("selecting", "connecting"):
+        manager.session = None
+    if route == "selecting":
+        # Choose the model only when the other request actually waits.
+        wait = operation.voice_target_ready.wait
+
+        async def select_client():
+            assert manager._voice_lease_connection_id == "recorder"
+            asyncio.get_running_loop().call_soon(
+                operation.select_voice_target, SimpleNamespace(_is_gemini_duplex=True),
+            )
+            await wait()
+
+        monkeypatch.setattr(operation.voice_target_ready, "wait", select_client)
+    else:
+        operation.select_voice_target(SimpleNamespace(_is_gemini_duplex=True))
     duplicate = _EventWebSocket([
         {"action": "start_session", "request_id": "other", "input_type": "audio",
          "independent_asr_enabled": True},
@@ -3449,6 +3479,7 @@ async def test_incompatible_duplex_duplicate_and_failure_cleanup_leave_recorder_
     ])
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=duplicate)
     await websocket_router.websocket_endpoint(duplicate, "Lan")
+    assert operation.voice_target_ready.is_set()
     await asyncio.sleep(0)
     responses = [json.loads(raw) for raw in duplicate.sent_text]
     assert any(m.get("type") == "session_failed" and m.get("request_id") == "other" for m in responses)

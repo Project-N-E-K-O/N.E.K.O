@@ -425,6 +425,8 @@ class SessionOwnershipMixin:
 
     def _finish_start_operation(self, operation, token):
         operation.finished.set()
+        # A failed start can finish before constructing any voice client.
+        operation.voice_target_ready.set()
         operation.previous_session = None
         if self._start_operation is operation:
             end_manager_session_start(self, reset_count=True)

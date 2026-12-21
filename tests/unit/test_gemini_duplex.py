@@ -576,6 +576,8 @@ async def test_duplex_incompatible_asr_rejects_start_without_tripping_circuit(mo
             await asyncio.wait_for(client.closed.wait(), 3)
         else:
             assert frames == ["session_started"] and manager._asr_route_mode == "native"
+            assert manager._start_operation.native_audio_only is True
+            assert manager._connection_record(client).operation is manager._start_operation
     finally:
         await drain_manager(manager, clients, starting)
 
@@ -1856,6 +1858,8 @@ async def test_duplex_rechecks_microphone_after_waiting_for_reattach(monkeypatch
 @pytest.mark.asyncio
 @pytest.mark.parametrize("requested", [True, False, None])
 async def test_duplex_duplicate_checks_own_asr_choice_without_restarting(requested):
+    import json
+
     from tests.unit.test_session_start_guard import _make_deduping_manager, _run_dedupe_start
 
     manager = _make_deduping_manager(route_mode="native")
@@ -1863,15 +1867,17 @@ async def test_duplex_duplicate_checks_own_asr_choice_without_restarting(request
     manager._voice_lease_generation = 5
     manager._start_independent_asr_if_enabled = AsyncMock()
     manager._send_voice_control_status = AsyncMock()
+    manager.websocket.send_text = AsyncMock()
     manager.send_session_started = AsyncMock()
     manager.send_session_failed = AsyncMock()
     await _run_dedupe_start(manager, request_id="other", handshake_override=requested)
     if requested:
         manager.send_session_started.assert_not_awaited()
-        manager.send_session_failed.assert_awaited_once()
-        assert manager.send_session_failed.await_args.kwargs["request_id"] == "other"
-        manager._send_voice_control_status.assert_awaited_once()
-        assert "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED" in manager._send_voice_control_status.await_args.args[0]
+        frames = [json.loads(call.args[0]) for call in manager.websocket.send_text.await_args_list]
+        assert frames[0]["type"] == "session_failed" and frames[0]["request_id"] == "other"
+        assert "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED" in frames[1]["message"]
+        manager._send_voice_control_status.assert_not_awaited()
+        manager.send_session_failed.assert_not_awaited()
     else:
         manager.send_session_started.assert_awaited_once()
         manager.send_session_failed.assert_not_awaited()

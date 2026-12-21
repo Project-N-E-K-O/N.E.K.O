@@ -1542,19 +1542,36 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     and getattr(current_mgr, "_starting_session_count", 0) > 0
                     and (getattr(current_mgr, "_starting_input_mode", None) or "audio") == "audio"
                 ):
-                    from main_logic.core.asr_pipeline import duplex_duplicate_asr_conflict
+                    from main_logic.core.asr_pipeline import reject_duplicate_voice_start
 
-                    # When the route is already known, decline on this socket
-                    # before a losing start can take over the recorder's lease.
-                    # The dedupe path also checks routes settled during its wait.
-                    if duplex_duplicate_asr_conflict(current_mgr, raw_handshake_override):
-                        failed = WsEventType.SESSION_FAILED.frame(input_mode="audio")
-                        if request_id:
-                            failed["request_id"] = request_id
-                        await websocket.send_text(json.dumps(failed))
-                        await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
-                            message=json.dumps({"code": "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"}),
-                        )))
+                    # Do not claim the recorder while the first start is still
+                    # choosing a client. No need to wait for the handshake or ASR.
+                    operation = getattr(current_mgr, "_start_operation", None)
+                    ready = getattr(operation, "voice_target_ready", None)
+                    if ready is not None and not ready.is_set():
+                        try:
+                            async with asyncio.timeout_at(operation.deadline):
+                                await ready.wait()
+                        except TimeoutError:
+                            await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
+                            continue
+                        if (
+                            session_manager.get(lanlan_name) is not current_mgr
+                            or session_id.get(lanlan_name) != this_session_id
+                            or getattr(current_mgr, "_reload_pending", False)
+                        ):
+                            continue
+                        if (
+                            not operation.valid or current_mgr._start_operation is not operation
+                            or operation.native_audio_only is None
+                        ):
+                            await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
+                            continue
+                    native_only = getattr(operation, "native_audio_only", None)
+                    if native_only is None:
+                        native_only = getattr(getattr(current_mgr, "session", None), "_is_gemini_duplex", False)
+                    if native_only is True:
+                        await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
                         continue
                 current_mgr.active_session_is_idle = False
                 current_mgr.set_goodbye_silent(False, "start_session")
@@ -1982,9 +1999,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # A failed or timed-out mic start may clean up only the
                 # operation it created. A duplicate never owns that operation.
                 # Explicit stops and legacy messages keep their existing scope.
+                manager = session_manager[lanlan_name]
+                expected = None
                 if "failed_start_request_id" in message:
                     failed_id = message["failed_start_request_id"]
-                    operation = getattr(session_manager[lanlan_name], "_start_operation", None)
+                    operation = getattr(manager, "_start_operation", None)
                     if not (
                         isinstance(failed_id, str) and failed_id
                         and operation is not None and operation.valid
@@ -1992,7 +2011,19 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         and operation.request_id == failed_id
                     ):
                         continue
-                session_manager[lanlan_name].active_session_is_idle = False
+                    # Renewal can replace the client without changing the last
+                    # start. Only that start's own installed connection belongs
+                    # to this cleanup. A pending start can also time out before
+                    # it has installed any client.
+                    expected = manager.session
+                    if expected is None:
+                        if operation.finished.is_set():
+                            continue
+                    else:
+                        record = manager._connection_record(expected)
+                        if record is None or record.operation is not operation or record.retired:
+                            continue
+                manager.active_session_is_idle = False
                 end_reason = str(message.get("reason") or "").strip().lower()[:64]
                 logger.info(
                     "[%s] frontend requested end_session (reason=%s goodbye_active=%s)",
@@ -2002,7 +2033,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 )
                 if bool(message.get("goodbye_active")) or end_reason == "goodbye":
                     session_manager[lanlan_name].set_goodbye_silent(True, end_reason or "goodbye")
-                session_manager[lanlan_name].request_end_session()
+                if expected is None:
+                    manager.request_end_session()
+                else:
+                    manager.request_end_session(expected_session=expected)
 
             elif action == "pause_session":
                 logger.info("[%s] frontend requested pause_session", lanlan_name)

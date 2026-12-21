@@ -51,14 +51,16 @@ def _independent_asr_required(slot_active, supports_independent, handshake, sett
     return bool(settings.get("independentAsrEnabled", False))
 
 
-def duplex_duplicate_asr_conflict(host, handshake):
-    """Only an explicit incompatible request must reject an established route."""
-    return (
-        handshake is True
-        and getattr(host, "input_mode", None) == "audio"
-        and getattr(host, "_asr_route_mode", None) == "native"
-        and getattr(getattr(host, "session", None), "_is_gemini_duplex", False) is True
-    )
+async def reject_duplicate_voice_start(websocket, request_id, *, incompatible):
+    """A losing start must not reset another window's microphone UI."""
+    failed = WsEventType.SESSION_FAILED.frame(input_mode="audio")
+    if request_id:
+        failed["request_id"] = request_id
+    await websocket.send_text(json.dumps(failed))
+    if incompatible:
+        await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
+            message=json.dumps({"code": "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"}),
+        )))
 
 
 async def notify_duplex_asr_conflict(host, *, still_current):
@@ -573,12 +575,6 @@ class AsrPipelineCoordinator(SessionCollaborator):
         if str(getattr(host, "input_mode", "") or "") != "audio":
             return
         if host._asr_route_mode != "blocked":
-            session = getattr(host, "session", None)
-            if duplex_duplicate_asr_conflict(host, handshake_override):
-                await notify_duplex_asr_conflict(
-                    host, still_current=lambda: host.session is session and host.is_active,
-                )
-                return False
             return
         return await host._start_independent_asr_if_enabled(
             input_mode,

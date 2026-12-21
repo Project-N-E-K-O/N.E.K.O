@@ -1727,6 +1727,9 @@ class LifecycleMixin:
                 tool_definitions=_initial_tool_defs,
                 noise_reduction_enabled=nr_enabled,
             )
+            operation = self._current_start_request()
+            if operation is not None:
+                operation.select_voice_target(new_session)
             self._queue_music_record_for_voice(starting_session=new_session)
             if getattr(new_session, "_is_gemini_duplex", False) is True:
                 from .asr_pipeline import duplex_asr_conflict

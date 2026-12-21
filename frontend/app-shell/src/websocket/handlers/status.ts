@@ -977,6 +977,12 @@ export function createStatusHandlers(
                             // release alone left all of that unguarded.
                             if (restartMustStandDown()) return;
 
+                            // Screen sharing can fail after microphone capture committed.
+                            // Release the local tracks before resetting the recording flag,
+                            // without sending an unscoped pause to the server.
+                            if (S.isRecording && typeof window.stopRecording === 'function') {
+                                window.stopRecording({ notifyServer: false });
+                            }
                             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                                 S.socket.send(JSON.stringify({
                                     action: 'end_session',

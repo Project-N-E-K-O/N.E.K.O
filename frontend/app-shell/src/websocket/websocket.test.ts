@@ -351,6 +351,58 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(JSON.parse(socket.sent.at(-1)!)).not.toHaveProperty('failed_start_request_id');
     });
 
+    it.each([false, true])('releases a restarted microphone on screen failure unless audio takeover=%s', async takeover => {
+        const { host, state, activate, timeouts } = renderer(pathname);
+        const mic = Object.assign(state, { isRecording: true, screenCaptureStream: null as object | null });
+        let displaced = false;
+        const stopped = vi.fn();
+        const startScreenSharing = vi.fn(async () => {
+            displaced = takeover;
+            throw new Error('screen failed');
+        });
+        Object.assign(host, {
+            sessionStartClaimSeq: () => 1,
+            sessionStartsSince: () => false,
+            sessionStartSuperseded: () => displaced,
+            supersededByAudioStart: () => displaced,
+            voiceStartEpochIsCurrent: () => true,
+            sessionStartIsCurrent: () => !displaced,
+            sessionStartRequestId: () => 'restart-id',
+            claimSessionStart: (_mode: string, resolve: () => void) => {
+                resolve();
+                return resolve;
+            },
+            releaseSessionStart: vi.fn(),
+            startMicCapture: async () => {
+                mic.isRecording = true;
+                mic.screenCaptureStream = {};
+                return true;
+            },
+            startScreenSharing,
+            stopRecording: (options?: { notifyServer?: boolean }) => {
+                // The capture module returns early after isRecording is reset.
+                if (mic.isRecording && options?.notifyServer === false) stopped();
+                mic.isRecording = false;
+            },
+        });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        Object.assign(state, { _conversationLanguageHydration: Promise.resolve() });
+        socket.deliver({ type: 'status', message: JSON.stringify({ code: 'CHARACTER_DISCONNECTED' }) });
+        const restart = [...timeouts.values()].find(timer => timer.delay === 7500);
+        expect(restart).toBeDefined();
+        socket.sent.length = 0;
+        await restart!.fn();
+        expect(startScreenSharing).toHaveBeenCalledOnce();
+        expect(stopped).toHaveBeenCalledTimes(takeover ? 0 : 1);
+        expect(mic.isRecording).toBe(takeover);
+        const ends = socket.sent.map(frame => JSON.parse(frame)).filter(msg => msg.action === 'end_session');
+        expect(ends).toHaveLength(takeover ? 0 : 1);
+        if (!takeover) expect(ends[0].failed_start_request_id).toBe('restart-id');
+    });
+
     it('routes synchronously, relays unknown visit frames and preserves per-window ownership', () => {
         const { host, state, activate, order, errors } = renderer(pathname);
         activate();
