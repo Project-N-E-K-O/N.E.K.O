@@ -1,0 +1,17 @@
+/**
+ * The agency's window: one for all, found again by its name. The desktop shell knows it by that
+ * name as well, and gives it the same size (docs/design/nekopower-agency/04-agency-ui.md, 2).
+ */
+export const AGENCY_WINDOW = 'neko_agency'
+export const AGENCY_SIZE = { width: 1440, height: 900, share: 0.85, minWidth: 960, minHeight: 640 } as const
+
+/** With `session`: that familiar's conversation. Without: whatever the window shows, or the colony in a new one. */
+export function openAgency(session?: string): void {
+  const { availWidth, availHeight } = window.screen
+  const width = Math.round(Math.max(AGENCY_SIZE.minWidth, Math.min(AGENCY_SIZE.width, availWidth * AGENCY_SIZE.share)))
+  const height = Math.round(Math.max(AGENCY_SIZE.minHeight, Math.min(AGENCY_SIZE.height, availHeight * AGENCY_SIZE.share)))
+  const left = Math.max(0, Math.round((availWidth - width) / 2))
+  const top = Math.max(0, Math.round((availHeight - height) / 2))
+  const path = `${import.meta.env.BASE_URL}agency${session ? `/s/${encodeURIComponent(session)}` : ''}`
+  window.open(path, AGENCY_WINDOW, `popup,width=${width},height=${height},left=${left},top=${top}`)?.focus()
+}

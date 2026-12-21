@@ -36,6 +36,10 @@ const REQUIRED = [
   // 冰晶和卡片里的字实际用的是这三个（玻璃的类拿它们把 --nk-ink 这一组换回来），要和上面三个一起改
   ['--nk-ink-ice', true], ['--nk-ink-ice-2', true], ['--nk-ink-ice-3', true],
   ['--nk-edge', true],
+  // 分类色（使魔种类的牌子、图表）和代码高亮：样式库 9.9 节
+  ['--nk-cat-1', true], ['--nk-cat-2', true], ['--nk-cat-3', true], ['--nk-cat-4', true], ['--nk-cat-5', true], ['--nk-on-cat', true],
+  ['--nk-code-word', true], ['--nk-code-text', true], ['--nk-code-num', true], ['--nk-code-name', true], ['--nk-code-type', true], ['--nk-code-note', true],
+  ['--nk-code-bg', true], ['--nk-add-soft', true], ['--nk-del-soft', true],
   ['--nk-t-fast', false], ['--nk-t-base', false], ['--nk-t-slow', false], ['--nk-t-glow', false], ['--nk-ease', false],
 ];
 
@@ -142,6 +146,22 @@ function measure({ required }) {
     iceTonal: ice, cardTonal: card, skyDanger: sky, iceDanger: ice, cardDanger: card,
   };
 
+  // 牌子：五个分类色当底；镂空的牌子是反过来的，有色的字压在纸面上
+  const CATS = [1, 2, 3, 4, 5];
+  CATS.forEach((n) => { grounds[`cat${n}`] = [['牌子', resolve(bare, `var(--nk-cat-${n})`)]]; hosts[`cat${n}`] = bare; });
+  grounds.paper = [['纸面', resolve(bare, 'var(--nk-surface-solid)')]];
+  hosts.paper = bare;
+  // 代码块、改动块：各自的浅底叠在冰晶和卡片上
+  const codeSoft = resolve(ice, 'var(--nk-code-bg)');
+  const onCode = codeSoft ? [...grounds.ice, ...grounds.card].map(([spot, fill], index) => [`${index < 2 ? '内容区' : '卡片'}${spot}`, over(fill, codeSoft)]) : null;
+  if (onCode) grounds.code = onCode;
+  hosts.code = ice;
+  [['codeAdd', '--nk-add-soft'], ['codeDel', '--nk-del-soft']].forEach(([where, name]) => {
+    const tint = resolve(ice, `var(${name})`);
+    if (tint && onCode) grounds[where] = onCode.map(([spot, fill]) => [spot, over(fill, tint)]);
+    hosts[where] = ice;
+  });
+
   const rows = [];
   const add = (label, where, name, min, kind) => {
     // 底读不出来（比如抬起一层的底不是颜色）：这一项记成读不出
@@ -172,6 +192,22 @@ function measure({ required }) {
   add('卡片上控件的边', 'card', '--nk-edge', 3, 'mark');
   add('卡片上浅底按钮的字', 'cardTonal', '--nk-tonal-ink', 4.5, 'text');
   add('卡片上危险按钮的字', 'cardDanger', '--nk-danger', 4.5, 'text');
+  CATS.forEach((n) => {
+    add(`分类色 ${n} 牌子上的字`, `cat${n}`, '--nk-on-cat', 4.5, 'text');
+    add(`分类色 ${n} 当字（种类的短名）`, 'ice', `--nk-cat-${n}`, 4.5, 'text');
+    add(`分类色 ${n} 镂空牌子的字`, 'paper', `--nk-cat-${n}`, 4.5, 'text');
+  });
+  [['关键字', 'word'], ['字符串', 'text'], ['数字', 'num'], ['函数和键', 'name'], ['类型', 'type'], ['注释', 'note']].forEach(([what, name]) => {
+    add(`代码里的${what}`, 'code', `--nk-code-${name}`, 4.5, 'text');
+  });
+  add('代码的正文', 'code', '--nk-ink', 4.5, 'text');
+  add('代码块里最淡的字（行号）', 'code', '--nk-ink-3', 4.5, 'text');
+  add('加的一行：正文', 'codeAdd', '--nk-ink', 4.5, 'text');
+  add('加的一行：加号', 'codeAdd', '--nk-ok', 4.5, 'text');
+  add('加的一行：行号', 'codeAdd', '--nk-ink-3', 4.5, 'text');
+  add('减的一行：正文', 'codeDel', '--nk-ink', 4.5, 'text');
+  add('减的一行：减号', 'codeDel', '--nk-danger', 4.5, 'text');
+  add('减的一行：行号', 'codeDel', '--nk-ink-3', 4.5, 'text');
   add('点亮上的字', 'lit', '--nk-on-lit', 4.5, 'onlit');
   add('勾选格里的记号', 'lit', '--nk-on-lit-mark', 3, 'onlit-mark');
 

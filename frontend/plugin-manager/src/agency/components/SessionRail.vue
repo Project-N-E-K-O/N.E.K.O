@@ -1,0 +1,165 @@
+<template>
+  <aside class="rail nk-glass--sky" :class="{ 'rail--strip': strip }" :aria-label="t('shell.sessions')">
+    <header class="rail__brand">
+      <template v-if="!strip">
+        <i class="nk-star nk-star--mark rail__star" aria-hidden="true" />
+        <span class="rail__name">{{ tt('power.name') }}</span><span class="rail__page">{{ t('title') }}</span>
+      </template>
+      <button v-if="!strip" type="button" class="nk-winbtn rail__find" :aria-label="t('shell.find')" :title="t('shell.find')" :aria-expanded="finding" data-testid="agency-find" @click="toggleFind"><NekoIcon :icon="iconSearch" :size="16" /></button>
+      <i v-else class="nk-star nk-star--mark rail__star" aria-hidden="true" />
+    </header>
+    <FoldBox v-if="!strip" :open="finding">
+      <div class="rail__field"><NekoIcon :icon="iconSearch" :size="15" /><input ref="field" v-model="find" type="search" :placeholder="t('shell.findPlaceholder')" :aria-label="t('shell.find')" @keydown.esc.stop="toggleFind"></div>
+    </FoldBox>
+    <div class="rail__summon">
+      <button v-if="!strip" type="button" class="nk-btn nk-btn--secondary nk-btn--block" data-testid="agency-summon" @click="emit('summon')"><NekoIcon :icon="iconPlus" :size="16" /><span>{{ t('shell.summon') }}</span></button>
+      <button v-else type="button" class="nk-winbtn rail__plus" :aria-label="t('shell.summon')" :title="t('shell.summon')" data-testid="agency-summon" @click="emit('summon')"><NekoIcon :icon="iconPlus" :size="18" /></button>
+    </div>
+
+    <div ref="list" class="rail__list" @keydown="onArrow">
+      <p v-if="store.failure && !rows" class="rail__said" role="status">{{ describe(store.failure) }}</p>
+      <p v-else-if="find.trim() && !rows" class="rail__said">{{ t('shell.findNone') }}</p>
+      <!-- One list for all groups, so that a familiar that changes groups is seen to go there. -->
+      <TransitionGroup name="rail" tag="ul" class="rail__rows">
+        <li v-for="item in items" :key="item.key" :class="`rail__item rail__item--${item.type}`">
+          <template v-if="item.type === 'head'">
+            <span v-if="strip" class="rail__gap" />
+            <h2 v-else-if="item.group.kind === 'waiting' || item.group.kind === 'archived'" class="rail__head rail__head--waiting"><span>{{ t(`groups.${item.group.kind}`) }}</span><span class="rail__count">{{ item.group.total }}</span></h2>
+            <button v-else type="button" class="rail__head" :aria-expanded="!folded.has(item.group.key)" :data-group="item.group.key" @click="fold(item.group.key)">
+              <NekoIcon :icon="iconChevDown" class="rail__chev" :class="{ 'is-folded': folded.has(item.group.key) }" /><span class="rail__title">{{ item.group.kind === 'loose' ? t('groups.loose') : item.group.name }}</span>
+            </button>
+          </template>
+          <SessionLine v-else-if="item.type === 'row'" :row="item.row" :current="item.row.id === current" :strip="strip" @click="emit('open', item.row.id)" />
+          <button v-else type="button" class="rail__more" :data-more="item.group.key" @click="toggleAll(item.group.key)">{{ opened.has(item.group.key) ? t('groups.fewer') : n('groups.more', item.group.hidden) }}</button>
+        </li>
+      </TransitionGroup>
+    </div>
+
+    <footer class="rail__foot">
+      <button type="button" class="rail__link" :aria-label="strip ? t('shell.console') : undefined" :title="strip ? t('shell.console') : undefined" data-testid="agency-console" @click="emit('console')"><NekoIcon :icon="iconPanel" :size="16" /><span v-if="!strip">{{ t('shell.console') }}</span></button>
+      <button v-if="!strip" type="button" class="rail__link" :aria-pressed="shelf" data-testid="agency-archived" @click="toggleShelf"><NekoIcon :icon="shelf ? iconChevLeft : iconBox" :size="16" /><span>{{ t(shelf ? 'shell.backToAll' : 'shell.archived') }}</span></button>
+    </footer>
+  </aside>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { iconBox, iconChevDown, iconChevLeft, iconPanel, iconPlus, iconSearch } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import { describeConsoleError } from '@/components/power/powerFormat'
+import FoldBox from './FoldBox.vue'
+import SessionLine from './SessionLine.vue'
+import type { SessionRow } from '../journal/types'
+import { groupSessions, SHOWN } from '../sessions/groups'
+import type { SessionGroup } from '../sessions/groups'
+import { useAgencyStore } from '../store'
+import { useWords } from '../words'
+
+/** The familiars, down the left side: those that wait for the user on top, then project by project. */
+defineProps<{ current: string | null; strip: boolean }>()
+const emit = defineEmits<{ open: [session: string]; summon: []; console: [] }>()
+const { t, n } = useWords()
+const { t: tt, te } = useI18n()
+const store = useAgencyStore()
+const describe = (failure: unknown) => describeConsoleError(failure, tt, te)
+
+const find = ref('')
+const finding = ref(false)
+const field = ref<HTMLInputElement | null>(null)
+function toggleFind() {
+  finding.value = !finding.value
+  if (finding.value) void nextTick(() => setTimeout(() => field.value?.focus({ preventScroll: true }), 30))
+  else find.value = ''
+}
+
+const folded = reactive(new Set<string>())
+const opened = reactive(new Set<string>())
+const fold = (key: string) => { if (!folded.delete(key)) folded.add(key) }
+const toggleAll = (key: string) => { if (!opened.delete(key)) opened.add(key) }
+/** Those that were put away, in the place of the others: read when they are asked for. */
+const shelf = ref(false)
+function toggleShelf() {
+  shelf.value = !shelf.value
+  if (shelf.value) void store.loadArchived()
+}
+const shelved = computed<SessionGroup[]>(() => {
+  const words = find.value.trim().toLocaleLowerCase()
+  const rows = store.archived.filter((row) => !words || row.name.toLocaleLowerCase().includes(words) || (row.project ?? '').toLocaleLowerCase().includes(words))
+  return [{ key: 'archived', kind: 'archived', name: '', rows, hidden: 0, total: rows.length }]
+})
+const groups = computed<SessionGroup[]>(() => shelf.value ? shelved.value : groupSessions(store.sessions, { held: store.held, open: opened, folded, current: store.journal?.session ?? null, find: find.value }))
+const rows = computed(() => groups.value.reduce((sum, group) => sum + group.total, 0))
+type Item = { type: 'head' | 'more'; key: string; group: SessionGroup } | { type: 'row'; key: string; row: SessionRow }
+const items = computed<Item[]>(() => groups.value.flatMap((group): Item[] => [
+  { type: 'head', key: `head:${group.key}`, group },
+  ...group.rows.map((row): Item => ({ type: 'row', key: row.id, row })),
+  ...(group.hidden > 0 || (opened.has(group.key) && group.total > SHOWN) ? [{ type: 'more' as const, key: `more:${group.key}`, group }] : []),
+]))
+
+const list = ref<HTMLElement | null>(null)
+/** Up and down go from one familiar to the next; Enter, on the line itself, opens it. */
+function onArrow(event: KeyboardEvent) {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  const lines = [...list.value?.querySelectorAll<HTMLElement>('[data-session]') ?? []]
+  const at = lines.indexOf(document.activeElement as HTMLElement)
+  const next = lines[at < 0 ? 0 : at + (event.key === 'ArrowDown' ? 1 : -1)]
+  if (!next) return
+  event.preventDefault()
+  next.focus()
+}
+defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.value?.focus() } })
+</script>
+
+<style scoped>
+.rail {
+  position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; isolation: isolate;
+  background: var(--nk-nav-veil), var(--nk-refract, none) left / 520% 100% no-repeat, var(--nk-glass-sky); background-blend-mode: normal, multiply, normal;
+  --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky);
+}
+.rail__brand { display: flex; flex: none; align-items: center; gap: 10px; height: 56px; padding: 0 14px 0 24px; -webkit-app-region: drag; user-select: none; }
+.rail__star { width: 15px; height: 15px; }
+.rail__name { color: var(--nk-ink); font: var(--nk-fw-title-strong) var(--nk-fs-lg)/1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .26em); white-space: nowrap; }
+.rail__page { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-label); line-height: 1.4; letter-spacing: calc(var(--nk-ls) * .3em); }
+.rail__find { flex: none; margin-inline-start: auto; -webkit-app-region: no-drag; color: var(--nk-ink-2); }
+.rail__field { display: flex; align-items: center; gap: 8px; height: 36px; margin: 2px 20px 8px; padding: 0 14px; border: var(--nk-stroke) solid var(--nk-line); border-radius: var(--nk-r-pill); background: var(--nk-card); color: var(--nk-ink-2); }
+.rail__field input { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.rail__field input::placeholder { color: var(--nk-ink-2); opacity: 1; }
+.rail__field input::-webkit-search-cancel-button { appearance: none; }
+.rail__field:focus-within { border-color: var(--nk-line-strong); }
+.rail__summon { flex: none; padding: 4px 20px 6px; }
+.rail__list { flex: 1; min-height: 0; padding: 12px 12px 12px; overflow-y: auto; }
+.rail__rows { position: relative; margin: 0; padding: 0; list-style: none; }
+.rail__item--row { padding-top: 2px; }
+.rail__item--head:not(:first-child) { padding-top: 14px; }
+.rail__head {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; margin: 0; padding: 0 12px; border: 0; border-radius: var(--nk-r-row); background: none;
+  text-align: start; color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track);
+}
+button.rail__head { cursor: pointer; }
+button.rail__head:hover { color: var(--nk-hover-ink); }
+.rail__head--waiting { color: var(--nk-ink); }
+.rail__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.5; }
+.rail__chev { width: 12px; height: 12px; stroke-width: 2.2; opacity: .8; transition: rotate var(--nk-t-base) var(--nk-ease); }
+.rail__chev.is-folded { rotate: -90deg; }
+.rail__count { font: var(--nk-type-value); letter-spacing: 0; }
+.rail__more { height: 30px; margin-left: 52px; padding: 0 12px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.rail__more:hover { color: var(--nk-hover-ink); }
+.rail__said { margin: 14px 12px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.rail__foot { display: flex; flex: none; gap: 4px; padding: 8px 18px 14px; }
+.rail__link { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
+.rail__link:hover { background: color-mix(in srgb, var(--nk-card) 60%, transparent); color: var(--nk-hover-ink); }
+.rail--strip .rail__brand { justify-content: center; padding: 0; }
+.rail--strip .rail__summon { display: grid; justify-content: center; padding: 2px 0 6px; }
+.rail--strip .rail__plus { width: 40px; height: 40px; background: var(--nk-card); }
+.rail--strip .rail__list { padding-inline: 6px; }
+.rail--strip .rail__foot { justify-content: center; padding-inline: 0; }
+.rail__gap { display: block; width: 24px; height: 1px; margin: 4px auto; background: var(--nk-line); }
+.rail__item--head:first-child .rail__gap { visibility: hidden; }
+
+.rail-move { transition: transform var(--nk-t-slow) var(--nk-ease); }
+.rail-enter-active { transition: opacity var(--nk-t-base) var(--nk-ease); }
+.rail-leave-active { position: absolute; inset-inline: 0; transition: opacity var(--nk-t-fast) var(--nk-ease); }
+.rail-enter-from, .rail-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .rail-move, .rail-enter-active, .rail-leave-active, .rail__chev { transition: none; } }
+</style>

@@ -9,6 +9,17 @@ import { cardLocation, settingsRedirect } from '@/components/settings/cards'
 import { diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 
 const routes: RouteRecordRaw[] = [
+  // The agency: a window of its own (`neko_agency`), with its own shell instead of the console's layout.
+  // Its words come with its pages, so it writes the window's title itself.
+  {
+    path: '/agency',
+    component: () => import('@/agency/AgencyShell.vue'),
+    children: [
+      { path: '', name: 'Agency', component: () => import('@/agency/AgencyHome.vue') },
+      { path: 's/:session', name: 'AgencySession', component: () => import('@/agency/AgencySession.vue') },
+      { path: ':pathMatch(.*)*', redirect: '/agency' },
+    ],
+  },
   {
     path: '/',
     component: () => import('@/components/layout/AppLayout.vue'),

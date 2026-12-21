@@ -11,6 +11,8 @@
  * - `extractNekoUiPaw`: `--nk-paw-mask`, `--nk-paw-shadow-mask`, and `@keyframes nk-paw-*`
  *   from the same source, loaded via `virtual:neko-ui-paw.css` alongside switch / checkbox /
  *   `.nk-pawmark` so routes without paw controls pay zero cold-start CSS overhead.
+ * - `extractNekoUiAgency`: the library's buttons, her bubble and guide, the familiars' badges and the
+ *   code and diff blocks, loaded via `virtual:neko-ui-agency.css` with the agency's pages (`/agency`) only.
  * - `extractNekoUiFloatbarScript`: the floating-scrollbar and hover-scroll sections of
  *   `static/neko-ui.js` (「浮动滚动条」and「悬停滚动」, up to「弹层的离场」), wrapped in its own strict IIFE and served as
  *   `virtual:neko-floatbar.js`. The console does not load the whole library, so it runs the
@@ -112,6 +114,25 @@ export const NEKO_UI_PAW_KEYFRAMES_SECTION = {
   start: '@keyframes nk-paw-stamp {',
   end: '/* 勾选格（NekoUI.createCheck）',
 }
+
+// The agency (src/agency/) is the only part of the console that draws the library's own buttons, her bubble and
+// the familiars' badges, so these sections ride with its pages (virtual:neko-ui-agency.css), not with the first screen.
+export const NEKO_UI_AGENCY_SECTIONS = [
+  { id: 'agency-buttons', start: '/* ---------- 4. 按钮 ---------- */', end: '/* 圆形图标按钮 */' },
+  { id: 'agency-status-dot', start: '.nk-status-dot {', end: '.nk-status-dot--primary {' },
+  { id: 'agency-bubble', start: '/* 对话气泡（她在说话） */', end: '/* ---------- 8.5 动效 ----------' },
+  { id: 'agency-shell-frames', start: '@keyframes nk-sheen {', end: '@keyframes nk-streak {' },
+  { id: 'agency-edge-frames', start: '@keyframes nk-edge-ignite {', end: '@keyframes nk-edge-ignite-inset {' },
+  { id: 'agency-shell', start: '/* 面板的外壳出现时的那一层', end: '.nk-streak-enter::after {' },
+  { id: 'agency-surface', start: '/* 弹层的进场和离场：窗口、子窗', end: '@keyframes nk-surface-in' },
+  { id: 'agency-guide', start: '/* 她和气泡：页面角落里的她', end: '/* ---------- 9.9' },
+  { id: 'agency-familiars-and-code', start: '/* ---------- 9.9', end: '/* ---------- 10. 各语言的字体' },
+]
+
+export const REQUIRED_AGENCY_TOKENS = [
+  '--nk-cat-1:', '--nk-cat-5:', '--nk-code-word:', '--nk-code-note:', '--nk-font-voice-round:', '--nk-shell-fx: nk-sheen', '--nk-shell-fx: nk-edge-ignite', '.nk-shell-enter',
+  '.nk-btn--primary', '.nk-guide__bubble', '.nk-fam__plate', '.nk-ktag--hollow', '.nk-code__body', '.nk-diff__line--add',
+]
 
 export const REQUIRED_CONTRACT_TOKENS = [
   '--nk-lit-a: #40c5f1',
@@ -326,6 +347,25 @@ export function extractNekoUiIconMotion(sourceCss) {
   for (const token of REQUIRED_ICON_MOTION_TOKENS) {
     if (!result.includes(token)) {
       throw new Error(`[neko-ui-icon-motion] Extracted CSS is missing required contract symbol: ${token}`)
+    }
+  }
+  return result
+}
+
+export function extractNekoUiAgency(sourceCss) {
+  const parts = NEKO_UI_AGENCY_SECTIONS.map((spec) => sliceSection(sourceCss, spec, 'neko-ui-agency'))
+  // Variables the core slice leaves out because nothing else in the console uses them: her round hand (for every
+  // language), and how a panel's shell comes in.
+  const own = [...sourceCss.matchAll(/^(:root|\[data-theme="dark"\]|:lang\()([^{}]*)\{/gm)].flatMap((head) => {
+    const from = head.index + head[0].length
+    const body = sourceCss.slice(from, sourceCss.indexOf('\n}', from))
+    const picked = body.match(/--nk-(?:font-voice-round|t-shell|shell-fx|sheen-w):[^;]+;/g)
+    return picked ? [`${head[0]} ${picked.join(' ')} }`] : []
+  })
+  const result = [...own, ...parts].join('\n\n').replace(/-webkit-mask\s*:[^;]+;\s*(?=mask\s*:)/g, '')
+  for (const token of REQUIRED_AGENCY_TOKENS) {
+    if (!result.includes(token)) {
+      throw new Error(`[neko-ui-agency] Extracted CSS is missing required contract symbol: ${token}`)
     }
   }
   return result

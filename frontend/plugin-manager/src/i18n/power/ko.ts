@@ -170,6 +170,7 @@ const messages: PowerMessages = {
     create: '사역마 소환',
     view: '사역마 표시 방식',
     views: { colony: '무리', list: '목록' },
+    agency: '사무소 열기',
     createTitle: '사역마 소환',
     createHint: '오래 이어지는 일을 맡길 사역마를 한 마리 소환해요. 사역마는 자기 프로젝트를 갖고, 그녀가 그 프로젝트에 속하는 일을 맡겨요. 할 일이 생기기 전에는 아무것도 시작하지 않아요.',
     about: '무슨 일을 하나요?',

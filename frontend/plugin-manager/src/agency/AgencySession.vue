@@ -1,0 +1,181 @@
+<template>
+  <!-- The conversation and, beside it, the place kept for what came of the work (the overview, a later step): `data-overview`
+       is `off` until there is something to show there, `side` on a wide window, `over` where it lies over the talk. -->
+  <div class="session" data-overview="off" data-testid="agency-session">
+    <div class="session__talk">
+      <TalkStream v-if="journal && row" :journal="journal" :row="row" />
+      <p v-else-if="store.loaded" class="session__gone">{{ t('turn.gone') }}</p>
+      <div v-else />
+      <div v-if="row" class="session__dock">
+        <div class="session__col">
+          <div v-if="aside" class="aside nk-surface-enter" role="status" data-testid="aside">
+            <p class="aside__asked">{{ aside.question }}</p>
+            <p v-if="aside.state === 'asking'" class="aside__wait"><i class="nk-star" />{{ t('composer.asking') }}</p>
+            <p v-else-if="aside.state === 'failed'" class="aside__bad">{{ aside.failure ? describe(aside.failure) : t('composer.asideFailed') }}</p>
+            <ProseText v-else :text="aside.answer" class="aside__said" />
+            <button type="button" class="nk-winbtn aside__x" :aria-label="t('composer.letGo')" @click="store.aside = null"><NekoIcon :icon="iconX" :size="14" /></button>
+          </div>
+          <div ref="shell" class="session__shell">
+            <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" @answered="onAnswered" />
+            <p v-else-if="elsewhere" class="session__elsewhere" role="status" data-testid="ask-elsewhere">{{ elsewhere }}</p>
+            <div v-else-if="row.archived" class="session__elsewhere" data-testid="archived-note">
+              <span>{{ t('composer.archived') }}</span>
+              <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" :disabled="recalling" @click="recall"><span>{{ t('composer.recall') }}</span></button>
+            </div>
+            <!-- Kept while a question stands in its place: what was typed stays typed. -->
+            <ComposerBox
+              v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="stopping"
+              @send="(text, how) => store.say(session, text, how)" @stop="stop" @typed="typedAt = Date.now()"
+            />
+          </div>
+          <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
+          <p v-else-if="said" class="session__draft is-bad" role="status">{{ said }}</p>
+          <UnderBar v-else-if="!question && !elsewhere" :row="row" :abilities="abilities" />
+          <div v-else class="session__under" />
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import { iconEdit, iconX } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import { recallFamiliar, stopCommission } from '@/api/console'
+import type { BoardAsk } from '@/api/console'
+import { describeConsoleError } from '@/components/power/powerFormat'
+import { motionSuppressed } from '@/motion/runtime'
+import AskCard from './components/AskCard.vue'
+import ComposerBox from './components/ComposerBox.vue'
+import ProseText from './components/ProseText'
+import TalkStream from './components/TalkStream.vue'
+import UnderBar from './components/UnderBar.vue'
+import { useAgencyStore } from './store'
+import { useWords } from './words'
+
+/** One familiar's conversation, and below it the place where the user talks to it, or answers it. */
+const { t, has } = useWords()
+const { t: tt, te } = useI18n()
+const store = useAgencyStore()
+const router = useRouter()
+// The one it was opened with: while it fades out, the next one's is in the store already.
+const journal = store.journal
+const session = journal?.session ?? ''
+const row = computed(() => store.rowOf(session))
+const describe = (failure: unknown) => describeConsoleError(failure, tt, te)
+const abilities = computed(() => store.abilitiesOf(row.value?.runtime ?? 'builtin'))
+const IN_HAND = new Set(['queued', 'working', 'waiting_user', 'resting'])
+const busy = computed(() => IN_HAND.has(row.value?.commission?.status ?? ''))
+const commission = computed(() => row.value?.commission?.id ?? '')
+const draft = computed({ get: () => store.drafts[session] ?? '', set: (text) => { store.drafts[session] = text } })
+const aside = computed(() => (store.aside?.session === session ? store.aside : null))
+const said = ref('')
+
+// -- a question takes the place of the input -------------------------------------------------------
+const TYPED_LATELY_MS = 1500
+const DEAF_MS = 600
+const ELSEWHERE_MS = 2000
+const composer = ref<InstanceType<typeof ComposerBox> | null>(null)
+const shell = ref<HTMLElement | null>(null)
+const typedAt = ref(0)
+const quiet = ref(0)
+/** Answered in this window: its card does not come back while the list still has it. */
+const given = ref('')
+const asked = computed<BoardAsk | null>(() => (row.value?.state === 'waiting_user' ? row.value.ask : null))
+const question = computed(() => (asked.value && (!asked.value.id || asked.value.id !== given.value) ? asked.value : null))
+const elsewhere = ref('')
+let clearing: ReturnType<typeof setTimeout> | null = null
+
+function onAnswered(id: string, lost: string) {
+  given.value = id
+  said.value = lost
+  if (!store.live) void store.loadSessions()
+}
+watch(question, (now, before) => {
+  const from = shell.value?.offsetHeight ?? 0
+  if (now && !before) quiet.value = Date.now() - typedAt.value < TYPED_LATELY_MS ? DEAF_MS : 0
+  // Gone without an answer from here: from another window, from the small window on the main page, or by her.
+  if (!now && before && before.id !== given.value) {
+    const settled = store.settled.get(session)
+    const same = settled?.question_id === before.id ? settled : null
+    const choice = same?.choice ?? ''
+    elsewhere.value = same?.state === 'withdrawn' ? t('ask.withdrawn')
+      : choice && has(`ask.choices.${choice}`) ? t('ask.elsewhereWith', { choice: t(`ask.choices.${choice}`) }) : t('ask.elsewhere')
+    if (clearing) clearTimeout(clearing)
+    clearing = setTimeout(() => {
+      const height = shell.value?.offsetHeight ?? 0
+      elsewhere.value = ''
+      void grow(height)
+    }, ELSEWHERE_MS)
+  } else if (now) elsewhere.value = ''
+  void grow(from)
+})
+/** One shell that grows and shrinks, not one thing put in another's place. */
+async function grow(from: number) {
+  await nextTick()
+  const el = shell.value
+  // Whoever answered goes on typing: the input has the keys again.
+  if (!question.value && !elsewhere.value && (document.activeElement === document.body || el?.contains(document.activeElement))) composer.value?.focus()
+  const to = el?.offsetHeight ?? 0
+  if (!el || !from || Math.abs(to - from) < 2 || motionSuppressed() || !el.animate) return
+  const style = getComputedStyle(document.documentElement)
+  const base = style.getPropertyValue('--nk-t-base').trim()
+  el.animate([{ height: `${from}px` }, { height: `${to}px` }], {
+    duration: parseFloat(base) * (base.endsWith('ms') ? 1 : 1000) || 200, easing: style.getPropertyValue('--nk-ease').trim() || 'ease',
+  })
+}
+onBeforeUnmount(() => { if (clearing) clearTimeout(clearing) })
+
+// -- stop, and call back ---------------------------------------------------------------------------
+const stopping = ref(false)
+async function stop() {
+  if (!commission.value || stopping.value) return
+  stopping.value = true
+  said.value = ''
+  try {
+    await stopCommission(commission.value)
+    if (!store.live) await store.loadSessions()
+  } catch (failure) {
+    said.value = describe(failure)
+  } finally {
+    stopping.value = false
+  }
+}
+const recalling = ref(false)
+async function recall() {
+  recalling.value = true
+  try {
+    const back = await recallFamiliar(session)
+    await Promise.all([store.loadSessions(), store.loadArchived()])
+    if (back.session_id !== session) void router.replace({ name: 'AgencySession', params: { session: back.session_id } })
+  } catch (failure) {
+    said.value = describe(failure)
+  } finally {
+    recalling.value = false
+  }
+}
+</script>
+
+<style scoped>
+.session { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.session__talk { display: grid; grid-template-rows: minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; }
+.session__dock { padding: 4px 0 12px; }
+.session__col { width: min(720px, 100% - 48px); margin-inline: auto; }
+.session__gone { align-self: center; justify-self: center; margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.session__elsewhere { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 54px; margin: 0; padding: 10px 18px; border: var(--nk-stroke) solid var(--nk-line); border-radius: var(--nk-r-card); background: var(--nk-surface-solid); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.session__draft { display: flex; align-items: center; gap: 8px; height: 34px; margin: 6px 0 0; padding: 0 12px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.session__draft span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session__draft em { font-style: normal; color: var(--nk-ink-2); }
+.session__draft.is-bad { color: var(--nk-danger); }
+.session__under { height: 40px; }
+.aside { position: relative; margin-bottom: 10px; padding: 14px 44px 14px 18px; border-radius: var(--nk-r-card); background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-shadow-1); }
+.aside__asked { margin: 0 0 6px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.aside__said { max-height: 30vh; overflow-y: auto; font-size: var(--nk-fs-sm); line-height: 1.7; }
+.aside__wait, .aside__bad { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.aside__wait .nk-star { width: 10px; height: 10px; color: var(--nk-primary); }
+.aside__bad { color: var(--nk-danger); }
+.aside__x { position: absolute; right: 8px; top: 8px; }
+</style>

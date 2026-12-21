@@ -154,18 +154,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { iconArrowRight } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import type { BoardAsk } from '@/api/console'
 import { useEnterKey } from '@/utils/enterKey'
-import {
-  askFacts, askLines, askOptions, askQuestions, askShape, askWarning, askWhole, besideHint, choiceLabel, confirmation,
-  formatSettingValue, isBeside, isHostAsk, isPlanApprovalAsk, isSelfPersonaAsk, isSelfSettingAsk, isStaffing,
-  planApprovalHeading, settingChangeOf, settingConflictText, settingFieldLabel, settingKeyLabel, useTookPlace,
-} from './ask'
-import type { AskQuestion, GivenAnswer } from './ask'
+import { choiceLabel, formatSettingValue, settingConflictText, settingFieldLabel, settingKeyLabel } from './ask'
+import type { GivenAnswer } from './ask'
+import { useAskForm } from './useAskForm'
 
 /**
  * What a familiar asks the user while it waits, with what it would do shown
@@ -177,39 +174,11 @@ import type { AskQuestion, GivenAnswer } from './ask'
 const props = defineProps<{ ask: BoardAsk; busy: string; noNote?: boolean; place?: string | null }>()
 const emit = defineEmits<{ answer: [given: GivenAnswer] }>()
 const { t, te } = useI18n()
-const reply = ref('')
-// Which options of each question are picked, by the question's id.
-const picked = ref<Record<string, string[]>>({})
-// Another question took this one's place a moment ago: its buttons wait, so that a press on
-// its way to the last one does not answer it.
-const tookPlace = useTookPlace()
-const settling = ref(false)
-let settled: ReturnType<typeof setTimeout> | null = null
-function holdBack(ms: number) {
-  if (settled) clearTimeout(settled)
-  settled = null
-  settling.value = ms > 0
-  if (ms > 0) settled = setTimeout(() => { settling.value = false }, ms)
-}
-// Drawn anew for a commission that showed another question a moment ago: held back as well, and
-// for what is left of that moment where it is this one that was taken away and is drawn again.
-holdBack(tookPlace(props.place, props.ask.id))
-const planOpen = ref(true)
-const planText = computed(() => (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim() ? props.ask.plan_text : ''))
-const planPath = computed(() => (typeof props.ask.plan_path === 'string' ? props.ask.plan_path.trim() : ''))
-const planSummary = computed(() => (typeof props.ask.plan_summary === 'string' ? props.ask.plan_summary.trim() : ''))
-const isPlanApproval = computed(() => isPlanApprovalAsk(props.ask) || Boolean(planText.value))
-const planBlocked = computed(() => isPlanApproval.value && (!planText.value || !planOpen.value))
-const held = computed(() => props.busy !== '' || settling.value)
-
-function isPlanReviseOption(option: { role?: string; value?: string }, index: number, total: number): boolean {
-  if (option.role === 'revise' || option.value === 'revise') return true
-  if (option.role === 'approve' || option.value === 'approve_keep' || option.value === 'approve_clear') return false
-  return total > 1 && index === total - 1
-}
-function isPlanOptionBlocked(option: { role?: string; value?: string }, index: number, total: number): boolean {
-  return planBlocked.value && !isPlanReviseOption(option, index, total)
-}
+const {
+  reply, held, planOpen, planText, planPath, planBlocked, isPlanReviseOption, isPlanOptionBlocked, questionText,
+  lines, whole, settingChange, isSelfPersona, hasStructuredSettingCard, personaDiffMissing, permissionOptions, cronPayloadMissing,
+  facts, warning, headingText, mild, hint, shape, questions, quick, ready, isPicked, pick, choose, confirm, send, clear,
+} = useAskForm({ ask: () => props.ask, busy: () => props.busy, place: () => props.place, answer: given => emit('answer', given) })
 const copied = ref(false)
 const copiedPlan = ref(false)
 const wholeText = ref<HTMLElement | null>(null)
@@ -218,37 +187,6 @@ const planTextEl = ref<HTMLElement | null>(null)
 function onPlanToggle(event: Event) {
   planOpen.value = Boolean((event.target as HTMLDetailsElement | null)?.open)
 }
-function questionText(item: AskQuestion): string {
-  const trimmedPlan = planText.value.trim()
-  if (trimmedPlan) {
-    if (planSummary.value && item.text === `${planSummary.value}\n\n${trimmedPlan}`) {
-      return planSummary.value
-    }
-    if (item.text.trim() === trimmedPlan) {
-      return item.header || t('power.ask.planPreview')
-    }
-  }
-  return item.text
-}
-
-const lines = computed(() => askLines(props.ask, t, te))
-const whole = computed(() => askWhole(props.ask))
-const settingChange = computed(() => settingChangeOf(props.ask.detail))
-const isSelfSetting = computed(() => isSelfSettingAsk(props.ask))
-const isSelfPersona = computed(() => isSelfPersonaAsk(props.ask))
-const hasStructuredSettingCard = computed(() => Boolean(
-  settingChange.value && (settingChange.value.setting_key || settingChange.value.diffs.length > 0),
-))
-const personaDiffMissing = computed(() => isSelfPersona.value && (!settingChange.value || settingChange.value.diffs.length === 0))
-const SELF_SETTING_ALLOWED_CHOICES = new Set(['once', 'deny'])
-const permissionOptions = computed(() => {
-  const options = askOptions(props.ask)
-  return isSelfSetting.value ? options.filter(option => SELF_SETTING_ALLOWED_CHOICES.has(option)) : options
-})
-const cronPayloadMissing = computed(() => {
-  const command = props.ask.detail?.command
-  return props.ask.category === 'cron_schedule' && (typeof command !== 'string' || !command.trim())
-})
 function settingRiskType(risk: string): 'danger' | 'warning' | 'info' {
   if (risk === 'persona') return 'danger'
   if (risk === 'medium') return 'warning'
@@ -262,65 +200,9 @@ function settingViaText(via: string): string {
   const key = `power.settings.via.${via}`
   return te(key) ? t(key) : via
 }
-const facts = computed(() => askFacts(props.ask, t, te))
-const warning = computed(() => askWarning(props.ask, t))
-// Whether another familiar is to do what waits for a busy one: refusing it is no danger, it only waits.
-const beside = computed(() => isBeside(props.ask))
-// NekoPower's own question, and no familiar's: of another beside a busy one, or of a leader for a project.
-const fromHost = computed(() => isHostAsk(props.ask))
-const headingText = computed(() => {
-  if (isSelfPersona.value && te('power.ask.categories.self_persona')) {
-    return t('power.ask.categories.self_persona')
-  }
-  if (isSelfSetting.value && te('power.ask.categories.self_setting')) {
-    return t('power.ask.categories.self_setting')
-  }
-  if (isPlanApproval.value) {
-    const planHeader = planApprovalHeading(props.ask, t, te)
-    if (planHeader) return planHeader
-  }
-  return fromHost.value ? t('power.ask.beside.heading') : t('power.space.familiars.asks')
-})
-// Refusing it stops nothing: the work waits, or goes on as it would have.
-const mild = computed(() => beside.value || isStaffing(props.ask))
-const hint = computed(() => besideHint(props.ask, t, te))
-const shape = computed(() => askShape(props.ask))
-const questions = computed(() => askQuestions(props.ask, t, te))
-// One question with one option to pick: pressing the option is the answer, with what was typed.
-const quick = computed(() => questions.value.length === 1 && !questions.value[0].multi)
-const somePicked = computed(() => Object.values(picked.value).some(labels => labels.length))
-const ready = computed(() => Boolean(reply.value.trim()) || (shape.value === 'questions' && somePicked.value))
-
-const isPicked = (item: AskQuestion, label: string) => (picked.value[item.id] ?? []).includes(label)
-function pick(item: AskQuestion, label: string, allowWhenPlanBlocked = false) {
-  if (held.value || (planBlocked.value && !allowWhenPlanBlocked)) return
-  if (quick.value) {
-    emit('answer', { selected: { [item.id]: [label] }, text: planBlocked.value ? '' : reply.value })
-    return
-  }
-  const had = picked.value[item.id] ?? []
-  const now = had.includes(label) ? had.filter(each => each !== label) : item.multi ? [...had, label] : [label]
-  picked.value = { ...picked.value, [item.id]: now }
-}
-function choose(option: string) {
-  if (held.value) return
-  if (isSelfSetting.value && !SELF_SETTING_ALLOWED_CHOICES.has(option)) return
-  if ((cronPayloadMissing.value || personaDiffMissing.value) && option !== 'deny') return
-  emit('answer', { choice: option, note: reply.value.trim() || undefined })
-}
-function confirm(yes: boolean) {
-  if (held.value) return
-  emit('answer', confirmation(yes, reply.value))
-}
 // The Enter that picks a word being composed (Chinese, Japanese) is let go of like any other, and is no
 // Enter to send by: whether it was that one is known as it is pressed, not as it is let go of.
 const enterKey = useEnterKey()
-function send() {
-  // Enter sends no more than the button would: nothing while an answer is on its way.
-  if (held.value || planBlocked.value || !ready.value) return
-  if (shape.value === 'questions' && somePicked.value) emit('answer', { selected: picked.value, text: reply.value })
-  else emit('answer', { text: reply.value })
-}
 function selectAllText(box: HTMLElement | null) {
   const marked = window.getSelection()
   if (!box || !marked) return
@@ -358,17 +240,11 @@ async function copyPlan() {
     selectAllText(planTextEl.value)
   }
 }
-// Another question: what was typed for the last one is not its answer.
 watch(() => props.ask.id, () => {
-  reply.value = ''
-  picked.value = {}
   copied.value = false
   copiedPlan.value = false
-  planOpen.value = true
-  holdBack(tookPlace(props.place, props.ask.id, true))
 })
-onBeforeUnmount(() => { if (settled) clearTimeout(settled) })
-defineExpose({ clear: () => { reply.value = ''; picked.value = {} } })
+defineExpose({ clear })
 </script>
 
 <style scoped>

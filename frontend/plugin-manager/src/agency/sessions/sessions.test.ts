@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest'
+import fixture from '../fixtures/sessions.json'
+import type { SessionRow } from '../journal/types'
+import { kindOf, registerKinds, tagClass } from '../kinds'
+import { groupSessions, SHOWN_PRESSING } from './groups'
+import { poseOf, statusOf } from './status'
+
+const rows = fixture.sessions as unknown as SessionRow[]
+const row = (id: string, more: Partial<SessionRow> = {}): SessionRow => ({ ...rows[5]!, id, name: id, last_active_at: 0, ...more })
+const ids = (groups: ReturnType<typeof groupSessions>) => groups.map((group) => [group.key, ...group.rows.map((each) => each.id)])
+
+describe('what a line shows', () => {
+  it('shows the most pressing of several things', () => {
+    const facts = { state: 'waiting_user' as const, last_failed: true, subagents_running: 1, unread: true, unlanded: true }
+    expect(statusOf(facts)).toBe('waiting')
+    expect(statusOf({ ...facts, state: 'idle' })).toBe('failed')
+    expect(statusOf({ ...facts, state: 'working', last_failed: false })).toBe('working')
+    expect(statusOf({ ...facts, state: 'idle', last_failed: false })).toBe('helpers')
+    expect(statusOf({ ...facts, state: 'idle', last_failed: false, subagents_running: 0 })).toBe('unread')
+    expect(statusOf({ ...facts, state: 'asleep', last_failed: false, subagents_running: 0, unread: false })).toBe('asleep')
+  })
+  it('goes on saying that one is stuck after it was looked at', () => {
+    const commission = { ...rows[0]!.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', reason: 'gone' } }
+    expect(statusOf(row('a', { commission }))).toBe('failed')
+    expect(statusOf(row('a', { commission, state: 'waiting_user' }))).toBe('waiting')
+  })
+  it('draws one whose changes wait to be merged as such, but not over a question', () => {
+    expect(poseOf(row('a', { unlanded: true }))).toBe('unlanded')
+    expect(poseOf(row('a', { unlanded: true, state: 'waiting_user' }))).toBe('waiting')
+  })
+})
+
+describe('the groups', () => {
+  it('puts those that wait on top, then the projects by when they last moved, then the rest', () => {
+    expect(ids(groupSessions(rows))).toEqual([
+      ['waiting', 's-junshi'], ['project:搬家清单', 's-xiaodi', 's-dagong'], ['project:周报', 's-zhencha', 's-xinshi'], ['loose', 's-sanhuo'],
+    ])
+  })
+  it('keeps one that was just answered where it is for a moment', () => {
+    const [first] = groupSessions(rows, { held: new Set(['s-xiaodi']) })
+    // The one that has waited longest is first.
+    expect(first!.rows.map((each) => each.id)).toEqual(['s-junshi', 's-xiaodi'])
+  })
+  it('has no group for those that wait when nobody does', () => {
+    expect(groupSessions([row('a')]).map((group) => group.key)).toEqual(['loose'])
+  })
+  it('shows five of a group and says how many more there are', () => {
+    const many = Array.from({ length: 9 }, (_, at) => row(`r${at}`, { last_active_at: 100 - at }))
+    const [group] = groupSessions(many)
+    expect(group!.rows.map((each) => each.id)).toEqual(['r0', 'r1', 'r2', 'r3', 'r4'])
+    expect(group!.hidden).toBe(4)
+    expect(groupSessions(many, { open: new Set(['loose']) })[0]!.rows).toHaveLength(9)
+  })
+  it('never hides one that is at work, up to twelve, nor the one that is shown', () => {
+    const many = Array.from({ length: 20 }, (_, at) => row(`r${String(at).padStart(2, '0')}`, { last_active_at: 100 - at, state: at >= 6 ? 'working' : 'idle' }))
+    const [group] = groupSessions(many)
+    expect(group!.rows).toHaveLength(SHOWN_PRESSING)
+    expect(group!.rows.every((each) => each.state === 'working')).toBe(true)
+    const quiet = Array.from({ length: 9 }, (_, at) => row(`r${at}`, { last_active_at: 100 - at }))
+    expect(groupSessions(quiet, { current: 'r8' })[0]!.rows.map((each) => each.id)).toEqual(['r0', 'r1', 'r2', 'r3', 'r8'])
+  })
+  it('finds by name or project, whatever is folded', () => {
+    expect(ids(groupSessions(rows, { find: '周报', folded: new Set(['project:周报']) }))).toEqual([['project:周报', 's-zhencha', 's-xinshi']])
+  })
+})
+
+describe('kinds', () => {
+  it('goes by the registry: the house wears no tag, a long name is shortened', () => {
+    expect(kindOf('builtin').tag).toBeNull()
+    expect(kindOf('dsh')).toMatchObject({ full: 'DeepSeek Harness', short: 'DSH', tag: 'DS' })
+    expect(tagClass('dsh')).toEqual(['nk-ktag--1'])
+  })
+  it('gives the sixth kind the first color again, hollow', () => {
+    registerKinds(['two', 'three', 'four', 'five', 'six'].map((name, at) => ({ name, full: name, short: name, tag: `K${at}` })))
+    expect(tagClass('five')).toEqual(['nk-ktag--5'])
+    expect(tagClass('six')).toEqual(['nk-ktag--1', 'nk-ktag--hollow'])
+  })
+  it('marks one it does not know by its first letters', () => {
+    expect(kindOf('zcode')).toMatchObject({ full: 'zcode', tag: 'ZC' })
+  })
+})

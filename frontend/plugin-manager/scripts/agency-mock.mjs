@@ -1,0 +1,357 @@
+#!/usr/bin/env node
+/**
+ * A stand-in for the host, for building and testing the agency (`src/agency/`) without one. Never
+ * part of the build: nothing under `src/` imports it.
+ *
+ * It answers the routes of docs/design/nekopower-agency/03-session-journal-and-stream.md out of the
+ * fixtures in `src/agency/fixtures/`, and serves the built application beside them:
+ *
+ *   node scripts/agency-mock.mjs [--port 4190] [--scene working]     then open http://127.0.0.1:4190/ui/agency
+ *   VITE_BACKEND_URL=http://127.0.0.1:4190 npm run dev                the same as the backend of the dev server
+ *
+ * Scenes: home, working, asking, idle, stuck, long, empty. While it runs, another is chosen with
+ * `POST /__mock/scene {"name": "asking"}`, and anything can be pushed with
+ * `POST /__mock/push {"event": "item", "data": {…}}`. What is sent to a familiar that has nothing
+ * in hand is acted out: it thinks, does a few things, asks, writes, and is done.
+ */
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { dirname, extname, join, normalize, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const DIST = resolve(HERE, '../dist')
+const FIXTURES = resolve(HERE, '../src/agency/fixtures')
+/** The moment the fixtures are counted from (their "now"). */
+const FIXTURES_NOW = 1_766_300_000
+
+const read = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'))
+const clone = (value) => JSON.parse(JSON.stringify(value))
+const TIMES = new Set(['at', 'ended_at', 'started_at', 'last_active_at'])
+/** The same with every moment moved, so that "now" in it is now. */
+function moved(value, by) {
+  if (Array.isArray(value)) return value.map((each) => moved(each, by))
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, TIMES.has(key) && typeof each === 'number' ? each + by : moved(each, by)]))
+}
+const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.state === 'open').data.ask
+
+export function createMock({ scene = 'working', pace = 260 } = {}) {
+  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], timers: new Set(), waiting: new Map() }
+  const nowSeconds = () => Date.now() / 1000
+
+  function set(name) {
+    for (const timer of state.timers) clearTimeout(timer)
+    state.timers.clear()
+    state.waiting.clear()
+    state.scene = name
+    const by = nowSeconds() - FIXTURES_NOW
+    state.sessions = moved(read('sessions').sessions, by)
+    state.archived = moved(read('sessions-archived').sessions, by)
+    const file = { asking: 'journal-dsh-asking', idle: 'journal-dsh-idle', stuck: 'journal-dsh-stuck' }[name] ?? 'journal-dsh'
+    state.journals = new Map([
+      ['s-xiaodi', moved(read(file).entries, by)],
+      ['s-zhencha', moved(read('journal-builtin').entries, by)],
+    ])
+    const mine = state.sessions.find((row) => row.id === 's-xiaodi')
+    if (name === 'home') state.sessions = state.sessions.filter((row) => row.id !== 's-nobody')
+    if (name === 'asking' || name === 'home') {
+      Object.assign(mine, { state: 'waiting_user', ask: clone(RM_ASK), asks_behind: name === 'asking' ? 1 : 0, doing: '', last_active_at: nowSeconds() - 20 })
+      mine.commission.status = 'waiting_user'
+    }
+    if (name === 'idle') {
+      Object.assign(mine, { state: 'idle', subagents_running: 0, doing: '厨房的 8 箱已经加进总表', last_active_at: nowSeconds() - 316 })
+      mine.commission.status = 'done'
+    }
+    if (name === 'stuck') {
+      Object.assign(mine, { state: 'idle', last_failed: true, subagents_running: 0, doing: '' })
+      mine.commission = { id: 'c-7', title: '把总表按重量排一下', status: 'blocked', started_at: null, stuck_on_runtime: { wanted: 'dsh', reason: '找不到 dsh 的程序，可能被移走了' } }
+    }
+    if (name === 'empty') state.sessions = []
+    if (name === 'long') state.journals.set('s-xiaodi', longJournal(nowSeconds()))
+    state.cursor = 1000 + Math.max(0, ...[...state.journals.values()].flat().map((entry) => entry.cursor))
+    push('gap', {})
+  }
+
+  // -- pushing ----------------------------------------------------------------------------------
+  function push(event, data) {
+    const session = data.session
+    for (const listener of state.listeners) {
+      if (['item', 'delta', 'usage'].includes(event) && !listener.sessions.includes(session)) continue
+      listener.response.write(`id: ${state.cursor}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+    }
+  }
+  const rowOf = (id) => state.sessions.find((row) => row.id === id)
+  function change(id, changes) {
+    const row = rowOf(id)
+    if (!row) return
+    Object.assign(row, changes, { last_active_at: nowSeconds() })
+    push('sessions', { sessions: [row] })
+  }
+  function put(session, entry) {
+    const list = state.journals.get(session) ?? []
+    state.journals.set(session, list)
+    const at = list.findIndex((each) => each.id === entry.id)
+    if (at >= 0) list[at] = entry
+    else list.push(entry)
+    push('item', { session, entry })
+    return entry
+  }
+  const entry = (type, turn, commission, more) => ({ type, id: `${commission}:${++state.cursor}`, cursor: state.cursor, at: nowSeconds(), turn, commission, ...more })
+
+  /** One thing done from beginning to end, a step every `pace` milliseconds. */
+  function actOut(session, text) {
+    const commission = `c-${++state.cursor}`
+    const turnId = `${commission}/1`
+    const turn = put(session, { type: 'turn', id: turnId, cursor: ++state.cursor, at: nowSeconds(), turn: turnId, commission, ended_at: null, end: null, usage: { requests: 0, tokens: 0 } })
+    put(session, entry('brief', turnId, commission, { from: 'user', human: true, text }))
+    change(session, { state: 'working', unread: false, last_failed: false, doing: '在想怎么办', commission: { id: commission, title: text.slice(0, 40), status: 'working', started_at: nowSeconds(), stuck_on_runtime: null }, cursor: state.cursor })
+    const thought = entry('thinking', turnId, commission, { text: '', full: null, ended_at: null })
+    const looked = entry('tool', turnId, commission, { call_id: 'a', tool: 'read', tool_kind: 'read', state: 'running', ended_at: null, subject: 'notes/todo.md', args: '{"path": "notes/todo.md"}', args_full: null, result: '', result_full: null })
+    const ran = entry('tool', turnId, commission, { call_id: 'b', tool: 'bash', tool_kind: 'shell', state: 'running', ended_at: null, subject: 'python tidy.py', args: 'python tidy.py', args_full: null, result: '', result_full: null })
+    const said = entry('reply', turnId, commission, { text: '' })
+    const words = ['办好了：', '清单按重量排过一遍，', '最重的三箱在最前面。', '\n\n- 书，9 箱\n- 锅和碗，4 箱\n- 米和面，1 箱']
+    const over = (end) => {
+      // How it ended is a row of its own.
+      state.cursor += 1
+      put(session, { ...turn, ended_at: nowSeconds(), end })
+      change(session, { state: 'idle', unread: end === 'done', ask: null, doing: end === 'done' ? '办好了：清单按重量排过一遍' : '', commission: { ...rowOf(session).commission, status: end === 'done' ? 'done' : 'cancelled' }, cursor: state.cursor })
+      state.waiting.delete(commission)
+    }
+    const steps = [
+      () => push('delta', { session, entry: thought.id, type: 'thinking', turn: turnId, commission, text: '先看看清单，' }),
+      () => push('delta', { session, entry: thought.id, type: 'thinking', turn: turnId, commission, text: '再决定怎么排。' }),
+      () => put(session, { ...thought, text: '先看看清单，再决定怎么排。', ended_at: nowSeconds() }),
+      () => { put(session, looked); change(session, { doing: '在看 notes/todo.md' }) },
+      () => put(session, { ...looked, state: 'ok', ended_at: nowSeconds(), result: '- 书\n- 锅和碗\n', count: 2 }),
+      () => {
+        const ask = { id: `q-${commission}`, kind: 'permission', category: 'run_command', options: ['once', 'session', 'always', 'deny'], detail: { command: 'python tidy.py --write', cwd: 'D:\\搬家', reason: '要把排好的顺序写回清单' } }
+        put(session, entry('ask', turnId, commission, { question_id: ask.id, kind: 'permission', summary: 'python tidy.py --write', state: 'open' }))
+        change(session, { state: 'waiting_user', ask, commission: { ...rowOf(session).commission, status: 'waiting_user' } })
+        push('ask', { session, commission, question_id: ask.id, state: 'open', ask })
+        return 'wait'
+      },
+      () => { put(session, ran); change(session, { doing: '在跑 python tidy.py' }) },
+      () => push('delta', { session, entry: ran.id, type: 'tool', turn: turnId, commission, text: '排好了 14 箱\n' }),
+      () => put(session, { ...ran, state: 'ok', ended_at: nowSeconds() + 1.2, result: '排好了 14 箱\n', exit_code: 0, files: [{ path: 'notes/todo.md', status: 'modified', added: 3, deleted: 1, patch: '--- a/notes/todo.md\n+++ b/notes/todo.md\n@@ -1,2 +1,4 @@\n-- 书\n+- 书，9 箱\n+- 锅和碗，4 箱\n+- 米和面，1 箱\n - 锅和碗\n' }] }),
+      ...words.map((text_) => () => push('delta', { session, entry: said.id, type: 'reply', turn: turnId, commission, text: text_ })),
+      () => put(session, { ...said, text: words.join('') }),
+      () => over('done'),
+    ]
+    const go = (at) => {
+      if (at >= steps.length) return
+      const timer = setTimeout(() => {
+        state.timers.delete(timer)
+        if (steps[at]() === 'wait') state.waiting.set(commission, { session, turnId, over, next: () => go(at + 1) })
+        else go(at + 1)
+      }, pace)
+      state.timers.add(timer)
+    }
+    state.waiting.set(commission, { session, turnId, over, next: () => {} })
+    go(0)
+    return commission
+  }
+
+  // -- answering --------------------------------------------------------------------------------
+  const holding = (commission) => state.sessions.find((row) => row.commission?.id === commission)
+  function outlineOf(entries) {
+    const turns = []
+    for (const head of entries.filter((each) => each.type === 'turn')) {
+      const mine = entries.filter((each) => each.turn === head.id)
+      const brief = mine.find((each) => each.type === 'brief')
+      const steps = mine.filter((each) => ['tool', 'thinking', 'plan', 'ask'].includes(each.type))
+      const kinds = {}
+      const subjects = new Set()
+      for (const step of steps) {
+        const kind = step.type === 'tool' ? step.tool_kind : step.type === 'plan' ? 'todo' : step.type
+        if (['read', 'edit', 'write'].includes(kind)) {
+          if (subjects.has(`${kind}:${step.subject}`)) continue
+          subjects.add(`${kind}:${step.subject}`)
+        }
+        kinds[kind] = (kinds[kind] ?? 0) + 1
+      }
+      turns.push({
+        turn: head.id, commission: head.commission, first: head.cursor, last: Math.max(...mine.map((each) => each.cursor)), at: head.at, ended_at: head.ended_at, end: head.end,
+        from: brief?.from ?? 'host', human: brief?.human ?? false, brief: (brief?.text ?? '').slice(0, 200), steps: steps.length, kinds,
+        failed: steps.filter((each) => each.state === 'failed').length, has_reply: mine.some((each) => each.type === 'reply'),
+        files_changed: new Set(mine.flatMap((each) => (each.files ?? []).map((file) => file.path))).size,
+      })
+    }
+    return { turns }
+  }
+  async function bodyOf(request) {
+    let text = ''
+    for await (const piece of request) text += piece
+    try {
+      return JSON.parse(text || '{}')
+    } catch {
+      return {}
+    }
+  }
+
+  async function answer(request, response, url) {
+    const path = decodeURIComponent(url.pathname)
+    const json = (value, status = 200) => {
+      response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      response.end(JSON.stringify(value))
+    }
+    const refuse = (code, status = 409) => json({ detail: { code } }, status)
+    const body = request.method === 'GET' ? {} : await bodyOf(request)
+    if (request.method !== 'GET') state.calls.push({ method: request.method, path, body })
+
+    if (path === '/__mock/scene') { set(body.name); return json({ scene: state.scene }) }
+    if (path === '/__mock/push') { push(body.event, body.data); return json({ sent: state.listeners.size }) }
+    if (path === '/__mock/calls') return json(state.calls)
+    if (path === '/__mock/drop') { for (const each of state.listeners) each.response.destroy(); return json({}) }
+
+    if (path === '/console/stream') {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
+      response.write('retry: 300\n\n')
+      const listener = { response, sessions: url.searchParams.getAll('session') }
+      state.listeners.add(listener)
+      const beat = setInterval(() => response.write(': still here\n\n'), 15_000)
+      request.on('close', () => { clearInterval(beat); state.listeners.delete(listener) })
+      return undefined
+    }
+    if (path === '/console/runtimes') return json(read('runtimes'))
+    if (path === '/console/sessions') return json({ success: true, sessions: url.searchParams.get('archived') === 'true' ? state.archived : state.sessions, next: null })
+    const session = /^\/console\/sessions\/([^/]+)\/(.+)$/.exec(path)
+    if (session) {
+      const [, id, what] = session
+      const entries = state.journals.get(id) ?? []
+      if (what === 'journal/outline') return json(outlineOf(entries))
+      if (what === 'journal/content') {
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        const whole = Array.from({ length: 400 }, (_, line) => `${String(line + 1).padStart(4)}  第 ${line + 1} 行`).join('\n')
+        const text = whole.slice(offset, offset + 2000)
+        return json({ text, next: offset + 2000 < whole.length ? offset + 2000 : null, size: whole.length })
+      }
+      if (what === 'journal') {
+        const before = Number(url.searchParams.get('before') ?? Infinity)
+        const limit = Number(url.searchParams.get('limit') ?? 80)
+        const older = entries.filter((each) => each.cursor < before)
+        const page = older.slice(-limit)
+        return json({ entries: page, before: older.length > page.length ? page[0].cursor : null })
+      }
+      if (what === 'read') {
+        const row = rowOf(id)
+        if (row) { Object.assign(row, { read_cursor: body.cursor, unread: false, last_failed: false }); push('sessions', { sessions: [row] }) }
+        return json({ success: true })
+      }
+      if (what === 'commissions') {
+        if (['working', 'waiting_user'].includes(rowOf(id)?.state)) return refuse('session_busy')
+        return json({ commission_id: actOut(id, body.text) })
+      }
+    }
+    const commission = /^\/console\/commissions\/([^/]+)\/(.+)$/.exec(path)
+    if (commission && request.method === 'POST') {
+      const [, id, what] = commission
+      const row = holding(id)
+      if (!row) return refuse('not_found', 404)
+      const acting = state.waiting.get(id)
+      const turn = acting?.turnId ?? state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()?.id
+      if (what === 'tell' || what === 'redirect') {
+        put(row.id, entry('brief', turn, id, { from: 'user', human: true, text: body.text }))
+        return json({ success: true })
+      }
+      if (what === 'ask_ephemeral') { setTimeout(() => json({ success: true, answer: '还剩 **12 箱**没核对，大概要五分钟。' }), pace); return undefined }
+      if (what === 'answer') {
+        const list = state.journals.get(row.id) ?? []
+        const open = list.filter((each) => each.type === 'ask' && each.state === 'open').pop()
+        const question = row.ask?.id
+        if (!question || (body.question_id && body.question_id !== question)) return refuse('not_taken')
+        if (open) put(row.id, { ...open, state: 'answered', choice: body.choice, answer: body.text ?? Object.values(body.selected ?? {}).flat().join('，') })
+        push('ask', { session: row.id, commission: id, question_id: question, state: 'answered', choice: body.choice })
+        change(row.id, { state: 'working', ask: null, asks_behind: 0, doing: '接着办', commission: { ...row.commission, status: 'working' } })
+        acting?.next()
+        return json({ success: true, note_taken: body.note ? true : null })
+      }
+      if (what === 'stop') {
+        if (acting) { for (const timer of state.timers) clearTimeout(timer); state.timers.clear(); acting.over('stopped') } else {
+          const head = state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()
+          if (head) put(row.id, { ...head, ended_at: nowSeconds(), end: 'stopped' })
+          change(row.id, { state: 'idle', ask: null, commission: { ...row.commission, status: 'cancelled' } })
+        }
+        return json({ status: 'cancelled' })
+      }
+      if (what === 'use-builtin') {
+        const text = state.journals.get(row.id)?.filter((each) => each.type === 'brief').pop()?.text ?? ''
+        row.runtime = 'builtin'
+        actOut(row.id, text)
+        return json({ success: true })
+      }
+    }
+    if (path.includes('/artifacts/')) {
+      response.writeHead(200, { 'content-type': 'image/webp', 'cache-control': 'no-store' })
+      createReadStream(resolve(HERE, '../src/assets/agency/yui-chibi.webp')).pipe(response)
+      return undefined
+    }
+    if (path === '/console/templates') return json({ templates: [] })
+    if (path === '/console/familiars' && request.method === 'POST') {
+      const id = `s-new-${state.sessions.length}`
+      state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: body.name, runtime: 'builtin', state: 'idle', project: body.name, commission: null, ask: null, doing: '', last_active_at: nowSeconds() })
+      return json({ project: { name: body.name }, session_id: id })
+    }
+    if (path === '/plugin/status') return json({ plugins: {} })
+    if (path === '/plugins') return json({ plugins: [], message: '' })
+    if (path === '/security/csrf-token') return json({ token: 'mock' })
+    if (path === '/health') return json({ status: 'ok' })
+    return json({ success: true })
+  }
+
+  const KINDS = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json' }
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://mock')
+    if (url.pathname.startsWith('/ui')) {
+      const wanted = normalize(join(DIST, url.pathname.slice('/ui'.length)))
+      const file = wanted.startsWith(DIST) && existsSync(wanted) && statSync(wanted).isFile() ? wanted : join(DIST, 'index.html')
+      response.writeHead(200, { 'content-type': KINDS[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' })
+      createReadStream(file).pipe(response)
+      return
+    }
+    void answer(request, response, url).catch((error) => {
+      if (!response.headersSent) response.writeHead(500)
+      response.end(String(error))
+    })
+  })
+  set(scene)
+  return {
+    state, server, set, push,
+    listen: (port) => new Promise((done) => { server.listen(port, '127.0.0.1', () => done(server.address().port)) }),
+    close: () => new Promise((done) => {
+      for (const timer of state.timers) clearTimeout(timer)
+      for (const each of state.listeners) each.response.destroy()
+      server.close(() => done())
+      server.closeAllConnections?.()
+    }),
+  }
+}
+
+/** Two hundred turns: enough that not all of them can be drawn, or read, at once. */
+function longJournal(now) {
+  const entries = []
+  let cursor = 0
+  for (let at = 0; at < 200; at += 1) {
+    const commission = `c-l${at}`
+    const turn = `${commission}/1`
+    const when = now - (200 - at) * 600
+    const base = (type, more) => ({ type, id: `${commission}:${++cursor}`, cursor, at: when, turn, commission, ...more })
+    entries.push({ ...base('turn', { ended_at: when + 60, end: 'done', usage: { requests: 2, tokens: 9000 } }), id: turn })
+    entries.push(base('brief', { from: 'user', human: true, text: `第 ${at + 1} 件事` }))
+    for (let step = 0; step < 3; step += 1) {
+      entries.push(base('tool', { call_id: `${at}-${step}`, tool: 'read', tool_kind: 'read', state: 'ok', ended_at: when + 5, subject: `docs/${at}-${step}.md`, args: '{}', args_full: null, result: '内容', result_full: null, count: 12 }))
+    }
+    entries.push(base('reply', { text: `第 ${at + 1} 件办好了。${'这一段有长有短，好让每一轮的高度都不一样。'.repeat(at % 5)}` }))
+  }
+  return entries
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const option = (name, fallback) => {
+    const at = process.argv.indexOf(`--${name}`)
+    return at > 0 ? process.argv[at + 1] : fallback
+  }
+  const mock = createMock({ scene: option('scene', 'working') })
+  const port = await mock.listen(Number(option('port', 4190)))
+  console.log(`agency mock (${mock.state.scene}): http://127.0.0.1:${port}/ui/agency`)
+}

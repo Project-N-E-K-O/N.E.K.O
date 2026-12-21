@@ -7,12 +7,14 @@ import { Linter } from 'eslint'
 import { afterEach, describe, expect, it } from 'vitest'
 import nekoUiScript from '../../../../../static/neko-ui.js?raw'
 import {
+  extractNekoUiAgency,
   extractNekoUiBlackgold,
   extractNekoUiCore,
   extractNekoUiFloatbarScript,
   extractNekoUiIconMotion,
   extractNekoUiPaw,
   NEKO_UI_FLOATBAR_SCRIPT_SECTION,
+  REQUIRED_AGENCY_TOKENS,
   REQUIRED_BLACKGOLD_TOKENS,
   REQUIRED_CONTRACT_TOKENS,
   REQUIRED_ICON_MOTION_TOKENS,
@@ -36,6 +38,17 @@ describe('extractNekoUiCore', () => {
     expect(extracted).not.toContain('../assets/ui/')
     expect(extracted).not.toContain('[data-nk-palette="blackgold"]')
     expect(extracted).not.toContain('--nk-paw-mask:')
+  })
+
+  it('slices what only the agency draws into a sheet of its own, and keeps it off the first screen', () => {
+    const agency = extractNekoUiAgency(source)
+    for (const token of REQUIRED_AGENCY_TOKENS) expect(agency).toContain(token)
+    expect((agency.match(/\{/g) ?? []).length).toBe((agency.match(/\}/g) ?? []).length)
+    // Every language has her round hand, both themes their own colors.
+    expect(agency).toMatch(/:lang\(ko\) \{ --nk-font-voice-round:/)
+    expect(agency.match(/--nk-cat-1:/g)).toHaveLength(2)
+    const core = extractNekoUiCore(source)
+    for (const only of ['--nk-cat-1:', '.nk-fam', '.nk-ktag', '.nk-diff', '.nk-guide', '--nk-font-voice-round']) expect(core).not.toContain(only)
   })
 
   it('extracts blackgold overrides cleanly for on-demand loading', () => {

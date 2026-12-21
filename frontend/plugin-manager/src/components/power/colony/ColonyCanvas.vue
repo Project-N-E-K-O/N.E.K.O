@@ -39,6 +39,8 @@
               :dragging="heldId === cat.id" :lean="heldId === cat.id ? lean : 0" :success-cue="cat.successCue" :success-enabled="successEnabled"
             />
           </span>
+          <!-- What whoever shows the colony hangs on a familiar (the agency: the tag of its kind). It goes along, and is not turned with the face. -->
+          <slot name="cat" :id="cat.id" />
         </span>
       </div>
     </div>
@@ -130,6 +132,8 @@ const props = defineProps<{
   links?: Record<string, string[]>
   openedTeam?: string | null
   successEnabled?: boolean
+  /** How a group stands, in the words of whoever shows it; the canvas's own where it has none. */
+  noteFor?: (land: string) => string
 }>()
 const emit = defineEmits<{
   /** A familiar was pressed (not dragged). */
@@ -176,7 +180,8 @@ function noteOf(land: Territory) {
   return { kind: 'rest', note: t('power.colony.tags.rest') }
 }
 const groupsNow = computed(() => props.lands.filter(land => counted(land).length).map(land => {
-  const { kind, note } = noteOf(land)
+  const { kind, note: usual } = noteOf(land)
+  const note = props.noteFor?.(land.key) || usual
   // A team of two or more with its leader there: its list is opened from beside the name.
   const teams = new Map<string, { id: string; leader: string | null; size: number }>()
   for (const m of counted(land)) {

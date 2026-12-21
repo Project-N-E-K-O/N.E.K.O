@@ -1,0 +1,253 @@
+/**
+ * What the agency's window holds: the familiars' sessions, what each kind can do, the journal of
+ * the one that is shown, and the one connection all of it is kept up to date by.
+ *
+ * While the connection does not stand, the same is asked for every few seconds instead.
+ */
+import { computed, reactive, ref, shallowReactive, shallowRef } from 'vue'
+import { defineStore } from 'pinia'
+import { getKinds, getSessions, markRead, openStream, startCommission } from './journal/client'
+import { openJournal } from './journal/journal'
+import type { Journal } from './journal/journal'
+import type { AskEvent, KindAbilities, SessionRow } from './journal/types'
+import { HOLD_MS } from './sessions/groups'
+import { askEphemeralCommission, redirectCommission, tellCommission } from '@/api/console'
+
+const POLL_MS = 3000
+/** A connection that comes back within this long was never missed. */
+const PATIENCE_MS = 2500
+/** What the built-in runtime can do: taken for a kind until its own is known. */
+const HOUSE: KindAbilities = {
+  owns_transcript: false, per_session_model: true, native_tools: false, counts_requests: true, redirect: true, ephemeral_ask: true,
+  steer_mid_turn: true, host_compacts: true, images: true, resume: true, usage: 'full', asks_before: 'every_tool', model_route: 'host',
+}
+
+export type Say = 'tell' | 'redirect' | 'aside'
+/** Something the user said that is not among the entries yet. */
+export interface Sent { id: number; session: string; text: string; how: Say | 'start'; state: 'going' | 'there' | 'failed'; after: number; failure?: unknown }
+/** A question asked beside the work: it and its answer are not kept. */
+export interface Aside { session: string; question: string; answer: string; state: 'asking' | 'answered' | 'failed'; failure?: unknown }
+
+export const useAgencyStore = defineStore('agency', () => {
+  const rows = shallowReactive(new Map<string, SessionRow>())
+  const loaded = ref(false)
+  const failure = shallowRef<unknown>(null)
+  const live = ref(false)
+  const abilities = shallowReactive(new Map<string, KindAbilities>())
+  const journal = shallowRef<Journal | null>(null)
+  /** Those answered a moment ago, kept among the waiting for that moment. */
+  const held = shallowReactive(new Set<string>())
+  const holding = new Map<string, ReturnType<typeof setTimeout>>()
+  /** What was typed for each and not sent. */
+  const drafts = reactive<Record<string, string>>({})
+  const sent = ref<Sent[]>([])
+  const aside = ref<Aside | null>(null)
+  /** What became of a question, as it was pushed: the last one of each session. */
+  const settled = shallowReactive(new Map<string, AskEvent>())
+
+  const sessions = computed(() => [...rows.values()])
+  /** Those put away: not kept up to date, read when they are looked at. */
+  const archived = ref<SessionRow[]>([])
+  const rowOf = (id: string) => rows.get(id) ?? archived.value.find((row) => row.id === id) ?? null
+  const abilitiesOf = (kind: string) => abilities.get(kind) ?? HOUSE
+
+  function release(id: string) {
+    const timer = holding.get(id)
+    if (timer) clearTimeout(timer)
+    holding.delete(id)
+    held.delete(id)
+  }
+  function putRow(row: SessionRow) {
+    const before = rows.get(row.id)
+    if (before?.state === 'waiting_user' && row.state === 'working') {
+      held.add(row.id)
+      const timer = holding.get(row.id)
+      if (timer) clearTimeout(timer)
+      holding.set(row.id, setTimeout(() => release(row.id), HOLD_MS))
+    } else if (held.has(row.id) && row.state !== 'working') release(row.id)
+    // Read here a moment ago, and the host has not heard of it yet: not unread again meanwhile.
+    const ahead = before && before.read_cursor > row.read_cursor && row.cursor <= before.read_cursor
+    rows.set(row.id, ahead ? { ...row, read_cursor: before.read_cursor, unread: false, last_failed: false } : row)
+  }
+  async function loadSessions() {
+    try {
+      const read = new Map<string, SessionRow>()
+      let before: number | undefined
+      // The list is short; it is read to its end so that every project has its familiars.
+      for (let page = 0; page < 20; page += 1) {
+        const answer = await getSessions(before === undefined ? {} : { before })
+        for (const row of answer.sessions) read.set(row.id, row)
+        if (answer.next === null) break
+        before = answer.next
+      }
+      for (const id of [...rows.keys()]) if (!read.has(id)) rows.delete(id)
+      for (const row of read.values()) putRow(row)
+      failure.value = null
+    } catch (reason) {
+      failure.value = reason
+    } finally {
+      loaded.value = true
+    }
+  }
+  async function loadArchived() {
+    try {
+      archived.value = (await getSessions({ archived: true })).sessions
+    } catch (reason) {
+      failure.value = reason
+    }
+  }
+  async function loadKinds() {
+    try {
+      for (const kind of (await getKinds()).runtimes) abilities.set(kind.name, kind.capabilities)
+    } catch {
+      // A service from before there was a list of kinds: each is taken for what the built-in one can do.
+    }
+  }
+
+  // -- the connection ---------------------------------------------------------------------------
+  let started = false
+  let hangUp: (() => void) | null = null
+  let patience: ReturnType<typeof setTimeout> | null = null
+  let polling: ReturnType<typeof setInterval> | null = null
+  let missed = false
+
+  function poll(on: boolean) {
+    if (polling) clearInterval(polling)
+    polling = on ? setInterval(() => {
+      if (document.hidden) return
+      void loadSessions()
+      void journal.value?.refresh().catch(() => {})
+    }, POLL_MS) : null
+  }
+  function catchUp() {
+    void loadSessions()
+    void journal.value?.refresh().catch(() => {})
+  }
+  function connect() {
+    hangUp?.()
+    hangUp = openStream(journal.value?.session ?? null, {
+      open: () => {
+        if (patience) clearTimeout(patience)
+        patience = null
+        poll(false)
+        live.value = true
+        if (missed) catchUp()
+        missed = false
+      },
+      lost: () => {
+        // Every try that fails says so: asking for it instead has begun already.
+        if (polling) return
+        patience ??= setTimeout(() => {
+          patience = null
+          live.value = false
+          missed = true
+          poll(true)
+        }, PATIENCE_MS)
+      },
+      gap: catchUp,
+      sessions: (event) => {
+        for (const row of event.sessions) putRow(row)
+        for (const id of event.gone ?? []) rows.delete(id)
+      },
+      item: ({ session, entry }) => {
+        if (journal.value?.session !== session) return
+        journal.value.put(entry)
+        // What the user said is written down now: the copy shown meanwhile goes.
+        if (entry.type === 'brief' && entry.from === 'user') {
+          const at = sent.value.findIndex((each) => each.session === session && each.state !== 'failed' && each.text.trim() === entry.text.trim())
+          if (at >= 0) sent.value.splice(at, 1)
+        }
+      },
+      delta: (event) => { if (journal.value?.session === event.session) journal.value.add(event) },
+      ask: (event) => {
+        if (event.state === 'open') settled.delete(event.session)
+        else settled.set(event.session, event)
+      },
+    })
+  }
+
+  async function start() {
+    if (started) return
+    started = true
+    await Promise.all([loadSessions(), loadKinds()])
+    if (started && !hangUp) connect()
+  }
+  function stop() {
+    started = false
+    hangUp?.()
+    hangUp = null
+    poll(false)
+    if (patience) clearTimeout(patience)
+    patience = null
+    journal.value?.close()
+    journal.value = null
+    for (const id of [...held]) release(id)
+  }
+  /** Show one session (null: none), and listen to what happens in it. */
+  function show(session: string | null) {
+    if ((journal.value?.session ?? null) === session) return
+    journal.value?.close()
+    aside.value = null
+    journal.value = session ? openJournal(session) : null
+    if (started) connect()
+    void journal.value?.load()
+  }
+
+  // -- what the user does -----------------------------------------------------------------------
+  let count = 0
+  async function say(session: string, text: string, how: Say | 'start') {
+    const row = rows.get(session)
+    const commission = row?.commission?.id
+    if (how === 'aside') {
+      if (!commission) return
+      const mine: Aside = { session, question: text, answer: '', state: 'asking' }
+      aside.value = mine
+      const now = () => (aside.value?.question === text && aside.value.session === session ? aside.value : null)
+      try {
+        const answer = await askEphemeralCommission(commission, text)
+        const shown = now()
+        if (shown) Object.assign(shown, { answer: answer.answer ?? answer.text ?? '', state: answer.success === false ? 'failed' : 'answered' })
+      } catch (reason) {
+        const shown = now()
+        if (shown) Object.assign(shown, { state: 'failed', failure: reason })
+      }
+      return
+    }
+    const mine: Sent = { id: ++count, session, text, how, state: 'going', after: journal.value?.last() ?? 0 }
+    sent.value.push(mine)
+    const now = () => sent.value.find((each) => each.id === mine.id)
+    try {
+      if (how === 'start') await startCommission(session, text)
+      else if (!commission) throw new Error('nothing in hand')
+      else if (how === 'redirect') await redirectCommission(commission, text)
+      else await tellCommission(commission, text)
+      const shown = now()
+      if (shown) shown.state = 'there'
+      if (!live.value) catchUp()
+    } catch (reason) {
+      const shown = now()
+      if (shown) Object.assign(shown, { state: 'failed', failure: reason })
+    }
+  }
+  const forget = (id: number) => { sent.value = sent.value.filter((each) => each.id !== id) }
+
+  // While something is written it is read to its end many times a second: told once in a while.
+  const TELL_MS = 1200
+  const telling = new Map<string, ReturnType<typeof setTimeout>>()
+  /** The user saw it to its end. At once here; where the host cannot be written to, here is where it stays. */
+  function seen(session: string, cursor: number) {
+    const row = rows.get(session)
+    if (!row || (cursor <= row.read_cursor && !row.unread && !row.last_failed)) return
+    rows.set(session, { ...row, read_cursor: cursor, unread: false, last_failed: false })
+    if (telling.has(session)) return
+    telling.set(session, setTimeout(() => {
+      telling.delete(session)
+      void markRead(session, rows.get(session)?.read_cursor ?? cursor).catch(() => {})
+    }, TELL_MS))
+  }
+
+  return {
+    rows, sessions, archived, rowOf, loadArchived, loaded, failure, live, journal, held, drafts, sent, aside, settled, abilitiesOf,
+    start, stop, show, loadSessions, say, forget, seen,
+  }
+})

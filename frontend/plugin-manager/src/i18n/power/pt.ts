@@ -170,6 +170,7 @@ const messages: PowerMessages = {
     create: 'Invocar familiar',
     view: 'Como os familiares são exibidos',
     views: { colony: 'Colônia', list: 'Lista' },
+    agency: 'Abrir a agência',
     createTitle: 'Invocar familiar',
     createHint: 'Invoque um familiar para algo duradouro: ele terá o próprio projeto, e ela entregará a ele o que for daqui. Nada começa enquanto não houver algo a fazer.',
     about: 'Para que ele serve?',

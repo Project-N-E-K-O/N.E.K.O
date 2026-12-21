@@ -1,0 +1,177 @@
+<template>
+  <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }">
+    <SessionRail ref="rail" :current="current" :strip="strip" @open="open" @summon="summon" @console="toConsole()" />
+    <!-- The edge between the two can be moved; nothing is drawn there. -->
+    <div
+      v-if="!strip" class="agency__edge" role="separator" aria-orientation="vertical" tabindex="0" :aria-label="t('shell.resize')"
+      :aria-valuenow="width" :aria-valuemin="NARROWEST" :aria-valuemax="WIDEST"
+      @pointerdown="grab" @keydown.left.prevent="setWidth(width - 12)" @keydown.right.prevent="setWidth(width + 12)" @dblclick="setWidth(USUAL)"
+    />
+    <main class="agency__main">
+      <SessionHead :row="current ? row : null" @menu="toConsole(row)" />
+      <p v-if="lost" class="agency__lost" role="status" data-testid="agency-lost">{{ t('shell.lost') }}</p>
+      <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
+      <router-view v-slot="{ Component, route: shown }">
+        <Transition name="agency-swap" mode="out-in">
+          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : {}" />
+        </Transition>
+      </router-view>
+    </main>
+    <NewFamiliarDialog v-if="asked" v-model="summoning" @made="made" />
+  </div>
+</template>
+
+<script setup lang="ts">
+import 'virtual:neko-ui-agency.css'
+import './prose.css'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import { rememberAsks } from '@/components/power/ask'
+import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
+import SessionHead from './components/SessionHead.vue'
+import SessionRail from './components/SessionRail.vue'
+import type { SessionRow } from './journal/types'
+import { useAgencyStore } from './store'
+import { provideWords } from './words'
+
+/**
+ * The agency's window: the familiars on the left, one's conversation (or the colony) beside them.
+ * A window of its own, `neko_agency`, apart from the console, whose layout it does not share.
+ */
+const NewFamiliarDialog = defineAsyncComponent(() => import('@/components/power/home/NewFamiliarDialog.vue'))
+const { t } = provideWords()
+const { t: tt } = useI18n()
+const store = useAgencyStore()
+const route = useRoute()
+const router = useRouter()
+rememberAsks()
+
+const current = computed(() => (route.name === 'AgencySession' ? String(route.params.session) : null))
+const row = computed(() => (current.value ? store.rowOf(current.value) : null))
+watch(current, (session) => store.show(session), { immediate: true, flush: 'sync' })
+watchEffect(() => { document.title = `${row.value?.name ?? t('title')} - ${tt('app.titleSuffix')}` })
+
+const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
+/** The console has a window of its own as well: this one stays where it is. */
+function toConsole(of?: SessionRow | null) {
+  const to = of ? { path: '/familiars/space', query: { project: of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
+  window.open(router.resolve(to).href, 'neko_plugin_dashboard')
+}
+const asked = ref(false)
+const summoning = ref(false)
+function summon() {
+  asked.value = true
+  summoning.value = true
+}
+async function made(_project: string, session: string) {
+  await store.loadSessions()
+  open(session)
+}
+
+// Said only once it lasts: the first moments of a window have no connection yet.
+const LOST_AFTER_MS = 6000
+const lost = ref(false)
+let losing: ReturnType<typeof setTimeout> | null = null
+watch(() => store.loaded && !store.live, (off) => {
+  if (losing) clearTimeout(losing)
+  losing = null
+  if (off) losing = setTimeout(() => { lost.value = true }, LOST_AFTER_MS)
+  else lost.value = false
+}, { immediate: true })
+
+// -- how wide the list is --------------------------------------------------------------------------
+const USUAL = 300
+const NARROWEST = 264
+const WIDEST = 360
+/** Below this width of the window only the heads are left of the list. */
+const STRIP_BELOW = 1180
+const STRIP = 64
+const KEY = 'neko-agency-rail'
+const width = ref(kept())
+const strip = ref(window.innerWidth < STRIP_BELOW)
+const dragging = ref(false)
+function kept() {
+  try {
+    const value = Number(localStorage.getItem(KEY))
+    return value >= NARROWEST && value <= WIDEST ? value : USUAL
+  } catch {
+    return USUAL
+  }
+}
+function setWidth(value: number) {
+  width.value = Math.min(WIDEST, Math.max(NARROWEST, Math.round(value)))
+  try {
+    localStorage.setItem(KEY, String(width.value))
+  } catch {
+    // Storage that is switched off: it holds until the window is closed.
+  }
+}
+function grab(event: PointerEvent) {
+  if (event.button !== 0) return
+  const edge = event.currentTarget as HTMLElement
+  const from = event.clientX - width.value
+  dragging.value = true
+  edge.setPointerCapture(event.pointerId)
+  const move = (at: PointerEvent) => setWidth(at.clientX - from)
+  const drop = () => {
+    dragging.value = false
+    edge.removeEventListener('pointermove', move)
+    edge.removeEventListener('pointerup', drop)
+    edge.removeEventListener('pointercancel', drop)
+  }
+  edge.addEventListener('pointermove', move)
+  edge.addEventListener('pointerup', drop)
+  edge.addEventListener('pointercancel', drop)
+}
+const fit = () => { strip.value = window.innerWidth < STRIP_BELOW }
+
+const rail = ref<InstanceType<typeof SessionRail> | null>(null)
+function onKey(event: KeyboardEvent) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (key === 'k' && !strip.value) rail.value?.openFind()
+  else if (key === 'n') summon()
+  else return
+  event.preventDefault()
+}
+
+const BOOT_SHELL = 'plugin-manager-boot-shell'
+let stopWaiting: (() => void) | null = null
+onMounted(() => {
+  void store.start()
+  window.addEventListener('resize', fit)
+  window.addEventListener('keydown', onKey)
+  // The picture shown before the application was there (index.html) goes once this one stands.
+  stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
+})
+onBeforeUnmount(() => {
+  stopWaiting?.()
+  document.getElementById(BOOT_SHELL)?.remove()
+  store.stop()
+  if (losing) clearTimeout(losing)
+  window.removeEventListener('resize', fit)
+  window.removeEventListener('keydown', onKey)
+})
+</script>
+
+<style scoped>
+.agency {
+  position: relative; display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden;
+  background: var(--nk-glass-ice); color: var(--nk-ink); isolation: isolate;
+}
+.agency__main { position: relative; display: grid; grid-template-rows: 56px minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; isolation: isolate; }
+/* The light that comes through the glass, as on the console's own pages. */
+.agency__main::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: var(--nk-refract, none) center / cover no-repeat; mix-blend-mode: multiply; opacity: var(--nk-refract-opacity, 0); }
+.agency__screen { grid-row: 2; min-width: 0; min-height: 0; }
+.agency__edge { position: absolute; left: calc(var(--rail-w) - 4px); top: 56px; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
+.agency__edge::after { content: ""; position: absolute; inset: 0 3px; border-radius: 2px; background: var(--nk-line-strong); opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease); }
+.agency__edge:is(:hover, :focus-visible)::after, .is-dragging .agency__edge::after { opacity: .5; }
+.is-dragging { cursor: col-resize; user-select: none; }
+.agency__lost { position: absolute; left: 50%; top: 58px; z-index: 6; translate: -50% 0; margin: 0; padding: 4px 14px; border-radius: var(--nk-r-row); background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-shadow-1); color: var(--nk-warn); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
+.agency-swap-leave-active { transition: opacity calc(var(--nk-t-base) * .28) var(--console-ease-exit); }
+/* Two or three frames of nothing in between: the two are never seen one over the other. */
+.agency-swap-enter-active { transition: opacity calc(var(--nk-t-base) * .5) var(--console-ease-enter) 34ms; }
+.agency-swap-enter-from, .agency-swap-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .agency-swap-enter-active, .agency-swap-leave-active, .agency__edge::after { transition: none; } }
+</style>

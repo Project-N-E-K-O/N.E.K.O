@@ -170,6 +170,7 @@ const messages: PowerMessages = {
     create: '召唤使魔',
     view: '使魔怎么显示',
     views: { colony: '群落', list: '列表' },
+    agency: '打开事务所',
     createTitle: '召唤使魔',
     createHint: '召唤一只使魔来管一件长期的事：它有自己的项目，她会把属于这里的事交给它。有事要办之前什么都不会开始。',
     about: '它是干什么的？',

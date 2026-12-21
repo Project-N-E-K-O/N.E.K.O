@@ -1,0 +1,192 @@
+/**
+ * The agency's window against a stand-in for the host (`scripts/agency-mock.mjs`), which serves the
+ * built application and pushes over a real event stream: one thing from being told to being done,
+ * and what a conversation must not do to whoever reads it (jump, or lose what was typed).
+ */
+import { expect, test, type Page } from '@playwright/test'
+import { createMock } from '../../scripts/agency-mock.mjs'
+
+type Mock = ReturnType<typeof createMock>
+let mock: Mock
+let origin: string
+
+test.beforeEach(async ({ page }) => {
+  mock = createMock({ scene: 'idle', pace: 120 })
+  origin = `http://127.0.0.1:${await mock.listen(0)}`
+  await page.addInitScript(() => {
+    localStorage.setItem('locale', 'zh-CN')
+    localStorage.setItem('neko-dark-mode', 'false')
+  })
+})
+test.afterEach(async () => { await mock.close() })
+
+const field = (page: Page) => page.getByTestId('composer-field')
+const card = (page: Page) => page.getByTestId('ask-card')
+const scroller = (page: Page) => page.getByTestId('talk')
+async function open(page: Page, session = 's-xiaodi') {
+  await page.goto(`${origin}/ui/agency/s/${session}`)
+  await expect(page.locator('.stream__inner.is-drawn')).toBeVisible()
+  await expect.poll(() => [...mock.state.listeners].some((each) => each.sessions.includes(session))).toBe(true)
+}
+const answers = () => mock.state.calls.filter((call) => call.path.endsWith('/answer')).map((call) => call.body)
+
+test('one thing from being told to being done: the steps, a question, the answer, the reply', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(String(error)))
+  await open(page)
+  await field(page).fill('把清单按重量排一下')
+  await field(page).press('Enter')
+
+  const turn = page.locator('.turn').last()
+  await expect(turn.getByText('把清单按重量排一下')).toBeVisible()
+  await expect(turn).toHaveAttribute('data-end', 'open')
+  // Open while it goes on.
+  await expect(turn.getByTestId('process').first()).toHaveAttribute('data-open', 'true')
+
+  await expect(card(page)).toBeVisible()
+  await expect(card(page).getByTestId('ask-whole')).toContainText('python tidy.py --write')
+  await expect(field(page)).toBeHidden()
+  // The keys are let go by for a moment: the user was typing a second ago.
+  await page.waitForTimeout(700)
+  await page.keyboard.press('Enter')
+  await expect(card(page)).toHaveCount(0)
+  expect(answers()).toEqual([{ choice: 'once', question_id: expect.stringMatching(/^q-/) }])
+  // The keys are the input's again.
+  await expect(field(page)).toBeFocused()
+
+  await expect(turn).toHaveAttribute('data-end', 'done')
+  await expect(turn.locator('.reply')).toHaveCount(1)
+  await expect(turn.locator('.reply li')).toHaveCount(3)
+  // Folded by itself the moment it was done; what was changed is listed at the end.
+  await expect(turn.getByTestId('process').first()).toHaveAttribute('data-open', 'false')
+  await expect(turn.getByTestId('turn-files')).toContainText('notes/todo.md')
+  await expect(page.locator('[data-session="s-xiaodi"]')).toHaveAttribute('data-status', 'idle')
+  expect(errors).toEqual([])
+})
+
+test('a word in passing, and stopping it', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  await field(page).fill('先别删旧的')
+  await page.getByTestId('composer-send').click()
+  await expect(page.locator('.turn').last().getByText('先别删旧的')).toBeVisible()
+  // Said once, not once by the page and once by the host.
+  await expect(page.getByText('先别删旧的')).toHaveCount(1)
+  await page.getByTestId('composer-stop').click()
+  await expect(page.locator('.turn').last()).toHaveAttribute('data-end', 'stopped')
+  await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+  // Stopped, its steps stay to be seen.
+  await expect(page.locator('.turn').last().getByTestId('process').first()).toHaveAttribute('data-open', 'true')
+})
+
+test('a question that comes while the user types takes no key meant for the input, and keeps what was typed', async ({ page }) => {
+  mock.set('asking')
+  const row = structuredClone(mock.state.sessions[0])
+  const quiet = { ...row, state: 'working', ask: null, commission: { ...row.commission, status: 'working' } }
+  mock.state.sessions[0] = quiet
+  await open(page)
+  await field(page).pressSequentially('顺便把箱子')
+  mock.state.sessions[0] = row
+  mock.push('sessions', { sessions: [row] })
+  await expect(card(page)).toBeVisible()
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(150)
+  expect(answers()).toEqual([])
+  await expect(page.getByTestId('draft-kept')).toContainText('顺便把箱子')
+
+  await page.waitForTimeout(700)
+  await page.keyboard.press('Escape')
+  await expect(card(page)).toHaveCount(0)
+  expect(answers()).toEqual([{ choice: 'deny', question_id: 'q-rm' }])
+  await expect(field(page)).toHaveValue('顺便把箱子')
+})
+
+test('a question answered in another window folds up here and says how', async ({ page, context }) => {
+  mock.set('asking')
+  await open(page)
+  await expect(card(page)).toBeVisible()
+  const other = await context.newPage()
+  await other.goto(`${origin}/ui/agency/s/s-xiaodi`)
+  await other.getByTestId('ask-main').click()
+  await expect(page.getByTestId('ask-elsewhere')).toContainText('只这一次')
+  await expect(field(page)).toBeVisible({ timeout: 4000 })
+})
+
+test('scrolled up, a conversation stays where it is while more is written below and read in above', async ({ page }) => {
+  mock.set('long')
+  await open(page)
+  const bottom = () => scroller(page).evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))
+  await expect.poll(bottom).toBeLessThan(4)
+  // Of two hundred turns only those near the screen are drawn.
+  expect(await page.locator('.turn').count()).toBeLessThan(30)
+
+  await scroller(page).hover()
+  await page.mouse.wheel(0, -2600)
+  await expect(page.getByTestId('to-latest')).toBeVisible()
+  await expect(page.locator('.turn__wait')).toHaveCount(0)
+  await page.waitForTimeout(300)
+  const first = () => scroller(page).evaluate((el) => {
+    const top = el.getBoundingClientRect().top
+    const seen = [...el.querySelectorAll<HTMLElement>('.turn')].find((turn) => turn.getBoundingClientRect().bottom > top + 40)!
+    return [seen.dataset.turn, Math.round(seen.getBoundingClientRect().top - top)]
+  })
+  const before = await first()
+  const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
+  for (let at = 0; at < 6; at += 1) mock.push('delta', { session: 's-xiaodi', entry: 'more', type: 'reply', turn: last.id, commission: last.commission, text: '又写了一段。\n\n' })
+  await page.waitForTimeout(300)
+  expect(await first()).toEqual(before)
+
+  // Up through what is not read yet: no step of the wheel moves the text by more than the wheel did.
+  for (let at = 0; at < 6; at += 1) {
+    const [id, top] = await first() as [string, number]
+    await page.mouse.wheel(0, -300)
+    await page.waitForTimeout(250)
+    const now = await page.locator(`[data-turn="${id}"]`).evaluate((el) => Math.round(el.getBoundingClientRect().top - el.closest('.stream__scroll')!.getBoundingClientRect().top))
+    expect(Math.abs(now - top - 300)).toBeLessThanOrEqual(2)
+  }
+  await page.getByTestId('to-latest').click()
+  await expect.poll(bottom).toBeLessThan(4)
+})
+
+test('one stuck on a kind that will not start is done in-house at a press', async ({ page }) => {
+  mock.set('stuck')
+  await open(page)
+  const trouble = page.getByTestId('turn-trouble')
+  await expect(trouble).toContainText('DeepSeek Harness')
+  await expect(page.locator('[data-session="s-xiaodi"]')).toHaveAttribute('data-status', 'failed')
+  await trouble.getByTestId('trouble-act').click()
+  await expect(card(page)).toBeVisible()
+  expect(mock.state.calls.map((call) => call.path)).toContain('/console/commissions/c-7/use-builtin')
+})
+
+test('the colony when nobody is chosen: her one lit button leads to the one that has waited longest', async ({ page }) => {
+  mock.set('home')
+  await page.goto(`${origin}/ui/agency`)
+  await expect(page.getByTestId('her-word')).toContainText('有 2 只在等你')
+  await expect(page.locator('.nk-btn--primary')).toHaveCount(1)
+  await page.getByTestId('her-action').click()
+  await expect(page).toHaveURL(/\/agency\/s\/s-junshi$/)
+  await expect(card(page)).toContainText('周报按哪天截')
+  await page.keyboard.press('2')
+  await expect(card(page).getByRole('radio', { name: '周日' })).toBeChecked()
+  await page.keyboard.press('Enter')
+  await expect(card(page)).toHaveCount(0)
+  expect(answers()).toEqual([{ selected: { 0: ['周日'] }, question_id: 'q-week' }])
+})
+
+test('goes on by asking when the stream is lost, and catches up when it is back', async ({ page }) => {
+  await open(page)
+  await page.route('**/console/stream*', (route) => route.abort())
+  for (const each of mock.state.listeners) each.response.destroy()
+  mock.state.sessions.push({ ...structuredClone(mock.state.sessions[0]), id: 's-late', name: '新来的' })
+  await expect(page.locator('[data-session="s-late"]')).toBeVisible({ timeout: 12_000 })
+})
+
+test('narrow, the list is its heads alone and nothing scrolls sideways', async ({ page }) => {
+  for (const [width, strip] of [[1440, false], [1200, false], [1000, true]] as const) {
+    await page.setViewportSize({ width, height: 720 })
+    await open(page)
+    expect(await page.locator('.rail--strip').count()).toBe(strip ? 1 : 0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  }
+})

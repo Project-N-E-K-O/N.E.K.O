@@ -1,0 +1,208 @@
+/**
+ * A turn as it is drawn, made out of its entries: what it was told, the process (what lies between
+ * two replies, gathered into one line), the replies, and what is listed at its end.
+ */
+import type {
+  Artifact, AskEntry, BriefEntry, BriefFrom, CompactedEntry, FileChange, JournalEntry, NoticeEntry, PlanEntry,
+  ReplyEntry, ReportEntry, ThinkingEntry, ToolEntry, ToolKind, TurnEnd, TurnEntry, TurnOutline,
+} from './types'
+
+/** What a step of a process can be. */
+export type StepEntry = ThinkingEntry | ToolEntry | PlanEntry | AskEntry | NoticeEntry | ReportEntry
+export type CountedKind = ToolKind | 'thinking'
+
+export interface ProcessBlock { kind: 'process'; id: string; steps: StepEntry[] }
+export interface ReplyBlock { kind: 'reply'; id: string; text: string; draft: boolean }
+export interface BriefBlock { kind: 'brief'; id: string; entry: BriefEntry }
+export interface LineBlock { kind: 'line'; id: string; entry: NoticeEntry | CompactedEntry }
+export type TurnPiece = ProcessBlock | ReplyBlock | BriefBlock | LineBlock
+
+export interface TurnView {
+  id: string
+  commission: string | null
+  at: number
+  endedAt: number | null
+  end: TurnEnd | null
+  reason: string
+  /** What it was told before it began. */
+  briefs: BriefEntry[]
+  pieces: TurnPiece[]
+  files: FileChange[]
+  artifacts: Artifact[]
+  /** False: only its line in the table of contents is known yet. */
+  loaded: boolean
+  outline: TurnOutline | null
+}
+
+/** What is being written: all of it before its entry is there, what follows the entry afterwards. */
+export interface Draft {
+  id: string
+  type: 'reply' | 'thinking' | 'tool'
+  text: string
+  at: number
+}
+
+const isStep = (entry: JournalEntry): boolean =>
+  entry.type === 'thinking' || entry.type === 'tool' || entry.type === 'plan' || entry.type === 'ask'
+  || (entry.type === 'notice' && entry.level === 'error')
+  // How it stands, said along the way. What it says at the end is among the replies already.
+  || (entry.type === 'report' && entry.status === 'progress')
+
+/** What was changed in one turn: each file once, with everything that was added and taken away. */
+export function filesOf(entries: readonly JournalEntry[]): FileChange[] {
+  const byPath = new Map<string, FileChange>()
+  for (const entry of entries) {
+    if (entry.type !== 'tool' || entry.state !== 'ok') continue
+    for (const file of entry.files ?? []) {
+      const had = byPath.get(file.path)
+      if (!had) byPath.set(file.path, { ...file, patch: null })
+      else {
+        had.added = had.added === null && file.added === null ? null : (had.added ?? 0) + (file.added ?? 0)
+        had.deleted = had.deleted === null && file.deleted === null ? null : (had.deleted ?? 0) + (file.deleted ?? 0)
+        // New in this turn stays new, whatever was changed in it afterwards; gone is gone.
+        if (file.status === 'deleted') had.status = 'deleted'
+      }
+    }
+  }
+  return [...byPath.values()]
+}
+
+/** Put the entries of one turn (oldest first) and what is being written together as they are drawn. */
+export function turnView(id: string, entries: readonly JournalEntry[], drafts: readonly Draft[], outline: TurnOutline | null, loaded: boolean): TurnView {
+  const head = entries.find((entry): entry is TurnEntry => entry.type === 'turn') ?? null
+  const briefs: BriefEntry[] = []
+  const pieces: TurnPiece[] = []
+  let began = false
+  let said = false
+  const step = (entry: StepEntry) => {
+    const last = pieces[pieces.length - 1]
+    if (last?.kind === 'process') last.steps.push(entry)
+    // Named after its first step: the group stays itself while it grows.
+    else pieces.push({ kind: 'process', id: `process:${entry.id}`, steps: [entry] })
+  }
+  const reports: ReportEntry[] = []
+  const written = new Map(drafts.map((draft) => [draft.id, draft]))
+  for (const entry of entries) {
+    if (entry.type === 'turn') continue
+    if (entry.type === 'brief') {
+      if (!began) briefs.push(entry)
+      else pieces.push({ kind: 'brief', id: entry.id, entry })
+      continue
+    }
+    began = true
+    if (entry.type === 'reply') {
+      const more = written.get(entry.id)
+      if (more) written.delete(entry.id)
+      const text = more ? entry.text + more.text : entry.text
+      const last = pieces[pieces.length - 1]
+      // Said in one go, though it was written down in parts.
+      if (last?.kind === 'reply') {
+        last.text += `\n\n${text}`
+        last.draft ||= Boolean(more)
+      }
+      else pieces.push({ kind: 'reply', id: entry.id, text, draft: Boolean(more) })
+      said ||= Boolean(text.trim())
+    } else if (isStep(entry)) {
+      step(withDraft(entry as StepEntry, written))
+    } else if (entry.type === 'report') {
+      reports.push(entry)
+    } else if (entry.type === 'notice' || entry.type === 'compacted') {
+      pieces.push({ kind: 'line', id: entry.id, entry })
+    }
+  }
+  // What is being written and has no entry yet comes last.
+  for (const draft of written.values()) {
+    if (draft.type === 'reply') {
+      pieces.push({ kind: 'reply', id: draft.id, text: draft.text, draft: true })
+      said ||= Boolean(draft.text.trim())
+    } else if (draft.type === 'thinking') {
+      step({ type: 'thinking', id: draft.id, cursor: Number.MAX_SAFE_INTEGER, at: draft.at, turn: id, commission: null, text: draft.text, full: null, ended_at: null })
+    }
+  }
+  // One that said nothing itself but reported: the report is what it said.
+  const last = reports[reports.length - 1]
+  if (!said && last?.text.trim()) pieces.push({ kind: 'reply', id: last.id, text: last.text, draft: false })
+  const end = head ? head.end : outline?.end ?? null
+  return {
+    id,
+    commission: head?.commission ?? entries[0]?.commission ?? outline?.commission ?? null,
+    at: head?.at ?? outline?.at ?? entries[0]?.at ?? 0,
+    endedAt: head ? head.ended_at : outline?.ended_at ?? null,
+    end,
+    reason: head?.reason ?? '',
+    briefs: briefs.length || loaded || !outline ? briefs : [briefFrom(outline)],
+    pieces,
+    files: filesOf(entries),
+    artifacts: reports.flatMap((report) => report.artifacts),
+    loaded,
+    outline,
+  }
+}
+
+/** A call or a thought with what came of it since its row was written. */
+function withDraft(entry: StepEntry, written: Map<string, Draft>): StepEntry {
+  const draft = written.get(entry.id)
+  if (!draft) return entry
+  written.delete(entry.id)
+  if (entry.type === 'thinking') return { ...entry, text: entry.text + draft.text }
+  if (entry.type === 'tool') return { ...entry, result: entry.result + draft.text }
+  return entry
+}
+
+function briefFrom(outline: TurnOutline): BriefEntry {
+  return {
+    type: 'brief', id: `outline:${outline.turn}`, cursor: outline.first, at: outline.at, turn: outline.turn,
+    commission: outline.commission, from: outline.from as BriefFrom, human: outline.human, text: outline.brief,
+  }
+}
+
+// -- the line a process is gathered into ---------------------------------------------------------
+
+export interface Counted { kind: CountedKind; count: number }
+/** How many kinds are named before the rest is "and more". */
+const NAMED = 3
+/** Of a file read twice, one file was read; of a command run twice, two were run. */
+const BY_SUBJECT = new Set<CountedKind>(['read', 'edit', 'write'])
+
+export function countSteps(steps: readonly StepEntry[]): Counted[] {
+  const subjects = new Map<CountedKind, Set<string>>()
+  const count = new Map<CountedKind, number>()
+  for (const entry of steps) {
+    const kind: CountedKind | null = entry.type === 'thinking' ? 'thinking'
+      : entry.type === 'tool' ? entry.tool_kind
+        : entry.type === 'plan' ? 'todo'
+          : entry.type === 'ask' ? 'ask' : null
+    if (!kind) continue
+    if (BY_SUBJECT.has(kind) && entry.type === 'tool') {
+      const seen = subjects.get(kind) ?? new Set<string>()
+      subjects.set(kind, seen.add(entry.subject || entry.id))
+      count.set(kind, seen.size)
+    } else count.set(kind, (count.get(kind) ?? 0) + 1)
+  }
+  return [...count].map(([kind, number]) => ({ kind, count: number }))
+}
+
+/**
+ * The kinds to name, the most first; of as many, the one that came first. Thinking is named only
+ * where nothing else was done. `more`: others are left out.
+ */
+export function namedKinds(counted: readonly Counted[]): { named: Counted[]; more: boolean } {
+  const acted = counted.filter((item) => item.kind !== 'thinking' && item.count > 0)
+  const list = acted.length ? acted : counted.filter((item) => item.count > 0)
+  const sorted = list.map((item, index) => ({ item, index })).sort((a, b) => b.item.count - a.item.count || a.index - b.index).map(({ item }) => item)
+  return { named: sorted.slice(0, NAMED), more: sorted.length > NAMED }
+}
+
+export const countedOfOutline = (outline: TurnOutline): Counted[] =>
+  Object.entries(outline.kinds).map(([kind, count]) => ({ kind: kind as CountedKind, count: count ?? 0 }))
+
+/** From when to when a process went on: null for its end while one of its steps does. */
+export function spanOf(steps: readonly StepEntry[]): { from: number; to: number | null } {
+  const from = steps[0]?.at ?? 0
+  let to = from
+  for (const entry of steps) {
+    if ((entry.type === 'thinking' || entry.type === 'tool') && entry.ended_at === null) return { from, to: null }
+    to = Math.max(to, (entry.type === 'thinking' || entry.type === 'tool' ? entry.ended_at : null) ?? entry.at)
+  }
+  return { from, to }
+}
