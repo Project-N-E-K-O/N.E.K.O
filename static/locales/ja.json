@@ -299,7 +299,7 @@
         }
     },
     "steam": {
-        "characterCards": "キャラクターカード",
+        "characterCards": "カード",
         "characterCardName": "ニックネーム",
         "characterCardAge": "年齢",
         "characterCardGender": "性別",
@@ -363,7 +363,7 @@
         "itemId": "アイテムID",
         "preparingUpload": "アップロード準備中...",
         "mySubscriptions": "サブスクリプション済みアイテム",
-        "subscriptions": "サブスクリプション",
+        "subscriptions": "サブスク",
         "itemDetails": "アイテム詳細",
         "updateInfo": "情報を更新",
         "subscribe": "サブスクライブ",
@@ -536,7 +536,7 @@
         "placeholderCharacterDescription": "キャラクターの説明を入力...",
         "loadingSubscriptions": "サブスクライブ済みアイテムを読み込み中...",
         "reload": "再読み込み",
-        "searchPlaceholder": "サブスクライブ済みコンテンツを検索...",
+        "searchPlaceholder": "サブスクを検索...",
         "newCharacter": "新規キャラクター",
         "tagExists": "このタグは既に存在します",
         "tagTooLong": "タグの長さは30文字を超えることはできません",
@@ -1071,7 +1071,7 @@
         "avatarCropZoomOut": "縮小",
         "avatarCropCancel": "キャンセル",
         "avatarCropSave": "保存",
-        "emptyState": "チャット内容が接続されると、ここに表示されます。",
+        "emptyState": "今すぐおしゃべりしよう！",
         "companionEmptyState": "（ここでそばにいるよ。）",
         "messageStreaming": "生成中",
         "messageFailed": "送信失敗",
@@ -1243,7 +1243,7 @@
         "toolbarPluginStartedNamed": "「{{name}}」を起動しました",
         "toolbarPluginStoppedNamed": "「{{name}}」を停止しました",
         "toolbarPluginStartNow": "今すぐ起動",
-        "toolbarPluginEnableNekoPower": "NekoPower をオンにする",
+        "toolbarPluginEnableNekoPower": "オンにする",
         "toolbarPluginEnablingNekoPower": "有効化中…",
         "toolbarPluginNekoPowerOff": "NekoPower がオフになっています",
         "toolbarPluginNotRunning": "このプラグインは現在停止中です",
@@ -1431,7 +1431,7 @@
         "avatarToolCreateSpecialSound": "サプライズ効果音（任意）",
         "avatarToolCreatePrivacy": "画像と音声は端末内に保存されます。交流時には、現在の画像またはサプライズに設定したプロンプトがモデルに送信され、道具名はキャラクターの記憶に記録されて、今後の会話で使われることがあります。",
         "avatarToolCreateName": "道具名",
-        "avatarToolCreateNamePlaceholder": "1～{{count}}文字。文字、数字、スペース、「-」、「_」を使用できます",
+        "avatarToolCreateNamePlaceholder": "1～{{count}}文字。文字、数字、スペース、「-」「_」が使えます",
         "avatarToolCreateDefaultImage": "通常画像",
         "avatarToolCreateChooseImage": "画像を選択",
         "avatarToolCreateNoImage": "画像が選択されていません",
@@ -1606,7 +1606,7 @@
         "accessFailed": "マイクにアクセスできません",
         "gainLabel": "マイクゲイン",
         "gainHint": "0dBが元の音量、正の値で増幅、負の値で減衰",
-        "volumeLabel": "リアルタイムマイク音量",
+        "volumeLabel": "マイクの音量",
         "volumeIdle": "録音していません",
         "volumeNoSound": "音声なし",
         "volumeLow": "音量が低い",
@@ -1726,7 +1726,7 @@
       "moveConfirmOff": "{{feature}}は {{from}} で選択されています（このサブスクリプションはオフです）。{{to}} に切り替えますか？",
       "panelOnlySlotHint": "この機能は {{provider}} に設定されていました。{{provider}} は「サブスクリプションとプラン」から使う形に変わりました。ここでは元の選択を残しており、リクエストは引き続き {{provider}} に送られます。「サブスクリプションとプラン」でこの機能を選んでから、ここを別の選択肢に変えてください。",
       "keyLabel": "{{plan}} のキー",
-      "keySaved": "キー保存済み（新しいキーを入力すると置き換えます）",
+      "keySaved": "キー保存済み（新しく入力すると置き換え）",
       "keyFromGeneral": "このページで入力済みの対応するキーを使用中",
       "keyPlaceholder": "サブスクリプションのキーを貼り付け{{prefix}}",
       "region": "リージョン",
@@ -2006,7 +2006,7 @@
         "assistApiSelectLabel": "汎用モデルのプロバイダー",
         "assistApiKeyLabel": "汎用モデルの APIキー",
         "assistApiAutoFillHint": "空欄時は管理簿のキーを自動使用、手動入力すると独立して保存されます",
-        "modelIdCurrentPlaceholder": "現在使用中：{{model}}",
+        "modelIdCurrentPlaceholder": "使用中：{{model}}",
         "modelIdFreePlaceholder": "無料版は固定モデルを使用します",
         "modelPicker": {
             "fetch": "モデルを取得",
@@ -2037,7 +2037,7 @@
         "keyBookTitle": "API管理簿",
         "keyBookDescription": "すべての APIキーをここで一元管理します。音声モデルのプロバイダーや汎用モデルのプロバイダーを切り替えると、ここからキーが自動で読み込まれ、入力したキーも自動で保存されます。クラウド音声クローンやボイスインポート用の APIキーもここに保存されます。",
         "keyBookKeyPlaceholder": "APIキーを入力",
-        "keyAutoFilledFromKeyBook": "APIキーブックから自動入力されます。キーブックで設定してください。",
+        "keyAutoFilledFromKeyBook": "キーブックで設定",
         "goToKeyBook": "キーブックへ",
         "providerLabel": "プロバイダー",
         "providerSelectPlaceholder": "プロバイダーを選択",
@@ -2059,7 +2059,7 @@
         "apiProtocolMigrationNoticePlan": "この枠は以前、アドレスから {{provider}} として扱われていました。{{provider}} 専用の設定を保つには、「サブスクリプションとプラン」で {{provider}} を設定してください。",
         "apiProtocolMigrationDismiss": "了解",
         "apiProtocolHint": "公式の URL を使う場合は、プロバイダー一覧からそのプロバイダーを直接選んでください。「カスタム API」は中継、セルフホスト、ローカル推論エンジン専用です",
-        "keyAutoFilledFromModel": "Key は選択したモデル設定に従います",
+        "keyAutoFilledFromModel": "選択したモデルのキーを使用",
         "keyBook": {
             "qwen": "Alibaba百炼",
             "qwen_intl": "Alibaba国際版",
@@ -2097,7 +2097,7 @@
         "coreApiKeyPlaceholder": "APIキーを入力",
         "baseUrlExamplePlaceholder": "例: https://api.openai.com/v1",
         "modelExamplePlaceholder": "例: gpt-6-luna, qwen3.8-flash",
-        "conversationApiKeyPlaceholder": "任意、ローカルプロバイダーは空欄可",
+        "conversationApiKeyPlaceholder": "任意（ローカルは空欄可）",
         "realtimeWsUrlExamplePlaceholder": "例: wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
         "realtimeModelExamplePlaceholder": "例: qwen-realtime-plus",
         "ttsBaseUrlExamplePlaceholder": "例: https://dashscope.aliyuncs.com/api/v1/services/aigc/tts/chat",
@@ -2137,13 +2137,13 @@
         "agentApiConfigTitle": "使い魔モデル・汎用",
         "agentSmallApiConfigTitle": "使い魔モデル・小型",
         "agentAdvancedApiConfigTitle": "使い魔モデル・上級",
-        "summaryModelApiKeyPlaceholder": "任意、ローカルプロバイダーは空欄可",
-        "gameMainModelApiKeyPlaceholder": "任意、ローカルプロバイダーは空欄可",
-        "gameSummaryModelApiKeyPlaceholder": "任意、ローカルプロバイダーは空欄可",
-        "emotionModelApiKeyPlaceholder": "任意、ローカルプロバイダーは空欄可",
-        "decisionModelApiKeyPlaceholder": "任意、ローカルプロバイダーは空欄可",
-        "omniModelApiKeyPlaceholder": "任意、ローカルプロバイダーは空欄可",
-        "ttsModelApiKeyPlaceholder": "任意、ローカルプロバイダーは空欄可",
+        "summaryModelApiKeyPlaceholder": "任意（ローカルは空欄可）",
+        "gameMainModelApiKeyPlaceholder": "任意（ローカルは空欄可）",
+        "gameSummaryModelApiKeyPlaceholder": "任意（ローカルは空欄可）",
+        "emotionModelApiKeyPlaceholder": "任意（ローカルは空欄可）",
+        "decisionModelApiKeyPlaceholder": "任意（ローカルは空欄可）",
+        "omniModelApiKeyPlaceholder": "任意（ローカルは空欄可）",
+        "ttsModelApiKeyPlaceholder": "任意（ローカルは空欄可）",
         "ttsVoiceId": "ボイスID",
         "ttsProtocolHintOpenAI": "OpenAI互換：HTTP(S) POST /v1/audio/speech。テキストを一括送信し、音声レスポンスをストリーミングします。",
         "ttsProtocolHintVllmOmni": "vLLM-Omni：WS(S) /v1/audio/speech/stream。テキストと音声を双方向ストリーミングします。",
@@ -2227,7 +2227,7 @@
         "bailianWorkspaceIdInvalid": "API Host の形式が正しくありません：コンソールの API Host（例: ws-xxxx.ap-southeast-1.maas.aliyuncs.com）か、ワークスペース ID だけを入力してください",
         "bailianWorkspaceConsoleLink": "ワークスペース管理ページを開く",
         "bailianWorkspaceRegionUnsupported": "この API Host のリージョン（{{region}}）には意思決定モデルがないため、チャットモデルで判断します",
-        "mimoApiKeyLockedByTokenPlan": "MiMo Token Plan が有効です。このキーは使用されません"
+        "mimoApiKeyLockedByTokenPlan": "未使用：MiMo Token Plan 有効"
     },
     "live2d": {
         "manager": "Live2Dモデル管理",
@@ -3853,7 +3853,7 @@
         "confirmRestart": "確認して再起動",
         "confirmExistingTargetContent": "保存先のフォルダーには、すでに N.E.K.O の実行データがあります。このまま続けると、移行時に同名の実行データ用フォルダーが置き換えられます。それ以外のファイルは残ります。続けますか？",
         "currentPath": "現在のパス",
-        "customPathPlaceholder": "親フォルダーを選んでください。N.E.K.O はその中の N.E.K.O サブフォルダーを使います",
+        "customPathPlaceholder": "親フォルダーを選択（中の N.E.K.O サブフォルダーを使います）",
         "dialogLabel": "保存場所の選択",
         "errorTitle": "ストレージ起動情報を一時的に読み込めません",
         "estimatedPayload": "推定データサイズ",
@@ -4235,8 +4235,8 @@
         "importNoMarker": "この画像は有効なキャラクターカードファイルではありません",
         "exportOptions": "エクスポート方法を選択",
         "exportOptionsDesc": "エクスポートする内容を選択してください：",
-        "exportFull": "キャラクターカードをエクスポート",
-        "exportSettingsOnly": "設定のみエクスポート",
+        "exportFull": "カードをエクスポート",
+        "exportSettingsOnly": "設定のみ",
         "exportingSettings": "設定をエクスポート中...",
         "exportSettingsSuccess": "設定のエクスポートに成功しました",
         "exportSettingsFailed": "設定のエクスポートに失敗しました: {{error}}",
@@ -5219,7 +5219,7 @@
             "proactiveCommunityChatTooltip": "ミャオ宇宙の発見ページにある公開カードを使って話しかける",
             "proactiveVideoChat": "動画サイト",
             "proactiveVideoChatTooltip": "動画コンテンツを使用してチャット",
-            "proactivePersonalChat": "アクティビティ更新",
+            "proactivePersonalChat": "近況",
             "proactivePersonalChatTooltip": "連携済みソーシャルプラットフォームの更新情報をもとに話しかける",
             "proactiveMusicChat": "音楽提案",
             "proactiveMusicChatTooltip": "おすすめの音楽を提案しながら話しかける",
@@ -5754,7 +5754,7 @@
                     "proactiveNewsChatEnabled": "ニュースサイト",
                     "proactiveCommunityChatEnabled": "ミャオ宇宙",
                     "proactiveVideoChatEnabled": "動画サイト",
-                    "proactivePersonalChatEnabled": "アクティビティ更新",
+                    "proactivePersonalChatEnabled": "近況",
                     "proactiveMusicEnabled": "音楽提案",
                     "proactiveMemeEnabled": "ミーム共有",
                     "proactiveTheaterInviteEnabled": "ミニシアター",
@@ -5890,7 +5890,7 @@
             "summaryAllDone": "すべて終わりました",
             "lineWaiting": "返事待ち",
             "lineDone": "完了",
-            "lineFailed": "うまくいかなかった",
+            "lineFailed": "できなかった",
             "lineBlocked": "行き詰まり",
             "lineUnassigned": "まだ担当の猫がいません",
             "lineQueued": "順番待ち",
@@ -5898,7 +5898,7 @@
             "levelReached": "Lv.{{level}} に上がった",
             "stepOf": "{{total}} 段階中 {{step}} 段階目",
             "justNow": "たった今",
-            "openPower": "にゃんパワーを開く",
+            "openPower": "にゃんパワーへ",
             "stopAll": "すべて止める",
             "stopOne": "これを止める",
             "dismissOne": "わかった、片付ける",
@@ -7026,7 +7026,7 @@
         "whitespaceTrimmed": "[{{fieldName}}] に前後の空白が含まれていたため、自動的にトリミングされました。確認後、再提出してください",
         "networkError": "ネットワークエラー: バックエンドサービスに接続できません",
         "saveFailed": "保存に失敗しました、フォーマットが正しいか確認してください",
-        "pasteHere": "ペーストここ",
+        "pasteHere": "ここに貼り付け",
         "submitting": "安全に暗号化して送信する...",
         "noCookies": "Cookiesを先に設定してください",
         "statusLoadFailed": "状態の読み込みに失敗しました",
@@ -7182,7 +7182,7 @@
             "active": "準備完了",
             "inactive": "未設定",
             "expired": "期限切れ",
-            "invalid": "認証情報が破損"
+            "invalid": "破損"
         },
         "qrLogin": {
             "tryQR": "または...QRコードログインを試しますか？",
@@ -7580,7 +7580,7 @@
         }
     },
     "profiler": {
-        "title": "パフォーマンスアナライザー",
+        "title": "パフォーマンス分析",
         "badge": {
             "idle": "待機",
             "warmup": "ウォームアップ中...",
@@ -7589,7 +7589,7 @@
         },
         "toggle": {
             "title": "展開 / 折りたたみ",
-            "aria": "アナライザーの展開 / 折りたたみ"
+            "aria": "パフォーマンス分析の展開 / 折りたたみ"
         },
         "btn": {
             "start": "計測開始",
@@ -7891,60 +7891,60 @@
          "lines": {
              "default": {
                  "shot_missed": [
-                     "????????",
-                     "?????????????"
+                     "大丈夫、次いこう。",
+                     "焦らず、よく見て。"
                  ],
                  "game_over": [
-                     "????????????",
-                     "???????"
+                     "今回はここまでだね。",
+                     "もう一回やる？"
                  ],
                  "long_aim": [
-                     "?????????",
-                     "???????????"
+                     "早く振らないと落ちるよ。",
+                     "考えすぎると固まるよ。"
                  ],
                  "close_to_record": [
-                     "???????",
-                     "????????????"
+                     "記録まであと少し。",
+                     "もう一本、安定させれば届くよ。"
                  ],
                  "new_record": [
-                     "???????",
-                     "??????????"
+                     "はいはい、新記録だね。",
+                     "今のは認めるよ。"
                  ],
                  "streak_5": [
-                     "?????????",
-                     "???????????"
+                     "五連続だね。",
+                     "調子が上がってきたね。"
                  ],
                  "streak_10": [
-                     "??????????",
-                     "????????????"
+                     "十連続？けっこう安定してる。",
+                     "調子に乗らないで、まだ終わってないよ。"
                  ],
                  "streak_15": [
-                     "??????????",
-                     "??????????"
+                     "十五連続でもまだ続くの？",
+                     "ここからは真剣に見るよ。"
                  ],
                  "streak_20": [
-                     "????????",
-                     "???????????"
+                     "二十連続は長すぎるよ。",
+                     "このラリー、まだ続くの？"
                  ],
                  "line_in": [
-                     "????????",
-                     "????????????"
+                     "ラインぎりぎり、正確だね。",
+                     "今のはいいコースだった。"
                  ],
                  "net_touch": [
-                     "?????????",
-                     "????????????"
+                     "ネットをかすめて越えたね。",
+                     "今の角度、ちょっと危なかったね。"
                  ],
                  "zone_in": [
-                     "????????",
-                     "?????????"
+                     "ちょうどゾーンの中。",
+                     "いい場所を選んだね。"
                  ],
                  "out": [
-                     "?????",
-                     "??????????"
+                     "ちょっとだけ長かった。",
+                     "今のは伸びすぎたね。"
                  ],
                  "net": [
-                     "?????????",
-                     "??????????"
+                     "ネットに引っかかったね。",
+                     "ラケット面をもう少し上げて。"
                  ]
              },
              "duel": {
@@ -7955,10 +7955,10 @@
                      "慌てないで。次の一打も待ってる"
                  ],
                  "game_over": [
-                     "????????????",
-                     "????????",
-                     "?????????????",
-                     "??????????????"
+                     "今回はここまで。",
+                     "次は逃げないでね。",
+                     "この試合はひとまずここまで。",
+                     "結果はスコアのとおりだよ。"
                  ],
                  "long_aim": [
                      "そろそろ打とう。",

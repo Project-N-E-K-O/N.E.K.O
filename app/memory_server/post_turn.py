@@ -32,6 +32,7 @@ from config import (
     USER_ENGAGED_DELTA,
     USER_REBUT_DELTA,
 )
+from config.prompts._gender import prompt_character
 from memory.event_log import (
     EVIDENCE_SOURCE_USER_CONFIRM,
     EVIDENCE_SOURCE_USER_ENGAGE,
@@ -89,7 +90,7 @@ def _with_language_context(func):
                 language=language,
                 locale_order=kwargs.get("locale_order"),
             )
-            with language_context(effective_language):
+            with language_context(effective_language), prompt_character(args[1]):
                 return await func(*args, language=language, **kwargs)
 
         # A render locale is request-local replay context, not durable evidence.
@@ -103,7 +104,7 @@ def _with_language_context(func):
         )
         if not is_supported_language_code(selected):
             selected = render_language
-        with language_context(selected):
+        with language_context(selected), prompt_character(character_name):
             return await func(*args, language=language, **kwargs)
 
     return wrapped

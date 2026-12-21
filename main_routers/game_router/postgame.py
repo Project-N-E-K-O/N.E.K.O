@@ -30,6 +30,7 @@ from contextlib import asynccontextmanager
 import time
 from typing import Any, Optional
 
+from config.prompts._gender import prompt_character
 from services.game import postgame as _svc
 from services.game.postgame import (  # noqa: F401
     _GAME_SPEECH_CANCEL_SETTLE_SECONDS,
@@ -289,19 +290,20 @@ async def _deliver_game_postgame(
     source_state: Optional[dict] = None,
 ) -> dict:
     """Delegate postgame dispatch with late-bound manager and delivery hooks."""
-    return await _svc._deliver_game_postgame(
-        game_type,
-        session_id,
-        character_name,
-        archive,
-        options,
-        postgame_snapshot=postgame_snapshot,
-        source_state=source_state,
-        session_manager_getter=get_session_manager,
-        active_realtime_session_fn=_active_realtime_session,
-        deliver_realtime_fn=_deliver_postgame_to_realtime,
-        deliver_text_bubble_fn=_deliver_postgame_text_bubble,
-    )
+    with prompt_character(character_name):
+        return await _svc._deliver_game_postgame(
+            game_type,
+            session_id,
+            character_name,
+            archive,
+            options,
+            postgame_snapshot=postgame_snapshot,
+            source_state=source_state,
+            session_manager_getter=get_session_manager,
+            active_realtime_session_fn=_active_realtime_session,
+            deliver_realtime_fn=_deliver_postgame_to_realtime,
+            deliver_text_bubble_fn=_deliver_postgame_text_bubble,
+        )
 
 
 async def _finalize_game_route_state(
@@ -312,15 +314,16 @@ async def _finalize_game_route_state(
     close_debug_log: bool = True,
 ) -> dict:
     """Run the game route exit flow once via late-bound teardown hooks."""
-    return await _svc._finalize_game_route_state(
-        state,
-        reason=reason,
-        close_game_session=close_game_session,
-        close_debug_log=close_debug_log,
-        finalize_inner_fn=_finalize_game_route_state_inner,
-        close_and_remove_session_fn=_close_and_remove_session,
-        mark_debug_log_ended_fn=_mark_game_session_debug_log_ended,
-    )
+    with prompt_character(state.get("lanlan_name")):
+        return await _svc._finalize_game_route_state(
+            state,
+            reason=reason,
+            close_game_session=close_game_session,
+            close_debug_log=close_debug_log,
+            finalize_inner_fn=_finalize_game_route_state_inner,
+            close_and_remove_session_fn=_close_and_remove_session,
+            mark_debug_log_ended_fn=_mark_game_session_debug_log_ended,
+        )
 
 
 async def _finalize_game_route_state_inner(

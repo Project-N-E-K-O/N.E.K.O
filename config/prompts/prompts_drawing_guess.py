@@ -22,6 +22,7 @@ on the old generic name.
 
 from typing import Any
 
+from config.prompts._gender import gendered
 from config.prompts.prompts_sys import VISION_WATERMARK
 
 DRAWING_GUESS_WORD_DATA: tuple[tuple[str, str, dict[str, str]], ...] = (
@@ -429,11 +430,11 @@ def get_drawing_guess_fallback_line(locale: str, key: str) -> str:
             "chat_fallback": "여기서 보고 있어요. 그리면서 편하게 말해도 돼요.",
         },
         "ru": {
-            "ai_drawing_ready": "Я дорисовала и даже постаралась спрятать ответ. Ну, угадывай.",
+            "ai_drawing_ready": "Я ⟦дорисовала и даже постаралась|дорисовал и даже постарался⟧ спрятать ответ. Ну, угадывай.",
             "user_correct": "Ты меня раскусил. Ладно, теперь я внимательно смотрю на твой рисунок.",
             "user_wrong": "Пока не туда, но попытка была смелая. Хочешь крошечную подсказку?",
             "guess_timeout": "Время вышло, так что раскрываю ответ. Теперь посмотрим на твой рисунок.",
-            "ai_correct": "Подожди, кажется, я поймала ответ.",
+            "ai_correct": "Подожди, кажется, я ⟦поймала|поймал⟧ ответ.",
             "ai_wrong": "Этот вариант немного убежал в сторону. Дай я еще посмотрю.",
             "chat_fallback": "Я здесь и смотрю. Можешь рисовать и болтать со мной одновременно.",
         },
@@ -457,7 +458,7 @@ def get_drawing_guess_fallback_line(locale: str, key: str) -> str:
         },
     }
     locale_lines = lines.get(locale, lines["en"])
-    return locale_lines.get(key) or lines["en"].get(key) or ""
+    return gendered(locale_lines.get(key) or lines["en"].get(key) or "")
 
 
 def get_drawing_guess_summary_evaluation(normalized_locale: str, *, correct: bool) -> str:
