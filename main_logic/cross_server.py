@@ -42,6 +42,7 @@ from datetime import datetime
 import json
 import re
 import httpx2 as httpx
+from config.ws_events import WsEventType
 from utils.frontend_utils import replace_blank, is_only_punctuation
 from utils.internal_http_client import get_internal_http_client
 from utils.language_utils import is_supported_language_code
@@ -2105,8 +2106,10 @@ async def run_sync_connector(
             if message is not None:
                 try:
                     if message["type"] == "json":
-                        # Only treat assistant turn when it's a gemini_response
-                        if message["data"].get("type") == "gemini_response":
+                        # Only treat assistant turn when it's an assistant reply frame
+                        # (wire value still "gemini_response"; compare by member so the
+                        # planned switch to "assistant_response" carries over).
+                        if message["data"].get("type") == WsEventType.ASSISTANT_RESPONSE:
                             if is_mirror_assistant_message(message["data"]):
                                 logger.debug(
                                     "[%s] mirror assistant line skipped for ordinary memory: source=%s",

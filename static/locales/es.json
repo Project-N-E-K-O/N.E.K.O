@@ -790,7 +790,7 @@
         "IMAGE_BLOCKED": "Contenido de imagen bloqueado por el sistema de revisión. Pruebe con una imagen o contenido diferente.",
         "TURN_IMAGES_TRIMMED": "Demasiadas imágenes en este mensaje: algunas se redujeron u omitieron ({{original_count}} → {{final_count}} enviadas).",
         "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex requiere entrada de voz nativa. Desactiva el reconocimiento de voz independiente y vacía el campo de reconocimiento de voz, o cambia de modelo de voz.",
-        "LIVE_PLAINTEXT_CONNECTION": "GPT-Live usa ws:// sin cifrar. Tu clave de API y tu audio podrían quedar expuestos. Se recomienda usar wss://.",
+        "LIVE_PLAINTEXT_CONNECTION": "GPT-Live usa ws:// sin cifrar. Tu clave de API, tu audio y los resultados de tus consultas podrían quedar expuestos. Se recomienda usar wss://.",
         "SERVER_BUSY_THROTTLE": "Servidor ocupado, ajustando automáticamente la velocidad de envío...",
         "ASR_INGRESS_BACKPRESSURE": "El procesamiento de voz está ocupado. Vuelve a decirlo.",
         "ASR_MULTIMODAL_TURN_FAILED": "No se pudo enviar ese mensaje de voz junto con sus imágenes. Vuelve a decirlo, por favor.",

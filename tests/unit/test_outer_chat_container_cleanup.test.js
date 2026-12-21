@@ -1044,7 +1044,7 @@ test('runtime: app-proactive.js _showMemeBubbles uses React host only and never 
     appState: state,
     appConst: {},
     lanlan_config: { lanlan_name: 'Lan' },
-    realisticGeminiCurrentTurnId: 'turn-42',
+    assistantReplyCurrentTurnId: 'turn-42',
     reactChatWindowHost: null,
     document: doc,
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },

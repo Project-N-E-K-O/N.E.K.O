@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import time
 from uuid import uuid4
@@ -37,6 +38,7 @@ class LiveDelegation:
 class LiveResult:
     content: str = field(repr=False)
     announce: bool = False
+    valid: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)

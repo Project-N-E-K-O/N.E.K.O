@@ -628,7 +628,7 @@ class TurnMixin:
         if not text_clean:
             return False
         effective_turn_id = turn_id or self.current_speech_id
-        payload: dict[str, Any] = WsEventType.GEMINI_RESPONSE.frame(
+        payload: dict[str, Any] = WsEventType.ASSISTANT_RESPONSE.frame(
             text=text_clean,
             isNewMessage=False,
             turn_id=effective_turn_id,
@@ -1208,6 +1208,13 @@ class TurnMixin:
         else:
             # No turn end named it (a session end, a turn closed without one).
             serial, noted = getattr(self, "_user_turn_serial", 0), False
+        if getattr(self, "_live_plugin_proposal_serial", None) == serial:
+            acted = True
+            self._live_plugin_proposal_serial = None
+        if acted and getattr(getattr(self, "session", None), "supports_live_plugin_proposals", False) is True:
+            # A delayed classification must not re-offer an already handled
+            # action after this response's provisional marks have been reset.
+            self._last_live_action_serial = serial
         from main_logic.toolkit.turn_check import call_serial, counted_calls
 
         # Only this user turn's calls close with it: an overtaken reply ending
@@ -2879,7 +2886,7 @@ class TurnMixin:
             if request_id is _REQUEST_ID_UNSET
             else request_id
         )
-        message = WsEventType.GEMINI_RESPONSE.frame(
+        message = WsEventType.ASSISTANT_RESPONSE.frame(
             text=text_clean,
             isNewMessage=is_first_chunk,
             turn_id=effective_turn_id,
@@ -3234,7 +3241,7 @@ class TurnMixin:
         if (not raw or not raw.strip()) and not structured_blocks:
             return False
         effective_turn_id = turn_id or request_id or str(uuid4())
-        message = WsEventType.GEMINI_RESPONSE.frame(
+        message = WsEventType.ASSISTANT_RESPONSE.frame(
             text=raw,
             isNewMessage=True,
             turn_id=effective_turn_id,
