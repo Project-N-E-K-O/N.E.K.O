@@ -379,8 +379,9 @@ async def _pump(terminal: Terminal) -> None:
             return
         if window.pin(terminal.websocket) is not None:
             roster = _rosters.get(terminal.lanlan_name)
-            if not roster or not window.matches(terminal.websocket, terminal.lanlan_name, roster.manager()):
-                _expire(terminal)
+            manager = roster.manager() if roster else None
+            if not window.matches(terminal.websocket, terminal.lanlan_name, manager):
+                _expire(terminal, manager)
                 return
         try:
             await asyncio.wait_for(terminal.websocket.send_text(text), SEND_TIMEOUT_S)
@@ -724,18 +725,40 @@ def _remember_tid(roster: _Roster, tid: str) -> None:
     del roster.seen_tids[:-_SEEN_TIDS_MAX]
 
 
-def _expire(terminal: Terminal) -> None:
-    """Stop copies and grants synchronously, then let the page resolve its UID."""
-    depart(terminal)
+def _expire(terminal: Terminal, manager: Any) -> None:
+    """Detach now. An expelled page cannot reconnect to claim its old role."""
+    roster = _rosters.get(terminal.lanlan_name)
+    held_control = roster is not None and roster.holder is terminal
+    departure = depart(terminal, reserve_reconnect=False)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return  # Synchronous admission has no transport or sender.
     _spawn(_close_quietly(terminal.websocket, code=window.CHANGED))
+    if not held_control or manager is None or departure is None:
+        return
+
+    # Other fixed pages from this same batch may still await eviction. Keep
+    # the queue ahead of observers, and recheck the winner under _switch's lock.
+    readers = [t for t in roster.readers() if not _reload_stale(roster, t, manager)
+               and window.matches(t.websocket, roster.lanlan_name, manager)]
+    if readers:
+        queued = next((t for t in roster.waiting if t in readers), None)
+        if queued is not None:
+            _set_reservation(roster, "tid", queued.tid, strict=False)
+        departure.grant_to = queued or readers[0]
+        _spawn(finish_departure(departure, require_manager=True))
 
 
-def expire_mismatched_windows(name: str, manager: Any) -> None:
+def expire_mismatched_windows(name: str, manager: Any) -> bool:
+    """Return whether an admission may take a newly vacated controller slot."""
     roster = _rosters.get(name)
+    holder = roster.holder if roster else None
     if roster is not None:
         for terminal in roster.active():
             if not window.matches(terminal.websocket, name, manager):
-                _expire(terminal)
+                _expire(terminal, manager)
+    return holder is not None and holder.role == ROLE_GONE
 
 
 def admit(
@@ -753,7 +776,7 @@ def admit(
     Synchronous on purpose: the router calls it between its own synchronous
     ``session_id`` bookkeeping, so no other connection can interleave.
     """
-    expire_mismatched_windows(character_name, session_manager.get(character_name))
+    expired_holder = expire_mismatched_windows(character_name, session_manager.get(character_name))
     roster = _roster(character_name)
     roster.session_id_map = session_id_map
     roster.session_manager = session_manager
@@ -803,7 +826,8 @@ def admit(
         # a refresh of the other would look like that terminal reloading.
         new_tid = str(uuid.uuid4())
         terminal.tid = new_tid
-    elif holder is None and reservation is not None and reservation.matches(terminal):
+    elif holder is None and ((reservation is not None and reservation.matches(terminal))
+                             or (expired_holder and reservation is None)):
         terminal.role = ROLE_CONTROLLER
 
     roster.terminals.append(terminal)
@@ -894,7 +918,7 @@ class Departure:
     grant_to: Terminal | None = None
 
 
-def depart(terminal: Terminal | None) -> Departure | None:
+def depart(terminal: Terminal | None, *, reserve_reconnect: bool = True) -> Departure | None:
     """Remove a closing connection. Synchronous: call before any ``await``."""
     if terminal is None:
         return None
@@ -929,7 +953,11 @@ def depart(terminal: Terminal | None) -> Departure | None:
         roster.approved = False
         roster.take_now = False
         waiting = [t for t in roster.waiting if t.role == ROLE_READONLY]
-        if waiting:
+        if not reserve_reconnect:
+            _clear_opening(roster)
+            if roster.reservation is not None and roster.reservation.matches(terminal):
+                _cancel_reservation(roster)
+        elif waiting:
             departure.grant_to = waiting[0]
             # finish_departure hands control over once the router's cleanup is
             # done. Should that cleanup fail or be cancelled first, this
@@ -942,7 +970,7 @@ def depart(terminal: Terminal | None) -> Departure | None:
     return departure
 
 
-async def finish_departure(departure: Departure | None) -> None:
+async def finish_departure(departure: Departure | None, *, require_manager: bool = False) -> None:
     """Run after the router's own disconnect cleanup has finished."""
     if departure is None or departure.grant_to is None:
         return
@@ -950,7 +978,7 @@ async def finish_departure(departure: Departure | None) -> None:
     target = departure.grant_to
     if roster is None or roster.holder is not None or target.role != ROLE_READONLY:
         return
-    await _switch(roster, target, old=None)
+    await _switch(roster, target, old=None, require_manager=require_manager)
 
 
 def _remove_reader(roster: _Roster, terminal: Terminal) -> None:
@@ -1543,7 +1571,9 @@ async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_repl
     return "ok"
 
 
-async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bool:
+async def _switch(
+    roster: _Roster, new: Terminal, *, old: Terminal | None, require_manager: bool = False,
+) -> bool:
     """Move control to ``new``. The holder is switched before ``new`` is told.
 
     Every wait comes first (ending the old controller's voice session, taking
@@ -1561,7 +1591,7 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
     try:
         manager = roster.manager()
         if not window.matches(new.websocket, roster.lanlan_name, manager):
-            _expire(new)
+            _expire(new, manager)
             return False
         if old is not None and old.role == ROLE_CONTROLLER:
             # Busy since the final check was sent: refuse before ending the
@@ -1607,7 +1637,12 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
                 if roster.handover_gen != gen:
                     return False  # abandoned while waiting
                 if not window.matches(new.websocket, roster.lanlan_name, manager):
-                    _expire(new)
+                    _expire(new, manager)
+                    return False
+                if require_manager and manager is None:
+                    # The slot was removed while the UID replacement was waiting.
+                    if roster.reservation is not None and roster.reservation.matches(new):
+                        _cancel_reservation(roster)
                     return False
                 if _reload_stale(roster, new, manager):
                     # ``new`` is one of the pages about to reload; binding it

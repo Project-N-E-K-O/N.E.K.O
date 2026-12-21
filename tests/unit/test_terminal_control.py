@@ -1934,6 +1934,101 @@ async def test_copy_of_a_readonly_tab_gets_its_own_identity(monkeypatch) -> None
     await _close((a, a_task), (b, b_task), (copy, copy_task), (refreshed, refreshed_task))
 
 
+async def _fixed_controller(monkeypatch):
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    ids = _install(monkeypatch, manager)
+    controller = _LiveSocket("fixed", "fixed")
+    controller.query_params["character_uid"] = "a" * 32
+    task = _connect(controller)
+    await _until(lambda: manager.websocket is controller)
+    return manager, ids, controller, task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [True, False])
+async def test_expired_controller_hands_over_without_waiting_for_reconnect(monkeypatch, queued) -> None:
+    manager, ids, old, old_task = await _fixed_controller(monkeypatch)
+    stale = _LiveSocket("stale", "stale")
+    stale.query_params["character_uid"] = "a" * 32
+    first = _LiveSocket("first", "first")
+    last = _LiveSocket("last", "last")
+    pairs = [(old, old_task)]
+    try:
+        for socket in (stale, first, last):
+            pairs.append((socket, _connect(socket)))
+            await _until(lambda: socket.control("role"))
+        if queued:
+            _request(last)
+            await _until(lambda: old.control("check"))
+        manager.websocket = None
+        manager._window_registry_uid = "b" * 32
+        terminal_control.expire_mismatched_windows("Lan", manager)
+        await asyncio.wait_for(old_task, 2)
+        await _settle()
+        expected = last if queued else first
+        roster = terminal_control._rosters["Lan"]
+        assert old.close_code == stale.close_code == 4409
+        assert not stale.control("action_scope")
+        assert manager.websocket is expected and roster.holder.websocket is expected
+        assert ids["Lan"] == roster.holder.session_uuid and roster.reservation is None
+        assert [r["role"] for r in expected.control("role")] == ["readonly", "controller"]
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_reader", [False, True])
+async def test_seen_page_can_take_control_when_admission_expires_old_uid(monkeypatch, with_reader) -> None:
+    manager, ids, old, old_task = await _fixed_controller(monkeypatch)
+    previous = _LiveSocket("main", "first")
+    prior_task = _connect(previous)
+    await _until(lambda: previous.control("role"))
+    await _close((previous, prior_task))
+    pairs = [(old, old_task)]
+    try:
+        if with_reader:
+            other = _LiveSocket("other", "other")
+            pairs.append((other, _connect(other)))
+            await _until(lambda: other.control("role"))
+        manager._window_registry_uid = "b" * 32
+        new = _LiveSocket("main", "new")
+        pairs.append((new, _connect(new)))
+        await asyncio.wait_for(old_task, 2)
+        await _settle()
+        roster = terminal_control._rosters["Lan"]
+        assert old.close_code == 4409
+        assert manager.websocket is new and roster.holder.websocket is new
+        assert ids["Lan"] == roster.holder.session_uuid and roster.reservation is None
+        assert not new.control("role")
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+async def test_expired_controller_does_not_promote_a_page_awaiting_reload(monkeypatch) -> None:
+    manager, _ids, old, old_task = await _fixed_controller(monkeypatch)
+    stale = _LiveSocket("stale", "stale")
+    stale_task = _connect(stale)
+    try:
+        await _until(lambda: stale.control("role"))
+        await old.send_json({"type": "reload_page"})
+        await _until(lambda: any(m["type"] == "reload_page" for m in stale.frames()))
+        manager._reload_pending = True
+        manager.websocket = None
+        manager._window_registry_uid = "b" * 32
+        terminal_control.expire_mismatched_windows("Lan", manager)
+        await asyncio.wait_for(old_task, 2)
+        await _settle()
+        roster = terminal_control._rosters["Lan"]
+        assert roster.holder is None and roster.reservation is None
+        assert manager.websocket is None and manager._reload_pending
+        assert [r["role"] for r in stale.control("role")] == ["readonly"]
+    finally:
+        await _close((old, old_task), (stale, stale_task))
+
+
 @pytest.mark.asyncio
 async def test_expiring_fixed_reader_does_not_suppress_the_controllers_greeting(monkeypatch) -> None:
     from unittest.mock import AsyncMock
