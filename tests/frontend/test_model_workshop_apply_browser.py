@@ -89,8 +89,8 @@ def full_manager_app(owner, monkeypatch, tmp_path, request):
     async def apply(name, **kwargs):
         await main_server.init_one_catgirl(name, **kwargs)
         state = runtime_state['main']
-        assert get_reserved(state.module.lanlan_basic_config[name], 'avatar') == get_reserved(cfg.load_characters()['猫娘'][name], 'avatar')
-        assert state.facade.lanlan_basic_config is state.module.lanlan_basic_config
+        assert get_reserved(state.module.character_basic_config[name], 'avatar') == get_reserved(cfg.load_characters()['猫娘'][name], 'avatar')
+        assert state.facade.character_basic_config is state.module.character_basic_config
         original = state.initial[name]
         role = state.module.role_state[name]
         assert role.session_manager is original.manager

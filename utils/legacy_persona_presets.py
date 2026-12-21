@@ -372,7 +372,7 @@ def _resolve_lang_key(lang: str | None) -> str:
 def _build_persona_prompt(preset_id: str, lang: str | None = None) -> str:
     """Build a preset's complete system prompt in the given language.
 
-    Isomorphic to prompts_chara._build_lanlan_prompt:
+    Isomorphic to prompts_chara._build_character_prompt:
     - shared localized fragments (relationship / no_repetition / char_setting) come from _L10N
     - shared English sections (Format/WARNING/IMPORTANT/Visual Info seasoning) come from _PERSONA_SHARED_EN
     - the remaining localized sections come from _PERSONA_L10N[preset_id][lang]
@@ -404,7 +404,7 @@ def get_persona_prompt_guidance(preset_id: str, lang: str | None = None) -> str:
 
     Args:
         preset_id: id of one of the three built-in personas.
-        lang: explicit language; when None, uses the current global language (aligned with get_lanlan_prompt).
+        lang: explicit language; when None, uses the current global language (aligned with get_character_prompt).
 
     Returns:
         The complete prompt text; an empty string when preset_id is unrecognized.

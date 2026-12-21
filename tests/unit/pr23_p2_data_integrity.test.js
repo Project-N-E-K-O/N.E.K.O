@@ -1173,7 +1173,7 @@ test('PR3976 U8 + T12 + T13: rapid MMD model switch A -> B isolates session clea
     const mmdSelectedHistory = [];
     const idleStarted = [];
     const lightingCtx = vm.createContext({
-        getLanlanName: async () => 'CatA',
+        getCharacterName: async () => 'CatA',
         RequestHelper: {
             async fetchJson(url) {
                 if (url === '/api/characters') {

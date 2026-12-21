@@ -519,8 +519,10 @@ class EntryExecutor:
         with ExitStack() as scopes:
             scopes.enter_context(self._context._handler_scope(label))
             scopes.enter_context(self._context._run_scope(host_context.get("run_id")))
+            # ``_ctx["lanlan_name"]`` is a legacy name for the character name. Plugins
+            # read it, so the key stays.
             scopes.enter_context(
-                self._context._lanlan_scope(host_context.get("lanlan_name"))
+                self._context._character_scope(host_context.get("lanlan_name"))
             )
             task = asyncio.create_task(method(**call_args))
 

@@ -367,7 +367,7 @@ def _wire_research_opener(application, host, monkeypatch, session):
 
     manager = _make_mgr(session=session)
     manager.lanlan_name = "A"
-    manager.lanlan_basic_config = host.manager.lanlan_basic_config
+    manager.character_basic_config = host.manager.character_basic_config
     manager.agent_flags = host.manager.agent_flags
     application[0]["A"] = manager
     manager.topic_hook_delivery_allowed = lambda: True
@@ -375,7 +375,7 @@ def _wire_research_opener(application, host, monkeypatch, session):
     manager.send_cancel_topic_hint = AsyncMock()
     receipt = asyncio.get_running_loop().create_future()
 
-    async def send(*, lanlan_name, material, lang):
+    async def send(*, character_name, material, lang):
         callback = build_topic_hook_callback(material, lang=lang)
         callback[DELIVERY_ACK_FUTURE_KEY] = receipt
         return await manager._deliver_agent_callbacks_text([callback])

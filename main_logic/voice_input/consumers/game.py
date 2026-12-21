@@ -24,7 +24,7 @@ from utils.game_route_state import (
 
 
 def _pinnable_external_route(
-    lanlan_name: str,
+    character_name: str,
 ) -> tuple[ExternalRouteKind, str | None] | None:
     """Registry identity of the active non-game route that takes voice turns.
 
@@ -32,7 +32,7 @@ def _pinnable_external_route(
     match itself (no usable instance id) is not pinnable, so a turn is never
     delivered to an instance the registry's own re-checks could not tell apart.
     """
-    identity = external_route_identity(lanlan_name)
+    identity = external_route_identity(character_name)
     if identity is None:
         return None
     route = identity[0]
@@ -69,24 +69,24 @@ class GameVoiceInputConsumer:
     def is_available(self) -> bool:
         # Same conditions prepare_turn will accept: a pinnable game identity,
         # or an active non-game kind that takes voice transcripts per instance.
-        lanlan_name = self.lanlan_name()
-        if not is_external_route_active(lanlan_name):
+        character_name = self.lanlan_name()
+        if not is_external_route_active(character_name):
             return False
-        if get_active_game_route_identity(lanlan_name) is not None:
+        if get_active_game_route_identity(character_name) is not None:
             return True
-        return _pinnable_external_route(lanlan_name) is not None
+        return _pinnable_external_route(character_name) is not None
 
     async def prepare_turn(self, token: VoiceTurnToken) -> bool:
         if token in self._prepared_routes or token in self._prepared_external_kinds:
             return False
-        lanlan_name = self.lanlan_name()
-        identity = get_active_game_route_identity(lanlan_name)
+        character_name = self.lanlan_name()
+        identity = get_active_game_route_identity(character_name)
         if identity is not None:
             if len(identity) == 2:
                 identity = (identity[0], identity[1], "")
             self._prepared_routes[token] = identity
             return True
-        pinned = _pinnable_external_route(lanlan_name)
+        pinned = _pinnable_external_route(character_name)
         if pinned is None:
             return False
         self._prepared_external_kinds[token] = pinned
@@ -100,11 +100,11 @@ class GameVoiceInputConsumer:
         request_id = f"asr-{token.ingress.session_epoch}-{token.turn_id}"
         pinned = self._prepared_external_kinds.pop(token, None)
         if pinned is not None:
-            lanlan_name = self.lanlan_name()
-            if not same_external_route_owner(pinned, external_route_identity(lanlan_name)):
+            character_name = self.lanlan_name()
+            if not same_external_route_owner(pinned, external_route_identity(character_name)):
                 raise RuntimeError("GAME_VOICE_TRANSCRIPT_NOT_ROUTED")
             routed = await route_external_voice_transcript(
-                lanlan_name,
+                character_name,
                 event.text,
                 request_id=request_id,
                 route_instance=pinned[1],

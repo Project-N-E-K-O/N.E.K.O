@@ -33,7 +33,7 @@ def chat(monkeypatch, tmp_path):
     manager = _make_callback_media_manager(session)
     profile = {}
     assign_new_character_uid(profile)
-    manager.lanlan_basic_config = {manager.lanlan_name: profile}
+    manager.character_basic_config = {manager.lanlan_name: profile}
     manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
     manager._start_turn_context = Mock(return_value=None)
     manager._collect_turn_context = AsyncMock(return_value=None)

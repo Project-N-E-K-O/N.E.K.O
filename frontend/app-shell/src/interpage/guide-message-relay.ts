@@ -410,7 +410,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                     case 'motion_lifecycle': {
                         const motionDetail = event.data.detail && typeof event.data.detail === 'object'
                             ? event.data.detail : {};
-                        const motionCurrentName = rt.getCurrentLanlanName();
+                        const motionCurrentName = rt.getCurrentCharacterName();
                         if (
                             motionDetail.lanlan_name
                             && (!motionCurrentName || motionDetail.lanlan_name !== motionCurrentName)
@@ -491,7 +491,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                         break;
                     }
                     case 'idle_activity': {
-                        const idleCurrentName = rt.getCurrentLanlanName();
+                        const idleCurrentName = rt.getCurrentCharacterName();
                         if (event.data.lanlan_name && (!idleCurrentName || event.data.lanlan_name !== idleCurrentName)) break;
                         dispatchCrossWindowIdleActivity({
                             source: event.data.source || 'interaction',
@@ -502,49 +502,49 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                         break;
                     }
                     case 'idle_return_ball_state': {
-                        const idleReturnCurrentName = rt.getCurrentLanlanName();
+                        const idleReturnCurrentName = rt.getCurrentCharacterName();
                         if (event.data.lanlan_name && (!idleReturnCurrentName || event.data.lanlan_name !== idleReturnCurrentName)) break;
                         dispatchIdleReturnBallState(event.data);
                         break;
                     }
                     case 'idle_chat_minimized_state': {
-                        const idleChatCurrentName = rt.getCurrentLanlanName();
+                        const idleChatCurrentName = rt.getCurrentCharacterName();
                         if (event.data.lanlan_name && (!idleChatCurrentName || event.data.lanlan_name !== idleChatCurrentName)) break;
                         dispatchIdleChatMinimizedState(event.data);
                         break;
                     }
                     case 'idle_chat_compact_surface_state': {
-                        const compactSurfaceCurrentName = rt.getCurrentLanlanName();
+                        const compactSurfaceCurrentName = rt.getCurrentCharacterName();
                         if (event.data.lanlan_name && (!compactSurfaceCurrentName || event.data.lanlan_name !== compactSurfaceCurrentName)) break;
                         dispatchIdleChatCompactSurfaceState(event.data);
                         break;
                     }
                     case 'idle_cat1_compact_mirror_state': {
-                        const cat1MirrorCurrentName = rt.getCurrentLanlanName();
+                        const cat1MirrorCurrentName = rt.getCurrentCharacterName();
                         if (event.data.lanlan_name && (!cat1MirrorCurrentName || event.data.lanlan_name !== cat1MirrorCurrentName)) break;
                         dispatchIdleCat1CompactMirrorState(event.data);
                         break;
                     }
                     case 'idle_cat1_play_yarn_visibility': {
-                        const cat1PlayYarnCurrentName = rt.getCurrentLanlanName();
+                        const cat1PlayYarnCurrentName = rt.getCurrentCharacterName();
                         if (event.data.lanlan_name && (!cat1PlayYarnCurrentName || event.data.lanlan_name !== cat1PlayYarnCurrentName)) break;
                         dispatchIdleCat1PlayYarnVisibility(event.data);
                         break;
                     }
                     case 'idle_cat1_playground_yarn_request': {
-                        const cat1PlaygroundYarnCurrentName = rt.getCurrentLanlanName();
+                        const cat1PlaygroundYarnCurrentName = rt.getCurrentCharacterName();
                         if (event.data.lanlan_name && (!cat1PlaygroundYarnCurrentName || event.data.lanlan_name !== cat1PlaygroundYarnCurrentName)) break;
                         dispatchIdleCat1PlaygroundYarnRequest(event.data);
                         break;
                     }
                     case 'idle_cat1_playground_yarn_activate': {
-                        const cat1PlaygroundYarnActivateCurrentName = rt.getCurrentLanlanName();
+                        const cat1PlaygroundYarnActivateCurrentName = rt.getCurrentCharacterName();
                         if (event.data.lanlan_name && (!cat1PlaygroundYarnActivateCurrentName || event.data.lanlan_name !== cat1PlaygroundYarnActivateCurrentName)) break;
                         dispatchIdleCat1PlaygroundYarnActivate(event.data);
                         break;
                     }
                     case 'idle_chat_pair_move_bounds': {
-                        const pairMoveChatCurrentName = rt.getCurrentLanlanName();
+                        const pairMoveChatCurrentName = rt.getCurrentCharacterName();
                         if (event.data.lanlan_name && (!pairMoveChatCurrentName || event.data.lanlan_name !== pairMoveChatCurrentName)) break;
                         dispatchIdleChatPairMoveBounds(event.data);
                         break;
@@ -774,8 +774,8 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                     }
                     case 'request_avatar_capture': {
                         if (isStandaloneChatPage()) break;
-                        const captureLanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                        if (event.data.lanlan_name && (!captureLanlanName || event.data.lanlan_name !== captureLanlanName)) break;
+                        const captureCharacterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                        if (event.data.lanlan_name && (!captureCharacterName || event.data.lanlan_name !== captureCharacterName)) break;
                         const captureRequestId = event.data.requestId || '';
                         const captureMode = event.data.captureMode || 'avatar';
                         const includeSource = !!event.data.includeSourceDataUrl;
@@ -2467,7 +2467,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             action: 'idle_activity',
             source: source || 'interaction',
             kind: kind === 'conversation' ? 'conversation' : 'interaction',
-            lanlan_name: rt.getCurrentLanlanName(),
+            lanlan_name: rt.getCurrentCharacterName(),
             timestamp: now
         };
 

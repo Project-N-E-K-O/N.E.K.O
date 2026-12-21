@@ -37,7 +37,7 @@ def _log_game_debug_material(
     *,
     game_type: str = "",
     session_id: str = "",
-    lanlan_name: str = "",
+    character_name: str = "",
     source: str = "",
     log: Any = None,
 ) -> None:
@@ -57,7 +57,7 @@ def _log_game_debug_material(
         label,
         game_type or "-",
         session_id or "-",
-        lanlan_name or "-",
+        character_name or "-",
         source or "-",
         len(text),
     )
@@ -75,7 +75,7 @@ def _log_game_debug_material(
             truncated = f" truncated=+{omitted}"
         print(
             f"🎮 调试材料[{label}]: game={game_type or '-'} session={session_id or '-'} "
-            f"lanlan={lanlan_name or '-'} source={source or '-'} chars={len(text)}{truncated}\n{body}"
+            f"lanlan={character_name or '-'} source={source or '-'} chars={len(text)}{truncated}\n{body}"
         )
 
 

@@ -2277,7 +2277,7 @@ test('zero-polling waitForAssistantTurnEnd resolves immediately on all 4 in-flig
     windowObj._lastSubmittedRequestId = 'req-char-switch';
     let res2a = null;
     const p2a = harness.waitForAssistantTurnEnd(15000).then((r) => { res2a = r; });
-    harness.triggerSendGuards('req-char-switch', { expectedLanlanName: 'OtherCatgirl' }, false, false);
+    harness.triggerSendGuards('req-char-switch', { expectedCharacterName: 'OtherCatgirl' }, false, false);
     await flush();
     assert.equal(res2a, 'not_in_flight_event', 'forgetRefusedSubmission must resolve immediately');
     await p2a;

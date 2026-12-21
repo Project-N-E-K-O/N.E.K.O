@@ -21,7 +21,7 @@ def _owner(monkeypatch, manager=None):
         manager = SimpleNamespace(lanlan_name="test")
     profile = {}
     assign_new_character_uid(profile)
-    manager.lanlan_basic_config = {manager.lanlan_name: profile}
+    manager.character_basic_config = {manager.lanlan_name: profile}
     owner = runtime.get_runtime(manager)
     assert owner is not None
     return owner

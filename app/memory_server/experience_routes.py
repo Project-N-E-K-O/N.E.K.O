@@ -50,7 +50,7 @@ from utils.cloudsave_runtime import MaintenanceModeError
 from utils.llm_client import message_metadata
 
 from . import runtime
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .runtime import app
 
@@ -108,7 +108,7 @@ def _iso_or_none(value: object) -> str | None:
 async def upsert_experience(request: Request, lanlan_name: str, req: ExperienceUpsertRequest):
     """Write the card of one game, watch-together, or channel-digest event; the same key updates the same card."""
     _refuse_browsers(request)
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     is_channel_req = req.kind == "channel" or req.source == "channel_digest" or req.key.startswith("channel:")
     if is_channel_req and not (
         req.kind == "channel" and req.source == "channel_digest" and req.key.startswith("channel:")
@@ -150,7 +150,7 @@ def theater_experience_key(story_id: str, session_id: str) -> str:
     return f"theater:{story_id}:{session_id}"
 
 
-async def record_theater_experience(lanlan_name: str, capsule, language: str | None) -> None:
+async def record_theater_experience(character_name: str, capsule, language: str | None) -> None:
     """Write the card of a theater episode whose capsule was just stored.
 
     Called by ``/cache`` under the settle lock, after the capsule and its
@@ -160,12 +160,12 @@ async def record_theater_experience(lanlan_name: str, capsule, language: str | N
     failure costs the card, never the capsule.
     """
     try:
-        await _write_theater_card(lanlan_name, capsule, language)
+        await _write_theater_card(character_name, capsule, language)
     except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[Experiences] {lanlan_name}: theater card not written: {type(exc).__name__}")
+        logger.warning(f"[Experiences] {character_name}: theater card not written: {type(exc).__name__}")
 
 
-async def _write_theater_card(lanlan_name: str, capsule, language: str | None, *, replace_window: bool = False) -> None:
+async def _write_theater_card(character_name: str, capsule, language: str | None, *, replace_window: bool = False) -> None:
     """Write the card a theater capsule stands for; raises when the write fails."""
     store = _store()
     if store is None or not is_theater_episode_summary(capsule):
@@ -182,7 +182,7 @@ async def _write_theater_card(lanlan_name: str, capsule, language: str | None, *
     completed = str(metadata.get("episode_status") or "") == "completed"
     performed_at = _iso_or_none(metadata.get("performed_at"))
     await store.aupsert_keyed(
-        lanlan_name, theater_experience_key(story_id, session_id),
+        character_name, theater_experience_key(story_id, session_id),
         kind="theater", source="theater", title=title,
         status="completed" if completed else "ongoing",
         summary=summary,
@@ -193,7 +193,7 @@ async def _write_theater_card(lanlan_name: str, capsule, language: str | None, *
 
 
 async def sync_theater_experience_after_retract(
-    lanlan_name: str, story_id: str, session_id: str, remaining: list, language: str | None,
+    character_name: str, story_id: str, session_id: str, remaining: list, language: str | None,
 ) -> None:
     """Bring a session's card in line with recent memory after an archive was declined.
 
@@ -213,17 +213,17 @@ async def sync_theater_experience_after_retract(
         and theater_memory_episode_key(message) == (story_id, session_id)
     ]
     if surviving:
-        await _write_theater_card(lanlan_name, surviving[-1], language, replace_window=True)
+        await _write_theater_card(character_name, surviving[-1], language, replace_window=True)
         return
-    await store.aremove(lanlan_name, keys=[theater_experience_key(story_id, session_id)])
+    await store.aremove(character_name, keys=[theater_experience_key(story_id, session_id)])
 
 
-async def remove_theater_story_experiences(lanlan_name: str, story_id: str) -> int:
+async def remove_theater_story_experiences(character_name: str, story_id: str) -> int:
     """Erase every card of a forgotten story; raises when that could not be done."""
     store = _store()
     if store is None:
         return 0
-    return await store.aremove(lanlan_name, key_prefixes=[f"theater:{story_id}:"])
+    return await store.aremove(character_name, key_prefixes=[f"theater:{story_id}:"])
 
 
 # ── visits ─────────────────────────────────────────────────────────────
@@ -234,7 +234,7 @@ def visit_experience_key(visit_id: str) -> str:
 
 
 async def record_visit_experience(
-    lanlan_name: str, diary_key: str, diary_text: str, forget_keys, language: str | None,
+    character_name: str, diary_key: str, diary_text: str, forget_keys, language: str | None,
 ) -> None:
     """Write the card of a visit whose diary was just stored for the first time.
 
@@ -254,22 +254,22 @@ async def record_visit_experience(
         return
     keys = [key for key in (forget_keys or ()) if isinstance(key, str) and 0 < len(key) <= 300][:8]
     if not keys:
-        logger.info(f"[Experiences] {lanlan_name}: visit card skipped, the diary names no one to forget it with")
+        logger.info(f"[Experiences] {character_name}: visit card skipped, the diary names no one to forget it with")
         return
     try:
         outcome, _ = await store.aupsert_keyed(
-            lanlan_name, visit_experience_key(visit_id),
+            character_name, visit_experience_key(visit_id),
             kind="visit", source="visit",
             title=get_experience_wording(EXPERIENCE_VISIT_TITLE, language),
             status="completed", summary=text, forget_keys=keys,
         )
         if outcome == "fenced":
-            logger.info(f"[Experiences] {lanlan_name}: visit card skipped, its partner was just forgotten")
+            logger.info(f"[Experiences] {character_name}: visit card skipped, its partner was just forgotten")
     except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[Experiences] {lanlan_name}: visit card not written: {type(exc).__name__}")
+        logger.warning(f"[Experiences] {character_name}: visit card not written: {type(exc).__name__}")
 
 
-async def forget_subject_experiences(lanlan_name: str, subjects) -> int:
+async def forget_subject_experiences(character_name: str, subjects) -> int:
     """Erase the cards tagged with any of the forgotten ``subjects``.
 
     Called inside the scoped-forget transaction. Both visit cards
@@ -299,4 +299,4 @@ async def forget_subject_experiences(lanlan_name: str, subjects) -> int:
     keys = sorted(keys_set)
     if not keys:
         return 0
-    return await store.aremove(lanlan_name, forget_keys=keys)
+    return await store.aremove(character_name, forget_keys=keys)

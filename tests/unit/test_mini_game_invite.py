@@ -109,25 +109,25 @@ def _force_invite_enabled_default(monkeypatch):
 def _stub_persistent_counter(monkeypatch):
     """Unit tests do not initialize shared_state.config_manager, so real _proactive_chat_totals_path
     raises RuntimeError. Replace load/increment/mark-ever-delivered with in-memory
-    versions; assertions can directly set/read sr_history._proactive_chat_totals[lanlan]
+    versions; assertions can directly set/read sr_history._proactive_chat_totals[character]
     and sr_history._invite_ever_delivered[lanlan]."""  # noqa: DOCSTRING_CJK
     async def _noop_load():
         sr_history._proactive_chat_totals_loaded = True
         return True
 
-    async def _bump_only(lanlan_name: str) -> int:
-        n = sr_history._proactive_chat_totals.get(lanlan_name, 0) + 1
-        sr_history._proactive_chat_totals[lanlan_name] = n
+    async def _bump_only(character_name: str) -> int:
+        n = sr_history._proactive_chat_totals.get(character_name, 0) + 1
+        sr_history._proactive_chat_totals[character_name] = n
         return n
 
-    async def _mark_only(lanlan_name: str) -> None:
-        sr_history._invite_ever_delivered[lanlan_name] = True
+    async def _mark_only(character_name: str) -> None:
+        sr_history._invite_ever_delivered[character_name] = True
 
-    async def _record_delivery_only(lanlan_name: str) -> int:
+    async def _record_delivery_only(character_name: str) -> int:
         # Simulate atomic persistence: counter increment plus ever_delivered in one state update.
-        n = sr_history._proactive_chat_totals.get(lanlan_name, 0) + 1
-        sr_history._proactive_chat_totals[lanlan_name] = n
-        sr_history._invite_ever_delivered[lanlan_name] = True
+        n = sr_history._proactive_chat_totals.get(character_name, 0) + 1
+        sr_history._proactive_chat_totals[character_name] = n
+        sr_history._invite_ever_delivered[character_name] = True
         return n
 
     # After package splitting, proactive_history owns persistence; mini_game_invite retains
@@ -427,7 +427,7 @@ def test_count_increments_after_responded():
 async def test_maybe_deliver_returns_none_when_disabled(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_ENABLED', False)
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -438,7 +438,7 @@ async def test_maybe_deliver_returns_none_when_disabled(monkeypatch):
 async def test_maybe_deliver_returns_none_when_snapshot_none():
     """Privacy mode/unavailable trackers conservatively suppress invites, lacking work-state knowledge."""
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=None,
         invite_lang='zh', master_name=MASTER,
     )
@@ -450,7 +450,7 @@ async def test_maybe_deliver_returns_none_when_restricted_screen_only(monkeypatc
     """Focused work/noncasual gaming suppresses invitations."""
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(
             state='focused_work', propensity='restricted_screen_only',
         ),
@@ -464,7 +464,7 @@ async def test_maybe_deliver_returns_none_when_away(monkeypatch):
     """User away: nobody can answer invitations."""
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(state='away', propensity='open'),
         invite_lang='zh', master_name=MASTER,
     )
@@ -482,7 +482,7 @@ async def test_maybe_deliver_returns_none_when_unfinished_thread_pending(monkeyp
         follow_up_count=0, max_follow_ups=2,
     )
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(unfinished_thread=fake_thread),
         invite_lang='zh', master_name=MASTER,
     )
@@ -495,7 +495,7 @@ async def test_maybe_deliver_returns_none_when_in_cooldown(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     sr._mini_game_invite_record_delivered(LANLAN, "test-session-id")
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -507,7 +507,7 @@ async def test_maybe_deliver_returns_none_when_dice_misses(monkeypatch):
     """Failed probability rolls produce no delivery."""
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 0.0)
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -521,7 +521,7 @@ async def test_maybe_deliver_returns_none_when_user_toggle_disabled(monkeypatch)
     and guaranteed dice, the core independent-source-toggle contract."""
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
         user_toggle_enabled=False,
@@ -536,7 +536,7 @@ async def test_maybe_deliver_user_toggle_default_true_keeps_bc(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_AVAILABLE_GAMES', ('soccer',))
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(sid='sid-bc'),
+        character_name=LANLAN, mgr=_make_mgr(sid='sid-bc'),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
         # Intentionally omit user_toggle_enabled to test its default.
@@ -558,7 +558,7 @@ async def test_force_game_type_overrides_snapshot_and_cooldown_gates(monkeypatch
     sr._mini_game_invite_record_delivered(LANLAN, "stale-session")
     mgr = _make_mgr(sid='sid-forced')
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=mgr,
+        character_name=LANLAN, mgr=mgr,
         activity_snapshot=None,
         invite_lang='zh', master_name=MASTER,
         user_toggle_enabled=True,
@@ -577,7 +577,7 @@ async def test_force_game_type_respects_user_toggle(monkeypatch):
     equal in priority to the global kill switch."""
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_FORCE_GAME_TYPE', 'soccer')
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=None,
         invite_lang='zh', master_name=MASTER,
         user_toggle_enabled=False,
@@ -591,7 +591,7 @@ async def test_force_game_type_invalid_value_warns_and_skips(monkeypatch):
     never raising and breaking proactive pipelines on configuration issues."""
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_FORCE_GAME_TYPE', 'definitely_not_a_game')
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
         user_toggle_enabled=True,
@@ -606,7 +606,7 @@ async def test_force_game_type_still_respects_global_kill_switch(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_ENABLED', False)
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_FORCE_GAME_TYPE', 'soccer')
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
         user_toggle_enabled=True,
@@ -622,7 +622,7 @@ async def test_maybe_deliver_chat_when_eligible(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_AVAILABLE_GAMES', ('soccer',))
     mgr = _make_mgr(sid='sid-eligible')
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=mgr,
+        character_name=LANLAN, mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -672,7 +672,7 @@ async def test_maybe_deliver_aborts_when_user_engages_during_phase2_transition(
     mgr.state.fire.side_effect = _fire_after_engagement
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN,
+        character_name=LANLAN,
         mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh',
@@ -694,7 +694,7 @@ async def test_maybe_deliver_pass_when_prepare_refuses(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_AVAILABLE_GAMES', ('soccer',))
     mgr = _make_mgr(prepare_ok=False)
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=mgr,
+        character_name=LANLAN, mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -714,7 +714,7 @@ async def test_maybe_deliver_pass_when_user_takes_over_before_finish(monkeypatch
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_AVAILABLE_GAMES', ('soccer',))
     mgr = _make_mgr(finish_ok=False)
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=mgr,
+        character_name=LANLAN, mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -739,7 +739,7 @@ async def test_maybe_deliver_pass_when_engagement_rejects_tts(monkeypatch):
 
     mgr.feed_tts_chunk.side_effect = reject_after_user_engagement
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN,
+        character_name=LANLAN,
         mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh',
@@ -761,7 +761,7 @@ async def test_maybe_deliver_commits_text_when_local_tts_enqueue_fails(monkeypat
     mgr = _make_mgr(feed_ok=False, sid='sid-tts-failure')
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN,
+        character_name=LANLAN,
         mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh',
@@ -788,7 +788,7 @@ async def test_maybe_deliver_does_not_clear_new_avatar_turn(monkeypatch):
 
     mgr.finish_proactive_delivery.side_effect = finish_after_avatar_response
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN,
+        character_name=LANLAN,
         mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh',
@@ -808,7 +808,7 @@ async def test_maybe_deliver_uses_localized_template(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_AVAILABLE_GAMES', ('soccer',))
     mgr = _make_mgr()
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=mgr,
+        character_name=LANLAN, mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='en', master_name='Alice',
     )
@@ -881,7 +881,7 @@ async def test_invite_e2e_renders_in_recent_chats(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_AVAILABLE_GAMES', ('soccer',))
     mgr = _make_mgr()
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=mgr,
+        character_name=LANLAN, mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -905,7 +905,7 @@ async def test_force_first_triggers_when_new_user_at_threshold(monkeypatch):
     sr_history._proactive_chat_totals[LANLAN] = 3  # Three successful ordinary proactive deliveries already occurred.
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -923,7 +923,7 @@ async def test_force_first_skipped_when_total_below_threshold(monkeypatch):
     sr_history._proactive_chat_totals[LANLAN] = 2  # One remaining.
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -941,7 +941,7 @@ async def test_force_first_skipped_when_ever_delivered_persistent_flag_set(monke
     sr_history._proactive_chat_totals[LANLAN] = 99
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -962,7 +962,7 @@ async def test_force_first_skipped_after_simulated_restart(monkeypatch):
     sr_history._invite_ever_delivered[LANLAN] = True  # Already delivered before restart.
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -982,7 +982,7 @@ async def test_invite_marks_ever_delivered_persistent(monkeypatch):
     assert not sr._was_invite_ever_delivered(LANLAN)
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -1006,21 +1006,21 @@ async def test_invite_delivery_uses_atomic_persistence_helper(monkeypatch):
     mark_calls: list[str] = []
     record_calls: list[str] = []
 
-    async def _counting_increment(lanlan_name: str) -> int:
-        increment_calls.append(lanlan_name)
-        n = sr_history._proactive_chat_totals.get(lanlan_name, 0) + 1
-        sr_history._proactive_chat_totals[lanlan_name] = n
+    async def _counting_increment(character_name: str) -> int:
+        increment_calls.append(character_name)
+        n = sr_history._proactive_chat_totals.get(character_name, 0) + 1
+        sr_history._proactive_chat_totals[character_name] = n
         return n
 
-    async def _counting_mark(lanlan_name: str) -> None:
-        mark_calls.append(lanlan_name)
-        sr_history._invite_ever_delivered[lanlan_name] = True
+    async def _counting_mark(character_name: str) -> None:
+        mark_calls.append(character_name)
+        sr_history._invite_ever_delivered[character_name] = True
 
-    async def _counting_record(lanlan_name: str) -> int:
-        record_calls.append(lanlan_name)
-        n = sr_history._proactive_chat_totals.get(lanlan_name, 0) + 1
-        sr_history._proactive_chat_totals[lanlan_name] = n
-        sr_history._invite_ever_delivered[lanlan_name] = True
+    async def _counting_record(character_name: str) -> int:
+        record_calls.append(character_name)
+        n = sr_history._proactive_chat_totals.get(character_name, 0) + 1
+        sr_history._proactive_chat_totals[character_name] = n
+        sr_history._invite_ever_delivered[character_name] = True
         return n
 
     monkeypatch.setattr(sr_history, '_increment_proactive_chat_total', _counting_increment)
@@ -1028,7 +1028,7 @@ async def test_invite_delivery_uses_atomic_persistence_helper(monkeypatch):
     monkeypatch.setattr(sr, '_record_invite_delivery_persistent', _counting_record)
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -1060,7 +1060,7 @@ async def test_force_first_still_respects_unfinished_thread(monkeypatch):
         follow_up_count=0, max_follow_ups=2,
     )
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(unfinished_thread=fake_thread),
         invite_lang='zh', master_name=MASTER,
     )
@@ -1075,7 +1075,7 @@ async def test_force_first_still_respects_restricted_screen_only(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_NEW_USER_FORCE_AT', 4)
     sr_history._proactive_chat_totals[LANLAN] = 3
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(
             state='focused_work', propensity='restricted_screen_only',
         ),
@@ -1096,7 +1096,7 @@ async def test_invite_outcome_includes_game_type(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_AVAILABLE_GAMES', ('soccer',))
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -1113,7 +1113,7 @@ async def test_invite_skipped_when_no_game_available(monkeypatch):
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_AVAILABLE_GAMES', ('nonexistent_game',))
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -1143,7 +1143,7 @@ async def test_declined_soccer_invite_still_allows_badminton_invite(monkeypatch)
     state['last_game_type'] = 'soccer'
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(),
+        character_name=LANLAN, mgr=_make_mgr(),
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -1261,10 +1261,10 @@ def test_apply_choice_accept_fallback_reports_launched_game_type(monkeypatch):
     state['pending_session_id'] = 'sess-fallback'
     state['last_game_type'] = 'badminton'
 
-    def _fake_launch_url(game_type: str, lanlan_name: str, session_id: str) -> str | None:
+    def _fake_launch_url(game_type: str, character_name: str, session_id: str) -> str | None:
         if game_type == 'badminton':
             return None
-        return f'/soccer_demo?lanlan_name={lanlan_name}&session_id={session_id}'
+        return f'/soccer_demo?lanlan_name={character_name}&session_id={session_id}'
 
     monkeypatch.setattr(sr, '_mini_game_launch_url', _fake_launch_url)
 
@@ -1659,7 +1659,7 @@ async def test_invite_short_circuit_returns_options_for_router(monkeypatch):
     mgr.websocket.client_state = fake_state
 
     short_circuit = await sr._run_mini_game_invite_short_circuit(
-        lanlan_name=LANLAN, mgr=mgr,
+        character_name=LANLAN, mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
     )
@@ -1690,7 +1690,7 @@ async def test_direct_invite_delivery_preserves_options_websocket_compat(monkeyp
     mgr.websocket.client_state = fake_state
 
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN,
+        character_name=LANLAN,
         mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh',
@@ -1815,7 +1815,7 @@ async def test_short_circuit_invite_respects_round_ownership(monkeypatch, retire
     mgr.state = state_machine
 
     out = await sr._run_mini_game_invite_short_circuit(
-        lanlan_name=LANLAN,
+        character_name=LANLAN,
         mgr=mgr,
         activity_snapshot=_make_snapshot(),
         invite_lang='zh',
@@ -1869,7 +1869,7 @@ async def test_theater_invite_reuses_response_and_cooldown(monkeypatch, choice, 
 
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(), activity_snapshot=_make_snapshot(),
+        character_name=LANLAN, mgr=_make_mgr(), activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
         user_toggle_enabled=False, theater_toggle_enabled=True,
     )
@@ -1896,7 +1896,7 @@ async def test_forced_theater_invite_respects_own_toggle(monkeypatch, enabled):
     monkeypatch.setattr(invites, "_select_theater_story", AsyncMock(return_value={"id": 42, "revision": 3, "file_sha256": "a" * 64}))
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_FORCE_GAME_TYPE', 'theater')
     out = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(), activity_snapshot=None,
+        character_name=LANLAN, mgr=_make_mgr(), activity_snapshot=None,
         invite_lang='en', master_name=MASTER,
         user_toggle_enabled=not enabled, theater_toggle_enabled=enabled,
     )
@@ -1972,7 +1972,7 @@ async def test_theater_invitation_prefers_the_character_line_and_freezes_same_ma
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     mgr = _make_mgr()
     result = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=mgr, activity_snapshot=_make_snapshot(),
+        character_name=LANLAN, mgr=mgr, activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER, user_toggle_enabled=False, theater_toggle_enabled=True)
     assert result is not None
     text = mgr.feed_tts_chunk.call_args.args[0]
@@ -2195,7 +2195,7 @@ async def test_default_ordinary_proactive_never_invites_five_minigames_or_forces
     # Even with user_toggle_enabled=True and probability=1.0, theater=False yields nothing.
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     out_no_theater = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(), activity_snapshot=_make_snapshot(),
+        character_name=LANLAN, mgr=_make_mgr(), activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
         user_toggle_enabled=True, theater_toggle_enabled=False,
     )
@@ -2205,7 +2205,7 @@ async def test_default_ordinary_proactive_never_invites_five_minigames_or_forces
     # even a new user with high proactive_chat_totals does not get forced into theater.
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 0.0)
     out_zero_prob = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(), activity_snapshot=_make_snapshot(),
+        character_name=LANLAN, mgr=_make_mgr(), activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
         user_toggle_enabled=True, theater_toggle_enabled=True,
     )
@@ -2214,7 +2214,7 @@ async def test_default_ordinary_proactive_never_invites_five_minigames_or_forces
     # When probability hits and theater is enabled, ordinary proactive only invites theater.
     monkeypatch.setattr(sr, 'MINI_GAME_INVITE_TRIGGER_PROBABILITY', 1.0)
     out_theater = await sr._maybe_deliver_mini_game_invite(
-        lanlan_name=LANLAN, mgr=_make_mgr(), activity_snapshot=_make_snapshot(),
+        character_name=LANLAN, mgr=_make_mgr(), activity_snapshot=_make_snapshot(),
         invite_lang='zh', master_name=MASTER,
         user_toggle_enabled=True, theater_toggle_enabled=True,
     )

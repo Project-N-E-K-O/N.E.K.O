@@ -478,15 +478,15 @@ class TopicHookPool:
         if self._purge_accumulated_signals(name, flush=False):
             await asyncio.to_thread(self._signal_store.flush)
 
-    def purge_accumulated_signals(self, lanlan_name: str) -> None:
+    def purge_accumulated_signals(self, character_name: str) -> None:
         """Public hook for explicit candidate-evidence cleanup."""
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         self._research.purge(name)
         self._purge_accumulated_signals(name)
 
-    async def purge_accumulated_signals_async(self, lanlan_name: str) -> None:
+    async def purge_accumulated_signals_async(self, character_name: str) -> None:
         """Async hook for explicit candidate-evidence cleanup."""
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         await self._research.purge_async(name)
         await self._purge_accumulated_signals_async(name)
 
@@ -582,11 +582,11 @@ class TopicHookPool:
         if changed:
             await asyncio.to_thread(self._signal_store.flush)
 
-    def note_user_message(self, lanlan_name: str, text: Any, *, lang: str = "zh") -> None:
+    def note_user_message(self, character_name: str, text: Any, *, lang: str = "zh") -> None:
         cleaned = _clean_text(text)
         if not cleaned:
             return
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         # A real user turn after a delivery is the response signal: upgrade the
         # delivered hook from the unanswered weight to a full success. The AI's
         # own opener arrives via note_ai_message, so it can never self-upgrade.
@@ -597,11 +597,11 @@ class TopicHookPool:
         self._dirty.add(name)
         self._schedule(name)
 
-    def note_ai_message(self, lanlan_name: str, text: Any, *, lang: str = "zh") -> None:
+    def note_ai_message(self, character_name: str, text: Any, *, lang: str = "zh") -> None:
         cleaned = _clean_text(text)
         if not cleaned:
             return
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         self._seq[name] += 1
         self._signal_store.note_turn(name, actor="ai", text=cleaned)
         self._langs[name] = lang or self._langs.get(name, "zh")
@@ -610,18 +610,18 @@ class TopicHookPool:
 
     def note_turn_timestamp(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         lang: str = "zh",
         now: float | None = None,
     ) -> None:
         """Refresh last-activity metadata without storing turn text."""
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         del now
         self._langs[name] = lang or self._langs.get(name, "zh")
 
-    def get_ready_materials(self, lanlan_name: str, *, max_items: int = 2) -> list[dict[str, Any]]:
-        name = str(lanlan_name or "default")
+    def get_ready_materials(self, character_name: str, *, max_items: int = 2) -> list[dict[str, Any]]:
+        name = str(character_name or "default")
         batch = self._materials.get(name, [])
         # All alternatives came from one analysis. Only the first is deepened.
         if any(self._research.delivery_state(name, item) != "ready" for item in batch):
@@ -640,12 +640,12 @@ class TopicHookPool:
 
     async def process_now(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         lang: str | None = None,
         now: float | None = None,
     ) -> None:
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         seen_seq = self._seq.get(name, 0)
         seen_purge_generation = self._purge_generation.get(name, 0)
         if any(item.get("status") == "pending" for item in self._materials.get(name, [])):
@@ -775,12 +775,12 @@ class TopicHookPool:
     async def process_ready_topics(
         self,
         *,
-        lanlan_name: str | None = None,
+        character_name: str | None = None,
         lang: str | None = None,
         now: float | None = None,
     ) -> None:
-        if lanlan_name is not None:
-            requested_name = str(lanlan_name or "default")
+        if character_name is not None:
+            requested_name = str(character_name or "default")
             names = {requested_name} if requested_name in self._dirty else set()
         else:
             names = set(self._dirty)
@@ -1029,7 +1029,7 @@ class TopicHookPool:
                 and self._delivery_available_now(name, include_manager_release=False)
             )
             triggered = await self._topic_trigger(
-                lanlan_name=name,
+                character_name=name,
                 material=delivery_material,
                 lang=lang,
             )

@@ -277,11 +277,11 @@ def _parse_choice(payload: Mapping[str, Any]) -> tuple[Optional[str], Optional[s
     seq = payload.get("seq")
     if seq is not None and (isinstance(seq, bool) or not isinstance(seq, int) or seq < 1):
         return None, None, None, None, "invalid_seq"
-    lanlan_name = payload.get("lanlan_name")
-    if not _valid_name(lanlan_name):
+    character_name = payload.get("lanlan_name")
+    if not _valid_name(character_name):
         # Match other visit endpoints' character-name validation: nonempty, printable, at most 128 characters.
         return None, None, None, None, "invalid_lanlan_name"
-    return visit_id, choice, seq, lanlan_name, None
+    return visit_id, choice, seq, character_name, None
 
 
 @router.post("/debrief/choice")
@@ -294,11 +294,11 @@ async def debrief_choice(request: Request):
     denied = http_denied(request, payload)
     if denied is not None:
         return denied
-    visit_id, choice, seq, lanlan_name, error = _parse_choice(payload)
+    visit_id, choice, seq, character_name, error = _parse_choice(payload)
     if error is not None:
         return JSONResponse({"ok": False, "code": error}, status_code=400)
     try:
-        status, body = await _choose(visit_id, choice, seq, lanlan_name)
+        status, body = await _choose(visit_id, choice, seq, character_name)
     except Exception as exc:  # noqa: BLE001 - state.json access failures etc. are retryable.
         logger.warning("visit %s: debrief choice %s failed: %r", visit_id[:6], choice, exc)
         return JSONResponse({"retry": True}, status_code=503)

@@ -119,7 +119,7 @@ export interface InterpagePublicApi {
     prepareClickGuideChat: (runId: string, signal: AbortSignal) => Promise<DesktopGuideLease | null>;
     nekoBroadcastChannel: InterpageChannelLike | null;
     handleModelReload: (
-        targetLanlanName?: string,
+        targetCharacterName?: string,
         reloadOptions?: Record<string, any>,
     ) => Promise<any>;
     resetToDefaultModel: () => Promise<{ success: boolean; error?: string }>;
@@ -140,7 +140,7 @@ export interface InterpagePublicApi {
     postVoiceChatComposerHiddenElectron: (payload?: Record<string, any>) => boolean;
     handleVoiceChatComposerHiddenMessage: (data: Record<string, any> | null | undefined) => boolean;
     requestVoiceChatComposerHiddenState: () => boolean;
-    consumePendingVoiceChatComposerHiddenMessage: (lanlanName?: string) => boolean;
+    consumePendingVoiceChatComposerHiddenMessage: (characterName?: string) => boolean;
     applyGoodbyeChatComposerHidden: (
         hidden: unknown,
         reason?: string,
@@ -246,7 +246,7 @@ export interface InterpageRuntime {
         options?: { silent?: boolean },
     ) => Promise<void>;
     handleModelReload: (
-        targetLanlanName?: string,
+        targetCharacterName?: string,
         reloadOptions?: Record<string, any>,
     ) => Promise<any>;
     handleReloadModelParametersMessage: (
@@ -256,14 +256,14 @@ export interface InterpageRuntime {
     handleShowMainUI: (options?: Record<string, any>) => void;
 
     // Part 2: composer-voice-sync
-    getCurrentLanlanName: () => string;
+    getCurrentCharacterName: () => string;
     shouldKeepVoiceComposerHidden: () => boolean;
     getVoiceChatComposerHiddenElectronBridge: () => { send: (payload: Record<string, any>) => void } | null;
     postVoiceChatComposerHiddenElectron: (payload?: Record<string, any>) => boolean;
     requestVoiceChatComposerHiddenState: () => boolean;
     applyVoiceComposerHiddenFromActive: (active: unknown) => boolean;
     handleVoiceChatComposerHiddenMessage: (data: Record<string, any> | null | undefined) => boolean;
-    consumePendingVoiceChatComposerHiddenMessage: (lanlanName?: string) => boolean;
+    consumePendingVoiceChatComposerHiddenMessage: (characterName?: string) => boolean;
     applyGoodbyeChatComposerHidden: (
         hidden: unknown,
         reason?: string,
@@ -272,7 +272,7 @@ export interface InterpageRuntime {
     getGoodbyeChatComposerHiddenElectronBridge: () => { send: (payload: Record<string, any>) => void } | null;
     postGoodbyeChatComposerHiddenElectron: (payload?: Record<string, any>) => boolean;
     requestGoodbyeChatComposerHiddenState: (reason?: string) => boolean;
-    consumePendingGoodbyeChatComposerHiddenMessage: (lanlanName?: string) => boolean;
+    consumePendingGoodbyeChatComposerHiddenMessage: (characterName?: string) => boolean;
     handleGoodbyeChatComposerHiddenMessage: (
         data: Record<string, any> | null | undefined,
         via?: string,
@@ -556,7 +556,7 @@ declare global {
         __nekoDeferredVrmCheckAfterMainUIShow?: boolean;
         checkAndLoadVRM?: () => any;
         _pendingModelReload?: {
-            targetLanlanName: string;
+            targetCharacterName: string;
             reloadOptions: Record<string, any>;
             isCurrentRole: () => boolean;
             resolve: (value: any) => void;
@@ -1487,10 +1487,10 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
      * is queued and executed once the current one finishes.
      */
     async function handleModelReload(
-        targetLanlanName?: string,
+        targetCharacterName?: string,
         reloadOptions?: Record<string, any>,
     ): Promise<any> {
-        const normalizedTargetLanlanName = targetLanlanName || '';
+        const normalizedTargetCharacterName = targetCharacterName || '';
         const normalizedReloadOptions = reloadOptions || {};
         const temporaryConfig = normalizedReloadOptions.temporaryConfig && typeof normalizedReloadOptions.temporaryConfig === 'object'
             ? normalizedReloadOptions.temporaryConfig
@@ -1502,7 +1502,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
         const throwOnError = !!normalizedReloadOptions.throwOnError;
         const currentSwitchAttempt = window.appState?._switchAttemptCounter || 0;
         const reloadKey = JSON.stringify({
-            lanlan_name: normalizedTargetLanlanName,
+            lanlan_name: normalizedTargetCharacterName,
             temporaryConfig: temporaryConfig || null,
             skipIdleRestore: skipIdleRestore,
             skipPersistentExpressions: skipPersistentExpressions,
@@ -1524,11 +1524,11 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
         }
 
         // If the message targets a different character, ignore it
-        const currentLanlanName = window.lanlan_config?.lanlan_name || '';
-        if (normalizedTargetLanlanName && currentLanlanName && normalizedTargetLanlanName !== currentLanlanName) {
+        const currentCharacterName = window.lanlan_config?.lanlan_name || '';
+        if (normalizedTargetCharacterName && currentCharacterName && normalizedTargetCharacterName !== currentCharacterName) {
             console.log('[Model] 忽略来自其它角色的模型重载请求:', {
-                targetLanlanName: normalizedTargetLanlanName,
-                currentLanlanName: currentLanlanName
+                targetCharacterName: normalizedTargetCharacterName,
+                currentCharacterName: currentCharacterName
             });
             return;
         }
@@ -1551,13 +1551,13 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 window._pendingModelReload.resolve(false);
             }
             window._pendingModelReload = {
-                targetLanlanName: normalizedTargetLanlanName,
+                targetCharacterName: normalizedTargetCharacterName,
                 reloadOptions: normalizedReloadOptions,
                 isCurrentRole: function () {
                     return !normalizedReloadOptions.preservePreviousUntilLoaded ||
                         (!window.appState?.isSwitchingCatgirl &&
                             (window.appState?._switchAttemptCounter || 0) === currentSwitchAttempt &&
-                            (window.lanlan_config?.lanlan_name || '') === currentLanlanName);
+                            (window.lanlan_config?.lanlan_name || '') === currentCharacterName);
                 },
                 resolve: pendingResolve,
                 reject: pendingReject
@@ -1612,7 +1612,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
         function reloadStillOwned(): boolean {
             if (window.appState?.isSwitchingCatgirl
                 || (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt
-                || (window.lanlan_config?.lanlan_name || '') !== currentLanlanName
+                || (window.lanlan_config?.lanlan_name || '') !== currentCharacterName
                 || window._modelReloadGeneration !== currentReloadGeneration
                 || window.AvatarRuntimeHost !== reloadHost
                 || (ownedHostToken !== null && reloadHost?.getSwitchToken?.() !== ownedHostToken)) return false;
@@ -1723,7 +1723,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
 
         try {
             // 1. Re-fetch page config, or use a caller-provided temporary runtime config.
-            const nameForConfig = normalizedTargetLanlanName || currentLanlanName;
+            const nameForConfig = normalizedTargetCharacterName || currentCharacterName;
             let data: Record<string, any>;
             if (temporaryConfig) {
                 data = Object.assign({ success: true }, temporaryConfig);
@@ -1755,7 +1755,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 if (newModelType === 'pngtuber' && (
                     window.appState?.isSwitchingCatgirl
                     || (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt
-                    || (currentLanlanName && (window.lanlan_config?.lanlan_name || '') !== currentLanlanName)
+                    || (currentCharacterName && (window.lanlan_config?.lanlan_name || '') !== currentCharacterName)
                     || (Number(window._modelReloadGeneration) || 0) !== currentReloadGeneration
                     || hostSwitchedToNewKindDuringFetch
                 )) {
@@ -1773,7 +1773,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     preparedLive2DModel = await window.Live2DModel.from(newModelPath, { autoFocus: false });
                     if (window.appState?.isSwitchingCatgirl ||
                         (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt ||
-                        (window.lanlan_config?.lanlan_name || '') !== currentLanlanName) throw new Error('model_role_changed');
+                        (window.lanlan_config?.lanlan_name || '') !== currentCharacterName) throw new Error('model_role_changed');
                     assertReloadOwner();
                 }
                 const nextLighting = (temporaryConfig && !Object.prototype.hasOwnProperty.call(data, 'lighting'))
@@ -2072,7 +2072,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     const hasPngOwnershipTransferred = (ownedPostLoadToken: number | null = null): boolean => {
                         if (window.AvatarRuntimeHost !== hostForPng || window.appState?.isSwitchingCatgirl) return true;
                         if ((window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt) return true;
-                        if (currentLanlanName && (window.lanlan_config?.lanlan_name || '') !== currentLanlanName) return true;
+                        if (currentCharacterName && (window.lanlan_config?.lanlan_name || '') !== currentCharacterName) return true;
                         if ((Number(window._modelReloadGeneration) || 0) !== currentReloadGeneration) return true;
                         if (window.lanlan_config && window.lanlan_config.model_type && window.lanlan_config.model_type !== 'pngtuber') {
                             return true;
@@ -2262,7 +2262,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             }
                             if (normalizedReloadOptions.preservePreviousUntilLoaded && (window.appState?.isSwitchingCatgirl ||
                                 (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt ||
-                                (window.lanlan_config?.lanlan_name || '') !== currentLanlanName)) throw new Error('model_role_changed');
+                                (window.lanlan_config?.lanlan_name || '') !== currentCharacterName)) throw new Error('model_role_changed');
 
                             assertReloadOwner();
                             const loading = trackModelLoad(() => live2dManager.loadModel(newModelPath, {
@@ -2420,7 +2420,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             const canRestoreModelConfig = !normalizedReloadOptions.preservePreviousUntilLoaded ||
                 (!window.appState?.isSwitchingCatgirl &&
                     (window.appState?._switchAttemptCounter || 0) === currentSwitchAttempt &&
-                    (window.lanlan_config?.lanlan_name || '') === currentLanlanName);
+                    (window.lanlan_config?.lanlan_name || '') === currentCharacterName);
             if (typeChanged && window.lanlan_config && canRestoreModelConfig) {
                 window.lanlan_config.model_type = oldModelType;
                 window.lanlan_config.live3d_sub_type = oldLive3dSubType || '';
@@ -2502,7 +2502,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         pendingReload.resolve(false);
                         return;
                     }
-                    handleModelReload(pendingReload.targetLanlanName, pendingReload.reloadOptions)
+                    handleModelReload(pendingReload.targetCharacterName, pendingReload.reloadOptions)
                         .then(function (result) {
                             if (typeof pendingReload.resolve === 'function') pendingReload.resolve(result);
                         })
@@ -2622,8 +2622,8 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 }
             };
 
-            const initialLanlanName = window.lanlan_config?.lanlan_name;
-            if (!initialLanlanName) {
+            const initialCharacterName = window.lanlan_config?.lanlan_name;
+            if (!initialCharacterName) {
                 console.log('[Live2D Main] 没有 lanlan_name，跳过恢复待机动作');
                 return;
             }
@@ -2635,13 +2635,13 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             const response = await fetch('/api/characters');
             const data = await response.json();
 
-            if (window.lanlan_config?.lanlan_name !== initialLanlanName) return;
+            if (window.lanlan_config?.lanlan_name !== initialCharacterName) return;
             if (!canContinue()) {
                 console.log('[Live2D Main] 待机动作恢复已被新的交互取消');
                 return;
             }
 
-            const charData = data['猫娘']?.[initialLanlanName];
+            const charData = data['猫娘']?.[initialCharacterName];
             const hasOwn = (obj: any, key: string) => !!obj && Object.prototype.hasOwnProperty.call(obj, key);
             const reservedLive2D = charData?._reserved?.avatar?.live2d;
             const avatarLive2D = charData?.avatar?.live2d;
@@ -2674,7 +2674,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 return;
             }
 
-            if (window.lanlan_config?.lanlan_name !== initialLanlanName) return;
+            if (window.lanlan_config?.lanlan_name !== initialCharacterName) return;
             if (!canContinue()) {
                 console.log('[Live2D Main] 待机动作恢复已被新的交互取消');
                 return;
@@ -2735,7 +2735,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
 
             await motionManager.loadMotion(groupName, motionIndex);
 
-            if (window.lanlan_config?.lanlan_name !== initialLanlanName || live2dManager?.getCurrentModel() !== live2dModel) {
+            if (window.lanlan_config?.lanlan_name !== initialCharacterName || live2dManager?.getCurrentModel() !== live2dModel) {
                 console.log('[Live2D Main] 模型或角色已切换，中止待机动作播放');
                 return;
             }

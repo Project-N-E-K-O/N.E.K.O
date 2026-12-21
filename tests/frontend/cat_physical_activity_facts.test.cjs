@@ -241,7 +241,7 @@ test('cat walk producer aggregates actual step path once', () => {
 
 test('cat1 small move keeps identity but never charges a plan without measured steps', () => {
   const finishSource = sourceBetween(journeyPath,
-    'function _pauseNekoIdleCat1JourneyForGravity', 'function _getNekoIdleCurrentLanlanName'
+    'function _pauseNekoIdleCat1JourneyForGravity', 'function _getNekoIdleCurrentCharacterName'
   ) + sourceBetween(
     journeyPath,
     'function _finishNekoIdleCat1PairMove(',

@@ -90,7 +90,7 @@ async def _run(tmp_path, text, *, service=None, budget_ms=1000, session_started_
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=service or _no_vectors())), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         return await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text=text,
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -239,7 +239,7 @@ async def test_recall_memory_finds_persona_entries_the_prompt_left_out(tmp_path)
     with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])), \
          patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
         result = await hybrid_recall(
-            lanlan_name="小天", query="布偶猫", fact_store=fact_store,
+            character_name="小天", query="布偶猫", fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
             persona_manager=persona_manager,
         )
@@ -257,7 +257,7 @@ async def test_recall_memory_answers_with_keywords_when_vectors_run_over_budget(
     with patch("memory.hybrid_recall._cosine_rank", new=slow_cosine), \
          patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
         result = await hybrid_recall(
-            lanlan_name="小天", query="海底捞", fact_store=fact_store,
+            character_name="小天", query="海底捞", fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
             budget_ms=200,
         )

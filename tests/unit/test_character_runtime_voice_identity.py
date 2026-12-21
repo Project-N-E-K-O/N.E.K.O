@@ -124,7 +124,7 @@ async def test_remove_waiting_for_init_lock_cancels_new_connector(monkeypatch):
         is_active = False
         is_starting = False
 
-        def __init__(self, queue, lanlan_name, prompt):
+        def __init__(self, queue, character_name, prompt):
             self.websocket_lock = None
 
     async def register(target):
@@ -148,7 +148,7 @@ async def test_remove_waiting_for_init_lock_cancels_new_connector(monkeypatch):
         sync_message_queue=SimpleNamespace(empty=lambda: True),
     )
     monkeypatch.setitem(character_runtime.role_state, name, role)
-    monkeypatch.setattr(character_runtime, "lanlan_prompt", {name: "prompt"})
+    monkeypatch.setattr(character_runtime, "character_prompt", {name: "prompt"})
     monkeypatch.setattr(character_runtime, "master_name", "Master")
     monkeypatch.setattr(character_runtime.core, "LLMSessionManager", NewManager)
     monkeypatch.setattr(
@@ -201,9 +201,9 @@ async def test_character_init_skips_slot_removed_while_waiting_for_lock(
         is_active = False
         is_starting = False
 
-        def __init__(self, queue, lanlan_name, prompt):
+        def __init__(self, queue, character_name, prompt):
             self.queue = queue
-            self.lanlan_name = lanlan_name
+            self.lanlan_name = character_name
             self.prompt = prompt
             self.websocket_lock = None
 
@@ -214,7 +214,7 @@ async def test_character_init_skips_slot_removed_while_waiting_for_lock(
         sync_task=SimpleNamespace(done=lambda: False),
     )
     monkeypatch.setitem(character_runtime.role_state, name, role)
-    monkeypatch.setattr(character_runtime, "lanlan_prompt", {name: "prompt"})
+    monkeypatch.setattr(character_runtime, "character_prompt", {name: "prompt"})
     monkeypatch.setattr(character_runtime, "master_name", "Master")
     monkeypatch.setattr(character_runtime.core, "LLMSessionManager", NewManager)
     monkeypatch.setattr(

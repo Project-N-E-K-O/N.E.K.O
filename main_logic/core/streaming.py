@@ -327,8 +327,8 @@ class StreamingMixin:
             from utils.external_route_registry import get_active_external_route
             from utils.theater_activity import is_theater_active
 
-            lanlan = getattr(self, "lanlan_name", "")
-            if lanlan and (is_theater_active(lanlan) or get_active_external_route(lanlan) is not None):
+            character = getattr(self, "lanlan_name", "")
+            if character and (is_theater_active(character) or get_active_external_route(character) is not None):
                 self._clear_pending_stickers()
                 return
             pending = getattr(self, "_pending_sticker_items", None)
@@ -349,7 +349,7 @@ class StreamingMixin:
                 "data": "",
                 **{k: v for k, v in meta.items() if v is not None and v != ""},
             }
-            logger.debug("[%s] Flushing %d deferred stickers as one merged turn", lanlan, len(batch))
+            logger.debug("[%s] Flushing %d deferred stickers as one merged turn", character, len(batch))
             await self._process_stream_input(merged_message)
         except asyncio.CancelledError:
             raise
@@ -1897,7 +1897,7 @@ class StreamingMixin:
                                 # OmniOfflineClient.on_thinking_active on its first
                                 # reasoning chunk (handle_thinking_active). Either way
                                 # the bubble clears on the first visible token
-                                # (send_lanlan_response) or in the finally below.
+                                # (send_character_response) or in the finally below.
                                 #
                                 # Warning: set True **inside** try; this call itself awaits
                                 # WebSocket lock / send_json. Cancellation here during teardown leaves

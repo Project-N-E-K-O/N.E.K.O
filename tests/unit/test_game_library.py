@@ -236,13 +236,13 @@ async def test_book_persists_only_a_role_scoped_source_reference(chat, match, tm
     key, digest = marker.read_text(encoding="ascii").splitlines()
     assert key == "soccer.startTutorial.charge" and len(digest) == 64
     manager = chat.manager
-    profile = manager.lanlan_basic_config
+    profile = manager.character_basic_config
     name = manager.lanlan_name
     await chat.aclose()
     match("soccer", "reopened")
     for actual in (False, True):
         config = profile if actual else {name: {"_reserved": {"character_uid": "c" * 32}}}
-        second = SimpleNamespace(lanlan_name=name, lanlan_basic_config=config, user_language="zh-CN",
+        second = SimpleNamespace(lanlan_name=name, character_basic_config=config, user_language="zh-CN",
                                  _config_manager=SimpleNamespace(app_docs_dir=tmp_path),
                                  render_chat_blocks=manager.render_chat_blocks, session=manager.session)
         owner = runtime.get_runtime(second)

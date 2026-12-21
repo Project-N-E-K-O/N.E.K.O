@@ -1084,7 +1084,7 @@ SOCCER_PREGAME_CONTEXT_FORMATTER_LABELS = {
 
 
 # These three tables differ from the module's others: they are matching terms, not model-facing prose, and scan
-# preGameContext and lanlan_prompt (user-authored personas), so scan all entries together rather than selecting by locale.
+# preGameContext and character_prompt (user-authored personas), so scan all entries together rather than selecting by locale.
 # Include both simplified/traditional Chinese. Traditional personas previously fell back to default in both directions:
 # "體力弱" (weak stamina) missed the WEAK cap (8 -> 25, tripling it), while "擅長運動" (athletic) missed STRONG
 # (50 -> 25, halving it): behavioral shifts in both directions, not merely failed matches.

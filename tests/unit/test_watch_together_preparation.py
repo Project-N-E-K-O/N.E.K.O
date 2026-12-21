@@ -130,7 +130,7 @@ async def test_preparation_freezes_render_locale_for_director_and_tts(tmp_path, 
         calls.append(render_language)
         return {"ok": True}
 
-    manager = SimpleNamespace(preflight_game_speech_audio=speech_ready, user_language="en", _conversation_render_language="ja", lanlan_prompt='Current persona',
+    manager = SimpleNamespace(preflight_game_speech_audio=speech_ready, user_language="en", _conversation_render_language="ja", character_prompt='Current persona',
                               _user_language_explicit=explicit,
                               game_speech_audio_cache_identity=identity, preload_game_speech_audio=preload)
 

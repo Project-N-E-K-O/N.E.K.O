@@ -174,7 +174,7 @@ class _Manager(NotifyMixin):
 
     def __init__(self, user_language):
         self.lanlan_name = "Neko"
-        self.lanlan_prompt = ""
+        self.character_prompt = ""
         self.user_language = user_language
         self.session = SimpleNamespace(_conversation_history=[])
         self.append_context = AsyncMock(

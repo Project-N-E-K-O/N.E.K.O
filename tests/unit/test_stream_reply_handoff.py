@@ -516,7 +516,7 @@ async def test_slow_text_cannot_displace_an_external_voice_reply(monkeypatch, bo
     from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
 
     session, manager, _ = _wire_text_path(monkeypatch)
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager.send_user_activity = AsyncMock()
     manager._start_turn_context = Mock(return_value=None)
     manager._focus_inline_decision = AsyncMock(return_value=False)

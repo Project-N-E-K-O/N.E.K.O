@@ -663,7 +663,7 @@ async def test_fact_extraction_prompts_zero_overhead_without_game_and_dual_tags_
     store = _make_fact_store_for_prompt_capture(tmp_path)
     captured: list[str] = []
 
-    async def _capture(prompt, lanlan_name, **_kwargs):
+    async def _capture(prompt, character_name, **_kwargs):
         captured.append(prompt)
         return []
 

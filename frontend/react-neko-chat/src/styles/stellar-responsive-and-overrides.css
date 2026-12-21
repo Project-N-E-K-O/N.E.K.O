@@ -1,6 +1,6 @@
 /* ---------- 8. 窄屏（手机模式）适配 ---------- */
 @media (max-width: 768px) {
-  :root body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+  :root body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
     border-radius: var(--nts-shell-radius, var(--nk-r-ctl));
   }
 

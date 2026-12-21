@@ -413,7 +413,7 @@ async function captureDefaultCardFaceModelImage(state = {}, width, height) {
     };
 }
 
-async function generateDefaultCardFaceFromModelManager(lanlanName, state = {}, options = {}) {
+async function generateDefaultCardFaceFromModelManager(characterName, state = {}, options = {}) {
     const abortSignal = options.signal || null;
     const shouldCancel = typeof options.shouldCancel === 'function' ? options.shouldCancel : null;
     const waitingMessage = modelManagerText('cardExport.autoSavingDefaultCardFace', '正在生成默认卡面...');
@@ -477,7 +477,7 @@ async function generateDefaultCardFaceFromModelManager(lanlanName, state = {}, o
             async function putCardFaceOnce(forceRefresh) {
                 const csrfHeaders = await _getModelManagerCardFaceHeaders(forceRefresh, controller.signal);
                 return fetch(
-                    `/api/characters/catgirl/${encodeURIComponent(lanlanName)}/card-face`,
+                    `/api/characters/catgirl/${encodeURIComponent(characterName)}/card-face`,
                     { method: 'PUT', headers: csrfHeaders, body: formData, signal: controller.signal }
                 );
             }
@@ -524,7 +524,7 @@ async function generateDefaultCardFaceFromModelManager(lanlanName, state = {}, o
             throw new Error(errData.error || `HTTP ${response.status}`);
         }
 
-        notifyCardFaceUpdatedFromModelManager(lanlanName);
+        notifyCardFaceUpdatedFromModelManager(characterName);
     } finally {
         if (typeof finishSettingsWaiting === 'function') {
             finishSettingsWaiting();
@@ -546,8 +546,8 @@ async function offerCardFaceAfterModelSave(state = {}) {
     };
     const shouldCancelCardFaceFlow = () => !saveContextIsCurrent();
     try {
-        const lanlanName = await resolveModelManagerLanlanName();
-        if (!lanlanName) return;
+        const characterName = await resolveModelManagerCharacterName();
+        if (!characterName) return;
         if (!saveContextIsCurrent()) return;
 
         const cardFaceChoice = await showDecisionPrompt({
@@ -570,7 +570,7 @@ async function offerCardFaceAfterModelSave(state = {}) {
 
         if (cardFaceChoice === 'edit') {
             const fallbackToken = createCardMakerFallbackToken();
-            const makerWindow = openCardMakerFromModelManager(lanlanName, {
+            const makerWindow = openCardMakerFromModelManager(characterName, {
                 fallbackDefaultOnClose: true,
                 fallbackToken
             });
@@ -578,7 +578,7 @@ async function offerCardFaceAfterModelSave(state = {}) {
                 const message = modelManagerText('cardExport.popupBlocked', '弹窗被阻止，请允许弹窗后重试');
                 setModelManagerStatusText(message);
                 try {
-                    await generateDefaultCardFaceFromModelManager(lanlanName, state, {
+                    await generateDefaultCardFaceFromModelManager(characterName, state, {
                         shouldCancel: shouldCancelCardFaceFlow
                     });
                 } catch (error) {
@@ -592,14 +592,14 @@ async function offerCardFaceAfterModelSave(state = {}) {
                     }
                 }
             } else {
-                watchCardMakerCloseForDefaultCardFace(makerWindow, lanlanName, state, {
+                watchCardMakerCloseForDefaultCardFace(makerWindow, characterName, state, {
                     fallbackToken,
                     shouldCancel: shouldCancelCardFaceFlow
                 });
             }
         } else if (cardFaceChoice === 'default') {
             try {
-                await generateDefaultCardFaceFromModelManager(lanlanName, state, {
+                await generateDefaultCardFaceFromModelManager(characterName, state, {
                     shouldCancel: shouldCancelCardFaceFlow
                 });
             } catch (error) {

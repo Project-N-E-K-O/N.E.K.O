@@ -112,9 +112,9 @@ def _loop_id() -> int:
     return id(asyncio.get_running_loop())
 
 
-def idempotency_lock(lanlan_name: str) -> asyncio.Lock:
+def idempotency_lock(character_name: str) -> asyncio.Lock:
     """Return the per-character read-modify-write lock (same object per name)."""
-    registry_key = (_loop_id(), lanlan_name)
+    registry_key = (_loop_id(), character_name)
     lock = _character_locks.get(registry_key)
     if lock is None:
         lock = asyncio.Lock()
@@ -122,14 +122,14 @@ def idempotency_lock(lanlan_name: str) -> asyncio.Lock:
     return lock
 
 
-def key_lock(lanlan_name: str, key: str) -> asyncio.Lock:
+def key_lock(character_name: str, key: str) -> asyncio.Lock:
     """Return the per-key lock (the same object for the same character and key).
 
     Registered weakly: callers keep the returned lock referenced while they
     hold or wait on it (``async with key_lock(...)`` does), and an idle key's
     lock is dropped.
     """
-    registry_key = (_loop_id(), lanlan_name, key)
+    registry_key = (_loop_id(), character_name, key)
     lock = _key_locks.get(registry_key)
     if lock is None:
         lock = asyncio.Lock()
@@ -137,7 +137,7 @@ def key_lock(lanlan_name: str, key: str) -> asyncio.Lock:
     return lock
 
 
-def forget_fence(lanlan_name: str, subject_key: str) -> asyncio.Lock:
+def forget_fence(character_name: str, subject_key: str) -> asyncio.Lock:
     """Return the per-subject lock that serializes epoch-tagged forgets of one subject.
 
     Held from the completed-epoch check through the erase, both cancellation
@@ -150,7 +150,7 @@ def forget_fence(lanlan_name: str, subject_key: str) -> asyncio.Lock:
     """
     # Separate registry: client idempotency keys are arbitrary valid strings; sharing key-lock namespace could
     # collide with fence names, self-deadlocking clears acquiring same-name key locks while holding fence.
-    registry_key = (_loop_id(), lanlan_name, subject_key)
+    registry_key = (_loop_id(), character_name, subject_key)
     lock = _fence_locks.get(registry_key)
     if lock is None:
         lock = asyncio.Lock()
@@ -167,10 +167,10 @@ def _config_manager():
     return runtime._config_manager
 
 
-def _character_dir(lanlan_name: str) -> str:
+def _character_dir(character_name: str) -> str:
     # Build paths only, no directories: reads must not recreate deleted characters;
     # atomic_write_json creates parent directories for writes itself.
-    return os.path.join(str(_config_manager().memory_dir), lanlan_name)
+    return os.path.join(str(_config_manager().memory_dir), character_name)
 
 
 def key_digest(key: str) -> str:
@@ -183,20 +183,20 @@ def effect_key_for(key: str, ordinal: int) -> str:
     return f"{key_digest(key)}:{int(ordinal)}"
 
 
-def keys_path(lanlan_name: str) -> str:
-    return os.path.join(_character_dir(lanlan_name), IDEMPOTENCY_KEYS_FILENAME)
+def keys_path(character_name: str) -> str:
+    return os.path.join(_character_dir(character_name), IDEMPOTENCY_KEYS_FILENAME)
 
 
-def staging_dir(lanlan_name: str) -> str:
-    return os.path.join(_character_dir(lanlan_name), STAGING_DIRNAME)
+def staging_dir(character_name: str) -> str:
+    return os.path.join(_character_dir(character_name), STAGING_DIRNAME)
 
 
-def staging_path(lanlan_name: str, key: str) -> str:
-    return os.path.join(staging_dir(lanlan_name), f"{key_digest(key)}.json")
+def staging_path(character_name: str, key: str) -> str:
+    return os.path.join(staging_dir(character_name), f"{key_digest(key)}.json")
 
 
-def tombstones_path(lanlan_name: str) -> str:
-    return os.path.join(_character_dir(lanlan_name), TOMBSTONES_FILENAME)
+def tombstones_path(character_name: str) -> str:
+    return os.path.join(_character_dir(character_name), TOMBSTONES_FILENAME)
 
 
 # ── raw file helpers (run in worker threads) ─────────────────────────────
@@ -247,7 +247,7 @@ def _remove_file(path: str) -> bool:
 
 
 async def _update_json_object(
-    lanlan_name: str,
+    character_name: str,
     path: str,
     mutate: Callable[[dict], bool],
 ) -> dict:
@@ -256,7 +256,7 @@ async def _update_json_object(
     ``mutate`` edits the freshly read mapping in place and returns whether
     anything changed; nothing is written when it did not.
     """
-    async with idempotency_lock(lanlan_name):
+    async with idempotency_lock(character_name):
         data = await asyncio.to_thread(_read_json_object, path)
         if mutate(data):
             await asyncio.to_thread(_write_json_object, path, data)
@@ -265,9 +265,9 @@ async def _update_json_object(
 
 # ── key records ──────────────────────────────────────────────────────────
 
-async def read_key(lanlan_name: str, key: str) -> dict | None:
+async def read_key(character_name: str, key: str) -> dict | None:
     """Return the current record of ``key`` (a copy), or ``None``."""
-    data = await asyncio.to_thread(_read_json_object, keys_path(lanlan_name))
+    data = await asyncio.to_thread(_read_json_object, keys_path(character_name))
     if key not in data:
         return None
     record = data[key]
@@ -280,7 +280,7 @@ async def read_key(lanlan_name: str, key: str) -> dict | None:
 
 
 async def update_key(
-    lanlan_name: str,
+    character_name: str,
     key: str,
     fn: Callable[[dict | None], dict | None],
 ) -> dict | None:
@@ -309,7 +309,7 @@ async def update_key(
         data[key] = new
         return True
 
-    await _update_json_object(lanlan_name, keys_path(lanlan_name), _mutate)
+    await _update_json_object(character_name, keys_path(character_name), _mutate)
     return result.get("record")
 
 
@@ -356,14 +356,14 @@ def _read_staging_sync(path: str, key: str) -> dict | None:
     return data
 
 
-async def read_staging(lanlan_name: str, key: str) -> dict | None:
+async def read_staging(character_name: str, key: str) -> dict | None:
     """Return the staging document of ``key`` or ``None`` when there is none."""
     return await asyncio.to_thread(
-        _read_staging_sync, staging_path(lanlan_name, key), key,
+        _read_staging_sync, staging_path(character_name, key), key,
     )
 
 
-async def write_staging(lanlan_name: str, key: str, document: dict) -> None:
+async def write_staging(character_name: str, key: str, document: dict) -> None:
     """Atomically (re)write the staging document of ``key``.
 
     Callers hold ``key_lock(lanlan_name, key)``: one writer per key. A
@@ -373,14 +373,14 @@ async def write_staging(lanlan_name: str, key: str, document: dict) -> None:
     doc = dict(document)
     doc["key"] = key
     await to_thread_through_cancellation(
-        _write_json_object, staging_path(lanlan_name, key), doc,
+        _write_json_object, staging_path(character_name, key), doc,
     )
 
 
-def is_staging_path_of(lanlan_name: str, key: str, path: str) -> bool:
+def is_staging_path_of(character_name: str, key: str, path: str) -> bool:
     """Whether ``path`` (from :func:`list_staging`) is the staging file of ``key``."""
     return (
-        os.path.normcase(os.path.abspath(staging_path(lanlan_name, key)))
+        os.path.normcase(os.path.abspath(staging_path(character_name, key)))
         == os.path.normcase(os.path.abspath(path))
     )
 
@@ -396,7 +396,7 @@ def _read_staging_file(path: str) -> tuple[bool, Any]:
 
 
 async def scrub_misplaced_staging(
-    lanlan_name: str, path: str, scrub: Callable[[dict], dict],
+    character_name: str, path: str, scrub: Callable[[dict], dict],
 ) -> bool:
     """Rewrite one staging file whose embedded key does not match its name, in place.
 
@@ -405,19 +405,19 @@ async def scrub_misplaced_staging(
     races the rewrite. Returns False when the file changed or vanished meanwhile.
     """
     try:
-        records = await asyncio.to_thread(_read_json_object, keys_path(lanlan_name))
+        records = await asyncio.to_thread(_read_json_object, keys_path(character_name))
     except IdempotencyStateError:
         records = {}
     owner = next(
-        (key for key in records if isinstance(key, str) and key and is_staging_path_of(lanlan_name, key, path)),
+        (key for key in records if isinstance(key, str) and key and is_staging_path_of(character_name, key, path)),
         None,
     )
-    async with (key_lock(lanlan_name, owner) if owner else contextlib.nullcontext()):
+    async with (key_lock(character_name, owner) if owner else contextlib.nullcontext()):
         missing, current = await asyncio.to_thread(_read_staging_file, path)
         if missing:
             return False
         if not isinstance(current, dict) or (
-            isinstance(current.get("key"), str) and is_staging_path_of(lanlan_name, current["key"], path)
+            isinstance(current.get("key"), str) and is_staging_path_of(character_name, current["key"], path)
         ):
             # True key rewrote normal staging (or unreadable now): leave to regular flow.
             return False
@@ -425,7 +425,7 @@ async def scrub_misplaced_staging(
     return True
 
 
-async def drop_unreadable_orphan_staging(lanlan_name: str, path: str) -> bool:
+async def drop_unreadable_orphan_staging(character_name: str, path: str) -> bool:
     """Scrub a staging file that no longer parses and that no key record owns.
 
     Such a file cannot be matched against a forget (its subjects are
@@ -440,14 +440,14 @@ async def drop_unreadable_orphan_staging(lanlan_name: str, path: str) -> bool:
     """
 
     def _scrub() -> bool:
-        if not os.path.exists(keys_path(lanlan_name)):
+        if not os.path.exists(keys_path(character_name)):
             # Staging but no key file: ownership unknown (loss/sync/restore), preserve unchanged.
             return False
         try:
-            records = _read_json_object(keys_path(lanlan_name))
+            records = _read_json_object(keys_path(character_name))
         except IdempotencyStateError:
             return False
-        if any(isinstance(key, str) and key and is_staging_path_of(lanlan_name, key, path) for key in records):
+        if any(isinstance(key, str) and key and is_staging_path_of(character_name, key, path) for key in records):
             # Owned by key record: record-based cancellation handles pending; terminal records never apply again.
             return False
         try:
@@ -464,12 +464,12 @@ async def drop_unreadable_orphan_staging(lanlan_name: str, path: str) -> bool:
         return True
 
     # Key read/reread/rewrite share one lock, preventing update_key claiming this path meanwhile.
-    async with idempotency_lock(lanlan_name):
+    async with idempotency_lock(character_name):
         return await asyncio.to_thread(_scrub)
 
 
-async def delete_staging(lanlan_name: str, key: str) -> bool:
-    return await asyncio.to_thread(_remove_file, staging_path(lanlan_name, key))
+async def delete_staging(character_name: str, key: str) -> bool:
+    return await asyncio.to_thread(_remove_file, staging_path(character_name, key))
 
 
 def _list_staging_sync(directory: str) -> list[tuple[str, dict | None, float]]:
@@ -493,21 +493,21 @@ def _list_staging_sync(directory: str) -> list[tuple[str, dict | None, float]]:
     return rows
 
 
-async def list_staging(lanlan_name: str) -> list[tuple[str, dict | None, float]]:
+async def list_staging(character_name: str) -> list[tuple[str, dict | None, float]]:
     """``[(path, document_or_None, mtime)]`` for every staging file."""
-    return await asyncio.to_thread(_list_staging_sync, staging_dir(lanlan_name))
+    return await asyncio.to_thread(_list_staging_sync, staging_dir(character_name))
 
 
 # ── tombstones ───────────────────────────────────────────────────────────
 
-async def read_tombstones(lanlan_name: str) -> dict:
+async def read_tombstones(character_name: str) -> dict:
     return await asyncio.to_thread(
-        _read_json_object, tombstones_path(lanlan_name),
+        _read_json_object, tombstones_path(character_name),
     )
 
 
 async def record_tombstones(
-    lanlan_name: str,
+    character_name: str,
     subject_keys: Iterable[str],
     forget_epoch: int,
     *,
@@ -520,12 +520,12 @@ async def record_tombstones(
     """
     epoch = int(forget_epoch)
     return await record_tombstone_epochs(
-        lanlan_name, {str(key): epoch for key in subject_keys if key}, now=now,
+        character_name, {str(key): epoch for key in subject_keys if key}, now=now,
     )
 
 
 async def record_tombstone_epochs(
-    lanlan_name: str,
+    character_name: str,
     epochs: Mapping[str, int],
     *,
     now: float | None = None,
@@ -557,7 +557,7 @@ async def record_tombstone_epochs(
                 # Existing corrupt tombstone may hide a higher fence; never overwrite with lower generation,
                 # nor block this clear (erase normally). Preserve unchanged; reads fail closed,
                 # returning 503 for this subject's keyed writes until repaired.
-                logger.warning(f"[Idempotency] {lanlan_name}: 墓碑 {subject_key!r} 内容损坏，保留不覆盖")
+                logger.warning(f"[Idempotency] {character_name}: 墓碑 {subject_key!r} 内容损坏，保留不覆盖")
                 continue
             if (
                 isinstance(current_epoch, int)
@@ -570,12 +570,12 @@ async def record_tombstone_epochs(
         return changed
 
     return await _update_json_object(
-        lanlan_name, tombstones_path(lanlan_name), _mutate,
+        character_name, tombstones_path(character_name), _mutate,
     )
 
 
 async def mark_tombstone_erased(
-    lanlan_name: str, subject_key: str, forget_epoch: int, *, covered_epoch: int | None = None,
+    character_name: str, subject_key: str, forget_epoch: int, *, covered_epoch: int | None = None,
 ) -> None:
     """Record that the erase of ``forget_epoch`` for ``subject_key`` completed (monotonic).
 
@@ -600,7 +600,7 @@ async def mark_tombstone_erased(
             # Corrupt row: this clear erased subject fully; rebuild with current fence + completion marker
             # (possibly higher corrupt fence lost, weakening earlier-request blocking only). Permanent 503 would stall
             # retraction and memory writes forever, with nothing to repair file.
-            logger.warning(f"[Idempotency] {lanlan_name}: 墓碑 {subject_key!r} 损坏，按本次清除重建")
+            logger.warning(f"[Idempotency] {character_name}: 墓碑 {subject_key!r} 损坏，按本次清除重建")
             data[subject_key] = {"forgotten_at": time.time(), "forget_epoch": epoch, "erased_epoch": epoch}
             return True
         if not isinstance(row, dict):
@@ -622,10 +622,10 @@ async def mark_tombstone_erased(
         row["erased_epoch"] = epoch
         return True
 
-    path = tombstones_path(lanlan_name)
+    path = tombstones_path(character_name)
     # Read/quarantine/rebuild under one lock: concurrent clears cannot have one rebuild file then another skip
     # its own row after reading rebuilt data, returning success without fence/completion.
-    async with idempotency_lock(lanlan_name):
+    async with idempotency_lock(character_name):
         await asyncio.to_thread(_mark_tombstone_erased_sync, path, _mutate)
 
 
@@ -691,7 +691,7 @@ def tombstone_epoch(tombstones: dict, subject_keys: Iterable[str]) -> int | None
 # ── startup cleanup ──────────────────────────────────────────────────────
 
 async def cleanup_expired(
-    lanlan_names: Iterable[str],
+    character_names: Iterable[str],
     *,
     ttl_s: float | None = None,
     now: float | None = None,
@@ -716,7 +716,7 @@ async def cleanup_expired(
     report = {"staging_removed": 0, "tombstones_removed": 0, "retired_removed": 0}
     from . import runtime
 
-    for name in lanlan_names:
+    for name in character_names:
         # Same character lifecycle admission as writes: do not touch characters draining for delete/rename,
         # or tombstone writeback recreates just-deleted directories.
         lease = runtime._begin_character_request(name)

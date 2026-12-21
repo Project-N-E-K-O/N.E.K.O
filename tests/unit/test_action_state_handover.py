@@ -25,7 +25,7 @@ def _isolate_terminals():
 def _manager():
     manager = _Manager()
     manager.lanlan_name = "Lan"
-    manager.lanlan_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
     manager.is_active = manager.is_starting = False
     manager.shutdown = lambda: runtime.retire(manager)
     runtime.get_runtime(manager)
@@ -53,7 +53,7 @@ async def test_settings_refresh_resets_inherited_socket_without_another_command(
         sync_message_queue=asyncio.Queue(), sync_task=SimpleNamespace(done=lambda: False),
     )
     monkeypatch.setitem(cr.role_state, "Lan", slot)
-    monkeypatch.setattr(cr, "lanlan_prompt", {"Lan": "prompt"})
+    monkeypatch.setattr(cr, "character_prompt", {"Lan": "prompt"})
     monkeypatch.setattr(cr, "master_name", "User")
     monkeypatch.setattr(cr.core, "LLMSessionManager", lambda *_: _manager())
     monkeypatch.setattr(voice_identity_runtime, "register_voice_identity_manager", AsyncMock())

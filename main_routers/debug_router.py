@@ -23,7 +23,7 @@ leak, static code reading has a single-digit hit rate — we must capture
 runtime counter curves **while it reproduces**. This router does two things:
 
 1. ``GET /api/debug/health``: returns a snapshot of the key counters (asyncio
-   task count, each lanlan core's conversation history length,
+   task count, each character core's conversation history length,
    agent_event_bus._ack_waiters size, proactive_chat_history size, process
    RSS, uptime).
 2. Starts a background watchdog task on a 5-min cycle that writes the same
@@ -287,7 +287,7 @@ def _safe_gc_object_top(n: int = 10) -> list[list[Any]] | None:
 
 
 def _safe_tts_queue_sizes() -> dict[str, int]:
-    """Current length of each lanlan core's ``tts_request_queue``.
+    """Current length of each character core's ``tts_request_queue``.
 
     When TTS stalls / the network flaps, queue buildup shows up before CPU —
     an early signal that "the TTS pipeline is in trouble".
@@ -311,9 +311,9 @@ def _safe_tts_queue_sizes() -> dict[str, int]:
 
 
 def _safe_is_responding_map() -> dict[str, bool]:
-    """Each lanlan's ``session._is_responding`` state.
+    """Each character's ``session._is_responding`` state.
 
-    An abnormal distribution (e.g. every lanlan stuck at True) is a strong
+    An abnormal distribution (e.g. every character stuck at True) is a strong
     signal of a deadlock / a response handler dropping messages."""
     out: dict[str, bool] = {}
     try:
@@ -336,9 +336,9 @@ def _safe_is_responding_map() -> dict[str, bool]:
 
 
 def _safe_conv_history_lengths() -> dict[str, int]:
-    """Enumerate the _conversation_history length of every lanlan core.
+    """Enumerate the _conversation_history length of every character core.
 
-    Any lanlan we cannot reach is skipped — shared_state may not be ready during early startup."""
+    Any character we cannot reach is skipped — shared_state may not be ready during early startup."""
     out: dict[str, int] = {}
     try:
         from main_routers.shared_state import get_session_manager
@@ -352,7 +352,7 @@ def _safe_conv_history_lengths() -> dict[str, int]:
                 if history is not None:
                     out[name] = len(history)
             except Exception:
-                # One lanlan failure must not affect others: end_session / hot-swap may temporarily
+                # One character failure must not affect others: end_session / hot-swap may temporarily
                 # leave core / session None; the next round naturally recovers.
                 continue
     except Exception:
@@ -514,7 +514,7 @@ def _resolve_log_path() -> Path | None:
 
 
 # Per-file limit: rotate to .1, replacing old .1; total storage is hard-capped around 20MB.
-# Three lanlans plus merged client row is about 500B; 10MB holds ~21000 rows or ~73 days,
+# Three characters plus merged client row is about 500B; 10MB holds ~21000 rows or ~73 days,
 # then another 73 days in the new file, enough if users forget to disable the diagnostic environment variable.
 _LOG_ROTATE_BYTES = 10 * 1024 * 1024
 

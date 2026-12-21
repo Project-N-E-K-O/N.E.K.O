@@ -407,7 +407,7 @@ same process, once it falls out of the window.
     is no longer in the body (next start: full replay);
   - alias keys: `characters.json` keys that normalize to a different name (a
     trailing space, for instance) map to the same directory under a different
-    lock key. The loop skips any key whose `validate_lanlan_name` result differs
+    lock key. The loop skips any key whose `validate_character_name_param` result differs
     from the raw key; names that differ only by case on a case-insensitive file
     system are not detected.
   - Rename, delete and Workshop removal wait for the character lifecycle

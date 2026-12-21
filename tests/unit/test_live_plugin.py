@@ -88,7 +88,7 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
     sock = Socket()
     monkeypatch.setattr("websockets.connect", AsyncMock(return_value=sock))
     host, client = _bootstrap("openai", "gpt-live-1.2", "wss://api.openai.com/v1/realtime")
-    host.lanlan_basic_config = {"synthetic": {"_reserved": {"character_uid": "a" * 32}}}
+    host.character_basic_config = {"synthetic": {"_reserved": {"character_uid": "a" * 32}}}
     host.user_language = "en"
     host.websocket = AsyncMock(_neko_action_scope="scope")
     host._turn_provisional_acts = set()
@@ -189,7 +189,7 @@ async def test_registration_to_original_window_confirmation_and_host_dispatch(mo
     sock = Socket()
     monkeypatch.setattr("websockets.connect", AsyncMock(return_value=sock))
     host, client = _bootstrap("openai", "gpt-live-1.2", "wss://api.openai.com/v1/realtime")
-    host.lanlan_basic_config = {"synthetic": {"_reserved": {"character_uid": "a" * 32}}}
+    host.character_basic_config = {"synthetic": {"_reserved": {"character_uid": "a" * 32}}}
     host.websocket = AsyncMock(_neko_action_scope="scope")
     host.pending_session = None
     host.user_language = "en"

@@ -40,7 +40,7 @@ from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 
 
 _UNSET = object()
@@ -197,12 +197,12 @@ class SlotBinding:
         return getattr(owner, self.attr_name, default)
 
 
-def _forget_directive_recent_lines(lanlan_name: str) -> None:
+def _forget_directive_recent_lines(character_name: str) -> None:
     """Clear buffered directive-extraction lines for a character being drained."""
     try:
         from memory.directive_extraction import forget_recent_lines
 
-        forget_recent_lines(lanlan_name)
+        forget_recent_lines(character_name)
     except Exception:  # pragma: no cover - defensive
         pass
 
@@ -448,26 +448,26 @@ class CharacterTaskRegistry:
             return int(self._released_claim_token_limit_binding.get())
         return self._default_released_claim_token_limit
 
-    def _capture_generation(self, lanlan_name: str) -> int | None:
+    def _capture_generation(self, character_name: str) -> int | None:
         if self._generation_capturer_binding is not None:
             capturer = self._generation_capturer_binding.get(None)
             if callable(capturer):
-                return capturer(lanlan_name)
+                return capturer(character_name)
         return None
 
-    def _check_publication_held(self, lanlan_name: str) -> bool:
+    def _check_publication_held(self, character_name: str) -> bool:
         if self._publication_held_checker_binding is not None:
             checker = self._publication_held_checker_binding.get(None)
             if callable(checker):
-                return bool(checker(lanlan_name))
-        return self.is_publication_held(lanlan_name)
+                return bool(checker(character_name))
+        return self.is_publication_held(character_name)
 
-    def _check_periodic_write_admitted(self, lanlan_name: str) -> bool:
+    def _check_periodic_write_admitted(self, character_name: str) -> bool:
         if self._periodic_write_admitted_binding is not None:
             checker = self._periodic_write_admitted_binding.get(None)
             if callable(checker):
-                return bool(checker(lanlan_name))
-        return self.is_periodic_write_admitted(lanlan_name)
+                return bool(checker(character_name))
+        return self.is_periodic_write_admitted(character_name)
 
     def _spawn_detached(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task:
         if self._spawner_binding is not None:
@@ -622,19 +622,19 @@ class CharacterTaskRegistry:
 
     # ── Admission & lifecycle fencing queries ────────────────────────────
 
-    def is_retired(self, lanlan_name: str) -> bool:
+    def is_retired(self, character_name: str) -> bool:
         """Return whether ``lanlan_name`` is currently retired from derived tasks."""
-        return lanlan_name in self.retired_names()
+        return character_name in self.retired_names()
 
-    def is_publication_held(self, lanlan_name: str) -> bool:
+    def is_publication_held(self, character_name: str) -> bool:
         """Return whether a lifecycle transaction has fenced the old identity."""
-        return lanlan_name in self.publication_held_names()
+        return character_name in self.publication_held_names()
 
-    def is_periodic_write_admitted(self, lanlan_name: str) -> bool:
+    def is_periodic_write_admitted(self, character_name: str) -> bool:
         """Return whether a periodic memory loop may write to this identity now."""
-        names = {lanlan_name}
+        names = {character_name}
         try:
-            names.add(validate_lanlan_name(lanlan_name))
+            names.add(validate_character_name_param(character_name))
         except HTTPException:
             # Raw roster keys may not pass strict route validation; still check the raw spelling.
             pass
@@ -644,9 +644,9 @@ class CharacterTaskRegistry:
             for name in names
         )
 
-    async def ais_periodic_write_admitted(self, lanlan_name: str) -> bool:
+    async def ais_periodic_write_admitted(self, character_name: str) -> bool:
         """Check admission, verify presence in the character roster, and recheck."""
-        if not self._check_periodic_write_admitted(lanlan_name):
+        if not self._check_periodic_write_admitted(character_name):
             return False
         if self._config_manager_binding is not None:
             config_manager = self._config_manager_binding.get(None)
@@ -656,16 +656,16 @@ class CharacterTaskRegistry:
                 characters = await config_manager.aload_characters()
             except Exception as exc:
                 logger.debug(
-                    f"[PeriodicGate] {lanlan_name}: 重新加载角色列表失败，本轮跳过: {exc}"
+                    f"[PeriodicGate] {character_name}: 重新加载角色列表失败，本轮跳过: {exc}"
                 )
                 return False
-            if lanlan_name not in (characters.get("猫娘") or {}):
+            if character_name not in (characters.get("猫娘") or {}):
                 return False
-        return self._check_periodic_write_admitted(lanlan_name)
+        return self._check_periodic_write_admitted(character_name)
 
-    def is_claim_active(self, lanlan_name: str, claim_token: str) -> bool:
+    def is_claim_active(self, character_name: str, claim_token: str) -> bool:
         """Return whether one lifecycle operation still owns its admission claim."""
-        claims = self.admission_claims().get(lanlan_name)
+        claims = self.admission_claims().get(character_name)
         return bool(claims and claim_token in claims)
 
     def workshop_holds(self, name: str) -> dict[str, str]:
@@ -676,29 +676,29 @@ class CharacterTaskRegistry:
             if isinstance(claim, WorkshopPublicationHold)
         }
 
-    def recompute_admission_unlocked(self, lanlan_name: str) -> None:
+    def recompute_admission_unlocked(self, character_name: str) -> None:
         """Recompute retired and publication-held sets from active claims."""
         all_claims = self.admission_claims()
         retired = self.retired_names()
         held = self.publication_held_names()
-        claims = all_claims.get(lanlan_name)
+        claims = all_claims.get(character_name)
         if claims:
-            retired.add(lanlan_name)
+            retired.add(character_name)
             if any(claim[0] for claim in claims.values()):
-                held.add(lanlan_name)
+                held.add(character_name)
             else:
-                held.discard(lanlan_name)
+                held.discard(character_name)
             return
-        all_claims.pop(lanlan_name, None)
-        held.discard(lanlan_name)
-        retired.discard(lanlan_name)
+        all_claims.pop(character_name, None)
+        held.discard(character_name)
+        retired.discard(character_name)
 
     def remember_released_claim_token_unlocked(
-        self, lanlan_name: str, claim_token: str,
+        self, character_name: str, claim_token: str,
     ) -> None:
         """Record a released claim token in the bounded LRU to reject late arrivals."""
         tokens = self.released_claim_tokens()
-        key = (lanlan_name, claim_token)
+        key = (character_name, claim_token)
         tokens[key] = None
         tokens.move_to_end(key)
         limit = self._released_claim_token_limit()
@@ -709,7 +709,7 @@ class CharacterTaskRegistry:
 
     async def cancel_and_drain(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         kinds: Iterable[CharacterTaskKind] | None = None,
     ) -> int:
@@ -725,24 +725,24 @@ class CharacterTaskRegistry:
 
         cancel_event: asyncio.Event | None = None
         if CharacterTaskKind.CORRECTION in selected_set:
-            cancel_event = self.correction_cancel_flags().get(lanlan_name)
+            cancel_event = self.correction_cancel_flags().get(character_name)
             if cancel_event is not None:
                 cancel_event.set()
 
         if CharacterTaskKind.POST_TURN in selected_set:
-            _forget_directive_recent_lines(lanlan_name)
+            _forget_directive_recent_lines(character_name)
 
         candidates: list[asyncio.Task] = []
         single_selected = [k for k in selected if k in SINGLE_SLOT_KINDS]
         for kind in single_selected:
-            task = self.slot_map(kind).get(lanlan_name)
+            task = self.slot_map(kind).get(character_name)
             if task is not None and not task.done() and task not in candidates:
                 candidates.append(task)
                 task.cancel()
 
         if CharacterTaskKind.POST_TURN in selected_set:
             post_turn_tasks = self.multi_slot_map(CharacterTaskKind.POST_TURN).get(
-                lanlan_name, (),
+                character_name, (),
             )
             for task in list(post_turn_tasks):
                 if not task.done() and task not in candidates:
@@ -753,7 +753,7 @@ class CharacterTaskRegistry:
             # Displaced workers are already cancelling; drain their shielded
             # writes without cancelling a second time.
             draining_tasks = self.multi_slot_map(CharacterTaskKind.DRAINING_BACKUP).get(
-                lanlan_name, (),
+                character_name, (),
             )
             for task in list(draining_tasks):
                 if not task.done() and task not in candidates:
@@ -769,36 +769,36 @@ class CharacterTaskRegistry:
                 if post_turn_only:
                     logger.warning(
                         "取消角色 %s 的 post-turn 任务时出现异常: %s",
-                        lanlan_name,
+                        character_name,
                         exc,
                     )
                 else:
                     logger.warning(
                         "取消角色 %s 的派生记忆任务时出现异常: %s",
-                        lanlan_name,
+                        character_name,
                         exc,
                     )
 
         for kind in single_selected:
             slot = self.slot_map(kind)
-            task = slot.get(lanlan_name)
+            task = slot.get(character_name)
             if task is None or task.done():
-                slot.pop(lanlan_name, None)
+                slot.pop(character_name, None)
 
         if CharacterTaskKind.CORRECTION in selected_set:
             flags = self.correction_cancel_flags()
-            if flags.get(lanlan_name) is cancel_event:
-                flags.pop(lanlan_name, None)
+            if flags.get(character_name) is cancel_event:
+                flags.pop(character_name, None)
 
         if CharacterTaskKind.COMPRESS_BACKUP in selected_set:
-            if self.slot_map(CharacterTaskKind.COMPRESS_BACKUP).get(lanlan_name) is None:
-                self.compress_backup_generations().pop(lanlan_name, None)
+            if self.slot_map(CharacterTaskKind.COMPRESS_BACKUP).get(character_name) is None:
+                self.compress_backup_generations().pop(character_name, None)
 
         return len(candidates)
 
     async def retire_and_cancel_derived(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         hold_until_publication: bool = False,
         claim_token: str | None = None,
@@ -806,14 +806,14 @@ class CharacterTaskRegistry:
         workshop_character_uid: str | None = None,
     ) -> int | None:
         """Retire derived-task admission under the spawn lock, then cancel and drain."""
-        async with self.get_spawn_lock(lanlan_name):
+        async with self.get_spawn_lock(character_name):
             if claim_token:
                 released = self.released_claim_tokens()
-                released_key = (lanlan_name, claim_token)
+                released_key = (character_name, claim_token)
                 if released_key in released:
                     released.move_to_end(released_key)
                     return None
-                claims = self.admission_claims().setdefault(lanlan_name, {})
+                claims = self.admission_claims().setdefault(character_name, {})
                 previous = claims.get(claim_token)
                 if workshop_character_uid is not None:
                     claim = WorkshopPublicationHold(True, claim_generation, workshop_character_uid)
@@ -823,29 +823,29 @@ class CharacterTaskRegistry:
                 elif not isinstance(previous, WorkshopPublicationHold):
                     generation = previous[1] if previous else claim_generation
                     if not previous and generation is None:
-                        generation = self._capture_generation(lanlan_name)
+                        generation = self._capture_generation(character_name)
                     claims[claim_token] = (bool((previous and previous[0]) or hold_until_publication), generation)
-            self.retired_names().add(lanlan_name)
+            self.retired_names().add(character_name)
             if hold_until_publication:
-                self.publication_held_names().add(lanlan_name)
+                self.publication_held_names().add(character_name)
             return await self.cancel_and_drain(
-                lanlan_name,
+                character_name,
                 kinds=DERIVED_TASK_KINDS,
             )
 
     async def release_admission_claim(
         self,
-        lanlan_name: str,
+        character_name: str,
         claim_token: str,
     ) -> None:
         """Release only the admission claim owned by one lifecycle operation."""
-        async with self.get_spawn_lock(lanlan_name):
-            self.remember_released_claim_token_unlocked(lanlan_name, claim_token)
-            claims = self.admission_claims().get(lanlan_name)
+        async with self.get_spawn_lock(character_name):
+            self.remember_released_claim_token_unlocked(character_name, claim_token)
+            claims = self.admission_claims().get(character_name)
             if not claims or claim_token not in claims:
                 return
             claims.pop(claim_token)
-            self.recompute_admission_unlocked(lanlan_name)
+            self.recompute_admission_unlocked(character_name)
 
     def _resume_generation_unlocked(self, name: str, generation: int | None) -> None:
         # A restarted Main can reuse the same counter for a different UID
@@ -862,17 +862,17 @@ class CharacterTaskRegistry:
 
     async def resume_admission(
         self,
-        lanlan_name: str,
+        character_name: str,
         published_generation: int | None = None,
     ) -> None:
         """Open a published identity without clearing same-generation claims."""
-        async with self.get_spawn_lock(lanlan_name):
+        async with self.get_spawn_lock(character_name):
             generation = (
                 published_generation
                 if published_generation is not None
-                else self._capture_generation(lanlan_name)
+                else self._capture_generation(character_name)
             )
-            self._resume_generation_unlocked(lanlan_name, generation)
+            self._resume_generation_unlocked(character_name, generation)
 
     async def reconcile_admission(
         self,

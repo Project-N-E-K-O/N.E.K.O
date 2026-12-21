@@ -22,7 +22,7 @@ async def test_input_during_live_context_read_prevents_generation(scene, model, 
 
     manager = scene.manager
     manager.lanlan_name = "Lan"
-    manager.lanlan_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     owner = runtime.get_runtime(manager)
     monkeypatch.setattr(live, "compose", compose)
@@ -67,7 +67,7 @@ async def test_live_rechecks_the_same_window_after_speech(scene, model, monkeypa
 
     manager = scene.manager
     manager.lanlan_name = "Lan"
-    manager.lanlan_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     owner = runtime.get_runtime(manager)
     if change == "disabled":

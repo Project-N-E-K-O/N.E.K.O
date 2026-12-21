@@ -608,9 +608,9 @@ async def test_character_reload_preserves_locale_provenance(monkeypatch):
             self.shutdown_called = True
 
     class NewManager:
-        def __init__(self, queue, lanlan_name, prompt):
+        def __init__(self, queue, character_name, prompt):
             self.queue = queue
-            self.lanlan_name = lanlan_name
+            self.lanlan_name = character_name
             self.prompt = prompt
             self.websocket = None
             self.user_language = None
@@ -624,7 +624,7 @@ async def test_character_reload_preserves_locale_provenance(monkeypatch):
         sync_task=SimpleNamespace(done=lambda: False),
     )
     monkeypatch.setitem(character_runtime.role_state, name, role)
-    monkeypatch.setattr(character_runtime, "lanlan_prompt", {name: "{LANLAN_NAME}/{MASTER_NAME}"})
+    monkeypatch.setattr(character_runtime, "character_prompt", {name: "{LANLAN_NAME}/{MASTER_NAME}"})
     monkeypatch.setattr(character_runtime, "master_name", "Master")
     monkeypatch.setattr(character_runtime.core, "LLMSessionManager", NewManager)
 
@@ -654,7 +654,7 @@ async def test_character_reload_drops_non_explicit_fallback_locale(monkeypatch):
             return None
 
     class NewManager:
-        def __init__(self, queue, lanlan_name, prompt):
+        def __init__(self, queue, character_name, prompt):
             self.user_language = None
             self._user_language_explicit = False
             self.websocket = None
@@ -666,7 +666,7 @@ async def test_character_reload_drops_non_explicit_fallback_locale(monkeypatch):
         sync_task=SimpleNamespace(done=lambda: False),
     )
     monkeypatch.setitem(character_runtime.role_state, name, role)
-    monkeypatch.setattr(character_runtime, "lanlan_prompt", {name: "{LANLAN_NAME}/{MASTER_NAME}"})
+    monkeypatch.setattr(character_runtime, "character_prompt", {name: "{LANLAN_NAME}/{MASTER_NAME}"})
     monkeypatch.setattr(character_runtime, "master_name", "Master")
     monkeypatch.setattr(character_runtime.core, "LLMSessionManager", NewManager)
 

@@ -18,17 +18,17 @@
     (function () {
       var params = null;
       try { params = new URLSearchParams(window.location.search); } catch (_) { params = null; }
-      var queryLanlan = (params && params.get('lanlan_name')) || '';
+      var queryCharacterName = (params && params.get('lanlan_name')) || '';
       var queryInviteSession = (params && params.get('session_id')) || '';
       window.lanlan_config = window.lanlan_config || {
-        lanlan_name: queryLanlan || 'soccer_demo',
+        lanlan_name: queryCharacterName || 'soccer_demo',
         master_name: '', master_profile_name: '', master_nickname: '', master_display_name: '',
         model_type: 'vrm', live3d_sub_type: 'vrm'
       };
-      if (queryLanlan) {
-        window.lanlan_config.lanlan_name = queryLanlan;
+      if (queryCharacterName) {
+        window.lanlan_config.lanlan_name = queryCharacterName;
       }
-      window.__SoccerResolvedLanlanName = queryLanlan || '';
+      window.__SoccerResolvedCharacterName = queryCharacterName || '';
       // 留个全局让游戏内逻辑可见 invite 来源（例如赛后归档时打个 tag）
       window.__nekoMiniGameInviteSessionId = queryInviteSession || '';
     })();
@@ -319,7 +319,7 @@
       soccerCharacterInfoPromise = (async () => {
         const languageRevision = soccerCharacterLanguageRevision;
         const configuredName = String(window.lanlan_config?.lanlan_name || '').trim();
-        const requestedName = String(window.__SoccerResolvedLanlanName
+        const requestedName = String(window.__SoccerResolvedCharacterName
           || (configuredName !== 'soccer_demo' ? configuredName : '')).trim();
         const characterInfo = await soccerGame.runtime.bindCharacter(requestedName || undefined);
         if (generation !== soccerCharacterInfoGeneration || soccerGame.disposed) {
@@ -333,7 +333,7 @@
           soccerCharacterLanguagePreferenceResolved = true;
         }
         if (resolvedName) {
-          window.__SoccerResolvedLanlanName = resolvedName;
+          window.__SoccerResolvedCharacterName = resolvedName;
           if (window.lanlan_config) window.lanlan_config.lanlan_name = resolvedName;
         }
         soccerCharacterLanguageBoundName = resolvedName;
@@ -369,8 +369,8 @@
     function soccerAvatarMountConfig(slot, model) {
       return {
         slot,
-        ...(slot === 'ai' && window.__SoccerResolvedLanlanName
-          ? { characterName: window.__SoccerResolvedLanlanName } : {}),
+        ...(slot === 'ai' && window.__SoccerResolvedCharacterName
+          ? { characterName: window.__SoccerResolvedCharacterName } : {}),
         model,
         viewport: SOCCER_AVATAR_LAYOUT.viewport,
         fit: soccerAvatarFit(model),
@@ -827,7 +827,7 @@
       const _soccerConversationCharacterName = () => {
         const configuredName = String(window.lanlan_config?.lanlan_name || '').trim();
         return String(
-          window.__SoccerResolvedLanlanName
+          window.__SoccerResolvedCharacterName
           || (configuredName !== 'soccer_demo' ? configuredName : '')
           || ''
         ).trim();
@@ -4654,7 +4654,7 @@
             if (data.ok) {
               await _enableSoccerSessionDebugLogAfterRouteStart();
               if (_runtimeCharacterName()) {
-                window.__SoccerResolvedLanlanName = _runtimeCharacterName();
+                window.__SoccerResolvedCharacterName = _runtimeCharacterName();
               }
               console.log('[SoccerRoute] 已接管主语音入口/主聊天窗:', data.state);
               const context = await soccerGame.context.read(['pregame-context']);

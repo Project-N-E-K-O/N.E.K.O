@@ -563,6 +563,8 @@ class Commission:
     """One row of ``commissions``."""
 
     id: str
+    # Legacy name for the character name. It is the column name in every ledger table
+    # (keyword arguments go straight to columns), so it stays here and in the host API.
     lanlan_name: str
     title: str
     # The sentence she dispatched, and the user's own words.

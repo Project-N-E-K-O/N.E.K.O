@@ -327,7 +327,7 @@ async def _post(http: httpx.AsyncClient, url: str, body: dict, step: str) -> Wri
 
 
 async def commit_diary(
-    lanlan_name: str,
+    character_name: str,
     visit_id: str,
     pending: Mapping[str, Any],
     writes: Mapping[str, Any],
@@ -348,7 +348,7 @@ async def commit_diary(
 
         http = get_internal_http_client()
     base = (base_url or _memory_base_url()).rstrip("/")
-    name = quote(lanlan_name, safe="")
+    name = quote(character_name, safe="")
     steps: list[tuple[str, str, dict]] = []
     if not writes.get("facts"):
         facts = list(pending.get("facts") or [])

@@ -54,7 +54,7 @@ _WATCHER_OWNER_CONTEXTVAR_SPECS: tuple[tuple[str, str], ...] = (
 def _capture_watcher_owner_context() -> contextvars.Context:
     """Capture only persistent tenant, logging, audit, and watcher ownership ContextVars.
 
-    Per-invocation ContextVars (such as ``_CURRENT_LANLAN``, ``_CURRENT_RUN_ID``,
+    Per-invocation ContextVars (such as ``_CURRENT_CHARACTER``, ``_CURRENT_RUN_ID``,
     ``_IN_HANDLER``, and RPC call scopes) are deliberately excluded so independent
     watcher refreshes do not inherit a stale recipient character or request scope.
     """

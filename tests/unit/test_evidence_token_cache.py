@@ -367,7 +367,7 @@ async def test_character_card_sync_invalidates_cache_on_text_rewrite(tmp_path):
     changed = pm._apply_character_card_sync(
         '小天', persona,
         master_basic_config={field_name: '新的称呼改动比较大的样例文本'},
-        lanlan_basic_config={},
+        character_basic_config={},
     )
     assert changed is True
     # The mutation happened in place …

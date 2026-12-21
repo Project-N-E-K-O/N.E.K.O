@@ -57,7 +57,7 @@ def test_game_debug_material_logs_metadata_only_and_prints_only_when_opted_in(
             f"用户: {secret}",
             game_type="badminton",
             session_id="sess-1",
-            lanlan_name="Lan",
+            character_name="Lan",
             source="memory_server_recent_history",
         )
 
@@ -76,7 +76,7 @@ def test_game_debug_material_logs_metadata_only_and_prints_only_when_opted_in(
             f"用户: {secret}",
             game_type="badminton",
             session_id="sess-2",
-            lanlan_name="Lan",
+            character_name="Lan",
             source="memory_server_recent_history",
         )
 
