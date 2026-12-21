@@ -3,25 +3,16 @@ from pathlib import Path
 import pytest
 
 from tests.static_app_parts import resolve_migrated_part_path
-from tests.unit.websocket_static._scenarios import (
+from tests.support.websocket_source_harness import (
     _block_after,
+    _code_only,
+    read_websocket_source,
 )
-from tests.support.websocket_source_harness import read_websocket_source
 
 
 APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js")
 
 pytestmark = pytest.mark.integration_serial
-
-
-def _code_only(js: str) -> str:
-    """Strip // line comments so 'does not do X' assertions test code, not prose.
-
-    Several pins in this file assert that a block does NOT call something; a
-    comment explaining why it must not would otherwise trip them.
-    """
-
-    return "\n".join(line.split("//", 1)[0] for line in js.splitlines())
 
 
 def test_text_session_start_stops_an_active_microphone():

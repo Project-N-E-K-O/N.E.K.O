@@ -57,5 +57,5 @@
 ## 回归入口
 
 ```powershell
-uv run --offline --no-sync --no-env-file python -m pytest tests/unit/test_work_note_ingress.py tests/unit/test_work_feedback.py tests/unit/test_installed_work.py tests/unit/test_leisure_initiative.py tests/unit/test_work_action_state.py tests/unit/test_work_action_settings.py
+uv run --offline --no-sync --no-env-file python -m pytest tests/unit/test_work_note_ingress.py tests/unit/test_work_feedback.py tests/unit/test_installed_work.py tests/unit/test_leisure_initiative.py tests/unit/test_work_action_state.py tests/unit/test_installed_work.py
 ```

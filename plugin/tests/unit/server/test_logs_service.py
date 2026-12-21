@@ -435,3 +435,86 @@ def test_historical_text_remains_readable(service, tmp_path, line):
     path = write_log(tmp_path)
     path.write_text(line + "\n", encoding="utf-8")
     assert messages(service.get_plugin_logs(plugin_id="demo")) == ["historical"]
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_logs_export_routes.py
+# ---------------------------------------------------------------------------
+
+# Test log-export route security
+
+import pytest
+from fastapi import HTTPException
+
+from plugin.server.routes.logs import export_plugin_log_endpoint
+
+
+
+
+@pytest.mark.asyncio
+async def test_export_rejects_newline_in_plugin_id():
+    """Reject plugin_id values containing newlines to prevent HTTP response-header injection"""
+    # Test \n
+    with pytest.raises(HTTPException) as exc_info:
+        await export_plugin_log_endpoint("foo\n", _="test-admin")
+    assert exc_info.value.status_code == 400
+    assert "newline" in str(exc_info.value.detail).lower()
+
+    # Test \r
+    with pytest.raises(HTTPException) as exc_info:
+        await export_plugin_log_endpoint("foo\r", _="test-admin")
+    assert exc_info.value.status_code == 400
+    assert "newline" in str(exc_info.value.detail).lower()
+
+    # Test \r\n
+    with pytest.raises(HTTPException) as exc_info:
+        await export_plugin_log_endpoint("foo\r\n", _="test-admin")
+    assert exc_info.value.status_code == 400
+    assert "newline" in str(exc_info.value.detail).lower()
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_logs_filter.py
+# ---------------------------------------------------------------------------
+
+import pytest
+
+from plugin.server.application.logs.text import filter_logs
+
+
+@pytest.mark.plugin_unit
+def test_filter_logs_applies_time_range() -> None:
+    logs = [
+        {"timestamp": "2026-03-01 10:00:00", "level": "INFO", "message": "a"},
+        {"timestamp": "2026-03-01 10:05:00", "level": "INFO", "message": "b"},
+        {"timestamp": "2026-03-01 10:10:00", "level": "INFO", "message": "c"},
+    ]
+
+    filtered = filter_logs(
+        logs,
+        start_time="2026-03-01 10:02:00",
+        end_time="2026-03-01 10:08:00",
+    )
+
+    assert [entry["message"] for entry in filtered] == ["b"]
+
+
+@pytest.mark.plugin_unit
+def test_filter_logs_ignores_invalid_time_filter_values() -> None:
+    logs = [
+        {"timestamp": "2026-03-01 10:00:00", "level": "INFO", "message": "a"},
+        {"timestamp": "2026-03-01 10:05:00", "level": "INFO", "message": "b"},
+    ]
+
+    filtered = filter_logs(logs, start_time="bad-time")
+
+    assert [entry["message"] for entry in filtered] == ["a", "b"]
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize("search", ["ALPHA.PY", "alpha.py:7", "INFO", "2026-03-01", "ready"])
+def test_viewer_search_matches_every_displayed_field_without_changing_default(search):
+    entry = {"timestamp": "2026-03-01 10:00:00", "level": "INFO",
+             "file": "alpha.py", "line": 7, "message": "ready"}
+    assert filter_logs([entry], search=search, search_all_fields=True) == [entry]
+    assert filter_logs([entry], search=search) == ([entry] if search == "ready" else [])

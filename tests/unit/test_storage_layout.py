@@ -2748,3 +2748,48 @@ def test_an_unreadable_tombstone_file_still_seeds(tmp_path):
         stub = MagicMock()
         stub.load_character_tombstones_state.return_value = shape
         assert _tombstoned_character_names(stub) == frozenset()
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_hobby_directory_entry.py
+# ---------------------------------------------------------------------------
+
+from utils.storage.migration import _iter_existing_runtime_entries, migrated_runtime_entry_names
+
+
+def test_runtime_entries_select_only_the_existing_hobby_directory(tmp_path):
+    assert _iter_existing_runtime_entries(tmp_path) == []
+
+    companion = tmp_path / "companion"
+    (companion / "unrelated").mkdir(parents=True)
+    assert _iter_existing_runtime_entries(tmp_path) == []
+
+    (companion / "hobbies").mkdir()
+    assert _iter_existing_runtime_entries(tmp_path) == ["companion/hobbies"]
+    assert migrated_runtime_entry_names(tmp_path).count("companion/hobbies") == 1
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_storage_package_compatibility.py
+# ---------------------------------------------------------------------------
+
+import importlib
+
+import pytest
+
+
+@pytest.mark.parametrize(
+    ("legacy_name", "package_name"),
+    (
+        ("utils.storage_layout", "utils.storage.layout"),
+        ("utils.storage_policy", "utils.storage.policy"),
+        ("utils.storage_migration", "utils.storage.migration"),
+        ("utils.storage_path_rewrite", "utils.storage.path_rewrite"),
+        ("utils.storage_location_bootstrap", "utils.storage.location_bootstrap"),
+    ),
+)
+def test_legacy_storage_modules_alias_package_implementations(legacy_name, package_name):
+    legacy_module = importlib.import_module(legacy_name)
+    package_module = importlib.import_module(package_name)
+
+    assert legacy_module is package_module

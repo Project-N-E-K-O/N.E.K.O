@@ -66,7 +66,7 @@ conversation/system/voice signals
 - 调用方是 `main_routers/system_router/proactive_chat_flow.py`：仅当请求来自本机回环且不是远程部署时才查询，拦下时返回 `PASS_SYSTEM_INACTIVE`（定义在 `main_logic/proactive_chat/contracts.py`）。
 - 前端 `static/app/app-proactive.js` 另有一道唤醒判定：主动搭话定时器迟到超过一个基础间隔（且不少于 120 秒）时视为刚从睡眠恢复，丢弃这次触发并至少静默 60 秒后重新排期；收到 `PASS_SYSTEM_INACTIVE` 不计为一次尝试，不抬高退避级别。
 
-相关测试：`tests/unit/test_system_presence.py`、`tests/unit/test_system_presence_windows.py`、`tests/unit/test_proactive_system_sleep_frontend.py`。
+相关测试：`tests/unit/test_system_presence.py`、`tests/unit/test_system_presence_windows.py`、`tests/unit/proactive_system_sleep.test.js`。
 
 ## 验证
 

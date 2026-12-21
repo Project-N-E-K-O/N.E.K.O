@@ -2104,3 +2104,121 @@ def test_token_tracker_records_merges_and_validates_cache_write_tokens(tmp_path,
 
     bad_day = dict(today_stats, cache_write_tokens=True)
     assert _is_valid_day_stats(bad_day) is False
+
+
+@pytest.mark.unit
+def test_all_providers_cache_config_and_min_tokens():
+    """Verify every registered cache provider entry carries required metadata."""
+    from config.providers import CACHE_PROVIDERS as PROVIDER_CACHE_CONFIG
+
+    for config in PROVIDER_CACHE_CONFIG.values():
+        assert config.get("name") and config.get("cache_mode")
+        min_tokens = config["min_cache_tokens"]
+        assert isinstance(min_tokens, int) and min_tokens > 0, (
+            f"{config['name']}: invalid min_cache_tokens {min_tokens}"
+        )
+
+
+@pytest.mark.unit
+def test_cache_cost_calculation_all_providers():
+    """Verify modeled cache savings stay bounded across every cache mode."""
+    from config.providers import CACHE_PROVIDERS as PROVIDER_CACHE_CONFIG
+
+    prompt_tokens = 10000
+    cached_tokens = 9000
+    input_price = 0.001
+    miss_tokens = prompt_tokens - cached_tokens
+    session_turns = 10
+    for config in PROVIDER_CACHE_CONFIG.values():
+        cache_price = config["cache_price"]
+        creation_price = config["creation_price"]
+        if config["cache_mode"] in ("session", "explicit"):
+            assert creation_price >= 1.0, (
+                f"{config['name']}: creation_price {creation_price} < 1.0"
+            )
+            write_turn_cost = (cached_tokens / 1000) * input_price * creation_price + (miss_tokens / 1000) * input_price
+            read_turn_cost = (cached_tokens / 1000) * input_price * cache_price + (miss_tokens / 1000) * input_price
+            total_cost = (write_turn_cost + (session_turns - 1) * read_turn_cost) / session_turns
+        elif config["cache_mode"] == "upstream":
+            total_cost = (cached_tokens / 1000) * input_price * 0.10 + (miss_tokens / 1000) * input_price
+        else:
+            total_cost = (cached_tokens / 1000) * input_price * cache_price + (miss_tokens / 1000) * input_price
+        no_cache_cost = (prompt_tokens / 1000) * input_price
+        savings = no_cache_cost - total_cost
+        savings_pct = (savings / no_cache_cost) * 100
+        assert savings >= 0, f"{config['name']}: negative savings {savings}"
+        assert 0 <= savings_pct <= 100, f"{config['name']}: savings_pct {savings_pct}% out of range"
+
+
+@pytest.mark.unit
+def test_provider_cache_dialect_compatibility():
+    """Verify cache provider dialect lookup and requires_body_flag registry."""
+    from config.providers import (
+        CACHE_PROVIDERS as PROVIDER_CACHE_CONFIG,
+        DIALECT_CACHE_PROVIDER,
+        get_cache_kwargs,
+    )
+
+    dialect_of = {}
+    for dialect_key, provider_key in DIALECT_CACHE_PROVIDER.items():
+        assert provider_key in PROVIDER_CACHE_CONFIG, (
+            f"dialect {dialect_key!r} references unknown cache provider {provider_key!r}"
+        )
+        dialect_of.setdefault(provider_key, dialect_key)
+
+    body_flag_providers = [
+        name
+        for name, c in PROVIDER_CACHE_CONFIG.items()
+        if name in dialect_of
+        and get_cache_kwargs(
+            dialect_of[name],
+            model="qwen3.8-flash" if c.get("body_flag_model_prefixes") else None,
+        )["enable_cache_control"]
+    ]
+    expected_body_flag = [
+        name for name, c in PROVIDER_CACHE_CONFIG.items() if name in dialect_of and c["requires_body_flag"]
+    ]
+    assert body_flag_providers == expected_body_flag
+    expected_body_flag_set = {
+        "anthropic",
+        "qwen",
+        "qwen_intl",
+        "qwen_us",
+        "qwen_coding_intl",
+        "qwen_token_plan",
+        "qwen_token_plan_intl",
+    }
+    assert {name for name, c in PROVIDER_CACHE_CONFIG.items() if c["requires_body_flag"]} == expected_body_flag_set
+    assert set(body_flag_providers) == expected_body_flag_set & set(dialect_of)
+
+
+@pytest.mark.unit
+def test_body_flag_drives_enable_cache_control_orthogonally():
+    """Verify requires_body_flag sets enable_cache_control independently of requires_header."""
+    from config.providers import (
+        CACHE_PROVIDERS,
+        DIALECT_CACHE_PROVIDER,
+        CacheProviderConfig,
+        get_cache_kwargs,
+    )
+
+    fake = CacheProviderConfig(
+        provider_id="anthropic_test",
+        name="Anthropic (test)",
+        base_url="https://anthropic-test.example/v1",
+        base_url_pattern="anthropic-test.example",
+        cache_mode="auto",
+        requires_header=True,
+        requires_body_flag=True,
+        header_name="x-test-cache",
+        header_value="on",
+    )
+    CACHE_PROVIDERS["anthropic_test"] = fake
+    DIALECT_CACHE_PROVIDER["anthropic_test"] = "anthropic_test"
+    try:
+        kw = get_cache_kwargs("anthropic_test")
+        assert kw["enable_cache_control"] is True
+        assert kw["default_headers"] == {"x-test-cache": "on"}
+    finally:
+        del CACHE_PROVIDERS["anthropic_test"]
+        del DIALECT_CACHE_PROVIDER["anthropic_test"]

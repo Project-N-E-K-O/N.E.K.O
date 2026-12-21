@@ -109,7 +109,7 @@ tests/
 │   └── README_human_like_eval.md # Detailed docs for the human-like evaluation framework
 ├── frontend/
 │   ├── test_api_settings.py # API key settings page
-│   ├── test_chara_settings.py # Character management page
+│   ├── test_character_card_manager_regressions.py # Character management page
 │   ├── test_memory_browser.py # Memory browser page
 │   ├── test_voice_clone.py  # Voice clone page
 │   └── test_emotion.py      # Live2D + VRM emotion manager pages

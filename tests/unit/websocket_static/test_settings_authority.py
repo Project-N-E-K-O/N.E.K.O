@@ -4,9 +4,7 @@ import pytest
 
 from tests.static_app_parts import read_path_or_parts
 
-from tests.unit.websocket_static._scenarios import (
-    _block_after,
-)
+from tests.support.websocket_source_harness import _block_after
 
 APP_SETTINGS_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-settings.js"
 
