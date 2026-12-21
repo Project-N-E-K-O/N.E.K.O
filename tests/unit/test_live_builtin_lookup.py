@@ -138,7 +138,7 @@ async def test_live_memory_uses_current_role_original_recall_pipeline(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_later_delegation_receives_cached_tool_fact_after_first_id_expired(monkeypatch):
+async def test_expired_id_is_dropped_and_the_tool_fact_is_sent_once(monkeypatch):
     from main_logic.omni_realtime_client._live_dialogue import LiveDelegation
 
     entered, finish = asyncio.Event(), asyncio.Event()
@@ -163,15 +163,66 @@ async def test_later_delegation_receives_cached_tool_fact_after_first_id_expired
         monkeypatch.setattr(loop, "time", lambda: now() + 1)
         finish.set()
         await asyncio.gather(*live.pending)
-        assert len(sock.sent) == 1
+        # The lookup window is still open: send it as if nothing was requested,
+        # never under the expired ID.
+        writes = [item for item in sock.sent if item["type"] == "session.commentary.append"]
+        assert len(writes) == 1 and writes[0].get("delegation_id") is None
+        assert json.loads(writes[0]["content"])["result"] == "blue"
         await live.handle(delegation("late"))
         await asyncio.gather(*live.pending)
-        writes = [item for item in sock.sent if item.get("delegation_id")]
-        assert [item["delegation_id"] for item in writes] == ["late"]
-        assert json.loads(writes[0]["content"])["result"] == "blue"
+        assert len(sock.sent) == 2
+        # A refused write is the one case where the later request gets it.
+        await live.handle({"type": "error", "error": {
+            "type": "invalid_request_error", "client_event_id": writes[0]["event_id"],
+        }})
+        await asyncio.gather(*live.pending)
+        assert [item.get("delegation_id") for item in sock.sent[2:]] == ["late"]
+        assert json.loads(sock.sent[-1]["content"])["result"] == "blue"
         client.on_live_intent.assert_awaited_once()
         client.on_live_delegation.assert_awaited_once()
         host.tool_registry.get("recall_memory").handler.assert_awaited_once()
+    finally:
+        finish.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["id_expires", "window_closes", "speech"])
+async def test_id_expiring_behind_a_queued_frame_still_leaves_the_lookup_window(monkeypatch, case):
+    from main_logic.omni_realtime_client._live_dialogue import LiveDelegation
+
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def recall(_):
+        entered.set()
+        await finish.wait()
+        return "blue"
+
+    host, client, sock = await _ready(monkeypatch, "memory", "recall_memory", AsyncMock(side_effect=recall))
+    client.on_live_delegation = AsyncMock(return_value=None)
+    live = client.ws
+    loop = asyncio.get_running_loop()
+    now, skipped = loop.time, 0.0
+    monkeypatch.setattr(loop, "time", lambda: now() + skipped)
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(entered.wait(), 1)
+        await live.judgment.read(LiveDelegation("early", 100, "question"), deadline=loop.time() + 1)
+        async with live.updates.lock:
+            size = 12000 if case == "speech" else 1600
+            sending = asyncio.create_task(client.stream_audio(b"\x00\x10" * size))
+            await asyncio.sleep(0)
+            finish.set()
+            while live.judgment._tool_result is None:
+                await asyncio.sleep(0)
+            assert not sending.done()
+            # The result is ready in time; the ID runs out behind the frame.
+            skipped = 6.0 if case == "window_closes" else 2.0
+        await sending
+        await asyncio.gather(*live.pending, return_exceptions=True)
+        sent = [item for item in sock.sent if item["type"] == "session.commentary.append"]
+        assert [item.get("delegation_id") for item in sent] == ([None] if case == "id_expires" else [])
     finally:
         finish.set()
         await client.close()

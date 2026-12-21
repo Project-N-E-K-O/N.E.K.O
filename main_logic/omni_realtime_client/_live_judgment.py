@@ -81,7 +81,10 @@ class LiveJudgment:
         )
 
     async def read(self, request=None, *, deadline=None):
-        """A provider lookup never waits for classification or needs its permission."""
+        """A provider lookup never waits for classification or needs its permission.
+
+        Returns true once any part of a result reached the socket.
+        """
         if not await self._ready_for_read(deadline):
             return
         if request is not None and deadline is not None:
@@ -119,11 +122,11 @@ class LiveJudgment:
                     announce=result.announce and (request is not None or result is self._tool_result),
                 ):
                     self._last_fact = write
-                    return
+                    return True
                 # A frame can arrive while queued for the send lock. Wait
                 # outside that lock and reuse the result only before part 1.
                 if deadline is None or write.started or self.current():
-                    return
+                    return write.started
 
     async def _read_tool(self, route):
         lookup = getattr(self.live.client, "on_live_lookup", None)
@@ -142,8 +145,19 @@ class LiveJudgment:
                 # belongs to the admitted input and can satisfy a later request.
                 self._tool_result = result
                 self._last_fact = self._waiting_lookup = None
-                request, deadline = self._latest_request or (None, window.when())
-            await self.read(request, deadline=deadline)
+                requested = self._latest_request
+            if requested is not None:
+                request, deadline = requested
+                if (
+                    await self.read(request, deadline=deadline)
+                    or self._latest_request is not requested
+                    or asyncio.get_running_loop().time() < deadline
+                ):
+                    return
+                # The newest ID ran out before anything was written. Answer as
+                # if nothing was requested, while the lookup window is open.
+                self.request = self._latest_request = None
+            await self.read(deadline=window.when())
 
     async def _submit(self, content, *, fact_write=None, deadline=None, valid=None, **kwargs):
         def current():
