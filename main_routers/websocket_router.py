@@ -851,6 +851,18 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     # arrives, Core or the pairing guide owns cleanup, even after handover.
     awaiting_caption: dict[str, object] = {}
 
+    def _discard_diverted_caption(message: dict) -> None:
+        # A rejected or externally handled text will never reach the ordinary
+        # pairing step. Never trust a client-supplied internal attachment key.
+        if not awaiting_caption or message.get("action") != "stream_data" or message.get("input_type") != "text":
+            return
+        rid = message.get("request_id")
+        if rid:
+            key = f"{this_session_id}:{rid}"
+            receipt = awaiting_caption.pop(key, None)
+            if receipt is not None:
+                mgr.discard_text_attachments(key, receipt=receipt)
+
     def _depart_viewing() -> None:
         # A natural invitation can exist before the optional viewer is loaded.
         # Withdraw only this window's invitation, never its successor's.
@@ -1304,6 +1316,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         break
                     continue
                 readonly_action = message.get("action")
+                _discard_diverted_caption(message)
                 if readonly_action == "ping":
                     await websocket.send_text(json.dumps(WsEventType.PONG.frame()))
                 elif readonly_action == "telemetry":
@@ -1410,6 +1423,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # Another terminal is queued and this one is finishing its
                     # turn before handing over: no new turn may start. Control
                     # messages (end, pause, microphone) keep flowing.
+                    _discard_diverted_caption(message)
                     continue
                 _terminals.note_input(_terminal, message)
             elif action == "cat_greeting_check" and _terminals.input_blocked(_terminal):
@@ -1739,6 +1753,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 ):
                     # Decline before stamping ingress so a dropped turn never
                     # counts as user engagement.
+                    _discard_diverted_caption(message)
                     await _decline_ordinary_input_for_theater(websocket, lanlan_name, input_type)
                     continue
                 if (
@@ -1791,6 +1806,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # Microphone PCM still goes through routing: visits discard PCM and throttle voice-unavailable notices, without inspecting content.
                     from main_routers.visit_router import display_socket as _visit_display
 
+                    _discard_diverted_caption(message)
                     await _visit_display.refuse(websocket, message.get("request_id"))
                     continue
                 if input_type == "audio":
@@ -1806,6 +1822,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # reject before generic dispatch so no other route claims it and it cannot leak into ordinary chat.
                         from main_routers.visit_router import display_socket as _visit_display
 
+                        _discard_diverted_caption(message)
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
                         continue
                     # Ownership can change during dispatch, with another route releasing as visits start. Pass the originating connection
@@ -1815,6 +1832,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         claim = await route_external_stream_message(lanlan_name, message)
                     finally:
                         DISPLAY_SOCKET_CONNECTION.reset(connection_token)
+                    if claim in (RouteClaim.CLAIMED, RouteClaim.UNSETTLED):
+                        _discard_diverted_caption(message)
                     if claim is RouteClaim.UNSETTLED:
                         # The owner kept changing: the input reached no route
                         # and must not leak into ordinary chat, but its request
@@ -1835,6 +1854,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # rejecting as saying-goodbye; frontend request_id marks non-delivery and restores text.
                         from main_routers.visit_router import display_socket as _visit_display
 
+                        _discard_diverted_caption(message)
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
                         continue
                 if (input_type == "text" and isinstance(message.get("data"), str)

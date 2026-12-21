@@ -1404,10 +1404,18 @@ class TurnMixin:
         turn_end_msg = self._queue_agent_callback_turn_end(active_request_id)
         await self._send_turn_end_to_frontend(turn_end_msg)
 
-    def discard_text_attachments(self, request_id: object) -> None:
+    def discard_text_attachments(self, request_id: object, *, receipt: AttachmentRequest | None = None) -> None:
         """Retire only a consumed request's queued and still arriving attachments."""
         if not request_id:
             return
+        if receipt is not None:
+            receipt.retired = True
+            if receipt.client is not None:
+                owner = receipt.client()
+                if owner is not self.session:
+                    if owner is not None:
+                        self._discard_request_staged_images(request_id, target_session=owner)
+                    return
         self._discard_request_staged_images(request_id)
         self._mark_magic_command_image_drop_request(request_id)
         # Direct and background uploads can outlive the bounded late-frame

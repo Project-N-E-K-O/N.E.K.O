@@ -1357,6 +1357,89 @@ async def test_delayed_caption_releases_only_its_original_socket(monkeypatch, ne
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["theater", "CLAIMED", "UNSETTLED", "readonly", "handover", "visit"])
+async def test_diverted_caption_retires_only_its_staged_and_validating_photos(monkeypatch, route):
+    from unittest.mock import Mock
+
+    from starlette.websockets import WebSocketState
+
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_terminal_control import _LiveSocket, _close, _connect, _install, _until
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    session.script = [[_text("ok"), _text("", "stop")] for _ in range(2)]
+    staged, slow, other, standalone = (_png_b64(size, size) for size in (16, 20, 24, 32))
+    validating, release = asyncio.Event(), asyncio.Event()
+
+    async def validate(data):
+        if data == slow:
+            validating.set()
+            await release.wait()
+        return data
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    ids = _install(monkeypatch, manager)
+    socket = _LiveSocket("chat", "page")
+    socket.client_state = WebSocketState.CONNECTED
+    endpoint = _connect(socket)
+
+    def send(kind, request_id, data, **fields):
+        socket.push({"action": "stream_data", "input_type": kind, "request_id": request_id, "data": data, **fields})
+
+    try:
+        await _until(lambda: manager.websocket is socket)
+        send("user_image", "B", other)
+        send("user_image", "photo", standalone, input_kind="image_only")
+        send("screen", "A", staged)
+        send("camera", "A", slow)
+        await _until(validating.is_set)
+        assert session._pending_images == [other, standalone, staged]
+
+        with monkeypatch.context() as patch:
+            if route == "theater":
+                patch.setattr(websocket_router, "_is_theater_blocking", lambda _name: True)
+            elif route == "readonly":
+                patch.setattr(websocket_router._terminals, "is_readonly", lambda _terminal: True)
+            elif route == "handover":
+                patch.setattr(websocket_router._terminals, "input_blocked", lambda _terminal, _frame: True)
+            elif route == "visit":
+                from main_routers.visit_router import display_socket
+                patch.setattr(websocket_router, "_visit_owns_input", lambda _name: True)
+                patch.setattr(display_socket, "refuse", AsyncMock())
+            else:
+                claim = external_route_registry.RouteClaim[route]
+                patch.setattr(websocket_router, "route_external_stream_message", AsyncMock(return_value=claim))
+            send("text", "A", "diverted")
+            socket.push({"action": "ping"})
+            await _until(lambda: {"type": "pong"} in socket.frames())
+
+        # Cleanup must finish before disconnect and survive the late validation.
+        before = [_decode(image).width for image in session._pending_images]
+        release.set()
+        await _until(lambda: not manager._pending_visual_uploads)
+        after = [_decode(image).width for image in session._pending_images]
+        assert (before, after) == ([24, 32], [24, 32])
+        assert list(manager._request_staged_images) == [(f"{ids['Lan']}:B", other)]
+        assert not session.requests
+
+        for request_id, width in (("C", 32), ("B", 24)):
+            send("text", request_id, "look")
+            await _until(lambda rid=request_id: any(
+                m.get("data") == "turn end" and m.get("request_id") == rid for m in socket.frames()
+            ))
+            assert [_decode(image).width for image in _attached_b64(session.requests[-1:])] == [width]
+        assert not session._pending_images and not manager._request_staged_images
+    finally:
+        release.set()
+        await _close((socket, endpoint))
+
+
+@pytest.mark.asyncio
 async def test_disconnect_retires_a_manual_photo_still_awaiting_its_caption(monkeypatch, visual_manager):
     socket = _TwoPhaseWebSocket([
         {"action": "stream_data", "input_type": "screen", "request_id": "A", "data": "synthetic"},
