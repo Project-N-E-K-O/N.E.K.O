@@ -483,6 +483,7 @@ async def _record_watch_experience(identifier: str, data: dict) -> None:
             # Only an individual viewing's progress can go backwards. A
             # completion is a fresh aggregate across all played versions.
             _order=None if brief["completed"] else data.get("_order"),
+            _snapshot_sequence=brief.get("progress_sequence"),
             key=f"watch:{brief['job']}",
             kind="video",
             source="watch_together",

@@ -689,10 +689,15 @@ class Library:
                 if event.get("type") in _PLAYED and event.get("recorded_at"):
                     stamps.append(str(event["recorded_at"]))
         progress = row["progress"]
+        events = events_of(row["events"])
+        # The tail and progress come from the same row read. A later seek or
+        # progress report can supersede the pause that scheduled this card.
+        tail = events[-1] if events else {}
         return {
             "job": row["job"], "version": row["version"], "character": row["character"],
             "progress": float(progress) if type(progress) in (int, float) and math.isfinite(progress) else None,
-            "played": any(event.get("type") in _PLAYED for event in events_of(row["events"])),
+            "progress_sequence": tail.get("_order") if tail.get("position") == progress else None,
+            "played": any(event.get("type") in _PLAYED for event in events),
             "completed": completed_version is not None, "completed_version": completed_version,
             "first_played": min(stamps) if stamps else None,
             "last_played": max(stamps) if stamps else None,
