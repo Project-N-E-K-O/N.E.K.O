@@ -121,7 +121,8 @@ async function answer(what: GivenAnswer, andStop: boolean) {
     said.value = describeAnswerError(failure, tt, te)
     return
   }
-  given.value = ask.id ?? ''
+  // Its reply may come late, when the next question was answered as well: that one stays the last.
+  if (answering.value === (ask.id ?? '')) given.value = answering.value
   if (!store.live) void store.loadSessions()
   if (andStop) await stop(of)
 }
