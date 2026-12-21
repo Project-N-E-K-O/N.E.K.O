@@ -213,3 +213,17 @@ def test_reply_options_keep_to_one_line_and_scroll_on_hover() -> None:
     skip = (ROOT / "static" / "neko-ui.js").read_text(encoding="utf-8").split("const HOVER_SCROLL_SKIP =", 1)[1].split(";", 1)[0]
     skipped = [part.strip() for part in "".join(re.findall(r"'([^']*)'", skip)).split(",")]
     assert ".composer-galgame-option" not in skipped
+
+
+def test_reply_options_drop_the_ellipsis_while_swiped_on_touch() -> None:
+    """Chromium never paints what an ellipsis replaced, so a swiped option must clip instead or it reveals blank space."""
+    styles = _strip_comments(read_chat_styles())
+    touch = [body for body in re.findall(r"@media \(hover: none\) \{(.*?)\n\}", styles, re.S) if ".composer-galgame-option-text {" in body]
+    assert len(touch) == 1
+    rule = re.search(r"\.composer-galgame-option-text \{([^}]*)\}", touch[0]).group(1)
+    assert "overflow-x: auto" in rule
+    # The resting value is clip, so a browser without scroll timelines still shows the whole text.
+    assert "text-overflow: clip" in rule
+    # Longhands only: a CSS minifier may fold the timeline into the shorthand, which Chromium then rejects.
+    assert "animation-name: composer-option-swipe-reveal" in rule and "animation-timeline: scroll(self inline)" in rule
+    assert "animation:" not in rule
