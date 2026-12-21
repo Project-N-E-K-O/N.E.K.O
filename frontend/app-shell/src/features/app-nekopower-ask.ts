@@ -612,8 +612,14 @@ export function init(): void {
         return petPage;
     }
 
+    // The server marks the page when it grants action scopes. Without them no
+    // pet can answer, so a lookup would only hold up every restored question.
+    function grantsActionScopes() {
+        return document.documentElement?.getAttribute?.('data-neko-role-runtime') === '1';
+    }
+
     function refreshPetPage() {
-        if (!desktopFollower() || !desktopBus()) return;
+        if (!grantsActionScopes() || !desktopFollower() || !desktopBus()) return;
         const page = currentPetPage();
         // Reserve the next lookup for this restore before HTTP reads coalesce.
         // It can start now, after another read, or at the backoff deadline.
@@ -732,7 +738,7 @@ export function init(): void {
     else if (window.__NEKO_MULTI_WINDOW__ === true) window.addEventListener('DOMContentLoaded', listenForDesktopTerminal);
 
     function findPetPage(recheck = false) {
-        if (!desktopFollower() || window.nekoTerminalControl?.isReadonly?.()) return;
+        if (!grantsActionScopes() || !desktopFollower() || window.nekoTerminalControl?.isReadonly?.()) return;
         const current = currentPetPage();
         if (current && current.state !== 'restore' && !recheck) {
             return current.state === 'pending' && !current.scope ? current.ready : undefined;
