@@ -145,6 +145,10 @@ def _load_character_profile(
             if not text or _theater_persona_field_excluded(text):
                 continue
             field, _ = theater_persona_field(text)
+            # Gender comes from the card alone: a remembered one may be older than
+            # the card, and may be labelled in another language.
+            if field in THEATER_GENDER_PERSONA_FIELDS:
+                continue
             if field in card_fields or (field and field not in THEATER_PERSONA_FIELDS):
                 continue
             # Unlabelled character facts retain the legacy expressive fallback.

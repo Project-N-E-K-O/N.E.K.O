@@ -250,6 +250,23 @@ def test_theater_actor_sees_the_gender_on_the_card(scope):
         assert not any("种族" in line for line in lines)
 
 
+@pytest.mark.parametrize("card", [{"Gender": "Male"}, {"性格": "安静"}])
+def test_theater_actor_never_reads_the_gender_from_memory(card, tmp_path):
+    from services.theater.llm_context import _load_character_profile
+
+    facts = ["Gender: Female", "性别: 女", "【Пол】Женский", "爱好: 散步"]
+    memory = tmp_path / "memory" / "Ren"
+    memory.mkdir(parents=True)
+    (memory / "persona.json").write_text(
+        json.dumps({"neko": {"facts": [{"text": text} for text in facts]}}, ensure_ascii=False), encoding="utf-8",
+    )
+    manager = SimpleNamespace(
+        app_docs_dir=tmp_path, load_characters=lambda: {"猫娘": {"Ren": card}, "当前猫娘": "Ren"},
+    )
+    own = [f"{field}: {value}" for field, value in card.items()]
+    assert _load_character_profile(manager, "Ren").split("\n\n") == [*own, "爱好: 散步"]
+
+
 def test_editor_buttons_write_the_words_prompts_recognize():
     source = (
         Path(__file__).resolve().parents[2] / "static" / "js" / "character_card_manager" / "card-form-and-actions.js"

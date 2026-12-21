@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -400,3 +401,17 @@ def test_active_persona_names_match_each_locale(locale, expected_names):
     active_ids = [preset["preset_id"] for preset in list_persona_presets(locale)]
 
     assert tuple(selection_copy[preset_id]["name"] for preset_id in active_ids) == expected_names
+
+
+@pytest.mark.unit
+def test_english_copy_for_male_cards_has_no_female_words():
+    locale_path = Path(__file__).parents[2] / "static" / "locales" / "en.json"
+    selection_copy = json.loads(locale_path.read_text(encoding="utf-8"))["memory"]["characterSelection"]
+    female = re.compile(r"\b(she|hers?|herself|female|feminine|sister|catgirl|stewardess|girl|lady)\b", re.IGNORECASE)
+    shown = {
+        f"{preset['preset_id']}.{field}": copy.get(f"{field}_male", text)
+        for preset in list_persona_presets("en")
+        for copy in [selection_copy[preset["preset_id"]]]
+        for field, text in copy.items() if not field.endswith("_male")
+    }
+    assert {key: text for key, text in shown.items() if female.search(text)} == {}
