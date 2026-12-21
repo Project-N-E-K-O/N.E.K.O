@@ -113,13 +113,15 @@ class SpeechTimeline:
         return True, self._source
 
     def _outlasts_old_source(self, span, prefix, captured, start_ms, end_ms):
-        """Whether the caption cannot be a shifted transcript of the old source.
+        """Whether the caption is too long for what was detected of the old source.
 
         Untranscribed noise before a source change stays pending. It only
         blocks the next caption while it could still own it: a shifted
         timestamp may move words into this recording, but not make them last
         longer than what was recorded. Quiet time bounds what the onset
-        detector can miss around a recording. Duplex stamps captions with
+        detector can miss around a recording. Soft speech further away is not
+        counted: any nonzero sample looks like it, so a live microphone would
+        always block. Its shifted caption can still pass. Duplex stamps captions with
         their arrival, which can stretch, so its captions prove nothing here.
         """
         if not self.shared_media_clock:
