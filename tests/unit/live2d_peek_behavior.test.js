@@ -693,6 +693,30 @@ test('a queued peek move samples the cursor again before choosing the release wi
     assert.deepEqual(settlements, [[121, 380, 142, 401]]);
 });
 
+for (const queued of [true, false]) {
+    test(`fast upward peek drag validates the next old-window point (queued: ${queued})`, async () => {
+        const { window, model, send, settlements } = startPowerSavePeekDrag({ offsetX: 0, offsetY: 280 });
+        const pending = [];
+        window.electronScreen = { getCursorPoint: () => new Promise(resolve => pending.push(resolve)) };
+        const reply = async () => {
+            assert.equal(pending.length, 1);
+            pending.shift()({ screenX: 142, screenY: 461 });
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        send('pointermove', 141, 344);
+        if (queued) send('pointermove', 141, 180);
+        // 系统光标已到达第二个位置，不能把第一次的 344 或第二次的 180 当成整屏坐标。
+        await reply();
+        assert.deepEqual([model.x, model.y], [121, 440]);
+        if (!queued) send('pointermove', 141, 180);
+        await reply();
+        assert.deepEqual([model.x, model.y], [121, 440]);
+        send('pointerup', 141, 180);
+        await reply();
+        assert.deepEqual(settlements, [[121, 440, 142, 461]]);
+    });
+}
+
 test('continuous peek moves advance on each cursor reply and keep the latest fullscreen point', async () => {
     const { window, model, send } = startPowerSavePeekDrag({ offsetX: 0, offsetY: 280 });
     const pending = [];
@@ -716,6 +740,8 @@ test('continuous peek moves advance on each cursor reply and keep the latest ful
     assert.deepEqual([model.x, model.y], [124, 608]);
     send('pointermove', 146, 630);
     await reply(146, 630);
+    assert.deepEqual([model.x, model.y], [125, 609]);
+    await reply(147, 631);
     assert.deepEqual([model.x, model.y], [126, 610]);
     send('pointermove', 147, 631);
     assert.deepEqual([model.x, model.y], [127, 611]);

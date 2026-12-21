@@ -2143,23 +2143,28 @@ function getLive2DPeekDragCrop(event, pointer) {
     return { origin, offset, last: pointer, sampling: false, queuedMove: null };
 }
 
-// 主进程读取的是处理 IPC 时的光标。松手时仅允许与事件吻合的采样辅助判断，
-// 两个窗口坐标都对不上时沿用上一次有效抓取点，避免跟着松手后移开的光标跳走。
+// 主进程读取的是处理 IPC 时的光标，可能已经先于当前事件到达下一位置。
 async function resolveLive2DPeekDragPoint(crop, pointer, releasing) {
     const oldWindow = { x: pointer.x + crop.offset.x, y: pointer.y + crop.offset.y };
-    let reference = crop.last;
+    const nearest = reference => {
+        const distance = point => Math.hypot(point.x - reference.x, point.y - reference.y);
+        return distance(oldWindow) < distance(pointer) ? oldWindow : pointer;
+    };
+    const previous = nearest(crop.last);
+    // 事件与系统光标可能有 1 CSS px 的取整差。
+    const matches = (a, b) => Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1;
+    let cursor;
     try {
-        const cursor = await window.electronScreen?.getCursorPoint?.();
-        if (Number.isFinite(cursor?.screenX) && Number.isFinite(cursor?.screenY)) {
-            const sample = { x: cursor.screenX - crop.origin.x, y: cursor.screenY - crop.origin.y };
-            // 事件与系统光标可能有 1 CSS px 的取整差。若松手点与上次位置重合，优先保留它。
-            const matchesEvent = p => [pointer, oldWindow].some(candidate =>
-                Math.abs(candidate.x - p.x) <= 1 && Math.abs(candidate.y - p.y) <= 1);
-            if (!releasing || (!matchesEvent(crop.last) && matchesEvent(sample))) reference = sample;
-        }
+        cursor = await window.electronScreen?.getCursorPoint?.();
     } catch (_) { /* 主进程不可用时按上一个有效位置判断。 */ }
-    const distance = point => Math.hypot(point.x - reference.x, point.y - reference.y);
-    return distance(oldWindow) < distance(pointer) ? oldWindow : pointer;
+    if (!Number.isFinite(cursor?.screenX) || !Number.isFinite(cursor?.screenY)) return { point: previous };
+    // 松手后光标仍可能移动。若松手点已与上次位置重合，就保留该位置。
+    if (releasing && matches(previous, crop.last)) return { point: previous };
+    const sample = { x: cursor.screenX - crop.origin.x, y: cursor.screenY - crop.origin.y };
+    const measured = nearest(sample);
+    if (matches(measured, sample)) return { point: measured, confirmedFullscreen: measured === pointer };
+    // 采样与两套坐标都不吻合且窗口判断冲突时，拖动中先跟随系统光标，松手则沿用上次判断。
+    return { point: !releasing && measured !== previous ? sample : previous };
 }
 
 function getLive2DModelLocalGrabPoint(model, pointer) {
@@ -2492,7 +2497,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                 crop.sampling = true;
                 crop.queuedMove = null;
             }
-            const point = await resolveLive2DPeekDragPoint(crop, sample.local, releasing);
+            const { point, confirmedFullscreen } = await resolveLive2DPeekDragPoint(crop, sample.local, releasing);
             if (!releasing) crop.sampling = false;
             if (!isCurrent()) return null;
             // 松手后缩放会自行吸附并保存，不能按新缩放重新放置旧抓取点。
@@ -2502,14 +2507,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                 return null;
             }
             if (releasing) return place(point);
-            // 确认原生事件已切到整屏坐标后，直接跟到最新原生位置。壳合成的事件仍需校验。
-            const next = crop.queuedMove;
-            if (sample.nativeFullscreen && point === sample.local && (!next || next.nativeFullscreen)) {
-                peekDragCrop = null;
-                return place(next?.local ?? point);
-            }
+            // 排队的事件必须独立采样。仅当最后一个原生事件与整屏光标吻合时结束校验。
+            if (!crop.queuedMove && sample.nativeFullscreen && confirmedFullscreen) peekDragCrop = null;
             place(point);
-            sample = next;
+            sample = crop.queuedMove;
         } while (sample);
         return null;
     };
