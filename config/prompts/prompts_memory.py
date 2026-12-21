@@ -15,9 +15,9 @@
 """
 Memory-related prompt templates.
 
-Includes: conversation summarization, history review, settings extraction,
-emotion analysis, fact extraction, reflection, persona correction,
-inner-thoughts injection fragments, and chat-gap notices.
+Includes: conversation summarization, history review, fact extraction,
+reflection, persona correction, inner-thoughts injection fragments, and
+chat-gap notices.
 """
 
 from __future__ import annotations
@@ -384,9 +384,6 @@ def get_recent_history_manager_prompt(lang: str = "zh") -> str:
     return _loc(RECENT_HISTORY_MANAGER_PROMPT, lang)
 
 
-# Keep backward-compatible name (original was a plain string)
-recent_history_manager_prompt = RECENT_HISTORY_MANAGER_PROMPT["zh"]
-
 # ---------- detailed_recent_history_manager_prompt ----------
 
 DETAILED_RECENT_HISTORY_MANAGER_PROMPT = {
@@ -654,8 +651,6 @@ def get_detailed_recent_history_manager_prompt(lang: str = "zh") -> str:
     return _loc(DETAILED_RECENT_HISTORY_MANAGER_PROMPT, lang)
 
 
-detailed_recent_history_manager_prompt = DETAILED_RECENT_HISTORY_MANAGER_PROMPT["zh"]
-
 # ---------- further_summarize_prompt ----------
 
 FURTHER_SUMMARIZE_PROMPT = {
@@ -866,113 +861,6 @@ Retorne um dicionário JSON com a chave "summary" e um valor string.""",
 
 def get_further_summarize_prompt(lang: str = "zh") -> str:
     return _loc(FURTHER_SUMMARIZE_PROMPT, lang)
-
-
-further_summarize_prompt = FURTHER_SUMMARIZE_PROMPT["zh"]
-
-# =====================================================================
-# ======= Settings extraction ========================================
-# =====================================================================
-
-SETTINGS_EXTRACTOR_PROMPT = {
-    "zh": """从以下对话中提取关于{LANLAN_NAME}和{MASTER_NAME}的重要个人信息，用于个人备忘录以及未来的角色扮演，以json格式返回。
-请以JSON格式返回，格式为:
-{{
-    "{LANLAN_NAME}": {{"属性1": "值", "属性2": "值", "其他个人信息": "..."}},
-    "{MASTER_NAME}": {{"属性1": "值", "属性2": "值", "其他个人信息": "..."}}
-}}
-
-======以下为对话======
-%s
-======以上为对话======
-
-现在，请提取关于{LANLAN_NAME}和{MASTER_NAME}的重要个人信息。注意，只允许添加重要、准确的信息。如果没有符合条件的信息，可以返回一个空字典({{}})。""",
-    "zh-TW": """從以下對話中擷取關於{LANLAN_NAME}和{MASTER_NAME}的重要個人資訊，用於個人備忘錄以及未來的角色扮演，以json格式回傳。
-請以JSON格式回傳，格式為:
-{{
-    "{LANLAN_NAME}": {{"屬性1": "值", "屬性2": "值", "其他個人資訊": "..."}},
-    "{MASTER_NAME}": {{"屬性1": "值", "屬性2": "值", "其他個人資訊": "..."}}
-}}
-
-======以下为对话======
-%s
-======以上为对话======
-
-現在，請擷取關於{LANLAN_NAME}和{MASTER_NAME}的重要個人資訊。注意，只允許新增重要、準確的資訊。如果沒有符合條件的資訊，可以回傳一個空字典({{}})。""",
-    "en": """Extract important personal information about {LANLAN_NAME} and {MASTER_NAME} from the following conversation. This is for a personal memo and future role-playing. Return in JSON format:
-{{
-    "{LANLAN_NAME}": {{"attribute1": "value", "attribute2": "value", "other_info": "..."}},
-    "{MASTER_NAME}": {{"attribute1": "value", "attribute2": "value", "other_info": "..."}}
-}}
-
-======以下为对话======
-%s
-======以上为对话======
-
-Now extract important personal information about {LANLAN_NAME} and {MASTER_NAME}. Only add important and accurate information. If there is no qualifying information, return an empty dict ({{}}).""",
-    "ja": """以下の会話から{LANLAN_NAME}と{MASTER_NAME}に関する重要な個人情報を抽出してください。個人メモおよび将来のロールプレイに使用します。JSON形式で返してください：
-{{
-    "{LANLAN_NAME}": {{"属性1": "値", "属性2": "値", "その他の個人情報": "..."}},
-    "{MASTER_NAME}": {{"属性1": "値", "属性2": "値", "その他の個人情報": "..."}}
-}}
-
-======以下为对话======
-%s
-======以上为对话======
-
-{LANLAN_NAME}と{MASTER_NAME}に関する重要な個人情報を抽出してください。重要かつ正確な情報のみ追加してください。該当する情報がない場合は空の辞書({{}})を返してください。""",
-    "ko": """다음 대화에서 {LANLAN_NAME}과 {MASTER_NAME}에 대한 중요한 개인 정보를 추출해 주세요. 개인 메모 및 향후 역할극에 사용됩니다. JSON 형식으로 반환해 주세요:
-{{
-    "{LANLAN_NAME}": {{"속성1": "값", "속성2": "값", "기타_개인_정보": "..."}},
-    "{MASTER_NAME}": {{"속성1": "값", "속성2": "값", "기타_개인_정보": "..."}}
-}}
-
-======以下为对话======
-%s
-======以上为对话======
-
-{LANLAN_NAME}과 {MASTER_NAME}에 대한 중요한 개인 정보를 추출해 주세요. 중요하고 정확한 정보만 추가하세요. 해당 정보가 없으면 빈 딕셔너리({{}})를 반환해 주세요.""",
-    "ru": """Извлеките важную личную информацию о {LANLAN_NAME} и {MASTER_NAME} из следующей беседы. Это для личного блокнота и будущей ролевой игры. Верните в формате JSON:
-{{
-    "{LANLAN_NAME}": {{"атрибут1": "значение", "атрибут2": "значение", "другая_информация": "..."}},
-    "{MASTER_NAME}": {{"атрибут1": "значение", "атрибут2": "значение", "другая_информация": "..."}}
-}}
-
-======以下为对话======
-%s
-======以上为对话======
-
-Извлеките важную личную информацию о {LANLAN_NAME} и {MASTER_NAME}. Добавляйте только важную и точную информацию. Если подходящей информации нет, верните пустой словарь ({{}}).""",
-    "es": """Extrae información personal importante sobre {LANLAN_NAME} y {MASTER_NAME} desde la siguiente conversación. Es para una nota personal y futuro roleplay. Devuelve en formato JSON:
-{{
-    "{LANLAN_NAME}": {{"atributo1": "valor", "atributo2": "valor", "otra_info": "..."}},
-    "{MASTER_NAME}": {{"atributo1": "valor", "atributo2": "valor", "otra_info": "..."}}
-}}
-
-======以下为对话======
-%s
-======以上为对话======
-
-Ahora extrae información personal importante sobre {LANLAN_NAME} y {MASTER_NAME}. Añade solo información importante y precisa. Si no hay información apta, devuelve un diccionario vacío ({{}}).""",
-    "pt": """Extraia informações pessoais importantes sobre {LANLAN_NAME} e {MASTER_NAME} da conversa abaixo. Isto é para uma nota pessoal e roleplay futuro. Retorne em formato JSON:
-{{
-    "{LANLAN_NAME}": {{"atributo1": "valor", "atributo2": "valor", "outra_info": "..."}},
-    "{MASTER_NAME}": {{"atributo1": "valor", "atributo2": "valor", "outra_info": "..."}}
-}}
-
-======以下为对话======
-%s
-======以上为对话======
-
-Agora extraia informações pessoais importantes sobre {LANLAN_NAME} e {MASTER_NAME}. Adicione apenas informações importantes e precisas. Se não houver informação qualificada, retorne um dicionário vazio ({{}}).""",
-}
-
-
-def get_settings_extractor_prompt(lang: str = "zh") -> str:
-    return _loc(SETTINGS_EXTRACTOR_PROMPT, lang)
-
-
-settings_extractor_prompt = SETTINGS_EXTRACTOR_PROMPT["zh"]
 
 
 # =====================================================================
@@ -1327,30 +1215,6 @@ def get_history_review_prompt(lang: str = "zh") -> str:
     return _loc(HISTORY_REVIEW_PROMPT, lang)
 
 
-history_review_prompt = HISTORY_REVIEW_PROMPT["zh"]
-
-# =====================================================================
-# ======= Emotion analysis ===========================================
-# =====================================================================
-
-EMOTION_ANALYSIS_PROMPT = {
-    "zh": """你是一个情感分析专家。请分析用户输入的文本情感，并返回以下格式的JSON：{"emotion": "情感类型", "confidence": 置信度(0-1)}。情感类型包括：happy, sad, angry, neutral, surprised.""",
-    "zh-TW": """你是一个情感分析专家。請分析使用者輸入文字的情感，並回傳以下格式的JSON：{"emotion": "情感類型", "confidence": 信賴度(0-1)}。情感類型包括：happy, sad, angry, neutral, surprised.""",
-    "en": """你是一个情感分析专家. Analyze the emotion of the user's input text and return JSON in the following format: {"emotion": "emotion_type", "confidence": confidence(0-1)}. Emotion types: happy, sad, angry, neutral, surprised.""",
-    "ja": """你是一个情感分析专家。ユーザーの入力テキストの感情を分析し、以下のJSON形式で返してください：{"emotion": "感情タイプ", "confidence": 信頼度(0-1)}。感情タイプ：happy, sad, angry, neutral, surprised.""",
-    "ko": """你是一个情感分析专家. 사용자 입력 텍스트의 감정을 분석하고 다음 JSON 형식으로 반환해 주세요: {"emotion": "감정유형", "confidence": 신뢰도(0-1)}. 감정 유형: happy, sad, angry, neutral, surprised.""",
-    "ru": """你是一个情感分析专家. Проанализируйте эмоцию во вводимом пользователем тексте и верните JSON в следующем формате: {"emotion": "тип_эмоции", "confidence": уверенность(0-1)}. Типы эмоций: happy, sad, angry, neutral, surprised.""",
-    "es": """你是一个情感分析专家. Analiza la emoción del texto de entrada del usuario y devuelve JSON con el formato {"emotion": "emotion_type", "confidence": confidence(0-1)}. Los tipos de emoción son: happy, sad, angry, neutral, surprised.""",
-    "pt": """你是一个情感分析专家. Analise a emoção do texto de entrada do usuário e retorne JSON no formato {"emotion": "emotion_type", "confidence": confidence(0-1)}. Os tipos de emoção são: happy, sad, angry, neutral, surprised.""",
-}
-
-
-def get_emotion_analysis_prompt(lang: str = "zh") -> str:
-    return _loc(EMOTION_ANALYSIS_PROMPT, lang)
-
-
-emotion_analysis_prompt = EMOTION_ANALYSIS_PROMPT["zh"]
-
 # =====================================================================
 # ======= Inner thoughts injection fragments ==========================
 # =====================================================================
@@ -1367,18 +1231,7 @@ INNER_THOUGHTS_HEADER = {
     "pt": "\n\n======Pensamentos internos de {name}======\n",
 }
 
-INNER_THOUGHTS_BODY = {
-    "zh": "{name}的脑海里经常想着自己和{master}的事情，她记得{settings}\n\n现在时间是{time}。开始聊天前，{name}又在脑海内整理了近期发生的事情。\n",
-    "zh-TW": "{name}的腦海裡經常想著自己和{master}的事情，她記得{settings}\n\n現在時間是{time}。開始聊天前，{name}又在腦海裡整理了近期發生的事情。\n",
-    "en": "{name} often thinks about herself and {master}. She remembers: {settings}\n\nThe current time is {time}. Before the conversation begins, {name} is mentally reviewing recent events.\n",
-    "ja": "{name}はいつも自分と{master}のことを考えています。彼女が覚えていること：{settings}\n\n現在の時刻は{time}です。会話を始める前に、{name}は最近の出来事を頭の中で整理しています。\n",
-    "ko": "{name}은 항상 자신과 {master}에 대해 생각합니다. 그녀가 기억하는 것: {settings}\n\n현재 시간은 {time}입니다. 대화를 시작하기 전에 {name}은 최근 있었던 일들을 마음속으로 정리하고 있습니다.\n",
-    "ru": "{name} часто думает о себе и {master}. Она помнит: {settings}\n\nТекущее время: {time}. Перед началом разговора {name} мысленно перебирает последние события.\n",
-    "es": "{name} suele pensar en sí misma y en {master}. Recuerda: {settings}\n\nLa hora actual es {time}. Antes de iniciar la conversación, {name} repasa mentalmente los acontecimientos recientes.\n",
-    "pt": "{name} costuma pensar em si mesma e em {master}. Ela se lembra de: {settings}\n\nA hora atual é {time}. Antes de iniciar a conversa, {name} revisa mentalmente os acontecimentos recentes.\n",
-}
-
-# ---------- Inner thoughts dynamic part (split from INNER_THOUGHTS_BODY) ----------
+# ---------- Inner thoughts dynamic part ----------
 INNER_THOUGHTS_DYNAMIC = {
     "zh": "现在时间是{time}。开始聊天前，{name}又在脑海内整理了近期发生的事情。\n",
     "zh-TW": "現在時間是{time}。開始聊天前，{name}又在腦海裡整理了近期發生的事情。\n",
@@ -1668,16 +1521,6 @@ def find_static_prefix_end(prompt: str) -> int | None:
 
 # Elapsed-time formatting templates: d=days, h=hours, m=minutes.
 # Show nonzero units only, omitting days below one day and hours below one hour.
-ELAPSED_TIME_DHM = {
-    "zh": "{d}天{h}小时{m}分钟",
-    "zh-TW": "{d}天{h}小時{m}分鐘",
-    "en": "{d} days, {h} hours and {m} minutes",
-    "ja": "{d}日{h}時間{m}分",
-    "ko": "{d}일 {h}시간 {m}분",
-    "ru": "{d} дн. {h} ч. {m} мин.",
-    "es": "{d} días, {h} horas y {m} minutos",
-    "pt": "{d} dias, {h} horas e {m} minutos",
-}
 ELAPSED_TIME_DH = {
     "zh": "{d}天{h}小时",
     "zh-TW": "{d}天{h}小時",
@@ -1687,16 +1530,6 @@ ELAPSED_TIME_DH = {
     "ru": "{d} дн. {h} ч.",
     "es": "{d} días y {h} horas",
     "pt": "{d} dias e {h} horas",
-}
-ELAPSED_TIME_DM = {
-    "zh": "{d}天{m}分钟",
-    "zh-TW": "{d}天{m}分鐘",
-    "en": "{d} days and {m} minutes",
-    "ja": "{d}日{m}分",
-    "ko": "{d}일 {m}분",
-    "ru": "{d} дн. {m} мин.",
-    "es": "{d} días y {m} minutos",
-    "pt": "{d} dias e {m} minutos",
 }
 ELAPSED_TIME_D = {
     "zh": "{d}天",
@@ -3500,10 +3333,6 @@ def get_fact_extraction_ai_aware_prompt(lang: str = "zh") -> str:
     return _localized_fact_extraction_prompt(FACT_EXTRACTION_AI_AWARE_PROMPT, lang)
 
 
-# backward compat
-fact_extraction_prompt = FACT_EXTRACTION_PROMPT["zh"]
-
-
 # =====================================================================
 # ======= Signal detection (RFC §3.4.2 Stage-2) =======================
 # =====================================================================
@@ -4254,9 +4083,6 @@ def get_reflection_existing_impressions_note(lang: str = "zh") -> str:
     return _loc(REFLECTION_EXISTING_IMPRESSIONS_NOTE, lang)
 
 
-reflection_prompt = REFLECTION_PROMPT["zh"]
-
-
 # =====================================================================
 # ======= Memory schema v1→v2 recheck prompts (memory_server background) =
 # =====================================================================
@@ -4687,8 +4513,6 @@ def get_reflection_feedback_prompt(lang: str = "zh") -> str:
     return _loc(REFLECTION_FEEDBACK_PROMPT, lang)
 
 
-reflection_feedback_prompt = REFLECTION_FEEDBACK_PROMPT["zh"]
-
 # =====================================================================
 # ======= Promotion merge (RFC §3.9.7) ===============================
 # =====================================================================
@@ -4904,9 +4728,6 @@ def get_promotion_merge_prompt(lang: str = "zh") -> str:
     return _loc(PROMOTION_MERGE_PROMPT, lang)
 
 
-promotion_merge_prompt = PROMOTION_MERGE_PROMPT["zh"]
-
-
 # ---------- persona_fusion_prompt → i18n dict ----------
 # External-memory imports merge OpenClaw/Hermes USER.md/SOUL.md freeform
 # Markdown into concise long-term persona impressions within token budgets.
@@ -5062,9 +4883,6 @@ Retorne apenas um array JSON válido, ordenado por importance de maior para meno
 
 def get_persona_fusion_prompt(lang: str = "zh") -> str:
     return _loc(PERSONA_FUSION_PROMPT, lang)
-
-
-persona_fusion_prompt = PERSONA_FUSION_PROMPT["zh"]
 
 
 # Localized persona markdown renderer section headings across all eight locales.
@@ -5756,9 +5574,6 @@ def get_persona_correction_prompt(lang: str = "zh") -> str:
 
 def get_persona_correction_pair_labels(lang: str = "zh") -> tuple[str, str]:
     return _loc(PERSONA_CORRECTION_PAIR_LABELS, lang)
-
-
-persona_correction_prompt = PERSONA_CORRECTION_PROMPT["zh"]
 
 
 # ---------- pinned important facts (memory/pinned_facts.py) ----------
@@ -6600,9 +6415,6 @@ def get_fact_dedup_prompt(lang: str = "zh") -> str:
     return _loc(FACT_DEDUP_PROMPT, lang)
 
 
-fact_dedup_prompt = FACT_DEDUP_PROMPT["zh"]
-
-
 # ---------- memory_recall_rerank_prompt → i18n dict ----------
 # Drives memory/recall.py's _fine_rank step. Cosine pre-filtering
 # narrows the candidate set down to ~3× the budget; this prompt asks
@@ -6745,9 +6557,6 @@ No máximo {BUDGET} itens; retorne menos se não houver candidatas relevantes su
 
 def get_memory_recall_rerank_prompt(lang: str = "zh") -> str:
     return _loc(MEMORY_RECALL_RERANK_PROMPT, lang)
-
-
-memory_recall_rerank_prompt = MEMORY_RECALL_RERANK_PROMPT["zh"]
 
 
 # The same rerank as decision questions on a native decision model (owner
@@ -7156,9 +6965,6 @@ Formato de saída JSON:
 
 def get_memory_refine_prompt(lang: str = "zh") -> str:
     return _loc(MEMORY_REFINE_PROMPT, lang)
-
-
-memory_refine_prompt = MEMORY_REFINE_PROMPT["zh"]
 
 
 # =====================================================================
