@@ -279,7 +279,7 @@ async def test_icebreaker_context_endpoint_appends_session_history(monkeypatch):
         },
     }]
     assert memory_cache_calls == [{
-        "lanlan_name": "Lan",
+        "character_name": "Lan",
         "role": "assistant",
         "text": "教程看完啦？",
         "language": "zh-TW",
@@ -315,7 +315,7 @@ async def test_icebreaker_context_caches_user_choice_to_recent_memory(monkeypatc
     assert result["ok"] is True
     assert result["memory_cached"] is True
     assert memory_cache_calls == [{
-        "lanlan_name": "Lan",
+        "character_name": "Lan",
         "role": "user",
         "text": "可以，多陪一会儿",
         "language": "zh-CN",
@@ -482,7 +482,7 @@ async def test_icebreaker_context_cache_failure_does_not_block_context(monkeypat
     assert result["memory_cached"] is False
     assert mgr.calls[0]["text"] == "教程看完啦？"
     assert memory_cache_calls == [{
-        "lanlan_name": "Lan",
+        "character_name": "Lan",
         "role": "assistant",
         "text": "教程看完啦？",
         "language": "zh-CN",

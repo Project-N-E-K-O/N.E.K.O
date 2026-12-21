@@ -80,7 +80,7 @@ def test_realtime_factory_shares_admission_lock_and_pins_per_session_settings(mo
         noise_reduction_enabled=False,
     )
     assert client.options["turn_admission_lock"] is host._voice_proactive_inject_lock
-    assert client.options["lanlan_name"] == host.lanlan_name
+    assert client.options["character_name"] == host.lanlan_name
     assert client.options["on_input_transcript_with_route"] == host.handle_input_transcript
     assert client.options["noise_reduction_enabled"] is False
     assert client.options["tool_definitions"] is tools

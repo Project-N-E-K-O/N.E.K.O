@@ -2064,10 +2064,10 @@ def test_badminton_template_contract():
     assert "function applyCharacterIdentity(charData, languageRevision)" in html
     assert "function applyResolvedCharacterName(resolvedName)" in html
     assert "function applyRouteIdentity(state)" in html
-    assert "lanlanName = resolvedName" in html
+    assert "pageCharacterName = resolvedName" in html
     assert "lanlan_name: queryCharacterName || ''" in html
     assert "lanlan_name: queryCharacterName || 'badminton_demo'" not in html
-    assert "var characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';" in html
+    assert "var pageCharacterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';" in html
     assert "var routeLanlanName = getRouteCharacterName();" in html
     assert "lanlan_name: routeLanlanName" in html
     assert "character_name: routeLanlanName" in html

@@ -378,7 +378,7 @@ async def test_game_chat_endpoint_accepts_author_prompt_without_game_event(monke
     assert result["line"] == "ok"
     assert captured["game_type"] == "neutral-sdk-game"
     assert captured["event"] is None
-    assert captured["kwargs"]["lanlan_name"] == "Test Neko"
+    assert captured["kwargs"]["character_name"] == "Test Neko"
     assert captured["kwargs"]["author_prompt"]["mode"] == "author-managed"
 
 

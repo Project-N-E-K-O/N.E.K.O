@@ -344,17 +344,17 @@ async def test_admission_lease_survives_a_hold_flip_through_the_real_middleware(
     probe.middleware("http")(memory_server.runtime.character_publication_guard)
 
     @probe.post("/process/{lanlan_name}")
-    async def _probe_endpoint(character_name: str):
+    async def _probe_endpoint(lanlan_name: str):
         observed["active"] = memory_server.runtime._active_character_requests.get(
-            character_name, 0
+            lanlan_name, 0
         )
         observed["admitted"] = memory_server.runtime._is_character_engine_admitted(
-            character_name
+            lanlan_name
         )
         # release sets hold only after this request enters: admitted writes must finish.
-        memory_server.review._publication_held_derived_task_names.add(character_name)
+        memory_server.review._publication_held_derived_task_names.add(lanlan_name)
         observed["admitted_after_hold"] = (
-            memory_server.runtime._is_character_engine_admitted(character_name)
+            memory_server.runtime._is_character_engine_admitted(lanlan_name)
         )
         return {"status": "processed"}
 

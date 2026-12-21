@@ -1168,7 +1168,7 @@ def test_call_select_callbacks_within_token_budget_supports_legacy_two_arg_stubs
     cb_a = {"origin": "task_result", "channel": "task_agent", "spoken_brief": "Alpha"}
     cb_b = {"origin": "task_result", "channel": "task_agent", "spoken_brief": "Beta"}
 
-    # 1. Native fast path forwards lanlan_name / master_name.
+    # 1. Native fast path forwards character_name / master_name.
     sel_native, def_native = call_select_callbacks_within_token_budget(
         _select_callbacks_within_token_budget,
         [cb_a, cb_b],
@@ -1192,7 +1192,7 @@ def test_call_select_callbacks_within_token_budget_supports_legacy_two_arg_stubs
     seen_partial: dict[str, Any] = {}
 
     def _partial_stub(callbacks, budget, *, character_name=""):
-        seen_partial["lanlan_name"] = character_name
+        seen_partial["character_name"] = character_name
         return callbacks, []
 
     call_select_callbacks_within_token_budget(
@@ -1202,7 +1202,7 @@ def test_call_select_callbacks_within_token_budget_supports_legacy_two_arg_stubs
         character_name="Neko",
         master_name="Master",
     )
-    assert seen_partial == {"lanlan_name": "Neko"}
+    assert seen_partial == {"character_name": "Neko"}
 
     seen_varkw: dict[str, Any] = {}
 
@@ -1217,4 +1217,4 @@ def test_call_select_callbacks_within_token_budget_supports_legacy_two_arg_stubs
         character_name="Neko",
         master_name="Master",
     )
-    assert seen_varkw == {"lanlan_name": "Neko", "master_name": "Master"}
+    assert seen_varkw == {"character_name": "Neko", "master_name": "Master"}

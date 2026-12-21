@@ -1226,7 +1226,7 @@ async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
     assert sent is True
     assert calls == [
         {
-            "lanlan_name": "Lan",
+            "character_name": "Lan",
             "user_text": "帮我订个闹钟",
             "reply_text": "好，我去订",
             "ack_timeout_s": 0.8,

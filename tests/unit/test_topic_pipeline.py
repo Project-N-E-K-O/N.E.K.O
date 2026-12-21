@@ -1272,7 +1272,7 @@ async def test_activity_tracker_topic_candidate_kickoff_does_not_block_heartbeat
 
     release.set()
     await asyncio.wait_for(tracker._topic_candidate_task, timeout=1.0)
-    assert calls == [{"lanlan_name": "妮可", "lang": "zh-CN", "now": 123.0}]
+    assert calls == [{"character_name": "妮可", "lang": "zh-CN", "now": 123.0}]
 
 
 @pytest.mark.asyncio
