@@ -343,14 +343,19 @@ class _ArbiterEventMixin:
             self._server_vad_pending_expired,
         )
 
+    def _retire_unannounced_cancel_targets(self) -> None:
+        """End only unresolved cancellation claims, never the dispatch gates."""
+        for targets in self._unowned_cancels.values():
+            targets.vad_pending = targets.handoff_pending = False
+        self._settle_unowned_cancels()
+
     def _server_vad_pending_expired(self) -> None:
         from . import _response_arbiter as _arbiter_facade
         self._server_vad_pending_handle = None
         if not self._server_announcement_pending:
             return
         self._server_vad_response_pending = self._handoff_item_pending = False
-        for targets in self._unowned_cancels.values():
-            targets.vad_pending = targets.handoff_pending = False
+        self._retire_unannounced_cancel_targets()
         # The backstop is a guess, not evidence the automatic response was
         # abandoned: past this point a genuine VAD response.created can still
         # arrive and will land in the unowned bucket. Advancing the epoch is
@@ -794,6 +799,10 @@ class _ArbiterEventMixin:
                         "response dispatch interrupted by pending server VAD response"
                     )
                 )
+        if self._server_announcement_pending:
+            # The older reply and this utterance can announce in either order.
+            # Keep both dispatch gates without guessing which reply to cancel.
+            self._retire_unannounced_cancel_targets()
         self._server_vad_response_pending = True
         self._unmatched_voice_origins += 1
         self._bump_vad_epoch()
