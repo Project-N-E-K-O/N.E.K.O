@@ -89,11 +89,16 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         from main_logic.role_runtime.actions import capture
 
         source = _callback_source(callback)
-        if source == "ambient":
-            limit_callback_freshness(callback)
-        callback[CALLBACK_ACTION_KEY] = capture(
+        action = capture(
             self._host, "callback", source=source, scope="turn" if source == "ambient" else "role",
         )
+        # Legacy hosts keep their original queue deadlines. A reload, retirement
+        # or failed installation also lacks an owner but must retain its veto.
+        if action.owner is None and action.current():
+            return
+        if source == "ambient":
+            limit_callback_freshness(callback)
+        callback[CALLBACK_ACTION_KEY] = action
 
     def callback_input_busy(self, callbacks) -> bool:
         """Only observe speech here. The release filter already checked each ticket."""

@@ -49,6 +49,50 @@ def _quiet(manager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["legacy", "active", "reloading", "retired", "install_failed"])
+async def test_silent_callback_keeps_role_guards_except_on_legacy_hosts(monkeypatch, state):
+    from unittest.mock import Mock
+
+    from main_logic.proactive_delivery import CALLBACK_ACTION_KEY, CALLBACK_EXPIRES_AT_KEY
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    install = Mock(side_effect=RuntimeError("synthetic failure") if state == "install_failed" else None)
+    monkeypatch.setattr(composition, "install", install)
+    mgr = _make_mgr(_Session())
+    if state != "legacy":
+        mgr.character_basic_config = {"Test": {"_reserved": {"character_uid": "b" * 32}}}
+    if state == "reloading":
+        mgr._reload_pending = True
+    elif state == "retired":
+        runtime.retire(mgr)
+    mgr.goodbye_silent = True
+    cue = {"status": "completed", "summary": "queued"}
+    try:
+        mgr.submit_proactive_callback(cue)
+        mgr.proactive_manager.submit.assert_not_called()
+        mirror, = mgr.pending_extra_replies
+        assert install.call_count == int(state in {"active", "install_failed"})
+        if state == "legacy":
+            assert CALLBACK_ACTION_KEY not in cue and CALLBACK_ACTION_KEY not in mirror
+            assert CALLBACK_EXPIRES_AT_KEY not in cue and mirror[CALLBACK_EXPIRES_AT_KEY] is None
+            assert mgr.filter_deliverable_callbacks([cue]) == [cue]
+            return
+
+        action = cue[CALLBACK_ACTION_KEY]
+        assert mirror[CALLBACK_ACTION_KEY] is action
+        assert mirror[CALLBACK_EXPIRES_AT_KEY] == cue[CALLBACK_EXPIRES_AT_KEY]
+        if state == "active":
+            assert action.owner is mgr._role_runtime and action.current()
+            runtime.interrupt(mgr)
+        elif state == "reloading":
+            mgr._reload_pending = False
+        assert not action.current()
+        assert mgr.filter_deliverable_callbacks([cue]) == []
+    finally:
+        await runtime.close_all([mgr])
+
+
+@pytest.mark.asyncio
 async def test_queue_ttl_expires_only_optional_openings_not_owed_callbacks(manager):
     mgr = manager
     mgr.proactive_manager = queue = ProactiveDeliveryManager(deliver=mgr._deliver_proactive_batch, ttl_s=1)
