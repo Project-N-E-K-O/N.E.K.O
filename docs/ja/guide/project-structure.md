@@ -15,8 +15,14 @@ N.E.K.O/
 ├── plugin/                  # SDK/host/built-ins/tools
 ├── services/                # domain services: chat sync/theater runtime/public knowledge (services/knowledge, Memory Server)
 ├── utils/config_manager/    # writable config/storage
-├── frontend/react-neko-chat/
-├── frontend/plugin-manager/
+├── package.json             # npm ワークスペースとアプリのスクリプト
+├── package-lock.json        # フロントエンドの依存関係
+├── frontend/
+│   ├── app-shell/           # Web とデスクトップのページエントリー
+│   ├── react-neko-chat/     # 共有の React チャット
+│   ├── plugin-manager/      # Vue プラグインマネージャー
+│   ├── shared-contracts/    # 共通のインターフェース定義
+│   └── shared-yui-guide/    # 共通のチュートリアルロジック
 ├── static/                  # runtime assets/eight locales
 ├── templates/
 ├── docker/

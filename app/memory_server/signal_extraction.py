@@ -22,7 +22,7 @@ plus the evidence-signal dispatch helper and the negative-keyword hook.
 """
 
 import asyncio
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime, timedelta
 
 from config import (
@@ -267,7 +267,7 @@ def _signal_check_window_start(name: str, now: datetime) -> datetime:
 
 
 async def _adispatch_evidence_signals(
-    lanlan_name: str, signals: list[dict], source: str,
+    lanlan_name: str, signals: list[dict], source: str, *, commit=None,
 ) -> bool:
     """Apply each signal through ReflectionEngine / PersonaManager aapply_signal.
 
@@ -317,6 +317,7 @@ async def _adispatch_evidence_signals(
             if target_type == 'reflection':
                 await runtime.reflection_engine.aapply_signal(
                     lanlan_name, target_id, delta, source=source,
+                    **({'commit': commit} if commit is not None else {}),
                 )
             elif target_type == 'persona':
                 entity_key = s.get('entity_key')
@@ -327,6 +328,7 @@ async def _adispatch_evidence_signals(
                     continue
                 await runtime.persona_manager.aapply_signal(
                     lanlan_name, entity_key, target_id, delta, source=source,
+                    **({'commit': commit} if commit is not None else {}),
                 )
             else:
                 logger.warning(f"[Signal] {lanlan_name}: 未知 target_type={target_type}")
@@ -357,33 +359,83 @@ def _organizes(name: str) -> bool:
     return organizer.allowed(name)
 
 
-async def _commit_fact_judgments(name, signals, batch_ids):
-    from .long_term_sync import _published_organizer
+async def _commit_fact_judgments(name, signals, batch_ids, *, handoff=None) -> bool | None:
+    """Return True on success, None on pre-dispatch contention, False on failure.
+
+    Only contention before the first vote can hand a complete batch back to
+    the pending judge without replaying the extraction window.
+    """
+    from .long_term_sync import _authority, _published_organizer
+    from .extraction_handoff import ExtractionDeferred
+    from utils.asyncio_retirement import await_retirement
+    from services.chat_sync.writer import WriterBusy
     from memory.facts._shared import awaiting_arbitration
+    from memory.scopes import is_legacy_private_entry
     if not signals and not batch_ids:
         return True
     try:
-        linked = _published_organizer(name) is not None
+        linked = (handoff.domain is not None if handoff is not None
+                  else await asyncio.to_thread(_published_organizer, name) is not None)
     except Exception:
-        linked = True  # Preserve attribution while the sync state is temporarily unreadable.
-    # Snapshot application uses this lock. No model request runs inside it.
-    guard = runtime._get_settle_lock(name) if linked else nullcontext()
-    async with guard:
-        if linked:
-            if not _organizes(name):
+        return False  # Unreadable ownership cannot authorize a shared judgment.
+
+    def still_organizes():
+        writer = _authority()
+        with writer.locked(blocking=False) if writer else nullcontext():
+            try:
+                return _published_organizer(name) is not None and _organizes(name)
+            except OSError:
+                # A memory snapshot read failure is not a fault in the chat writer.
                 return False
-            ready = {f['id'] for f in await runtime.fact_store.aload_facts(name) if isinstance(f, dict)
-                     and f.get('id') and not f.get('signal_processed', True) and not awaiting_arbitration(f)}
-            if not set(batch_ids) <= ready or any(s.get('source_fact_id') not in batch_ids for s in signals):
+
+    store = runtime.fact_store
+
+    async def apply():
+        if linked or handoff is not None:
+            ready = {f['id'] for f in await store.aload_facts(name) if isinstance(f, dict)
+                     and f.get('id') and is_legacy_private_entry(f)
+                     and not f.get('signal_processed', True) and not awaiting_arbitration(f)}
+            if not set(batch_ids) <= ready:
                 return False
+        if linked and any(s.get('source_fact_id') not in batch_ids for s in signals):
+            return False
         # A standalone character can bind later. Its judged messages must survive the first upload too.
-        signals = [dict(s, _track_fact_vote=True) if linked or (
+        votes = [dict(s, _track_fact_vote=True) if linked or (
             s.get('source_fact_id') in batch_ids and 'source_message_ids' in s) else s for s in signals]
-        if signals and not await _adispatch_evidence_signals(name, signals, source=EVIDENCE_SOURCE_USER_FACT):
+        guard = {'commit': handoff.commit_judgment} if handoff is not None else {}
+        if votes and not await _adispatch_evidence_signals(name, votes, source=EVIDENCE_SOURCE_USER_FACT, **guard):
             return False
         if batch_ids:
-            await runtime.fact_store.amark_signal_processed(name, batch_ids)
+            await store.amark_signal_processed(name, batch_ids, **guard)
         return True
+
+    # A snapshot can reuse fact IDs while the judge waits for settlement.
+    # Recheck the original token *after* acquiring the actual commit locks.
+    async with AsyncExitStack() as held:
+        if linked or handoff is not None:
+            await held.enter_async_context(runtime._get_settle_lock(name))
+        try:
+            if handoff is None:
+                if linked and not await asyncio.to_thread(still_organizes):
+                    return False
+                return await apply()
+            if store is not handoff.store or name != handoff.name:
+                return False
+            try:
+                async with asyncio.timeout(0):
+                    await held.enter_async_context(store._get_persist_alock(name))
+            except TimeoutError:
+                return None  # Do not hold settlement behind another fact writer.
+            if not held.enter_context(runtime.lifecycle_gate.periodic_write(name)):
+                return False
+            try:
+                await handoff.commit_judgment()
+            except WriterBusy:
+                return None
+            return await await_retirement(apply())
+        except (WriterBusy, ExtractionDeferred):
+            # No processed flag on contention or stale identity. Retry from disk.
+            return False
 
 
 async def _judge_pending(name: str) -> None:
@@ -392,35 +444,31 @@ async def _judge_pending(name: str) -> None:
     A device that does not organize the character extracts facts and leaves
     them unjudged; they reach the organizer in a snapshot and are judged here.
     """
-    if not _organizes(name):
+    if not await asyncio.to_thread(_organizes, name):
         return
     try:
-        signals, batch_fact_ids = await runtime.fact_store.adetect_pending_signals(
+        from .extraction_handoff import begin_extraction
+        store = runtime.fact_store
+        handoff = await begin_extraction(store, name)
+        signals, batch_fact_ids = await store.adetect_pending_signals(
             name,
             reflection_engine=runtime.reflection_engine,
             persona_manager=runtime.persona_manager,
+            **({'handoff': handoff} if handoff else {}),
         )
         if not batch_fact_ids:
             return
-        if not await _commit_fact_judgments(name, signals, batch_fact_ids):
+        if not await _commit_fact_judgments(name, signals, batch_fact_ids, handoff=handoff):
             return
         # The scores and the judged marks leave in one snapshot.
-        _publish_extraction(name)
+        if handoff is not None:
+            await handoff.schedule()
         try:
             await runtime.reflection_engine.aauto_promote_stale(name)
         except Exception as e:
             logger.debug(f"[SignalLoop] {name}: auto_promote_stale 失败: {e}")
     except Exception as e:
         logger.debug(f"[SignalLoop] {name}: 独立判分本轮跳过: {e}")
-
-
-def _publish_extraction(name: str) -> None:
-    """Queue a snapshot after extraction; failures here never fail the extraction."""
-    try:
-        from .long_term_sync import queue_capture_after_extraction
-        queue_capture_after_extraction(name)
-    except Exception as e:
-        logger.debug(f"[SignalLoop] {name}: 提取后排队发布失败: {e}")
 
 
 async def _run_path_b(name: str, state: dict) -> None:
@@ -512,10 +560,15 @@ async def _run_path_b(name: str, state: dict) -> None:
         return
 
     try:
+        from .extraction_handoff import begin_extraction
+        store = runtime.fact_store
+        handoff = await begin_extraction(store, name)
         rows = await runtime.time_manager.aretrieve_original_by_timeframe(
             name, last_b, last_a_msg_ts,
             limit_rows=MAX_AI_AWARE_WINDOW_MSGS,
         )
+        if handoff is not None:
+            await handoff.check_current()
     except Exception as e:
         logger.warning(f"[PathB] {name}: 读取窗口失败: {e}")
         return
@@ -655,9 +708,12 @@ async def _run_path_b(name: str, state: dict) -> None:
     known_pool = known_pool[:MAX_KNOWN_POOL_FACTS]
 
     try:
-        persisted = await runtime.fact_store.aextract_facts_with_known_pool(
+        if handoff is not None:
+            await handoff.check_current()
+        persisted = await store.aextract_facts_with_known_pool(
             name, messages, known_pool,
             conversation_at=last_fetched_ts,
+            **({'handoff': handoff} if handoff else {}),
         )
     except FactEvidenceUnavailable:
         persisted = None
@@ -680,7 +736,8 @@ async def _run_path_b(name: str, state: dict) -> None:
                 f"{last_fetched_ts.isoformat(timespec='seconds')})"
             )
         return
-    _publish_extraction(name)
+    if handoff is not None:
+        await handoff.schedule()
     if persisted:
         logger.info(
             f"[PathB] {name}: AI-aware Stage-1 抽出 {len(persisted)} 条新 fact "
@@ -766,8 +823,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
         async def _signal_check_one_with_locale(name: str):
             """Stage-1 + Stage-2 + signal dispatch for a single character. Characters are
             mutually independent (per-char event_log lock / files); the outer gather runs
-            them in parallel. A failure doesn't block other characters, and the cursor
-            only advances on the fully successful path."""
+            them in parallel. A failure doesn't block other characters."""
             try:
                 if not _signal_check_should_run(name, now):
                     # No conversation here to extract from; facts another device
@@ -787,9 +843,14 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                         if not state.get("last_check_ts"):
                             state["last_check_ts"] = start_time.isoformat()
                     return
+                from .extraction_handoff import begin_extraction
+                store = runtime.fact_store
+                handoff = await begin_extraction(store, name)
                 rows = await runtime.time_manager.aretrieve_original_by_timeframe(
                     name, start_time, now,
                 )
+                if handoff is not None:
+                    await handoff.check_current()
                 if not rows:
                     _signal_check_mark_done(
                         name, now, processed_turns=processed_turns,
@@ -819,7 +880,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 # convert_to_messages accepts only lists, no JSON decoding (contract since PR #547).
                 # The previous json.dumps hit isinstance(data, list)==False and returned [] directly,
                 # giving messages=[] and an empty _format_conversation output. The Stage-1 prompt
-                # then had no text between ======以下为对话====== and ======以上为对话======, so the LLM correctly
+                # then had no conversation text, so the LLM correctly
                 # returned [], silently skipping all fact extraction and subsequent Stage-2 evidence work.
                 messages = await _unread_messages(name, 'a', convert_to_messages(message_dicts))
                 if not messages:
@@ -832,15 +893,20 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     return
 
                 try:
-                    persisted, signals, batch_fact_ids = await runtime.fact_store.aextract_facts_and_detect_signals(
+                    judge = await asyncio.to_thread(_organizes, name)
+                    if handoff is not None:
+                        await handoff.check_current()
+                    batch_subjects = {}
+                    persisted, signals, batch_fact_ids = await store.aextract_facts_and_detect_signals(
                         name, messages,
+                        **({'handoff': handoff, 'batch_subjects': batch_subjects} if handoff else {}),
                         reflection_engine=runtime.reflection_engine,
                         persona_manager=runtime.persona_manager,
                         # The window may be a retry of an old one; pinned
                         # entries are dated by its latest message.
                         conversation_at=_coerce_db_ts(rows[-1][0]),
                         # Extraction is every device's job; judging is the organizer's.
-                        judge=_organizes(name),
+                        judge=judge,
                     )
                 except (FactExtractionFailed, FactEvidenceUnavailable) as e:
                     # Stage-1 terminal failure — cursor NOT advanced, next
@@ -872,29 +938,33 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                         )
                     return
 
-                # Dispatch before mark_done: any intermediate aapply failure keeps
-                # cursor unchanged so next Stage-1 retries the same window; Stage-1
-                # dedup prevents duplicate facts and Stage-2 regenerates signals
-                # for retry. CodeRabbit PR #929 fix: dispatch previously swallowed errors
-                # while mark_done still ran, permanently losing evidence after one aapply failure.
-                dispatch_ok = await _commit_fact_judgments(name, signals, batch_fact_ids)
+                if handoff is not None:
+                    await handoff.check_current()
+                dispatch_ok = await _commit_fact_judgments(name, signals, batch_fact_ids, handoff=handoff)
                 # Share extraction progress even when judging must be retried.
-                _publish_extraction(name)
-                if not dispatch_ok:
+                if handoff is not None:
+                    await handoff.schedule()
+                if dispatch_ok is None:
+                    # Outside settlement, verify the batch can be picked up by
+                    # _judge_pending. A concurrent writer can roll back cached
+                    # rows. Local messages may have no shared progress IDs.
+                    if (handoff is None or any(s.get('source_fact_id') not in batch_subjects for s in signals)
+                            or not await store.ajudgments_pending_on_disk(name, batch_fact_ids, batch_subjects)):
+                        return
+                    await handoff.check_current()
+                elif not dispatch_ok:
+                    # Stale identity, partial dispatch or storage failure: keep the window.
                     logger.warning(
                         f"[SignalLoop] {name}: dispatch 有失败，保留 cursor 下轮重试"
                     )
-                    return  # Retain cursor without calling _signal_check_mark_done.
+                    return
+                else:
+                    # Promote only after dispatch. A deferred batch promotes on its own retry.
+                    try:
+                        await runtime.reflection_engine.aauto_promote_stale(name)
+                    except Exception as e:
+                        logger.debug(f"[SignalLoop] {name}: auto_promote_stale 失败: {e}")
 
-                # After writing signals, trigger one score-driven pending->confirmed scan;
-                # isolate try/except so its failure cannot prevent cursor advancement,
-                # since scores naturally recompute next round.
-                try:
-                    await runtime.reflection_engine.aauto_promote_stale(name)
-                except Exception as e:
-                    logger.debug(f"[SignalLoop] {name}: auto_promote_stale 失败: {e}")
-
-                # Stage-1 and dispatch both succeeded: advance cursor.
                 _signal_check_mark_done(
                     name, now, processed_turns=processed_turns,
                 )

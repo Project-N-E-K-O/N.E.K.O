@@ -33,6 +33,12 @@
         "handling": "Change signature of the model files (compared with an earlier stat of the same file, never with 'now')."
       }
     },
+    "memory/analytics/export.py": {
+      "file_mtime": {
+        "count": 3,
+        "handling": "Keepsake export compares directory identity and file revisions before and during reads. These timestamps detect replacement or modification and are never compared with the simulated clock."
+      }
+    },
     "memory/analytics/snapshots.py": {
       "thread_sleep": {
         "count": 1,

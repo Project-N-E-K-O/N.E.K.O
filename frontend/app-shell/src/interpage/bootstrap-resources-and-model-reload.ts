@@ -10,6 +10,10 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import type { createChatShellStateMachine } from '../chat-host/bootstrap-02-shell-state-machine';
+
+type GuideSurfaceMachine = ReturnType<typeof createChatShellStateMachine>;
+
 export interface InterpageScopedResources {
     addEventListener(
         target: EventTarget | null | undefined,
@@ -103,7 +107,16 @@ export interface InterpageAppState {
     [key: string]: any;
 }
 
+export interface DesktopGuideLease {
+    kind: 'yui' | 'click';
+    /** Aborted only on involuntary loss, never on the guide's own release. */
+    readonly lost: AbortSignal;
+    release(): Promise<boolean>;
+    setPresentation(desired: 'expanded' | 'minimized'): Promise<boolean>;
+}
+
 export interface InterpagePublicApi {
+    prepareClickGuideChat: (runId: string, signal: AbortSignal) => Promise<DesktopGuideLease | null>;
     nekoBroadcastChannel: InterpageChannelLike | null;
     handleModelReload: (
         targetLanlanName?: string,
@@ -180,6 +193,10 @@ export interface InterpageRuntime {
     yuiGuideCompactChatPrepareRequestId: string;
     yuiGuideCompactChatPrepareWasCollapsed: boolean;
     yuiGuideCompactChatRestoreRequestId: string;
+    prepareClickGuideChat: InterpagePublicApi['prepareClickGuideChat'];
+    cancelDesktopGuideChat: () => void;
+    releaseYuiGuideCompactChatLease: () => Promise<boolean>;
+    noteYuiGuideHeartbeat: (message: Record<string, any>) => void;
 
     // Guide spotlight / PC overlay state
     yuiGuideChatSpotlightKind: string;
@@ -332,14 +349,12 @@ export interface InterpageRuntime {
         message: Record<string, any> | null | undefined,
         hostRetryAttempt?: number,
     ) => boolean;
-    restoreYuiGuideCompactChatSurface: (message: Record<string, any> | null | undefined) => boolean;
+    restoreYuiGuideCompactChatSurface: (message: Record<string, any> | null | undefined) => boolean | Promise<boolean>;
     applyYuiGuideChatInputLocked: (locked: boolean, reason?: string) => void;
     applyYuiGuideCompactChatFixedLayout: (fixed: boolean) => void;
     applyYuiGuideCompactHistoryOpen: (open: boolean, reason?: string) => void;
     applyYuiGuideAvatarToolMenuOpen: (open: boolean, reason?: string) => void;
-    applyYuiGuideCompactToolFanOpen: (open: boolean, reason?: string) => void;
-    applyYuiGuideCompactToolWheelRotate: (payload: Record<string, any> | null | undefined) => void;
-    applyYuiGuideCompactToolWheelIndex: (payload: Record<string, any> | null | undefined) => void;
+    applyYuiGuideCompactToolDrawerOpen: (open: boolean, reason?: string) => void;
     dispatchCrossWindowIdleActivity: (detail?: Record<string, any>) => void;
 
     // Part 5: guide-overlay
@@ -409,6 +424,7 @@ declare global {
         avatarPortrait?: { capture?: (options: Record<string, any>) => Promise<any> };
         nekoCrossWindowBus?: CrossWindowBusLike;
         nekoTerminalControl?: {
+            isReadonly?: () => boolean;
             stampPage?: (payload: Record<string, any>) => void;
             fromOtherTerminal?: (data: Record<string, any>) => boolean;
         };
@@ -446,7 +462,7 @@ declare global {
             createTutorialTargetGeometryRegistry?: () => any;
             [key: string]: any;
         };
-        reactChatWindowHost?: {
+        reactChatWindowHost?: Partial<Pick<GuideSurfaceMachine, 'acquireLease' | 'renewLease' | 'releaseLease'>> & {
             setComposerHidden?: (hidden: boolean) => void;
             setGoodbyeComposerHidden?: (hidden: boolean, reason?: string) => void;
             republishCompactSurfaceLayoutChange?: (reason?: string) => void;
@@ -459,19 +475,20 @@ declare global {
                 auto?: boolean;
                 requireExpanded?: boolean;
                 desiredCompactState?: string;
+                tutorialLease?: import('../chat-host/bootstrap-03-launch-coordinator').NormalizedLaunchIntent['tutorialLease'];
             }) => any;
             setIcebreakerChoicePrompt?: (prompt: any) => void;
             clearIcebreakerChoicePrompt?: (sessionId: string) => void;
             clearChoicePromptBySource?: (source: string, reason?: string) => void;
             isMounted?: () => boolean;
             getChatSurfaceMode?: () => string;
+            getShellState?: GuideSurfaceMachine['getState'];
             setChatSurfaceMode?: (mode: string) => void;
             setHomeTutorialInputLocked?: (locked: boolean, reason?: string) => void;
             setCompactHistoryOpen?: (open: boolean, reason?: string) => void;
             setAvatarToolMenuOpen?: (open: boolean, reason?: string) => void;
+            setCompactToolDrawerOpen?: (open: boolean, reason?: string) => void;
             setCompactToolFanOpen?: (open: boolean, reason?: string) => void;
-            rotateCompactToolWheel?: (direction: any, stepCount: any, options?: Record<string, any>) => void;
-            setCompactToolWheelIndex?: (index: any, reason?: string) => void;
             [key: string]: any;
         };
         subtitleBridge?: {
@@ -758,18 +775,21 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
     }
 
     function shouldBypassYuiGuideMessageDedup(action: string, message?: Record<string, any> | null): boolean {
+        // Starts are ordered by run ID and sender time, including same-ms
+        // replacements. A rejected end cannot consume the matching end's time.
         return !!(message && message.bypassDedup === true)
+            || rt.isYuiGuideLifecycleStartAction(action)
+            || (action === 'yui_guide_tutorial_lifecycle_ended' && !rt.isYuiGuideMessageForCurrentLifecycle(message))
             || action === 'yui_guide_set_chat_spotlight'
             || action === 'yui_guide_set_chat_cursor'
-            || action === 'yui_guide_rotate_compact_tool_wheel'
             || action === 'yui_guide_set_chat_buttons_disabled'
             || action === 'yui_guide_set_chat_input_locked'
             || action === 'yui_guide_set_compact_chat_fixed_layout'
             || action === 'yui_guide_set_compact_history_open'
             || action === 'yui_guide_set_avatar_tool_menu_open'
             || action === 'yui_guide_click_avatar_tool_button'
-            || action === 'yui_guide_set_compact_tool_fan_open'
-            || action === 'yui_guide_set_compact_tool_wheel_index';
+            || action === 'yui_guide_set_compact_tool_drawer_open'
+            || action === 'yui_guide_set_compact_tool_fan_open';
     }
 
     function isHighVolumeBroadcastChannelAction(action: string): boolean {
@@ -1003,6 +1023,48 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
         return union;
     }
 
+    const avatarKinds = ['live2d', 'vrm', 'mmd', 'pngtuber'] as const;
+    type AvatarKind = typeof avatarKinds[number];
+
+    // A registered adapter owns its runtime, including the interval when it
+    // reports no manager. Only older pages without the adapter use globals.
+    function getAvatarRuntime(kind: AvatarKind) {
+        const adapter = window.AvatarRuntimeHost?.getAdapter?.(kind);
+        const manager = typeof adapter?.getManager === 'function' ? adapter.getManager()
+            : kind === 'live2d' ? window.live2dManager
+            : kind === 'vrm' ? window.vrmManager
+            : kind === 'mmd' ? window.mmdManager
+            : window.pngtuberManager;
+        return { adapter, manager: manager?._isDisposed ? null : manager };
+    }
+
+    function setAvatarRendering(kind: AvatarKind, running: boolean): void {
+        const { adapter, manager } = getAvatarRuntime(kind);
+        const operation = running ? 'resumeRendering' : 'pauseRendering';
+        if (typeof adapter?.[operation] === 'function') adapter[operation]();
+        else manager?.[operation]?.();
+    }
+
+    function startAvatarUiLoop(manager: any): void {
+        if (manager && manager._uiUpdateLoopId == null && typeof manager._startUIUpdateLoop === 'function') {
+            manager._snapUIPosition = true;
+            manager._startUIUpdateLoop();
+        }
+    }
+
+    function hideAvatarSurface(kind: AvatarKind, preserveLoading = false): void {
+        const container = document.getElementById(kind + '-container');
+        if (container) {
+            container.style.display = 'none';
+            container.classList.add('hidden');
+        }
+        const canvas = document.getElementById(kind + '-canvas');
+        if (canvas) {
+            if (kind === 'mmd' && !preserveLoading) clearMMDCanvasLoadingSession(canvas);
+            else canvas.style.visibility = 'hidden';
+        }
+    }
+
     function getModelManagerActiveModelClientRect(allowHidden: boolean): ModelManagerRect | null {
         try {
             const configuredModelType = String(window.lanlan_config?.model_type || 'live2d').toLowerCase();
@@ -1013,41 +1075,39 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     : 'vrm';
             }
 
-            const live2dContainer = document.getElementById('live2d-container');
-            if (activeModelType === 'live2d' &&
-                (allowHidden || isVisibleModelManagerElement(live2dContainer)) &&
-                window.live2dManager) {
-                const live2dModel = window.live2dManager.getCurrentModel && window.live2dManager.getCurrentModel();
+            const host = window.AvatarRuntimeHost;
+            const active = host?.forActive?.((adapter: any, manager: any) => ({ kind: adapter.kind, manager }));
+            if (active?.kind) activeModelType = active.kind;
+            if (!avatarKinds.includes(activeModelType as AvatarKind)) return null;
+            const container = document.getElementById(activeModelType + '-container');
+            if (!allowHidden && !isVisibleModelManagerElement(container)) return null;
+            const bounds = normalizeModelManagerClientRect(host?.getFloatingAnchor?.({ kind: activeModelType })?.bounds);
+            if (bounds) return bounds;
+            const manager = active ? active.manager : getAvatarRuntime(activeModelType as AvatarKind).manager;
+            if (activeModelType === 'live2d') {
+                const live2dModel = manager?.getCurrentModel?.();
                 if (live2dModel && typeof live2dModel.getBounds === 'function') {
                     const live2dBounds = normalizeModelManagerClientRect(live2dModel.getBounds());
                     if (live2dBounds) return live2dBounds;
                 }
             }
 
-            const vrmContainer = document.getElementById('vrm-container');
-            const vrmInteraction = window.vrmManager && window.vrmManager.interaction;
-            if (activeModelType === 'vrm' &&
-                (allowHidden || isVisibleModelManagerElement(vrmContainer)) &&
-                vrmInteraction) {
+            const vrmInteraction = manager?.interaction;
+            if (activeModelType === 'vrm' && vrmInteraction) {
                 if (typeof vrmInteraction.updateModelBoundsCache === 'function') vrmInteraction.updateModelBoundsCache();
                 const vrmBounds = normalizeModelManagerClientRect(vrmInteraction._cachedScreenBounds);
                 if (vrmBounds) return vrmBounds;
             }
 
-            const mmdContainer = document.getElementById('mmd-container');
-            const mmdInteraction = window.mmdManager && window.mmdManager.interaction;
-            if (activeModelType === 'mmd' &&
-                (allowHidden || isVisibleModelManagerElement(mmdContainer)) &&
-                mmdInteraction) {
+            const mmdInteraction = manager?.interaction;
+            if (activeModelType === 'mmd' && mmdInteraction) {
                 if (typeof mmdInteraction.updateModelBoundsCache === 'function') mmdInteraction.updateModelBoundsCache();
                 else if (typeof mmdInteraction.updateScreenBounds === 'function') mmdInteraction.updateScreenBounds();
                 const mmdBounds = normalizeModelManagerClientRect(mmdInteraction._cachedScreenBounds);
                 if (mmdBounds) return mmdBounds;
             }
 
-            const pngtuberContainer = document.getElementById('pngtuber-container');
-            if (activeModelType === 'pngtuber' &&
-                (allowHidden || isVisibleModelManagerElement(pngtuberContainer))) {
+            if (activeModelType === 'pngtuber') {
                 return getModelManagerPngTuberClientRect(allowHidden);
             }
         } catch (_) {}
@@ -1184,7 +1244,8 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
      * Remove Live2D overlay UI elements (floating buttons, lock icon, etc.)
      */
     function cleanupLive2DOverlayUI(): void {
-        const live2dManager = window.live2dManager;
+        const { adapter, manager: live2dManager } = getAvatarRuntime('live2d');
+        adapter?.cleanupUI?.();
 
         if (live2dManager) {
             if (live2dManager._lockIconTicker && live2dManager.pixi_app?.ticker) {
@@ -1214,7 +1275,6 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             live2dManager._floatingButtonsContainer = null;
             live2dManager._returnButtonContainer = null;
             live2dManager._lockIconElement = null;
-            live2dManager._lockIconImages = null;
         }
 
         document.querySelectorAll('#live2d-floating-buttons, #live2d-lock-icon, #live2d-return-button-container')
@@ -1231,8 +1291,10 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
      * Remove VRM overlay UI elements.
      */
     function cleanupVRMOverlayUI(): void {
-        if (window.vrmManager && typeof window.vrmManager.cleanupUI === 'function') {
-            window.vrmManager.cleanupUI();
+        const { adapter, manager } = getAvatarRuntime('vrm');
+        if (typeof adapter?.cleanupUI === 'function') return adapter.cleanupUI();
+        if (typeof manager?.cleanupUI === 'function') {
+            manager.cleanupUI();
             return;
         }
         document.querySelectorAll('#vrm-floating-buttons, #vrm-lock-icon, #vrm-return-button-container')
@@ -1249,8 +1311,10 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
      * Remove MMD overlay UI elements.
      */
     function cleanupMMDOverlayUI(): void {
-        if (window.mmdManager && typeof window.mmdManager.cleanupFloatingButtons === 'function') {
-            window.mmdManager.cleanupFloatingButtons();
+        const { adapter, manager } = getAvatarRuntime('mmd');
+        if (typeof adapter?.cleanupUI === 'function') return adapter.cleanupUI();
+        if (typeof manager?.cleanupFloatingButtons === 'function') {
+            manager.cleanupFloatingButtons();
             return;
         }
         document.querySelectorAll('#mmd-floating-buttons, #mmd-lock-icon, #mmd-return-button-container')
@@ -1264,8 +1328,10 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
     }
 
     function cleanupPNGTuberOverlayUI(): void {
-        if (window.pngtuberManager && typeof window.pngtuberManager.cleanupFloatingButtons === 'function') {
-            window.pngtuberManager.cleanupFloatingButtons();
+        // The PNGTuber adapter calls this fallback when no manager owns the UI.
+        const { manager } = getAvatarRuntime('pngtuber');
+        if (typeof manager?.cleanupFloatingButtons === 'function') {
+            manager.cleanupFloatingButtons();
             return;
         }
         document.querySelectorAll('#pngtuber-floating-buttons, #pngtuber-lock-icon, #pngtuber-return-button-container')
@@ -1393,7 +1459,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
     }
 
     async function _waitForLive2DManagerIdle(timeoutMs: number): Promise<void> {
-        let manager = window.live2dManager;
+        let manager = getAvatarRuntime('live2d').manager;
         if (!manager || !manager._isLoadingModel) {
             return;
         }
@@ -1410,7 +1476,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             await new Promise<void>(function (resolve) {
                 setTimeout(resolve, 80);
             });
-            manager = window.live2dManager;
+            manager = getAvatarRuntime('live2d').manager;
         }
     }
 
@@ -1520,16 +1586,91 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
         let preparedLive2DModel: any = null;
         let oldModelType = window.lanlan_config?.model_type || 'live2d';
         let oldLive3dSubType = (window.lanlan_config?.live3d_sub_type || '').toLowerCase();
-        const initialReloadHostToken = (window.AvatarRuntimeHost
-            && typeof window.AvatarRuntimeHost.getSwitchToken === 'function')
-            ? window.AvatarRuntimeHost.getSwitchToken()
-            : null;
+        const reloadHost = window.AvatarRuntimeHost;
+        const initialReloadHostToken = reloadHost?.getSwitchToken?.() ?? null;
+        let ownedHostToken = initialReloadHostToken;
+        type ReloadTarget = { kind: AvatarKind; adapter: any; manager: any; model?: any; loadToken?: number };
+        const reload: { target?: ReloadTarget; dispatchToken?: number } = {};
+        const previousLighting = window.lanlan_config?.lighting;
+        const previousPaths = { cubism4Model: window.cubism4Model, vrmModel: window.vrmModel, mmdModel: window.mmdModel };
+        const superseded = new Error('model_reload_superseded');
+
+        let otherAvatarsPaused = false;
+        function pauseOtherAvatars(target: AvatarKind): void {
+            otherAvatarsPaused = true;
+            for (const kind of avatarKinds) {
+                if (kind === target) continue;
+                hideAvatarSurface(kind);
+                setAvatarRendering(kind, false);
+                const { manager } = getAvatarRuntime(kind);
+                if (kind === 'live2d') manager?.pixi_app?.renderer?.clear?.();
+                if (kind === 'vrm') manager?.renderer?.clear?.();
+                if (kind === 'pngtuber') manager?.hide?.();
+            }
+        }
+
+        function reloadStillOwned(): boolean {
+            if (window.appState?.isSwitchingCatgirl
+                || (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt
+                || (window.lanlan_config?.lanlan_name || '') !== currentLanlanName
+                || window._modelReloadGeneration !== currentReloadGeneration
+                || window.AvatarRuntimeHost !== reloadHost
+                || (ownedHostToken !== null && reloadHost?.getSwitchToken?.() !== ownedHostToken)) return false;
+            if (!reload.target) return true;
+            const { kind, adapter, manager, loadToken, model } = reload.target;
+            const current = getAvatarRuntime(kind);
+            const activeToken = manager._activeLoadToken;
+            return current.adapter === adapter && current.manager === manager && !manager._isDisposed
+                && (loadToken === undefined || activeToken === loadToken
+                    || (reload.dispatchToken !== undefined && activeToken === reload.dispatchToken))
+                && (model === undefined || manager.currentModel === model);
+        }
+
+        function assertReloadOwner(): void {
+            if (!reloadStillOwned()) throw superseded;
+        }
+
+        function bindReloadTarget(kind: AvatarKind): any {
+            // A cold initializer may have published its own startup activation.
+            const meta = reloadHost?.getActiveMeta?.();
+            if (meta?.source === kind + '-init' && reloadHost.getActiveKind?.() === kind) {
+                ownedHostToken = reloadHost.getSwitchToken?.() ?? ownedHostToken;
+            }
+            assertReloadOwner();
+            const { adapter, manager } = getAvatarRuntime(kind);
+            if (!manager || manager._isDisposed) throw new Error(kind + ' manager unavailable');
+            reload.target = { kind, adapter, manager, loadToken: manager._activeLoadToken };
+            return manager;
+        }
+
+        // MMD checks ownership both before incrementing the token and inside
+        // core.loadModel, before the first await. All three managers increment
+        // once on entry. A second increment belongs to a reentrant load.
+        function trackModelLoad(start: () => Promise<any>): Promise<any> {
+            assertReloadOwner();
+            const target = reload.target!;
+            if (target.loadToken !== undefined) reload.dispatchToken = target.loadToken + 1;
+            try {
+                return start();
+            } finally {
+                const token = target.manager._activeLoadToken;
+                if (target.loadToken === undefined || token === reload.dispatchToken) target.loadToken = token;
+                delete reload.dispatchToken;
+            }
+        }
+
+        function confirmModelLoad(result: any): void {
+            assertReloadOwner();
+            if (result === null) throw superseded;
+            const target = reload.target!;
+            target.model = target.manager.currentModel;
+        }
         let typeChanged = false;
 
         function ensureLive2DRenderActive(reason?: string): void {
             try {
                 const preserveAvatarCornerPeekOpacity = window.nekoYuiGuideAvatarCornerPeekActive === true;
-                const manager = window.live2dManager || null;
+                const { manager } = getAvatarRuntime('live2d');
                 const app = manager && manager.pixi_app;
                 const ticker = app && app.ticker;
                 const currentModel = manager && typeof manager.getCurrentModel === 'function'
@@ -1573,7 +1714,9 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
         function scheduleLive2DRenderActivation(reason?: string): void {
             [80, 300].forEach(function (delayMs) {
                 window.setTimeout(function () {
-                    ensureLive2DRenderActive((reason || 'model-reload-live2d') + ':delay-' + delayMs);
+                    if (reloadStillOwned() && !isMainUIHiddenByModelManager()) {
+                        ensureLive2DRenderActive((reason || 'model-reload-live2d') + ':delay-' + delayMs);
+                    }
                 }, delayMs);
             });
         }
@@ -1596,31 +1739,18 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 let newModelPath = data.model_path || '';
                 const newModelType = (data.model_type || 'live2d').toLowerCase();
                 const live3dSubType = (data.live3d_sub_type || '').toLowerCase();
+                const targetKind = reloadHost?.normalizeAvatarKind?.(newModelType, live3dSubType)
+                    ?? (newModelType === 'live3d' ? (live3dSubType === 'mmd' ? 'mmd' : 'vrm') : newModelType);
                 oldModelType = window.lanlan_config?.model_type || 'live2d';
                 const oldEffectiveBeforeReload = oldModelType === 'live3d'
                     ? ((window.lanlan_config?.live3d_sub_type || '').toLowerCase() || 'vrm')
                     : oldModelType;
                 const hostSwitchedToNewKindDuringFetch = (() => {
-                    if (initialReloadHostToken === null
-                        || typeof window.AvatarRuntimeHost?.getSwitchToken !== 'function'
-                        || window.AvatarRuntimeHost.getSwitchToken() === initialReloadHostToken) {
-                        return false;
-                    }
-                    const latestKind = typeof window.AvatarRuntimeHost.getLatestRequestedKind === 'function'
-                        ? (window.AvatarRuntimeHost.getLatestRequestedKind() || '')
-                        : '';
-                    const activeKind = typeof window.AvatarRuntimeHost.getActiveKind === 'function'
-                        ? (window.AvatarRuntimeHost.getActiveKind() || '')
-                        : '';
-                    // 仅当宿主明确切往既非旧有效类型（如启动期 live2d-init 完成 markActive）
-                    // 也非本次目标 pngtuber 的其它类型时，才视为拉取期间归属已转移。
-                    if (latestKind && latestKind !== 'pngtuber' && latestKind !== oldEffectiveBeforeReload) {
-                        return true;
-                    }
-                    if (activeKind && activeKind !== 'pngtuber' && activeKind !== oldEffectiveBeforeReload) {
-                        return true;
-                    }
-                    return false;
+                    if (window.AvatarRuntimeHost !== reloadHost) return true;
+                    if (initialReloadHostToken === null || reloadHost.getSwitchToken() === initialReloadHostToken) return false;
+                    // Startup may finish marking the previous or requested renderer during the fetch.
+                    return [reloadHost.getLatestRequestedKind?.(), reloadHost.getActiveKind?.()]
+                        .some(kind => kind && kind !== targetKind && kind !== oldEffectiveBeforeReload);
                 })();
                 if (newModelType === 'pngtuber' && (
                     window.appState?.isSwitchingCatgirl
@@ -1632,12 +1762,19 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     console.log('[Model] PNGTuber 热重载在拉取配置期间已过期，跳过配置覆写与卸载');
                     return false;
                 }
+                if (newModelType !== 'pngtuber') {
+                    if (!hostSwitchedToNewKindDuringFetch && reloadHost?.getActiveMeta?.()?.source?.endsWith?.('-init')) {
+                        ownedHostToken = reloadHost.getSwitchToken?.() ?? ownedHostToken;
+                    }
+                    assertReloadOwner();
+                }
                 if (normalizedReloadOptions.preservePreviousUntilLoaded && newModelType === 'live2d' && newModelPath) {
                     if (!window.Live2DModel || typeof window.Live2DModel.from !== 'function') throw new Error('live2d_loader_unavailable');
                     preparedLive2DModel = await window.Live2DModel.from(newModelPath, { autoFocus: false });
                     if (window.appState?.isSwitchingCatgirl ||
                         (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt ||
                         (window.lanlan_config?.lanlan_name || '') !== currentLanlanName) throw new Error('model_role_changed');
+                    assertReloadOwner();
                 }
                 const nextLighting = (temporaryConfig && !Object.prototype.hasOwnProperty.call(data, 'lighting'))
                     ? (window.lanlan_config?.lighting || null)
@@ -1658,7 +1795,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
 
                 // Empty model path -> fall back to default for VRM/Live3D-VRM
                 if (!newModelPath) {
-                    if (newModelType === 'vrm' || (newModelType === 'live3d' && live3dSubType === 'vrm')) {
+                    if (targetKind === 'vrm') {
                         newModelPath = '/static/vrm/sister1.0.vrm';
                         console.info('[Model] VRM模型路径为空，使用默认模型:', newModelPath);
                     } else {
@@ -1678,16 +1815,10 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 }
 
                 if (typeChanged) {
-                    if (oldModelType === 'live2d') cleanupLive2DOverlayUI();
-                    if (oldModelType === 'vrm') cleanupVRMOverlayUI();
-                    if (oldModelType === 'live3d') {
-                        cleanupVRMOverlayUI();
-                        cleanupMMDOverlayUI();
-                    }
+                    if (oldEffectiveBeforeReload === 'live2d') cleanupLive2DOverlayUI();
+                    if (oldEffectiveBeforeReload === 'vrm') cleanupVRMOverlayUI();
+                    if (oldEffectiveBeforeReload === 'mmd') cleanupMMDOverlayUI();
                     if (oldModelType === 'pngtuber') {
-                        if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
-                            window.pngtuberManager.hide();
-                        }
                         cleanupPNGTuberOverlayUI();
                         const oldPngtuberContainer = document.getElementById('pngtuber-container');
                         if (oldPngtuberContainer) {
@@ -1700,39 +1831,11 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 }
 
                 // 3. Switch based on model type
-                if (newModelType === 'vrm' || (newModelType === 'live3d' && live3dSubType === 'vrm')) {
+                if (targetKind === 'vrm') {
                     window.vrmModel = newModelPath;
                     window.cubism4Model = '';
 
-                    // Hide Live2D
-                    console.log('[Model] 隐藏 Live2D 模型');
-                    const live2dContainer = document.getElementById('live2d-container');
-                    if (live2dContainer) {
-                        live2dContainer.style.display = 'none';
-                        live2dContainer.classList.add('hidden');
-                    }
-
-                    // Hide MMD
-                    const mmdContainer = document.getElementById('mmd-container');
-                    if (mmdContainer) {
-                        mmdContainer.style.display = 'none';
-                        mmdContainer.classList.add('hidden');
-                    }
-                    const mmdCanvas = document.getElementById('mmd-canvas');
-                    if (mmdCanvas) {
-                        mmdCanvas.style.visibility = 'hidden';
-                        mmdCanvas.style.pointerEvents = 'none';
-                    }
-                    if (window.mmdManager && typeof window.mmdManager.pauseRendering === 'function') {
-                        window.mmdManager.pauseRendering();
-                    }
-                    if (window.live2dManager && typeof window.live2dManager.pauseRendering === 'function') {
-                        window.live2dManager.pauseRendering();
-                    }
-                    // 清空 Live2D 画布残留像素，避免透明窗口穿透
-                    if (window.live2dManager && window.live2dManager.pixi_app && window.live2dManager.pixi_app.renderer) {
-                        window.live2dManager.pixi_app.renderer.clear();
-                    }
+                    pauseOtherAvatars('vrm');
 
                     // Show & reload VRM
                     console.log('[Model] 加载 VRM 模型:', newModelPath);
@@ -1747,11 +1850,11 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     const vrmCanvas = document.getElementById('vrm-canvas');
                     if (vrmCanvas) {
                         vrmCanvas.style.visibility = 'visible';
-                        vrmCanvas.style.pointerEvents = 'auto';
+                        if (vrmCanvas.style.pointerEvents === 'none') vrmCanvas.style.removeProperty('pointer-events');
                     }
 
                     // Ensure VRM manager is initialised
-                    if (!window.vrmManager) {
+                    if (!getAvatarRuntime('vrm').manager) {
                         console.log('[Model] VRM 管理器未初始化，等待初始化完成');
                         if (typeof initVRMModel === 'function') {
                             await initVRMModel();
@@ -1761,7 +1864,8 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     }
 
                     // Load the new model
-                    if (window.vrmManager) {
+                    {
+                        const vrmManager = bindReloadTarget('vrm');
                         {
                             const vrmContainerEl = document.getElementById('vrm-container');
                             if (vrmContainerEl && !vrmContainerEl.querySelector('canvas')) {
@@ -1770,7 +1874,8 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                                 vrmContainerEl.appendChild(newCanvas);
                             }
                         }
-                        await window.vrmManager.initThreeJS('vrm-canvas', 'vrm-container', nextLighting);
+                        await vrmManager.initThreeJS('vrm-canvas', 'vrm-container', nextLighting);
+                        assertReloadOwner();
 
                         // 停止旧的待机轮换
                         if (typeof window._stopVrmIdleRotation === 'function') window._stopVrmIdleRotation();
@@ -1790,15 +1895,17 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                                                   || catDataVrm?.idleAnimations
                                                   || catDataVrm?.idleAnimation;
                                     vrmIdleList = Array.isArray(rawVrmIdle) ? rawVrmIdle : (rawVrmIdle ? [rawVrmIdle] : []);
-                                    window.lanlan_config.vrmIdleAnimation = vrmIdleList[0] || '';
-                                    window.lanlan_config.vrmIdleAnimations = vrmIdleList;
                                 }
                             } catch (e) {
                                 console.warn('[Model] 获取VRM待机动作列表失败:', e);
                             }
                         }
 
-                        await window.vrmManager.loadModel(newModelPath);
+                        assertReloadOwner();
+                        window.lanlan_config.vrmIdleAnimation = vrmIdleList[0] || '';
+                        window.lanlan_config.vrmIdleAnimations = vrmIdleList;
+                        const loading = trackModelLoad(() => vrmManager.loadModel(newModelPath));
+                        confirmModelLoad(await loading);
 
                         // 启动待机动作轮换（多个动作时自动切换）
                         if (vrmIdleList.length > 0 && typeof window._startVrmIdleRotation === 'function') {
@@ -1808,65 +1915,29 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         // 重新应用打光/曝光/描边；若角色未保存自定义光照，则回退到默认值，避免沿用上一个角色的灯光状态。
                         const effectiveLighting = window.lanlan_config?.lighting || window.VRM_DEFAULT_LIGHTING || null;
                         if (effectiveLighting && typeof window.applyVRMLighting === 'function') {
-                            window.applyVRMLighting(effectiveLighting, window.vrmManager);
+                            window.applyVRMLighting(effectiveLighting, vrmManager);
                             if (typeof window.applyVRMOutlineWidth === 'function') {
-                                const currentModelRef = window.vrmManager?.currentModel;
+                                const currentModelRef = vrmManager.currentModel;
                                 const outlineScale = effectiveLighting.outlineWidthScale;
                                 requestAnimationFrame(function () {
-                                    if (window.vrmManager?.currentModel !== currentModelRef) {
+                                    if (!reloadStillOwned() || vrmManager.currentModel !== currentModelRef) {
                                         return;
                                     }
                                     if (outlineScale !== undefined) {
-                                        window.applyVRMOutlineWidth?.(outlineScale, window.vrmManager);
+                                        window.applyVRMOutlineWidth?.(outlineScale, vrmManager);
                                     }
                                 });
                             }
                         }
 
-                        if (window.vrmManager && window.vrmManager._uiUpdateLoopId == null
-                            && typeof window.vrmManager._startUIUpdateLoop === 'function') {
-                            window.vrmManager._snapUIPosition = true;
-                            window.vrmManager._startUIUpdateLoop();
-                        }
-                    } else {
-                        console.error('[Model] VRM 管理器初始化失败');
+                        startAvatarUiLoop(vrmManager);
                     }
-                } else if (newModelType === 'live3d' && live3dSubType === 'mmd') {
+                } else if (targetKind === 'mmd') {
                     // MMD mode (Live3D sub-type)
                     window.cubism4Model = '';
                     window.vrmModel = '';
 
-                    // Hide Live2D
-                    console.log('[Model] 隐藏 Live2D 模型');
-                    const live2dContainerMmd = document.getElementById('live2d-container');
-                    if (live2dContainerMmd) {
-                        live2dContainerMmd.style.display = 'none';
-                        live2dContainerMmd.classList.add('hidden');
-                    }
-
-                    // Hide VRM
-                    const vrmContainerMmd = document.getElementById('vrm-container');
-                    if (vrmContainerMmd) {
-                        vrmContainerMmd.style.display = 'none';
-                        vrmContainerMmd.classList.add('hidden');
-                    }
-                    const vrmCanvasMmd = document.getElementById('vrm-canvas');
-                    if (vrmCanvasMmd) {
-                        vrmCanvasMmd.style.visibility = 'hidden';
-                        vrmCanvasMmd.style.pointerEvents = 'none';
-                    }
-                    if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
-                        window.vrmManager.pauseRendering();
-                    }
-                    if (window.vrmManager && window.vrmManager.renderer) {
-                        window.vrmManager.renderer.clear();
-                    }
-                    if (window.live2dManager && typeof window.live2dManager.pauseRendering === 'function') {
-                        window.live2dManager.pauseRendering();
-                    }
-                    if (window.live2dManager && window.live2dManager.pixi_app && window.live2dManager.pixi_app.renderer) {
-                        window.live2dManager.pixi_app.renderer.clear();
-                    }
+                    pauseOtherAvatars('mmd');
 
                     // Show MMD container
                     console.log('[Model] 加载 MMD 模型:', newModelPath);
@@ -1891,23 +1962,12 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     window.MMDLoadingOverlay?.begin?.(loadingSessionId, { stage: 'engine' });
 
                     // Ensure MMD manager is initialised
-                    if (!window.mmdManager) {
-                        console.log('[Model] MMD 管理器未初始化，等待初始化完成');
-                        if (typeof initMMDModel === 'function') {
-                            const initializedManager = await initMMDModel();
-                            if (!initializedManager || !window.mmdManager || window.mmdManager._isDisposed) {
-                                throw new Error('MMD 管理器初始化失败');
-                            }
-                        } else if (typeof window.initMMDModel === 'function') {
-                            const initializedManager = await window.initMMDModel();
-                            if (!initializedManager || !window.mmdManager || window.mmdManager._isDisposed) {
-                                throw new Error('MMD 管理器初始化失败');
-                            }
-                        }
+                    if (!getAvatarRuntime('mmd').manager) {
+                        const init = typeof initMMDModel === 'function' ? initMMDModel : window.initMMDModel;
+                        if (!await init?.()) throw new Error('MMD 管理器初始化失败');
                     }
-
-                    // Load MMD model
-                    if (window.mmdManager) {
+                    {
+                        const mmdManager = bindReloadTarget('mmd');
                         let savedSettings: any = null;
                         try {
                             window.MMDLoadingOverlay?.update?.(loadingSessionId, { stage: 'settings' });
@@ -1915,21 +1975,23 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             const settingsData = await settingsRes.json();
                             if (settingsData.success && settingsData.settings) {
                                 savedSettings = settingsData.settings;
-                                if (savedSettings.physics?.enabled != null) {
-                                    window.mmdManager.enablePhysics = !!savedSettings.physics.enabled;
-                                }
                             }
                         } catch (settingsErr) {
                             console.warn('[Model] 获取MMD设置失败:', settingsErr);
                         }
+                        assertReloadOwner();
+                        if (savedSettings?.physics?.enabled != null) mmdManager.enablePhysics = !!savedSettings.physics.enabled;
                         if (typeof window._stopVrmIdleRotation === 'function') window._stopVrmIdleRotation();
                         if (typeof window._stopMmdIdleRotation === 'function') window._stopMmdIdleRotation();
 
                         window.MMDLoadingOverlay?.update?.(loadingSessionId, { stage: 'model' });
-                        await window.mmdManager.loadModel(newModelPath, { loadingSessionId });
+                        const loading = trackModelLoad(() => mmdManager.loadModel(newModelPath, {
+                            loadingSessionId, ownsLoad: reloadStillOwned
+                        }));
+                        confirmModelLoad(await loading);
 
                         if (savedSettings) {
-                            window.mmdManager.applySettings(savedSettings);
+                            mmdManager.applySettings(savedSettings);
                         }
 
                         if (nameForConfig) {
@@ -1944,25 +2006,31 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                                     const idleList = Array.isArray(rawMmdIdle) ? rawMmdIdle : (rawMmdIdle ? [rawMmdIdle] : []);
                                     if (idleList.length > 0) {
                                         try {
+                                            assertReloadOwner();
                                             window.MMDLoadingOverlay?.update?.(loadingSessionId, { stage: 'idle' });
-                                            await window.mmdManager.loadAnimation(idleList[0]);
-                                            window.mmdManager.playAnimation();
+                                            await mmdManager.loadAnimation(idleList[0]);
+                                            assertReloadOwner();
+                                            mmdManager.playAnimation();
                                             console.log('[Model] 已播放待机动作:', idleList[0]);
                                             if (typeof window._startMmdIdleRotation === 'function') {
                                                 window._startMmdIdleRotation(idleList);
                                             }
                                         } catch (idleErr) {
+                                            if (idleErr === superseded) throw idleErr;
                                             console.warn('[Model] 播放待机动作失败:', idleErr);
                                         }
                                     }
                                 }
                             } catch (idleErr) {
+                                if (idleErr === superseded) throw idleErr;
                                 console.warn('[Model] 获取角色待机动作失败:', idleErr);
                             }
                         }
+                        assertReloadOwner();
                         window.MMDLoadingOverlay?.update?.(loadingSessionId, { stage: 'done' });
                         if (window._waitForMMDRenderFrame) {
-                            await window._waitForMMDRenderFrame(window.mmdManager);
+                            await window._waitForMMDRenderFrame(mmdManager);
+                            assertReloadOwner();
                         }
                         const mmdCanvasReady = document.getElementById('mmd-canvas');
                         if (mmdRequestSessionId === loadingSessionId && isMMDLoadingSessionActive(mmdCanvasReady, loadingSessionId)) {
@@ -1973,14 +2041,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             activeMmdLoadingSessionId = '';
                         }
 
-                        if (window.mmdManager && window.mmdManager._uiUpdateLoopId == null
-                            && typeof window.mmdManager._startUIUpdateLoop === 'function') {
-                            window.mmdManager._snapUIPosition = true;
-                            window.mmdManager._startUIUpdateLoop();
-                        }
-                    } else {
-                        console.error('[Model] MMD 管理器初始化失败');
-                        throw new Error('MMD 管理器初始化失败');
+                        startAvatarUiLoop(mmdManager);
                     }
                 } else if (newModelType === 'pngtuber') {
                     const pngtuberConfig = (data.pngtuber && typeof data.pngtuber === 'object')
@@ -1995,7 +2056,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         pngtuberLoadOptions.prevVrmConfig = {
                             modelType: oldModelType,
                             live3dSubType: oldLive3dSubType,
-                            vrmModel: window.vrmManager?.currentModel?.url || window.vrmModel || ''
+                            vrmModel: getAvatarRuntime('vrm').manager?.currentModel?.url || window.vrmModel || ''
                         };
                     }
                     const hostForPng = window.AvatarRuntimeHost;
@@ -2009,7 +2070,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             : null
                     );
                     const hasPngOwnershipTransferred = (ownedPostLoadToken: number | null = null): boolean => {
-                        if (window.appState?.isSwitchingCatgirl) return true;
+                        if (window.AvatarRuntimeHost !== hostForPng || window.appState?.isSwitchingCatgirl) return true;
                         if ((window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt) return true;
                         if (currentLanlanName && (window.lanlan_config?.lanlan_name || '') !== currentLanlanName) return true;
                         if ((Number(window._modelReloadGeneration) || 0) !== currentReloadGeneration) return true;
@@ -2125,44 +2186,9 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             return false;
                         }
                     } else {
-                        const live2dContainerPng = document.getElementById('live2d-container');
-                        if (live2dContainerPng) {
-                            live2dContainerPng.style.display = 'none';
-                            live2dContainerPng.classList.add('hidden');
-                        }
-                        const vrmContainerPng = document.getElementById('vrm-container');
-                        if (vrmContainerPng) {
-                            vrmContainerPng.style.display = 'none';
-                            vrmContainerPng.classList.add('hidden');
-                        }
-                        const mmdContainerPng = document.getElementById('mmd-container');
-                        if (mmdContainerPng) {
-                            mmdContainerPng.style.display = 'none';
-                            mmdContainerPng.classList.add('hidden');
-                        }
-
-                        if (window.live2dManager && typeof window.live2dManager.pauseRendering === 'function') {
-                            window.live2dManager.pauseRendering();
-                        }
-                        if (window.live2dManager && window.live2dManager.pixi_app && window.live2dManager.pixi_app.renderer) {
-                            window.live2dManager.pixi_app.renderer.clear();
-                        }
-                        if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
-                            window.vrmManager.pauseRendering();
-                        }
-                        if (window.vrmManager && window.vrmManager.renderer) {
-                            window.vrmManager.renderer.clear();
-                        }
-                        if (window.mmdManager && typeof window.mmdManager.pauseRendering === 'function') {
-                            window.mmdManager.pauseRendering();
-                        }
+                        pauseOtherAvatars('pngtuber');
                     }
-                    const pngAdapterForReload = hostForPng?.getAdapter?.('pngtuber');
-                    if (pngAdapterForReload && typeof pngAdapterForReload.resumeRendering === 'function') {
-                        pngAdapterForReload.resumeRendering();
-                    } else if (window.pngtuberManager && typeof window.pngtuberManager.resumeRendering === 'function') {
-                        window.pngtuberManager.resumeRendering();
-                    }
+                    setAvatarRendering('pngtuber', true);
                     if (window.lanlan_config) {
                         window.lanlan_config.lighting = nextLighting;
                         window.lanlan_config.pngtuber = Object.assign({}, pngtuberConfig);
@@ -2175,49 +2201,8 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     window.cubism4Model = newModelPath;
                     window.vrmModel = '';
 
-                    // Hide VRM
-                    console.log('[Model] 隐藏 VRM 模型');
-                    const vrmContainer2 = document.getElementById('vrm-container');
-                    if (vrmContainer2) {
-                        vrmContainer2.style.display = 'none';
-                        vrmContainer2.classList.add('hidden');
-                    }
-                    const vrmCanvas2 = document.getElementById('vrm-canvas');
-                    if (vrmCanvas2) {
-                        vrmCanvas2.style.visibility = 'hidden';
-                        vrmCanvas2.style.pointerEvents = 'none';
-                    }
-
-                    // Hide MMD
-                    const mmdContainer2 = document.getElementById('mmd-container');
-                    if (mmdContainer2) {
-                        mmdContainer2.style.display = 'none';
-                        mmdContainer2.classList.add('hidden');
-                    }
-                    const mmdCanvas2 = document.getElementById('mmd-canvas');
-                    if (mmdCanvas2) {
-                        clearMMDCanvasLoadingSession(mmdCanvas2);
-                    }
-                    if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
-                        window.vrmManager.pauseRendering();
-                    }
-                    if (window.vrmManager && window.vrmManager.renderer) {
-                        window.vrmManager.renderer.clear();
-                    }
-                    if (window.mmdManager && typeof window.mmdManager.pauseRendering === 'function') {
-                        window.mmdManager.pauseRendering();
-                    }
-
-                    // Hide PNGTuber when returning to Live2D.
-                    if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
-                        window.pngtuberManager.hide();
-                    }
-                    cleanupPNGTuberOverlayUI();
-                    const pngtuberContainer2 = document.getElementById('pngtuber-container');
-                    if (pngtuberContainer2) {
-                        pngtuberContainer2.style.display = 'none';
-                        pngtuberContainer2.classList.add('hidden');
-                    }
+                    pauseOtherAvatars('live2d');
+                    if (oldModelType !== 'pngtuber') cleanupPNGTuberOverlayUI();
 
                     // Show & reload Live2D
                     const live2dContainer2 = document.getElementById('live2d-container');
@@ -2237,7 +2222,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         console.log('[Model] 加载 Live2D 模型:', newModelPath);
 
                         // Ensure Live2D manager is initialised
-                        if (!window.live2dManager) {
+                        if (!getAvatarRuntime('live2d').manager) {
                             console.log('[Model] Live2D 管理器未初始化，等待初始化完成');
                             if (temporaryConfig && typeof window.Live2DManager === 'function') {
                                 window.live2dManager = new window.Live2DManager();
@@ -2249,8 +2234,9 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         }
 
                         // Load the new model
-                        if (window.live2dManager) {
-                            if (!window.live2dManager.pixi_app) {
+                        {
+                            const live2dManager = bindReloadTarget('live2d');
+                            if (!live2dManager.pixi_app) {
                                 let live2dCanvasEl = document.getElementById('live2d-canvas');
                                 if (!live2dCanvasEl) {
                                     console.log('[Model] live2d-canvas 不存在，重新创建');
@@ -2262,13 +2248,14 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                                     }
                                 }
                                 console.log('[Model] PIXI 应用未初始化，正在初始化...');
-                                await window.live2dManager.initPIXI('live2d-canvas', 'live2d-container');
+                                await live2dManager.initPIXI('live2d-canvas', 'live2d-container');
+                                assertReloadOwner();
                             }
                             await _waitForLive2DManagerIdle(30000);
 
                             let modelPreferences: any = null;
                             try {
-                                const preferences = await window.live2dManager.loadUserPreferences();
+                                const preferences = await live2dManager.loadUserPreferences();
                                 modelPreferences = preferences ? preferences.find(function (p: any) { return p && p.model_path === newModelPath; }) : null;
                             } catch (prefError) {
                                 console.warn('[Model] 读取 Live2D 用户偏好失败，将继续加载模型:', prefError);
@@ -2277,14 +2264,16 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                                 (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt ||
                                 (window.lanlan_config?.lanlan_name || '') !== currentLanlanName)) throw new Error('model_role_changed');
 
-                            await window.live2dManager.loadModel(newModelPath, {
+                            assertReloadOwner();
+                            const loading = trackModelLoad(() => live2dManager.loadModel(newModelPath, {
                                 preparedModel: preparedLive2DModel,
                                 preservePreviousUntilLoaded: !!normalizedReloadOptions.preservePreviousUntilLoaded,
                                 preferences: modelPreferences,
                                 isMobile: typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768),
                                 suppressInitialIdle: skipIdleRestore,
                                 suppressPersistentExpressions: skipPersistentExpressions
-                            });
+                            }));
+                            confirmModelLoad(await loading);
                             preparedLive2DModel = null;
                             if (live2dContainer2) {
                                 live2dContainer2.classList.remove('hidden');
@@ -2310,16 +2299,14 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             if (!deferRevealPrepared && typeof window.showLive2d === 'function') {
                                 window.showLive2d();
                             }
-                            if (window.live2dManager && typeof window.live2dManager.resumeRendering === 'function') {
-                                window.live2dManager.resumeRendering();
-                            }
+                            setAvatarRendering('live2d', true);
                             ensureLive2DRenderActive('model-reload-live2d');
                             scheduleLive2DRenderActivation('model-reload-live2d');
 
                             // Sync legacy global references
                             if (window.LanLan1) {
-                                window.LanLan1.live2dModel = window.live2dManager.getCurrentModel();
-                                window.LanLan1.currentModel = window.live2dManager.getCurrentModel();
+                                window.LanLan1.live2dModel = live2dManager.getCurrentModel();
+                                window.LanLan1.currentModel = window.LanLan1.live2dModel;
                             }
 
                             if (!skipIdleRestore) {
@@ -2331,8 +2318,6 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                                     console.warn('[Model] 刷新触摸配置失败:', touchSetError);
                                 });
                             }
-                        } else {
-                            console.error('[Model] Live2D 管理器初始化失败');
                         }
                     } else {
                         console.warn('[Model] Live2D 模型路径为空，已切换容器但跳过模型加载');
@@ -2340,6 +2325,35 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             window.t ? window.t('app.modelPathEmpty') : '模型路径为空',
                             2000
                         );
+                    }
+                }
+
+                // The custom hot-load paths keep their preferences, physics and
+                // preload logic. Only retire a previous runtime once this load
+                // is known to have succeeded and still owns the target.
+                const target = reload.target;
+                if (target) {
+                    assertReloadOwner();
+                    if (target.kind !== 'live2d') setAvatarRendering(target.kind, true);
+                    // Temporary previews must leave the previous renderer available for restoration.
+                    if (target.adapter && !temporaryConfig && typeof reloadHost?.unmountOthers === 'function') {
+                        try {
+                            const result = reloadHost.unmountOthers(target.kind, 'switch', {
+                                forceAllOthers: false,
+                                isStale: () => !reloadStillOwned()
+                            });
+                            const settled = typeof result?.then === 'function' ? await result : result;
+                            if (settled?.stale) throw superseded;
+                        } catch (cleanupError) {
+                            if (cleanupError === superseded) throw cleanupError;
+                            // Other adapters may already have retired. Keep the loaded target.
+                            console.warn('[Model] 旧形象清理失败:', cleanupError);
+                        }
+                        assertReloadOwner();
+                    }
+                    if (target.adapter && typeof reloadHost?.markActive === 'function') {
+                        reloadHost.markActive(target.kind, { source: 'interpage-reload', modelPath: newModelPath });
+                        ownedHostToken = reloadHost.getSwitchToken?.() ?? ownedHostToken;
                     }
                 }
 
@@ -2373,9 +2387,11 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             }
             return reloadSucceeded;
         } catch (error: any) {
-            console.error('[Model] 模型热切换失败:', error);
+            const stale = error === superseded || error?.name === 'LoadSuperseded'
+                || ((typeChanged || reload.target) && !reloadStillOwned());
             if (activeMmdLoadingSessionId) {
-                window.MMDLoadingOverlay?.fail?.(activeMmdLoadingSessionId, { detail: error?.message || String(error) });
+                if (stale) window.MMDLoadingOverlay?.end?.(activeMmdLoadingSessionId);
+                else window.MMDLoadingOverlay?.fail?.(activeMmdLoadingSessionId, { detail: error?.message || String(error) });
                 const failedMmdCanvas = document.getElementById('mmd-canvas');
                 if (isMMDLoadingSessionActive(failedMmdCanvas, activeMmdLoadingSessionId)) {
                     clearMMDCanvasLoadingSession(failedMmdCanvas);
@@ -2387,6 +2403,19 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     activeMMDReloadCanvasSessionId = '';
                 }
                 activeMmdLoadingSessionId = '';
+            }
+            if (stale) {
+                if (throwOnError && error?.message === 'model_role_changed') throw error;
+                return false;
+            }
+            console.error('[Model] 模型热切换失败:', error);
+            if (reloadStillOwned()) {
+                Object.assign(window, previousPaths);
+                if (window.lanlan_config) window.lanlan_config.lighting = previousLighting;
+                // PNGTuber handles its own rollback before handing presentation to us.
+                if (typeChanged && otherAvatarsPaused && !isMainUIHiddenByModelManager()) {
+                    deferredMainUIShowAfterModelReload ??= {};
+                }
             }
             const canRestoreModelConfig = !normalizedReloadOptions.preservePreviousUntilLoaded ||
                 (!window.appState?.isSwitchingCatgirl &&
@@ -2401,8 +2430,8 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 try {
                     if (window.lanlan_config && window.lanlan_config.pngtuber && typeof window.loadPNGTuberAvatar === 'function') {
                         await window.loadPNGTuberAvatar(window.lanlan_config.pngtuber);
-                    } else if (window.pngtuberManager && typeof window.pngtuberManager.show === 'function') {
-                        window.pngtuberManager.show();
+                    } else {
+                        getAvatarRuntime('pngtuber').manager?.show?.();
                     }
                     const restoredPngtuberContainer = document.getElementById('pngtuber-container');
                     if (restoredPngtuberContainer) {
@@ -2431,7 +2460,8 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             }
             return false;
         } finally {
-            if (preparedLive2DModel && window.live2dManager?.currentModel !== preparedLive2DModel) {
+            if (preparedLive2DModel && reload.target?.manager?.currentModel !== preparedLive2DModel
+                && getAvatarRuntime('live2d').manager?.currentModel !== preparedLive2DModel) {
                 try {
                     preparedLive2DModel.destroy({ children: true });
                 } catch (destroyError) {
@@ -2487,7 +2517,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
     async function handleReloadModelParametersMessage(
         message: Record<string, any> | null | undefined,
     ): Promise<boolean> {
-        const manager = window.live2dManager;
+        const { manager } = getAvatarRuntime('live2d');
         if (!manager || typeof manager.reloadModelParameters !== 'function') {
             await handleModelReload(message && message.lanlan_name);
             return false;
@@ -2512,7 +2542,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             }
             return !!(result && result.applied);
         } catch (error: any) {
-            if (window.live2dManager !== manager || manager.currentModel !== model ||
+            if (getAvatarRuntime('live2d').manager !== manager || manager.currentModel !== model ||
                 model?.internalModel !== internalModel || internalModel?.coreModel !== coreModel ||
                 manager._lastLoadedModelPath !== modelPath || manager.modelName !== modelName) {
                 return false;
@@ -2576,12 +2606,12 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             const shouldContinue = options && typeof options.shouldContinue === 'function'
                 ? options.shouldContinue
                 : null;
-            const expectedManager = window.live2dManager;
+            const { manager: expectedManager } = getAvatarRuntime('live2d');
             const expectedModel = expectedManager?.getCurrentModel();
             const restoreSequence = (expectedManager?._idleAnimationRestoreSequence || 0) + 1;
             if (expectedManager) expectedManager._idleAnimationRestoreSequence = restoreSequence;
             const canContinue = () => {
-                if (window.live2dManager !== expectedManager || expectedManager?.getCurrentModel() !== expectedModel) return false;
+                if (getAvatarRuntime('live2d').manager !== expectedManager || expectedManager?.getCurrentModel() !== expectedModel) return false;
                 if (expectedManager && expectedManager._idleAnimationRestoreSequence !== restoreSequence) return false;
                 if (!shouldContinue) return true;
                 try {
@@ -2681,7 +2711,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 return;
             }
 
-            const live2dManager = window.live2dManager;
+            const { manager: live2dManager } = getAvatarRuntime('live2d');
             const live2dModel = live2dManager?.getCurrentModel();
             if (!live2dModel) {
                 console.log('[Live2D Main] Live2D 模型未加载，跳过恢复');
@@ -2764,72 +2794,21 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
         console.log('[UI] 隐藏主界面并暂停渲染');
 
         try {
-            const live2dContainer = document.getElementById('live2d-container');
-            if (live2dContainer) {
-                live2dContainer.style.display = 'none';
-                live2dContainer.classList.add('hidden');
-            }
-
-            const live2dCanvas = document.getElementById('live2d-canvas');
-            if (live2dCanvas) {
-                live2dCanvas.style.visibility = 'hidden';
-                live2dCanvas.style.pointerEvents = 'none';
-            }
-
-            const vrmContainer = document.getElementById('vrm-container');
-            if (vrmContainer) {
-                vrmContainer.style.display = 'none';
-                vrmContainer.classList.add('hidden');
-            }
-
-            const vrmCanvas = document.getElementById('vrm-canvas');
-            if (vrmCanvas) {
-                vrmCanvas.style.visibility = 'hidden';
-                vrmCanvas.style.pointerEvents = 'none';
-            }
-
-            const mmdContainer = document.getElementById('mmd-container');
-            if (mmdContainer) {
-                mmdContainer.style.display = 'none';
-                mmdContainer.classList.add('hidden');
-            }
-
-            const mmdCanvas = document.getElementById('mmd-canvas');
-            if (mmdCanvas) {
-                const preserveMMDLoadingSession = !!activeMMDReloadCanvasSessionId
-                    && mmdCanvas.dataset.mmdLoadingSessionId === activeMMDReloadCanvasSessionId;
-                if (preserveMMDLoadingSession) {
-                    mmdCanvas.style.visibility = 'hidden';
-                    mmdCanvas.style.pointerEvents = 'none';
-                } else {
-                    clearMMDCanvasLoadingSession(mmdCanvas);
+            for (const kind of avatarKinds) {
+                const canvas = document.getElementById(kind + '-canvas');
+                const preserveLoading = kind === 'mmd' && !!activeMMDReloadCanvasSessionId
+                    && canvas?.dataset.mmdLoadingSessionId === activeMMDReloadCanvasSessionId;
+                hideAvatarSurface(kind, preserveLoading);
+                setAvatarRendering(kind, false);
+                if (kind !== 'vrm' && kind !== 'mmd') continue;
+                const { manager } = getAvatarRuntime(kind);
+                if (manager?._uiUpdateLoopId != null) {
+                    cancelAnimationFrame(manager._uiUpdateLoopId);
+                    manager._uiUpdateLoopId = null;
                 }
-            }
-
-            if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
-                window.vrmManager.pauseRendering();
-            }
-
-            if (window.live2dManager && typeof window.live2dManager.pauseRendering === 'function') {
-                window.live2dManager.pauseRendering();
-            }
-
-            if (window.mmdManager && typeof window.mmdManager.pauseRendering === 'function') {
-                window.mmdManager.pauseRendering();
-            }
-
-            if (window.vrmManager && window.vrmManager._uiUpdateLoopId != null) {
-                cancelAnimationFrame(window.vrmManager._uiUpdateLoopId);
-                window.vrmManager._uiUpdateLoopId = null;
-            }
-            if (window.mmdManager && window.mmdManager._uiUpdateLoopId != null) {
-                cancelAnimationFrame(window.mmdManager._uiUpdateLoopId);
-                window.mmdManager._uiUpdateLoopId = null;
-            }
-            for (const mgr of [window.vrmManager, window.mmdManager]) {
-                if (mgr && mgr._uiLoopIdleTimeout) {
-                    clearTimeout(mgr._uiLoopIdleTimeout);
-                    mgr._uiLoopIdleTimeout = null;
+                if (manager?._uiLoopIdleTimeout) {
+                    clearTimeout(manager._uiLoopIdleTimeout);
+                    manager._uiLoopIdleTimeout = null;
                 }
             }
 
@@ -2875,50 +2854,15 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
 
         try {
             const currentModelType = window.lanlan_config?.model_type || 'live2d';
-            const activeUiPrefix = currentModelType === 'pngtuber'
-                ? 'pngtuber'
-                : (currentModelType === 'live3d'
-                    ? (((window.lanlan_config && window.lanlan_config.live3d_sub_type || '').toLowerCase() === 'mmd') ? 'mmd' : 'vrm')
-                    : (currentModelType === 'vrm' ? 'vrm' : 'live2d'));
+            const activeUiPrefix: AvatarKind = window.AvatarRuntimeHost?.forActive?.((adapter: any) => adapter.kind)
+                ?? (currentModelType === 'pngtuber' ? 'pngtuber'
+                    : currentModelType === 'live3d' ? (window.lanlan_config?.live3d_sub_type?.toLowerCase() === 'mmd' ? 'mmd' : 'vrm')
+                    : currentModelType === 'mmd' ? 'mmd' : currentModelType === 'vrm' ? 'vrm' : 'live2d');
 
-            function hideInactiveAvatarRuntime(prefix: string): void {
-                if (prefix === 'live2d') {
-                    const live2dContainerToHide = document.getElementById('live2d-container');
-                    if (live2dContainerToHide) {
-                        live2dContainerToHide.style.display = 'none';
-                        live2dContainerToHide.classList.add('hidden');
-                    }
-                    const live2dCanvasToHide = document.getElementById('live2d-canvas');
-                    if (live2dCanvasToHide) {
-                        live2dCanvasToHide.style.visibility = 'hidden';
-                        live2dCanvasToHide.style.pointerEvents = 'none';
-                    }
-                } else if (prefix === 'vrm') {
-                    const vrmContainerToHide = document.getElementById('vrm-container');
-                    if (vrmContainerToHide) {
-                        vrmContainerToHide.style.display = 'none';
-                        vrmContainerToHide.classList.add('hidden');
-                    }
-                    const vrmCanvasToHide = document.getElementById('vrm-canvas');
-                    if (vrmCanvasToHide) {
-                        vrmCanvasToHide.style.visibility = 'hidden';
-                        vrmCanvasToHide.style.pointerEvents = 'none';
-                    }
-                } else if (prefix === 'mmd') {
-                    const mmdContainerToHide = document.getElementById('mmd-container');
-                    if (mmdContainerToHide) {
-                        mmdContainerToHide.style.display = 'none';
-                        mmdContainerToHide.classList.add('hidden');
-                    }
-                    const mmdCanvasToHide = document.getElementById('mmd-canvas');
-                    if (mmdCanvasToHide) {
-                        mmdCanvasToHide.style.visibility = 'hidden';
-                        mmdCanvasToHide.style.pointerEvents = 'none';
-                    }
-                } else if (prefix === 'pngtuber') {
-                    if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
-                        window.pngtuberManager.hide();
-                    }
+            function hideInactiveAvatarRuntime(prefix: AvatarKind): void {
+                hideAvatarSurface(prefix, true);
+                if (prefix === 'pngtuber') {
+                    getAvatarRuntime(prefix).manager?.hide?.();
                     cleanupPNGTuberOverlayUI();
                     const pngtuberContainerToHide = document.getElementById('pngtuber-container');
                     if (pngtuberContainerToHide) {
@@ -2944,78 +2888,26 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     });
             }
 
-            ['live2d', 'vrm', 'mmd', 'pngtuber'].forEach(function (prefix) {
+            avatarKinds.forEach(function (prefix) {
                 if (prefix !== activeUiPrefix) hideInactiveAvatarRuntime(prefix);
             });
             console.log('[UI] 当前模型类型:', currentModelType);
 
-            if (currentModelType === 'vrm') {
-                const vrmContainer = document.getElementById('vrm-container');
-                if (vrmContainer) {
-                    vrmContainer.style.display = 'block';
-                    vrmContainer.classList.remove('hidden');
-                    console.log('[UI] VRM 容器已显示，display:', vrmContainer.style.display);
+            if (activeUiPrefix === 'vrm' || activeUiPrefix === 'mmd') {
+                const container = document.getElementById(activeUiPrefix + '-container');
+                if (container) {
+                    container.style.display = 'block';
+                    container.classList.remove('hidden');
                 }
-
-                const vrmCanvas = document.getElementById('vrm-canvas');
-                if (vrmCanvas) {
-                    vrmCanvas.style.visibility = 'visible';
-                    vrmCanvas.style.pointerEvents = 'auto';
-                    console.log('[UI] VRM canvas 已显示，visibility:', vrmCanvas.style.visibility);
+                const canvas = document.getElementById(activeUiPrefix + '-canvas');
+                if (canvas && !canvas.dataset.mmdLoadingSessionId) {
+                    canvas.style.visibility = 'visible';
+                    if (activeUiPrefix === 'mmd') canvas.style.pointerEvents = 'auto';
+                    else if (canvas.style.pointerEvents === 'none') canvas.style.removeProperty('pointer-events');
                 }
-
-                if (window.vrmManager && typeof window.vrmManager.resumeRendering === 'function') {
-                    window.vrmManager.resumeRendering();
-                }
-                if (window.vrmManager && window.vrmManager._uiUpdateLoopId == null
-                    && typeof window.vrmManager._startUIUpdateLoop === 'function') {
-                    window.vrmManager._snapUIPosition = true;
-                    window.vrmManager._startUIUpdateLoop();
-                }
-            } else if (currentModelType === 'live3d') {
-                const live3dSubType = (window.lanlan_config && window.lanlan_config.live3d_sub_type || '').toLowerCase();
-
-                if (live3dSubType === 'mmd') {
-                    const mmdContainerR = document.getElementById('mmd-container');
-                    if (mmdContainerR) {
-                        mmdContainerR.style.display = 'block';
-                        mmdContainerR.classList.remove('hidden');
-                    }
-                    const mmdCanvasR = document.getElementById('mmd-canvas');
-                    const hasActiveLoadingSession = mmdCanvasR && !!mmdCanvasR.dataset.mmdLoadingSessionId;
-                    if (mmdCanvasR && !hasActiveLoadingSession) {
-                        mmdCanvasR.style.visibility = 'visible';
-                        mmdCanvasR.style.pointerEvents = 'auto';
-                    }
-                    if (window.mmdManager && typeof window.mmdManager.resumeRendering === 'function') {
-                        window.mmdManager.resumeRendering();
-                    }
-                    if (window.mmdManager && window.mmdManager._uiUpdateLoopId == null
-                        && typeof window.mmdManager._startUIUpdateLoop === 'function') {
-                        window.mmdManager._snapUIPosition = true;
-                        window.mmdManager._startUIUpdateLoop();
-                    }
-                } else {
-                    const vrmContainerR = document.getElementById('vrm-container');
-                    if (vrmContainerR) {
-                        vrmContainerR.style.display = 'block';
-                        vrmContainerR.classList.remove('hidden');
-                    }
-                    const vrmCanvasR = document.getElementById('vrm-canvas');
-                    if (vrmCanvasR) {
-                        vrmCanvasR.style.visibility = 'visible';
-                        vrmCanvasR.style.pointerEvents = 'auto';
-                    }
-                    if (window.vrmManager && typeof window.vrmManager.resumeRendering === 'function') {
-                        window.vrmManager.resumeRendering();
-                    }
-                    if (window.vrmManager && window.vrmManager._uiUpdateLoopId == null
-                        && typeof window.vrmManager._startUIUpdateLoop === 'function') {
-                        window.vrmManager._snapUIPosition = true;
-                        window.vrmManager._startUIUpdateLoop();
-                    }
-                }
-            } else if (currentModelType === 'pngtuber') {
+                setAvatarRendering(activeUiPrefix, true);
+                startAvatarUiLoop(getAvatarRuntime(activeUiPrefix).manager);
+            } else if (activeUiPrefix === 'pngtuber') {
                 const pngtuberContainer = document.getElementById('pngtuber-container');
                 if (pngtuberContainer) {
                     pngtuberContainer.style.display = 'block';
@@ -3030,11 +2922,9 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     pngtuberImage.style.visibility = 'visible';
                     pngtuberImage.style.pointerEvents = 'auto';
                 }
-                if (window.pngtuberManager && typeof window.pngtuberManager.show === 'function') {
-                    window.pngtuberManager.show();
-                } else if (window.pngtuberManager && typeof window.pngtuberManager.resumeRendering === 'function') {
-                    window.pngtuberManager.resumeRendering();
-                }
+                const { manager } = getAvatarRuntime('pngtuber');
+                if (typeof manager?.show === 'function') manager.show();
+                setAvatarRendering('pngtuber', true);
             } else {
                 const live2dContainer = document.getElementById('live2d-container');
                 if (live2dContainer) {
@@ -3050,9 +2940,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     console.log('[UI] Live2D canvas 已显示，visibility:', live2dCanvas.style.visibility);
                 }
 
-                if (window.live2dManager && typeof window.live2dManager.resumeRendering === 'function') {
-                    window.live2dManager.resumeRendering();
-                }
+                setAvatarRendering('live2d', true);
             }
 
             const restoringFloatingEls = Array.from(document.querySelectorAll<HTMLElement>(

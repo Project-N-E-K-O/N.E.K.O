@@ -18,10 +18,47 @@
         "cooldown": "Acabas de ver esta pista. Espera un minuto o actualiza el marcador.",
         "empty": "Aún no hay marcador en esta sesión de trabajo.",
         "cleared": "Marcador borrado. Los mensajes que ya se mostraron seguirán en el chat.",
-        "invalid": "Escribe /neko bookmark save seguido de 1 a 400 caracteres.",
+        "confirmSave": "¿Guardar el texto que acabas de enviar como marcador temporal de trabajo?",
+        "confirmReplace": "¿Reemplazar el marcador actual con el texto que acabas de enviar? Se borrará el texto anterior.",
+        "confirmClear": "¿Borrar el marcador de trabajo actual y sus recordatorios?",
+        "confirmRemind": "¿Te recuerdo que revises el marcador al terminar esta sesión de concentración?",
+        "confirmCancel": "¿Cancelar todos los recordatorios de este marcador? El temporizador seguirá igual.",
+        "confirmStuck": "¿Mostrar el siguiente paso del marcador una vez cuando vuelvas a decir que te atascaste?",
+        "confirmCancelStuck": "¿Cancelar solo el recordatorio para la próxima vez que te atasques?",
+        "confirmDismiss": "¿Desactivar las pistas y los recordatorios de este marcador? El texto se conservará.",
+        "manual": "No se ha cambiado nada. Para confirmar, envía el comando de abajo.",
+        "invalid": "Escribe /neko bookmark save, un espacio y un texto de 1 a 400 caracteres.",
         "unavailable": "Marcador no disponible. Activa el temporizador de concentración en el modo de trabajo del dispositivo de control local."
     },
     "companionSession": {
+        "intentConfirm": {
+            "stageAdopt": "¿Guardar la etapa {stage} como objetivo del borrador actual de «{work}»?",
+            "stageCancel": "¿Cancelar el objetivo de la etapa {stage} y su tiempo asignado en el borrador «{work}»? Se conservará el trabajo realizado.",
+            "budgetClear": "¿Quitar el límite de tiempo de la etapa {stage} del borrador «{work}»? Se conservará el objetivo.",
+            "budgetSet": "¿Asignar {minutes} minutos a partir de ahora a la etapa {stage} del borrador «{work}»? Se sustituirá el tiempo restante.",
+            "prefSet": "¿Guardar «{value}» como preferencia permanente de «{field}» para este personaje? Los borradores relacionados podrían cambiar.",
+            "prefClear": "¿Borrar la preferencia permanente «{field}» de este personaje? Los borradores relacionados podrían cambiar.",
+            "nextClear": "¿Quitar el color elegido para la próxima portada? La portada en curso podría cambiar de color.",
+            "nextSet": "¿Usar «{value}» en la próxima portada? Se sustituirá la elección puntual y la portada en curso podría cambiar de color.",
+            "coverAndTitle": "¿Usar «{value}» para la próxima portada y el estilo «{style}» en los títulos de todas las portadas futuras? Se sustituirán los ajustes previos.",
+            "disableHints": "¿Desactivar las pistas automáticas de este personaje en todos los partidos de bádminton futuros?",
+            "resetHints": "¿Borrar la preferencia de pistas de bádminton de este personaje y usar el valor predeterminado en partidos futuros?",
+            "bookSave": "¿Guardar «{game}» para este personaje? Reemplazará el marcador del tutorial de ese juego en todos los idiomas.",
+            "bookForget": "¿Eliminar el marcador de «{game}» de este personaje en todos los idiomas? Se conservará el tutorial integrado."
+        },
+        "studio": {
+            "palette": "Colores habituales",
+            "cover_style": "Estilo de portada",
+            "cover_title": "Títulos de futuras portadas",
+            "journal_style": "Estilo de cuentos",
+            "favorite": "Actividad preferida",
+            "style": "Estilo",
+            "blue": "Azul",
+            "orange": "Naranja",
+            "mint": "Verde menta",
+            "gentle": "Suave",
+            "playful": "Divertido"
+        },
         "gameHandbook": {
             "source_badminton": "Bádminton · Tutorial del juego",
             "source_soccer": "Fútbol · Tutorial del juego",
@@ -155,7 +192,7 @@
             "storageChanged": "El directorio de datos del servidor cambió. Vuelve a abrir el editor de avatar antes de guardar."
         }
     },
-    "chatSync": {"setupNeedsSave":"Revisa la sincronización de {{name}} y vuelve a guardar el personaje.","title":"Sincronizar chats","close":"Cerrar","pending":"Envíos registrados pendientes: {{originals}}; eliminaciones: {{deletions}}.","working":"Procesando…","loginRequired":"Inicia sesión en tu cuenta de la comunidad e inténtalo de nuevo.","unknownTime":"Hora original desconocida","userLabel":"Tú","profileConflict":"Elige la versión del personaje","profileRenamePending":"Confirmar cambio de nombre","profileLocal":"Versión local","profileRemote":"Versión en la nube","profileUseLocal":"Subir esta versión local","profileUseRemote":"Usar esta versión de la nube","profileRenameConfirm":"¿Cambiar {{oldName}} a {{newName}} y usar el perfil completo de la nube?","profileChanged":"El perfil cambió o la sincronización no está disponible. Se conservan ambas versiones; vuelve a revisarlas.","profileUploadConfirm":"¿Subir el perfil guardado de {{name}}?","profileUnsupported":"Este perfil contiene campos aún no compatibles. Se conserva el guardado local.","profileSaveFailed":"No se pudo sincronizar el perfil. Se conservan el guardado local y ambas versiones.","profileName":"Nombre","profileNickname":"Apodo","profileSetting":"Descripción original","profileStyle":"Estilo de habla","cloudImport":"Desde la nube","cloudEmpty":"No hay personajes en la nube.","cloudProfileEmpty":"Este personaje aún no tiene un perfil publicado.","cloudCreate":"Crear este personaje en este dispositivo","cloudExisting":"{{name}} ya existe aquí. Se conserva su configuración de sincronización.","cloudCreated":"Se creó y vinculó {{name}}.","cloudNameConflict":"Ya existe un personaje con este nombre. Renómbralo primero o cancela la importación.","profileNeedsBinding":"Activa la sincronización en el editor de personajes y guarda para vincular este personaje.","writerRecoveryRequired":"La sincronización está pausada mientras se verifica esta instalación. El chat local sigue disponible.","recoverWriter":"Verificar y recuperar sincronización","recoveryChecked":"Verificación completada. Activa el interruptor de sincronización en el editor de personajes y guarda para continuar sincronizando el personaje y sus chats anteriores.","recoveryCloudCopiesKept":"Borrados anteriores en este dispositivo que ya no pueden llegar a la nube: {{count}}. Si hay copias de esos mensajes en la nube, se conservan.","moreOptions":"Más ajustes","newRoleSync":"Perfil del personaje y memoria reciente","newSyncFailed":"Personaje guardado localmente. La sincronización aún no está lista. Inténtalo más tarde.","syncChoiceSaved":"Personaje guardado. Sincronización actualizada.","recoverWriterHelp":"Acerca de verificar y recuperar la sincronización","recoverWriterTooltip":"Úsalo si una copia restaurada, datos copiados o una escritura interrumpida dejan registros de sincronización sin verificar. Comprueba la cuenta, el personaje y los registros de la nube para evitar envíos duplicados o recuperar chats borrados. No se necesita en el uso normal.","recoveryNotRequired":"Ahora no es necesario verificar.","errorDetail":"{{message}} Código de error: {{code}}.","errorAccountMismatch":"La identidad actual en la nube no coincide con el propietario guardado del personaje. Comprueba tu cuenta de la comunidad. Si siempre fue la misma, hay que investigar y reparar el vínculo anterior; repetir el intento no lo resuelve. Los chats locales se conservan.","errorWriterRecovery":"Los registros de sincronización anteriores necesitan verificación. Abre Más ajustes y pulsa Verificar y recuperar sincronización. Después, guarda de nuevo el personaje con la sincronización activada.","errorSessionChanged":"La sesión cambió durante la operación. Confirma tu cuenta de la comunidad y vuelve a intentarlo.","errorSessionUnavailable":"No se pudo verificar temporalmente la sesión guardada. Comprueba la conexión y reintenta. Si persiste, inicia sesión de nuevo desde la página de cuenta.","errorRecentWriteUnconfirmed":"La sincronización de la memoria reciente de este personaje se ha detenido: no se pudo confirmar que la última escritura se completara. El chat y la memoria local no se ven afectados.","errorRecentFileUnreadable":"El archivo de memoria reciente de este personaje está dañado y no se puede leer, por lo que la sincronización de la memoria reciente está en pausa. Se reanudará automáticamente cuando el archivo se pueda leer de nuevo.","errorNetwork":"No se pudo conectar con el servicio o la solicitud agotó el tiempo. Comprueba la conexión y reintenta. Se conservan los chats locales y las tareas pendientes.","errorRetryLater":"El servicio está limitando solicitudes o esperando antes de reintentar. Inténtalo más tarde; pulsar repetidamente no reduce la espera.","errorServiceRejected":"El servicio rechazó la solicitud. Inténtalo más tarde. Si persiste, comunica este código para revisar el servicio.","errorBindingChanged":"El personaje o su vínculo cambió. Reabre el editor, comprueba el personaje y el interruptor de sincronización, y guarda.","errorProfileChanged":"El perfil guardado cambió. Reabre el editor, revisa el perfil y guarda otra vez los ajustes de sincronización.","errorUnknown":"No se pudo completar la sincronización. Abre de nuevo Más opciones y reinténtalo. Si persiste, informa de los pasos que fallaron. Los chats locales y las tareas pendientes se conservan.","errorLongTermCapacity":"Esta instantánea de memoria a largo plazo supera las 20.000 entradas y no se ha sincronizado. Se conserva toda la memoria local. Se volverá a intentar tras una nueva actualización de la memoria.","errorLongTermEvidenceCapacity":"Los registros de correcciones o confirmaciones de la memoria a largo plazo superan los 20.000 y esta instantánea no se ha sincronizado. Se conserva toda la memoria local. La sincronización se reanudará cuando el dispositivo que organiza la memoria elimine los registros más antiguos y su instantánea llegue aquí.","noticeLongTermEvidenceTrimmed":"La memoria a largo plazo tenía demasiados registros de correcciones o confirmaciones, por lo que los más antiguos se eliminaron automáticamente. No es necesario hacer nada. Este aviso se muestra durante 7 días.","errorLongTermPending":"La memoria a largo plazo está en espera: hay una instantánea de la nube pendiente. Se conservan la memoria local y las pruebas de la nube. Las cargas esperan mientras continúan los reintentos existentes.","errorArchiveSubject":"La sincronización de memoria a largo plazo está pausada: un archivo de perfil antiguo carece de un sujeto verificable. Se conservan los registros locales. Restaura una copia con los datos del sujeto o los eventos originales y vuelve a intentarlo.","errorUnavailable":"La sincronización no está disponible temporalmente; la causa aún no se ha confirmado. Inténtalo más tarde e informa de este código si persiste. Los chats locales y las tareas pendientes se conservan.","errorInternal":"Este elemento no se pudo sincronizar debido a un error interno. Informa del código y de los pasos que fallaron. Los chats locales y las tareas pendientes se conservan.","channelRecent":"Chats recientes","channelLongTerm":"Memoria a largo plazo","channelProfile":"Perfil del personaje","channelModel":"Modelo","channelStatus":"{{channel}}: {{status}}","channelSuccess":"Última sincronización correcta","channelWaiting":"Esperando sincronización","channelError":"Requiere atención","channelDisabled":"Sincronización desactivada","channelPaused":"En pausa"},
+    "chatSync": {"setupNeedsSave":"Revisa la sincronización de {{name}} y vuelve a guardar el personaje.","title":"Sincronizar chats","close":"Cerrar","pending":"Envíos registrados pendientes: {{originals}}; eliminaciones: {{deletions}}.","working":"Procesando…","loginRequired":"Inicia sesión en tu cuenta de la comunidad e inténtalo de nuevo.","unknownTime":"Hora original desconocida","userLabel":"Tú","profileConflict":"Elige la versión del personaje","profileRenamePending":"Confirmar cambio de nombre","profileLocal":"Versión local","profileRemote":"Versión en la nube","profileUseLocal":"Subir esta versión local","profileUseRemote":"Usar esta versión de la nube","profileRenameConfirm":"¿Cambiar {{oldName}} a {{newName}} y usar el perfil completo de la nube?","profileChanged":"El perfil cambió o la sincronización no está disponible. Se conservan ambas versiones; vuelve a revisarlas.","profileUploadConfirm":"¿Subir el perfil guardado de {{name}}?","profileUnsupported":"Este perfil contiene campos aún no compatibles. Se conserva el guardado local.","profileSaveFailed":"No se pudo sincronizar el perfil. Se conservan el guardado local y ambas versiones.","profileName":"Nombre","profileNickname":"Apodo","profileSetting":"Descripción original","profileStyle":"Estilo de habla","cloudImport":"Desde la nube","cloudEmpty":"No hay personajes en la nube.","cloudProfileEmpty":"Este personaje aún no tiene un perfil publicado.","cloudCreate":"Crear este personaje en este dispositivo","cloudExisting":"{{name}} ya existe aquí. Se conserva su configuración de sincronización.","cloudCreated":"Se creó y vinculó {{name}}.","cloudNameConflict":"Ya existe un personaje con este nombre. Renómbralo primero o cancela la importación.","profileNeedsBinding":"Activa la sincronización en el editor de personajes y guarda para vincular este personaje.","writerRecoveryRequired":"La sincronización está pausada mientras se verifica esta instalación. El chat local sigue disponible.","recoverWriter":"Verificar y recuperar sincronización","recoveryChecked":"Verificación completada. Activa el interruptor de sincronización en el editor de personajes y guarda para continuar sincronizando el personaje y sus chats anteriores.","recoveryCloudCopiesKept":"Borrados anteriores en este dispositivo que ya no pueden llegar a la nube: {{count}}. Si hay copias de esos mensajes en la nube, se conservan.","moreOptions":"Más ajustes","newRoleSync":"Perfil del personaje y memoria reciente","newSyncFailed":"Personaje guardado localmente. La sincronización aún no está lista. Inténtalo más tarde.","syncChoiceSaved":"Personaje guardado. Sincronización actualizada.","recoverWriterHelp":"Acerca de verificar y recuperar la sincronización","recoverWriterTooltip":"Úsalo si una copia restaurada, datos copiados o una escritura interrumpida dejan registros de sincronización sin verificar. Comprueba la cuenta, el personaje y los registros de la nube para evitar envíos duplicados o recuperar chats borrados. No se necesita en el uso normal.","recoveryNotRequired":"Ahora no es necesario verificar.","errorDetail":"{{message}} Código de error: {{code}}.","errorAccountMismatch":"La identidad actual en la nube no coincide con el propietario guardado del personaje. Comprueba tu cuenta de la comunidad. Si siempre fue la misma, hay que investigar y reparar el vínculo anterior; repetir el intento no lo resuelve. Los chats locales se conservan.","errorWriterRecovery":"Los registros de sincronización anteriores necesitan verificación. Abre Más ajustes y pulsa Verificar y recuperar sincronización. Después, guarda de nuevo el personaje con la sincronización activada.","errorSessionChanged":"La sesión cambió durante la operación. Confirma tu cuenta de la comunidad y vuelve a intentarlo.","errorSessionUnavailable":"No se pudo verificar temporalmente la sesión guardada. Comprueba la conexión y reintenta. Si persiste, inicia sesión de nuevo desde la página de cuenta.","errorRecentWriteUnconfirmed":"La sincronización de la memoria reciente de este personaje se ha detenido: no se pudo confirmar que la última escritura se completara. El chat y la memoria local no se ven afectados.","errorRecentFileUnreadable":"El archivo de memoria reciente de este personaje está dañado y no se puede leer, por lo que la sincronización de la memoria reciente está en pausa. Se reanudará automáticamente cuando el archivo se pueda leer de nuevo.","errorNetwork":"No se pudo conectar con el servicio o la solicitud agotó el tiempo. Comprueba la conexión y reintenta. Se conservan los chats locales y las tareas pendientes.","errorRetryLater":"El servicio está limitando solicitudes o esperando antes de reintentar. Inténtalo más tarde; pulsar repetidamente no reduce la espera.","errorServiceRejected":"El servicio rechazó la solicitud. Inténtalo más tarde. Si persiste, comunica este código para revisar el servicio.","errorBindingChanged":"El personaje o su vínculo cambió. Reabre el editor, comprueba el personaje y el interruptor de sincronización, y guarda.","errorProfileChanged":"El perfil guardado cambió. Reabre el editor, revisa el perfil y guarda otra vez los ajustes de sincronización.","errorUnknown":"No se pudo completar la sincronización. Abre de nuevo Más opciones y reinténtalo. Si persiste, informa de los pasos que fallaron. Los chats locales y las tareas pendientes se conservan.","errorLongTermCapacity":"Esta instantánea de memoria a largo plazo supera las 20.000 entradas y no se ha sincronizado. Se conserva toda la memoria local. Se volverá a intentar tras una nueva actualización de la memoria.","errorLongTermEvidenceCapacity":"Los registros de correcciones o confirmaciones de la memoria a largo plazo superan los 20.000 y esta instantánea no se ha sincronizado. Se conserva toda la memoria local. La sincronización se reanudará cuando el dispositivo que organiza la memoria elimine los registros más antiguos y su instantánea llegue aquí.","noticeLongTermEvidenceTrimmed":"La memoria a largo plazo tenía demasiados registros de correcciones o confirmaciones, por lo que los más antiguos se eliminaron automáticamente. No es necesario hacer nada. Este aviso se muestra durante 7 días.","errorLongTermPending":"La memoria a largo plazo está en espera: hay una instantánea de la nube pendiente. Se conservan la memoria local y las pruebas de la nube. Las cargas esperan mientras continúan los reintentos existentes.","errorArchiveSubject":"La sincronización de memoria a largo plazo está pausada: un archivo de perfil antiguo carece de un sujeto verificable. Se conservan los registros locales. Restaura una copia con los datos del sujeto o los eventos originales y vuelve a intentarlo.","errorUnavailable":"La sincronización no está disponible temporalmente; la causa aún no se ha confirmado. Inténtalo más tarde e informa de este código si persiste. Los chats locales y las tareas pendientes se conservan.","errorInternal":"Este elemento no se pudo sincronizar debido a un error interno. Informa del código y de los pasos que fallaron. Los chats locales y las tareas pendientes se conservan.","channelRecent":"Chats recientes","channelLongTerm":"Memoria a largo plazo","channelProfile":"Perfil del personaje","channelModel":"Modelo","channelStatus":"{{channel}}: {{status}}","channelSuccess":"Última sincronización correcta","channelWaiting":"Esperando sincronización","channelError":"Requiere atención","channelDisabled":"Sincronización desactivada","channelPaused":"En pausa","cloudDeleteRole":"Eliminar de la nube","cloudDeleteConfirmTitle":"¿Eliminar personaje en la nube?","cloudDeleteConfirmMessage":"¿Eliminar permanentemente el personaje en la nube «{{name}}» y todos sus chats y recuerdos en la nube? En otros dispositivos que sigan vinculados a este personaje, la próxima sincronización también eliminará su copia local, chats y recuerdos (incluidos los datos aún no sincronizados). Esta acción no se puede deshacer.","cloudDeleteConfirmAction":"Eliminar permanentemente","cloudDeleted":"Se eliminó permanentemente «{{name}}» de la nube.","cloudDeleteFailed":"No se pudo completar la eliminación en la nube. Inténtalo de nuevo más tarde.","cloudDeleteBoundForbidden":"Este personaje en la nube sigue vinculado a un personaje local en este dispositivo. Elimina primero el personaje local antes de eliminarlo de la nube.","cloudRoleLocallyDeleted":"{{name}} (eliminado en este dispositivo)","cloudLocallyDeletedHint":"Este personaje se eliminó en este dispositivo, pero su copia en la nube sigue guardada. Puedes importarlo de nuevo abajo o eliminarlo permanentemente de la nube."},
     "instanceAccess": {"title":"Conectar a NEKO","description":"Introduce la clave de acceso proporcionada por el propietario del servidor. Este dispositivo recordará la conexión durante 30 días.","key":"Clave de acceso a la instancia","keyHelp":"Si la aplicación de escritorio del equipo donde se ejecuta N.E.K.O. tiene ajustes de acceso remoto, abre Ajustes → Avanzado → Acceso remoto desde su bandeja del sistema y selecciona Copiar clave.","connect":"Conectar","failed":"Acceso denegado. Revisa la clave e inténtalo de nuevo.","httpsRequired":"Usa HTTPS o un túnel HTTPS de confianza para conectar de forma segura.","insecureWarning":"Esta conexión no está cifrada (HTTP). Cualquiera en la misma ruta de red podría ver la clave y la sesión. Usa HTTPS cuando puedas."},
     "common": {
         "load": "Cargar",
@@ -278,10 +315,7 @@
         "tagsPreview": "Etiquetas",
         "notesPreview": "Notas",
         "selectCharaToPreview": "Por favor seleccione un personaje para obtener una vista previa",
-        "coverBgBottom": "Capa base de fondo",
         "characterCardCover": "Portada de la tarjeta de personaje",
-        "coverBgTop": "Capa superior de fondo",
-        "selectCharacterForCover": "Selecciona un personaje para ver la portada.",
         "characterModelNotSet": "Modelo de personaje no establecido",
         "selectCharacterCard": "Por favor selecciona una tarjeta de personaje",
         "characterCardNotFound": "No se encontraron datos de la tarjeta de personaje",
@@ -353,6 +387,7 @@
         "unsubscribeLocalConfigCleanupFailed": "Error al limpiar la configuración local del personaje. La solicitud de cancelación de Steam fue cancelada; resuelve el problema e intenta de nuevo.",
         "unsubscribeSteamRequestFailed": "Error al enviar la solicitud de cancelación de Steam: {{error}}",
         "unsubscribeCleanupDetail": "Tarjetas limpiadas: {{characterCount}} ({{characters}}); rutas de memoria eliminadas: {{memoryPathCount}}",
+        "unsubscribeKeptCharacters": "Se conservaron los personajes ({{characters}}) y sus recuerdos. Para borrarlos, abre «Tarjetas», pulsa «Eliminar tarjeta» (icono de la papelera) en la tarjeta correspondiente y confirma.",
         "unsubscribeNoAssociation": "No se encontró ningún personaje asociado a esta suscripción. Solo se eliminó la carpeta; limpia manualmente cualquier memoria residual.",
         "unsubscribeCleanupErrors": "{{count}} error(es) durante la limpieza. Primero: {{stage}} -> {{error}}",
         "validatingFolderPath": "Carpeta de validación: {{path}}",
@@ -367,6 +402,7 @@
         "characterCardAlreadyExistsMessage": "La tarjeta de personaje ya existe: {{names}}",
         "workshopCharacterAdded": "Tarjeta de personaje añadida: {{names}}",
         "workshopCharacterNotFound": "No se encontró una tarjeta de personaje en esta suscripción. Asegúrate de que el contenido haya terminado de descargarse.",
+        "workshopMemoryConflict": "No se pudo añadir a {{names}}. Puede que aún haya recuerdos de un personaje con el mismo nombre. Revisa los archivos y haz una copia de seguridad antes de limpiarlos. Después, inténtalo de nuevo.",
         "workshopCharacterAddFailed": "No se pudo añadir la tarjeta de personaje: {{error}}",
         "configurePath": "Configurar ruta",
         "localModPathConfig": "Configuración de ruta de modificación local",
@@ -725,51 +761,52 @@
         "noAudioTrack": "No hay pista de audio disponible",
         "cameraStreamFailed": "No se pudo obtener la transmisión de la cámara",
         "characterConfigFailed": "No se pudo obtener la configuración del personaje",
-        "API_ARREARS": "💥 Cuenta API en mora. Por favor recarga tu saldo.",
-        "API_QUOTA_TIME": "💥 Cuota de API gratuita agotada. Vuelva a intentarlo más tarde o cambie a otra API.",
-        "API_ACCESS_DENIED": "💥 El servicio gratuito denegó el acceso desde tu red actual. Se detuvo la reconexión automática.",
-        "API_RATE_LIMIT": "💥 Demasiadas solicitudes (429) o límite de cuota alcanzado. Inténtelo de nuevo más tarde.",
-        "API_POLICY_VIOLATION": "🛡️ Esta respuesta fue bloqueada por el filtro de seguridad o moderación de contenido del proveedor del modelo (no es un fallo de N.E.K.O.). Intenta reformularla, reintentar o cambiar de modelo o ruta.",
-        "API_POLICY_VIOLATION_PARTIAL": "🛡️ El resto de esta respuesta fue interrumpido por el filtro de seguridad o moderación de contenido del proveedor del modelo (no es un fallo de N.E.K.O.). Intenta reformularla, reintentar o cambiar de modelo o ruta.",
-        "API_1008_FALLBACK": "💥 Conexión desconectada (1008): {{msg}}",
-        "API_IDLE_TIMEOUT": "💥 Conexión de voz cerrada por inactividad, reconexión automática...",
+        "API_ARREARS": "Cuenta API en mora. Por favor recarga tu saldo.",
+        "API_QUOTA_TIME": "Cuota de API gratuita agotada. Vuelva a intentarlo más tarde o cambie a otra API.",
+        "API_ACCESS_DENIED": "El servicio gratuito denegó el acceso desde tu red actual. Se detuvo la reconexión automática.",
+        "API_RATE_LIMIT": "Demasiadas solicitudes (429) o límite de cuota alcanzado. Inténtelo de nuevo más tarde.",
+        "API_POLICY_VIOLATION": "Esta respuesta fue bloqueada por el filtro de seguridad o moderación de contenido del proveedor del modelo (no es un fallo de N.E.K.O.). Intenta reformularla, reintentar o cambiar de modelo o ruta.",
+        "API_POLICY_VIOLATION_PARTIAL": "El resto de esta respuesta fue interrumpido por el filtro de seguridad o moderación de contenido del proveedor del modelo (no es un fallo de N.E.K.O.). Intenta reformularla, reintentar o cambiar de modelo o ruta.",
+        "API_1008_FALLBACK": "Conexión desconectada (1008): {{msg}}",
+        "API_IDLE_TIMEOUT": "Conexión de voz cerrada por inactividad, reconexión automática...",
         "FREE_API_AUTO_CLOSE_VOICE": "La API gratuita cerró automáticamente la sesión de voz tras un largo periodo sin entrada de voz",
-        "API_UNKNOWN_ERROR": "💥 Error de API: {{msg}}",
-        "MEMORY_SERVER_NOT_RUNNING": "🧠 ¡El servidor de memoria no se inició! Primero ejecute Memory_server.py.",
-        "MEMORY_SERVER_CRASHED": "🧠 El servidor de memoria (puerto {{port}}) falló. Reinicie Memory_server.py.",
-        "MEMORY_SERVER_COOLDOWN": "🧠 El servicio de memoria se está recuperando, espere {{wait_time}}s",
-        "CONNECTION_REFUSED": "💥 Conexión del servidor rechazada. Verifique su clave API y su conexión de red.",
+        "API_UNKNOWN_ERROR": "Error de API: {{msg}}",
+        "MEMORY_SERVER_NOT_RUNNING": "¡El servidor de memoria no se inició! Primero ejecute Memory_server.py.",
+        "MEMORY_SERVER_CRASHED": "El servidor de memoria (puerto {{port}}) falló. Reinicie Memory_server.py.",
+        "MEMORY_SERVER_COOLDOWN": "El servicio de memoria se está recuperando, espere {{wait_time}}s",
+        "CONNECTION_REFUSED": "Conexión del servidor rechazada. Verifique su clave API y su conexión de red.",
         "API_KEY_REJECTED": "La API Key proporcionada no es válida. Revisa la configuración actual de la API.",
-        "API_RATE_LIMIT_SESSION": "💥 La tasa de solicitudes de API es demasiado alta. Vuelva a intentarlo más tarde.",
-        "LLM_CONNECTION_FAILED": "💥 Error en la conexión API de LLM. Verifique su conexión de red y la configuración de API.",
-        "CONNECTION_CLOSED_ABNORMAL": "💥 Conexión cerrada anormalmente: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
-        "SESSION_START_CRITICAL": "⛔ La sesión no pudo iniciarse {{count}} veces seguidas. Se detuvo el reintento automático. Verifique la configuración de su red y API y luego actualice la página.",
-        "SESSION_START_FAILED": "💥 Error al iniciar la sesión: {{error}} (falló {{count}} veces)",
-        "INTERNAL_UPDATE_FAILED": "💥 Error en el cambio de actualización interna: {{error}}",
+        "API_RATE_LIMIT_SESSION": "La tasa de solicitudes de API es demasiado alta. Vuelva a intentarlo más tarde.",
+        "LLM_CONNECTION_FAILED": "Error en la conexión API de LLM. Verifique su conexión de red y la configuración de API.",
+        "CONNECTION_CLOSED_ABNORMAL": "Conexión cerrada anormalmente: {{error}}",
+        "AGENT_QUOTA_EXCEEDED": "Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
+        "SESSION_START_CRITICAL": "La sesión no pudo iniciarse {{count}} veces seguidas. Se detuvo el reintento automático. Verifique la configuración de su red y API y luego actualice la página.",
+        "SESSION_START_FAILED": "Error al iniciar la sesión: {{error}} (falló {{count}} veces)",
+        "INTERNAL_UPDATE_FAILED": "Error en el cambio de actualización interna: {{error}}",
         "CHARACTER_DISCONNECTED": "{{name}} desconectado, ¡reiniciando pronto!",
         "CHARACTER_LEFT": "{{name}} se ha ido.",
-        "ERROR_1011_MIC_CHECK": "💥 Nota: Error 1011 detectado. Esto indica una anomalía del servidor API. Primero verifique si su micrófono está funcionando.",
-        "ERROR_1007_ARREARS": "💥 Nota: Error 1007 detectado. Lo más probable es que esto se deba a un saldo insuficiente.",
-        "IMAGE_BLOCKED": "⚠️ Contenido de imagen bloqueado por el sistema de revisión. Pruebe con una imagen o contenido diferente.",
-        "TURN_IMAGES_TRIMMED": "⚠️ Demasiadas imágenes en este mensaje: algunas se redujeron u omitieron ({{original_count}} → {{final_count}} enviadas).",
-        "SERVER_BUSY_THROTTLE": "⚠️ Servidor ocupado, ajustando automáticamente la velocidad de envío...",
+        "ERROR_1011_MIC_CHECK": "Nota: Error 1011 detectado. Esto indica una anomalía del servidor API. Primero verifique si su micrófono está funcionando.",
+        "ERROR_1007_ARREARS": "Nota: Error 1007 detectado. Lo más probable es que esto se deba a un saldo insuficiente.",
+        "IMAGE_BLOCKED": "Contenido de imagen bloqueado por el sistema de revisión. Pruebe con una imagen o contenido diferente.",
+        "TURN_IMAGES_TRIMMED": "Demasiadas imágenes en este mensaje: algunas se redujeron u omitieron ({{original_count}} → {{final_count}} enviadas).",
+        "LIVE_PLAINTEXT_CONNECTION": "GPT-Live usa ws:// sin cifrar. Tu clave de API, tu audio y los resultados de tus consultas podrían quedar expuestos. Se recomienda usar wss://.",
+        "SERVER_BUSY_THROTTLE": "Servidor ocupado, ajustando automáticamente la velocidad de envío...",
         "ASR_INGRESS_BACKPRESSURE": "El procesamiento de voz está ocupado. Vuelve a decirlo.",
-        "ASR_MULTIMODAL_TURN_FAILED": "⚠️ No se pudo enviar ese mensaje de voz junto con sus imágenes. Vuelve a decirlo, por favor.",
-        "LEGACY_VISION_DEPRECATED": "⚠️ Tu modelo de visión configurado por separado ({{vision_model}}) sigue en uso. Los modelos de visión separados ya no son compatibles y se eliminarán en la versión final; después, las imágenes irán al modelo de chat. Cambia el modelo de chat por uno que lea imágenes en los ajustes de API.",
-        "CHAT_MODEL_IMAGE_UNSUPPORTED": "⚠️ El modelo de chat actual no puede leer imágenes, así que este mensaje no se envió. Cambia el modelo de chat por uno que lea imágenes en los ajustes de API.",
-        "CHAT_MODEL_IMAGE_SKIPPED": "⚠️ El modelo de chat actual no puede leer imágenes, así que solo se envió el texto. Cambia el modelo de chat por uno que lea imágenes en los ajustes de API.",
-        "RESPONSE_TIMEOUT": "💥 Tiempo de espera de conexión (Tiempo de espera de respuesta), conversación de voz interrumpida.",
-        "CONNECTION_TIMEOUT": "💥 Tiempo de espera de conexión. Por favor verifique su conexión de red.",
+        "ASR_MULTIMODAL_TURN_FAILED": "No se pudo enviar ese mensaje de voz junto con sus imágenes. Vuelve a decirlo, por favor.",
+        "LEGACY_VISION_DEPRECATED": "Tu modelo de visión configurado por separado ({{vision_model}}) sigue en uso. Los modelos de visión separados ya no son compatibles y se eliminarán en la versión final; después, las imágenes irán al modelo de chat. Cambia el modelo de chat por uno que lea imágenes en los ajustes de API.",
+        "CHAT_MODEL_IMAGE_UNSUPPORTED": "El modelo de chat actual no puede leer imágenes, así que este mensaje no se envió. Cambia el modelo de chat por uno que lea imágenes en los ajustes de API.",
+        "CHAT_MODEL_IMAGE_SKIPPED": "El modelo de chat actual no puede leer imágenes, así que solo se envió el texto. Cambia el modelo de chat por uno que lea imágenes en los ajustes de API.",
+        "RESPONSE_TIMEOUT": "Tiempo de espera de conexión (Tiempo de espera de respuesta), conversación de voz interrumpida.",
+        "CONNECTION_TIMEOUT": "Tiempo de espera de conexión. Por favor verifique su conexión de red.",
         "RESPONSE_TOO_LONG": "Respuesta demasiado larga, resultado descartado (puede aumentar TEXT_GUARD_MAX_LENGTH en la configuración)",
         "INPUT_TOO_LONG": "Ingrese demasiado largo, acórtelo y vuelva a intentarlo.",
         "RESPONSE_INVALID": "La respuesta de la IA no cumplió con los requisitos y se descartó el resultado",
-        "NO_USER_MESSAGE": "⚠️ No hay mensajes de usuario en el historial de conversaciones, no se puede generar respuesta",
-        "LLM_RETRY": "⚠️ LLM {{error_type}}, reintentando ({{attempt}}/{{max_retries}})...",
-        "LLM_UPSTREAM_ERROR": "⚠️ Lo siento Nya~, error interno del proveedor de IA ascendente, reintento automático...",
-        "LLM_CONNECTION_EXHAUSTED": "💥 Error en la conexión LLM ({{error_type}}), agotados {{max_retries}} reintentos: {{error}}",
-        "TEXT_GEN_ERROR": "💥 Error de generación de texto: {{error_type}}: {{error}}",
-        "LLM_NO_RESPONSE": "💥 LLM no obtuvo respuesta. Verifique su conexión y configuración de API.",
+        "NO_USER_MESSAGE": "No hay mensajes de usuario en el historial de conversaciones, no se puede generar respuesta",
+        "LLM_RETRY": "LLM {{error_type}}, reintentando ({{attempt}}/{{max_retries}})...",
+        "LLM_UPSTREAM_ERROR": "Lo siento Nya~, error interno del proveedor de IA ascendente, reintento automático...",
+        "LLM_CONNECTION_EXHAUSTED": "Error en la conexión LLM ({{error_type}}), agotados {{max_retries}} reintentos: {{error}}",
+        "TEXT_GEN_ERROR": "Error de generación de texto: {{error_type}}: {{error}}",
+        "LLM_NO_RESPONSE": "LLM no obtuvo respuesta. Verifique su conexión y configuración de API.",
         "CHARACTER_SWITCHING_TERMINAL": "{{name}} se dirige a otra terminal...",
         "RELOAD_PAGE": "Configuración actualizada, la página se actualizará en breve",
         "RELOAD_PAGE_VOICE": "Voz actualizada, la página se actualizará en breve",
@@ -788,8 +825,8 @@
         "AGENT_CU_CAPABILITY_LOST": "Uso de computadora no disponible: $t(agent.precheck.{{reason_code}})",
         "TTS_CONNECTION_FAILED": "Error en la conexión del servicio TTS: {{msg}}",
         "UPSTREAM_SERVER_BUSY": "Lo sentimos, el servidor ascendente está ocupado. Inténtalo de nuevo más tarde ~",
-        "TTS_RECONNECTING": "🔄 El servicio TTS se está reconectando, espere...",
-        "TTS_WATERMARK_DETECTED": "⚠️ Se detectó marca de agua de audio CogTTS (bip). Para desactivar la marca de agua, vaya a la consola de Zhipu y configúrela manualmente.",
+        "TTS_RECONNECTING": "El servicio TTS se está reconectando, espere...",
+        "TTS_WATERMARK_DETECTED": "Se detectó marca de agua de audio CogTTS (bip). Para desactivar la marca de agua, vaya a la consola de Zhipu y configúrela manualmente.",
         "TTS_CUSTOM_URL_NOT_CONFIGURED": "La URL de la API GPT-SoVITS no está configurada. Habilite y configure TTS personalizado en la configuración de API.",
         "TTS_CUSTOM_URL_LOCALHOST_ONLY": "La URL de la API GPT-SoVITS debe ser localhost",
         "TTS_AUDIO_API_KEY_MISSING": "La API Key del proveedor de voz seleccionado no está configurada. Añádela en la configuración de API.",
@@ -814,9 +851,9 @@
         "MEMORY_WRITE_FAILED": "No se pudo guardar la conversación en la memoria.",
         "MEMORY_WRITE_PENDING": "La conversación está solo en memoria. Se volverá a intentar guardarla en disco en el próximo guardado.",
         "MEMORY_WRITE_UNKNOWN": "No se pudo confirmar si se guardó la conversación. Para evitar duplicados, no se volverá a enviar.",
-        "MEMORY_SUMMARY_CONFIG_ERROR": "⚠️ Falló el resumen de memoria en segundo plano por un error de clave API, cuota o configuración del modelo. Revisa la configuración del modelo de memoria.",
-        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "⚠️ El resumen de memoria en segundo plano ha fallado repetidamente. Los mensajes anteriores se conservan sin comprimir y el resumen se volverá a intentar cuando haya una nueva conversación o tras actualizar la configuración del modelo de memoria.",
-        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "⚠️ Falló el resumen de memoria en segundo plano y el historial reciente alcanzó el límite de seguridad, por lo que se recortaron los mensajes sin comprimir más antiguos. Revisa la configuración del modelo de memoria.",
+        "MEMORY_SUMMARY_CONFIG_ERROR": "Falló el resumen de memoria en segundo plano por un error de clave API, cuota o configuración del modelo. Revisa la configuración del modelo de memoria.",
+        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "El resumen de memoria en segundo plano ha fallado repetidamente. Los mensajes anteriores se conservan sin comprimir y el resumen se volverá a intentar cuando haya una nueva conversación o tras actualizar la configuración del modelo de memoria.",
+        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "Falló el resumen de memoria en segundo plano y el historial reciente alcanzó el límite de seguridad, por lo que se recortaron los mensajes sin comprimir más antiguos. Revisa la configuración del modelo de memoria.",
         "MINIMAX_API_KEY_MISSING": "API Key de MiniMax no configurada. Configúrala primero en ajustes",
         "INVALID_JSON": "Los datos de la solicitud no son válidos.",
         "ELEVENLABS_API_KEY_MISSING": "La clave API de ElevenLabs no está configurada. Añádela primero en los ajustes.",
@@ -889,6 +926,28 @@
             "work_break": "Bebe agua y descansa un poco.",
             "anti_slack": "Vamos a concentrarnos un rato."
         }
+    },
+    "browserPairing": {
+        "title": "Vincular la extensión del navegador",
+        "intro": "Pulsa el botón de abajo para generar un código. Solo tienes que vincular este navegador una vez.",
+        "begin": "Generar código",
+        "instructions": "En los próximos 5 minutos, pega el código en la extensión de N.E.K.O. para ver vídeos juntos y pulsa «Vincular». Espera a que la extensión confirme la vinculación antes de volver al chat. No compartas el código.",
+        "code": "Código de vinculación",
+        "copy": "Copiar código",
+        "copied": "Copiado",
+        "manualCopy": "Selecciona el código y cópialo manualmente.",
+        "paired": "Vinculación completada en este dispositivo. Espera a que la extensión también la confirme antes de escribir /neko watch en el chat para invitar al personaje actual.",
+        "forget": "Desvincular",
+        "confirmForget": "Se detendrá el uso compartido. Para volver a ver vídeos juntos, tendrás que vincular el navegador de nuevo.",
+        "forgetFailed": "No se pudo eliminar la vinculación anterior. Pulsa «Desvincular» otra vez o la vinculación podría restablecerse al reiniciar.",
+        "changed": "La vinculación ha cambiado. Actualiza el estado antes de decidir si quieres desvincular el navegador.",
+        "refresh": "Actualizar estado",
+        "expired": "El código ha caducado. Genera otro.",
+        "error": "No se pudo vincular el navegador. Comprueba que esta ventana está conectada y te permite escribir, e inténtalo de nuevo.",
+        "disabled": "Primero activa la opción de ver vídeos juntos en el navegador y configura el ID de la extensión.",
+        "cancel": "Cancelar",
+        "close": "Cerrar",
+        "connecting": "Comprobando la vinculación…"
     },
     "chat": {
         "noCompletedJournal": "Todavía no ha terminado ningún cuento.",
@@ -997,6 +1056,8 @@
         "avatarPreviewRefreshing": "Actualizando avatar actual...",
         "avatarPreviewGenerating": "Generando avatar actual...",
         "avatarPreviewFailed": "No se pudo generar avatar",
+        "avatarPreviewCropSourceTooLarge": "La imagen original es demasiado grande para recortarla manualmente.",
+        "avatarPreviewCropSourceUnavailable": "No se puede recortar manualmente porque la imagen original no está disponible.",
         "avatarCropperTitle": "Ajustar el área de recorte del avatar",
         "avatarPreviewCropping": "Por favor ajuste el área de recorte",
         "avatarCropRetake": "Volver a tomar",
@@ -1033,6 +1094,7 @@
         "cardPreviewLabel": "[Tarjeta]",
         "copyCode": "Copiar",
         "codeCopied": "Copiado",
+        "writtenInChat": "Está en el chat",
         "ballBadgeWaitingCount": "{{count}} esperando respuesta",
         "ballBadgeFailedCount": "{{count}} con error",
         "ballBadgeRunningCount": "{{count}} familiar(es) en curso",
@@ -1587,8 +1649,8 @@
         "asrSlotCustom": "Endpoint personalizado",
         "voiceRecognitionNativeCoreHint": "No se usa en la línea gratuita",
         "voiceRecognitionUnavailable": "El reconocimiento de voz independiente no está disponible. La entrada de voz de esta sesión se ha detenido",
-        "voiceRecognitionStatusReady": "● Funciona con normalidad",
-        "voiceRecognitionSettingsPending": "◐ La configuración se aplicará en la próxima sesión de voz",
+        "voiceRecognitionStatusReady": "Funciona con normalidad",
+        "voiceRecognitionSettingsPending": "La configuración se aplicará en la próxima sesión de voz",
         "voiceResourceOptimization": "Optimización inteligente de recursos",
         "voiceResourceOptimizationHintOn": "Reduce las conexiones y la carga de audio cuando está inactivo",
         "voiceResourceOptimizationHintOff": "Siempre conectado; gasta más datos",
@@ -1640,6 +1702,7 @@
       "instructions": "Después de iniciar sesión, marca abajo las funciones que debe atender ChatGPT, elige sus modelos y activa «Usar esta suscripción». La API principal, TTS y ASR no se ven afectados.",
       "usage": "Uso y permisos de ChatGPT",
       "managed": "Gestionado mediante el inicio de sesión de ChatGPT",
+      "activeMark": "en uso",
       "noAccount": "No hay cuentas guardadas",
       "pending": "Completa el inicio de sesión en el navegador.",
       "expired": "El inicio de sesión ha caducado. Inténtalo de nuevo.",
@@ -1840,7 +1903,7 @@
                 "poke": "Para cambiar de línea, pulsa una tarjeta de abajo"
             }
         },
-        "pluginApiSettings": "Configuración de Plugin API ↗",
+        "pluginApiSettings": "Configuración de Plugin API",
         "settingsTitle": "Configuración de clave API - Proyecto Lanlan",
         "quickStart": "Inicio rápido",
         "openExternalLinkFailed": "No se pudo abrir el enlace en el navegador predeterminado.",
@@ -2113,9 +2176,9 @@
         "enableCustomApiNote": "Una vez activado, las funciones que configure abajo sustituirán los ajustes correspondientes del Proveedor de modelo de voz y del Proveedor de modelo general",
         "clearCustomApi": "Borrar modelos por función",
         "clearCustomApiConfirm": "¿Está seguro de que desea borrar todos los modelos por función? Se eliminarán todas las clave API, ID de modelo y URL introducidos aquí, y se desmarcará GPT-SoVITS.",
-        "clearCustomApiConfirmTitle": "⚠️ Confirmar Borrar",
+        "clearCustomApiConfirmTitle": "Confirmar Borrar",
         "clearCustomApiConfirmBtn": "Confirmar Borrar",
-        "clearCustomApiSaveHint": "⚠ Esto solo borra la configuración en la página. Aún debes hacer clic en \"Guardar configuración\" para aplicar los cambios.",
+        "clearCustomApiSaveHint": "Esto solo borra la configuración en la página. Aún debes hacer clic en \"Guardar configuración\" para aplicar los cambios.",
         "clearCustomApiSuccess": "Se han borrado los modelos por función. Haga clic en «Guardar configuración» para guardar los cambios.",
         "loadProvidersFailed": "No se pudieron cargar las opciones del proveedor de API. Actualice la página e inténtelo nuevamente.",
         "saveFailed": "Error al guardar: {{error}}",
@@ -2387,7 +2450,6 @@
         "loadError": "Error: {{error}}",
         "parameterEditor": {
             "title": "Editar cara",
-            "backToMain": "← Volver a la configuración L2D",
             "backToL2DManager": "Atrás",
             "selectModel": "Seleccionar modelo",
             "loading": "Cargando...",
@@ -2652,7 +2714,7 @@
             "step1": "Abre la consola de Volcengine Doubao Speech y activa «Clonación de voz».",
             "step2": "Clona una voz en la consola y copia el Speaker ID que empieza por S_ (p. ej., S_xeC2CDp72).",
             "step3": "Pega ese ID aquí y sube el audio de referencia para actualizar esa voz.",
-            "openConsole": "Abrir consola Doubao Speech ↗",
+            "openConsole": "Abrir consola Doubao Speech",
             "dismiss": "Entendido"
         },
         "register": "Registrar voz",
@@ -2778,7 +2840,7 @@
             "trimming": "Guarnición...",
             "done": "Hecho",
             "cancelled": "Cancelar",
-            "trimSuccess": "✅ ¡Recorte completo!",
+            "trimSuccess": "¡Recorte completo!",
             "downloadTrimmed": "Descargar audio recortado",
             "useTrimmed": "Utilice audio recortado inteligente",
             "useOriginal": "Subir audio original",
@@ -3882,7 +3944,7 @@
         "moliliParseFailed": "Error al analizar el archivo de Molili: {{error}}",
         "moliliDialogTitle": "Importar personaje de Molili",
         "moliliDetected":  "Personaje detectado: «{{name}}» · {{memory}} recuerdos",
-                        "moliliWarnings": "⚠ Se detectaron {{count}} patrones de instrucciones sospechosos; confirmar la importación implica que lo sabes",
+                        "moliliWarnings": "Se detectaron {{count}} patrones de instrucciones sospechosos; confirmar la importación implica que lo sabes",
         "moliliCreateNew": "Crear personaje nuevo:",
         "moliliImportExisting": "Importar a un personaje existente:",
         "moliliLoadingCharacters": "Cargando...",
@@ -3913,6 +3975,21 @@
         "apiKeySettings": "Clave API",
         "masterProfile": "Mi perfil (único): el nombre del perfil es obligatorio; lo demás es opcional y se puede eliminar.",
         "masterProfileTitle": "Mi perfil",
+        "myAvatar": "Mi avatar",
+        "avatarGirl": "Chica",
+        "avatarBoy": "Chico",
+        "avatarEdit": "Cambiar o eliminar esta imagen",
+        "avatarEditPrompt": "¿Cambiarla por otra o eliminarla? Si la eliminas, no se puede recuperar.",
+        "avatarReplace": "Cambiar",
+        "avatarCustom": "Mi propia imagen",
+        "avatarUpload": "Usar mi propia imagen",
+        "avatarCropTitle": "Ajustar avatar",
+        "avatarCropStage": "Arrastra la imagen para que la cara quede dentro del círculo, o usa las flechas",
+        "avatarCropZoom": "Tamaño de la imagen",
+        "avatarSaveFailed": "No se pudo cambiar el avatar. Inténtalo de nuevo",
+        "avatarUnreadable": "No se puede abrir esta imagen. Prueba con otra",
+        "avatarTooLarge": "La imagen es demasiado grande. Elige una más pequeña, de menos de 10 MB",
+        "masterProfileNoName": "Aún sin nombre",
         "profileName": "Nombre del perfil",
         "profileNameMaxHint": "Máximo 60 caracteres",
         "profileNameTooLong": "El nombre del perfil es demasiado largo.",
@@ -3987,7 +4064,7 @@
         "aiCompanionSend": "Enviar",
         "aiCompanionGreeting": "¡Miau~ Soy tu asistente de diseño de carta. Primero dime qué tipo de NEKO quieres — ¡con una línea basta! Te haré algunas preguntas de seguimiento y luego escribiré toda la carta por ti.",
         "aiCompanionDesignGreeting": "¡Miau~ Soy tu asistente de diseño de carta. Esta NEKO ya tiene cierta forma — déjame ver lo que has llenado:",
-        "aiCompanionDesignAsk": "¿En qué te gustaría que te ayude? Solo dímelo directamente (p. ej., «hazla más tsundere», «cambia la frase característica»), o pulsa «🔍 Audita la carta» abajo y revisaré todo.",
+        "aiCompanionDesignAsk": "¿En qué te gustaría que te ayude? Solo dímelo directamente (p. ej., «hazla más tsundere», «cambia la frase característica»), o pulsa «Audita la carta» abajo y revisaré todo.",
         "aiCompanionDesignMore": "…(y {{n}} más)",
         "aiCompanionGenerating": "Escribiendo el borrador para ti…",
         "aiCompanionEmptyDraft": "El borrador volvió vacío, nya — charlemos un poco más.",
@@ -3995,20 +4072,25 @@
         "aiCompanionDraftReady": "¡El borrador está listo y ya rellenado en el formulario, miau~ Cambia lo que quieras, o dime qué ajustar:",
         "aiCompanionAppliedPrefix": "Aplicado: ",
         "aiCompanionSkipped": "no coincide / reservado",
-        "aiCompanionFormGone": "⚠ El formulario del personaje ya no está en pantalla, así que no puedo aplicar esto. Vuelve a abrir el panel de detalles de esta NEKO e inténtalo otra vez.",
-        "aiCompanionNewCardSaveHint": "💡 Carta nueva — pulsa Guardar abajo una vez para persistirla, luego guardaré tus cambios automáticamente. Los campos ya están en el formulario, miau~",
-        "aiCompanionSaveInProgress": "⏳ Guardando esta carta nueva — cuando termine te ayudo a editar. Espera un momento y envíalo de nuevo, miau~",
-        "aiCompanionAutoSaveFailed": "⚠ Error de guardado automático — los campos están escritos en el formulario, comprueba el mensaje de error y pulsa Guardar manualmente para reintentar.",
-        "aiCompanionDraftUpdated": "✎ actualizado",
-        "aiCompanionDraftCreated": "+ añadido",
-        "aiCompanionDraftSkipped": "⤬ omitido",
+        "aiCompanionAppliedChanged": "modificado",
+        "aiCompanionAppliedAdded": "añadido",
+        "aiCompanionAppliedRemoved": "eliminado",
+        "aiCompanionAppliedLeft": "sin cambios",
+        "aiCompanionFormGone": "El formulario del personaje ya no está en pantalla, así que no puedo aplicar esto. Vuelve a abrir el panel de detalles de esta NEKO e inténtalo otra vez.",
+        "aiCompanionNewCardSaveHint": "Carta nueva — pulsa Guardar abajo una vez para persistirla, luego guardaré tus cambios automáticamente. Los campos ya están en el formulario, miau~",
+        "aiCompanionSaveInProgress": "Guardando esta carta nueva — cuando termine te ayudo a editar. Espera un momento y envíalo de nuevo, miau~",
+        "aiCompanionAutoSaveFailed": "Error de guardado automático — los campos están escritos en el formulario, pulsa Guardar manualmente para reintentar.",
+        "aiCompanionWaitingForSave": "El guardado anterior aún no ha terminado — en cuanto acabe guardo esto, miau~",
+        "aiCompanionDraftUpdated": "actualizado",
+        "aiCompanionDraftCreated": "añadido",
+        "aiCompanionDraftSkipped": "omitido",
         "aiCompanionUserEdited": "Acabas de editar",
         "aiCompanionInlineCustom": "O escribe el tuyo…",
-        "aiCompanionQuickAdvice": "💡 Dame un consejo",
+        "aiCompanionQuickAdvice": "Dame un consejo",
         "aiCompanionQuickAdviceMsg": "Echa un vistazo a la carta actual y dame algunas sugerencias concretas de mejora.",
-        "aiCompanionQuickCheck": "🔍 Audita la carta",
+        "aiCompanionQuickCheck": "Audita la carta",
         "aiCompanionQuickCheckMsg": "Comprueba si la carta tiene contradicciones, partes vagas o repeticiones, y propón correcciones.",
-        "aiCompanionQuickRegen": "🎲 Reescribirlo todo",
+        "aiCompanionQuickRegen": "Reescribirlo todo",
         "aiCompanionQuickRegenMsg": "Reescribe cada campo visible manteniendo el concepto original del personaje.",
         "aiCompanionSeedDescribe": "Generar una carta NEKO basada en esta descripción: ",
         "aiCompanionSeedGenerated": "Generado y rellenado en el formulario: ",
@@ -4063,6 +4145,7 @@
         "voiceUnregistered": "Registro de voz no registrado",
         "unregisterFailed": "No se pudo cancelar el registro",
         "partialSaveVoiceFailed": "Carácter guardado, pero no se pudo actualizar la voz: {{error}}",
+        "partialSaveMotionFailed": "Personaje guardado, pero no se pudo guardar el movimiento de espera: {{error}}",
         "unregisterError": "Se produjo un error al cancelar el registro",
         "switchFailed": "El interruptor falló",
         "switchError": "Se produjo un error al cambiar de Neko.",
@@ -4239,7 +4322,7 @@
         "connectingToServer": "Conectándose al servidor...",
         "readyToSpeak": "¡Listo para hablar!",
         "screenShareRequiresVoice": "La pantalla compartida es solo para llamadas de audio/video",
-        "screenRecordingPermissionDenied": "⚠️ Permiso de grabación de pantalla denegado. Permita la grabación de pantalla en Configuración del sistema",
+        "screenRecordingPermissionDenied": "Permiso de grabación de pantalla denegado. Permita la grabación de pantalla en Configuración del sistema",
         "repetitionDetected": "Alta repetición detectada. Sugiera finalizar la conversación para dejar descansar a {{name}}.",
         "modelSwitched": "Modelo cambiado",
         "multiScreenDragHint": {
@@ -4537,6 +4620,7 @@
             "memoryServerReleaseFailed": "No se pudo liberar el controlador de memoria local antes de sobrescribir. Inténtelo de nuevo más tarde.",
             "localCharacterNotFound": "No se pudo encontrar el personaje local.",
             "cloudCharacterNotFound": "No se pudo encontrar el personaje de la nube.",
+            "localCharacterChanged": "El personaje local ha cambiado. Actualiza la lista y vuelve a intentarlo.",
             "localCharacterExists": "Ya existe un personaje local con el mismo nombre.",
             "visitDataBusy": "Los datos de visitas con este nombre aún se están organizando (un personaje con este nombre se eliminó o se renombró hace poco). Inténtalo de nuevo más tarde.",
             "visitDataAmbiguous": "Un cambio de nombre sin terminar entre «{{first}}» y «{{second}}» impide separar automáticamente sus datos de visitas. Elimina uno de los dos personajes y vuelve a descargar.",
@@ -4554,7 +4638,7 @@
     "galMediaConsentIntro": "Esta función puede crear sus propias imágenes y música. ¿Lo permites?",
     "galImageConsent": "- Fondos e ilustraciones: las descripciones de escena y los diálogos se envían al servicio de imágenes configurado en los ajustes de API, que puede cobrar por imagen. Cada imagen usa como máximo dos solicitudes (se vuelve a dibujar una vez si la primera no pasa el control de calidad). El modelo de chat también escribe antes una breve descripción de la escena para cada fondo (hasta 3 intentos por escena) y un prompt por cada ilustración; una llamada rechazada por límite de solicitudes se reintenta automáticamente.",
     "galMusicConsent": "- Música de escena: la compone en este ordenador el plugin de música (usa la GPU y mucha memoria durante unos minutos por pista). Antes, tu modelo de chat escribe una breve descripción de la escena (hasta 3 intentos por escena; si se alcanza el límite de solicitudes, se reintenta automáticamente).",
-    "galMediaConsentLater": "Puedes cambiarlo en cualquier momento durante una función con el botón ⚙ junto a ✕.",
+    "galMediaConsentLater": "Puedes cambiarlo en cualquier momento durante una función con el botón «Imágenes y música», junto al de cerrar.",
     "galMediaConsentYes": "Permitir",
     "galMediaConsentNo": "Ahora no",
     "galSourcesButton": "Imágenes y música",
@@ -5059,6 +5143,7 @@
             "allowInterrupt": "Permitir interrupción",
             "mergeMessages": "Fusionar mensajes",
             "avatarReactionBubble": "Burbuja de expresión",
+            "avatarBubbleText": "Texto en la burbuja",
             "focusCognition": "Modo concentración",
             "focusCognitionTooltip": "Cuando está activado, se concentra y piensa más a fondo cuando te abres o preguntas algo complejo; desactivado desactiva la concentración por completo.",
             "autoMemoryRecall": "Recordar automáticamente",
@@ -5769,6 +5854,7 @@
             "lineCancelled": "Cancelado",
             "levelReached": "Subió a Lv.{{level}}",
             "stepOf": "Paso {{step}} de {{total}}",
+            "justNow": "justo ahora",
             "openPower": "Abrir NekoPower",
             "stopAll": "Detener todo",
             "stopOne": "Detener esto",
@@ -6043,91 +6129,91 @@
     "tutorial": {
         "homeInteractionLocked": "El tutorial está en curso. Sigue la guía para completar este paso primero.",
         "step1": {
-            "title": "👋 Bienvenido a N.E.K.O",
+            "title": "Bienvenido a N.E.K.O",
             "desc": "¡Este es tu Neko! Déjame guiarte a través de las funciones ~"
         },
         "step1a": {
-            "title": "🎭 Haga clic para experimentar las expresiones",
+            "title": "Haga clic para experimentar las expresiones",
             "desc": "¡Intenta hacer clic en tu Neko! Cada clic desencadena diferentes expresiones y acciones. Haga clic en Siguiente cuando haya terminado ~"
         },
         "step1b": {
-            "title": "🖱️ Arrastrar y hacer zoom",
+            "title": "Arrastrar y hacer zoom",
             "desc": "Puedes arrastrar tu Neko para moverla y usar la <strong>rueda del mouse</strong> para acercar o alejar. Pruébalo ~"
         },
         "step1c": {
-            "title": "🔒 Bloquear a Neko",
+            "title": "Bloquear a Neko",
             "desc": "Haz clic en este candado para bloquear la posición de tu Neko, evitando movimientos accidentales. La barra de herramientas flotante a su alrededor también dejará de aparecer. Haga clic nuevamente para desbloquear ~"
         },
         "step2": {
-            "title": "💬 Área de chat",
+            "title": "Área de chat",
             "desc": "Chatea con tu Neko aquí. Comparte tus pensamientos y obtén respuestas interesantes ~"
         },
         "step3": {
-            "title": "✍️ Cuadro de entrada",
+            "title": "Cuadro de entrada",
             "desc": "Escribe tu mensaje. Ingrese para enviar, Mayús+Intro para una nueva línea. Haga clic en el botón para enviar capturas de pantalla ~"
         },
         "step4": {
-            "title": "🎮 Acciones rápidas",
+            "title": "Acciones rápidas",
             "desc": "El botón izquierdo envía mensajes, el botón derecho toma capturas de pantalla. Compártelos con tu Neko~"
         },
         "step5": {
-            "title": "🎛️ Barra de herramientas flotante",
+            "title": "Barra de herramientas flotante",
             "desc": "Barra de herramientas flotante con botones de funciones útiles. Déjame presentarte cada uno ~"
         },
         "step6": {
-            "title": "🎤 Chat de voz",
+            "title": "Chat de voz",
             "desc": "Habilite el chat de voz para una interacción natural basada en voz con su Neko~"
         },
         "step7": {
-            "title": "🖥️ Compartir pantalla",
+            "title": "Compartir pantalla",
             "desc": "Una vez habilitado, tu pantalla se compartirá continuamente con tu Neko. Esta función solo se puede utilizar durante una sesión de voz~"
         },
         "step8": {
-            "title": "🔨 NekoPower",
+            "title": "NekoPower",
             "desc": "Abra el panel NekoPower para control de teclado/ratón, control de navegador, complementos de usuario y más. Deja que Neko use tu computadora, te ayude a trabajar y juegue contigo~"
         },
         "step9": {
-            "title": "💤 Tomar un descanso",
+            "title": "Tomar un descanso",
             "desc": "Deja que tu Neko se vaya temporalmente. Haga clic en \"Pedirle que regrese\" para restaurar ~ <strong>Cuando tiene problemas, dejarla irse para un descanso a menudo soluciona el problema.</strong>"
         },
         "step10": {
-            "title": "⚙️ Configuración",
+            "title": "Configuración",
             "desc": "Abra el panel de configuración. Déjame presentarte cada configuración ~"
         },
         "step13": {
-            "title": "💬 Chat proactivo",
+            "title": "Chat proactivo",
             "desc": "Tu Neko inicia la conversación de forma proactiva. Ajuste la frecuencia aquí ~"
         },
         "step14": {
-            "title": "🔒 Modo Privacidad",
+            "title": "Modo Privacidad",
             "desc": "Cuando el Modo Privacidad está desactivado, tu Neko echará un vistazo a tu pantalla de vez en cuando por sí solo, a diferencia del Compartir pantalla que transmite continuamente durante las sesiones de voz. Ajuste el intervalo aquí ~"
         },
         "step15": {
-            "title": "👤 Administrador de personajes",
+            "title": "Administrador de personajes",
             "desc": "Ajusta la personalidad, apariencia, voz, etc. de tu Neko ~"
         },
         "step16": {
-            "title": "🔑 Claves API",
+            "title": "Claves API",
             "desc": "Configure las claves API del servicio AI. Requerido para interactuar con tu Neko ~"
         },
         "step17": {
-            "title": "🧠 Explorador de memoria",
+            "title": "Explorador de memoria",
             "desc": "Ver y administrar el contenido de la memoria de tu Neko ~"
         },
         "step18": {
-            "title": "🛠️ Gestión de tarjetas de personaje",
+            "title": "Gestión de tarjetas de personaje",
             "desc": "Gestiona las tarjetas de personaje, importación/exportación y personalización~"
         },
         "systray": {
             "macos": {
                 "location": {
-                    "title": "📍 Ubicación del icono en la barra de menús",
+                    "title": "Ubicación del icono en la barra de menús",
                     "desc": "El icono de N.E.K.O aparece en la barra de menús de macOS, en la parte superior de la pantalla.",
                     "note": "Busca en la barra de menús el icono de N.E.K.O que aparece en la imagen.",
                     "alt": "Icono y menú de N.E.K.O en la barra de menús de macOS"
                 },
                 "menu": {
-                    "title": "📋 Menú de la barra de menús",
+                    "title": "Menú de la barra de menús",
                     "desc": "Haz clic en el icono de N.E.K.O en la barra de menús para abrir el menú. Estas son algunas funciones útiles:"
                 },
                 "exitDesc": "Para cerrar N.E.K.O, selecciona Salir en el menú de la barra de menús."
@@ -6141,11 +6227,11 @@
                 "alt": "Ejemplo de ubicación de la bandeja del sistema"
             },
             "menu": {
-                "title": "📋 Menú Bandeja",
+                "title": "Menú Bandeja",
                 "desc": "Haga clic derecho en el icono N.E.K.O en la bandeja del sistema (consulte la sugerencia anterior) para acceder al menú. A continuación se muestran algunas funciones de uso común:"
             },
             "reset": {
-                "title": "🔄 Restablecer posición de avatar",
+                "title": "Restablecer posición de avatar",
                 "desc": "Si tu chica gato se mueve fuera de la pantalla o a una posición no deseada, haz clic en esta opción para devolverla a la posición predeterminada~"
             },
             "switchMode": "Cambiar modo escritorio/móvil",
@@ -6153,12 +6239,12 @@
             "autoLaunch": "Lanzamiento automático",
             "hotkey": "Configuración de teclas de acceso rápido",
             "feedback": {
-                "title": "📤 Cargar registros",
+                "title": "Cargar registros",
                 "desc": "¿Encontró problemas o tiene sugerencias? Haga clic aquí para cargar registros y recibir comentarios ~"
             },
             "exit": "Salir",
             "complete": {
-                "title": "🎉Tutorial completo!",
+                "title": "Tutorial completo!",
                 "desc": "¡Felicitaciones por completar todos los tutoriales! Ahora comprende las características principales de N.E.K.O. ¡Disfruta interactuando con tu chica gato! Para revisar el tutorial, haga clic en \"Restablecer tutorial\" en la configuración ~"
             },
             "resetPosition": "Restablecer posición del avatar",
@@ -6171,280 +6257,280 @@
             "uploadLogs": "Cargar registros",
             "exitDesc": "Cerrar N.E.K.O. El menú de la bandeja es la forma principal de salir~"
         },
-        "completed": "✨Tutorial completo! Disfruta ~",
+        "completed": "Tutorial completo! Disfruta ~",
         "resetHint": {
-            "title": "✨ Tutorial completo",
+            "title": "Tutorial completo",
             "desc": "Para ver este tutorial nuevamente, vaya a \"Explorador de memoria\" y reinícielo en la sección \"Guía de tutoriales\"."
         },
         "model_manager": {
             "common": {
                 "step1": {
-                    "title": "🎨 Seleccionar tipo de modelo",
+                    "title": "Seleccionar tipo de modelo",
                     "desc": "Primero, elija el tipo de modelo que desea utilizar: Live2D (animación 2D) o VRM (modelo 3D)."
                 },
                 "step2": {
-                    "title": "📤 Subir modelo",
+                    "title": "Subir modelo",
                     "desc": "Haga clic aquí para cargar el archivo de su modelo. Admite formatos Live2D y VRM."
                 }
             },
             "live2d": {
                 "step1": {
-                    "title": "🎭 Seleccione el modelo Live2D",
+                    "title": "Seleccione el modelo Live2D",
                     "desc": "Elija un modelo Live2D de los modelos cargados."
                 },
                 "step2": {
-                    "title": "💃 Seleccionar movimiento",
+                    "title": "Seleccionar movimiento",
                     "desc": "Seleccione un movimiento para el modelo Live2D. Haga clic en \"Reproducir movimiento\" para obtener una vista previa."
                 },
                 "step3": {
-                    "title": "😊 Seleccione Expresión",
+                    "title": "Seleccione Expresión",
                     "desc": "Seleccione una expresión para el modelo Live2D. Puede establecer una expresión persistente."
                 },
                 "step4": {
-                    "title": "🧷 Expresión persistente",
+                    "title": "Expresión persistente",
                     "desc": "Seleccione una expresión persistente para mantener el modelo en esa expresión hasta que se modifique."
                 },
                 "step5": {
-                    "title": "😄 Configuración de emociones",
+                    "title": "Configuración de emociones",
                     "desc": "Configure expresiones de emociones para el modelo Live2D. Establezca diferentes expresiones y movimientos para diferentes emociones."
                 },
                 "step6": {
-                    "title": "✨ Personalización de rostros",
+                    "title": "Personalización de rostros",
                     "desc": "Ingrese al sistema de personalización de rostros para ajustar los parámetros del modelo Live2D para su Neko exclusivo."
                 }
             },
             "vrm": {
                 "step1": {
-                    "title": "🎭 Seleccione el modelo VRM",
+                    "title": "Seleccione el modelo VRM",
                     "desc": "Elija un modelo 3D de VRM entre los modelos cargados."
                 },
                 "step2": {
-                    "title": "💃 Seleccionar animación",
+                    "title": "Seleccionar animación",
                     "desc": "Seleccione una animación para el modelo VRM. VRM admite animaciones 3D ricas."
                 },
                 "step3": {
-                    "title": "▶️ Reproducir animación",
+                    "title": "Reproducir animación",
                     "desc": "Haga clic para obtener una vista previa de la animación VRM seleccionada."
                 },
                 "step4": {
-                    "title": "😊 Seleccione Expresión",
+                    "title": "Seleccione Expresión",
                     "desc": "Seleccione una expresión para el modelo VRM. VRM admite múltiples expresiones faciales."
                 },
                 "step5": {
-                    "title": "💡 Sistema de iluminación",
+                    "title": "Sistema de iluminación",
                     "desc": "VRM admite iluminación 3D profesional. Ajuste la luz ambiental, la luz principal, la luz de relleno y la luz del borde."
                 },
                 "step6": {
-                    "title": "🌟 Luz ambiental",
+                    "title": "Luz ambiental",
                     "desc": "Ajusta la intensidad de la luz ambiental. Los valores más altos hacen que el modelo sea más brillante."
                 },
                 "step7": {
-                    "title": "☀️ Luz principal",
+                    "title": "Luz principal",
                     "desc": "Ajuste la intensidad de la luz principal. La luz principal es la fuente de luz principal que afecta el contraste."
                 },
                 "step8": {
-                    "title": "🌞 Exposición",
+                    "title": "Exposición",
                     "desc": "Ajusta la exposición general. Los valores más altos iluminan la imagen, los valores más bajos la oscurecen."
                 },
                 "step9": {
-                    "title": "🎞️ Mapeo de tonos",
+                    "title": "Mapeo de tonos",
                     "desc": "Seleccione diferentes algoritmos de mapeo de tonos para controlar la representación de luces y sombras."
                 }
             },
             "mmd": {
                 "step1": {
-                    "title": "🎭 Seleccione modelo MMD",
+                    "title": "Seleccione modelo MMD",
                     "desc": "En el modo Modelo 3D (MMD), elige tu modelo aquí. MMD comparte la misma lista de modelos que VRM."
                 },
                 "step2": {
-                    "title": "💃 Animación VMD",
+                    "title": "Animación VMD",
                     "desc": "Elija un movimiento VMD para su modelo MMD. Utilice \"Importar VMD\" para agregar archivos de movimiento personalizados."
                 },
                 "step3": {
-                    "title": "🌟 Iluminación MMD",
+                    "title": "Iluminación MMD",
                     "desc": "En \"Configuración del modelo MMD\", ajuste las luces ambientales y principales, la exposición y el mapeo de tonos para una apariencia 3D."
                 },
                 "step4": {
-                    "title": "😄 Configuración de emociones",
+                    "title": "Configuración de emociones",
                     "desc": "Después de seleccionar un modelo, abra la configuración de emociones aquí. MMD y VRM comparten este botón Modelo 3D (no el de Live2D)."
                 }
             }
         },
         "parameter_editor": {
             "step1": {
-                "title": "🎭 Seleccionar modelo",
+                "title": "Seleccionar modelo",
                 "desc": "Primero seleccione el modelo Live2D para editar. Solo puede ajustar los parámetros después de seleccionar un modelo."
             },
             "step2": {
-                "title": "🎨 Lista de parámetros",
+                "title": "Lista de parámetros",
                 "desc": "Muestra todos los parámetros ajustables para el modelo. Cada parámetro controla diferentes partes como el tamaño de los ojos, la forma de la boca, el ángulo de la cabeza, etc."
             },
             "step3": {
-                "title": "👁️ Vista previa en tiempo real",
+                "title": "Vista previa en tiempo real",
                 "desc": "El lado izquierdo es el área de vista previa. Vea los cambios del modelo en tiempo real a medida que ajusta los parámetros."
             },
             "step4": {
-                "title": "🔄 Restablecer todos los parámetros",
+                "title": "Restablecer todos los parámetros",
                 "desc": "Haga clic para restablecer todos los parámetros a los valores predeterminados. Úselo si no está satisfecho con los ajustes."
             }
         },
         "emotion_manager": {
             "step1": {
-                "title": "🎭 Seleccionar modelo",
+                "title": "Seleccionar modelo",
                 "desc": "Primero seleccione el modelo Live2D para configurar las emociones. Cada modelo puede tener configuraciones de emociones independientes."
             },
             "step_pick": {
-                "title": "👇 Elige un modelo",
+                "title": "Elige un modelo",
                 "desc": "Haz clic en cualquier elemento de la lista desplegable para elegir un modelo. Debes seleccionar uno para continuar."
             },
             "step2": {
-                "title": "😊 Área de Configuración de Emociones",
+                "title": "Área de Configuración de Emociones",
                 "desc": "Configure expresiones y combinaciones de movimientos para diferentes emociones. Tu Neko cambiará automáticamente de emoción según la conversación."
             },
             "step3": {
-                "title": "🔄 Restablecer configuración",
+                "title": "Restablecer configuración",
                 "desc": "Haga clic para restablecer la configuración de emociones a los valores predeterminados."
             }
         },
         "chara_manager": {
             "step1": {
-                "title": "👤 Mi perfil",
-                "desc": "Este es tu perfil. El nombre del perfil es obligatorio; la demás información es opcional. Esto afecta cómo Neko se dirige a ti."
+                "title": "Mi perfil",
+                "desc": "Este es tu perfil. Ábrelo para cambiar tu avatar y completar tus datos. El nombre del perfil es obligatorio; la demás información es opcional. Esto afecta cómo Neko se dirige a ti."
             },
             "step2": {
-                "title": "📝 Establecer nombre de perfil",
+                "title": "Establecer nombre de perfil",
                 "desc": "Ingrese su nombre o apodo. Tu Neko usará esto para dirigirse a ti. Máximo 60 caracteres."
             },
             "step3": {
-                "title": "👥 Configuración de género",
+                "title": "Configuración de género",
                 "desc": "Opcional. Ingrese su género o información relacionada. Esto afecta la forma en que tu Neko se dirige a ti."
             },
             "step4": {
-                "title": "💬 Configuración de apodo",
+                "title": "Configuración de apodo",
                 "desc": "Opcional. Establece un apodo para ti. Tu Neko puede usar este apodo para dirigirse a ti."
             },
             "step5": {
-                "title": "🔑 Configuración de clave API",
+                "title": "Configuración de clave API",
                 "desc": "Haga clic aquí para configurar las claves API del servicio AI. Requerido para que tu Neko charle."
             },
             "step6": {
-                "title": "🐱 Perfil del personaje",
+                "title": "Perfil del personaje",
                 "desc": "Crea y gestiona múltiples personajes de Neko. Cada uno tiene personalidad, apariencia y voz de Live2D únicas. Cambia entre ellos en cualquier momento."
             },
             "step7": {
-                "title": "➕ Agregar nuevo personaje",
+                "title": "Agregar nuevo personaje",
                 "desc": "Haz clic para crear un nuevo personaje Neko. Establece nombre, personalidad, apariencia y voz. Cada personaje es independiente con memoria propia."
             },
             "step8": {
-                "title": "📋 Tarjeta de personaje",
+                "title": "Tarjeta de personaje",
                 "desc": "Haga clic en el nombre del personaje para expandir/contraer los detalles. Cada personaje tiene configuraciones independientes que incluyen información básica y configuración avanzada."
             },
             "step9": {
-                "title": "📝 Nombre del personaje",
+                "title": "Nombre del personaje",
                 "desc": "Este es el nombre del personaje y su identificador único. Se puede cambiar más tarde mediante el botón \"Cambiar nombre\"."
             },
             "step10": {
-                "title": "✨ Atributos personalizados",
+                "title": "Atributos personalizados",
                 "desc": "Configuraciones de personalidad de los personajes como personalidad, antecedentes, pasatiempos, eslóganes, etc. Personalízalos libremente para obtener una personalidad única."
             },
             "step11": {
-                "title": "🔄 Cambiar personaje",
+                "title": "Cambiar personaje",
                 "desc": "Haga clic para establecer este personaje como activo. Después de cambiar, el hogar y el chat utilizarán la apariencia y personalidad de este personaje."
             },
             "step12": {
-                "title": "⚙️ Configuración avanzada",
+                "title": "Configuración avanzada",
                 "desc": "Haga clic para expandir la configuración avanzada. Configure el modelo Live2D, la identificación de voz y agregue atributos de personalidad personalizados."
             },
             "step13": {
-                "title": "🎨 Configuración del modelo",
+                "title": "Configuración del modelo",
                 "desc": "Haz clic para seleccionar o cambiar la apariencia Live2D o el modelo VRM del personaje. Los diferentes modelos proporcionan diferentes experiencias visuales."
             },
             "step14": {
-                "title": "🎤 Configuración de voz",
+                "title": "Configuración de voz",
                 "desc": "Selecciona la voz de tu Neko. Diferentes voice_ids corresponden a diferentes características de voz para un sonido único."
             }
         },
         "settings": {
             "step1": {
-                "title": "🎯 Recomendado para principiantes",
+                "title": "Recomendado para principiantes",
                 "desc": "Si no tiene una clave API, seleccione \"Versión gratuita\" para comenzar sin registrarse."
             },
             "step2": {
-                "title": "🔑 Proveedor de modelo de voz",
+                "title": "Proveedor de modelo de voz",
                 "desc": "El ajuste más importante. El Proveedor de modelo de voz gestiona el chat de voz."
             },
             "step3": {
-                "title": "📝 clave API del modelo de voz",
+                "title": "clave API del modelo de voz",
                 "desc": "Pegue aquí la clave API del proveedor de API elegido. Se puede dejar vacío si se utiliza la versión gratuita."
             },
             "step4": {
-                "title": "⚙️ Opciones avanzadas",
+                "title": "Opciones avanzadas",
                 "desc": "Haga clic aquí para expandir las opciones avanzadas, que incluyen el Proveedor de modelo general y «Modelos por función»."
             },
             "step5": {
-                "title": "🔧 Proveedor de modelo general",
+                "title": "Proveedor de modelo general",
                 "desc": "El Proveedor de modelo general gestiona el chat, la organización de la memoria y el familiar.\n\n• Versión gratuita: gratis, sin necesidad de clave API, con límites de uso\n• Alibaba: recomendado, funciones más completas\n• SiliconFlow: buena relación calidad-precio, admite el familiar\n• OpenAI: buena organización de la memoria\n\nNota: para usar la voz personalizada (clonación de voz) solo necesitas guardar la clave del proveedor correspondiente en el Libro de claves, sin cambiar el Proveedor de modelo de voz ni el Proveedor de modelo general."
             },
             "step6": {
-                "title": "🔑 clave API del modelo general",
+                "title": "clave API del modelo general",
                 "desc": "Introduzca aquí la clave del Proveedor de modelo general seleccionado. Dejarla vacía reutiliza la clave del Proveedor de modelo de voz solo si ambos usan el mismo proveedor; si eligió uno distinto (incluidos los que solo ofrecen modelos generales, como SiliconFlow o DeepSeek), introduzca su propia clave."
             },
             "step7": {
-                "title": "🔧 Modelos por función (avanzado)",
+                "title": "Modelos por función (avanzado)",
                 "desc": "Haga clic aquí para expandir «Modelos por función». Si quiere que una función use su propio servidor API u otro servicio compatible, puede configurarlo aquí."
             },
             "step8": {
-                "title": "✅ Activar modelos por función",
+                "title": "Activar modelos por función",
                 "desc": "Marque esta opción para activarlo. Después podrá asignar un modelo distinto a funciones como chat, memoria y reconocimiento."
             },
             "step9": {
-                "title": "📝 Organización de memoria (modelo grande)",
+                "title": "Organización de memoria (modelo grande)",
                 "desc": "El modelo de organización de memoria cuida su memoria: comprime el historial de chat, extrae hechos, reflexiona y revisa la personalidad y los recuerdos. Puede configurar un servicio API independiente para él."
             }
         },
         "voice_clone": {
             "step1": {
-                "title": "⚠️ Aviso importante",
+                "title": "Aviso importante",
                 "desc": "La clonación de voz requiere una clave API de proveedor de voz configurada. Guarde la clave API requerida en la configuración de claves API."
             },
             "step2": {
-                "title": "🌍 Seleccione el idioma de audio de referencia",
+                "title": "Seleccione el idioma de audio de referencia",
                 "desc": "Seleccione el idioma de su archivo de audio cargado. Ayuda al sistema a identificar y clonar con precisión las características de la voz."
             },
             "step3": {
-                "title": "🏷️ Prefijo personalizado",
+                "title": "Prefijo personalizado",
                 "desc": "Ingrese un prefijo de hasta 10 caracteres (solo números y letras en inglés). Este prefijo identifica la voz clonada."
             },
             "step4": {
-                "title": "✨ Registrar Voz",
+                "title": "Registrar Voz",
                 "desc": "Haz clic para comenzar a clonar tu voz. El sistema procesa el audio y genera una identificación de voz única."
             },
             "step5": {
-                "title": "📋 Lista de voces registradas",
+                "title": "Lista de voces registradas",
                 "desc": "Muestra todas las voces clonadas con éxito. Selecciónalos en el administrador de personajes para expresar tu Neko."
             }
         },
         "steam_workshop": {
             "step1": {
-                "title": "📦 Lista de suscripciones",
+                "title": "Lista de suscripciones",
                 "desc": "Muestra todas tus suscripciones a Steam Workshop. Haga clic en las tarjetas para ver detalles o realizar acciones."
             },
             "step2": {
-                "title": "💡 Consejos de uso",
+                "title": "Consejos de uso",
                 "desc": "Para usar voces de Steam Workshop, vaya a la página de configuración de Live2D para registrarlas manualmente."
             }
         },
         "memory_browser": {
             "step1": {
-                "title": "🐱 Biblioteca de memoria",
+                "title": "Biblioteca de memoria",
                 "desc": "Elige un personaje para consultar sus recuerdos guardados."
             },
             "step2": {
-                "title": "📝 Explorar y revisar recuerdos",
+                "title": "Explorar y revisar recuerdos",
                 "desc": "Explora y revisa los recuerdos y resúmenes recientes para ayudar a reducir repeticiones y errores cognitivos."
             },
             "step3": {
-                "title": "🧰 Acciones",
+                "title": "Acciones",
                 "desc": "Desde esta zona puede volver a abrir el tutorial, exportar registros de diagnóstico y ajustar la configuración de memoria."
             }
         },
@@ -6457,7 +6543,7 @@
             "skipWithEsc": "Saltar (ESC)"
         },
         "fullscreenPrompt": {
-            "title": "🎓 Iniciar tutorial",
+            "title": "Iniciar tutorial",
             "desc": "Para obtener la mejor experiencia del tutorial, recomendamos ingresar al modo de pantalla completa.\nEn el modo de pantalla completa, el contenido del tutorial será más claro y no quedará oscurecido por otros elementos.",
             "enterFullscreen": "Ingrese al tutorial en pantalla completa"
         },
@@ -7051,8 +7137,8 @@
             }
         },
         "status": {
-            "active": "● Listo",
-            "inactive": "○ No configurado",
+            "active": "Listo",
+            "inactive": "No configurado",
             "expired": "Caducada",
             "invalid": "Credencial dañada"
         },
@@ -7204,8 +7290,8 @@
         "idleRestoreFailed": "No se pudo restaurar la animación inactiva",
         "btnNotFoundGiveUp": "El botón Jukebox no se encuentra después de reintentar, se da por vencido",
         "minimizeBtnNotFoundGiveUp": "El botón Minimizar no se encuentra después de reintentar y se da por vencido.",
-        "noticeDance": "💃 El servicio de baile actualmente solo está disponible cuando se carga un modelo 3D (MMD/VRM). Más interacciones próximamente",
-        "noticeMusic": "⚠️ Las canciones actuales son solo para prueba; las pistas con derechos de autor se eliminarán en versiones futuras; importe las suyas propias",
+        "noticeDance": "El servicio de baile actualmente solo está disponible cuando se carga un modelo 3D (MMD/VRM). Más interacciones próximamente",
+        "noticeMusic": "Las canciones actuales son solo para prueba; las pistas con derechos de autor se eliminarán en versiones futuras; importe las suyas propias",
         "manager": "Gerente",
         "managerTitle": "Gerente",
         "songs": "Canciones",
@@ -7357,7 +7443,7 @@
         }
     },
     "achievement": {
-        "unlocked": "🏆 Logro desbloqueado: {{description}}"
+        "unlocked": "Logro desbloqueado: {{description}}"
     },
     "cardExport": {
         "title": "Exportación de tarjetas de personaje",
@@ -9279,6 +9365,7 @@
             "avatar": {
                 "expressionGroup": "Expresión",
                 "bubbleHint": "Burbujas de ideas y emociones",
+                "bubbleTextHint": "Con el chat hecho un ovillo, lo que dice aparece junto a su cabeza",
                 "trackingHint": "Su mirada sigue al puntero del ratón",
                 "edgePeek": "Asomarse por el borde",
                 "edgePeekHint": "Quedarse en el borde de la pantalla y asomarse cuando interactúas",

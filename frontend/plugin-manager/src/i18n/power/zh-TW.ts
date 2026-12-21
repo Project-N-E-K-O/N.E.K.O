@@ -693,8 +693,8 @@ const messages: PowerMessages = {
     answer: '回答…',
     tidy: '整理隊形',
     gate: '拖到這裡送走（收進封存，以後能回來）',
-    replay: '▶ 重播',
-    pause: '❚❚ 暫停',
+    replay: '重播',
+    pause: '暫停',
     moment: '重播到的時刻',
     live: '現在',
     at: '重播到 {time}',
@@ -904,6 +904,7 @@ const messages: PowerMessages = {
     },
   },
   transcript: {
+    inOtherRuntime: '對話由另一個執行環境保存，這裡讀不到。',
     inDsh: '這隻使魔在 dsh 上執行，對話由 dsh 自己保存，這裡讀不到。它的動態照常能看。',
     empty: '它還沒有說過什麼，或者對話已經被清掉了。',
     earlier: '更早的',

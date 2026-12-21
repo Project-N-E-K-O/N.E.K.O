@@ -1,0 +1,12 @@
+{
+  "name": "@neko/shared-contracts",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./chat-surface-protocol": "./chat-surface-protocol.ts",
+    "./ws-events": "./ws-events.ts",
+    "./desktop-contract.v1.json": "./desktop-contract.v1.json"
+  }
+}

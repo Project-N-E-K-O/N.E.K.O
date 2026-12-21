@@ -4,11 +4,12 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const script = fs.readFileSync(path.join(root, 'static/app/app-storage-location.js'), 'utf8');
+const script = flatDomainScript('static/app/app-storage-location.js');
 
 function loadStorageLocation(locale) {
   const messages = JSON.parse(fs.readFileSync(path.join(root, `static/locales/${locale}.json`), 'utf8'));

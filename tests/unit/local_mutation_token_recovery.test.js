@@ -1,10 +1,11 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 
-const source = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-prompt-shared.js'), 'utf8');
+const source = flatDomainScript('static/app/app-prompt-shared.js');
 const tick = () => new Promise(setImmediate);
 function deferred() {
     let resolve;

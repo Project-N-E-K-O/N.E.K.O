@@ -1,3 +1,5 @@
+const { readMigratedPartSource } = require('../../static/app-part-test-utils.cjs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // Guard tests: while in a voice call, the speech-time vision heartbeat may only
 // capture the screen while canProactiveVisionRunDuringSpeech() allows it. Every
 // entry that starts the heartbeat, its per-tick re-check, and every
@@ -10,10 +12,11 @@ const vm = require('node:vm');
 
 const repo = path.join(__dirname, '../..');
 const read = (rel) => fs.readFileSync(path.join(repo, rel), 'utf8');
-const proactiveSource = read('static/app/app-proactive.js');
-const screenSource = read('static/app/app-screen.js');
-const buttonsSource = read('static/app/app-buttons.js');
-const audioCaptureSource = read('static/app/app-audio-capture.js');
+const proactiveSource = flatDomainScript('static/app/app-proactive.js');
+const proactiveText = readMigratedPartSource('static/app/app-proactive.js', { transpile: false });
+const screenSource = flatDomainScript('static/app/app-screen.js');
+const buttonsSource = flatDomainScript('static/app/app-buttons.js', { preserveSource: true });
+const audioCaptureSource = flatDomainScript('static/app/app-audio-capture.js');
 const popupSource = read('static/avatar/avatar-ui-popup.js');
 
 const quietConsole = { log() {}, info() {}, debug() {}, warn() {}, error() {} };
@@ -785,7 +788,7 @@ test('repeated syncs while off release only once and spare a manual share being 
 // every cross-window sync) must run the switch reconcile right after the
 // privacy check; see syncSpeechVisionWithSwitches in app-settings.js.
 test('app-settings reconciles the heartbeat after every save and cross-window sync', () => {
-    const settingsSource = read('static/app/app-settings.js');
+    const settingsSource = flatDomainScript('static/app/app-settings.js');
     const calls = settingsSource.match(/stopVisionAfterPrivacyEnabled\(\);\s*\n\s*syncSpeechVisionWithSwitches\(\);/g) || [];
     assert.equal(calls.length, 2);
     assert.match(settingsSource, /function syncSpeechVisionWithSwitches\(\) \{[\s\S]*?window\.syncProactiveVisionDuringSpeech\(\)/);
@@ -838,8 +841,8 @@ test('a stream that arrives after a switch was turned off elsewhere is released'
 });
 
 test('the voice nudge asks for vision only while the speech gate allows it', () => {
-    const proactive = read('static/app/app-proactive.js');
-    const block = proactive.slice(proactive.indexOf('var voiceModes = [];'), proactive.indexOf("voiceModes.push('vision');"));
+    const proactive = proactiveText;
+    const block = proactive.slice(proactive.indexOf('var voiceModes: ProactiveMode[] = [];'), proactive.indexOf("voiceModes.push('vision');"));
     assert.match(block, /if \(canProactiveVisionRunDuringSpeech\(\)\) \{\s*$/);
 });
 
@@ -951,7 +954,7 @@ test('a frame captured before an off -> on toggle is dropped and the new heartbe
 });
 
 test('the voice nudge re-checks vision after the async header fetch, before every send', () => {
-    const proactive = read('static/app/app-proactive.js');
+    const proactive = flatDomainScript('static/app/app-proactive.js');
     const send = statementAt(proactive, 'async function _sendVoiceProactive() {');
     const afterHeaders = send.slice(send.indexOf('getMutationHeaders()'));
     assert.match(afterHeaders, /if \(voiceProactivePayload\.enabled_modes\.length > 0\s*&& !canProactiveVisionRunDuringSpeech\(\)\) \{\s*voiceProactivePayload\.enabled_modes = \[\];/);
@@ -1001,7 +1004,7 @@ test('a second click while the first acquisition is pending does not open anothe
 });
 
 test('accepting the "watch the screen with me" prompt acquires the stream after saving', async () => {
-    const source = read('static/app/app-context-prompt.js');
+    const source = flatDomainScript('static/app/app-context-prompt.js');
     const apply = statementAt(source, 'function _apply(context) {');
     for (const context of ['play', 'work']) {
         const calls = [];
@@ -1020,7 +1023,7 @@ test('accepting the "watch the screen with me" prompt acquires the stream after 
 });
 
 test('text-chat vision modes use the shared keep-the-stream rule', () => {
-    const proactive = read('static/app/app-proactive.js');
+    const proactive = proactiveText;
     assert.equal((proactive.match(/if \(holdsProactiveVisionStream\(\)\) \{\s*(availableModes\.push\('vision'\)|latestModes\.push\('vision', 'window'\))/g) || []).length, 2);
     assert.doesNotMatch(proactive, /S\.proactiveVisionChatEnabled && S\.proactiveChatEnabled && isProactiveVisionEnabledNow\(\)/);
 });
@@ -1144,13 +1147,13 @@ test('the first switch-off after the heartbeat started without any sync still en
 });
 
 test('a proactive round that asks for vision records that vision is in use', () => {
-    const proactive = read('static/app/app-proactive.js');
+    const proactive = proactiveText;
     assert.match(proactive, /voiceModes\.push\('vision'\);\s*noteProactiveVisionInUse\(\);/);
     assert.match(proactive, /availableModes\.push\('window'\);\s*noteProactiveVisionInUse\(\);/);
 });
 
 test('app-settings gives the switch reconcile a baseline once settings load settles without periodic blind push', () => {
-    const settingsSource = read('static/app/app-settings.js');
+    const settingsSource = readMigratedPartSource('static/app/app-settings.js', { transpile: false });
     // Merged or failed GET: the finally of the load chain still establishes the reconcile baseline.
     assert.match(settingsSource, /\}\)\.finally\(\(\) => \{[\s\S]*?syncSpeechVisionWithSwitches\(\);\s*\}\);/);
     // The GET never started: catch still establishes the reconcile baseline.

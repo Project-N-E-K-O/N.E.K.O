@@ -13,6 +13,7 @@
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version|default('0', true) }}">
     <link rel="stylesheet" href="/static/css/voice_clone.css?v={{ static_asset_version|default('0', true) }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version|default('0', true) }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version|default('0', true) }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version|default('0', true) }}" defer></script>
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version|default('0', true) }}">
@@ -27,16 +28,16 @@
                 <a href="javascript:void(0)" onclick="openApiSettingsKeyBook()" class="goto-api-settings-btn nk-btn nk-btn--ghost nk-btn--sm" data-i18n="voice.gotoApiSettings">前往API设置</a>
                 <div class="neko-window-controls">
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
-                        <span class="neko-window-pin-icon" aria-hidden="true"></span>
+                        <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
                     </button>
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                        <span class="neko-window-minimize-icon"></span>
+                        <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
                     </button>
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                        <span class="neko-window-maximize-icon"></span>
+                        <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
                     </button>
                     <button class="close-page-btn" onclick="closeVoiceClonePage()" data-i18n-title="common.close" data-i18n-aria="common.close" aria-label="关闭">
-                        <img src="/static/icons/close_button.png" alt="关闭" data-i18n-alt="common.close" draggable="false">
+                        <svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg>
                     </button>
                 </div>
             </div>
@@ -107,13 +108,13 @@
                     <!-- 本地文件克隆区域 -->
                     <div id="fileCloneSection" class="clone-section">
                         <label class="section-label">
-                            <img src="/static/icons/exclamation.png" alt="" class="section-icon">
+                            <svg class="nk-icon section-icon" data-nk-icon="info"></svg>
                             <span data-i18n="voice.selectFile">选择本地音频文件（8秒最佳，请勿超过20秒，wav/mp3格式）</span>
                         </label>
                         <div class="file-input-wrapper">
                             <input type="file" id="audioFile" accept="audio/*">
                             <label for="audioFile" class="file-input-label nk-btn nk-btn--secondary nk-btn--sm" id="fileInputLabel">
-                                <img src="/static/icons/import_model_button_icon.png?v=1" data-i18n-alt="voice.chooseFile" class="file-icon">
+                                <svg class="nk-icon nk-icon--sm file-icon" data-nk-icon="folder"></svg>
                                 <span class="file-text" data-i18n="voice.chooseFile" data-text="Choose File">选择文件</span>
                             </label>
                             <div id="fileNameDisplay" class="file-name-display"></div>
@@ -123,7 +124,7 @@
                     <!-- 直链克隆区域 -->
                     <div id="directLinkCloneSection" class="clone-section" style="display: none;" inert>
                         <label class="section-label">
-                            <img src="/static/icons/exclamation.png" alt="" class="section-icon">
+                            <svg class="nk-icon section-icon" data-nk-icon="info"></svg>
                             <span data-i18n="voice.directLinkUrl">音频直链URL（8秒最佳，请勿超过20秒，wav/mp3格式）</span>
                         </label>
                         <div class="field-row">
@@ -134,7 +135,7 @@
                     </div>
                     <div id="voiceDesignSection" class="clone-section voice-design-section" style="display: none;" inert>
                         <label class="section-label">
-                            <img src="/static/icons/exclamation.png" alt="" class="section-icon">
+                            <svg class="nk-icon section-icon" data-nk-icon="info"></svg>
                             <span data-i18n="voice.designPromptLabel">Describe the voice you want to design</span>
                         </label>
                         <div class="field-row">
@@ -150,7 +151,7 @@
                         <div class="field-label-line">
                             <label id="refLanguageLabel" for="refLanguage" data-i18n="voice.refLanguage">参考音频语言</label>
                             <span class="vc-warn-tip" id="refLanguageWarnTip">
-                                <button type="button" class="vc-warn-tip-btn" id="refLanguageWarnBtn" aria-describedby="refLanguageTooltip" data-i18n-aria="voice.refLanguageTooltip" aria-label="注意：这里选的是上传的参考音频本身的语言，不是生成后的目标语言。">!</button>
+                                <button type="button" class="vc-warn-tip-btn" id="refLanguageWarnBtn" aria-describedby="refLanguageTooltip" data-i18n-aria="voice.refLanguageTooltip" aria-label="注意：这里选的是上传的参考音频本身的语言，不是生成后的目标语言。"><svg class="nk-icon" data-nk-icon="warning"></svg></button>
                                 <span class="vc-warn-tip-pop" id="refLanguageTooltip" role="tooltip" data-i18n="voice.refLanguageTooltip">注意：这里选的是上传的参考音频本身的语言，不是生成后的目标语言。</span>
                             </span>
                         </div>
@@ -192,7 +193,7 @@
                 <input type="hidden" id="lanlan_name" value="">
 
                 <button class="register-voice-btn nk-btn nk-btn--primary" onclick="registerVoice()">
-                    <img src="/static/icons/sound.png" data-i18n-alt="voice.register" class="register-icon">
+                    <svg class="nk-icon register-icon" data-nk-icon="wave"></svg>
                     <span class="register-text" data-i18n="voice.register" data-text="Register Voice">注册音色</span>
                 </button>
 
@@ -203,7 +204,7 @@
             <div class="voice-list-section">
                 <div class="voice-list-header">
                     <label class="voice-list-header-label">
-                        <img src="/static/icons/key.png" alt="" class="section-icon">
+                        <svg class="nk-icon section-icon" data-nk-icon="wave"></svg>
                         <span id="voice-list-heading" data-i18n="voice.registeredVoices" class="voice-list-header-title" tabindex="-1">已注册音色</span>
                     </label>
                     <button class="btn sm nk-btn nk-btn--secondary nk-btn--sm" onclick="loadVoices()" id="refresh-voices-btn">
@@ -230,7 +231,7 @@
     <dialog class="doubao-guide-dialog" id="doubaoGuideModal" aria-labelledby="doubaoGuideTitle">
         <div class="doubao-guide-header">
             <h3 id="doubaoGuideTitle" data-i18n="voice.doubaoGuide.title">获取豆包 Speaker ID</h3>
-            <button type="button" class="doubao-guide-close" onclick="closeDoubaoGuideModal()" data-i18n-aria="common.close" aria-label="关闭"><span aria-hidden="true">×</span></button>
+            <button type="button" class="doubao-guide-close" onclick="closeDoubaoGuideModal()" data-i18n-aria="common.close" aria-label="关闭"><svg class="nk-icon" data-nk-icon="x"></svg></button>
         </div>
         <div class="doubao-guide-body">
             <p class="doubao-guide-lead" data-i18n="voice.doubaoGuide.lead">NEKO 会直接覆盖更新控制台里已分配的 S_ 音色，不会自动创建新的豆包音色 ID。</p>
@@ -245,7 +246,7 @@
             </div>
         </div>
         <div class="doubao-guide-footer">
-            <a href="https://console.volcengine.com/speech" target="_blank" rel="noopener noreferrer" class="nk-btn nk-btn--secondary doubao-guide-console-link" onclick="return openDoubaoConsoleLink(event, this)" data-i18n="voice.doubaoGuide.openConsole">打开豆包语音控制台 ↗</a>
+            <a href="https://console.volcengine.com/speech" target="_blank" rel="noopener noreferrer" class="nk-btn nk-btn--secondary doubao-guide-console-link" onclick="return openDoubaoConsoleLink(event, this)"><span data-i18n="voice.doubaoGuide.openConsole">打开豆包语音控制台</span><svg class="nk-icon" data-nk-icon="external" aria-hidden="true"></svg></a>
             <button type="button" class="nk-btn nk-btn--primary" id="doubaoGuideConfirm" onclick="closeDoubaoGuideModal(this)" data-i18n="voice.doubaoGuide.dismiss" autofocus>知道了</button>
         </div>
     </dialog>
@@ -268,7 +269,7 @@
         <div class="silence-modal">
             <div class="silence-modal-header">
                 <h3 id="silenceModalTitle" data-i18n="voice.silenceModal.title">智能空白音频检测结果</h3>
-                <button class="silence-modal-close" onclick="closeSilenceModal()" aria-label="Close">&times;</button>
+                <button class="silence-modal-close" onclick="closeSilenceModal()" aria-label="Close"><svg class="nk-icon" data-nk-icon="x"></svg></button>
             </div>
             <div class="silence-modal-body">
                 <!-- 分析结果 -->
@@ -305,7 +306,7 @@
                 <!-- 处理完成后的下载按钮 -->
                 <div id="silenceDownloadSection" class="silence-download-section" style="display: none;">
                     <div class="silence-success-msg">
-                        <span data-i18n="voice.silenceModal.trimSuccess">✅ 裁剪完成！</span>
+                        <span class="silence-success-line"><svg class="nk-icon" data-nk-icon="check-circle" aria-hidden="true"></svg><span data-i18n="voice.silenceModal.trimSuccess">裁剪完成！</span></span>
                         <span id="silenceMd5" class="silence-md5"></span>
                     </div>
                     <button class="silence-download-btn nk-btn nk-btn--secondary nk-btn--sm" id="silenceDownloadBtn" onclick="downloadTrimmedAudio()">

@@ -700,8 +700,8 @@ const messages = {
     answer: 'Answer…',
     tidy: 'Tidy up',
     gate: 'Drop here to send away (into the archive; it can come back)',
-    replay: '▶ Replay',
-    pause: '❚❚ Pause',
+    replay: 'Replay',
+    pause: 'Pause',
     moment: 'The moment shown',
     live: 'Now',
     at: 'At {time}',
@@ -911,6 +911,7 @@ const messages = {
     },
   },
   transcript: {
+    inOtherRuntime: 'Another runtime stores this conversation, so it can’t be read here.',
     inDsh: 'This familiar runs in dsh, which keeps what was said itself: it cannot be read here. Its activity is still listed.',
     empty: 'Nothing has been said in it yet, or what was said was cleaned up.',
     earlier: 'Earlier',

@@ -125,7 +125,7 @@ def remember_registry(root: Path, registry: str) -> None:
 
 async def answering_registry(transport: Any = None) -> str | None:
     """Return the first registry that answers, or None."""
-    import httpx
+    import httpx2 as httpx
 
     from config.nekopower_settings import DSH_PNPM_REGISTRIES
 

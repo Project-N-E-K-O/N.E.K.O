@@ -14,12 +14,13 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.chat_styles import read_chat_styles
+
 ROOT = Path(__file__).resolve().parents[2]
 NEKO_UI_CSS = ROOT / "static" / "css" / "neko-ui.css"
 NEKO_PAGE_CSS = ROOT / "static" / "css" / "neko-page.css"
 BASE_CSS = ROOT / "static" / "css" / "base.css"
 INDEX_CSS = ROOT / "static" / "css" / "index.css"
-CHAT_STYLES_CSS = ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
 MEMORY_CSS = ROOT / "static" / "css" / "memory_browser.css"
 MEMORY_RECENT_CSS = ROOT / "static" / "css" / "memory_browser_recent.css"
 MEMORY_HISTORY_CSS = ROOT / "static" / "css" / "memory_browser_history.css"
@@ -28,7 +29,7 @@ MEMORY_PROFILE_CSS = ROOT / "static" / "css" / "memory_browser_profile.css"
 MEMORY_SHEET_CSS = ROOT / "static" / "css" / "memory_browser_sheet.css"
 MEMORY_PANELS_CSS = ROOT / "static" / "css" / "memory_browser_panels.css"
 STORAGE_CSS = ROOT / "static" / "css" / "storage-location.css"
-TOAST_CSS = ROOT / "static" / "css" / "toast_window.css"
+TOAST_CSS = ROOT / "static" / "css" / "neko-notices.css"
 EMOTE_CSS = ROOT / "static" / "css" / "emote_maker.css"
 VOICE_CLONE_CSS = ROOT / "static" / "css" / "voice_clone.css"
 WATCH_TOGETHER_CSS = ROOT / "static" / "game" / "games" / "watch-together" / "watch-together.css"
@@ -216,7 +217,7 @@ def test_chat_bubbles_and_markdown_headings_remain_selectable_under_default_none
         </html>"""
     )
     page.add_style_tag(path=str(NEKO_UI_CSS))
-    page.add_style_tag(path=str(CHAT_STYLES_CSS))
+    page.add_style_tag(content=read_chat_styles())
 
     styles = _computed_user_select(
         page,
@@ -311,7 +312,7 @@ Second line expanded reply text</span>
         </html>"""
     )
     page.add_style_tag(path=str(NEKO_UI_CSS))
-    page.add_style_tag(path=str(CHAT_STYLES_CSS))
+    page.add_style_tag(content=read_chat_styles())
     page.add_style_tag(path=str(INDEX_CSS))
 
     pe_map = page.evaluate(

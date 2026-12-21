@@ -1,9 +1,9 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { readBuiltShell, templateScriptSlots } from '../../test/built-shell';
+import { CHAT_HOST_FEATURES_DOMAIN, CHAT_HOST_API_DOMAIN } from './interactions';
+import { initChatHostCoreDomain } from './index';
+import { getChatHostContext } from './context';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import {
   CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT,
@@ -15,6 +15,9 @@ import {
   isValidMinimizedImplementation,
 } from '@neko/shared-contracts/chat-surface-protocol';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
+import {
+  CHAT_HOST_SURFACE_DOMAIN,
+} from './surface';
 import {
   CHAT_HOST_CORE_DOMAIN,
   CHAT_HOST_CORE_REQUIRED_GLOBALS,
@@ -29,20 +32,6 @@ import {
   initBootstrapSurfaceProtocol,
   registerChatHostCoreDomain,
 } from './index';
-
-interface BuildModule {
-  buildAllEntries(options?: {
-    watch?: boolean;
-    outDir?: string;
-    logLevel?: string;
-  }): Promise<string[]>;
-}
-
-const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
-const APP_SHELL_ROOT = path.resolve(THIS_DIR, '..', '..');
-const REPO_ROOT = path.resolve(APP_SHELL_ROOT, '..', '..');
-const LEGACY_CHAT_HOST_DIR = path.join(REPO_ROOT, 'static', 'app', 'app-react-chat-window');
-const MANIFEST_PATH = path.join(LEGACY_CHAT_HOST_DIR, 'parts-manifest.json');
 
 function createClassList(initial: string[] = []) {
   const set = new Set<string>(initial);
@@ -319,27 +308,16 @@ function createChatHostSandbox(options?: {
 }
 
 describe('chat-host-core domain (Track 1B-C3a)', () => {
-  let tmpOutDir = '';
   let petBundleCode = '';
   let chatBundleCode = '';
   let baseBundleCode = '';
   let initScriptCode = '';
 
-  beforeAll(async () => {
-    tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-chat-host-core-'));
-    const buildScriptUrl = pathToFileURL(path.join(APP_SHELL_ROOT, 'scripts', 'build.mjs')).href;
-    const mod = (await import(buildScriptUrl)) as BuildModule;
-    await mod.buildAllEntries({ outDir: tmpOutDir, logLevel: 'silent' });
-    petBundleCode = fs.readFileSync(path.join(tmpOutDir, 'neko-pet-shell.iife.js'), 'utf8');
-    chatBundleCode = fs.readFileSync(path.join(tmpOutDir, 'neko-chat-shell.iife.js'), 'utf8');
-    baseBundleCode = fs.readFileSync(path.join(tmpOutDir, 'neko-avatar-buttons-base.iife.js'), 'utf8');
-    initScriptCode = fs.readFileSync(path.join(tmpOutDir, 'init.js'), 'utf8');
-  }, 60_000);
-
-  afterAll(() => {
-    if (tmpOutDir) {
-      fs.rmSync(tmpOutDir, { recursive: true, force: true });
-    }
+  beforeAll(() => {
+    petBundleCode = readBuiltShell('neko-pet-shell.iife.js');
+    chatBundleCode = readBuiltShell('neko-chat-shell.iife.js');
+    baseBundleCode = readBuiltShell('neko-avatar-buttons-base.iife.js');
+    initScriptCode = readBuiltShell('init.js');
   });
 
   it('exports exact shared chat-surface-protocol constants and host-kind helpers', () => {
@@ -441,7 +419,7 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
       const protocol = env.win.nekoChatSurfaceProtocol as Record<string, unknown>;
       const adapter = env.win.nekoStandaloneWindowAdapter as Record<string, unknown>;
       const leaseBridge = env.win.nekoGameLeaseBridge as Record<string, unknown>;
-      const parts = env.win.__appReactChatWindowParts as Record<string, unknown>;
+      expect(env.win.__appReactChatWindowParts).toBeUndefined();
 
       expect(yarnBall).toBeTruthy();
       expect(typeof yarnBall.buildTail).toBe('function');
@@ -452,12 +430,6 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
       expect(typeof adapter.init).toBe('function');
       expect(leaseBridge).toBeTruthy();
       expect(typeof leaseBridge.init).toBe('function');
-      expect(parts).toBeTruthy();
-      expect(parts.shellStateMachine).toBeTruthy();
-      expect(typeof parts.createChatWindowLaunchCoordinator).toBe('function');
-      expect(parts.state).toBeTruthy();
-      expect(parts.standaloneWindowAdapter).toBe(adapter);
-      expect(parts.gameLeaseBridge).toBe(leaseBridge);
 
       // Re-invoking initDomain('chat-host-core') is strictly idempotent.
       const beforeFontListeners = env.listenerCount('neko:chat-font-preset-changed');
@@ -471,43 +443,66 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     }
   });
 
-  it('proves single-domain order independence: chat-host-core before all 12 unmigrated .js slices interoperates cleanly', () => {
-    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
-      version: number;
-      parts: string[];
-    };
-    expect(manifest.version).toBe(1);
-    expect(manifest.parts).toHaveLength(12);
+  it('shares the core context within one window and isolates other hosts', () => {
+    const first = createChatHostSandbox();
+    const second = createChatHostSandbox();
+    try {
+      vi.stubGlobal('window', first.win);
+      vi.stubGlobal('document', first.doc);
+      vi.stubGlobal('localStorage', first.win.localStorage);
+      const parts = initChatHostCoreDomain();
+      expect(getChatHostContext(first.win)).toBe(parts);
+      expect(first.win.__appReactChatWindowParts).toBeUndefined();
+      expect(parts.shellStateMachine).toBeTruthy();
+      expect(typeof parts.createChatWindowLaunchCoordinator).toBe('function');
+      expect(parts.state).toBeTruthy();
+      expect(parts.standaloneWindowAdapter).toBe(first.win.nekoStandaloneWindowAdapter);
+      expect(parts.gameLeaseBridge).toBe(first.win.nekoGameLeaseBridge);
+      expect(getChatHostContext(second.win)).not.toBe(parts);
+      expect(getChatHostContext(second.win).state).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
+  it.each(['chat-shell', 'pet-shell'])('activates %s in template order and installs one host', (entry) => {
+    const template = entry === 'chat-shell' ? 'chat.html' : 'index.html';
+    const required = [
+      '/static/game/system/game-audio-system.js', CHAT_HOST_CORE_DOMAIN,
+      '/static/react/neko-chat/neko-chat-window.iife.js', CHAT_HOST_SURFACE_DOMAIN, CHAT_HOST_FEATURES_DOMAIN,
+      'visit-persona-panel', CHAT_HOST_API_DOMAIN,
+    ];
+    expect(templateScriptSlots(template).filter(slot => required.includes(slot))).toEqual(required);
     const env = createChatHostSandbox({ deferReactGlobal: true });
     expect(env.win.NekoChatWindow).toBeUndefined();
-    vm.runInContext(chatBundleCode, env.context, { filename: 'neko-chat-shell.iife.js' });
+    const code = entry === 'chat-shell' ? chatBundleCode : petBundleCode;
+    vm.runInContext(code, env.context, { filename: entry });
     const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
     expect(registry.initDomain(CHAT_HOST_CORE_DOMAIN)).toBe(true);
     expect(env.win.NekoChatWindow).toBeUndefined();
     // Match templates/chat.html and templates/index.html load order:
-    // React IIFE mounts NekoChatWindow only after chat-host-core domain init succeeds.
+    // React IIFE mounts NekoChatWindow after chat-host-core and before chat-host-surface.
     env.installReactStub();
+    expect(registry.initDomain(CHAT_HOST_SURFACE_DOMAIN)).toBe(true);
 
-    // Keep reference to the transition bridge before resize-drag-and-api.js deletes window.__appReactChatWindowParts.
-    const parts = env.win.__appReactChatWindowParts as Record<string, unknown>;
-    const adapterRef = parts.standaloneWindowAdapter;
-    const leaseBridgeRef = parts.gameLeaseBridge;
-    const stateMachineRef = parts.shellStateMachine;
-
-    for (const partName of manifest.parts) {
-      const partPath = path.join(LEGACY_CHAT_HOST_DIR, partName);
-      const code = fs.readFileSync(partPath, 'utf8');
-      vm.runInContext(code, env.context, { filename: partName });
-    }
-
-    // Verify zero overwrite collision on core adapters/state-machine across pos 6-12 and pos 14 (legacy-desktop-shim.js).
-    expect(parts.standaloneWindowAdapter).toBe(adapterRef);
-    expect(parts.gameLeaseBridge).toBe(leaseBridgeRef);
-    expect(parts.shellStateMachine).toBe(stateMachineRef);
-    expect(parts.legacyDesktopShim).toBeTruthy();
-
-    // resize-drag-and-api.js finalized window.reactChatWindowHost and cleaned up the temporary parts global.
+    const adapterRef = env.win.nekoStandaloneWindowAdapter;
+    const leaseBridgeRef = env.win.nekoGameLeaseBridge;
+    expect(env.win.nekoVisitChat).toBeUndefined();
+    expect(registry.initDomain(CHAT_HOST_FEATURES_DOMAIN)).toBe(true);
+    expect(env.win.__appReactChatWindowParts).toBeUndefined();
+    expect(typeof env.win.createNekoMinimizedMessageView).toBe('function');
+    expect(env.win.nekoCatLocalChatLexicon).toBeTruthy();
+    expect(env.win.nekoCatLocalChatManager).toBeTruthy();
+    expect(env.win.nekoVisitChat).toBeTruthy();
+    const visit = env.win.nekoVisitChat;
+    expect((env.win.reactChatWindowHost as Record<string, unknown>).openWindow).toBeUndefined();
+    expect(registry.initDomain(CHAT_HOST_API_DOMAIN)).toBe(true);
+    expect(registry.initDomain(CHAT_HOST_FEATURES_DOMAIN)).toBe(false);
+    expect(registry.initDomain(CHAT_HOST_API_DOMAIN)).toBe(false);
+    expect(env.win.nekoVisitChat).toBe(visit);
+    expect(env.win.nekoStandaloneWindowAdapter).toBe(adapterRef);
+    expect(env.win.nekoGameLeaseBridge).toBe(leaseBridgeRef);
+    expect(env.win.nekoLegacyDesktopShim).toBeTruthy();
     expect(env.win.__appReactChatWindowParts).toBeUndefined();
     const host = env.win.reactChatWindowHost as Record<string, unknown>;
     expect(host).toBeTruthy();
@@ -730,9 +725,7 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     const first = initBootstrapSurfaceProtocol(env.win);
     expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
 
-    // Even if the transitional __appReactChatWindowParts bag was cleared by finalize,
-    // repeated direct init must reuse the live per-window protocol instance.
-    delete env.win.__appReactChatWindowParts;
+    expect(env.win.__appReactChatWindowParts).toBeUndefined();
     const second = initBootstrapSurfaceProtocol(env.win);
     expect(second).toBe(first);
     expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
@@ -776,8 +769,7 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
       notifications += 1;
     });
 
-    // Clear transitional bag and call direct init again; must reuse first instance.
-    delete env.win.__appReactChatWindowParts;
+    expect(env.win.__appReactChatWindowParts).toBeUndefined();
     const second = initBootstrapShellStateMachine(env.win);
     expect(second).toBe(first);
     expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
@@ -882,15 +874,13 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     expect(buffered.applied).toBe(true);
     expect(first.getLatestSnapshot()?.seq).toBe(1);
 
-    // Replace transitional parts bag and re-init protocol, then install state machine on the new bag.
-    delete env.win.__appReactChatWindowParts;
+    expect(env.win.__appReactChatWindowParts).toBeUndefined();
     const reused = initBootstrapSurfaceProtocol(env.win);
     expect(reused).toBe(first);
     expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
 
     const machine = initBootstrapShellStateMachine(env.win);
-    // Simulate finalize deleting the global transitional bag before connect().
-    delete env.win.__appReactChatWindowParts;
+    expect(env.win.__appReactChatWindowParts).toBeUndefined();
     await reused.connect();
 
     expect(reused.getLatestSnapshot()?.seq).toBe(1);
@@ -898,7 +888,7 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     reused.destroy();
   });
 
-  it('rebinds a reused state machine to the current host parts bag so compact Electron hosts still coerce full -> compact', () => {
+  it('rebinds a reused state machine to the per-window context so compact Electron hosts still coerce full -> compact', () => {
     const env = createChatHostSandbox({
       bodyClasses: ['electron-chat-window'],
       bodyAttributes: { 'data-chat-host-kind': 'compact' },
@@ -910,8 +900,7 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
       notifications += 1;
     });
 
-    // Replace transitional parts bag, re-init state machine, then initialize state & geometry on the new bag.
-    delete env.win.__appReactChatWindowParts;
+    expect(env.win.__appReactChatWindowParts).toBeUndefined();
     const second = initBootstrapShellStateMachine(env.win);
     expect(second).toBe(first);
     expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
@@ -925,8 +914,7 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
       (globalThis as Record<string, unknown>).localStorage = env.win.localStorage;
       initBootstrapStateAndGeometry();
 
-      // Even after transitional global cleanup, requesting 'full' on a compact host must coerce to 'compact'.
-      delete env.win.__appReactChatWindowParts;
+      expect(env.win.__appReactChatWindowParts).toBeUndefined();
       const result = second.requestSurfaceMode('full', { source: 'test-rebind-compact-host' });
       expect(result.mode).toBe('compact');
       expect(second.getSurfaceMode()).toBe('compact');

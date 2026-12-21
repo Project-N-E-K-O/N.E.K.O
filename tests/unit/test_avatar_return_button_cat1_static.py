@@ -7,7 +7,7 @@ import pytest
 from tests.static_app_parts import read_js_parts
 
 from main_routers import pages_router
-from tests.unit.avatar_ui_buttons_source import read_avatar_ui_buttons_source
+from tests.unit.avatar_ui_buttons_source import avatar_function_source, read_avatar_ui_buttons_source
 
 from tests.node_harness import run_node_script
 
@@ -185,10 +185,7 @@ def test_cat1_play_action_module_is_independent_from_eat_action():
 def test_cat1_walk_finish_keeps_legacy_probability_branch_outside_cat_mind():
     source = _read_avatar_ui_buttons_source()
 
-    finish_block = source.split("function _finishNekoIdleCat1Walk", 1)[1].split(
-        "function _finishNekoIdleCat1CompactTopEdgeWalk",
-        1,
-    )[0]
+    finish_block = avatar_function_source(source, "_finishNekoIdleCat1Walk")
     assert "targetKind === _NEKO_IDLE_CAT1_TARGET_KIND_MINIMIZED_SIDE" in finish_block
     assert "CAT1_WALK_DONE_NEAR_CHAT" in finish_block
     assert "CAT1_PLAY_YARN_WAKEUP" not in finish_block
@@ -196,9 +193,9 @@ def test_cat1_walk_finish_keeps_legacy_probability_branch_outside_cat_mind():
     assert "state.walkFinishResolution = walkFinishResolution" in finish_block
     assert "state.walkFinishResolution = 'stretch';" in finish_block
     assert "if (targetKind === _NEKO_IDLE_CAT1_TARGET_KIND_MINIMIZED_SIDE && state.walkFinishResolution)" in finish_block
-    assert "_playNekoIdleCat1PlayAction(button, {" in finish_block
+    assert "journeyActions.playYarn(button, {" in finish_block
     assert "source: 'cat1-journey-local'" in finish_block
-    assert "_playNekoIdleCat1StretchAction(button, {" in finish_block
+    assert "journeyActions.stretch(button, {" in finish_block
     assert "_setNekoIdleCat1Substate(button, state.profile.finishingSubstate" not in finish_block
 
     walk_start_block = source.split("function _startNekoIdleCat1Walk", 1)[1].split(
@@ -215,10 +212,8 @@ def test_cat1_stretch_action_has_an_independent_runner():
         "function _isNekoIdleCat1StretchActionActive",
         1,
     )[0]
-    play_block = source.split("function _playNekoIdleCat1StretchAction(button?: any, options: any = {})", 1)[1].split(
-        "function _getNekoIdleCat1PlayActionState",
-        1,
-    )[0]
+    play_block = avatar_function_source(source, "_playNekoIdleCat1StretchAction")
+    hiss_block = avatar_function_source(source, "_requestNekoIdleCat1HissStretchPresentation")
     cancel_block = source.split("function _cancelNekoIdleCat1StretchAction(button?: any, options: any = {})", 1)[1].split(
         "function _finishNekoIdleCat1StretchAction",
         1,
@@ -239,8 +234,8 @@ def test_cat1_stretch_action_has_an_independent_runner():
     assert "_NEKO_IDLE_CAT1_SUBSTATE_STRETCH" not in source
     assert "function _settleNekoIdleReturnSubactionToIdle" not in source
     assert "function _scheduleNekoIdleReturnSubactionSettle" not in source
-    assert "function _requestNekoIdleCat1HissStretchPresentation()" in play_block
-    assert "_getNekoCatVoiceUrl('cat1.hiss')" in play_block
+    assert "function _requestNekoIdleCat1HissStretchPresentation()" in hiss_block
+    assert "_getNekoCatVoiceUrl('cat1.hiss')" in hiss_block
     assert "requestCat1HissStretch: _requestNekoIdleCat1HissStretchPresentation" in source
 
 

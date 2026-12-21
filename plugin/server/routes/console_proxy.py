@@ -27,7 +27,7 @@ import logging
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 

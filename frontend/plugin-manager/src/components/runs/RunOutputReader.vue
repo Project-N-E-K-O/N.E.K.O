@@ -31,7 +31,7 @@
             :aria-label="t('runs.previousMatch')"
             @click="moveMatch(-1)"
           >
-            <el-icon aria-hidden="true"><ArrowUp /></el-icon>
+            <el-icon aria-hidden="true"><ChevUpIcon /></el-icon>
           </button>
           <button
             v-if="query"
@@ -41,7 +41,7 @@
             :aria-label="t('runs.nextMatch')"
             @click="moveMatch(1)"
           >
-            <el-icon aria-hidden="true"><ArrowDown /></el-icon>
+            <el-icon aria-hidden="true"><ChevDownIcon /></el-icon>
           </button>
         </div>
       </template>
@@ -50,14 +50,14 @@
           size="small"
           type="primary"
           plain
-          :icon="copied ? Check : CopyDocument"
+          :icon="copied ? CheckIcon : CopyIcon"
           @click="copyOutput"
           >{{ t(copied ? 'runs.copied' : 'runs.copyOutput') }}</el-button
         >
         <el-button
           v-if="!fullScreen"
           size="small"
-          :icon="FullScreen"
+          :icon="ExpandIcon"
           @click="$emit('expand')"
           >{{ t('runs.expandReading') }}</el-button
         >
@@ -97,8 +97,8 @@
             :aria-expanded="!isCollapsed(line.id)"
             @click="toggle(line.id)"
           >
-            <el-icon :class="{ 'json-toggle--open': !isCollapsed(line.id) }" aria-hidden="true"
-              ><ArrowRight
+            <el-icon class="json-toggle__chev" :class="{ 'json-toggle--open': !isCollapsed(line.id) }" aria-hidden="true"
+              ><ChevDownIcon
             /></el-icon>
           </button>
           <span v-else class="json-toggle-space" aria-hidden="true"></span>
@@ -158,16 +158,15 @@ import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTimeoutFn } from '@vueuse/core'
 import { ElMessage } from 'element-plus'
-import {
-  ArrowDown,
-  ArrowRight,
-  ArrowUp,
-  Check,
-  CopyDocument,
-  FullScreen,
-} from '@element-plus/icons-vue'
+import { iconCheck, iconChevDown, iconChevUp, iconCopy, iconExpand } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { RUN_OUTPUT_PAGE_SIZE, type RunOutputReader } from '@/composables/useRunOutputReader'
 import { openExternalUrl } from '@/utils/openExternal'
+const CheckIcon = nekoElIcon(iconCheck)
+const ChevDownIcon = nekoElIcon(iconChevDown)
+const ChevUpIcon = nekoElIcon(iconChevUp)
+const CopyIcon = nekoElIcon(iconCopy)
+const ExpandIcon = nekoElIcon(iconExpand)
 
 const props = withDefaults(
   defineProps<{ model: RunOutputReader; fullScreen?: boolean; active?: boolean }>(),
@@ -487,8 +486,13 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   color: var(--nk-primary-ink);
 }
 
-.json-toggle--open {
-  transform: rotate(90deg);
+/* chev-down: points right while folded, down when open */
+.json-toggle__chev {
+  transform: rotate(-90deg);
+}
+
+.json-toggle__chev.json-toggle--open {
+  transform: none;
 }
 
 .json-key {

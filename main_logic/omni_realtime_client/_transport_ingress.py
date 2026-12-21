@@ -46,6 +46,8 @@ class _TransportIngressMixin:
         ):
             self._voice_handoff_input_open = False
             self._voice_handoff_input_sequence = max(0, expected_sequence - 1)
+            if getattr(self, "_is_openai_live", False) is True and self.ws is not None:
+                self.ws.dialogue.notify_input_change()
 
 
     def _ensure_voice_handoff_audio_timeline(self) -> None:
@@ -406,13 +408,25 @@ class _TransportIngressMixin:
         return identity
 
 
-    async def _deliver_input_transcript(self, transcript: str, *, item_id: object = None) -> bool:
-        identity = self._take_input_route_identity(item_id)
+    async def _deliver_input_transcript(
+        self, transcript: str, *, item_id: object = None, on_role_advice=None,
+        claim_route=None,
+    ) -> bool:
+        if claim_route is None:
+            identity = self._take_input_route_identity(item_id)
+        else:
+            # None is a captured no-game route, distinct from an absent snapshot.
+            captured = self._input_route_identity_captured or self._input_route_identity_stream_armed
+            identity = self._take_input_route_identity(item_id)
+            accepted, identity = claim_route(identity if captured else Ellipsis)
+            if not accepted:
+                return False
         routed_callback = getattr(self, "on_input_transcript_with_route", None)
         if callable(routed_callback):
             result = await routed_callback(
                 transcript,
                 source_game_route_identity=identity,
+                **({"on_role_advice": on_role_advice} if on_role_advice is not None else {}),
             )
             return result is not False
         if self.on_input_transcript:
@@ -563,6 +577,8 @@ class _TransportIngressMixin:
                 handoff_input_sequence=handoff_input_sequence,
                 raise_on_error=raise_on_error,
                 require_output_commit=require_output_commit,
+                **({"ingress_route_identity": ingress_route_identity}
+                   if getattr(self, "_is_openai_live", False) is True else {}),
             )
 
     async def _stream_audio_websocket(

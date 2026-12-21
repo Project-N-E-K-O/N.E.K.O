@@ -41,6 +41,7 @@ from config.prompts.prompts_proactive import (
     normalize_mini_game_invite_locale,
 )
 from config.prompts.prompts_sys import _loc
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 
 from .attention import DispatchSkipped, FirstOutputGuard, ProactiveDispatch
@@ -49,6 +50,7 @@ from .contracts import (
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
     PROACTIVE_REASON_PASS_BUSY,
     PROACTIVE_REASON_PASS_DELIVERY_BUSY,
+    PROACTIVE_REASON_PASS_SOURCE_EMPTY,
     ProactiveChatResult,
     _proactive_chat_body,
     _proactive_pass_body,
@@ -361,7 +363,7 @@ def _mini_game_launch_url(game_type: str, lanlan_name: str, session_id: str) -> 
 
 async def _select_theater_story():
     """Freeze a public random selection before delivery; never read player memory."""
-    import httpx
+    import httpx2 as httpx
     from services.theater.market_selection import market_story
     try:
         return await market_story()
@@ -618,6 +620,9 @@ async def _attempt_mini_game_invite_delivery(
         return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if game_type == "theater" and selected_theater is None:
         return None
+    if dispatch is not None and dispatch.opening is not None:
+        # Claim only after a real candidate survives availability and the roll.
+        dispatch.opening.admit_candidate("invite.theater" if selected_theater else "invite.game")
     invite_text = ""
     if selected_theater:
         try:
@@ -636,6 +641,8 @@ async def _attempt_mini_game_invite_delivery(
         game_type, invite_lang, master_name, selected_story=selected_theater,
     )
     if not invite_text:
+        if dispatch is not None and dispatch.opening is not None:
+            return _proactive_pass_body(PROACTIVE_REASON_PASS_SOURCE_EMPTY)
         return None
 
     # Same round ownership as the main Phase 2 path: a retired HTTP task must
@@ -715,6 +722,8 @@ async def _attempt_mini_game_invite_delivery(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
             message="mini-game invite skipped: user took over before delivery",
         )
+    if dispatch is not None:
+        dispatch.delivered()
     # Give each invitation its own session_id; button / keyword endpoint responses must
     # return it for backend validation, avoiding delayed stale responses answering current pending invites.
     invite_session_id = str(uuid4())
@@ -947,12 +956,11 @@ def _build_mini_game_invite_options_payload(
         {'choice': 'decline', 'label': labels['decline']},
         {'choice': 'later', 'label': labels['later']},
     ]
-    return {
-        'type': 'mini_game_invite_options',
-        'session_id': session_id,
-        'game_type': game_type,
-        'options': options,
-    }
+    return WsEventType.MINI_GAME_INVITE_OPTIONS.frame(
+        session_id=session_id,
+        game_type=game_type,
+        options=options,
+    )
 
 
 def _apply_mini_game_invite_choice(
@@ -1060,11 +1068,10 @@ async def _push_mini_game_invite_resolved(
     frontend prompt never disappeared even though the state had already changed."""
     if not mgr or not session_id:
         return
-    payload: dict[str, Any] = {
-        'type': 'mini_game_invite_resolved',
-        'session_id': session_id,
-        'action': action,
-    }
+    payload: dict[str, Any] = WsEventType.MINI_GAME_INVITE_RESOLVED.frame(
+        session_id=session_id,
+        action=action,
+    )
     if game_url:
         payload['game_url'] = game_url
     if game_type:

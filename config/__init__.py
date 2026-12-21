@@ -151,6 +151,7 @@ from .character_defaults import (  # noqa: F401
     get_character_field_value,
     get_character_nickname,
     get_character_gender,
+    get_character_gender_kind,
     resolve_master_display_name,
     get_localized_default_characters,
 )
@@ -430,6 +431,7 @@ from .memory_settings import (  # noqa: F401
     STAR_MAP_LABEL_INPUT_MAX_TOKENS,
     STAR_MAP_LABEL_MAX_TOKENS,
     STAR_MAP_LABEL_TIMEOUT_SECONDS,
+    STAR_MAP_MOTIF_IDS,
     MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
     MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
     DEEP_CONFLICT_CHECK_INPUT_MAX_TOKENS,
@@ -784,7 +786,6 @@ from .proactive_settings import (  # noqa: F401
 
 from .integration_settings import (  # noqa: F401
     PLUGIN_USER_CONTEXT_MAX_ITEMS,
-    TRANSLATION_OUTPUT_MAX_TOKENS,
     TRANSLATION_CHUNK_MAX_TOKENS_SHORT,
     TRANSLATION_CHUNK_MAX_TOKENS_LONG,
     VISION_ANALYSIS_MAX_TOKENS,
@@ -1139,6 +1140,7 @@ __all__ = [
     'STAR_MAP_LABEL_INPUT_MAX_TOKENS',
     'STAR_MAP_LABEL_MAX_TOKENS',
     'STAR_MAP_LABEL_TIMEOUT_SECONDS',
+    'STAR_MAP_MOTIF_IDS',
     'MEMORY_BROWSER_SNAPSHOT_MAX_KEEP',
     'MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP',
     'DEEP_CONFLICT_CHECK_INPUT_MAX_TOKENS',
@@ -1249,7 +1251,6 @@ __all__ = [
     'SIDE_ANSWER_TIMEOUT_SECONDS',
     'SIDE_ANSWER_RECALL_BUDGET_MS',
     'PLUGIN_USER_CONTEXT_MAX_ITEMS',
-    'TRANSLATION_OUTPUT_MAX_TOKENS',
     'TRANSLATION_CHUNK_MAX_TOKENS_SHORT',
     'TRANSLATION_CHUNK_MAX_TOKENS_LONG',
     'VISION_ANALYSIS_MAX_TOKENS',

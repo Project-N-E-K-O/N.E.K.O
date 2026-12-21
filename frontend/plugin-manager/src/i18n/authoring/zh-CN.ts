@@ -68,7 +68,7 @@ const messages: AuthoringMessages = {
   unloadedIdTaken: '插件 ID {id} 已被另一个插件占用，所以这个项目没有加载。请更换插件 ID，或移除占用它的插件后刷新。',
   unloadedSourceRejected: '项目不符合加载要求，所以没有加载。请按技术细节修复后刷新。',
   unloadedConfigRejected: 'plugin.toml 未通过校验，所以项目没有加载。请按下方技术细节修复后刷新。',
-  unloadedRuntimeInactive: '插件系统还没有启动，所以这里的所有插件都没有加载，项目本身没有问题。请到首页打开「喵能力」（已经开着的话，关掉再打开一次），然后回来点「刷新」。',
+  unloadedRuntimeInactive: '插件系统还没有启动，所以这里的所有插件都没有加载，项目本身没有问题。点标题栏上的星星，打开「喵能力」（已经开着的话，关掉再打开一次），然后点「刷新」。',
   unloadedNotRegistered: '插件系统正在运行，但还没有发现这个项目。点「刷新」重新扫描；仍然不行的话，请查看插件服务器日志。',
   statusRuntimeInactive: '插件系统未启动',
   buildPackage: '打包下载',

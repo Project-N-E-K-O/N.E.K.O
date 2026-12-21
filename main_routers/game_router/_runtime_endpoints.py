@@ -1,15 +1,24 @@
 """Extracted heavy endpoint body implementations for game_router.runtime."""
 
+from contextlib import asynccontextmanager
+
 from fastapi import HTTPException, Request
 
-from .route_lifecycle import _TAKEOVER_LEASE_KEY, _release_game_route_lease
+from services.game.runtime import startup as _startup
+from .route_lifecycle import _release_game_route_lease
 from utils.takeover_lease import (
     TakeoverConflictError,
     TakeoverKind,
-    TakeoverLease,
     bind_session_manager_takeover_lease,
     get_takeover_lease_registry,
 )
+
+
+def _new_takeover_inbox():
+    from main_logic.watch_together.live import LiveInbox
+
+    return LiveInbox()
+
 
 def _has_in_flight_exit_task(state: dict) -> bool:
     """Return True when ``state`` has an exit task that has not completed yet."""
@@ -259,44 +268,22 @@ async def _game_route_start_impl(game_type: str, request: Request):
                         session_id=session_id,
                         expected_state=state,
                     )
-                # Cannot raise TakeoverOwned: the re-check above refused any
-                # other owner and nothing has awaited since.
-                try:
-                    takeover_token = mgr.acquire_takeover("game", _takeover_dispatcher)
-                except Exception:
-                    _rt._deactivate_unstarted_route(state, "takeover_acquire_failed")
-                    _release_game_route_lease(state)
-                    raise
-                # Stored before any await so every exit path (route end,
-                # supersede, failed speech takeover) releases this exact token.
-                state[_rt._TAKEOVER_TOKEN_KEY] = takeover_token
-                route_lease = state.get(_TAKEOVER_LEASE_KEY)
-                if isinstance(route_lease, TakeoverLease):
-                    def _clear_bound_token(tok=takeover_token, st=state) -> None:
-                        if st.get(_rt._TAKEOVER_TOKEN_KEY) is tok:
-                            st.pop(_rt._TAKEOVER_TOKEN_KEY, None)
 
-                    bound = bind_session_manager_takeover_lease(
-                        mgr,
-                        takeover_token,
-                        route_lease,
-                        is_token_current=lambda tok, st=state: st.get(_rt._TAKEOVER_TOKEN_KEY) is tok,
-                        on_released=_clear_bound_token,
-                    )
-                    if not bound:
-                        _rt._deactivate_unstarted_route(state, "lease_terminated")
-                        state.pop(_TAKEOVER_LEASE_KEY, None)
-                        _rt._close_takeover_callback_inbox(state, mgr, handoff=False)
-                        return {"ok": False, "reason": "route_owned_by_external"}
-                if game_type in {"watch-together", "drawing_guess"}:
-                    # These routes speak plugin responses themselves, so respond
-                    # cues go to the route inbox instead of ordinary proactive.
-                    from main_logic.watch_together.live import LiveInbox
-                    inbox = LiveInbox()
-                    state[_rt._TAKEOVER_CALLBACK_INBOX_KEY] = inbox
-                    mgr.set_takeover_callback_sink(takeover_token, inbox.accept)
-                    if game_type == "watch-together":
-                        await _rt._start_watch_speech_takeover(state, mgr)
+                started = await _startup.start_takeover(
+                    state, mgr,
+                    game_type=game_type,
+                    dispatcher=_takeover_dispatcher,
+                    bind_lease=bind_session_manager_takeover_lease,
+                    deactivate=_rt._deactivate_unstarted_route,
+                    release_lease=_release_game_route_lease,
+                    release_takeover=_rt._release_route_takeover,
+                    new_inbox=_new_takeover_inbox,
+                    close_inbox=_rt._close_takeover_callback_inbox,
+                    start_watch_speech=_rt._start_watch_speech_takeover,
+                    log=_rt.logger,
+                )
+                if not started:
+                    return {"ok": False, "reason": "route_owned_by_external"}
             state["game_memory_tail_count"] = _rt._normalize_game_memory_tail_count(
                 data.get("game_memory_tail_count", data.get("gameMemoryTailCount"))
             )
@@ -448,6 +435,25 @@ async def _game_route_start_impl(game_type: str, request: Request):
     return {"ok": True, "state": _rt._public_route_state(state)}
 
 
+def _game_speech_ticket(manager, game_type, data):
+    """Only the built-in games have a known direct-reply event contract."""
+    if game_type not in ("soccer", "badminton", "air-basketball", "drawing-guess"):
+        return None
+    from main_logic.role_runtime import actions
+    from ._runtime_external import _game_route_event_has_user_input
+
+    event = data.get("event")
+    if not isinstance(event, dict):
+        event = {}
+    direct = (
+        event.get("isUserReply") is True
+        or event.get("kind") == "user_reply"
+        or event.get("source") == "user_reply"
+        or (isinstance(event.get("kind", ""), str) and _game_route_event_has_user_input(event))
+    )
+    return actions.capture(manager, f"game.speak.{game_type}", source="user" if direct else "activity")
+
+
 async def _game_project_speak_impl(game_type: str, request: Request):
     """Formal B-layer output: speak A.line through the existing project TTS pipeline."""
     from . import runtime as _rt
@@ -574,12 +580,30 @@ async def _game_project_speak_impl(game_type: str, request: Request):
             "lanlan_name": lanlan_name,
             "method": "project_tts",
         }
+    # Capture before waiting. A subsequent user turn retires this queued line.
+    ticket = _game_speech_ticket(mgr, game_type, data)
+    request_id = str(data.get("request_id") or "")
+    # Built-in request IDs (e.g. badminton's sequence) can restart each match.
+    key = repr((session_id, request_id)) if request_id else None
+    skipped = {"ok": False, "reason": "speech_suppressed", "audio_sent": False, "audio_queued": False}
+    outcome = "skipped"
+
+    async def speak_if_current(*args, **kwargs):
+        # Creating the worker yields once more after taking the speech lock.
+        if ticket is not None and not ticket.can_speak():
+            return skipped
+        if ticket is not None and ticket.owner is not None:
+            kwargs["speech_guard"] = ticket.can_speak
+        return await _rt._speak_game_line_via_project_tts(*args, **kwargs)
+
     speech_lock = getattr(mgr, "_sdk_game_speech_output_lock", None)
     if not isinstance(speech_lock, _rt.asyncio.Lock):
         speech_lock = _rt.asyncio.Lock()
         mgr._sdk_game_speech_output_lock = speech_lock
     mgr._sdk_game_speech_pending_count = pending_speech + 1
     try:
+        if ticket is not None and not ticket.can_speak():
+            return {**skipped, "lanlan_name": lanlan_name, "method": "project_tts"}
         async with speech_lock:
             # A request may have waited behind another TTS worker while the game
             # route ended or was replaced. Recheck the authoritative route before
@@ -619,6 +643,8 @@ async def _game_project_speak_impl(game_type: str, request: Request):
                 )
                 if stale_response:
                     result = stale_response
+                elif ticket is not None and (not ticket.can_speak() or not ticket.claim(key)):
+                    result = skipped
                 else:
                     # This request now owns the speech slot, so its locale can
                     # no longer be read by another request's synthesis.
@@ -628,10 +654,10 @@ async def _game_project_speak_impl(game_type: str, request: Request):
                         data.get("sdk_speech_correlation_id") or ""
                     ).strip()[:128]
                     speech_task = _rt.asyncio.create_task(
-                        _rt._speak_game_line_via_project_tts(
+                        speak_if_current(
                             mgr,
                             line,
-                            request_id=str(data.get("request_id") or "") or None,
+                            request_id=request_id or None,
                             game_type=game_type,
                             session_id=session_id,
                             mirror_text=data.get("mirror_text", True) is not False,
@@ -726,6 +752,8 @@ async def _game_project_speak_impl(game_type: str, request: Request):
                             }
                         else:
                             result = await speech_task
+                            if result.get("ok") and (result.get("audio_sent") or result.get("audio_queued")):
+                                outcome = "accepted" if result.get("audio_queued") else "done"
                     finally:
                         if not speech_task.done():
                             speech_task.cancel()
@@ -739,6 +767,8 @@ async def _game_project_speak_impl(game_type: str, request: Request):
                         ):
                             state.pop("_sdk_active_speech_task", None)
     finally:
+        if ticket is not None:
+            ticket.finish(outcome)
         remaining = max(0, int(getattr(mgr, "_sdk_game_speech_pending_count", 1) or 1) - 1)
         if remaining:
             mgr._sdk_game_speech_pending_count = remaining
@@ -1140,19 +1170,21 @@ async def _game_realtime_context_impl(game_type: str, request: Request):
     append_context = getattr(mgr, "append_context", None)
     if not callable(append_context):
         return {"ok": False, "reason": "context_method_unavailable", "lanlan_name": lanlan_name}
-    route_lock = _rt._get_route_lock(lanlan_name, game_type)
+    @asynccontextmanager
+    async def route_guard():
+        # Reacquire at wake. The SDK may reuse a session id in the next game.
+        async with _rt._get_route_lock(lanlan_name, game_type):
+            state = _rt._get_active_game_route_state(lanlan_name, game_type)
+            yield (
+                state is route_state
+                and state.get("game_route_active") is True
+                and str(state.get("session_id") or "") == route_session_id
+                and str(state.get("_sdk_route_instance_id") or "").strip() == expected_route_instance_id
+            )
+
     try:
-        async with route_lock:
-            current_route_state = _rt._get_active_game_route_state(lanlan_name, game_type)
-            current_route_instance_id = str(
-                (current_route_state or {}).get("_sdk_route_instance_id") or ""
-            ).strip()
-            if (
-                current_route_state is not route_state
-                or current_route_state.get("game_route_active") is not True
-                or str(current_route_state.get("session_id") or "") != route_session_id
-                or current_route_instance_id != expected_route_instance_id
-            ):
+        async with route_guard() as valid:
+            if not valid:
                 return {
                     "ok": False,
                     "reason": "route_superseded",
@@ -1174,7 +1206,9 @@ async def _game_realtime_context_impl(game_type: str, request: Request):
                     lifetime="current_session",
                     request_id=str(data.get("request_id") or "") or None,
                     ordering_key=route_session_id or None,
+                    deferred_guard=route_guard,
                     metadata={
+                        "game_route_activation_id": route_state.get("_route_activation_id"),
                         "game_type": game_type,
                         "lanlan_name": lanlan_name,
                         "items": len(data.get("pendingItems") or []),
@@ -1213,6 +1247,27 @@ async def _game_realtime_context_impl(game_type: str, request: Request):
             "ok": False,
             "reason": reason,
             "lanlan_name": lanlan_name,
+        }
+
+    if getattr(append_result, "reason", None) == "context_superseded":
+        return {
+            "ok": True,
+            "action": "skip",
+            "lanlan_name": lanlan_name,
+            "context_injected": False,
+            "context_queued": False,
+            "reason": "context_superseded",
+        }
+
+    if "pending_ready" in getattr(append_result, "targets", ()):
+        return {
+            "ok": True,
+            "lanlan_name": lanlan_name,
+            "context_injected": False,
+            "context_queued": True,
+            "reason": "pending_ready",
+            "bytes": len(text),
+            "items": len(data.get("pendingItems") or []),
         }
 
     _rt.logger.info("🎮 Realtime 上下文已注入: game=%s lanlan=%s bytes=%d", game_type, lanlan_name, len(text))

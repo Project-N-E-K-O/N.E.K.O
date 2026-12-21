@@ -1197,7 +1197,7 @@ def test_unreadable_says_nothing_when_the_content_was_not_inspected(devices, mon
 @pytest.mark.asyncio
 async def test_status_reports_a_damaged_file_and_clears_once_repaired(tmp_path, monkeypatch):
     """The notice must not leave the block a recorded failure would: repair alone resumes sync."""
-    import httpx
+    import httpx2 as httpx
     from tests.unit.test_chat_sync_runtime import SyntheticService, setup_runtime
 
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
@@ -1269,7 +1269,7 @@ async def test_status_reports_a_damaged_file_and_clears_once_repaired(tmp_path, 
 ])
 async def test_unconfirmed_write_stays_blocked_and_reports_its_real_cause(tmp_path, monkeypatch, broken_sidecar, code):
     """Reporting is the chosen response: neither re-enabling nor a local save releases the block."""
-    import httpx
+    import httpx2 as httpx
     from contextlib import closing
     from services.chat_sync.writer import store_connection
     from tests.unit.test_chat_sync_runtime import SyntheticService, setup_runtime
@@ -1448,7 +1448,7 @@ async def test_visible_legacy_and_multimodal_text_sync_without_exporting_or_stri
 @pytest.mark.asyncio
 @pytest.mark.parametrize('pause_during_download', [False, True])
 async def test_runtime_uses_only_recent_endpoint_and_checks_binding_before_applying(tmp_path, monkeypatch, pause_during_download):
-    import httpx
+    import httpx2 as httpx
     from tests.unit.test_chat_sync_runtime import SyntheticService, setup_runtime
 
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)

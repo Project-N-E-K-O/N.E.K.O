@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,8 @@ import main_routers.websocket_router as websocket_router
 from main_routers import terminal_control
 from utils import external_route_registry
 from utils.visit_route_state import VISIT_SOCKET_BOUND_ATTR
+
+from tests.support.websocket_source_harness import read_websocket_source
 
 
 @pytest.fixture(autouse=True)
@@ -347,6 +350,88 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
     # Byte-identical copy of what the controller received.
     assert a.sent_text[0] in b.sent_text
     await _close((a, a_task), (b, b_task))
+
+
+def test_sync_admission_tracks_controller_and_reader_without_starting_senders(monkeypatch) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager.websocket = _LiveSocket("tid-a", "pid-a")
+    roster = dict(session_id_map={}, session_manager={"Lan": manager})
+    controller = terminal_control.admit("Lan", manager.websocket, uuid.uuid4(), **roster)
+    reader = terminal_control.admit("Lan", _LiveSocket("tid-b", "pid-b"), uuid.uuid4(), **roster)
+
+    assert terminal_control.current_viewing_controller(manager) is controller
+    assert terminal_control.is_readonly(reader)
+    assert terminal_control.readonly_count("Lan") == 1
+    for terminal in (controller, reader):
+        assert terminal.queue is None and terminal.pump is None
+        assert not getattr(terminal.websocket, "_neko_action_scope", None)
+        assert terminal.websocket.frames() == []
+
+
+@pytest.mark.asyncio
+async def test_action_scope_follows_control_not_the_shared_page_stamp(monkeypatch) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    try:
+        await _settle()
+        assert len(a.control("action_scope")) == 1
+        first = a.control("action_scope")[0]["action_scope"]
+        assert first and first != a.query_params["pid"]
+        assert not b.control("action_scope")
+        await _hand_over(a, b)
+        await _until(lambda: bool(b.control("action_scope")))
+        second = b.control("action_scope")[0]["action_scope"]
+        assert second and second != first
+        assert manager.websocket is b and not a._neko_action_scope
+        await _hand_over(b, a)
+        await _until(lambda: len(a.control("action_scope")) == 2)
+        assert a.control("action_scope")[-1]["action_scope"] not in (first, second)
+        assert not b._neko_action_scope
+    finally:
+        await _close((a, a_task), (b, b_task))
+    assert not a._neko_action_scope
+
+
+@pytest.mark.asyncio
+async def test_action_scope_rotates_on_same_page_reconnect(monkeypatch) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager = _Manager()
+    _install(monkeypatch, manager)
+    original, again = _LiveSocket("tid-a", "pid-a"), _LiveSocket("tid-a", "pid-a")
+    first_task = _connect(original)
+    await _until(lambda: bool(original.control("action_scope")))
+    initial = original.control("action_scope")[0]["action_scope"]
+    next_task = _connect(again)
+    try:
+        await _until(lambda: bool(again.control("action_scope")))
+        await _settle()
+        assert len(original.control("action_scope")) == len(again.control("action_scope")) == 1
+        assert again.control("action_scope")[0]["action_scope"] != initial
+        assert not original._neko_action_scope
+        assert manager.websocket is again
+    finally:
+        await _close((original, first_task), (again, next_task))
+
+
+@pytest.mark.asyncio
+async def test_role_confirmation_stays_on_controller_socket(monkeypatch) -> None:
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    try:
+        for task_id in ("role-action:local", "self-settings:one", "nekopower-enable:two", "ordinary"):
+            for question in ({"kind": "confirmation"}, None):
+                await manager.websocket.send_json({
+                    "type": "nekopower_question", "task_id": task_id, "question": question,
+                })
+        await _until(lambda: any(f.get("task_id") == "ordinary" and f["question"] is None for f in b.frames()))
+        assert [f.get("task_id") for f in a.frames()].count("role-action:local") == 2
+        assert [f["task_id"] for f in b.frames() if f.get("type") == "nekopower_question"] == [
+            "self-settings:one", "self-settings:one", "nekopower-enable:two", "nekopower-enable:two",
+            "ordinary", "ordinary",
+        ]
+    finally:
+        await _close((a, a_task), (b, b_task))
 
 
 @pytest.mark.asyncio
@@ -1819,9 +1904,7 @@ def test_gaining_control_does_not_resend_the_pages_goodbye_state() -> None:
     # A read-only page's goodbye state is stale: the controller may have called
     # the character back meanwhile. Sending it on promotion put her back to
     # sleep for everyone, so the catch-up handshake must not send it.
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[2] / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    source = read_websocket_source()
     start = source.index("window.nekoResendConnectHandshake = function")
     end = source.index("\n    };", start)
     assert "goodbye_state" not in source[start:end]

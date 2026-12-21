@@ -5,7 +5,7 @@
     <button type="button" class="fold__head" :aria-expanded="open" :aria-controls="bodyId" data-fold-head @click="toggle">
       <span class="fold__title">{{ title }}</span>
       <span v-if="hint" class="fold__hint">{{ hint }}</span>
-      <span class="fold__arrow" aria-hidden="true" />
+      <NekoIcon :icon="iconChevDown" class="fold__arrow" />
     </button>
     <div :id="bodyId" class="fold__body" :inert="!open" :aria-hidden="!open">
       <div class="fold__inner"><slot /></div>
@@ -15,6 +15,8 @@
 
 <script setup lang="ts">
 import { ref, useId, watch } from 'vue'
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 
 const props = withDefaults(defineProps<{
   title: string
@@ -43,8 +45,7 @@ watch(() => props.startOpen, (now) => { if (now) open.value = true })
 .fold__title { grid-column: 1; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); transition: color var(--nk-t-base) ease; }
 .fold__hint { grid-column: 1; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .fold__arrow {
-  grid-column: 2; grid-row: 1 / span 2; width: 14px; height: 14px; background: currentColor; color: var(--nk-ink-2); opacity: .7;
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat; mask: var(--nk-caret-mask) center / contain no-repeat;
+  grid-column: 2; grid-row: 1 / span 2; width: 14px; height: 14px; color: var(--nk-ink-2); opacity: .7;
   transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
 }
 .fold__head:not(:has(> .fold__hint)) > .fold__title { grid-row: 1 / span 2; }

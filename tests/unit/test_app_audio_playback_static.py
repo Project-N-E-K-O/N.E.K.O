@@ -22,7 +22,9 @@ the player publishes is unchanged.
 import re
 from pathlib import Path
 
-PLAYBACK = Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-playback.js"
+from tests.static_app_parts import resolve_migrated_part_path
+
+PLAYBACK = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-playback.js")
 
 ORIGINAL_FIELDS = {
     "active", "speechId", "turnId", "playbackTurnId", "playbackStartAudioTime",
@@ -31,7 +33,7 @@ ORIGINAL_FIELDS = {
 NEW_FIELDS = {"chunkStartAudioTime", "chunkDurationSec"}
 REASONS = {
     "heartbeat", "speech_cancel", "clear_audio_queue", "clear_audio_queue_without_decoder_reset",
-    "source_ended", "chunk_scheduled",
+    "source_ended", "speech_end", "chunk_scheduled",
 }
 
 
@@ -52,6 +54,18 @@ def test_chunk_scheduled_patch_fields_are_original_plus_two():
 
 def test_published_reasons_are_unchanged():
     assert set(re.findall(r"publishSpeechPlaybackState\('(\w+)'", _src())) == REASONS
+
+
+def test_only_the_end_of_a_turn_is_published_as_ended():
+    # 一阵音频放空（source_ended、heartbeat）分不出是空档还是说完了，不许自称说完
+    src = _src()
+    claims = {
+        reason
+        for reason, patch in re.findall(r"publishSpeechPlaybackState\('(\w+)'(?:, \{(.*?)\n\s*\})?\)", src, flags=re.S)
+        if "ended: true" in patch
+    }
+    assert claims == {"speech_end", "speech_cancel", "clear_audio_queue", "clear_audio_queue_without_decoder_reset"}
+    assert "ended: false" in _fn_body(src, "function publishSpeechPlaybackState(")
 
 
 def test_pending_count_query_is_exported():
@@ -77,7 +91,7 @@ def test_visit_voice_tap_reads_the_analyser_output_before_speaker_volume():
     src = _src()
     body = _fn_body(src, "async function openAssistantVoiceTap()")
     assert "initializeGlobalAnalyser();" in body
-    assert "var analyser = S.globalAnalyser;" in body
+    assert "const analyser = S.globalAnalyser;" in body
     assert "destination.channelCount = 1;" in body
     assert "analyser.connect(destination);" in body
     assert "speakerGainNode" not in body
@@ -88,7 +102,7 @@ def test_visit_voice_tap_reads_the_analyser_output_before_speaker_volume():
 
 def test_visit_peer_voice_joins_after_the_analyser():
     # The peer voice follows speaker volume / output device, never drives lip sync and never loops back into the tap.
-    body = _fn_body(_src(), "async function playExternalVoiceTrack(track)")
+    body = _fn_body(_src(), "async function playExternalVoiceTrack(track: MediaStreamTrack)")
     assert "source.connect(S.speakerGainNode || context.destination);" in body
     assert "globalAnalyser" not in body.replace("initializeGlobalAnalyser();", "")
     assert "source.disconnect();" in body

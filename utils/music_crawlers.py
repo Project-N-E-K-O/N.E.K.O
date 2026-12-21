@@ -30,7 +30,7 @@ import asyncio
 import base64
 import difflib
 import hashlib
-import httpx
+import httpx2 as httpx
 import random
 import re
 import json

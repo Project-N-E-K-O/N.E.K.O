@@ -147,7 +147,7 @@ MMDManager.prototype.setupFloatingButtons = function() {
     buttonConfigs.forEach(config => {
         if (window.isMobileWidth && window.isMobileWidth() && (config.id === 'agent' || config.id === 'goodbye')) return;
 
-        const { btnWrapper, btn, imgOff, imgOn } = this.createButtonElement(config, buttonsContainer);
+        const { btnWrapper, btn } = this.createButtonElement(config, buttonsContainer);
 
         // 点击事件处理
         btn.addEventListener('click', (e) => {
@@ -204,7 +204,7 @@ MMDManager.prototype.setupFloatingButtons = function() {
         if (config.hasPopup && config.separatePopupTrigger) {
             if (window.isMobileWidth && window.isMobileWidth() && config.id === 'mic') {
                 buttonsContainer.appendChild(btnWrapper);
-                this._floatingButtons[config.id] = { button: btn, imgOff, imgOn, triggerButton: null, triggerImg: null };
+                this._floatingButtons[config.id] = { button: btn, triggerButton: null, triggerImg: null };
                 return;
             }
 
@@ -214,20 +214,12 @@ MMDManager.prototype.setupFloatingButtons = function() {
             triggerBtn.className = 'mmd-trigger-btn';
             triggerBtn.setAttribute('aria-label', 'Open popup');
 
-            const iconVersion = window.APP_VERSION ? `?v=${window.APP_VERSION}` : '?v=1.0.0';
-            // 展开小钮的图标：线性箭头（没有图标库时退回原来的图片）
-            const useLineTriggerIcon = !!(window.NekoIcons && window.NekoIcons.has('chev-right'));
-            triggerImg = document.createElement(useLineTriggerIcon ? 'span' : 'img');
-            if (useLineTriggerIcon) {
-                triggerImg.appendChild(window.NekoIcons.create('chev-right'));
-            } else {
-                triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
-                triggerImg.alt = '';
-            }
+            // 展开小钮的图标：登记表的 chev-right（尺寸由 neko-avatar-menu.css 定成 14px）
+            triggerImg = document.createElement('span');
+            if (window.NekoIcons) triggerImg.appendChild(window.NekoIcons.create('chev-right'));
             triggerImg.className = `mmd-trigger-icon-${config.id}`;
             Object.assign(triggerImg.style, {
-                width: '22px', height: '22px', objectFit: 'contain',
-                pointerEvents: 'none', imageRendering: 'crisp-edges',
+                pointerEvents: 'none',
                 transition: 'transform 0.3s cubic-bezier(0.1, 0.9, 0.2, 1)'
             });
             Object.assign(triggerBtn.style, {
@@ -308,10 +300,6 @@ MMDManager.prototype.setupFloatingButtons = function() {
                     if (exclusiveData && exclusiveData.button) {
                         exclusiveData.button.style.background = 'var(--neko-btn-bg, rgba(255,255,255,0.65))';
                     }
-                    if (exclusiveData && exclusiveData.imgOff && exclusiveData.imgOn) {
-                        exclusiveData.imgOff.style.opacity = '1';
-                        exclusiveData.imgOn.style.opacity = '0';
-                    }
                 }
                 isToggling = true;
                 this.showPopup(config.id, popup);
@@ -319,10 +307,8 @@ MMDManager.prototype.setupFloatingButtons = function() {
                     const newPopupVisible = popup.style.display === 'flex' && popup.style.opacity !== '0' && popup.style.opacity !== '';
                     if (newPopupVisible) {
                         btn.style.background = 'var(--neko-btn-bg-active, rgba(255,255,255,0.75))';
-                        if (imgOff && imgOn) { imgOff.style.opacity = '0'; imgOn.style.opacity = '1'; }
                     } else {
                         btn.style.background = 'var(--neko-btn-bg, rgba(255,255,255,0.65))';
-                        if (imgOff && imgOn) { imgOff.style.opacity = '1'; imgOn.style.opacity = '0'; }
                     }
                     isToggling = false;
                 }, 200);
@@ -332,8 +318,6 @@ MMDManager.prototype.setupFloatingButtons = function() {
         buttonsContainer.appendChild(btnWrapper);
         this._floatingButtons[config.id] = {
             button: btn,
-            imgOff,
-            imgOn,
             triggerButton: (config.hasPopup && config.separatePopupTrigger && !(window.isMobileWidth && window.isMobileWidth())) ? triggerBtn : null,
             triggerImg: (config.hasPopup && config.separatePopupTrigger && !(window.isMobileWidth && window.isMobileWidth())) ? triggerImg : null
         };
@@ -389,7 +373,7 @@ MMDManager.prototype.setupFloatingButtons = function() {
         }
 
         if (this._mmdLockIcon) {
-            this._mmdLockIcon.style.backgroundImage = 'url(/static/icons/unlocked_icon.png)';
+            this._mmdLockIcon.dataset.nkLocked = 'false';
             if (isMobile) {
                 this._mmdLockIcon.style.removeProperty('display');
                 this._mmdLockIcon.style.removeProperty('visibility');
@@ -435,10 +419,22 @@ MMDManager.prototype.setupFloatingButtons = function() {
     Object.assign(lockIcon.style, {
         position: 'fixed', zIndex: '99999', width: '32px', height: '32px',
         cursor: 'pointer', display: 'none',
-        backgroundImage: 'url(/static/icons/unlocked_icon.png)',
-        backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundPosition: 'center',
         transition: 'transform 0.1s'
     });
+
+    // 锁的状态写在 data-nk-locked 上（样式表按它认「锁上」的样子），图标是登记表的 lock / unlock，跟着这个属性原地换。
+    // 四种形象（Live2D、VRM、MMD、PNGTuber）是同一套写法；改状态的地方只写属性
+    lockIcon.dataset.nkLocked = 'false';
+    if (window.NekoIcons) {
+        const lockGlyph = window.NekoIcons.create('unlock', { className: 'nk-lock__icon' });
+        lockIcon.appendChild(lockGlyph);
+        if (typeof MutationObserver === 'function') {
+            new MutationObserver(() => {
+                const name = lockIcon.dataset.nkLocked === 'true' ? 'lock' : 'unlock';
+                if (lockGlyph.getAttribute('data-nk-icon') !== name) window.NekoIcons.set(lockGlyph, name);
+            }).observe(lockIcon, { attributes: true, attributeFilter: ['data-nk-locked'] });
+        }
+    }
 
     const toggleLock = (e) => {
         if (e) { e.preventDefault(); e.stopPropagation(); }
@@ -448,7 +444,7 @@ MMDManager.prototype.setupFloatingButtons = function() {
             this.core.setLocked(newLocked);
         }
         const isLocked = this.isLocked;
-        lockIcon.style.backgroundImage = isLocked ? 'url(/static/icons/locked_icon.png)' : 'url(/static/icons/unlocked_icon.png)';
+        lockIcon.dataset.nkLocked = isLocked ? 'true' : 'false';
 
         const currentTransform = lockIcon.style.transform || '';
         const baseScaleMatch = currentTransform.match(/scale\(([\d.]+)\)/);

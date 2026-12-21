@@ -572,6 +572,7 @@ def test_router_query_reports_source_missing_status(monkeypatch: pytest.MonkeyPa
             "version": "0.1.0",
             "sdk_version": "test",
             "status": "source_missing",
+            "enabled": True,
         }
     ]
 

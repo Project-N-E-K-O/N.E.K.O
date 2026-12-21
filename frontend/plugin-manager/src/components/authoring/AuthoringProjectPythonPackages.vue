@@ -2,13 +2,13 @@
   <div class="python-packages" data-testid="project-dependencies">
     <el-alert v-if="error" :title="errorText" type="error" :closable="false" show-icon>
       <details v-if="diagnostic" class="python-disclosure authoring-diagnostic">
-        <summary>{{ t('pythonPackages.technical') }}</summary>
+        <summary><NekoIcon :icon="iconChevDown" class="fold-chev" />{{ t('pythonPackages.technical') }}</summary>
         <pre>{{ diagnostic }}</pre>
       </details>
     </el-alert>
 
     <div v-if="!snapshot && error" class="python-packages-actions">
-      <el-button :icon="Refresh" :loading="loading" @click="reload()">{{
+      <el-button :icon="RefreshIcon" :loading="loading" @click="reload()">{{
         t('common.refresh')
       }}</el-button>
     </div>
@@ -20,6 +20,7 @@
     <template v-if="snapshot">
       <details class="python-packages-environment">
         <summary class="python-packages-environment__summary">
+          <NekoIcon :icon="iconChevDown" class="fold-chev" />
           <span class="python-env-label">{{ t('pythonPackages.environment') }}</span>
           <span class="python-env-sep" aria-hidden="true">·</span>
           <span class="python-env-mono">Python {{ snapshot.environment.python_version }}</span>
@@ -51,7 +52,7 @@
           {{ reasonText(snapshot.environment.reason) }}
         </p>
         <details v-if="snapshot.environment.tools.error_detail" class="python-disclosure">
-          <summary>{{ t('pythonPackages.technical') }}</summary>
+          <summary><NekoIcon :icon="iconChevDown" class="fold-chev" />{{ t('pythonPackages.technical') }}</summary>
           <pre>{{ snapshot.environment.tools.error_detail }}</pre>
         </details>
       </el-alert>
@@ -66,7 +67,7 @@
       >
         <p v-if="toolsNotice.text" class="python-alert-copy">{{ toolsNotice.text }}</p>
         <details v-if="toolsNotice.detail" class="python-disclosure">
-          <summary>{{ t('pythonPackages.technical') }}</summary>
+          <summary><NekoIcon :icon="iconChevDown" class="fold-chev" />{{ t('pythonPackages.technical') }}</summary>
           <pre>{{ toolsNotice.detail }}</pre>
         </details>
       </el-alert>
@@ -94,7 +95,7 @@
       />
 
       <div class="python-packages-toolbar">
-        <el-button type="primary" plain :icon="Plus" :disabled="busy" @click="openEditor()">{{
+        <el-button type="primary" plain :icon="PlusIcon" :disabled="busy" @click="openEditor()">{{
           t('pythonPackages.add')
         }}</el-button>
         <el-button
@@ -109,7 +110,7 @@
         }}</el-button>
         <el-button
           class="python-packages-toolbar__refresh"
-          :icon="Refresh"
+          :icon="RefreshIcon"
           :loading="loading"
           @click="reload()"
           >{{ t('common.refresh') }}</el-button
@@ -227,12 +228,12 @@
         />
 
         <details v-if="task.message" class="python-disclosure">
-          <summary>{{ t('pythonPackages.technical') }}</summary>
+          <summary><NekoIcon :icon="iconChevDown" class="fold-chev" />{{ t('pythonPackages.technical') }}</summary>
           <pre class="python-package-log">{{ task.message }}</pre>
         </details>
 
         <details class="python-disclosure" :open="active || task.status === 'failed'">
-          <summary>{{ t('pythonPackages.log') }}</summary>
+          <summary><NekoIcon :icon="iconChevDown" class="fold-chev" />{{ t('pythonPackages.log') }}</summary>
           <pre class="python-package-log">{{ task.log.join('\n') || '—' }}</pre>
         </details>
 
@@ -274,7 +275,7 @@
               >
             </div>
             <details v-if="issue.message" class="python-disclosure">
-              <summary>{{ t('pythonPackages.technical') }}</summary>
+              <summary><NekoIcon :icon="iconChevDown" class="fold-chev" />{{ t('pythonPackages.technical') }}</summary>
               <pre class="python-package-log">{{ issue.message }}</pre>
             </details>
           </li>
@@ -308,8 +309,10 @@
 import { computed, onBeforeUnmount, ref, toRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { iconChevDown, iconPlus, iconRefresh } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { ElMessageBox } from 'element-plus'
-import { Plus, Refresh } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import type { AuthoringProject } from '@/api/pluginProjects'
 import { projectErrorCode } from '@/api/pluginProjects'
 import type { PythonPackageIssue, PythonRequirement } from '@/api/projectPythonPackages'
@@ -319,6 +322,8 @@ import { useProjectPythonPackages } from '@/composables/useProjectPythonPackages
 import { formatHttpError } from '@/utils/request'
 import PythonPackageExplorer from './PythonPackageExplorer.vue'
 import PythonRequirementEditor from './PythonRequirementEditor.vue'
+const PlusIcon = nekoElIcon(iconPlus)
+const RefreshIcon = nekoElIcon(iconRefresh)
 const props = defineProps<{ project: AuthoringProject }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
@@ -620,20 +625,19 @@ defineExpose({ reload, dirty, confirmDiscard })
   display: none;
 }
 
-.python-packages-environment__summary::before {
-  content: '';
-  width: 6px;
-  height: 6px;
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.python-packages-environment__summary > .fold-chev {
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  margin-right: 4px;
-  border-right: 1.5px solid var(--nk-ink-2);
-  border-bottom: 1.5px solid var(--nk-ink-2);
-  transform: rotate(-45deg);
+  margin-right: 2px;
+  color: var(--nk-ink-2);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
-.python-packages-environment[open] .python-packages-environment__summary::before {
-  transform: rotate(45deg);
+.python-packages-environment[open] .python-packages-environment__summary > .fold-chev {
+  transform: none;
 }
 
 .python-packages-environment__summary:focus-visible {
@@ -920,19 +924,17 @@ defineExpose({ reload, dirty, confirmDiscard })
   display: none;
 }
 
-.python-disclosure summary::before {
-  content: '';
-  width: 6px;
-  height: 6px;
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.python-disclosure summary > .fold-chev {
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
-.python-disclosure[open] summary::before {
-  transform: rotate(45deg);
+.python-disclosure[open] > summary > .fold-chev {
+  transform: none;
 }
 
 .python-disclosure summary:hover {
@@ -1050,8 +1052,8 @@ defineExpose({ reload, dirty, confirmDiscard })
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .python-packages-environment__summary::before,
-  .python-disclosure summary::before {
+  .python-packages-environment__summary > .fold-chev,
+  .python-disclosure summary > .fold-chev {
     transition: none;
   }
 }

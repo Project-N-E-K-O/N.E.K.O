@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from fastapi import HTTPException, Request
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2 as httpx
     from .market_bridge import MarketOAuthAccountSummaryResponse, MarketOAuthState, MarketOAuthStatusResponse
 
 def _verify_token(

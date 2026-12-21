@@ -32,6 +32,7 @@ the same reason.
 """
 
 import asyncio
+from collections import Counter
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
@@ -71,7 +72,8 @@ from utils.cloudsave_runtime import (
     set_root_mode,
     should_write_root_mode_normal_after_startup,
 )
-from utils.config_manager import get_config_manager
+from utils.config_manager import get_character_uid, get_config_manager, is_valid_character_uid
+from utils.file_utils import read_json_tolerating_replace
 from utils.root_state_lock import root_state_transaction
 from utils.storage_location_bootstrap import get_storage_startup_blocking_reason
 from utils.asgi_body_limit import InboundBodySizeLimitMiddleware
@@ -450,12 +452,52 @@ def _dispose_character_engines_across_generations(
     return lifecycle_gate.dispose_character_engines_across_generations(lanlan_name)
 
 
+async def _published_uids(names: set[str]) -> dict[str, str | None]:
+    """Read the shared runtime file, even if this process cached the old roster."""
+    path = _config_manager.get_runtime_config_path("characters.json")
+    registry = await asyncio.to_thread(read_json_tolerating_replace, path)
+    roles = registry.get("猫娘") if isinstance(registry, dict) else None
+    if not isinstance(roles, dict):
+        raise ValueError("Invalid character roster")
+    uids = {name: get_character_uid(card) for name, card in roles.items() if isinstance(card, dict)}
+    counts = Counter(uids.values())
+    return {name: uid if (uid := uids.get(name)) and counts[uid] == 1 else None for name in names}
+
+
+async def _superseded_workshop_holds(
+    publications: dict[str, str], resume_names: set[str],
+) -> dict[str, tuple[str, set[str]]]:
+    """Select exact old-owner tokens before rebuilding, never a future claim."""
+    from . import review
+
+    holds = {
+        name: tokens
+        for name in resume_names | publications.keys()
+        if (tokens := review.task_registry.workshop_holds(name))
+    }
+    if not holds and not publications:
+        return {}
+    published = await _published_uids(set(holds) | publications.keys())
+    for name, uid in publications.items():
+        if not is_valid_character_uid(uid) or uid != published[name]:
+            raise ValueError("Workshop publication no longer matches the roster")
+    superseded = {}
+    for name, tokens in holds.items():
+        uid = published[name]
+        if uid:
+            stale = {token for token, owner in tokens.items() if owner != uid}
+            if stale:
+                superseded[name] = (uid, stale)
+    return superseded
+
+
 async def reload_memory_components(
     *,
     resume_derived_task_names: set[str] | None = None,
     resume_derived_task_generations: dict[str, int] | None = None,
     release_derived_task_claims: dict[str, set[str]] | None = None,
     replay_released_outbox: bool = False,
+    workshop_publication_uids: dict[str, str] | None = None,
 ):
     """Reload memory component config (used after a new character is created)
 
@@ -481,13 +523,39 @@ async def reload_memory_components(
         if name and tokens
     }
     async with _reload_lock:
+        try:
+            superseded = await _superseded_workshop_holds(
+                workshop_publication_uids or {}, requested_resume_names,
+            )
+        except (OSError, ValueError):
+            logger.warning("[MemoryServer] 工坊角色发布身份无法确认，保留原门禁")
+            return False
+        if workshop_publication_uids and not (superseded or requested_resume_names or requested_claim_releases):
+            # Main's first scan after restart found no missed transition.
+            return True
+        # A UID-confirmed replacement must not revoke other owners by
+        # comparing counters from two different Main processes.
+        requested_resume_names.difference_update(superseded)
         logger.info("[MemoryServer] 开始重新加载记忆组件配置...")
-        if requested_resume_names:
-            from . import routes
-            for name in requested_resume_names:
-                routes._replace_locale_identity(name)
         old_time_manager = time_manager
         try:
+            fact_state = _resolve_shared_state(
+                fact_store, FactStoreSharedState, _store_state_container.facts,
+            )
+            persona_state = _resolve_shared_state(
+                persona_manager, PersonaSharedState, _store_state_container.persona,
+            )
+            if requested_resume_names or superseded:
+                from . import routes
+
+                # Main already published the replacement. Keep the shared locks,
+                # but drop this name's previous views even if rebuilding fails.
+                # Otherwise the next sweep writes old cached rows under the new ID.
+                for name in requested_resume_names | superseded.keys():
+                    routes._replace_locale_identity(name)
+                    fact_state.facts.pop(name, None)
+                    persona_state.personas.pop(name, None)
+
             from utils.config_manager import read_cache
 
             read_cache.invalidate()
@@ -508,11 +576,7 @@ async def reload_memory_components(
             new_facts = _construct_with_shared_state(
                 FactStore,
                 time_indexed_memory=new_time,
-                shared_state=_resolve_shared_state(
-                    fact_store,
-                    FactStoreSharedState,
-                    _store_state_container.facts,
-                ),
+                shared_state=fact_state,
             )
             # Reuse EventLog (retain per-character lock dict across reload),
             # but rebuild Reconciler so handlers point to new managers.
@@ -520,11 +584,7 @@ async def reload_memory_components(
             new_persona = _construct_with_shared_state(
                 PersonaManager,
                 event_log=new_event_log,
-                shared_state=_resolve_shared_state(
-                    persona_manager,
-                    PersonaSharedState,
-                    _store_state_container.persona,
-                ),
+                shared_state=persona_state,
             )
             new_reflection = _construct_with_shared_state(
                 ReflectionEngine,
@@ -672,6 +732,17 @@ async def reload_memory_components(
                     _RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
                 )
 
+            # Only a successful rebuild may admit the replacement. Explicit
+            # rollback withdrawals in finally keep their independent contract.
+            if superseded:
+                # A caller may have timed out while component construction
+                # was running. Do not carry that decision into another roster.
+                current = await _published_uids(set(superseded))
+                if any(current[name] != uid for name, (uid, _) in superseded.items()):
+                    return False
+                for name, (_, tokens) in superseded.items():
+                    for token in tokens:
+                        await review.release_character_derived_task_admission_claim(name, token)
             logger.info("[MemoryServer] ✅ 记忆组件配置重新加载完成")
             return True
         except Exception as e:
@@ -728,6 +799,7 @@ async def release_character_resources(
     derived_task_claim_token: str | None = None,
     derived_task_claim_generation: int | None = None,
     flush_recent_pending: bool = False,
+    workshop_character_uid: str | None = None,
 ):
     """Proactively release the corresponding SQLite handles before a character rename/delete."""
     try:
@@ -760,12 +832,27 @@ async def release_character_resources(
             status_code=400,
         )
 
+    if workshop_character_uid is not None:
+        try:
+            verified = (
+                hold_derived_task_admission and is_valid_character_uid(workshop_character_uid)
+                and (await _published_uids({lanlan_name}))[lanlan_name] == workshop_character_uid
+            )
+        except (OSError, ValueError):
+            verified = False
+        if not verified:
+            return JSONResponse(
+                {"status": "cancelled", "message": "Workshop character not confirmed"},
+                status_code=409,
+            )
+
     with lifecycle_gate.releasing_character(lanlan_name):
         cancelled_tasks = await review.cancel_character_derived_tasks(
             lanlan_name,
             hold_until_publication=hold_derived_task_admission,
             claim_token=derived_task_claim_token,
             claim_generation=derived_task_claim_generation,
+            **({"workshop_character_uid": workshop_character_uid} if workshop_character_uid is not None else {}),
         )
         if cancelled_tasks is None:
             return JSONResponse(
@@ -792,9 +879,9 @@ async def release_character_resources(
             + _CHARACTER_REQUEST_DRAIN_TIMEOUT_SECONDS
         )
         # Draining and post-turn cancellation both require publication hold blocking new admission.
-        # Callers without holds (cloud downloads, unsubscribe) leave characters alive; draining cannot
+        # Callers without holds (e.g. cloud downloads) leave characters alive; draining cannot
         # reach zero amid new requests, and cancellation cannot prevent new tasks a millisecond later.
-        # Net effect only interrupts in-flight outbox operations. Preserve pre-PR semantics for both paths.
+        # Workshop deletion, like ordinary deletion, holds admission through publication.
         holding_publication = review.is_character_publication_held(lanlan_name)
         cancelled_post_turn_tasks = 0
         drained = True
@@ -831,6 +918,17 @@ async def release_character_resources(
             return await _fail_release(
                 "timed out draining admitted character writes", 503,
             )
+        # Retirement closes periodic admission even for non-holding releases.
+        # Never wait for an old worker under the settle or reload lock.
+        try:
+            periodic_drained = await lifecycle_gate.wait_for_periodic_writes(
+                lanlan_name, deadline,
+            )
+        except asyncio.CancelledError:
+            await _fail_release("cancelled draining periodic character writes", 503)
+            raise
+        if not periodic_drained:
+            return await _fail_release("timed out draining periodic character writes", 503)
         # Bind the same object: _get_settle_lock is a function; separate acquire/release calls risk
         # different instances (tests sometimes patch it to return fresh locks).
         settle_lock = _get_settle_lock(lanlan_name)
@@ -898,6 +996,7 @@ async def release_character_resources(
                         "character_name": lanlan_name,
                         "cancelled_derived_tasks": cancelled_tasks,
                         "derived_task_claim_token": derived_task_claim_token,
+                        **({"workshop_character_uid": workshop_character_uid} if workshop_character_uid else {}),
                         **({"recent_pending_flushed": True} if flush_recent_pending else {}),
                     }
                 except Exception as exc:
@@ -1782,11 +1881,15 @@ async def reload_config(request: Request):
             )
         } if isinstance(raw_claim_releases, dict) else {}
         replay_released_outbox = isinstance(payload, dict) and payload.get("replay_released_outbox") is True
+        publications = payload.get("workshop_publication_uids", {}) if isinstance(payload, dict) else {}
+        if not isinstance(publications, dict):
+            raise ValueError("Invalid Workshop publication map")
         success = await reload_memory_components(
             resume_derived_task_names=resume_names,
             resume_derived_task_generations=resume_generations,
             release_derived_task_claims=claim_releases,
             replay_released_outbox=replay_released_outbox,
+            **({"workshop_publication_uids": publications} if publications else {}),
         )
         if success:
             return {"status": "success", "message": "配置已重新加载"}

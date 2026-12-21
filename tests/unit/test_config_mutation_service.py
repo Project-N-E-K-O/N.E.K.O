@@ -1025,3 +1025,53 @@ async def test_top_level_asave_helpers_offload_get_config_manager(monkeypatch) -
     assert len(observed_threads) == 2
     assert all(tid != loop_thread_id for tid in observed_threads)
     assert saved == [("json", ("demo.json", {"a": 1})), ("workshop", {"k": "v"})]
+
+
+@pytest.mark.unit
+def test_reset_mutation_locks_after_fork_preserves_holding_thread_depth_and_clears_foreign() -> None:
+    """Fork reset re-acquires locks held by the forking thread and unlocks foreign-thread locks."""
+    local_lock = mutation_service._ForkSafeLock()
+    local_rlock = mutation_service._ForkSafeRLock()
+
+    # 1. Holding thread calls fork reset inside nested with blocks: exits must NOT raise RuntimeError.
+    with local_lock:
+        old_lock = local_lock._lock
+        local_lock._reset_after_fork()
+        assert local_lock._lock is not old_lock
+        assert local_lock.locked() is True
+    assert local_lock.locked() is False
+
+    with local_rlock:
+        with local_rlock:
+            old_rlock = local_rlock._lock
+            local_rlock._reset_after_fork()
+            assert local_rlock._lock is not old_rlock
+            assert local_rlock._depth == 2
+        assert local_rlock._depth == 1
+    assert local_rlock._depth == 0
+    assert local_rlock._owner_tid is None
+
+    # 2. Locks held by another (dead after fork) thread reset to unlocked.
+    foreign_lock = mutation_service._ForkSafeLock()
+    assert foreign_lock.acquire()
+    foreign_lock._owner_tid = -1
+    foreign_lock._reset_after_fork()
+    assert foreign_lock.locked() is False
+    assert foreign_lock._owner_tid is None
+
+    foreign_rlock = mutation_service._ForkSafeRLock()
+    assert foreign_rlock.acquire()
+    foreign_rlock._owner_tid = -1
+    foreign_rlock._reset_after_fork()
+    assert foreign_rlock._depth == 0
+    assert foreign_rlock._owner_tid is None
+
+    # 3. Module-level _reset_mutation_locks_after_fork keeps enclosing VOICE_STORAGE_LOCK / guard safe.
+    with mutation_service.VOICE_STORAGE_LOCK:
+        with mutation_service.VOICE_STORAGE_LOCK:
+            with mutation_service._JSON_FILE_LOCKS_GUARD:
+                mutation_service._reset_mutation_locks_after_fork()
+                assert mutation_service._JSON_FILE_LOCKS_GUARD.locked() is True
+                assert mutation_service.VOICE_STORAGE_LOCK._depth == 2
+            assert mutation_service._JSON_FILE_LOCKS_GUARD.locked() is False
+    assert mutation_service.VOICE_STORAGE_LOCK._depth == 0

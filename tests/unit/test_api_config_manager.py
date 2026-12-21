@@ -19,6 +19,9 @@ import sys
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../')))
 
+# Saving the settings calls the memory server and the agent server; see the fixture.
+pytestmark = pytest.mark.usefixtures("no_sibling_services")
+
 
 @pytest.fixture()
 def config_manager(clean_user_data_dir):

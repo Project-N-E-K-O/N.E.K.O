@@ -1333,6 +1333,11 @@ async def test_unknown_task_is_not_found(wiring):
 
 async def test_cancel_stops_the_task_tells_the_plugin_and_reports_it(wiring, server):
     task_id, gate = await _running_task(wiring, server)
+    # The HUD can show "running" before the plugin receives this task.
+    await wait_until(
+        lambda: any(call["task_id"] == task_id for call in server.calls),
+        what="the plugin receiving the task",
+    )
 
     answer = await wiring.runtime.cancel_task(task_id)
 
@@ -1815,6 +1820,18 @@ async def test_what_nekopower_tells_the_user_of_itself_is_shown_on_the_hud_and_s
     assert event["delivery_mode"] == "silent"
     assert event["visibility"] == shown
     assert event["text"] == "The model takes less context than was assumed."
+
+
+async def test_a_task_filed_for_her_is_sent_on_with_its_turn(wiring):
+    filed = {"turn_key": "3:abc", "task": "查天气", "receipt": "已受理：查天气"}
+    payload = {"lanlan_name": "Lan", "reason": "filed", "text": "替你派发了。", "delivery_mode": "passive"}
+
+    assert await wiring.mount_module.send_report(_item("correction", {**payload, "filed_task": filed})) is True
+    assert await wiring.mount_module.send_report(_item("correction", payload)) is True
+
+    with_turn, without = wiring.events
+    assert with_turn["filed_task"] == filed and with_turn["delivery_mode"] == "passive"
+    assert "filed_task" not in without
 
 
 async def test_a_row_with_nothing_to_say_is_done_with_and_not_sent(wiring):
@@ -3132,7 +3149,7 @@ async def test_stopping_everything_drops_the_notes_that_wait_for_sessions(wiring
 
 async def test_the_console_routes_are_mounted_and_ask_for_the_token_of_this_launch(wiring, monkeypatch):
     """The agent process offers ``/console/...`` over its own host, to whoever holds the launch's token."""
-    import httpx
+    import httpx2 as httpx
 
     import config
     from app.agent_server.api_console import TOKEN_HEADER
@@ -3154,7 +3171,7 @@ async def test_the_console_routes_are_mounted_and_ask_for_the_token_of_this_laun
 
 
 async def test_the_console_reads_the_switches_without_using_up_the_notification_for_the_main_page(wiring, monkeypatch):
-    import httpx
+    import httpx2 as httpx
 
     import config
     from app.agent_server.api_console import TOKEN_HEADER

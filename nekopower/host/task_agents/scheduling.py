@@ -49,10 +49,7 @@ from nekopower.host.permissions import (
     DENIED_BY_SETTINGS,
     SessionActionScope,
 )
-from nekopower.host.runtimes import (
-    RUNTIME_BUILTIN,
-    RUNTIME_DSH,
-)
+from nekopower.host.runtimes import RUNTIME_BUILTIN
 from nekopower.host.tree_work import PullRequestUnderReview
 from .lifecycle import (
     ActiveSetFence,
@@ -196,67 +193,70 @@ class SchedulingMixin:
             room_to_work is not None and not self._closed and (still_wanted is None or still_wanted())
             and not await room_to_work(commission)
         ):
-            self._candidates.pop(commission.id, None)
-            self._excerpts.pop(commission.id, None)
-            self._session_of.pop(commission.id, None)
+            self._discard_unplaced(commission.id)
             return False
         # Before the looks below, which nothing awaited may come between.
         await self._read_limit()
         if self._closed:
-            self._candidates.pop(commission.id, None)
-            self._excerpts.pop(commission.id, None)
-            self._session_of.pop(commission.id, None)
+            self._discard_unplaced(commission.id)
             await self._ledger.transition(commission.id, "failed", reason=_SHUT_DOWN_REASON)
             return False
         if still_wanted is not None and not still_wanted():
-            self._candidates.pop(commission.id, None)
-            self._excerpts.pop(commission.id, None)
-            self._session_of.pop(commission.id, None)
+            self._discard_unplaced(commission.id)
             return False
         self._new_work_in(self._session_of.get(commission.id), stops)
         # Up to when it was filed, which is when the sentence was dispatched.
         # (Kept then already for one that was filed by the task brain.)
         self._keep_excerpt(commission, upto=commission.created_at)
-        placed = self._take_place(commission.id)
+        queue_with_session = self._queue_with_session(commission.id)
+        placed = not queue_with_session and self._take_place(commission.id)
+        filed: int | None = None
+        ordering_session = self._session_of[commission.id] if queue_with_session else None
         if not placed and wait:
             # Settled before it is queued (``_settle_for_the_queue``). That
             # waits: whether it is still wanted is asked again after it, and
             # a place that came free meanwhile is taken.
             # On record as on its way into the queue for as long as anything
             # is awaited: from here to the queue nothing is.
-            with ActiveSetFence(self._settling_for_queue).hold(commission.id):
-                await self._settle_for_the_queue(commission.id)
-                queueable = await self._still_queueable(commission.id)
-                # A raise may have run out while it was settled: read before the looks below.
-                await self._read_limit()
-            stopped = commission.id in self._stopped_while_settling
-            self._stopped_while_settling.discard(commission.id)
+            # A queued commission could have been filed later. While we
+            # look up the order, no drain may claim this free session.
+            # The last contender wakes it, including on cancellation.
+            fence = (
+                RefCountFence(self._ordering_for_queue).hold(ordering_session, on_zero=self.poke_queue)
+                if ordering_session is not None else contextlib.nullcontext()
+            )
+            with ActiveSetFence(self._settling_for_queue).hold(commission.id), fence:
+                try:
+                    await self._settle_for_the_queue(commission.id)
+                    filed = await self._filed_number(commission.id)
+                    queueable = await self._still_queueable(commission.id)
+                    # A raise may have run out while it was settled: read before the looks below.
+                    await self._read_limit()
+                except (asyncio.CancelledError, Exception):
+                    self._discard_unplaced(commission.id)
+                    raise
+                finally:
+                    stopped = commission.id in self._stopped_while_settling
+                    self._stopped_while_settling.discard(commission.id)
             if stopped or not queueable:
                 # Over meanwhile (cancelled with everything else, say), when
                 # nothing could find it to stop it: not queued.
-                self._candidates.pop(commission.id, None)
-                self._excerpts.pop(commission.id, None)
-                self._session_of.pop(commission.id, None)
+                self._discard_unplaced(commission.id)
                 return False
             if self._closed:
                 # Shut down meanwhile: what was queued then has been seen to,
                 # and this would wait in the queue for nobody.
-                self._candidates.pop(commission.id, None)
-                self._excerpts.pop(commission.id, None)
-                self._session_of.pop(commission.id, None)
+                self._discard_unplaced(commission.id)
                 await self._ledger.transition(commission.id, "failed", reason=_SHUT_DOWN_REASON)
                 return False
             if still_wanted is not None and not still_wanted():
-                self._candidates.pop(commission.id, None)
-                self._excerpts.pop(commission.id, None)
-                self._session_of.pop(commission.id, None)
+                self._discard_unplaced(commission.id)
                 return False
-            placed = self._take_place(commission.id)
+            queue_with_session = self._queue_with_session(commission.id)
+            placed = not queue_with_session and self._take_place(commission.id)
         if not placed:
             if not wait:
-                self._candidates.pop(commission.id, None)
-                self._excerpts.pop(commission.id, None)
-                self._session_of.pop(commission.id, None)
+                self._discard_unplaced(commission.id)
                 await self._ledger.transition(commission.id, "failed", reason=_NO_PLACE_REASON)
                 return False
             if on_handoff is not None:
@@ -265,9 +265,13 @@ class SchedulingMixin:
                 self._queued_wanted[commission.id] = queued_still_wanted
             if queued_still_ready is not None:
                 self._queued_ready[commission.id] = queued_still_ready
-            self._queue.append(commission.id)
-            queued: dict[str, Any] = {"ahead": len(self._queue) - 1}
-            holder = self._held_by.get(self._session_of.get(commission.id, ""))
+            queued: dict[str, Any] = {"ahead": self._queue_as_filed(commission.id, filed)}
+            session_id = self._session_of.get(commission.id, "")
+            if queue_with_session and ordering_session is None and session_id not in self._ordering_for_queue:
+                # The session only became free while settling, and no
+                # competing submission is arranging a wake-up.
+                self.poke_queue()
+            holder = self._held_by.get(session_id)
             if holder is not None and holder != commission.id:
                 # Its session is at work on another commission: it is next
                 # after that one, however many places are free.
@@ -313,6 +317,45 @@ class SchedulingMixin:
         task.add_done_callback(self._starting.discard)
         return task
 
+    def _discard_unplaced(self, commission_id: str) -> None:
+        """Drop only the state collected before a submission gets a slot or enters the queue."""
+        self._candidates.pop(commission_id, None)
+        self._excerpts.pop(commission_id, None)
+        self._session_of.pop(commission_id, None)
+
+    def _queue_with_session(self, commission_id: str) -> bool:
+        """Let the queue order new work when a free session already has work waiting.
+
+        _start_next can be looking up the next writer between the release of
+        the session and the claim of its slot. A direct submission would skip
+        the filing order then. A commission resuming its own hold keeps it.
+        """
+        session_id = self._session_of.get(commission_id)
+        if session_id is None or session_id in self._held_by or len(self._sessions) >= self.limit:
+            return False
+        if session_id in self._ordering_for_queue:
+            return True
+        if not self._queue or not self._session_free_for(commission_id):
+            return False
+        try:
+            return any(self._session_of.get(item) == session_id and self._ready_in_queue(item) for item in self._queue)
+        except (asyncio.CancelledError, Exception):
+            # The queued work keeps its turn. Only this handoff failed.
+            self._discard_unplaced(commission_id)
+            raise
+
+    def _ready_in_queue(self, commission_id: str, *, report: bool = False) -> bool:
+        """A temporarily paused commission keeps its turn but does not block another one."""
+        ready = self._queued_ready.get(commission_id)
+        try:
+            return ready is None or bool(ready())
+        except Exception as exc:  # noqa: BLE001 - isolate this item, without catching cancellation
+            # Admission can probe the same item many times. Only the drain
+            # that actually defers it warns, never each probe or later poll.
+            if report and commission_id not in self._deferred_queued:
+                logger.warning("Queued readiness check failed (%s), deferring this item", type(exc).__name__)
+            return False
+
     def _take_place(self, commission_id: str) -> bool:
         """Take a place for a commission, or return False when none is free.
 
@@ -353,6 +396,8 @@ class SchedulingMixin:
             # Its member is being merged into another, whose commission this is in a moment (``merge``).
             return False
         holder = self._held_by.get(session_id)
+        if holder is None and session_id in self._ordering_for_queue:
+            return False
         if holder is not None and holder != commission_id:
             return False
         # One task agent that writes files works in a project's own
@@ -723,6 +768,47 @@ class SchedulingMixin:
         if queued_in is not None:
             await self.settle_model(queued_in)
 
+    async def _filed_number(self, commission_id: str) -> int | None:
+        """Return the number that says where a commission stands in the order they were filed (``Ledger.filed_order``); None when it cannot be read."""
+        try:
+            return (await self._ledger.filed_order([commission_id])).get(commission_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it waits at the end of the queue, which is all that is lost
+            logger.warning("reading when commission %s was filed failed", commission_id, exc_info=True)
+            return None
+
+    def _queue_as_filed(self, commission_id: str, filed: int | None) -> int:
+        """Queue a commission that was handed over, before those of its session that were filed after it; return how many are ahead of it.
+
+        Commissions are made ready side by side (``TaskBrain._second_round``),
+        and one filed later may be ready, and queued, first. In a session
+        they are worked on one after the other, and a later one may build
+        on what an earlier one changes: so it goes in front of the first
+        that waits for the same session and was filed after it, else to
+        the end. Commissions of other sessions stay in the order they came
+        in. One that is to be taken up again (``_resume``), whose work is
+        begun, is not one it goes in front of, nor is one that is not known
+        to have been filed later: it goes before those only where one filed
+        later, which it is to come before, stands before them already.
+        Nothing is awaited here: whoever starts the next one finds it in
+        its place.
+        """
+        at = len(self._queue)
+        if filed is not None:
+            self._filed[commission_id] = filed
+            session_id = self._session_of.get(commission_id)
+            for index, item in enumerate(self._queue):
+                if (
+                    self._session_of.get(item) == session_id
+                    and item not in self._resume
+                    and self._filed.get(item, filed) > filed
+                ):
+                    at = index
+                    break
+        self._queue.insert(at, commission_id)
+        return at
+
     async def _still_queueable(self, commission_id: str) -> bool:
         """Return whether a commission is still to be queued after a wait: not ended meanwhile. True when unknown."""
         try:
@@ -916,6 +1002,13 @@ class SchedulingMixin:
                 else:
                     spec = spec.model_copy(update={"space_brief_tokens": 0})
             await runtime.start(spec)
+            if driver is not None and not driver.opened(runtime, session.session_id):
+                # start has queued the refusal. Mark it before yielding to
+                # the event pump, or it counts as the first provider output.
+                # Only the runtime that opens the session is told its preset.
+                session.refused_runtime = driver.name
+                session.opened_in_runtime = False
+                return True  # Authorized. The caller will open the fallback.
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:
                 # Its row says it is sent to another model than its task agent last ran on (its
@@ -1066,7 +1159,10 @@ class SchedulingMixin:
                     # what was said in it, is told by what is on the disk.
                     session_dir_path.mkdir(parents=True, exist_ok=True)
                     workdir_path.mkdir(parents=True, exist_ok=True)
-                    return str(session_dir_path), str(workdir_path), _task_agents_facade._begun_in(target_place, session_dir_path)
+                    owner = self._runtimes.session_owner(
+                        target_place, session_dir_path, _task_agents_facade._begun_in,
+                    )
+                    return str(session_dir_path), str(workdir_path), owner
 
                 from utils.asyncio_executor import to_thread_through_cancellation
 
@@ -1113,20 +1209,25 @@ class SchedulingMixin:
             # host's tools, which dsh is served), and one begun in dsh goes on there. Only a
             # session whose preset caps its requests stays with the built-in runtime, where
             # it is not begun in dsh already: the host cannot count requests in dsh.
-            builtin_only = template.max_requests is not None and begun_in != RUNTIME_DSH
+            previous = self._runtimes.capabilities(begun_in)
+            optional = self._runtimes.installed_driver
+            builtin_only = (
+                template.max_requests is not None and not previous.owns_transcript
+                and (optional is None or not optional.capabilities.counts_requests)
+            )
             if not choice.agent:
                 # A model the user set for the preset is used in the
                 # built-in runtime only, for now: dsh starts its processes
                 # by the task agent model. A session that was begun in dsh
                 # goes on there, with that model, as before.
-                if begun_in == RUNTIME_DSH:
+                if not previous.per_session_model:
                     choice = await self.role_models.agent()
                     config = choice.config
                     if not config or not config.get("model"):
                         raise RuntimeError("no model is configured for task agents")
                     # On record as what it is sent to, for whoever reads it.
                     await self._keep_model(kept, choice, True)
-                else:
+                elif optional is None or not optional.capabilities.per_session_model:
                     builtin_only = True
             from nekopower.host.role_models import is_free_key
 
@@ -1145,6 +1246,7 @@ class SchedulingMixin:
             )
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
+            driver = self._runtimes.driver_for(runtime_name)
             # COMPACT-16: before resuming a long built-in transcript on a new
             # model with a smaller context window, pre-compact once using the
             # previous larger-window model (best-effort, fail-open).
@@ -1208,10 +1310,8 @@ class SchedulingMixin:
                     elif follow_up:
                         _, browser_context = classify_device_intent(commission.dispatch_text, browser_context=None)
                         groups, browser_context = classify_device_intent(follow_up, browser_context=browser_context)
-                    if groups and runtime_name == RUNTIME_DSH:
-                        supports = getattr(runtime, "supports_device_schemas", None)
-                        if supports is None or not supports(model):
-                            groups = ()
+                    if groups and driver is not None and not driver.supports_device_schemas(runtime, model):
+                        groups = ()
                 token = self._gateway.issue(
                     commission.id,
                     candidate_plugin_ids=self._candidates.get(commission.id, ()),
@@ -1345,7 +1445,8 @@ class SchedulingMixin:
             if fallback is not None:
                 # It was to run in dsh and runs in the built-in runtime instead.
                 await self._ledger.append_event(
-                    commission.id, "runtime_fallback", {"wanted": RUNTIME_DSH, "runtime": runtime_name, "reason": fallback}
+                    commission.id, "runtime_fallback",
+                    {"wanted": begun_in or self._runtimes.optional_name, "runtime": runtime_name, "reason": fallback},
                 )
             # What the commission is: said once, in the session it is worked
             # on in, and again only where that is not there to be read, or
@@ -1374,7 +1475,7 @@ class SchedulingMixin:
             # unavailable brief can never leak space entries into the opening.
             if not await open_if_authorized(runtime, spec):
                 return False
-            if runtime_name == RUNTIME_DSH and session.session_id not in runtime.session_ids:
+            if driver is not None and not session.opened_in_runtime:
                 # dsh was made ready and still opened no session. It says
                 # why in an event, which is on its way and is where the
                 # reason is recorded (``_on_error``). dsh does not hold the
@@ -1382,15 +1483,14 @@ class SchedulingMixin:
                 # as when dsh could not be made ready (starting over, should
                 # dsh have a session of it from before): the user is not
                 # left with a failed commission to hand in again.
-                session.dsh_refused = True
-                session.opened_in_runtime = False
+                driver = None
                 runtime_name, runtime = RUNTIME_BUILTIN, self._runtimes.builtin()
                 session.runtime, session.runtime_name = runtime, runtime_name
                 await self._ledger.update(commission.id, runtime=runtime_name)
                 await self._ledger.update_session(session.session_id, runtime=runtime_name)
                 if not await open_if_authorized(runtime, spec):
                     return False
-            if runtime_name == RUNTIME_DSH and begun_in == RUNTIME_DSH and not runtime.resumed(session.session_id):
+            if driver is not None and begun_in == runtime_name and not driver.resumed(runtime, session.session_id):
                 # dsh is noted to have the session, and could not take it up
                 # (its log is gone, say): it began a new one, in which
                 # nothing was said. So the commission is opened there as in
@@ -1511,7 +1611,8 @@ class SchedulingMixin:
                 said = anew if not here else back_at_it if opened else onward
                 parts = [
                     *preset_notes(
-                        told_as, now_as, template, in_dsh=runtime_name == RUNTIME_DSH,
+                        told_as, now_as, template,
+                        in_dsh=self._runtimes.capabilities(runtime_name).preset_in_message,
                         # Whether what was said under the other preset is in the conversation
                         # that takes this message (not removed since, nor in the other runtime).
                         above=here and not session.cleared_before, opens=opens,
@@ -2625,6 +2726,17 @@ class SchedulingMixin:
             if not self._session_free_for(commission_id):
                 waits.add(commission_id)
                 continue
+            session_id = self._session_of.get(commission_id)
+            if commission_id != next(
+                item
+                for item in self._queue
+                if self._session_of.get(item) == session_id
+                and item not in self._sessions
+                and item not in waits
+                and self._session_free_for(item)
+            ):
+                # One of its session was queued before it while that was read (``_queue_as_filed``): that one is next.
+                continue
             # (From the looks above to the place being taken below nothing is awaited.)
             queued_wanted = self._queued_wanted.get(commission_id)
             if queued_wanted is not None and not queued_wanted():
@@ -2659,8 +2771,7 @@ class SchedulingMixin:
                 self._resume.pop(commission_id, None)
                 self._discard(commission_id)
                 continue
-            queued_ready = self._queued_ready.get(commission_id)
-            if queued_ready is not None and not queued_ready():
+            if not self._ready_in_queue(commission_id, report=True):
                 waits.add(commission_id)
                 self._deferred_queued.add(commission_id)
                 if self._on_deferred_queue is not None:
@@ -2668,7 +2779,7 @@ class SchedulingMixin:
                 continue
             self._queue.remove(commission_id)
             self._queued_wanted.pop(commission_id, None)
-            self._queued_ready.pop(commission_id, None)
+            queued_ready = self._queued_ready.pop(commission_id, None)
             self._deferred_queued.discard(commission_id)
             if self._take_place(commission_id):
                 with call_audit.commission_entry():

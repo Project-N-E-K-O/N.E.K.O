@@ -255,10 +255,16 @@ body.is-resizing {
   border-radius: 50%;
   background: var(--nk-primary-soft);
   color: var(--nk-primary-ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   flex-shrink: 0;
+}
+
+/* 导入模板：登记表 import */
+.template-import-emblem > .nk-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .template-import-actions {
@@ -505,13 +511,11 @@ body.is-resizing {
   flex-shrink: 0;
 }
 
-.template-lib-thumb::before {
-  content: "";
-  width: 18px;
-  height: 18px;
-  background-color: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2.5l2.2 5.8L20 10.5l-5.8 2.2L12 18.5l-2.2-5.8L4 10.5l5.8-2.2L12 2.5z' fill='black'/%3E%3C/svg%3E") center / contain no-repeat;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2.5l2.2 5.8L20 10.5l-5.8 2.2L12 18.5l-2.2-5.8L4 10.5l5.8-2.2L12 2.5z' fill='black'/%3E%3C/svg%3E") center / contain no-repeat;
+/* 缩略图占位：登记表 star（脚本里放进来的 svg） */
+.template-lib-thumb > .nk-icon {
+  display: block;
+  width: 20px;
+  height: 20px;
 }
 
 .template-lib-open .asset-card-label {
@@ -578,9 +582,6 @@ body.is-resizing {
   border: 0;
   background: transparent;
   color: var(--nk-ink-2);
-  font-family: var(--nk-font);
-  font-size: var(--nk-fs-xs);
-  font-weight: 500;
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -588,15 +589,9 @@ body.is-resizing {
     background-color var(--nk-t-fast) var(--nk-ease);
 }
 
-.template-lib-license span {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-  font-size: var(--nk-fs-xs);
-  line-height: 1;
+/* 「看授权说明」：登记表 info */
+.template-lib-license > .nk-icon {
+  display: block;
 }
 
 .template-lib-license:hover {
@@ -615,11 +610,8 @@ body.is-resizing {
   border: 0;
   background: transparent;
   color: var(--nk-ink-3);
-  font-size: var(--nk-fs-md);
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
   opacity: 0.45;
   transition: opacity var(--nk-t-fast) var(--nk-ease),
@@ -794,8 +786,27 @@ body.is-resizing {
   display: block;
   width: 100%;
   height: auto;
+  /* The artwork canvas paints the sprite. This image only sizes its drag target. */
+  visibility: hidden;
   pointer-events: none;
   user-select: none;
+}
+
+.wardrobe-placement.is-missing {
+  aspect-ratio: 1;
+  border: 1px dashed var(--nk-line-strong);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-solid);
+  color: var(--nk-primary-ink);
+}
+
+.wardrobe-placement.is-missing img {
+  display: none;
+}
+
+.wardrobe-placement.is-missing::after {
+  content: "!";
+  font: 700 var(--nk-fs-lg)/1 var(--nk-font);
 }
 
 .wardrobe-placement.is-selected {
@@ -838,13 +849,17 @@ body.is-resizing {
   border: 1px solid var(--nk-edge);
   background: var(--nk-surface-solid);
   color: var(--nk-ink);
-  font-size: var(--nk-fs-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
   pointer-events: auto;
   box-shadow: var(--nk-card-shadow);
+}
+
+/* 旋转手柄 rotate、移除 x：登记表图标 */
+.wardrobe-transform-rotate > .nk-icon,
+#wardrobe-sprite-remove > .nk-icon {
+  display: block;
 }
 
 .wardrobe-transform-rotate:hover {
@@ -906,16 +921,16 @@ body.editor-has-template .canvas-import-button {
   border-radius: var(--nk-r-pill);
   background: transparent;
   color: var(--nk-ink-2);
-  font-family: var(--nk-font);
-  font-size: var(--nk-fs-md);
-  font-weight: 400;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
   transition: background-color var(--nk-t-fast) var(--nk-ease),
     color var(--nk-t-fast) var(--nk-ease);
+}
+
+/* 缩小 minus、放大 plus：登记表图标 */
+.canvas-zoom button > .nk-icon {
+  display: block;
 }
 
 .canvas-zoom button:hover {
@@ -1136,19 +1151,13 @@ body.editor-empty #resize-dock {
   color: var(--nk-primary-ink);
 }
 
+/* 播放符：登记表 media-play（脚本里建的 svg） */
 .animation-card-icon {
   flex: 0 0 12px;
   width: 12px;
   height: 12px;
-  display: inline-block;
-  background-color: currentColor;
+  display: block;
   opacity: 0.78;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 2.2v7.6L10 6 3 2.2Z' fill='black'/%3E%3C/svg%3E") center / contain no-repeat;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 2.2v7.6L10 6 3 2.2Z' fill='black'/%3E%3C/svg%3E") center / contain no-repeat;
-}
-
-.animation-card-icon img {
-  display: none;
 }
 
 .playback-controls {
@@ -1313,8 +1322,11 @@ body.emote-maker-body #wardrobe-entry-actions > .wardrobe-feature-tile > span {
   text-box: normal;
 }
 
+/* 磁贴图标（猫猫辅助生成 star、素材库 grid）：小图标，18px */
 .wardrobe-tile-icon {
   flex-shrink: 0;
+  width: 18px;
+  height: 18px;
 }
 
 /* 部件列表在这一块里自己滚；窗口矮时这一块留住两排多，换成外面的页签区滚 */
@@ -1756,19 +1768,14 @@ body.emote-maker-body #wardrobe-entry-actions > .wardrobe-feature-tile > span {
   color: var(--nk-primary-ink);
   box-shadow: var(--nk-card-shadow);
   cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   animation: color-back-to-top-float 2.2s ease-in-out infinite;
 }
 
-.color-back-to-top::before {
-  content: "";
-  width: 12px;
-  height: 12px;
-  background-color: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M6 2.5L2 7h2.7v2.8h2.6V7H10L6 2.5Z' fill='black'/%3E%3C/svg%3E") center / contain no-repeat;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M6 2.5L2 7h2.7v2.8h2.6V7H10L6 2.5Z' fill='black'/%3E%3C/svg%3E") center / contain no-repeat;
+/* 回到顶部：登记表 arrow-up */
+.color-back-to-top > .nk-icon {
+  display: block;
 }
 
 .color-back-to-top[hidden] {
@@ -1857,6 +1864,7 @@ body.nk-standalone-page .select-row > input[type="text"]:focus-visible {
   box-shadow: none;
 }
 
+/* 帮助钮自己有圈，里面放登记表不带圈的 question */
 .tip-help,
 .group-help {
   width: 18px;
@@ -1867,12 +1875,8 @@ body.nk-standalone-page .select-row > input[type="text"]:focus-visible {
   border: 1px solid var(--nk-edge);
   background: var(--nk-surface-2);
   color: var(--nk-ink-3);
-  font-family: var(--nk-font);
-  font-size: var(--nk-fs-xs);
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
   transition: border-color var(--nk-t-fast) var(--nk-ease),
     color var(--nk-t-fast) var(--nk-ease),
@@ -1945,14 +1949,13 @@ body.nk-standalone-page .select-row > input[type="text"]:focus-visible {
   white-space: nowrap;
 }
 
+/* 下拉箭头：登记表 chev-down（emote_select.js 建的 svg），展开时整颗转 180° */
 .emote-select-caret {
-  width: 10px;
-  height: 10px;
+  display: block;
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
   color: var(--nk-ink-3);
-  background-color: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.4L5 6.8L8 3.4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.4L5 6.8L8 3.4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 
@@ -2034,14 +2037,22 @@ body.nk-standalone-page .select-row > input[type="text"]:focus-visible {
 }
 
 .emote-select-action {
+  display: inline-grid;
+  place-items: center;
   padding: 2px 6px;
   border-radius: var(--nk-r-row);
   border: 1px solid transparent;
   background: transparent;
   color: inherit;
-  font-size: var(--nk-fs-xs);
   cursor: pointer;
   opacity: 0.75;
+}
+
+/* 改名 edit、删除 trash：登记表图标 */
+.emote-select-action > .nk-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
 }
 
 .emote-select-action:hover {
@@ -2107,24 +2118,22 @@ details.group-section {
   display: none;
 }
 
-.group-summary::before {
-  content: "";
-  display: inline-block;
-  width: 12px;
-  height: 12px;
+/* 展开箭头：登记表 chev-right，展开时整颗转 90° */
+.group-summary-chev {
+  display: block;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
-  background-color: var(--nk-ink-2);
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M4 2.5L8.2 6L4 9.5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M4 2.5L8.2 6L4 9.5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  color: var(--nk-ink-2);
   transform-origin: center;
   transform: none;
   transition: transform var(--nk-t-fast) var(--nk-ease),
-    background-color var(--nk-t-fast) var(--nk-ease);
+    color var(--nk-t-fast) var(--nk-ease);
 }
 
-.group-section[open] > .group-summary::before {
+.group-section[open] > .group-summary > .group-summary-chev {
   transform: rotate(90deg);
-  background-color: var(--nk-primary-ink);
+  color: var(--nk-primary-ink);
 }
 
 .group-summary-state {
@@ -2181,6 +2190,14 @@ body.nk-standalone-page .group-picker-row .emote-select-trigger:focus-visible,
 
 .group-add-btn {
   width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 加进本组：登记表 plus */
+.group-add-btn > .nk-icon {
+  display: block;
 }
 
 .group-members {
@@ -2251,9 +2268,15 @@ body.nk-standalone-page .group-picker-row .emote-select-trigger:focus-visible,
   border-radius: var(--nk-r-row);
   background: transparent;
   color: var(--nk-ink-3);
-  font-size: var(--nk-fs-sm);
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+/* 移出本组：登记表 x */
+.group-member-remove > .nk-icon {
+  display: block;
 }
 
 .group-member-remove:hover {
@@ -2713,12 +2736,14 @@ body.emote-maker-body .export-save-sticker-btn {
   border-radius: 0;
   background: transparent;
   color: var(--nk-ink-3);
-  font-size: var(--nk-fs-md);
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
+}
+
+/* 关闭：登记表 x，在这一条竖着的格子里上下左右居中 */
+.emote-timed-tip-close > .nk-icon {
+  display: block;
 }
 
 .emote-timed-tip-close:hover {
@@ -2802,6 +2827,13 @@ body.is-pack-dragging * {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+/* 动作卡拖出来的：框里是登记表的播放符（media-play），和卡片上那颗一样 */
+.pack-drag-thumb > .nk-icon {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
 .pack-drag-thumb.is-blank {
@@ -2970,14 +3002,12 @@ dialog.emote-confirm-card::backdrop {
   display: none;
 }
 
-.builtin-license-full > summary::after {
-  content: "";
-  width: 12px;
-  height: 12px;
+/* 展开完整许可：登记表 chev-down，展开时整颗转 180° */
+.builtin-license-chev {
+  display: block;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
-  background-color: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.2L6 7.8L9.5 4.2' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.2L6 7.8L9.5 4.2' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 
@@ -2986,7 +3016,7 @@ dialog.emote-confirm-card::backdrop {
   background: var(--nk-surface-2);
 }
 
-.builtin-license-full[open] > summary::after {
+.builtin-license-full[open] > summary > .builtin-license-chev {
   transform: rotate(180deg);
 }
 
@@ -3103,6 +3133,11 @@ dialog.emote-confirm-card::backdrop {
 .wardrobe-button-icon {
   min-width: 30px;
   padding: 0;
+}
+
+/* 只有图标的钮（关闭 x、缩小 minus、放大 plus） */
+.wardrobe-button-icon > .nk-icon {
+  display: block;
 }
 
 .wardrobe-body {
@@ -3320,12 +3355,16 @@ dialog.emote-confirm-card::backdrop {
   border: 1px solid var(--nk-danger);
   background: var(--nk-surface-solid);
   color: var(--nk-danger);
-  font-size: var(--nk-fs-xs);
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
+}
+
+/* 删掉这一块框：登记表 x（20px 圆里 12px） */
+.wardrobe-crop-remove > .nk-icon {
+  display: block;
+  width: 12px;
+  height: 12px;
 }
 
 .wardrobe-crop-remove:hover,
@@ -3962,7 +4001,13 @@ dialog.emote-confirm-card::backdrop {
   border-radius: var(--nk-r-row);
   background: var(--nk-surface-1);
   color: var(--nk-danger);
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
+}
+
+.st-userimg-remove > .nk-icon {
+  display: block;
 }
 
 .st-userimg-empty {
@@ -4032,6 +4077,22 @@ dialog.emote-confirm-card::backdrop {
   cursor: pointer;
   padding: 0 2px;
   font-size: var(--nk-fs-xs);
+}
+
+/* 解除绑定：登记表 x，16px 的格子正对胶囊中线 */
+.st-bound-chip-x {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  flex: none;
+}
+
+.st-bound-chip-x > .nk-icon {
+  display: block;
+  width: 12px;
+  height: 12px;
 }
 
 .st-tile {

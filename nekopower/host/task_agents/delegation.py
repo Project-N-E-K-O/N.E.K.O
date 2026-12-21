@@ -24,11 +24,14 @@ import asyncio
 import os
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
+from nekopower.host import task_agents as _task_agents_facade
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, PermissionDecision
+from nekopower.runtime_drivers import RUNTIME_BUILTIN, TranscriptReason, legacy_transcript_reason
 from .lifecycle import ActiveSetFence
 from .types import (
     logger,
@@ -1380,11 +1383,10 @@ class DelegationMixin:
         if is_fork:
             from config import nekopower_settings as settings
             from config.prompts import prompts_nekopower as rt_texts
-            from nekopower.host.runtimes import RUNTIME_DSH
 
             if place is None:
                 raise RuntimeError("parent session not found; cannot start a forked subagent")
-            if place.runtime == RUNTIME_DSH:
+            if self._runtimes.capabilities(place.runtime).owns_transcript:
                 raise RuntimeError("fork=true is only supported in the built-in runtime")
             now_mono = asyncio.get_running_loop().time()
             last_req = self._last_request_at.get(place.id)
@@ -1558,6 +1560,17 @@ class DelegationMixin:
     def session_dir_of(self, session: Any) -> Any:
         """Return where a session is kept (``session`` is a ``ledger.Session``). Blocking; see ``_session_dir_of``."""
         return self._session_dir_of(session)
+
+    def external_transcript_reason(self, session: Session, directory: Path) -> TranscriptReason | None:
+        """Explain a missing local record using the same receipt as resume. Blocking.
+
+        Local history takes priority for reading, including after fallback.
+        Older untagged sessions can still carry the shipped receipt.
+        """
+        if not session.runtime or session.runtime == RUNTIME_BUILTIN:
+            return legacy_transcript_reason(directory)
+        owner = self._runtimes.session_owner(session, directory, _task_agents_facade._begun_in)
+        return self._runtimes.capabilities(owner).transcript_reason if owner else None
 
     def hold_files(self, session_id: str, *, drop_idle_timer: bool = True) -> bool:
         """Claim a session's files for removal. False when the session is in use.
@@ -1808,7 +1821,19 @@ class DelegationMixin:
         current = self._paths.session_dir(commission.id, commission.project)
         if recorded is None:
             return current
-        if not _has_transcript(recorded) and _has_transcript(current):
+        if recorded == current:
+            return recorded
+
+        def has_record(directory: Any) -> bool:
+            # A stale transcript left by a previous runtime must not mask the
+            # current owner's receipt after the session folder has moved.
+            if not getattr(commission, "runtime", None):
+                return _has_transcript(directory)
+            return self._runtimes.session_owner(
+                commission, directory, _task_agents_facade._begun_in,
+            ) is not None
+
+        if not has_record(recorded) and has_record(current):
             return current
         if not recorded.exists() and _has_files(current):
             # Moved by hand as above, and what was said there has been

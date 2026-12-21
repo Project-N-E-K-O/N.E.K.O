@@ -3,13 +3,19 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import re
+_TS_ANY_PARAM_RE = re.compile(r"(\b[A-Za-z_$][\w$]*)\??:\s*any\b")
+def _normalize_contract_ts(source: str) -> str:
+    return _TS_ANY_PARAM_RE.sub(r"\1", source)
+
+
 import pytest
 from PIL import Image
 
 from main_routers import pages_router
 from tests.node_harness import run_node_script
 from tests.static_app_parts import read_js_parts, read_path_or_parts
-from tests.unit.avatar_ui_buttons_source import read_avatar_ui_buttons_source
+from tests.unit.avatar_ui_buttons_source import avatar_function_source, read_avatar_ui_buttons_source
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -312,12 +318,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "state.entryQuestionBlockElement = _consumeNekoIdleCat1PlaygroundQuestionBlockClone(button);" in acquire_block
     assert "_dispatchNekoIdleCat1PlaygroundState(button, true, 'acquire');" in acquire_block
 
-    register_block = _source_slice_between(
-        source,
-        "function _registerNekoIdleCat1PlaygroundPhysicsBodies(button?: any, options: any = {})",
-        "function _setNekoIdleCat1PlaygroundBodyPosition(body?: any, left?: any, top?: any, options: any = {})",
-        "cat1 playground register physics bodies",
-    )
+    register_block = avatar_function_source(source, "_registerNekoIdleCat1PlaygroundPhysicsBodies")
     yarn_attach_block = _source_slice_between(
         source,
         "function _attachNekoIdleCat1PlaygroundYarnBody(button?: any, target?: any, options: any = {})",
@@ -369,11 +370,12 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "{ refresh: false }" in register_block
     assert "state.start = _captureNekoIdleCat1PlaygroundStartPositions(state);" in register_block
 
-    playground_bounds_block = _source_slice_between(
+    playground_bounds_block = avatar_function_source(
         source,
-        "function _getNekoIdleCat1PlaygroundViewportBottomPx()",
-        "function _createNekoIdleCat1PlaygroundPhysicsBody(id?: any, element?: any, options: any = {})",
-        "cat1 playground platform bottom bounds",
+        "_getNekoIdleCat1PlaygroundViewportBottomPx",
+        "_readNekoIdleCat1PlaygroundWorkArea",
+        "_applyNekoIdleCat1PlaygroundWorkArea",
+        "_requestNekoIdleCat1PlaygroundViewportBottom",
     )
     assert "window.electronScreen" in playground_bounds_block
     assert "getDesktopCoordinateSnapshot" in playground_bounds_block
@@ -416,12 +418,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "position: 'fixed'" in desktop_mirror_block
     assert "pointerEvents: 'auto'" in desktop_mirror_block
     assert "_NEKO_IDLE_CAT1_QUESTION_MARK_ASSET_URL" in source
-    question_block_clone_block = _source_slice_between(
-        source,
-        "function _createNekoIdleCat1PlaygroundQuestionBlockClone(rect?: any, button?: any)",
-        "function _registerNekoIdleCat1PlaygroundPhysicsBodies(button?: any, options: any = {})",
-        "cat1 playground question block clone",
-    )
+    question_block_clone_block = avatar_function_source(source, "_createNekoIdleCat1PlaygroundQuestionBlockClone")
     assert "document.createElement('button')" in question_block_clone_block
     assert "neko-idle-cat1-playground-question-block" in question_block_clone_block
     assert "_getNekoIdleCat1QuestionMarkAssetUrl()" in question_block_clone_block
@@ -429,12 +426,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "addEventListener('click'" in question_block_clone_block
     assert "capture: true" in question_block_clone_block
 
-    physics_block = _source_slice_between(
-        source,
-        "function _stepNekoIdleCat1PlaygroundPhysics(button?: any, now?: any)",
-        "function _startNekoIdleCat1PlaygroundPhysics(button?: any)",
-        "cat1 playground physics tick",
-    )
+    physics_block = avatar_function_source(source, "_stepNekoIdleCat1PlaygroundPhysics")
     assert "function _resolveNekoIdleCat1PlaygroundBodyCollisions(state?: any, options: any = {})" in source
     assert "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, first?: any, second?: any, contacts: any = null, options: any = {})" in source
     assert "_resolveNekoIdleCat1PlaygroundBodyCollisions(state)" in physics_block
@@ -465,11 +457,10 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "if (!state.pointerHandlers || !state.pointerHandlers.length) {" in physics_block
     assert "_getNekoIdleCat1PlaygroundBodyMinY" not in source
     assert "_dispatchNekoIdleDesktopChatPairMoveBounds" in source
-    collision_block = _source_slice_between(
+    collision_block = avatar_function_source(
         source,
-        "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state?: any, first?: any, second?: any, contacts: any = null, options: any = {})",
-        "function _stepNekoIdleCat1PlaygroundPhysics(button?: any, now?: any)",
-        "cat1 playground generic body collision",
+        "_resolveNekoIdleCat1PlaygroundBodyCollisionPair",
+        "_resolveNekoIdleCat1PlaygroundBodyCollisions",
     )
     assert "const firstRect = _getNekoIdleCat1PlaygroundBodyCollisionRect(first);" in collision_block
     assert "const secondRect = _getNekoIdleCat1PlaygroundBodyCollisionRect(second);" in collision_block
@@ -568,12 +559,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     # never route back through the behavior position entry and recurse.
     assert "_setNekoIdleCat1ContainerPosition(" not in set_position_block
 
-    release_block = _source_slice_between(
-        source,
-        "function _releaseNekoIdleCat1PlaygroundDropLifecycle(button?: any, reason?: any, options: any = {})",
-        "function _isNekoIdleCat1PlaygroundDropActive(button?: any)",
-        "cat1 playground lifecycle release",
-    )
+    release_block = avatar_function_source(source, "_releaseNekoIdleCat1PlaygroundDropLifecycle")
     assert "_stopNekoIdleCat1PlaygroundPhysics(button);" in release_block
     assert "_clearNekoIdleCat1PlaygroundPointerListeners(button);" in release_block
     assert "_syncNekoIdleCat1QuestionMarkKeyboardAvailabilityForButton(button);" in release_block
@@ -586,24 +572,14 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "_dispatchNekoIdleCat1PlaygroundState(button, false, reason || 'release');" in release_block
 
     assert "function _dispatchNekoIdleCat1PlaygroundState(button?: any, active?: any, reason?: any, options: any = {})" in source
-    playground_state_block = _source_slice_between(
-        source,
-        "function _dispatchNekoIdleCat1PlaygroundState(button?: any, active?: any, reason?: any, options: any = {})",
-        "function _acquireNekoIdleCat1PlaygroundDropLifecycle(button?: any, entryDetail?: any)",
-        "cat1 playground desktop shell state dispatch",
-    )
+    playground_state_block = avatar_function_source(source, "_dispatchNekoIdleCat1PlaygroundState")
     assert "new CustomEvent('neko:idle-cat1-playground-state'" in playground_state_block
     assert "active: !!active" in playground_state_block
     assert "reason: reason || (active ? 'active' : 'inactive')" in playground_state_block
     assert "restoreChatOnExit:" in playground_state_block
 
     assert "function _releaseAllNekoIdleCat1PlaygroundDropLifecycles(reason?: any, options: any = {})" in source
-    page_release_block = _source_slice_between(
-        source,
-        "function _releaseAllNekoIdleCat1PlaygroundDropLifecycles(reason?: any, options: any = {})",
-        "function _isNekoIdleCat1PlaygroundDropActive(button?: any)",
-        "cat1 playground page lifecycle release",
-    )
+    page_release_block = avatar_function_source(source, "_releaseAllNekoIdleCat1PlaygroundDropLifecycles")
     assert "_releaseNekoIdleCat1PlaygroundDropLifecycle(button, reason || 'page-destroy', {" in page_release_block
     assert "preserveThoughtBubbleInput: options.restorePresentation === true" in page_release_block
     assert "_clearNekoIdleCat1PlaygroundQuestionBlockClone(button);" in page_release_block
@@ -670,12 +646,7 @@ def test_cat1_playground_click_exit_is_not_armed_as_drag_on_pointerdown():
     assert "x: clampedX + state.pointerOffsetX" in pointer_move_block
     assert "y: clampedY + state.pointerOffsetY" in pointer_move_block
 
-    pointer_up_block = _source_slice_between(
-        source,
-        "function _handleNekoIdleCat1PlaygroundPointerUp(button?: any, event?: any)",
-        "function _clearNekoIdleCat1PlaygroundPointerListeners(button?: any)",
-        "cat1 playground pointer up",
-    )
+    pointer_up_block = avatar_function_source(source, "_handleNekoIdleCat1PlaygroundPointerUp")
     assert "if (!state.draggingBodyId) {" in pointer_up_block
     assert "state.pointerBodyId = '';" in pointer_up_block
     _assert_source_order(
@@ -690,21 +661,11 @@ def test_cat1_playground_click_exit_is_not_armed_as_drag_on_pointerdown():
     assert "state.phase = 'ballistic';" in pointer_up_block
     assert "_suppressNekoIdleCat1PlaygroundClick(button, body.id);" in pointer_up_block
     assert "_finishNekoIdleCat1PlaygroundBubblePointer(button, event)" in pointer_up_block
-    bubble_pointer_block = _source_slice_between(
-        source,
-        "function _finishNekoIdleCat1PlaygroundBubblePointer(button?: any, event?: any)",
-        "function _handleNekoIdleCat1PlaygroundPointerUp(button?: any, event?: any)",
-        "playground bubble pointer terminal and handoff",
-    )
+    bubble_pointer_block = avatar_function_source(source, "_finishNekoIdleCat1PlaygroundBubblePointer")
     assert "state.thoughtBubblePointerIds.delete(event && event.pointerId)" in bubble_pointer_block
     assert "_suppressNekoIdleCat1PlaygroundClick(button, 'thought-bubble');" in bubble_pointer_block
     assert "body.angularVelocity = _getNekoIdleCat1PlaygroundThrowAngularVelocity(body, velocity, state);" in pointer_up_block
-    suppress_click_block = _source_slice_between(
-        source,
-        "function _suppressNekoIdleCat1PlaygroundClick(button?: any, bodyId?: any)",
-        "function _handleNekoIdleCat1PlaygroundPointerUp(button?: any, event?: any)",
-        "playground shared post-gesture click suppression",
-    )
+    suppress_click_block = avatar_function_source(source, "_suppressNekoIdleCat1PlaygroundClick")
     assert "state.suppressClickBodyId = bodyId;" in suppress_click_block
     assert "state.suppressClickTimer = setTimeout" in suppress_click_block
     assert "}, 80);" in suppress_click_block
@@ -712,32 +673,17 @@ def test_cat1_playground_click_exit_is_not_armed_as_drag_on_pointerdown():
     assert "_releaseNekoIdleCat1PlaygroundQuestionBlockPointerHold(state);" in pointer_up_block
     assert "_releaseNekoIdleCat1PlaygroundQuestionBlockPointerHold(state, { notify: false });" in pointer_up_block
 
-    click_block = _source_slice_between(
-        source,
-        "function _handleNekoIdleCat1PlaygroundCatClick(button?: any, event?: any)",
-        "function _startNekoIdleCat1PlaygroundDrop(button?: any, detail?: any, options: any = {})",
-        "cat1 playground cat click",
-    )
+    click_block = avatar_function_source(source, "_handleNekoIdleCat1PlaygroundCatClick")
     assert "state.suppressClickBodyId === 'cat'" in click_block
     assert "pointerMoved" not in click_block
     assert "_releaseNekoIdleCat1PlaygroundDropLifecycle(button, 'cat-click');" in click_block
     assert "_dispatchNekoIdleReturnClickFromButton(button);" in click_block
     assert "function _captureNekoIdleCat1PlaygroundStartPositions(state?: any)" in source
     assert "function _restoreNekoIdleCat1PlaygroundStartPositions(button?: any)" in source
-    restore_start_block = _source_slice_between(
-        source,
-        "function _restoreNekoIdleCat1PlaygroundStartPositions(button?: any)",
-        "function _handleNekoIdleCat1PlaygroundQuestionBlockCloneClick(button?: any, element?: any, event?: any)",
-        "cat1 playground restore start positions",
-    )
+    restore_start_block = avatar_function_source(source, "_restoreNekoIdleCat1PlaygroundStartPositions")
     assert "['cat', 'yarn', 'desktop-yarn'].forEach" in restore_start_block
     assert "_setNekoIdleCat1PlaygroundBodyPosition(body, start.x, start.y, { force: true });" in restore_start_block
-    question_click_block = _source_slice_between(
-        source,
-        "function _handleNekoIdleCat1PlaygroundQuestionBlockCloneClick(button?: any, element?: any, event?: any)",
-        "function _storeNekoIdleCat1PlaygroundQuestionBlockClone(button?: any, element?: any)",
-        "cat1 playground question block click",
-    )
+    question_click_block = avatar_function_source(source, "_handleNekoIdleCat1PlaygroundQuestionBlockCloneClick")
     assert "state.suppressClickBodyId === 'question-block'" in question_click_block
     assert "pointerMoved" not in question_click_block
     assert "_restoreNekoIdleCat1PlaygroundStartPositions(button);" in question_click_block
@@ -810,7 +756,7 @@ def test_cat1_playground_click_exit_is_not_armed_as_drag_on_pointerdown():
 def test_cat1_playground_entry_minimizes_chat_to_yarn_before_drop():
     source = _read_avatar_ui_buttons_source()
     interpage_source = read_js_parts(APP_INTERPAGE_PATH)
-    app_source = read_js_parts(APP_REACT_CHAT_WINDOW_PATH)
+    app_source = _normalize_contract_ts(read_js_parts(APP_REACT_CHAT_WINDOW_PATH))
 
     assert "function _requestNekoIdleCat1PlaygroundYarnTarget(detail?: any)" in source
     assert "function _startNekoIdleCat1PlaygroundDropAfterYarnTargetReady(button?: any, detail?: any)" in source
@@ -847,12 +793,7 @@ def test_cat1_playground_entry_minimizes_chat_to_yarn_before_drop():
         "_startNekoIdleCat1PlaygroundPhysics(button);",
     )
 
-    request_block = _source_slice_between(
-        source,
-        "function _requestNekoIdleCat1PlaygroundYarnTarget(detail?: any)",
-        "function _cancelNekoIdleCat1PlaygroundPendingEntry(button?: any, options: any = {})",
-        "cat1 playground yarn target request",
-    )
+    request_block = avatar_function_source(source, "_requestNekoIdleCat1PlaygroundYarnTarget")
     assert "_getNekoIdleCat1PairMoveChatTarget()" in request_block
     assert "new CustomEvent('neko:idle-cat1-playground-yarn-request'" in request_block
     assert "action: 'idle_cat1_playground_yarn_request'" in request_block
@@ -889,12 +830,7 @@ def test_cat1_playground_entry_minimizes_chat_to_yarn_before_drop():
     assert "window.requestAnimationFrame(poll);" in wait_block
     assert "Date.now() - startedAt >= _NEKO_IDLE_CAT1_PLAYGROUND_YARN_TARGET_WAIT_MS" in wait_block
 
-    presentation_block = _source_slice_between(
-        source,
-        "function _applyNekoIdleReturnPresentation(button?: any, tier?: any)",
-        "function _readNekoAutoGoodbyeVisualTier()",
-        "return presentation tier-change cleanup",
-    )
+    presentation_block = avatar_function_source(source, "_applyNekoIdleReturnPresentation")
     assert "_cancelNekoIdleCat1PlaygroundPendingEntry(button);" in presentation_block
     assert "_clearNekoIdleCat1PlaygroundQuestionBlockClone(button);" in presentation_block
 
@@ -1483,12 +1419,7 @@ def test_cat1_edge_peek_only_applies_after_drag_release():
     assert "return button.classList.contains(className);" in source
     assert "function _clearNekoIdleCat1EdgePeekForTierExit(container?: any)" in source
 
-    clear_edge_block = _source_slice_between(
-        source,
-        "function _clearNekoIdleCat1EdgePeek(containerOrButton?: any)",
-        "function _isNekoIdleCat1EdgePeekActive(containerOrButton?: any)",
-        "cat1 edge peek clear",
-    )
+    clear_edge_block = avatar_function_source(source, "_clearNekoIdleCat1EdgePeek")
     _assert_source_order(
         clear_edge_block,
         "cat1 edge peek clear owns the visual shift lifecycle",
@@ -1516,12 +1447,7 @@ def test_cat1_edge_peek_only_applies_after_drag_release():
     assert "data-neko-live2d-peek-anchor" in transferred_anchor_block
     assert "_NEKO_IDLE_CAT1_EDGE_PEEK_CLASSES" not in transferred_anchor_block
 
-    movement_anchor_block = _source_slice_between(
-        source,
-        "function _isNekoIdleCat1MovementAnchored(containerOrButton?: any)",
-        "function _dispatchNekoIdleCat1EdgePeekAfterDragObservation(containerOrButton?: any)",
-        "cat1 movement anchor predicate",
-    )
+    movement_anchor_block = avatar_function_source(source, "_isNekoIdleCat1MovementAnchored")
     _assert_source_order(
         movement_anchor_block,
         "cat1 movement anchor combines but does not merge edge states",
@@ -1531,12 +1457,7 @@ def test_cat1_edge_peek_only_applies_after_drag_release():
     assert source.count("_isNekoIdleCat1MovementAnchored(") == 8
     assert source.count("_isNekoIdleCat1TransferredPeekAnchorActive(") == 2
 
-    edge_observation_block = _source_slice_between(
-        source,
-        "function _dispatchNekoIdleCat1EdgePeekAfterDragObservation(containerOrButton?: any)",
-        "function _isNekoIdleCat1EdgePeekEligible(containerOrButton?: any)",
-        "cat1 edge peek drag observation",
-    )
+    edge_observation_block = avatar_function_source(source, "_dispatchNekoIdleCat1EdgePeekAfterDragObservation")
     _assert_source_order(
         edge_observation_block,
         "cat1 edge peek drag observation retains its detail contract",
@@ -1566,12 +1487,7 @@ def test_cat1_edge_peek_only_applies_after_drag_release():
         "container.style.left = `${placement.left}px`;",
     )
 
-    edge_reclamp_block = _source_slice_between(
-        source,
-        "function _reclampNekoIdleCat1EdgePeekToViewport(containerOrButton?: any)",
-        "function _restoreNekoIdleCat1EdgePeekBeforeDrag(container?: any)",
-        "cat1 edge peek viewport reclamp",
-    )
+    edge_reclamp_block = avatar_function_source(source, "_reclampNekoIdleCat1EdgePeekToViewport")
     _assert_source_order(
         edge_reclamp_block,
         "cat1 edge peek viewport reclamp preserves the active edge",
@@ -1779,21 +1695,11 @@ def test_cat1_edge_peek_only_applies_after_drag_release():
         "dragSessionId: safetyToken",
     )
 
-    presentation_block = _source_slice_between(
-        source,
-        "function _applyNekoIdleReturnPresentation(button?: any, tier?: any)",
-        "function _readNekoAutoGoodbyeVisualTier()",
-        "return presentation",
-    )
+    presentation_block = avatar_function_source(source, "_applyNekoIdleReturnPresentation")
     assert "if (normalizedTier !== _NEKO_IDLE_TIER_CAT1) {" in presentation_block
     assert "_clearNekoIdleCat1EdgePeekForTierExit(container);" in presentation_block
 
-    tier_exit_block = _source_slice_between(
-        source,
-        "function _clearNekoIdleCat1EdgePeekForTierExit(container?: any)",
-        "function _getNekoIdleCat1RapidDragAssetUrl(button?: any, tier?: any)",
-        "cat1 edge peek tier exit",
-    )
+    tier_exit_block = avatar_function_source(source, "_clearNekoIdleCat1EdgePeekForTierExit")
     _assert_source_order(
         tier_exit_block,
         "cat1 edge peek tier exit clamps the non-cat1 position on-screen",
@@ -2610,11 +2516,10 @@ def test_idle_thought_bubble_hides_during_drag_action():
 def test_return_button_drag_randomizes_asset_once_per_drag_action():
     source = _read_avatar_ui_buttons_source()
 
-    set_drag_art_block = _source_slice_between(
+    set_drag_art_block = avatar_function_source(
         source,
-        "function _getNekoIdleReturnDragActionAssetUrl(button?: any, tier?: any)",
-        "function _prepareNekoIdleReturnDragActionForContainer(container?: any, options: any = {})",
-        "return drag action art",
+        "_getNekoIdleReturnDragActionAssetUrl",
+        "_setNekoIdleReturnDragActionArt",
     )
     _assert_source_contains(
         set_drag_art_block,
@@ -2900,12 +2805,7 @@ def test_cat1_rapid_drag_reaction_is_same_drag_motion_only():
         "const point = _getNekoIdleDragMotionPoint(detail);",
     )
 
-    set_drag_art_block = _source_slice_between(
-        source,
-        "function _getNekoIdleReturnDragActionAssetUrl(button?: any, tier?: any)",
-        "function _setNekoIdleReturnDragActionArt(button?: any, tier?: any)",
-        "return drag action asset selection",
-    )
+    set_drag_art_block = avatar_function_source(source, "_getNekoIdleReturnDragActionAssetUrl")
     _assert_source_order(
         set_drag_art_block,
         "return drag action art",
@@ -2943,12 +2843,7 @@ def test_cat1_rapid_drag_reaction_is_same_drag_motion_only():
         "button.__nekoIdleReturnDragAssetTier = _NEKO_IDLE_TIER_NONE;",
     )
 
-    presentation_block = _source_slice_between(
-        source,
-        "function _applyNekoIdleReturnPresentation(button?: any, tier?: any)",
-        "function _readNekoAutoGoodbyeVisualTier()",
-        "return presentation",
-    )
+    presentation_block = avatar_function_source(source, "_applyNekoIdleReturnPresentation")
     _assert_source_order(
         presentation_block,
         "tier changes clear cat1 rapid drag state before repaint",
@@ -3299,12 +3194,7 @@ def test_idle_thought_bubble_is_sound_triggered_with_fade():
         "audio.addEventListener('error'",
         "thought bubble helper",
     )
-    bubble_restart_block = _source_slice_between(
-        source,
-        "function _restartNekoIdleThoughtBubbleArt(button?: any, tier?: any)",
-        "function _showNekoIdleThoughtBubbleForSound(tier?: any, audio: any = null)",
-        "thought bubble restart helper",
-    )
+    bubble_restart_block = avatar_function_source(source, "_restartNekoIdleThoughtBubbleArt")
     _assert_source_contains(
         bubble_restart_block,
         "button.classList.remove(_NEKO_IDLE_THOUGHT_BUBBLE_ACTIVE_CLASS);",
@@ -3481,20 +3371,10 @@ def test_idle_thought_bubble_is_sound_triggered_with_fade():
         "button.__nekoIdleThoughtBubbleAudio = null;",
         "thought bubble pop helper",
     )
-    dispatch_pop_block = _source_slice_between(
-        source,
-        "function _dispatchNekoIdleThoughtBubblePop(button?: any, detail: any = {})",
-        "function _popNekoIdleThoughtBubble(button?: any, detail: any = {})",
-        "thought bubble pop dispatch helper",
-    )
+    dispatch_pop_block = avatar_function_source(source, "_dispatchNekoIdleThoughtBubblePop")
     assert "new CustomEvent('neko:thought-bubble-pop'" in dispatch_pop_block
     assert "source: detail.source || 'click'" in dispatch_pop_block
-    hide_bubble_block = _source_slice_between(
-        source,
-        "function _hideNekoIdleThoughtBubble(button?: any, token?: any)",
-        "function _restartNekoIdleThoughtBubbleArt(button?: any, tier?: any)",
-        "thought bubble hide helper",
-    )
+    hide_bubble_block = avatar_function_source(source, "_hideNekoIdleThoughtBubble")
     assert "_NEKO_IDLE_THOUGHT_BUBBLE_POPPING_CLASS" not in hide_bubble_block
     assert "_NEKO_IDLE_THOUGHT_BUBBLE_SLEEPING_CLASS" not in hide_bubble_block
 
@@ -3646,26 +3526,22 @@ def test_sleeping_cat_tiers_schedule_soft_random_sound_once_per_interval():
     assert "let _nekoIdleCatAudioEnabledMemory = true;" in source
     assert "_NEKO_IDLE_SLEEP_SOUND_INTERVAL_MS = 5 * 60 * 1000" in source
     assert "_NEKO_IDLE_SLEEP_SOUND_VOLUME = 0.06" in source
-    cat_audio_setting_block = _source_slice_between(
+    cat_audio_setting_block = avatar_function_source(
         source,
-        "function isNekoIdleCatAudioEnabled()",
-        "function _getActiveNekoIdleReturnTier()",
-        "cat audio setting block",
+        "isNekoIdleCatAudioEnabled",
+        "writeIdleCatAudioPreference",
+        "setNekoIdleCatAudioEnabled",
     )
     assert "_nekoIdleCatAudioEnabledMemory = enabled;" in cat_audio_setting_block
     assert "return _nekoIdleCatAudioEnabledMemory;" in cat_audio_setting_block
-    assert "_nekoIdleCatAudioEnabledMemory = next;" in cat_audio_setting_block
+    assert "writeIdleCatAudioPreference(next);" in cat_audio_setting_block
+    assert "_nekoIdleCatAudioEnabledMemory = enabled;" in avatar_function_source(source, "writeIdleCatAudioPreference")
     assert "function _playNekoIdleSound(state?: any, src?: any, volume?: any)" in source
     assert "if (!isNekoIdleCatAudioEnabled()) {" in source
     assert "_stopNekoIdleSoundAudio(state);" in source
     assert "_stopNekoIdleSleepSound();" in source
     assert "function _getActiveNekoIdleReturnTier()" in source
-    active_tier_block = _source_slice_between(
-        source,
-        "function _getActiveNekoIdleReturnTier()",
-        "function _stopNekoIdleCat1ActionSounds()",
-        "active return tier lookup block",
-    )
+    active_tier_block = avatar_function_source(source, "_getActiveNekoIdleReturnTier")
     assert "_forEachNekoIdleReturnButton((button?: any) => {" in active_tier_block
     assert "button.getAttribute('data-neko-idle-tier')" in active_tier_block
     assert "_readNekoAutoGoodbyeVisualTier()" in active_tier_block
@@ -4153,7 +4029,7 @@ def test_cat1_walk_to_minimized_chat_contract_is_present():
     assert "_isAnyNekoIdleCat1PlaygroundDropLifecycleActive()" in minimized_state_block
     assert "_isNekoIdleCat1PlaygroundPairMoveFeedback(detail)" in minimized_state_block
     assert "const pairMoveFeedback = _isNekoIdleCat1PlaygroundPairMoveFeedback(detail);" in minimized_state_block
-    react_chat_source = read_js_parts(PROJECT_ROOT / "static" / "app" / "app-react-chat-window")
+    react_chat_source = _normalize_contract_ts(read_js_parts(PROJECT_ROOT / "static" / "app" / "app-react-chat-window"))
     assert "async function applyElectronCat1PairMoveBounds(bounds, options)" in react_chat_source
     assert "function scheduleElectronCat1PairMoveBounds(bounds, options)" in react_chat_source
     assert "if (isElectronLinuxRuntime() && !force) return;" in react_chat_source
@@ -4808,7 +4684,6 @@ def test_cat1_minimized_ball_inside_cat_finishes_without_side_retarget_jitter():
 
 def test_return_button_idle_tier_assets_are_version_tracked():
     for path in (COMMON_UI_HUD_PATH,
-                 APP_REACT_CHAT_WINDOW_PATH,
                  CAT1_ASSET_PATH, CAT1_CLICK_ASSET_PATH,
                  CAT2_ASSET_PATH, CAT2_CLICK_ASSET_PATH,
                  CAT3_ASSET_PATH, CAT3_CLICK_ASSET_PATH,
@@ -4834,7 +4709,12 @@ def test_return_button_idle_tier_assets_are_version_tracked():
             assert path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
             assert path.is_file()
 
-    # app-interpage and app-ui migrated to app-shell TS bundles tracked by _APP_SHELL_ASSET_VERSION_PATHS.
+    # All migrated domains use versioned app-shell assets even before a local build.
+    assert not APP_REACT_CHAT_WINDOW_PATH.exists()
+    assert all(
+        bundle_path in pages_router._REACT_CHAT_ASSET_VERSION_PATHS
+        for bundle_path in pages_router._APP_SHELL_ASSET_VERSION_PATHS
+    )
     assert not tuple(APP_INTERPAGE_PATH.glob("*.js"))
     assert not tuple(APP_UI_PATH.glob("*.js"))
     assert pages_router._APP_SHELL_ASSET_VERSION_PATHS

@@ -14,6 +14,7 @@ import os
 import struct
 from dataclasses import replace
 from websockets import exceptions as web_exceptions
+from config.ws_events import WsEventType
 from main_logic.voice_input.activation import ActivationDecision, ActivationState, AudioFrame, OutputCommit
 from main_logic.voice_turn.contracts import AsrStatusEvent, AsrSubmitStatus
 from main_logic.voice_turn.audio_input import ProcessedVoiceFrame
@@ -133,7 +134,7 @@ async def _send_voice_control_status(
         delivered_planes.add("voice_owner_settled")
         return "display_delivered" in delivered_planes, True
     delivered_socket = await send_to_voice_owner(
-        {"type": "status", "message": message}
+        WsEventType.STATUS.frame(message=message)
     )
     if delivered_socket is voice_owner_socket:
         delivered_planes.add("voice_owner_settled")
@@ -1112,6 +1113,11 @@ async def _route_microphone_audio(
             generation, decision.state, decision.reason,
         )
         self._voice_session_activation_status_revision += 1
+        # DSP loss invalidated the runtime above. Bind retirement to the new
+        # generation and the exact still-attached connection.
+        from .live_activation import schedule_live_standby
+
+        schedule_live_standby(self, getattr(self, "session", None))
         _asr_facade.AsrRuntimeMixin._schedule_core_asr_cleanup(
             self,
             self._send_voice_session_activation_status(
@@ -1160,7 +1166,9 @@ async def _route_microphone_audio(
                     ),
                 )
             except Exception:
-                self._voice_session_activation_degraded = True
+                from .asr_activation import detach_failed_activation
+
+                detach_failed_activation(self)
                 _asr_facade.logger.warning(
                     "[%s] voice-session activation runtime creation failed",
                     self.lanlan_name,
@@ -1264,6 +1272,17 @@ async def _route_microphone_audio_unfiltered(
     route_mode = self._asr_route_mode
     if not self._voice_input_accepts_pcm():
         return OutputCommit.NOT_SENT
+    session_ref = getattr(self, "session", None)
+    # The gate can reopen during a handoff before the promoted socket
+    # actually parks. Its first authorized PCM must still flush deferred cues.
+    if (
+        getattr(session_ref, "waiting_for_voice_activation", False) is True
+        or getattr(session_ref, "pending_passive_wake", False) is True
+    ):
+        from .live_activation import resume_live
+
+        if not await resume_live(self, session_ref, ingress_token):
+            return OutputCommit.NOT_SENT
     if route_mode == "native":
         if getattr(self, "session_closed_by_server", False):
             return OutputCommit.NOT_SENT

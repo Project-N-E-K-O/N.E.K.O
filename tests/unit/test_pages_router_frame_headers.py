@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 
+from tests.static_app_parts import resolve_migrated_part_path
 from main_routers import pages_router
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,7 +52,7 @@ def test_chat_host_pages_emit_sameorigin_frame_headers(
 
 def test_app_chat_adapter_preserves_plugin_power_detail_ref() -> None:
     """Hosted chat adapter must allow `{page: 'plugin', plugin}` through normalizePowerDetailRef."""
-    src = (ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
+    src = resolve_migrated_part_path(ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
     assert "raw.page === 'plugin'" in src
     assert "SAFE_POWER_PLUGIN_ID_RE" in src
     assert "if (page === 'plugin' && !out.plugin) return null;" in src

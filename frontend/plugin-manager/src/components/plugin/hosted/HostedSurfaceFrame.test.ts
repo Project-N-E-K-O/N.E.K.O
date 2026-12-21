@@ -75,12 +75,6 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   }),
 }))
 
-vi.mock('@element-plus/icons-vue', () => ({
-  Document: defineComponent(() => () => h('span')),
-  Loading: defineComponent(() => () => h('span')),
-  WarningFilled: defineComponent(() => () => h('span')),
-}))
-
 type MountedFrame = {
   container: HTMLDivElement
   errors: ReturnType<typeof vi.fn>
@@ -466,6 +460,24 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
 
     expect(apiMocks.getPluginHostedSurfaceSource).toHaveBeenCalledTimes(loads)
     expect(document.querySelector('[data-testid="surface-locale-pending"]')).not.toBeNull()
+  })
+
+  it("shows a panel error in the panel's language and logs its stable message", async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
+    apiMocks.getPluginHostedSurfaceContext.mockResolvedValue({ state: {} })
+    const frame = await mountFrame(makeHostedSurface())
+    const report = async (payload: object) => {
+      frame.dispatchRequest({ type: 'neko-hosted-surface-error', payload: { fatal: false, ...payload } })
+      await nextTick()
+      return frame.container.querySelector('.hosted-surface-frame__runtime-alert')?.getAttribute('description')
+    }
+
+    expect(await report({ message: 'request timed out', displayMessage: '请求超时' })).toBe('请求超时')
+    expect(log).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ message: 'request timed out' }))
+    expect(frame.errors).toHaveBeenLastCalledWith('request timed out')
+    expect(await report({ message: 'boom' })).toBe('boom')
+    log.mockRestore()
   })
 
   it('preserves native modal dialogs for static surfaces and sandboxes hosted srcdoc without allow-same-origin', async () => {
@@ -2326,9 +2338,18 @@ describe('HostedSurfaceFrame open-path scope and action confirmation', () => {
     expect(nekoOpenPath).toHaveBeenCalledWith({ path: `${dataRoot}/x.txt` })
   })
 
-  it('keeps the hosted-tsx panel sandbox without allow-modals', async () => {
+  it('lets a hosted-tsx panel submit forms, to its own handlers only, and nothing more', async () => {
     apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
     const frame = await mountFrame(makeHostedSurface())
+    expect(frame.iframe()?.getAttribute('sandbox')).toBe('allow-scripts allow-forms')
+    expect(frame.iframe()?.getAttribute('srcdoc')).toContain(
+      `<meta http-equiv="Content-Security-Policy" content="form-action 'none'" />`,
+    )
+  })
+
+  it('keeps forms off for a markdown page, which has no handlers to run', async () => {
+    apiMocks.getPluginHostedSurfaceSource.mockResolvedValue({ source: '# Guide' })
+    const frame = await mountFrame({ ...makeHostedSurface(), mode: 'markdown' })
     expect(frame.iframe()?.getAttribute('sandbox')).toBe('allow-scripts')
   })
 

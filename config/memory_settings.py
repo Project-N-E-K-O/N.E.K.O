@@ -1594,10 +1594,20 @@ STAR_MAP_LABEL_REFRESH_DAYS = 7
 """ArchiveSweep 后台低频刷新星云主题缓存的最小天数间隔。"""
 STAR_MAP_LABEL_INPUT_MAX_TOKENS = 2000
 """星云主题批量命名 LLM 输入上下文总 token 上限。"""
-STAR_MAP_LABEL_MAX_TOKENS = 400
-"""星云主题批量命名 LLM 输出的 max_completion_tokens 上限。"""
+STAR_MAP_LABEL_MAX_TOKENS = 800
+"""星云主题批量命名 LLM 输出的 max_completion_tokens 上限（最多 12 组，每组一个主题名加一个图案名）。"""
 STAR_MAP_LABEL_TIMEOUT_SECONDS = 45
 """星云主题批量命名 LLM 单次请求超时（秒）。"""
+STAR_MAP_MOTIF_IDS = (
+    "daimao", "cat-bell", "fish-cookie", "yarn-ball", "sleepy-cat",
+    "cat-teacup", "cat-alarm", "orbit-bridge", "ears-hoops", "heart-wings",
+    "crystal-wand", "cloud-moon", "crescent-lantern", "sakura-blossom", "ribbon",
+    "envelope-heart", "paper-plane", "four-leaf-clover", "strawberry-cake", "sunny-umbrella",
+    "music-note", "retro-gamepad", "cat-headphones", "pocket-camera", "star-loupe",
+    "magic-potion", "paw", "open-grimoire", "hairpin", "tail-star",
+    "work-badge", "family-together", "workout-sneaker", "cooking-pot",
+)
+"""命名时可给星云挑的图案名，与前端贴纸登记表 frontend/shared/plugin-motifs/pluginCardMotifs.ts 一致。"""
 
 # ---- Memory: Browser Phase 3 (Snapshots & Manual Deep Conflict Check) ----
 MEMORY_BROWSER_SNAPSHOT_MAX_KEEP = 10

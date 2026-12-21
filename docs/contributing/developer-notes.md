@@ -28,10 +28,6 @@ A user-visible i18n change updates every file in `static/locales/`. Plugin-manag
 
 Raw conversation or other privacy-sensitive user text may use `print` only; do not send it through project `logger` calls. System events may use the configured logger when they contain no raw private content.
 
-### Prompt watermark
-
-Translations or rearrangements of system prompts must preserve `======以上为`.
-
 ### Structural symmetry
 
 Provider/backend/feature implementations remain structurally paired. Review peer providers whenever one path is split, renamed, configured, or packaged.

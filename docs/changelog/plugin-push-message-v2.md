@@ -1,187 +1,51 @@
-# Plugin SDK: `push_message` v2 (orthogonal axes + parts)
+# `push_message`: from v1 to v2
 
-**Current-source status (verified 2026-07-16)**: v2 is the canonical schema. Legacy fields are still translated and emit deprecation warnings. This page does not guarantee which future release will remove them.
+This page is for authors of older plugins. It maps every old parameter of `push_message()` to the current form. How `push_message()` works today is described in [Message delivery](/plugins/push-message).
 
-## Summary
+The old parameters still work. `neko-plugin check` lists every call that uses one. At run time they also cause a `DeprecationWarning`, which Python hides by default. The old parameters will be removed in a later release.
 
-`ctx.push_message` now uses two orthogonal axes plus an OpenAI-style `parts`
-list, replacing the conflated `message_type` + `delivery` + `content` /
-`binary_data` / `binary_url` legacy shape.
+## Before and after
 
 ```python
-ctx.push_message(
-    visibility=[],                  # ["chat"] / ["hud"] / both / [] (default)
-    ai_behavior="respond",          # respond / read / blind
-    parts=[
-        {"type": "text",  "text": "..."},
-        {"type": "image", "data": img_bytes, "mime": "image/png"},
-        {"type": "image", "url":  "https://..."},
-        {"type": "audio", "data": ..., "mime": "audio/mpeg"},
-        {"type": "video", "url": "..."},
-        {"type": "ui_action", "action": "media_play_url", "url": "..."},
-        {"type": "ui_action", "action": "media_allowlist_add", "domains": [...]},
-    ],
-    source="my_plugin",
-    target_lanlan="灵",
-    metadata={...},
-    priority=0,
+# Old
+self.push_message(
+    message_type="proactive_notification",
+    description="Download",
+    content="The download is finished.",
+    delivery="passive",
+)
+
+# New
+self.push_message(
+    ai_behavior="read",
+    parts=[{"type": "text", "text": "The download is finished."}],
+    metadata={"description": "Download"},
 )
 ```
 
-* **`visibility`** = where the user sees the plugin's parts rendered
-  *verbatim* (independent of AI). `[]` means "user does not see the
-  parts directly; if AI replies, only the AI's bubble is visible".
-* **`ai_behavior`** = how the LLM treats the parts (`respond` triggers a
-  turn now, `read` ingests context for natural mention later, `blind`
-  bypasses the LLM entirely).
-* **`parts`** = ordered content list. `data: bytes` is base64-encoded by
-  the SDK adapter for the wire.
-
-Schema source-of-truth:
-`plugin/sdk/shared/core/push_message_schema.py`.
-
-## Why
-
-The previous `push_message` had three problems we kept hitting:
-
-1. **`message_type` overloaded routing + content shape** — every new use
-   case (`proactive_notification`, `music_play_url`, `music_allowlist_add`,
-   the proposed `media_inject`, …) needed a new enum value and a new
-   `if msg_type == ...` branch in `proactive_bridge.py`. Two distinct
-   axes (where it goes vs. what it carries) collapsed onto a single
-   discriminator.
-2. **`delivery` (`proactive` / `passive` / `silent`) implicitly bundled
-   "AI engagement" with "user visibility"** — `silent` meant "no LLM AND
-   HUD-only", which left no slot for "feed AI context but don't trigger
-   a turn" (game agent screenshot streaming) or "render plugin's verbatim
-   chat bubble without AI noticing" (music card today).
-3. **`content` / `binary_data` / `binary_url` were one-of-three** — no
-   way to send `text + image` together. Plugins that wanted a system
-   prompt with an attached screenshot needed two separate
-   `push_message` calls and hoped the order survived.
-
-The new schema solves these by:
-
-* dropping `message_type` entirely (use `parts[*].type` for content
-  shape; use `visibility` + `ai_behavior` for routing);
-* splitting `delivery` into two **truly orthogonal** axes — `visibility`
-  and `ai_behavior` — that capture all 12 combinations the old single
-  `delivery` enum couldn't express;
-* using `parts: list[dict]` so a single push can carry text + media in
-  any order.
-
-## Migration cheat sheet
+## Old to new
 
 | Old | New |
 |---|---|
-| `message_type="proactive_notification"` (default) | drop the field; defaults are `visibility=[], ai_behavior="respond"` |
-| `delivery="proactive"` / `reply=True` | default — drop |
+| `message_type="proactive_notification"` | Remove it |
+| `content="X"` | `parts=[{"type": "text", "text": "X"}]` |
+| `delivery="proactive"`, `reply=True` | Remove it. This is the default |
 | `delivery="passive"` | `ai_behavior="read"` |
-| `delivery="silent"` / `reply=False` | `visibility=["hud"], ai_behavior="blind"` |
-| `content="X"` | `parts=[{"type":"text","text":"X"}]` |
-| `binary_data=bytes, mime=...` | choose `type="image" \| "audio" \| "video"` from the MIME and use `parts=[{"type":...,"data":bytes,"mime":...}]` (`video` is accepted by the schema but currently warn-dropped by `main_server`) |
-| `binary_url=URL, mime=...` | choose `type="image" \| "audio" \| "video"` from the MIME and use `parts=[{"type":...,"url":URL,"mime":...}]` (same current `video` limitation) |
-| `message_type="music_play_url"` | `parts=[{"type":"ui_action","action":"media_play_url","url":..., "media_type":"audio"}]`, `visibility=["chat"]`, `ai_behavior="blind"` |
-| `message_type="music_allowlist_add"` | `parts=[{"type":"ui_action","action":"media_allowlist_add","domains":[...]}]`, `ai_behavior="blind"` |
-| `register_music_domains(domains)` SDK helper | **deleted** — push directly via `ui_action: media_allowlist_add` (see above) |
-| `description="X"` | `metadata={"description": "X"}` |
-| `unsafe=True` | drop |
-| `fast_mode=True` | drop; v2 uses the standard host delivery path (benchmark high-volume producers because the legacy batching/backpressure optimization is not preserved) |
+| `delivery="silent"`, `reply=False` | `visibility=["chat"], ai_behavior="blind"` if the user should see the text for good. `visibility=["hud"], ai_behavior="blind"` shows it as one line in the task HUD for a few seconds, which the old form does not: its text only reaches the status line of the NekoPower panel |
+| `binary_data=data, mime="image/png"` | `parts=[{"type": "image", "data": data, "mime": "image/png"}]` |
+| `binary_url="https://..."` with an image | Download the image, then use `data` as above, or `await self.ctx.images.upload(data)` for a large one. Website addresses are ignored |
+| `binary_data` or `binary_url` with audio or video | No replacement as a part: `audio` and `video` parts are accepted but never delivered. Play audio with the action `media_play_url` |
+| `message_type="music_play_url"` | `parts=[{"type": "ui_action", "action": "media_play_url", "url": "...", "name": "...", "artist": "..."}], ai_behavior="blind"`. These values were keys of `metadata` before |
+| `message_type="music_allowlist_add"` | `parts=[{"type": "ui_action", "action": "media_allowlist_add", "domains": [...], "http_urls": [...]}], ai_behavior="blind"`. These values were keys of `metadata` before |
+| `self.register_music_domains(...)` | Removed, calling it fails. Use `media_allowlist_add` as above |
+| `description="X"` | Remove it, or keep it as `metadata={"description": "X"}`. It is only a label in logs and message records |
+| `unsafe=True` | Remove it |
+| `fast_mode=True` | Remove it. Messages are then sent one by one. If your plugin sends very many, use [`coalesce_key`](/plugins/push-message#keep-waiting-pushes-fresh) |
 
-## Backward compatibility
+If one call mixes old and new parameters, the new ones win: `visibility` or `ai_behavior` hides `delivery` and `reply`, and `parts` hides `content`, `binary_data` and `binary_url`.
 
-All legacy parameters (`message_type`, `description`, `content`,
-`binary_data`, `binary_url`, `mime`, `delivery`, `reply`, `unsafe`,
-`fast_mode`) still
-work and are translated client-side by
-`translate_push_message`.
-Each active legacy parameter emits a `DeprecationWarning` on every call,
-citing this version target. `None` values and inactive boolean flags
-(`unsafe=False`, `fast_mode=False`) do not warn.
+## Things to check after the change
 
-The wire payload populates **both** v2 (`schema`, `visibility`,
-`ai_behavior`, `parts`) and synthesised legacy fields (`message_type`,
-`content`, `binary_data`, `binary_url`, `mime`, `description`, `unsafe`,
-`delivery`, `reply`) so that downstream readers that have not migrated yet (notably
-`plugin/server/application/messages/query_service.py`)
-keep working through the deprecation window.
-
-`SdkContext.register_music_domains()` is **removed outright** — no
-in-tree consumers were using it. Plugins that called it must migrate
-to the `ui_action: media_allowlist_add` part shape.
-
-## Wire serialisation: legacy `binary_data` is raw `bytes`
-
-The synthesised legacy `binary_data` field on the wire payload carries the
-image as **raw `bytes`** (the canonical, already-encoded copy rides in
-`parts[].binary_base64`). The message_plane PUB publisher serialises every
-event with `json.dumps`, and plain `json.dumps` raises `TypeError` on
-`bytes`. That failure was swallowed by a bare `except: pass` in
-`plugin/message_plane/pub_server.py`, so **every image-bearing
-`push_message` — from any plugin, not just one — was silently dropped before
-it reached `main_server`.** Symptom: the plugin UI shows the message
-`queued`, but the cat never reacts and nothing is logged.
-
-Fixed in `pub_server.py` by passing a `json.dumps(..., default=...)` hook
-that base64-encodes `bytes` (and stringifies any other non-JSON value, so a
-single unexpected field can never drop the whole message); the swallowing
-`except: pass` now logs at `debug`. Subscribers are unaffected — they read
-the image from `parts[].binary_base64`, never from `binary_data`.
-
-This is shared infrastructure: any plugin sending an image part depends on
-it. The whole class of bug can be removed only after the legacy
-`binary_data` wire field is no longer emitted; that cleanup has not happened
-in the source verified above.
-
-## Immediate local submission result
-
-`push_message` returns a `PushMessageResult`. Its `submitted` discriminator
-reports only whether the SDK's authoritative local submission path accepted
-responsibility for the payload. It is not an acknowledgement that the host
-consumed the message, a model generated a response, or playback completed.
-
-Rejected results also include `ok=False` for compatibility with legacy callers;
-new integrations should use `submitted` as the authoritative discriminator.
-
-Synchronous rejection uses one of four stable reasons: `backpressure`,
-`transport_error`, `transport_unavailable`, or `payload_too_large`. The first
-three describe the transport at that moment, so resending later can succeed.
-`payload_too_large` is measured locally before sending, against
-`MESSAGE_PLANE_PAYLOAD_MAX_BYTES`; an identical retry always fails, so the push
-has to get smaller (for images, use `ctx.images.upload()`). The result deliberately omits
-internal transport names, message content, and raw exception text. Existing
-callers that ignore the return value keep their previous fire-and-forget
-behaviour; stateful callers may retain local state and apply their own retry and
-deduplication policy.
-
-## Recorded cleanup target (not a release guarantee)
-
-The current source still carries TODO/deprecation text that names v0.9 as a
-target. Treat that label as migration metadata, not as proof that a released
-v0.9 has removed the compatibility layer. The pending cleanup consists of:
-
-* Removing all legacy `push_message` parameters listed above.
-* Removing the legacy fields synthesised on the wire payload (`message_type`,
-  `content`, `binary_data`, `binary_url`, `mime`, `description`, `unsafe`,
-  `delivery`, `reply`).
-* Removing `description` everywhere it currently lingers — it has no semantic
-  consumer in v2, only surfaces as a human label in legacy log lines and
-  the `query_service` response.  Marked with `TODO(v0.9)` in
-  `plugin/core/context.py` and
-  `plugin/server/application/messages/query_service.py` so the cleanup PR
-  can grep for the marker; plugin call sites are found by the static v1 checker.
-* Removing the legacy event-bus event shape (`proactive_message` event type
-  itself stays, but its `media_parts` / `visibility` / `ai_behavior`
-  fields become the only schema; `delivery_mode` becomes derived).
-
-## Current implementation map
-
-* `plugin/sdk/shared/core/push_message_schema.py`
-* `plugin/sdk/shared/core/context.py`, `types.py`
-* `plugin/sdk/plugin/base.py` (deleted `register_music_domains`)
-* `plugin/_types/protocols.py`, `_types/models.py`
-* `plugin/core/context.py`
-* `plugin/server/messaging/proactive_bridge.py`
-* `app/main_server/character_runtime.py` (image `media_parts` → `session.stream_image`; audio/video warn-drop pending a transport)
-* `plugin/plugins/{bilibili_danmaku,memo_reminder,sts2_autoplay}/__init__.py` (migrated senders)
-* `docs/plugins/push-message.md` (and its zh-CN / ja mirrors)
+- `visibility` and `ai_behavior` are two separate settings. The old `delivery="silent"` did two things at once: it hid the message from her and wrote it into the status line of the NekoPower panel, where it is easy to miss. With `visibility=["hud"]` it also pops up in the task HUD, see [The two axes](/plugins/push-message#the-two-axes).
+- One push can now carry text and images together. Merge calls that only belonged together.
+- `push_message()` returns a dict. Look at `submitted` if you must know whether the push was sent. See [Submission result](/plugins/push-message#submission-result).

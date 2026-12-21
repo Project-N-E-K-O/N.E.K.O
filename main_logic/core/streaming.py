@@ -22,11 +22,13 @@ Method-only mixin: every instance attribute is assigned in
 import asyncio
 import json
 import time
-from .session_records import INPUT_DISPATCH_DEFERRED
+from .session_records import INPUT_DISPATCH_DEFERRED, SessionIdentity
 from websockets import exceptions as web_exceptions
+from config.ws_events import WsEventType
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.turn_context import retract_notices_on_record, with_task_note
 from main_logic.music_context import bind_listening_packet, reset_listening_packet
 from main_logic.session_state import (
     ProactivePhase,
@@ -350,7 +352,8 @@ class StreamingMixin:
         try:
             if ws.client_state != ws.client_state.CONNECTED:
                 return
-            payload: dict = {"type": status_type, "reason": reason}
+            event = status_type if isinstance(status_type, WsEventType) else WsEventType(status_type)
+            payload = event.frame(reason=reason)
             if request_id:
                 payload["request_id"] = request_id
             if queued_count > 0:
@@ -407,7 +410,7 @@ class StreamingMixin:
                 "code": "MEMORY_SERVER_COOLDOWN",
                 "details": {"wait_time": time_left}
             })))
-            turn_end_msg = {'type': 'system', 'data': 'turn end'}
+            turn_end_msg = WsEventType.SYSTEM.frame(data='turn end')
             self._note_turn_toolkit_state(turn_end_msg)
             if self._close_turn_tool_state():
                 turn_end_msg['acted_through_tools'] = True
@@ -430,7 +433,7 @@ class StreamingMixin:
         """
         try:
             await self._get_dialogue_output().send_turn_end(
-                turn_end_msg, desktop_payload={'type': 'system', 'data': 'turn end'},
+                turn_end_msg, desktop_payload=WsEventType.SYSTEM.frame(data='turn end'),
             )
         except Exception as exc:
             logger.error("Cooldown turn-end delivery failed (exc_type=%s)", type(exc).__name__)
@@ -1015,6 +1018,7 @@ class StreamingMixin:
                 return
         
         defer_pending_flush = False
+        stream_owner = SessionIdentity.capture(self) if input_type in _TEXT_SESSION_INPUT_TYPES else None
         try:
             validated_one_shot_image_b64 = None
             is_sticker_msg = self._is_sticker_stream_message(message)
@@ -1027,7 +1031,7 @@ class StreamingMixin:
                 # Stickers must never tear down an active live voice session.
                 logger.debug("[%s] Sticker skipped while realtime voice session is active", self.lanlan_name)
                 await self._send_sticker_status_ack(
-                    "sticker_deferred",
+                    WsEventType.STICKER_DEFERRED,
                     reason="voice_session_active",
                     request_id=message.get("request_id"),
                 )
@@ -1103,7 +1107,7 @@ class StreamingMixin:
                                 queued_count,
                             )
                             await self._send_sticker_status_ack(
-                                "sticker_queued",
+                                WsEventType.STICKER_QUEUED,
                                 reason="assistant_speaking",
                                 request_id=message.get("request_id"),
                                 queued_count=queued_count,
@@ -1140,7 +1144,7 @@ class StreamingMixin:
                                     queued_count,
                                 )
                                 await self._send_sticker_status_ack(
-                                    "sticker_queued",
+                                    WsEventType.STICKER_QUEUED,
                                     reason="assistant_speaking",
                                     request_id=message.get("request_id"),
                                     queued_count=queued_count,
@@ -1359,7 +1363,7 @@ class StreamingMixin:
                             queued_count,
                         )
                         await self._send_sticker_status_ack(
-                            "sticker_queued",
+                            WsEventType.STICKER_QUEUED,
                             reason="assistant_speaking",
                             request_id=message.get("request_id"),
                             queued_count=queued_count,
@@ -1417,7 +1421,7 @@ class StreamingMixin:
                     # callbacks. LLM treats them as additional context accompanying the user's current utterance,
                     # naturally mentioning them in the same answer instead of starting an independent
                     # turn (issue #1033). Drained strings already include
-                    # ``======[系统通知] 来自xxx的xxx======`` watermark, letting the LLM
+                    # ``======[系统通知] 来自xxx的xxx======`` frame, letting the LLM
                     # distinguish system notices from original user text.
                     #
                     # Symmetric with voice mode: ``prime_context(skipped=False)`` on
@@ -1721,8 +1725,19 @@ class StreamingMixin:
                                 and self.current_speech_id == new_user_sid
                             ):
                                 expression.attach(stream_text_kwargs, role_reader)
+                            if not is_sticker_msg and is_chat_input_source(message_source):
+                                # Last, for the session that really takes this turn.
+                                _noted_context = with_task_note(
+                                    self, stream_text_kwargs.get("turn_context"), self.session,
+                                    record_data, speech_id=new_user_sid,
+                                )
+                                if _noted_context is not None:
+                                    stream_text_kwargs["turn_context"] = _noted_context
+                            if retract_notices_on_record(self.session, self.pending_agent_callbacks):
+                                self._purge_undeliverable_callbacks()
                             # No await before the following call: this captures the actual client receiving this turn.
                             reply_turn.session = self.session
+                            stream_owner = SessionIdentity.capture(self, reply_turn.session)
                             if is_chat_input_source(message_source):
                                 from main_logic.reply_tail import reply_tail_registry
 
@@ -1961,12 +1976,17 @@ class StreamingMixin:
                     return
 
         except web_exceptions.ConnectionClosedError as e:
+            # A retired client may surface its close after the replacement has
+            # already taken over, including while sending the diagnostic.
+            if stream_owner is None or not stream_owner.is_current(self):
+                return
             logger.error(f"💥 Stream: Error sending data to session: {e}")
             if '1011' in str(e):
                 await self.send_status(json.dumps({"code": "ERROR_1011_MIC_CHECK"}))
-            if '1007' in str(e):
+            if '1007' in str(e) and stream_owner.is_current(self):
                 await self.send_status(json.dumps({"code": "ERROR_1007_ARREARS"}))
-            await self.disconnected_by_server()
+            if stream_owner.is_current(self):
+                await self.disconnected_by_server(expected_session=stream_owner.session)
             return
         except Exception as e:
             error_message = f"Stream: Error sending data to session: {e}"

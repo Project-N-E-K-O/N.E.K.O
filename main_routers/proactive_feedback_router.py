@@ -7,7 +7,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError

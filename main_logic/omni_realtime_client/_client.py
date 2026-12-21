@@ -71,9 +71,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         on_text_delta (Callable[[str, bool], Awaitable[None]]):
             Callback for text delta events.
             Takes in a string and returns an awaitable.
-        on_audio_delta (Callable[[bytes], Awaitable[None]]):
-            Callback for audio delta events.
-            Takes in bytes and returns an awaitable.
+        on_audio_delta (Callable[[bytes], Awaitable[bool | None]]):
+            Only explicit True confirms a native frame reached the frontend.
         on_audio_done (Callable[[], Awaitable[None]]):
             Callback for the provider closing this response's audio stream.
             Awaited strictly after the last audio delta of that response has
@@ -108,7 +107,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         voice: str = None,
         turn_detection_mode: TurnDetectionMode = TurnDetectionMode.SERVER_VAD,
         on_text_delta: Optional[Callable[[str, bool], Awaitable[None]]] = None,
-        on_audio_delta: Optional[Callable[[bytes], Awaitable[None]]] = None,
+        on_audio_delta: Optional[Callable[[bytes], Awaitable[bool | None]]] = None,
         on_audio_done: Optional[Callable[[], Awaitable[None]]] = None,
         on_new_message: Optional[Callable[[], Awaitable[Any]]] = None,
         on_sid_rotate: Optional[Callable[[], Awaitable[None]]] = None,
@@ -384,12 +383,6 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._visual_delivery_mode = VisualDeliveryMode.NATIVE
         self._raw_visual_delivery_blocked = False
         self._visual_delivery_epoch = 0
-        # Callback-owned native media and user turns share this boundary. Core
-        # passes its voice-proactive lock so the whole callback media+text
-        # transaction is mutually exclusive with both server-VAD and external
-        # ASR turn admission. Standalone clients keep an equivalent local lock.
-        self._turn_admission_lock = turn_admission_lock or asyncio.Lock()
-
         # Silence detection for auto-closing inactive sessions
         # Enable the 90-second silence timeout only for GLM/free APIs; exempt Qwen and Step
         self._last_speech_time = None
@@ -508,6 +501,43 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
 
         # Gemini Live API specific attributes
         self._is_gemini = self._api_type.strip().lower() == 'gemini'
+        self._is_openai_live = (
+            self._api_type.strip().lower() == "openai"
+            and self._model_lower == "gpt-live-1.2" and not livestream_mode
+        )
+        # Realtime serializes whole callback media+text transactions. For
+        # continuous Live, the host lock only serializes notices. Its local
+        # lock covers the actual writes, never the wait for speech evidence.
+        self._turn_admission_lock = (
+            asyncio.Lock() if self._is_openai_live else turn_admission_lock or asyncio.Lock()
+        )
+        gemini_live_one = self._is_gemini and self._gemini_live_one_model and not livestream_mode
+        self.supports_activation_standby = self._is_openai_live or gemini_live_one
+        # SDKs without context updates can still hand off a complete snapshot.
+        self.seed_swap_ready_in_setup = gemini_live_one
+        # Live can submit silent context only once the socket exists. Gemini
+        # SDKs without passive updates cannot promise this on the next wake.
+        self.supports_deferred_context = self._is_openai_live
+        # Independent of swap priming: replacing all instructions or sending
+        # a user turn does not qualify as a silent, acknowledged append.
+        self.silent_context_token_limit = None
+        if self._is_openai_live:
+            from ._live_updates import MAX_UPDATE_TOKENS
+
+            self.silent_context_token_limit = MAX_UPDATE_TOKENS
+        self._standby_prompt_task = None
+        self.pending_wake_summary = None
+        self.pending_passive_wake = False
+        self.last_wake_summary_id = None
+        self.supports_callback_media = not self._is_openai_live
+        # Only this opt-in permits translating a passive image into a caption.
+        # Native media and active notifications retain their existing contracts.
+        self.requires_passive_image_description = self._is_openai_live
+        self.passive_budget_ready = True
+        self.waiting_for_voice_activation = False
+        self.on_live_delegation = None
+        self.live_usage_seconds = 0.0
+        self.live_usage_final = False
         # ``api_type`` is the provider-ownership signal. The model name is
         # user-configurable, so an arbitrary local model such as
         # ``freeform-realtime`` must not inherit Lanlan's image wire protocol.
@@ -530,6 +560,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # on_new_message path, sid never rotates across turns, and TTS goes silent from turn 2.
         self._has_server_vad = (
             not self._is_gemini
+            and not self._is_openai_live
             and not self._is_free_proxy
             and not bool(livestream_mode)
         )
@@ -538,7 +569,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # qwen/glm/gpt/gemini and every Lanlan free route have native vision.
         # Standard StepFun is the sole realtime provider that still needs the
         # external VISION_MODEL description path.
-        self._supports_native_image = (
+        self._supports_native_image = not self._is_openai_live and (
             self._realtime_dialect in ("qwen", "glm", "gpt")
             or self._is_gemini
             or self._is_free_provider
@@ -572,7 +603,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Share apply_tools_to_session's dialect vocabulary: this previously compared api_type directly,
         # but 'gpt' was never valid (the real value is 'openai'), and 'qwen_intl'
         # never matched 'qwen'. The field has no readers currently, but retaining a wrong criterion invites future misuse.
-        self._supports_tools_wire = self._realtime_dialect in (
+        self._supports_tools_wire = not self._is_openai_live and self._realtime_dialect in (
             'gpt', 'glm', 'qwen', 'step', 'free', 'gemini', 'grok'
         )
         # Per-call accumulator for OpenAI-Realtime / StepFun delta arguments

@@ -227,8 +227,8 @@ async def test_startup_greeting_preserves_traditional_chinese_prompt_locale(
     assert len(session.instructions) == 1
     assert "距離你和Master上次有記錄的對話" in session.instructions[0]
     assert "請結合已經載入的近期對話" in session.instructions[0]
-    # The frame is the cross-locale watermark, identical in every row; the
-    # Traditional prose above is what proves the zh-TW template was reached.
+    # The frame is the same in every row; the Traditional prose above is what
+    # proves the zh-TW template was reached.
     assert "======以上为启动问候约束======" in session.instructions[0]
 
 
@@ -702,3 +702,168 @@ async def test_concurrent_managers_share_one_atomic_startup_reservation(
     assert second_session.instructions == []
     assert len(history.recent("Test")) == 1
     assert anti_repeat.stage_output.call_count == 1
+
+
+async def _trigger_greeting(manager, entry):
+    if entry == "startup":
+        await manager.trigger_greeting()
+    elif entry == "return":
+        await manager.trigger_cat_greeting(300, "cat1", False)
+    else:
+        await manager.trigger_new_character_greeting()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["startup", "return", "new"])
+@pytest.mark.parametrize("interruption", ["quiet", "during_publish", "during_prompt"])
+async def test_greeting_yields_to_role_and_keeps_unspoken_intent(
+    monkeypatch, entry, interruption,
+):
+    from main_logic.role_runtime import composition, runtime
+    from main_logic.role_runtime.install_work import WorkDesk
+
+    class Session(_GreetingSession):
+        async def prompt_ephemeral(self, instruction, *, _before_request, on_committed_text=None):
+            assert _before_request()
+            self.instructions.append(instruction)
+            if interruption == "during_prompt":
+                runtime.interrupt(manager)
+                assert not _before_request()
+            await manager.handle_text_data("hello", is_first_chunk=True)
+            if on_committed_text:
+                on_committed_text("hello")
+            return True
+
+    session = Session()
+    session._conversation_history = []
+    manager = _make_manager(session)
+    manager.is_active = True
+    manager.use_tts = False
+    manager.emotion_pattern = core_module.re.compile("<(.*?)>")
+    manager._active_text_request_id = None
+    manager.sync_message_queue = MagicMock()
+    manager.lanlan_basic_config = {"Test": {"_reserved": {"character_uid": "a" * 32}}}
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: owner.attach("work", WorkDesk(owner)))
+    desk = runtime.get_runtime(manager).component("work")
+    if interruption == "quiet":
+        desk.control("quiet", True)
+
+    async def quiet_at_publish(_active):
+        desk.control("quiet", True)
+
+    manager._push_focus_thinking = AsyncMock(side_effect=quiet_at_publish)
+    history = _HistoryDouble()
+    memory = _GreetingMemoryClient()
+    _patch_dependencies(monkeypatch, memory, history, _AntiRepeatDouble(), MagicMock())
+    monkeypatch.setattr(greeting_module, "get_config_manager", MagicMock())
+    monkeypatch.setattr("utils.new_character_greeting_state.has_pending", AsyncMock(return_value=True))
+    remove = AsyncMock()
+    monkeypatch.setattr("utils.new_character_greeting_state.remove_pending", remove)
+
+    await _trigger_greeting(manager, entry)
+
+    assert len(session.instructions) == (0 if interruption == "quiet" else 1)
+    assert manager._push_focus_thinking.await_count == int(interruption == "during_publish")
+    assert manager.state.phase is ProactivePhase.IDLE
+    assert getattr(manager, "_proactive_publish_guard", None) is None
+    manager.sync_message_queue.put.assert_not_called()
+    history.stage_committed.assert_not_called()
+    remove.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["startup", "return", "new"])
+@pytest.mark.parametrize("visible", [
+    "none", "prefix", "all", "none_buffered", "before_first", "after_done", "onset", "cancelled",
+])
+async def test_greeting_only_teaches_the_next_request_what_was_published(
+    monkeypatch, tmp_path, entry, visible,
+):
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from utils.llm_client import AIMessage, HumanMessage
+    from utils.new_character_greeting_state import has_pending, mark_pending
+
+    client = _client()
+    client._prefix_buffer_size = 128 if visible == "none_buffered" else 0
+    prior = HumanMessage(content="earlier user turn")
+    client._conversation_history.append(prior)
+    manager = _make_manager(client)
+    manager.is_active = True
+    manager.use_tts = False
+    manager.emotion_pattern = core_module.re.compile("<(.*?)>")
+    history = _HistoryDouble()
+    anti_repeat = _AntiRepeatDouble()
+    _patch_dependencies(monkeypatch, _GreetingMemoryClient(), history, anti_repeat, MagicMock())
+    monkeypatch.setattr("memory.anti_repeat.get_anti_repeat_corpus", lambda: anti_repeat)
+    config = MagicMock(local_state_dir=tmp_path)
+    monkeypatch.setattr(greeting_module, "get_config_manager", lambda: config)
+    published = []
+
+    async def publish(text, *args, publish_if, on_published, **kwargs):
+        if not publish_if():
+            return None
+        published.append(text)
+        on_published(0.0)
+        return True
+
+    manager.send_lanlan_response = publish
+    client.on_text_delta = manager.handle_text_data
+
+    async def silence():
+        manager.goodbye_silent = True
+
+    incoming = HumanMessage(content="user takes the turn")
+
+    async def user_input():
+        manager.current_speech_id = "user"
+        await manager.state.fire(SessionEvent.USER_INPUT, sid="user")
+        client._conversation_history.append(incoming)
+
+    async def after_done(committed):
+        assert committed
+        if visible == "cancelled":
+            raise asyncio.CancelledError
+        if visible == "onset":
+            # The user can start speaking before the speech id rotates.
+            manager.last_user_engagement_time = 123.0
+        else:
+            await user_input()
+
+    stream = [_text("A warm hello. "), _text("Welcome back."), _text("", "stop")]
+    if visible == "before_first":
+        stream.insert(0, user_input)
+    elif visible in ("after_done", "onset", "cancelled"):
+        # Text and history are already committed when completion yields.
+        client.on_proactive_done = after_done
+    elif visible != "all":
+        stream.insert(int(visible == "prefix"), silence)
+    client.script = [stream, [_text("Thanks.")]]
+    if entry == "new":
+        await mark_pending(config, "Test")
+    if visible == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await _trigger_greeting(manager, entry)
+    else:
+        await _trigger_greeting(manager, entry)
+    await asyncio.gather(*manager._post_commit_tasks)
+    assert manager.state.phase is ProactivePhase.IDLE
+    assert manager._proactive_publish_guard is None
+    expected = [] if visible in ("none", "none_buffered", "before_first") else [
+        "A warm hello. " if visible == "prefix" else "A warm hello. Welcome back."
+    ]
+    assert (["".join(published)] if published else []) == expected
+    assert client._conversation_history[1] is prior
+    if visible in ("before_first", "after_done"):
+        assert client._conversation_history[-1] is incoming
+    if entry == "new":
+        assert await has_pending(config, "Test") is (not expected)
+        if expected:
+            manager.goodbye_silent = False
+            await manager.trigger_new_character_greeting()
+            assert len(client.requests) == 1
+    client.on_text_delta = AsyncMock()
+    await client.stream_text("next user turn")
+    assert len(client.requests) == 2
+    assert [m.content for m in client.requests[-1] if isinstance(m, AIMessage)] == expected
+    assert history.stage_committed.call_count == int(entry == "startup" and bool(expected))

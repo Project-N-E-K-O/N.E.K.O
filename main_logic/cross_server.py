@@ -41,7 +41,8 @@ from config import (
 from datetime import datetime
 import json
 import re
-import httpx
+import httpx2 as httpx
+from config.ws_events import WsEventType
 from utils.frontend_utils import replace_blank, is_only_punctuation
 from utils.internal_http_client import get_internal_http_client
 from utils.language_utils import is_supported_language_code
@@ -49,6 +50,7 @@ from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.logger_config import get_module_logger
 from utils.recent_file import next_recent_context, queue_recent_context
 from main_logic.agent_event_bus import publish_turn_check_reliably
+from main_logic.memory_transport import memory_history_transport
 from services.chat_sync.source import LATE_TEXT_GRACE_SECONDS, AssistantOriginalBuffer
 
 # Setup logger for this module
@@ -183,6 +185,18 @@ def _turn_to_check(messages: list[dict]) -> tuple[str, str, bool, str | None] | 
     return user_text, reply_text, bool(user_message.get("attachments")), source_ref
 
 
+def _line_before_turn(messages: list[dict]) -> str:
+    """What she said last before the latest user message; "" when the user spoke before that too."""
+    last_user = max(
+        (index for index, item in enumerate(messages) if isinstance(item, dict) and item.get("role") == "user"),
+        default=0,
+    )
+    before = messages[last_user - 1] if last_user else None
+    if not isinstance(before, dict) or before.get("role") != "assistant":
+        return ""
+    return str(before.get("content") or "").strip()
+
+
 def _snapshot_settings_write_generation(lanlan_name: str | None = None) -> int | None:
     """Snapshot the monotonic self-settings write generation for staleness fencing."""
     try:
@@ -274,6 +288,7 @@ async def _publish_turn_check_with_fallback(
             external_intent=external_intent,
             language=language,
             **({} if builtin_toolkit else {"builtin_toolkit": False}),
+            **({"before_text": before_text} if (before_text := _line_before_turn(messages)) else {}),
             **({"source_message_ref": source_ref} if source_ref else {}),
             **({"settings_write_generation": resolved_write_gen} if resolved_write_gen is not None else {}),
             **({"user_turn_serial": user_turn_serial} if _is_plain_int(user_turn_serial) else {}),
@@ -1050,7 +1065,7 @@ async def _post_memory_server(
     encoded_name = quote(lanlan_name, safe="")
     url = f"http://127.0.0.1:{MEMORY_SERVER_PORT}/{endpoint}/{encoded_name}"
 
-    client = get_internal_http_client()
+    client = memory_history_transport(endpoint, MEMORY_SERVER_PORT, get_internal_http_client)
     history = []
     for message in payload:
         if _PROACTIVE_HISTORY_PARTS in message:
@@ -2091,8 +2106,10 @@ async def run_sync_connector(
             if message is not None:
                 try:
                     if message["type"] == "json":
-                        # Only treat assistant turn when it's a gemini_response
-                        if message["data"].get("type") == "gemini_response":
+                        # Only treat assistant turn when it's an assistant reply frame
+                        # (wire value still "gemini_response"; compare by member so the
+                        # planned switch to "assistant_response" carries over).
+                        if message["data"].get("type") == WsEventType.ASSISTANT_RESPONSE:
                             if is_mirror_assistant_message(message["data"]):
                                 logger.debug(
                                     "[%s] mirror assistant line skipped for ordinary memory: source=%s",
@@ -2462,7 +2479,8 @@ async def run_sync_connector(
                                                     conversation_id=turn_conversation_id or uuid.uuid4().hex,
                                                     language=_current_analyze_language(),
                                                     settings_write_generation=turn_settings_write_generation,
-                                                    # Only a turn without a toolkit call may get a builtin follow-up.
+                                                    # Only a turn without a toolkit call may get a builtin follow-up,
+                                                    # or a task filed for her put back into it.
                                                     user_turn_serial=None if turn_toolkit_called else turn_user_serial,
                                                 )
                                                 if sent:

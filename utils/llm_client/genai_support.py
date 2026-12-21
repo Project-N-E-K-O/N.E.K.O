@@ -121,6 +121,35 @@ def _extra_content_from_thought_signature(signature: Any) -> Optional[dict]:
     return {_EXTRA_CONTENT_VENDOR_KEY: {_THOUGHT_SIGNATURE_KEY: encoded}}
 
 
+# What Google documents to send as the signature of a function call the API did
+# not produce itself (Gemini API docs, "Thought signatures", FAQ): the call is
+# then taken as it stands instead of being held against a signature.
+_COMPOSED_CALL_SIGNATURE = b"skip_thought_signature_validator"
+
+
+def composed_tool_call_extra_content(
+    model: str | None, base_url: str | None, *, provider_type: str | None, dialect: str | None,
+) -> Optional[dict]:
+    """``extra_content`` for a tool call the host puts into the history itself.
+
+    Gemini signs its calls and wants each one back with its signature. One
+    without any is refused, or (the overseas free route) handed to the model
+    as a line of text in her own words, which teaches her to write such lines
+    instead of calling. ``None`` for every other model: they sign nothing, and
+    a strict endpoint may refuse a field it does not know.
+    """
+    from utils.free_route import is_free_overseas_route
+    from utils.genai_route import is_native_genai_route
+
+    if (
+        is_native_genai_route(model, base_url, dialect=dialect)
+        or "gemini" in str(model or "").lower()
+        or is_free_overseas_route("free" in (provider_type, dialect), base_url)
+    ):
+        return _extra_content_from_thought_signature(_COMPOSED_CALL_SIGNATURE)
+    return None
+
+
 def _thought_signature_from_extra_content(extra_content: Any) -> Optional[bytes]:
     """Inverse of ``_extra_content_from_thought_signature``: pull the base64
     signature out of a history entry and decode it back to the bytes the

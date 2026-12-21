@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from main_logic.role_runtime import game_library, install_game, install_life, runtime
+from main_logic.role_runtime import action_confirm, game_library, install_game, install_life, runtime
 from tests.unit.test_life_text_ingress import _input, chat as chat  # reuse the ordinary chat fixture
 from utils import game_route_state
 from utils.locale_text import get_locale_text
@@ -22,6 +22,7 @@ def match(chat, monkeypatch):
     active = {}
     monkeypatch.setattr(game_route_state, "_game_route_states", active)
     manager.user_language = "zh-CN"
+    manager.websocket = Mock(send_json=AsyncMock(), _neko_action_scope="controller")
 
     def start(game="badminton", activation="first"):
         active.clear()
@@ -34,10 +35,31 @@ def match(chat, monkeypatch):
     return start
 
 
-async def card(owner, text):
+async def pending_question(owner):
+    # The local question is normally written on the next event-loop turn.
+    await asyncio.sleep(0)
+    manager = owner.manager
+    managers = {manager.lanlan_name: manager}
+    frame, = action_confirm.waiting_rows(managers, action_scope="controller")
+    assert frame["question"]["question"]
+    return frame
+
+
+async def answer(owner, choice="yes", *, frame=None):
+    frame = frame or await pending_question(owner)
+    manager = owner.manager
+    return await action_confirm.answer(
+        frame["task_id"], {"question_id": frame["question_id"], "choice": choice},
+        {manager.lanlan_name: manager}, action_scope="controller",
+    )
+
+
+async def card(owner, text, *, approve=None):
     manager = owner.manager
     before = manager.render_chat_blocks.await_count
     await manager._process_stream_input(_input(data=text, request_id=f"book-{before}"))
+    if approve is not None:
+        assert await answer(owner) == ("applied" if approve else "not_taken")
     assert manager.render_chat_blocks.await_count == before + 1
     call = manager.render_chat_blocks.await_args
     assert call.kwargs["source"] == "system"
@@ -62,13 +84,13 @@ async def test_reopen_the_same_guide_without_match_history(chat, match, i, langu
     assert page
     assert await card(chat, commands["read"]) == label(language, "missing")
     assert (await card(chat, commands["open"])).splitlines()[0] == page
-    assert await card(chat, commands["save"]) == label(language, "saved")
+    assert await card(chat, commands["save"], approve=True) == label(language, "saved")
     match("soccer", "next")
     assert await card(chat, commands["read"]) == label(language, "missing")
     match("badminton", "later")["last_state"] = {}
     assert await card(chat, commands["hint"]) == label(language, "hint")
     assert await card(chat, commands["read"]) == page
-    assert await card(chat, commands["forget"]) == label(language, "forgotten")
+    assert await card(chat, commands["forget"], approve=True) == label(language, "forgotten")
     assert await card(chat, commands["read"]) == label(language, "missing")
     manager.session.stream_text.assert_not_awaited()
     manager._start_turn_context.assert_not_called()
@@ -83,10 +105,9 @@ async def test_cancelled_result_card_does_not_requeue_a_saved_guide(chat, match)
     marker = Mock()
     manager = chat.manager
     manager.render_chat_blocks.side_effect = asyncio.CancelledError
+    await manager._process_stream_input(_input(data="收藏这条游戏教程"), on_dispatch_attempted=marker)
     with pytest.raises(asyncio.CancelledError):
-        await manager._process_stream_input(
-            _input(data="收藏这条游戏教程"), on_dispatch_attempted=marker,
-        )
+        await answer(chat)
     marker.assert_called_once_with()
     manager.render_chat_blocks.side_effect = None
     assert await card(chat, "看看你的游戏笔记") == get_locale_text(
@@ -111,13 +132,14 @@ async def test_cancelled_write_cannot_restore_a_later_forgotten_guide(chat, matc
             finished.set()
 
     monkeypatch.setattr(game_library, "atomic_write_text", slow_write)
-    saving = asyncio.create_task(chat.manager._process_stream_input(_input(data="收藏这条游戏教程")))
+    await chat.manager._process_stream_input(_input(data="收藏这条游戏教程"))
+    saving = asyncio.create_task(answer(chat))
     try:
         assert await asyncio.to_thread(started.wait, 3)
         saving.cancel()
         with pytest.raises(asyncio.CancelledError):
             await saving
-        forgetting = asyncio.create_task(card(chat, "取消收藏这条游戏教程"))
+        forgetting = asyncio.create_task(card(chat, "取消收藏这条游戏教程", approve=True))
         # Give an unordered delete a chance to finish while the save is blocked.
         await asyncio.wait({forgetting}, timeout=0.25)
     finally:
@@ -143,7 +165,7 @@ async def test_save_requires_the_shown_page_of_this_round(chat, match, monkeypat
     state["_route_activation_id"] = "different"
     assert await card(chat, command) == need_page
     await card(chat, "打开游戏手册")
-    assert await card(chat, command) == label("zh-CN", "saved")
+    assert await card(chat, command, approve=True) == label("zh-CN", "saved")
     assert await card(chat, "看看你的游戏笔记") != label("zh-CN", "missing")
     old = game_library.get_locale_text
     monkeypatch.setattr(game_library, "get_locale_text", lambda lang, key, fallback:
@@ -208,7 +230,7 @@ async def test_book_persists_only_a_role_scoped_source_reference(chat, match, tm
     match("soccer")
     page = get_locale_text("zh-CN", "soccer.startTutorial.charge", "")
     assert (await card(chat, "打开游戏手册")).splitlines()[0] == page
-    await card(chat, "收藏这条游戏教程")
+    await card(chat, "收藏这条游戏教程", approve=True)
     root, role = install_life.profile(chat)
     marker, = (root / "game_handbook").glob("*/*.txt")
     key, digest = marker.read_text(encoding="ascii").splitlines()
@@ -252,7 +274,7 @@ async def test_failed_result_card_reports_the_actual_bookmark_outcome(
     manager.send_status = AsyncMock()
     page = (await card(chat, "打开游戏手册")).splitlines()[0]
     if change == "forget":
-        assert await card(chat, "收藏这条游戏教程") == label("zh-CN", "saved")
+        assert await card(chat, "收藏这条游戏教程", approve=True) == label("zh-CN", "saved")
 
     # Reject only the result card. The write may already have succeeded.
     write = Mock(wraps=game_library._bookmark)
@@ -262,7 +284,7 @@ async def test_failed_result_card_reports_the_actual_bookmark_outcome(
     with monkeypatch.context() as patch:
         patch.setattr(game_library, "_bookmark", write)
         patch.setattr(manager.render_chat_blocks, "return_value", False)
-        assert await card(chat, game_library._COMMANDS[change][0]) == expected
+        assert await card(chat, game_library._COMMANDS[change][0], approve=committed) == expected
     write.assert_called_once()
     assert write.call_args.args[2] == change
     manager.send_status.assert_awaited_once_with(expected)

@@ -11,7 +11,7 @@ from typing import Any
 
 from plugin.core.rpc import RpcContext
 
-import httpx
+import httpx2 as httpx
 
 from plugin.sdk.shared.contracts.memory import (
     MAX_WIRE_BYTES,

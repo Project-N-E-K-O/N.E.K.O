@@ -46,7 +46,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 from PIL import Image
 
@@ -66,6 +66,8 @@ from nekopower.builtin.desktop import (
     parse_keys,
 )
 from tests.fake_clock import patch_module_clock
+from tests.support.websocket_source_harness import read_websocket_source
+from tests.static_app_parts import read_path_or_parts
 
 ROOT = Path(__file__).resolve().parents[3]
 REACHED = "a unit test reached the real pyautogui"
@@ -2190,9 +2192,9 @@ def _source(relative: str) -> str:
 
 
 def test_wayland_agent_never_reopens_portal_for_each_frame() -> None:
-    source = _source("static/app/app-websocket.js")
-    request = source.split("response.type === 'capture_bridge_computer_use_request'", 1)[1].split(
-        "response.type === 'capture_bridge_region_request'", 1
+    source = read_websocket_source()
+    request = source.split("capture_bridge_computer_use_request(response, _thisSocket)", 1)[1].split(
+        "capture_bridge_region_request(response, _thisSocket)", 1
     )[0]
     portal_guard = request.index("if (dc.sourceEnumerationMayPrompt === true")
     one_shot = request.index("dc, 'captureComputerUseScreen'")
@@ -2205,14 +2207,14 @@ def test_agent_toggle_waits_for_capture_permission_before_enabling() -> None:
     assert modern.index("await capturePreparation") < modern.index("await sendCommand('set_flag'")
     # agent_ui_v2 is the only toggle controller: app-agent.js hands over to it
     # and writes no flags itself, so no toggle can skip the wait above.
-    app_agent = _source("static/app/app-agent.js")
+    app_agent = read_path_or_parts(ROOT / "static/app/app-agent.js")
     assert "window.initAgentUiV2();" in app_agent
     assert "/api/agent/flags" not in app_agent
     assert "/api/agent/command" not in app_agent
 
 
 def test_reopening_capture_does_not_reuse_invalid_pending_permission() -> None:
-    source = _source("static/app/app-websocket.js")
+    source = read_websocket_source()
     release = source.split("function releaseComputerUseCapture()", 1)[1].split(
         "async function captureComputerUseLiveStream(provider)", 1
     )[0]
@@ -2224,7 +2226,7 @@ def test_reopening_capture_does_not_reuse_invalid_pending_permission() -> None:
 
 
 def test_computer_use_stream_owner_is_brokered_across_chat_and_pet() -> None:
-    source = _source("static/app/app-websocket.js")
+    source = read_websocket_source()
     assert "onComputerUseFrameRequest(async function ()" in source
     assert "setComputerUseStreamOwner(true, ownerToken)" in source
     assert "setComputerUseStreamOwner(false, _computerUseStreamOwnerToken)" in source
@@ -2234,16 +2236,16 @@ def test_computer_use_stream_owner_is_brokered_across_chat_and_pet() -> None:
 
 
 def test_screen_share_chooser_timeout_can_use_native_fallback_without_hanging_toggle() -> None:
-    source = _source("static/app/app-websocket.js")
+    source = read_websocket_source()
     modern = _source("static/js/agent_ui_v2.js")
     assert "requestTimedOut = true" in source
-    assert "stream.getTracks().forEach(function (track) { track.stop(); });" in source
+    assert "stream.getTracks().forEach(function (track: MediaStreamTrack) { track.stop(); });" in source
     assert "window.computerUseNativeCaptureAvailable = async function ()" in source
     assert "await window.computerUseNativeCaptureAvailable()" in modern
 
 
 def test_active_task_cards_reconcile_with_backend_terminal_state() -> None:
-    source = _source("static/app/app-websocket.js")
+    source = read_websocket_source()
     reconcile = source.split("function scheduleAgentTaskReconciliation()", 1)[1].split(
         "window.computerUseNeedsCaptureStream", 1
     )[0]

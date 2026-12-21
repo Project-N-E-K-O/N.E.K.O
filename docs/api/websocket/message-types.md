@@ -169,9 +169,9 @@ Any action may also include `language`.
 
 ### Text, audio, and recovery
 
-#### `gemini_response`
+#### `gemini_response` (being renamed to `assistant_response`)
 
-The name is historical and is used for streamed assistant text from multiple providers:
+The name is historical: it carries streamed assistant text from every provider, not only Google Gemini. It is being renamed in two steps. Step 1 (current): the server still sends `gemini_response`, and the web client and the desktop shell accept both `gemini_response` and `assistant_response` through the same handler. Step 2, after the next desktop release: the server sends `assistant_response`, and the turn-start source labels `gemini_response_first_chunk` / `gemini_response_visible_bubble` become `assistant_response_first_chunk` / `assistant_response_visible_bubble`. A client should accept both names.
 
 ```json
 {

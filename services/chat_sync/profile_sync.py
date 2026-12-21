@@ -7,9 +7,12 @@ from contextlib import closing
 import copy
 from functools import partial
 import hashlib
+import inspect
 import json
 import math
+import os
 from pathlib import Path
+import re
 import sqlite3
 
 from services.chat_sync.writer import store_connection
@@ -25,6 +28,55 @@ from utils.config_manager.persona_payload import _is_default_yui_character
 
 class LocalProfileExportError(ValueError):
     """Invalid local card bytes can be corrected without reauthorizing the grant."""
+
+
+async def aload_authoritative_characters(config, *, allow_corrupt_entries: bool = False) -> dict:
+    """Load persisted character config authoritatively without falling back to default roles."""
+    aload = getattr(config, "aload_characters", None)
+    if not callable(aload):
+        raise ValueError("chat_sync_unavailable")
+    kwargs: dict[str, object] = {}
+    try:
+        params = list(inspect.signature(aload).parameters.values())
+    except (TypeError, ValueError):
+        params = None
+    is_disk_backed_config = callable(getattr(config, "load_characters", None)) or callable(
+        getattr(config, "get_runtime_config_path", None)
+    )
+    if params is None:
+        if is_disk_backed_config:
+            raise ValueError("character_config_not_authoritative")
+        has_var_kw = False
+        param_names: set[str] = set()
+    else:
+        has_var_kw = any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params)
+        param_names = {param.name for param in params}
+    if has_var_kw or "require_authoritative" in param_names:
+        kwargs["require_authoritative"] = True
+    elif is_disk_backed_config:
+        raise ValueError("character_config_not_authoritative")
+    if has_var_kw or "allow_missing_default" in param_names:
+        kwargs["allow_missing_default"] = False
+    get_runtime_path = getattr(config, "get_runtime_config_path", None)
+    if callable(get_runtime_path) and (has_var_kw or "character_json_path" in param_names):
+        candidate = get_runtime_path("characters.json")
+        if isinstance(candidate, (str, os.PathLike)):
+            kwargs["character_json_path"] = os.fspath(candidate)
+    try:
+        characters = await aload(**kwargs)
+    except RuntimeError as exc:
+        from utils.cloudsave_runtime import MaintenanceModeError
+        if isinstance(exc, MaintenanceModeError):
+            raise ValueError("chat_sync_unavailable") from exc
+        raise
+    if not isinstance(characters, dict) or not isinstance(characters.get("猫娘"), dict):
+        raise ValueError("character_config_not_authoritative")
+    if not allow_corrupt_entries and any(
+        not isinstance(raw, dict) or get_character_uid(raw) is None
+        for raw in characters["猫娘"].values()
+    ):
+        raise ValueError("character_config_not_authoritative")
+    return characters
 
 
 def _canonical(value):
@@ -391,7 +443,9 @@ class ProfileStore:
     def complete_import(self, domain):
         """Mark completion only after configuration and binding persistence succeed."""
         with closing(self._connect()) as conn, conn:
-            conn.execute("UPDATE profile_imports SET completed=1 WHERE domain=?", (domain,))
+            cursor = conn.execute("UPDATE profile_imports SET completed=1 WHERE domain=? AND completed=0", (domain,))
+            if cursor.rowcount != 1:
+                raise ValueError("chat_sync_binding_changed")
 
 
 class DesktopProfileAdapter:
@@ -412,6 +466,16 @@ class DesktopProfileAdapter:
             self._validate_import_target(characters, import_candidate)
             return None
         raise ValueError("chat_sync_character_not_found")
+
+    async def has_local_character(self, uid, *, allow_corrupt_siblings: bool = False) -> bool:
+        """Return whether a saved local character currently carries this durable UID."""
+        characters = await aload_authoritative_characters(
+            self.config, allow_corrupt_entries=allow_corrupt_siblings,
+        )
+        return any(
+            isinstance(raw, dict) and get_character_uid(raw) == uid
+            for raw in characters["猫娘"].values()
+        )
 
     async def saved_default_version(self, uid, *, pending_only=False):
         """Read only the explicit choice, even when the rest of the local card cannot be exported."""
@@ -705,10 +769,23 @@ class DesktopProfileSync:
 
     async def approve(self, uid, local_hash, revision, *, resolve=False):
         """Durably accept explicit consent even offline; the worker sends it later."""
-        state = await self.local(uid)
-        if state["local_hash"] != local_hash:
-            raise ValueError("character_profile_changed")
-        operation_id = await asyncio.to_thread(self.store.approve, state["domain"], local_hash, revision, resolve=resolve)
+        from utils.asyncio_executor import to_thread_through_cancellation
+        from utils.character_memory import character_config_mutation_lock
+        async with character_config_mutation_lock:
+            binding = await asyncio.to_thread(self.runtime.state.binding, uid)
+            if not binding or binding.get("local_deleted_at") is not None:
+                raise ValueError("chat_sync_not_bound")
+            state = await self.local(uid)
+            if state["local_hash"] != local_hash:
+                raise ValueError("character_profile_changed")
+            def commit():
+                with self.runtime._commit_lock, self.runtime.writer.locked():
+                    if self.runtime._closing:
+                        raise ValueError("chat_sync_closing")
+                    if self.runtime.state.binding(uid) != binding:
+                        raise ValueError("chat_sync_binding_changed")
+                    return self.store.approve(state["domain"], local_hash, revision, resolve=resolve)
+            operation_id = await to_thread_through_cancellation(commit)
         self.runtime.wake_scheduler()
         return {"operationId": operation_id, "pending": True}
 
@@ -791,23 +868,35 @@ class DesktopProfileSync:
                         "enabled": bool(binding and binding["enabled"]), "profileHash": _digest(encode_character_profile(existing_profile))}
             async def commit(operation, *args, expected_binding=None):
                 """Before binding exists, pin creation to the same locally guarded account."""
+                from services.chat_sync.runtime import _ForgetFileError
                 await self.runtime._same_session(fingerprint)
                 def apply():
-                    with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
-                        self.runtime.writer.require_epoch(writer_epoch)
-                        if self.runtime._closing:
-                            raise ValueError("chat_sync_closing")
-                        binding = self.runtime.state.binding(uid)
-                        if expected_binding is not None and not self.runtime.state.same_binding(binding, expected_binding):
-                            raise ValueError("chat_sync_binding_changed")
-                        if binding and binding["owner_id"] != head["ownerId"]:
-                            raise ValueError("chat_sync_account_mismatch")
-                        return operation(*args)
+                    try:
+                        with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
+                            self.runtime.writer.require_epoch(writer_epoch)
+                            if self.runtime._closing:
+                                raise ValueError("chat_sync_closing")
+                            binding = self.runtime.state.binding(uid)
+                            if expected_binding is not None and not self.runtime.state.same_binding(binding, expected_binding):
+                                raise ValueError("chat_sync_binding_changed")
+                            if binding and binding["owner_id"] != head["ownerId"]:
+                                raise ValueError("chat_sync_account_mismatch")
+                            return operation(*args)
+                    except _ForgetFileError as exc:
+                        raise exc.cause from None
                 return await asyncio.to_thread(apply)
             # prepare_binding provides the existing durable request ID and rejects
             # old-owner reuse before config creation or any cloud write.
-            prepared = await commit(self.runtime.state.prepare_binding, ChatDomain(head["ownerId"], uid))
-            retained = await commit(self.store.import_intent, domain, head)
+            # Run pending delete cleanup, prepare_binding, and import_intent under one
+            # commit lock acquisition so an interrupted delete cannot reactivate with
+            # stale memory snapshots and a concurrent orphan scan cannot observe the
+            # fresh binding before the unfinished import marker is recorded.
+            def prepare_and_record_intent():
+                self.runtime.finish_pending_delete_cleanup_locked(uid)
+                binding = self.runtime.state.prepare_binding(ChatDomain(head["ownerId"], uid))
+                return binding, self.store.import_intent(domain, head)
+
+            prepared, retained = await commit(prepare_and_record_intent)
             name = retained["profile"]["name"]
             existing = existing_profile is not None
 
@@ -835,14 +924,149 @@ class DesktopProfileSync:
                 name, existing = await self.adapter.import_new(uid, retained["profile"], partial(commit, expected_binding=prepared),
                                                                default_version=version)
 
-            await self.runtime.enable(uid, name, expected_writer_epoch=writer_epoch, before_send=current, install_import=install)
+            activated = await self.runtime.enable(uid, name, expected_writer_epoch=writer_epoch, before_send=current, install_import=install)
             local = await self.local(uid)
             await commit(self.store.remote, domain, retained)
             # Initialize only after card and selector are durable, including when an interrupted import resumes.
             await _host.get_init_one_catgirl()(name, is_new=False)
-            await commit(self.store.complete_import, domain)
-            return {"characterSyncId": uid, "displayName": name, "existing": existing, "enabled": True,
+            from utils.asyncio_executor import to_thread_through_cancellation
+            from utils.character_memory import character_config_mutation_lock
+            async with character_config_mutation_lock:
+                await self.runtime._same_session(fingerprint)
+                if hasattr(self.adapter, "has_local_character"):
+                    try:
+                        has_local = await self.adapter.has_local_character(uid, allow_corrupt_siblings=True)
+                    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                        raise ValueError("chat_sync_unavailable") from exc
+                    if not has_local:
+                        raise ValueError("chat_sync_binding_changed")
+
+                def finalize_import():
+                    with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
+                        self.runtime.writer.require_epoch(writer_epoch)
+                        if self.runtime._closing:
+                            raise ValueError("chat_sync_closing")
+                        current_binding = self.runtime.state.binding(uid)
+                        same_grant = (
+                            current_binding is not None
+                            and all(
+                                current_binding.get(key) == activated.get(key)
+                                for key in ("character_uid", "owner_id", "request_id", "binding_id")
+                            )
+                            and current_binding.get("activation_state") == "confirmed"
+                            and current_binding.get("generation", 0) >= activated["generation"]
+                            and current_binding.get("local_deleted_at") is None
+                            and not current_binding.get("delete_cleanup_pending")
+                        )
+                        if not same_grant:
+                            raise ValueError("chat_sync_binding_changed")
+                        self.store.complete_import(domain)
+                        return bool(current_binding["enabled"])
+
+                final_enabled = await to_thread_through_cancellation(finalize_import)
+            return {"characterSyncId": uid, "displayName": name, "existing": existing, "enabled": final_enabled,
                     "profileHash": local["local_hash"]}
+
+    async def delete_cloud_role(self, uid):
+        """Permanently delete an unbound cloud role using a persisted idempotent operation ID."""
+        if not isinstance(uid, str) or not re.fullmatch(r"[0-9a-f]{32}", uid):
+            raise ValueError("invalid_chat_sync_character")
+        if self.adapter is None:
+            raise ValueError("chat_sync_unavailable")
+        writer_epoch = await asyncio.to_thread(self.runtime.writer.epoch)
+        async with self.lock:
+            token, fingerprint = await self.runtime._session()
+            owner = await self.runtime._identity(token)
+            from services.chat_sync.ledger import ChatDomain
+            domain = ChatDomain(owner, uid).key()
+            await self.runtime._same_session(fingerprint)
+            await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
+
+            async def _check_unbound_locked():
+                await self.runtime._same_session(fingerprint)
+                await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
+                if hasattr(self.adapter, "has_local_character"):
+                    try:
+                        has_local = await self.adapter.has_local_character(uid)
+                    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                        raise ValueError("chat_sync_unavailable") from exc
+                else:
+                    raise ValueError("chat_sync_unavailable")
+                if has_local:
+                    raise ValueError("chat_sync_delete_bound_forbidden")
+                binding = await asyncio.to_thread(self.runtime.state.binding, uid)
+                if binding is not None:
+                    if binding["owner_id"] != owner:
+                        raise ValueError("chat_sync_account_mismatch")
+                    if binding.get("local_deleted_at") is None:
+                        raise ValueError("chat_sync_delete_bound_forbidden")
+                if await asyncio.to_thread(self.store.unfinished_import, domain) is not None:
+                    raise ValueError("chat_sync_delete_bound_forbidden")
+                await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
+                await self.runtime._same_session(fingerprint)
+
+            from utils.character_memory import character_config_mutation_lock
+
+            async def assert_unbound():
+                async with character_config_mutation_lock:
+                    await _check_unbound_locked()
+
+            def persist_intent():
+                with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
+                    self.runtime.writer.require_epoch(writer_epoch)
+                    if self.runtime._closing:
+                        raise ValueError("chat_sync_closing")
+                    current_binding = self.runtime.state.binding(uid)
+                    if current_binding is not None:
+                        if current_binding["owner_id"] != owner:
+                            raise ValueError("chat_sync_account_mismatch")
+                        if current_binding.get("local_deleted_at") is None:
+                            raise ValueError("chat_sync_delete_bound_forbidden")
+                    if self.store.unfinished_import(domain) is not None:
+                        raise ValueError("chat_sync_delete_bound_forbidden")
+                    return self.runtime.state.get_or_create_cloud_deletion(owner, uid)
+
+            async with character_config_mutation_lock:
+                await _check_unbound_locked()
+                intent = await asyncio.to_thread(persist_intent)
+            if not intent["cloud_deleted"]:
+                from services.chat_sync.runtime import ChatSyncServiceError
+                try:
+                    receipt = await self.runtime._request(
+                        "DELETE",
+                        f"/prototype/chat-sync/characters/{uid}",
+                        token,
+                        body=_canonical({"operationId": intent["operation_id"]}),
+                        before_send=assert_unbound,
+                    )
+                except ChatSyncServiceError as error:
+                    if not error.character_deleted:
+                        raise
+                else:
+                    if (not isinstance(receipt, dict)
+                            or receipt.keys() != {"ownerId", "characterSyncId", "operationId", "deleted"}
+                            or receipt["ownerId"] != owner
+                            or receipt["characterSyncId"] != uid
+                            or receipt["operationId"] != intent["operation_id"]
+                            or receipt["deleted"] is not True):
+                        raise ValueError("invalid_chat_sync_response")
+                await self.runtime._same_session(fingerprint)
+
+                def record_deleted():
+                    with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
+                        self.runtime.writer.require_epoch(writer_epoch)
+                        self.runtime.state.mark_cloud_deleted(owner, uid, intent["operation_id"])
+
+                await asyncio.to_thread(record_deleted)
+
+            from utils.asyncio_executor import to_thread_through_cancellation
+            async with character_config_mutation_lock:
+                await _check_unbound_locked()
+                await to_thread_through_cancellation(
+                    self.runtime._purge_cloud_deleted_character,
+                    owner, uid, intent["operation_id"], fingerprint, writer_epoch,
+                )
+            return {"characterSyncId": uid, "deleted": True}
 
     async def step(self, uid, *, presence=None, manual=False, choose_remote=False, local_hash=None, revision=None, confirm_rename=False,
                    initial_upload_only=False):

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from datetime import datetime
 from memory.temporal import to_naive_local
@@ -288,18 +288,31 @@ class ForgetArchiveMixin:
         keeps the legacy file intact so boot is never blocked.
         """
         from memory.archive_shards import migrate_fact_archive_to_shards_sync
+        from utils.cloudsave_runtime import cloudsave_writable_transaction
 
         def _migrate() -> tuple[bool, int, int]:
-            with self._get_lock(lanlan_name):
-                _facts_facade.assert_cloudsave_writable(
-                    self._config_manager,
-                    operation="archive",
-                    target=f"memory/{lanlan_name}/facts_archive.json",
-                )
-                return migrate_fact_archive_to_shards_sync(
-                    self._character_dir(lanlan_name),
-                    legacy_path=self._facts_archive_path(lanlan_name),
-                )
+            target = f"memory/{lanlan_name}/facts_archive.json"
+            _facts_facade.assert_cloudsave_writable(self._config_manager, operation="archive", target=target)
+            source = self._facts_archive_path(lanlan_name)
+            if not os.path.isfile(source):
+                return False, 0, 0
+            # Import can replace the entire shard directory. Match its lock
+            # order: cloud apply first, then the synchronous character lock.
+            with cloudsave_writable_transaction(
+                self._config_manager, operation="archive", target=target,
+            ):
+                # Legacy cleanup can already hold this character lock while
+                # waiting for a cloud transaction. Never wait in reverse order,
+                # even if cancellation released the outer async lock early.
+                lock = self._get_lock(lanlan_name)
+                if not lock.acquire(blocking=False):
+                    return False, 0, 0
+                try:
+                    return migrate_fact_archive_to_shards_sync(
+                        self._character_dir(lanlan_name), legacy_path=source,
+                    )
+                finally:
+                    lock.release()
 
         async with self._get_persist_alock(lanlan_name):
             try:
@@ -789,15 +802,15 @@ class ForgetArchiveMixin:
 
         archive_path = self._facts_archive_path(name)
         directory = self._character_dir(name)
-        if not fact_archive_file_paths(directory, legacy_path=archive_path):
-            return 0
         try:
+            if not fact_archive_file_paths(directory, legacy_path=archive_path, strict=True):
+                return 0
             archived = read_fact_archive_sync(
                 directory,
                 strict=True,
                 legacy_path=archive_path,
             )
-        except RuntimeError as exc:
+        except (OSError, RuntimeError) as exc:
             _facts_facade.logger.warning(f"[FactStore] {name}: 读取归档文件失败，跳过冷存迁移: {exc}")
             return None
         try:
@@ -941,7 +954,9 @@ class ForgetArchiveMixin:
             name, _is_aged_absorbed, log_label="已吸收的旧",
         )
 
-    async def aarchive_stale_weak_facts(self, name: str) -> int:
+    async def aarchive_stale_weak_facts(
+        self, name: str, *, view_current: Callable[[], Awaitable[bool]] | None = None,
+    ) -> int:
         """Move aged unabsorbed private weak clues (importance < 5) into facts_archive.json.
 
         Called from the periodic archive sweep (never synchronously inside
@@ -961,6 +976,8 @@ class ForgetArchiveMixin:
 
         archived_rows: list[dict] = []
         async with self._get_persist_alock(name):
+            if view_current is not None and not await view_current():
+                return 0
             await self.aload_facts(name)
             queued_ids: set = set()
             if self._dedup_resolver is not None:
@@ -1237,11 +1254,15 @@ class ForgetArchiveMixin:
     async def aarchive_subject_facts(
         self, name: str, subject: MemorySubject, archived_at_iso: str,
         stale_cutoff: datetime,
+        *, view_current: Callable[[], Awaitable[bool]] | None = None,
     ) -> int | None:
-        return await _facts_facade.asyncio.to_thread(
-            self._archive_subject_facts, name, subject, archived_at_iso,
-            stale_cutoff,
-        )
+        async with self._get_persist_alock(name) if view_current is not None else nullcontext():
+            if view_current is not None and not await view_current():
+                return None
+            return await _facts_facade.asyncio.to_thread(
+                self._archive_subject_facts, name, subject, archived_at_iso,
+                stale_cutoff,
+            )
 
     def _restore_subject_facts(
         self, name: str, subject: MemorySubject,
@@ -1363,7 +1384,11 @@ class ForgetArchiveMixin:
         archive_path = self._facts_archive_path(name)
         # Taken before reading: a write during the read changes it, so the
         # caller never caches a signature older than what it saw.
-        signature = _archive_signature(fact_archive_file_paths(char_dir, legacy_path=archive_path))
+        try:
+            paths = fact_archive_file_paths(char_dir, legacy_path=archive_path, strict=True)
+        except OSError as exc:
+            raise RuntimeError("facts_archive retirement could not be verified") from exc
+        signature = _archive_signature(paths)
         if not signature or budget <= 0:
             return [], None
         if clean_signature is not None and signature == clean_signature:

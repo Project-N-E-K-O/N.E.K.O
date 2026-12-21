@@ -33,6 +33,12 @@
             onAdvance() { manager()?.closeAllPopups?.(); } };
     }
 
+    function setToolDrawer(host, open, reason) {
+        // A cached host may predate the drawer command. Issue just one request.
+        const command = host.setCompactToolDrawerOpen ?? host.setCompactToolFanOpen;
+        return command.call(host, open, reason);
+    }
+
     function historyBarRect(element) {
         const button = element.getBoundingClientRect();
         const line = root.getComputedStyle(element, '::before');
@@ -68,29 +74,44 @@
             bottom: Math.max(...rects.map(rect => rect.bottom)) };
     }
 
-    api.prepareChat = async function () {
+    api.prepareChat = async function (chat = {}) {
+        let signal = chat.signal || new AbortController().signal;
         await api.waitUntil(() => root.reactChatWindowHost?.getState && root.reactChatWindowHost?.openWindow,
-            new AbortController().signal, 10000);
+            signal, 10000);
         const host = root.reactChatWindowHost;
         if (!host?.getState) throw new Error('chat_host_unavailable');
         const snapshot = host.getState();
         const chatWasVisible = document.getElementById('react-chat-window-overlay')?.hidden === false;
         const historyOpen = find('.compact-history-visibility-handle')?.getAttribute('aria-expanded') === 'true';
-        const fanOpen = drawerOpen();
+        const wasDrawerOpen = drawerOpen();
         const native = root.nekoChatWindow;
         let nativeSnapshot;
-        try {
-            if (native?.prepareExpandedForTutorial) {
-                nativeSnapshot = await native.prepareExpandedForTutorial();
-                if (!nativeSnapshot.ready) throw new Error('native_chat_not_ready');
+        // The compact desktop host shares the seven-day guide's temporary ownership.
+        // Browsers and cached shells retain the original surface snapshot fallback.
+        const prepare = root.appInterpage?.prepareClickGuideChat;
+        if (prepare && host.getShellState?.()?.authoritativeSnapshotActive) {
+            chat.lease = await prepare(chat.runId || api.createRunId('click-'), signal);
+            if (!chat.lease) throw new Error('native_chat_not_ready');
+            if (chat.lease.lost && root.AbortSignal?.any) {
+                signal = root.AbortSignal.any([signal, chat.lease.lost]);
             }
-            await host.openWindow({ source: 'tutorial' });
-            await api.waitUntil(() => host.getState()?.mounted, new AbortController().signal, 10000);
-            host.setChatSurfaceMode('compact');
+        }
+        try {
+            if (!chat.lease) {
+                if (native?.prepareExpandedForTutorial) {
+                    nativeSnapshot = await native.prepareExpandedForTutorial();
+                    if (!nativeSnapshot.ready) throw new Error('native_chat_not_ready');
+                }
+                await host.openWindow({ source: 'tutorial' });
+            }
+            await api.waitUntil(() => host.getState()?.mounted, signal, 10000);
+            if (chat.lease?.lost?.aborted) throw new Error('native_chat_not_ready');
+            if (!chat.lease) host.setChatSurfaceMode('compact');
             host.setCompactChatState('input');
         } catch (error) {
             try {
-                if (nativeSnapshot?.wasCollapsed) await native.restoreCollapsedAfterTutorial?.();
+                if (chat.lease) await chat.lease.release();
+                else if (nativeSnapshot?.wasCollapsed) await native.restoreCollapsedAfterTutorial?.();
                 else if (!chatWasVisible) host.closeWindow?.();
             } catch (restoreError) {
                 console.warn('[ClickGuide] Failed to restore chat after preparation:', restoreError);
@@ -99,20 +120,27 @@
         }
         // The React composer appears on the next render; inspect its real draft only then.
         await api.waitUntil(() => !!document.querySelector('.compact-chat-surface-frame .composer-input')
-            || host.getState()?.composerHidden, new AbortController().signal, 2000).catch(() => {});
+            || host.getState()?.composerHidden, signal, 2000).catch(() => {});
         // Only presentation is restored. Drafts, attachments and user-selected switches are untouched.
         return async () => {
-            host.setAvatarToolMenuOpen(false, 'click-guide-end');
-            host.deactivateAvatarTool();
-            host.setCompactToolFanOpen(fanOpen, 'click-guide-end');
-            host.setCompactHistoryOpen(historyOpen, 'click-guide-end');
-            host.setChatSurfaceMode(snapshot.chatSurfaceMode);
-            host.setCompactChatState(snapshot.compactChatState);
+            let released;
+            try {
+                host.setAvatarToolMenuOpen(false, 'click-guide-end');
+                host.deactivateAvatarTool();
+                setToolDrawer(host, wasDrawerOpen, 'click-guide-end');
+                host.setCompactHistoryOpen(historyOpen, 'click-guide-end');
+                if (!chat.lease) host.setChatSurfaceMode(snapshot.chatSurfaceMode);
+                host.setCompactChatState(snapshot.compactChatState);
+            } finally {
+                released = await chat.lease?.release();
+            }
+            if (released === false) throw new Error('native_chat_release_unconfirmed');
+            if (chat.lease) return;
             if (nativeSnapshot?.wasCollapsed) await native.restoreCollapsedAfterTutorial?.();
             else if (!chatWasVisible) host.closeWindow?.();
         };
     };
-    api.chatSteps = function () {
+    api.chatSteps = function ({ lease } = {}) {
         const host = () => root.reactChatWindowHost;
         const history = '.compact-history-visibility-handle';
         const historyOpen = () => find(history)?.getAttribute('aria-expanded') === 'true';
@@ -144,7 +172,7 @@
                     }
                     host().setCompactChatState('input');
                     host().setCompactHistoryOpen(false, 'click-guide-overview');
-                    host().setCompactToolFanOpen(false, 'click-guide-overview');
+                    setToolDrawer(host(), false, 'click-guide-overview');
                 }
             }),
             { ...click('history', history, historyOpen),
@@ -175,7 +203,7 @@
                 body: () => t(hasDraft() ? 'toolsDraft.body' : 'tools.body'),
                 enter() {
                     host().setCompactChatState('input');
-                    host().setCompactToolFanOpen(false, 'click-guide-tools');
+                    setToolDrawer(host(), false, 'click-guide-tools');
                 },
                 onAdvance({ by }) {
                     skipTools = by === 'next';
@@ -190,28 +218,51 @@
                 advanceOnClick: true,
                 consumeTargetClick: true,
                 cardAvoid: chatGlassRect,
-                enter() {
-                    if (host().getChatSurfaceMode() === 'minimized') host().setChatSurfaceMode('compact');
+                async enter(signal) {
+                    if (host().getChatSurfaceMode() === 'minimized') {
+                        if (lease) {
+                            if (!await lease.setPresentation('expanded')) return;
+                        } else host().setChatSurfaceMode('compact');
+                    }
+                    if (signal?.aborted) return;
                     host().setAvatarToolMenuOpen(false, 'click-guide');
                     host().deactivateAvatarTool();
                     if (find(history)?.getAttribute('aria-expanded') === 'true') {
                         host().setCompactHistoryOpen(false, 'click-guide-tools');
                     }
                     // 打开就能看到，不用转；不动草稿。用户可能把这一个拿掉了：把讲的是哪个写在理由里，聊天窗临时补上它
-                    host().setCompactToolFanOpen(true, 'click-guide:' + tool);
+                    setToolDrawer(host(), true, 'click-guide:' + tool);
                 }
             }));
         });
         items.push({ ...click('minimize', '.compact-chat-minimize-ball', () => host().getChatSurfaceMode() === 'minimized'),
-            enter() {
-                if (host().getChatSurfaceMode() === 'minimized') host().setChatSurfaceMode('compact');
+            // This demonstration must not change the saved presentation or override a game round.
+            consumeTargetClick: !!lease,
+            async onAdvance({ by }) {
+                if (by === 'target' && lease && !await lease.setPresentation('minimized')) {
+                    throw new Error('native_chat_not_ready');
+                }
+            },
+            async enter(signal) {
+                if (host().getChatSurfaceMode() === 'minimized') {
+                    if (lease) {
+                        if (!await lease.setPresentation('expanded')) return;
+                    } else host().setChatSurfaceMode('compact');
+                }
+                if (signal?.aborted) return;
                 host().setAvatarToolMenuOpen(false, 'click-guide');
                 host().deactivateAvatarTool();
-                host().setCompactToolFanOpen(false, 'click-guide');
+                setToolDrawer(host(), false, 'click-guide');
                 host().setCompactHistoryOpen(false, 'click-guide');
             } });
         items.push({ ...click('restore', '#react-chat-window-shell.is-minimized', () => host().getChatSurfaceMode() === 'compact'),
             when: () => host().getChatSurfaceMode() === 'minimized',
+            // The actual ball click belongs to the user. Stop overriding their requested surface.
+            async onAdvance({ by }) {
+                if (by === 'target' && lease && !await lease.release()) {
+                    throw new Error('native_chat_release_unconfirmed');
+                }
+            },
             nativeTarget: 'minimizedBall', shape: 'circle' });
         return items;
     };

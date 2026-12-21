@@ -455,6 +455,7 @@ def build_memory_overview(
     *,
     memory_dir: Path | None = None,
     now: datetime | None = None,
+    _packed_facts: tuple[list, list] | None = None,
 ) -> dict[str, Any]:
     """Synchronously aggregate imprint, editable memories, and 6-axis health diagnostics."""
     now_dt = to_naive_local(now) if now is not None else datetime.now()
@@ -470,15 +471,20 @@ def build_memory_overview(
     reflections_raw = _read_json_safe(char_dir / "reflections.json", [])
     if not isinstance(reflections_raw, list):
         reflections_raw = []
-    facts_raw = _read_json_safe(char_dir / "facts.json", [])
-    if not isinstance(facts_raw, list):
-        facts_raw = []
-    from memory.archive_shards import read_fact_archive_sync
+    from memory.archive_shards import _dedupe_rows_by_identity, read_fact_archive_sync
     from memory.facts._shared import _fact_scoped_identity
 
-    facts_archive_raw = read_fact_archive_sync(
-        str(char_dir), strict=False, identity_fn=_fact_scoped_identity,
-    )
+    if _packed_facts is None:
+        facts_raw = _read_json_safe(char_dir / "facts.json", [])
+        if not isinstance(facts_raw, list):
+            facts_raw = []
+        facts_archive_raw = read_fact_archive_sync(
+            str(char_dir), strict=False, identity_fn=_fact_scoped_identity,
+        )
+    else:
+        # Keepsakes have already selected eligible legacy rows and ordered shards.
+        facts_raw, archive_rows = _packed_facts
+        facts_archive_raw = _dedupe_rows_by_identity(archive_rows, _fact_scoped_identity)
 
     time_stats = _read_timeindex_stats(char_dir / "time_indexed.db")
     recent_turns = _count_recent_turns(char_dir / "recent.json")

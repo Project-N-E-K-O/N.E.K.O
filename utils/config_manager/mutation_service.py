@@ -73,20 +73,32 @@ LOCK_ORDER: tuple[str, ...] = (
 )
 
 class _ForkSafeLock:
-    """Identity-preserving ``threading.Lock`` wrapper resettable in-place after POSIX ``fork()``."""
+    """Identity-preserving ``threading.Lock`` wrapper resettable in-place after POSIX ``fork()``.
 
-    __slots__ = ("_lock",)
+    Tracks the acquiring thread id so if the holding thread itself ever calls
+    ``os.fork()`` (forbidden by contract inside mutation critical sections, but
+    defended here), the child re-acquires the replacement lock so exiting the
+    parent's ``with`` block does not raise ``RuntimeError``.
+    """
+
+    __slots__ = ("_lock", "_owner_tid", "__weakref__")
 
     def __init__(self) -> None:
         """Create an unlocked underlying ``threading.Lock``."""
         self._lock = threading.Lock()
+        self._owner_tid: int | None = None
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         """Acquire the underlying lock."""
-        return self._lock.acquire(blocking, timeout)
+        acquired = self._lock.acquire(blocking, timeout)
+        if acquired:
+            self._owner_tid = threading.get_ident()
+        return acquired
 
     def release(self) -> None:
         """Release the underlying lock."""
+        if self._owner_tid == threading.get_ident():
+            self._owner_tid = None
         self._lock.release()
 
     def locked(self) -> bool:
@@ -95,15 +107,19 @@ class _ForkSafeLock:
 
     def __enter__(self) -> bool:
         """Enter the context manager by acquiring the underlying lock."""
-        return self._lock.__enter__()
+        return self.acquire()
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         """Exit the context manager by releasing the underlying lock."""
-        self._lock.__exit__(exc_type, exc_val, exc_tb)
+        self.release()
 
     def _reset_after_fork(self) -> None:
         """Replace the underlying lock in-place in a POSIX forked child."""
+        held_by_current = self._owner_tid == threading.get_ident()
         self._lock = threading.Lock()
+        self._owner_tid = None
+        if held_by_current:
+            self.acquire()
 
     def __repr__(self) -> str:
         """Return a readable representation including the wrapped lock."""
@@ -111,33 +127,54 @@ class _ForkSafeLock:
 
 
 class _ForkSafeRLock:
-    """Identity-preserving ``threading.RLock`` wrapper resettable in-place after POSIX ``fork()``."""
+    """Identity-preserving ``threading.RLock`` wrapper resettable in-place after POSIX ``fork()``.
 
-    __slots__ = ("_lock",)
+    Tracks owner thread id and reentrant hold depth so if the holding thread
+    itself ever calls ``os.fork()``, the child re-acquires the fresh lock to
+    the same depth before returning to any enclosing ``with`` blocks.
+    """
+
+    __slots__ = ("_lock", "_owner_tid", "_depth", "__weakref__")
 
     def __init__(self) -> None:
         """Create an unlocked underlying ``threading.RLock``."""
         self._lock = threading.RLock()
+        self._owner_tid: int | None = None
+        self._depth: int = 0
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         """Acquire the underlying reentrant lock."""
-        return self._lock.acquire(blocking, timeout)
+        acquired = self._lock.acquire(blocking, timeout)
+        if acquired:
+            self._owner_tid = threading.get_ident()
+            self._depth += 1
+        return acquired
 
     def release(self) -> None:
         """Release the underlying reentrant lock."""
+        tid = threading.get_ident()
+        if self._owner_tid == tid and self._depth > 0:
+            self._depth -= 1
+            if self._depth == 0:
+                self._owner_tid = None
         self._lock.release()
 
     def __enter__(self) -> bool:
         """Enter the context manager by acquiring the underlying reentrant lock."""
-        return self._lock.__enter__()
+        return self.acquire()
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         """Exit the context manager by releasing the underlying reentrant lock."""
-        self._lock.__exit__(exc_type, exc_val, exc_tb)
+        self.release()
 
     def _reset_after_fork(self) -> None:
         """Replace the underlying reentrant lock in-place in a POSIX forked child."""
+        held_depth = self._depth if self._owner_tid == threading.get_ident() else 0
         self._lock = threading.RLock()
+        self._owner_tid = None
+        self._depth = 0
+        for _ in range(held_depth):
+            self.acquire()
 
     def __repr__(self) -> str:
         """Return a readable representation including the wrapped reentrant lock."""
@@ -145,7 +182,7 @@ class _ForkSafeRLock:
 
 
 # Per-filename non-reentrant locks shared with json_update.py.
-_JSON_FILE_LOCKS: dict[str, threading.Lock] = {}
+_JSON_FILE_LOCKS: dict[str, _ForkSafeLock] = {}
 _JSON_FILE_LOCKS_GUARD = _ForkSafeLock()
 # Track filenames actively mutated by the current thread so nested update or
 # snapshot-read calls fail loudly instead of deadlocking or losing updates.
@@ -156,6 +193,11 @@ _HELD_JSON_FILES = threading.local()
 # fork-safe lock so weakref GC eviction callbacks triggered on the same thread
 # while holding the guard never self-deadlock.
 _SERVICE_INIT_GUARD = _ForkSafeRLock()
+
+# Leaf guard and weak registry for per-manager/per-file fork-safe locks so
+# POSIX fork() resets them in-place without retaining dead manager instances.
+_TRACKED_LOCKS_GUARD = _ForkSafeRLock()
+_TRACKED_FORK_SAFE_LOCKS: weakref.WeakSet[Any] = weakref.WeakSet()
 
 # Single process-wide lock serializing voice_storage.json read-modify-write
 # operations (re-exported by imported_voices.py as VOICE_STORAGE_LOCK).
@@ -174,16 +216,22 @@ _MAX_STRONG_FALLBACK_SERVICES = 256
 def _reset_mutation_locks_after_fork() -> None:
     """Reset module-level mutation locks in-place in a POSIX forked child.
 
-    Preserves object identity for all exported lock primitives (notably
-    ``VOICE_STORAGE_LOCK``, ``_JSON_FILE_LOCKS``, ``_JSON_FILE_LOCKS_GUARD``,
-    and ``_HELD_JSON_FILES``) so callers that imported them by value never
-    split onto stale parent locks after ``os.fork()``.
+    Callers must not invoke ``os.fork()`` while holding any config mutation
+    lock. As defense-in-depth, each ``_ForkSafeLock`` / ``_ForkSafeRLock``
+    preserves object identity (for callers that imported ``VOICE_STORAGE_LOCK``
+    or guard locks by value), clears locks held by dead parent threads, and
+    re-acquires the replacement lock to the same depth if the forking thread
+    itself held it so exiting enclosing ``with`` blocks never raises
+    ``RuntimeError``.
     """
     _JSON_FILE_LOCKS.clear()
     _JSON_FILE_LOCKS_GUARD._reset_after_fork()
     _HELD_JSON_FILES.__dict__.clear()
     _SERVICE_INIT_GUARD._reset_after_fork()
+    _TRACKED_LOCKS_GUARD._reset_after_fork()
     VOICE_STORAGE_LOCK._reset_after_fork()
+    for tracked_lock in list(_TRACKED_FORK_SAFE_LOCKS):
+        tracked_lock._reset_after_fork()
     _FALLBACK_SERVICES_WEAK.clear()
     _FALLBACK_SERVICES_STRONG.clear()
 
@@ -200,17 +248,33 @@ class RetryMutationOutcome:
     result: Any = None
 
 
+def create_fork_safe_lock() -> _ForkSafeLock:
+    """Create a ``_ForkSafeLock`` registered for POSIX ``fork()`` in-place reset."""
+    lock = _ForkSafeLock()
+    with _TRACKED_LOCKS_GUARD:
+        _TRACKED_FORK_SAFE_LOCKS.add(lock)
+    return lock
+
+
+def create_fork_safe_rlock() -> _ForkSafeRLock:
+    """Create a ``_ForkSafeRLock`` registered for POSIX ``fork()`` in-place reset."""
+    lock = _ForkSafeRLock()
+    with _TRACKED_LOCKS_GUARD:
+        _TRACKED_FORK_SAFE_LOCKS.add(lock)
+    return lock
+
+
 def get_voice_storage_lock() -> _ForkSafeRLock:
     """Return the process-wide reentrant lock guarding ``voice_storage.json`` RMW."""
     return VOICE_STORAGE_LOCK
 
 
-def json_config_lock(filename: str) -> threading.Lock:
+def json_config_lock(filename: str) -> _ForkSafeLock:
     """Return the process-wide lock that serializes updates of ``filename``."""
     with _JSON_FILE_LOCKS_GUARD:
         lock = _JSON_FILE_LOCKS.get(filename)
         if lock is None:
-            lock = _JSON_FILE_LOCKS[filename] = threading.Lock()
+            lock = _JSON_FILE_LOCKS[filename] = create_fork_safe_lock()
         return lock
 
 
@@ -431,7 +495,7 @@ class ConfigMutationService:
                 self._fallback_locks[attr_name] = lock
         return lock
 
-    def json_file_lock(self, filename: str) -> threading.Lock:
+    def json_file_lock(self, filename: str) -> _ForkSafeLock:
         """Return the process-wide lock serializing mutations for ``filename``."""
         return json_config_lock(filename)
 
@@ -443,13 +507,13 @@ class ConfigMutationService:
         """Return the process-wide reentrant lock for ``voice_storage.json``."""
         return get_voice_storage_lock()
 
-    def characters_reload_lock(self) -> threading.RLock:
+    def characters_reload_lock(self) -> _ForkSafeRLock:
         """Return the manager's outer ``_characters_reload_lock`` (lazy-safe)."""
-        return self._get_or_create_manager_lock("_characters_reload_lock", threading.RLock)
+        return self._get_or_create_manager_lock("_characters_reload_lock", create_fork_safe_rlock)
 
-    def characters_cache_lock(self) -> threading.Lock:
+    def characters_cache_lock(self) -> _ForkSafeLock:
         """Return the manager's inner ``_characters_cache_lock`` (lazy-safe)."""
-        return self._get_or_create_manager_lock("_characters_cache_lock", threading.Lock)
+        return self._get_or_create_manager_lock("_characters_cache_lock", create_fork_safe_lock)
 
     def workshop_config_lock(self) -> threading.RLock:
         """Return the manager's outer ``_workshop_config_lock`` (lazy-safe)."""
@@ -588,6 +652,70 @@ class ConfigMutationService:
         """Async dual of :meth:`update_json` with cancellation shielding."""
         return await run_async_mutation(self.update_json, filename, mutator, shield_cancel=True)
 
+    async def run_async(
+        self,
+        func: Callable[..., T],
+        *args: Any,
+        shield_cancel: bool = True,
+        **kwargs: Any,
+    ) -> T:
+        """Execute a synchronous config mutation off the event loop with cancellation shielding."""
+        return await run_async_mutation(
+            func,
+            *args,
+            shield_cancel=shield_cancel,
+            **kwargs,
+        )
+
+    def mutate_with_retry(
+        self,
+        operation: Callable[[], T],
+        *,
+        attempts: int = 3,
+        retry_delay_s: float = 0.1,
+        sleep_fn: Callable[[float], Any] | None = None,
+        abort_exceptions: tuple[type[BaseException], ...] = (),
+        on_abort: Callable[[Exception], None] | None = None,
+        on_os_error: Callable[[int, int, OSError], None] | None = None,
+        on_maintenance: Callable[[Exception], None] | None = None,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> RetryMutationOutcome:
+        """Run a synchronous mutation with bounded retry on transient ``OSError``.
+
+        Exceptions listed in ``abort_exceptions`` are checked before ``OSError``
+        so specific ``OSError`` subclasses (such as ``FileNotFoundError`` or
+        ``filelock.Timeout``) abort immediately without retrying.
+        """
+        if attempts < 1:
+            raise ValueError("attempts must be >= 1")
+        sleeper = sleep_fn if sleep_fn is not None else time.sleep
+        for attempt in range(attempts):
+            try:
+                result = operation()
+            except Exception as exc:
+                if abort_exceptions and isinstance(exc, abort_exceptions):
+                    if on_abort is not None:
+                        on_abort(exc)
+                    return RetryMutationOutcome(False)
+                if isinstance(exc, OSError):
+                    if on_os_error is not None:
+                        on_os_error(attempt + 1, attempts, exc)
+                    if attempt == attempts - 1:
+                        return RetryMutationOutcome(False)
+                    sleeper(retry_delay_s * (attempt + 1))
+                    continue
+                from utils.cloudsave_runtime import MaintenanceModeError
+
+                if isinstance(exc, MaintenanceModeError):
+                    if on_maintenance is not None:
+                        on_maintenance(exc)
+                    return RetryMutationOutcome(False)
+                if on_error is not None:
+                    on_error(exc)
+                return RetryMutationOutcome(False)
+            return RetryMutationOutcome(True, result)
+        return RetryMutationOutcome(False)
+
     def update_json_with_retry(
         self,
         filename: str,
@@ -608,34 +736,62 @@ class ConfigMutationService:
         failures (corrupt JSON, non-dict root, cloud-save maintenance mode) are
         never retried so files remain untouched.
         """
-        if attempts < 1:
-            raise ValueError("attempts must be >= 1")
-        sleeper = sleep_fn if sleep_fn is not None else time.sleep
-        for attempt in range(attempts):
-            try:
-                if updater is not None:
-                    result = updater(self._manager, filename, mutator)
-                else:
-                    result = self.update_json(filename, mutator)
-            except OSError as exc:
-                if on_os_error is not None:
-                    on_os_error(attempt + 1, attempts, exc)
-                if attempt == attempts - 1:
-                    return RetryMutationOutcome(False)
-                sleeper(retry_delay_s * (attempt + 1))
-                continue
-            except Exception as exc:
-                from utils.cloudsave_runtime import MaintenanceModeError
+        def _run_once() -> T:
+            if updater is not None:
+                return updater(self._manager, filename, mutator)
+            return self.update_json(filename, mutator)
 
-                if isinstance(exc, MaintenanceModeError):
-                    if on_maintenance is not None:
-                        on_maintenance(exc)
-                    return RetryMutationOutcome(False)
-                if on_error is not None:
-                    on_error(exc)
-                return RetryMutationOutcome(False)
-            return RetryMutationOutcome(True, result)
-        return RetryMutationOutcome(False)
+        return self.mutate_with_retry(
+            _run_once,
+            attempts=attempts,
+            retry_delay_s=retry_delay_s,
+            sleep_fn=sleep_fn,
+            on_os_error=on_os_error,
+            on_maintenance=on_maintenance,
+            on_error=on_error,
+        )
+
+    def mutate_locked_json_file_with_retry(
+        self,
+        path: str | os.PathLike[str],
+        mutator: Callable[[Any], tuple[bool, T]],
+        *,
+        lock: AbstractContextManager[Any],
+        writer: Callable[[Any], None],
+        attempts: int = 3,
+        retry_delay_s: float = 0.1,
+        sleep_fn: Callable[[float], Any] | None = None,
+        abort_exceptions: tuple[type[BaseException], ...] = (FileNotFoundError,),
+        on_abort: Callable[[Exception], None] | None = None,
+        on_os_error: Callable[[int, int, OSError], None] | None = None,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> RetryMutationOutcome:
+        """Run a locked raw-JSON file read-modify-write with bounded ``OSError`` retry.
+
+        Preserves unknown keys and formatting choices of external state files
+        (such as ``subscriptions.json``) while centralizing retry/backoff and
+        non-retryable error handling in :class:`ConfigMutationService`.
+        """
+        file_path = Path(path)
+
+        def _rewrite_once() -> T:
+            with lock:
+                document = json.loads(file_path.read_text(encoding="utf-8"))
+                should_write, result = mutator(document)
+                if should_write:
+                    writer(document)
+                return result
+
+        return self.mutate_with_retry(
+            _rewrite_once,
+            attempts=attempts,
+            retry_delay_s=retry_delay_s,
+            sleep_fn=sleep_fn,
+            abort_exceptions=abort_exceptions,
+            on_abort=on_abort,
+            on_os_error=on_os_error,
+            on_error=on_error,
+        )
 
     # ------------------------------------------------------------------
     # Local state file writes (root_state / cloudsave_local_state / tombstones)
@@ -755,6 +911,200 @@ class ConfigMutationService:
         if seed_cache is not True:
             kwargs["seed_cache"] = seed_cache
         await run_async_mutation(save_fn, data, character_json_path, **kwargs)
+
+    def update_characters_cache_clean(
+        self,
+        data: Any,
+        *,
+        mtime: tuple[int, int] | None,
+        path: str,
+    ) -> None:
+        """Store a clean characters snapshot in memory under ``characters_cache_lock``."""
+        with self.characters_cache_lock():
+            self._manager._characters_cache = deepcopy(data)
+            self._manager._characters_cache_mtime = mtime
+            self._manager._characters_cache_path = path
+            self._manager._characters_dirty = False
+            clear_backoff = getattr(
+                self._manager,
+                "_clear_characters_persist_backoff_locked",
+                None,
+            )
+            if callable(clear_backoff):
+                clear_backoff()
+
+    def mark_characters_cache_dirty(
+        self,
+        data: Any,
+        *,
+        mtime: tuple[int, int] | None,
+        path: str,
+    ) -> None:
+        """Store an unpersisted migration snapshot in memory and advance retry backoff."""
+        with self.characters_cache_lock():
+            self._manager._characters_cache = deepcopy(data)
+            self._manager._characters_cache_mtime = mtime
+            self._manager._characters_cache_path = path
+            self._manager._characters_dirty = True
+            note_failure = getattr(
+                self._manager,
+                "_note_characters_persist_failure_locked",
+                None,
+            )
+            if callable(note_failure):
+                note_failure()
+
+    def note_characters_persist_failure(
+        self,
+        *,
+        current_catgirl: str | None = None,
+        mark_dirty: bool = False,
+    ) -> None:
+        """Record a character persistence failure under ``characters_cache_lock``."""
+        with self.characters_cache_lock():
+            if current_catgirl is not None:
+                cache = getattr(self._manager, "_characters_cache", None)
+                if cache is not None:
+                    cache["当前猫娘"] = current_catgirl
+            if mark_dirty:
+                self._manager._characters_dirty = True
+            note_failure = getattr(
+                self._manager,
+                "_note_characters_persist_failure_locked",
+                None,
+            )
+            if callable(note_failure):
+                note_failure()
+
+    def mutate_characters(
+        self,
+        mutator: Callable[[dict], tuple[bool, T]],
+        *,
+        character_json_path: str | os.PathLike[str] | None = None,
+        bypass_write_fence: bool = False,
+        seed_cache: bool = True,
+    ) -> T:
+        """Execute a locked read-modify-write against ``characters.json`` via manager hooks.
+
+        Holds ``characters_reload_lock`` across ``load_characters`` ->
+        ``mutator(character_data)`` -> conditional ``save_characters``.
+        If ``mutator`` raises, nothing is written and the lock is released cleanly.
+        """
+        with self.characters_reload_lock():
+            character_data = (
+                self._manager.load_characters()
+                if character_json_path is None
+                else self._manager.load_characters(character_json_path)
+            )
+            should_persist, result = mutator(character_data)
+            if should_persist:
+                if character_json_path is None and not bypass_write_fence and seed_cache is True:
+                    self._manager.save_characters(character_data)
+                else:
+                    kwargs: dict[str, Any] = {}
+                    if bypass_write_fence:
+                        kwargs["bypass_write_fence"] = True
+                    if seed_cache is not True:
+                        kwargs["seed_cache"] = seed_cache
+                    self._manager.save_characters(
+                        character_data,
+                        character_json_path=character_json_path,
+                        **kwargs,
+                    )
+            return result
+
+    async def amutate_characters(
+        self,
+        mutator: Callable[[dict], tuple[bool, T]],
+        *,
+        character_json_path: str | os.PathLike[str] | None = None,
+        bypass_write_fence: bool = False,
+        seed_cache: bool = True,
+    ) -> T:
+        """Async dual of :meth:`mutate_characters` executed off the event loop."""
+        return await run_async_mutation(
+            self.mutate_characters,
+            mutator,
+            character_json_path=character_json_path,
+            bypass_write_fence=bypass_write_fence,
+            seed_cache=seed_cache,
+        )
+
+    def mutate_characters_file(
+        self,
+        mutator: Callable[[dict], tuple[bool, T]],
+        *,
+        character_json_path: str | os.PathLike[str] | None = None,
+        bypass_write_fence: bool = False,
+        seed_cache: bool = True,
+        missing_result: T | None = None,
+        on_read_error: Callable[[Exception], None] | None = None,
+        on_invalid_root: Callable[[], None] | None = None,
+    ) -> T | None:
+        """Execute a locked read-modify-write directly on the raw runtime ``characters.json``.
+
+        Reads the file directly without falling back to default profiles when
+        the file is missing, unreadable, or has a non-object JSON root so
+        startup backfills never overwrite a damaged user file with defaults.
+        """
+        if character_json_path is None:
+            character_json_path = str(self._manager.get_runtime_config_path("characters.json"))
+        else:
+            character_json_path = str(character_json_path)
+
+        with self.characters_reload_lock():
+            if not os.path.isfile(character_json_path):
+                return missing_result
+            try:
+                with open(character_json_path, "r", encoding="utf-8") as handle:
+                    on_disk = json.load(handle)
+            except (OSError, ValueError) as read_err:
+                if on_read_error is not None:
+                    on_read_error(read_err)
+                    return missing_result
+                raise
+            if not isinstance(on_disk, dict):
+                if on_invalid_root is not None:
+                    on_invalid_root()
+                    return missing_result
+                raise ValueError("characters.json top-level value is not a JSON object")
+
+            should_persist, result = mutator(on_disk)
+            if should_persist:
+                kwargs: dict[str, Any] = {}
+                if bypass_write_fence:
+                    kwargs["bypass_write_fence"] = True
+                if seed_cache is not True:
+                    kwargs["seed_cache"] = seed_cache
+                self._manager.save_characters(
+                    on_disk,
+                    character_json_path=character_json_path,
+                    **kwargs,
+                )
+            return result
+
+    async def amutate_characters_file(
+        self,
+        mutator: Callable[[dict], tuple[bool, T]],
+        *,
+        character_json_path: str | os.PathLike[str] | None = None,
+        bypass_write_fence: bool = False,
+        seed_cache: bool = True,
+        missing_result: T | None = None,
+        on_read_error: Callable[[Exception], None] | None = None,
+        on_invalid_root: Callable[[], None] | None = None,
+    ) -> T | None:
+        """Async dual of :meth:`mutate_characters_file` executed off the event loop."""
+        return await run_async_mutation(
+            self.mutate_characters_file,
+            mutator,
+            character_json_path=character_json_path,
+            bypass_write_fence=bypass_write_fence,
+            seed_cache=seed_cache,
+            missing_result=missing_result,
+            on_read_error=on_read_error,
+            on_invalid_root=on_invalid_root,
+        )
 
     # ------------------------------------------------------------------
     # Voice storage writes (serialized under VOICE_STORAGE_LOCK)

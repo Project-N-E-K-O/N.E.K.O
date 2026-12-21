@@ -17,7 +17,7 @@ def run_model_manager_node(script: str) -> None:
 
 
 def test_raw_vrm_config_callers_encode_local_paths_once():
-    character = Path("static/app/app-character.js").read_text(encoding="utf-8")
+    character = read_path_or_parts(Path("static/app/app-character.js"))
     start = character.index("if (/^\\/(?:user_vrm")
     encode_character = character[start:character.index("// 加载 VRM 模型", start)]
     init = Path("static/vrm/vrm-init.js").read_text(encoding="utf-8")
@@ -230,6 +230,15 @@ MODEL_MANAGER_PART_NAMES = (
     "card-face.js",
     "path-request-fullscreen.js",
     "vrm-emotion-source.js",
+    "delete-modal-focus.js",
+    "mmd-delete-modals.js",
+    "vrm-expression-controls.js",
+    "lighting-mmd-controls.js",
+    "status-notifications.js",
+    "idle-animation-picker.js",
+    "idle-material-fade.js",
+    "idle-rotation.js",
+    "live2d-selection.js",
     "page-controller.js",
     "background-model-drag.js",
     "window-lifecycle.js",
@@ -402,10 +411,8 @@ def test_vrm_catalog_preview_preserves_selected_idle_and_stops_preview_rotation(
     assert preview_start in preview
     assert preview.index(preview_start) < preview.index(preview_play)
 
-    idle_switch = source.split("async function _playIdleAnimation", 1)[1].split(
-        "async function restoreVrmIdleAnimation",
-        1,
-    )[0]
+    rotation = Path("static/js/model_manager/idle-rotation.js").read_text(encoding="utf-8")
+    idle_switch = rotation.split("async function _playIdleAnimation", 1)[1]
     assert "const idlePlaybackStarted = await vrmManager.playVRMAAnimation" in idle_switch
     assert "if (idlePlaybackStarted !== true) return;" in idle_switch
 
@@ -686,28 +693,28 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
     leave = leave.split("currentModelType = type;", 1)[0]
     assert "keepEmptyItemId: true" in leave
     assert "loaded.path" in leave
-    reload = source.split("async function reloadSelectedLive2DModelAfterModeSwitch() {", 1)[1]
-    reload = reload.split("// PNGTuber 预览世代号", 1)[0]
+    selection = Path("static/js/model_manager/live2d-selection.js").read_text(encoding="utf-8")
+    reload = selection.split("async function reloadSelectedLive2DModelAfterModeSwitch() {", 1)[1]
     assert "findLive2DOptionForSelection(rememberedSelection)" in reload
     assert "ensureLive2DOptionForModel(rememberedSelection)" in reload
-    exact = source.split("function findLive2DOptionForSelection(selection) {", 1)[1]
+    exact = selection.split("function findLive2DOptionForSelection(selection) {", 1)[1]
     exact = exact.split("function findLive2DModelForSelection(selection) {", 1)[0]
     assert "findExactLive2DPathMatch" in exact
     assert "isExactLive2DEntrySelection(selection)" in exact
-    ensure = source.split("function ensureLive2DOptionForModel(model) {", 1)[1]
+    ensure = selection.split("function ensureLive2DOptionForModel(model) {", 1)[1]
     ensure = ensure.split("function createLive2DModelOption(model) {", 1)[0]
     assert "availableModels.push" in ensure
     assert "findLive2DModelForSelection(matchSelection)" in ensure
     assert "live2DSelectionForMatch(selection, storedPath)" in ensure
     assert "live2DStoredPath(model.path || selection.path)" in ensure
-    predicate = source.split("function isExactLive2DEntrySelection(selection) {", 1)[1]
+    predicate = selection.split("function isExactLive2DEntrySelection(selection) {", 1)[1]
     predicate = predicate.split("function live2DSelectionForMatch(", 1)[0]
     assert "isWorkshopLive2DPath(selection.path)" in predicate
-    remember = source.split("function rememberLive2DSelection(selection, characterName = '', options = {}) {", 1)[1]
+    remember = selection.split("function rememberLive2DSelection(selection, characterName = '', options = {}) {", 1)[1]
     remember = remember.split("function findLive2DOptionBySelection(selection) {", 1)[0]
     assert "path: live2DStoredPath(selection.path || '')" in remember
-    option = source.split("function createLive2DModelOption(model) {", 1)[1]
-    option = option.split("async function loadLive2DModelOptions(", 1)[0]
+    option = selection.split("function createLive2DModelOption(model) {", 1)[1]
+    option = option.split("async function reloadSelectedLive2DModelAfterModeSwitch(", 1)[0]
     assert "option.dataset.modelPath = live2DStoredPath(model.path || selection.path)" in option
     persistent_list = source.split("async function loadPersistentExpressions() {", 1)[1]
     persistent_list = persistent_list.split("// 添加常驻表情", 1)[0]
@@ -902,11 +909,9 @@ def test_model_manager_uses_one_non_focusing_window_instance():
     assert "if (!hasNativeRestoreBridge)" in common_dialogs
     assert "onReuse: () => { reusedModelManagerWindow = true; }" in character_manager
     assert "await rollbackAutoCreatedCatgirl(form);" in reuse_body
-    assert (
-        "await rollbackAutoCreatedCatgirl(form, form._autoCreatedDetachedName);"
-        in cached_reuse_body
-    )
-    assert "form._autoCreatedDependentPopup = existingWindow" in cached_reuse_body
+    assert "await rollbackAutoCreatedCatgirl(form, { except: receipt });" in cached_reuse_body
+    assert "receipt.popup !== existingWindow" in cached_reuse_body
+    assert "form._temporaryCatgirls.delete(receipt)" in cached_reuse_body
     assert "neko:named-window:" in registration_body
     assert "neko:named-window-focus:" in registration_body
     assert "window.localStorage.setItem(registryKey" in registration_body

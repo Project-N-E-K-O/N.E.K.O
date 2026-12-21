@@ -4,19 +4,20 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CHAT_EXPORT_JS = PROJECT_ROOT / "static" / "app" / "app-chat-export.js"
+CHAT_EXPORT_JS = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-chat-export.js")
 
 
 def test_export_preview_waits_for_shell_before_rewriting_document():
     script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
 
-    assert "function waitForExportPreviewShell(previewWindow, targetUrl, timeoutMs)" in script
-    assert "function waitForExportPreviewRewriteGate(previewWindow, targetUrl)" in script
-    assert "function hasExportPreviewWindowControlApi(previewWindow)" in script
-    assert "function isExportPreviewShellReady(previewWindow, targetUrl)" in script
+    assert "function waitForExportPreviewShell(previewWindow: PreviewWindow, targetUrl: string, timeoutMs: number)" in script
+    assert "function waitForExportPreviewRewriteGate(previewWindow: PreviewWindow, targetUrl: string)" in script
+    assert "function hasExportPreviewWindowControlApi(previewWindow: PreviewWindow)" in script
+    assert "function isExportPreviewShellReady(previewWindow: PreviewWindow, targetUrl: string)" in script
     assert "href === 'about:blank'" in script
     assert "previewWindow.addEventListener('load', checkReady)" in script
     assert "waitForExportPreviewShell(previewWindow, targetUrl, 6500)" in script
@@ -29,27 +30,44 @@ def test_export_preview_waits_for_shell_before_rewriting_document():
     assert gate_index < guard_index < stop_index < doc_open_index
 
 
-def test_export_preview_window_brings_its_own_title_bar_style():
+def test_export_preview_window_uses_the_standalone_page_base():
     script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
-    links = ["/static/css/chat_export_preview.css", "/static/css/index.css", "/static/css/dark-mode.css"]
-    positions = [script.index(f'<link rel="stylesheet" href="{link}">') for link in links]
-    assert positions == sorted(positions), "the base sheet comes first, so the later ones still override it"
+    window_doc = script[script.index("async function openExportPreviewWindow()"):script.index("async function openPreviewModal")]
+    parts = [
+        "buildStylesheetHtml('/static/css/neko-ui.css')",
+        "buildWindowControlAssetsHtml()",
+        "buildStylesheetHtml('/static/css/neko-page.css')",
+        "buildStylesheetHtml('/static/css/chat_export_preview.css')",
+    ]
+    positions = [window_doc.index(part) for part in parts]
+    assert positions == sorted(positions), "the page's own sheet comes last, so it overrides the shared base"
+    assert "nk nk-standalone-page chat-export-window" in window_doc
+    # The main window can be moved only because neko-page.css makes the header a drag region and its buttons not.
+    assert "chat-export-preview-header nk-page-header" in script
+    page_css = (PROJECT_ROOT / "static" / "css" / "neko-page.css").read_text(encoding="utf-8")
+    header = page_css[page_css.index("body.nk-standalone-page .nk-page-header {"):]
+    assert "-webkit-app-region: drag;" in header[: header.index("}")]
 
+
+def test_export_child_window_draws_its_own_drag_bar():
+    script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
+    assert script.count("buildChildWindowAssetsHtml()") == 3, "defined once, used by the image and the Markdown child"
     css = (PROJECT_ROOT / "static" / "css" / "chat_export_preview.css").read_text(encoding="utf-8")
-    bar = css[css.index("body .container-header {"):]
+    bar = css[css.index(".chat-export-child-bar {"):]
     bar = bar[: bar.index("}")]
-    # The summary is white text: without the blue bar it disappears. Without the drag region the window cannot be moved.
-    assert "background: linear-gradient(to right, #4BD4FD, #17A7FF);" in bar
     assert "-webkit-app-region: drag;" in bar
-    assert "color:rgba(255,255,255,.92)" in script
-    close = css[css.index(".container-header .close-btn {"):]
-    assert "-webkit-app-region: no-drag;" in close[: close.index("}")]
+    # Both child bodies leave room for the bar.
+    assert "height: 44px;" in bar
+    assert '<div style="padding-top:44px;">' in script
+    controls = (PROJECT_ROOT / "static" / "css" / "window_controls.css").read_text(encoding="utf-8")
+    group = controls[controls.index("\n.neko-window-controls {"):]
+    assert "-webkit-app-region: no-drag;" in group[: group.index("}")]
 
 
 def test_neko_export_group_time_uses_single_send_time():
     script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
 
-    function_start = script.index("function getGroupTime(group)")
+    function_start = script.index("function getGroupTime(group: SpeakerGroup)")
     function_end = script.index("function fitMetaText", function_start)
     get_group_time = script[function_start:function_end]
 
@@ -60,8 +78,8 @@ def test_neko_export_group_time_uses_single_send_time():
 def test_export_preview_reuses_only_shell_window_handles():
     script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
 
-    assert "function isReusableExportPreviewWindow(win)" in script
-    assert "function isExportPreviewDocumentWindow(win)" in script
+    assert "function isReusableExportPreviewWindow(win: PreviewWindow | null)" in script
+    assert "function isExportPreviewDocumentWindow(win: PreviewWindow | null)" in script
     assert "win.__nekoChatExportPreviewWindow === true" in script
     assert "classList.contains('chat-export-window')" in script
     assert "isExportPreviewShellUrl(getWindowHref(win)) || isExportPreviewDocumentWindow(win)" in script
@@ -72,7 +90,7 @@ def test_export_preview_reuses_only_shell_window_handles():
 
     assert "var existingPreviewWindow = isReusableExportPreviewWindow(state.previewWindow)" in open_export
     assert "state.previewWindow = null;" in open_export
-    assert "function isCurrentChatWindowHandle(win)" in script
+    assert "function isCurrentChatWindowHandle(win: PreviewWindow | null)" in script
     assert "win.document === document" in script
     assert "window.open('', getExportPreviewWindowName('main'), buildExportWindowFeatures())" in open_export
     assert "if (isCurrentChatWindowHandle(previewWindow))" in open_export
@@ -87,9 +105,18 @@ def test_markdown_preview_replaces_hidden_frame_and_waits_for_latest_document_lo
     if not node:
         pytest.skip("node is required for the export preview lifecycle harness")
 
-    source = CHAT_EXPORT_JS.read_text(encoding="utf-8")
-    frame_start = source.index("function createPreviewFrame(doc)")
-    frame_end = source.index("function createPreviewModal(targetDocument)", frame_start)
+    # Exercise the compiled preview lifecycle, including type-only imports and
+    # DOM annotations that cannot be inserted directly into the JS fixture.
+    source = run_node_script(
+        node,
+        "process.stdout.write(require(process.cwd() + '/tests/helpers/flat-domain-source.cjs')"
+        ".flatDomainScript('static/app/app-chat-export.js'));",
+        check=True,
+        capture_output=True,
+        cwd=PROJECT_ROOT,
+    ).stdout
+    frame_start = source.index("function createPreviewFrame(")
+    frame_end = source.index("function createPreviewModal(", frame_start)
     frame_functions = source[frame_start:frame_end]
     render_start = source.index("function schedulePreviewRender()")
     render_end = source.index("function buildExportWindowFeatures()", render_start)
@@ -270,8 +297,8 @@ function getOrBuildPreviewPayload(_entries, formatId) {
 
 def test_export_preview_locale_change_updates_the_current_replaced_frame():
     source = CHAT_EXPORT_JS.read_text(encoding="utf-8")
-    modal_start = source.index("function createPreviewModal(targetDocument)")
-    modal_end = source.index("function getPreviewModalDocument(modal)", modal_start)
+    modal_start = source.index("function createPreviewModal(targetDocument: Document)")
+    modal_end = source.index("function getPreviewModalDocument(modal: PreviewModal | null)", modal_start)
     locale_handler = source[modal_start:modal_end].split(
         "var localeHandler = function () {", 1
     )[1].split("window.addEventListener('localechange', localeHandler);", 1)[0]

@@ -2066,17 +2066,15 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
 
         captured_hms: list = []
 
-        async def _fake_extract(msgs, name, *, fail_closed=True):
+        async def _fake_extract(msgs, name, *, fail_closed, handoff=None):
+            assert fail_closed
+            if handoff is not None:
+                assert handoff.name == name and handoff.store is received_extraction.runtime.fact_store
             captured_hms.extend(msgs)
 
         orig_fs = received_extraction.runtime.fact_store
-        orig_queue = None
         try:
             received_extraction.runtime.fact_store = SimpleNamespace(extract_facts=_fake_extract)
-            from app.memory_server import long_term_sync as _lts_mod
-
-            orig_queue = _lts_mod.queue_capture_after_extraction
-            _lts_mod.queue_capture_after_extraction = lambda _name: None
             msg_sec = 1_800_000_123.0  # 2027-01-15 in epoch seconds
             expected_ms = 1_800_000_123_000
             count_ext = await received_extraction.extract_owner_dm_messages(
@@ -2111,8 +2109,6 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
             assert str(verdict.get("source_created_at") or "").startswith("2027-01-15")
         finally:
             received_extraction.runtime.fact_store = orig_fs
-            if orig_queue is not None:
-                _lts_mod.queue_capture_after_extraction = orig_queue
     finally:
         await ledger.close()
 

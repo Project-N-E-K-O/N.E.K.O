@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+
+from tests.support.shell_template import expand_init_domains
 from urllib.parse import unquote
 
 from launcher_core.frontend_bundles import validate_frontend_bundles
@@ -57,6 +59,23 @@ ALL_DELETED_AVATAR_JS_MAP: dict[str, str] = {
 EXPECTED_NEW_TS_MODULES = (
     "frontend/app-shell/src/avatar/cat-resource-registry/cat-resource-registry.ts",
     "frontend/app-shell/src/avatar/cat-resource-registry/index.ts",
+    "frontend/app-shell/src/avatar/cat-playground/actions/action-state.ts",
+    "frontend/app-shell/src/avatar/cat-playground/drag/animation.ts",
+    "frontend/app-shell/src/avatar/cat-playground/drag/journey-state.ts",
+    "frontend/app-shell/src/avatar/cat-playground/drag/presentation.ts",
+    "frontend/app-shell/src/avatar/cat-playground/drag/return-controls.ts",
+    "frontend/app-shell/src/avatar/cat-playground/interaction/action-events.ts",
+    "frontend/app-shell/src/avatar/cat-playground/interaction/assets-and-sound.ts",
+    "frontend/app-shell/src/avatar/cat-playground/interaction/question-mark.ts",
+    "frontend/app-shell/src/avatar/cat-playground/interaction/runtime-gates.ts",
+    "frontend/app-shell/src/avatar/cat-playground/journey/appearance.ts",
+    "frontend/app-shell/src/avatar/cat-playground/journey/presentation-bridge.ts",
+    "frontend/app-shell/src/avatar/cat-playground/journey/walk.ts",
+    "frontend/app-shell/src/avatar/cat-playground/playground/physics.ts",
+    "frontend/app-shell/src/avatar/cat-playground/playground/runtime.ts",
+    "frontend/app-shell/src/avatar/cat-playground/playground/scene.ts",
+    "frontend/app-shell/src/avatar/floating-controls/cat-resources.ts",
+    "frontend/app-shell/src/avatar/floating-controls/viewport.ts",
     "frontend/app-shell/src/avatar/floating-controls/constants.ts",
     "frontend/app-shell/src/avatar/floating-controls/core.ts",
     "frontend/app-shell/src/avatar/floating-controls/index.ts",
@@ -197,7 +216,7 @@ def test_domain_sources_and_entries_register_complete_avatar_directory_and_20_fi
 
 
 def test_pages_router_removed_legacy_glob_and_tracks_all_app_shell_bundles():
-    """Verify pages_router.py removed _AVATAR_UI_BUTTON_ASSET_PATHS and versions all 5 app-shell outputs."""
+    """Verify pages_router.py removed _AVATAR_UI_BUTTON_ASSET_PATHS and versions all app-shell outputs."""
     router_src = PAGES_ROUTER_PATH.read_text(encoding="utf-8")
     assert "_AVATAR_UI_BUTTON_ASSET_PATHS" not in router_src
     assert "static/avatar/avatar-ui-buttons" not in router_src
@@ -208,6 +227,17 @@ def test_pages_router_removed_legacy_glob_and_tracks_all_app_shell_bundles():
         REPO_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js",
         REPO_ROOT / "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
         REPO_ROOT / "static/dist/app-shell/neko-minimized-preview.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-guide-core.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-chat-sync.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-drawing-guess.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-visit-persona.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-terminal-boot.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-prompt-shared.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-agent-hud.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-crop-overlay.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-screen-inspection.js",
+        REPO_ROOT / "static/dist/app-shell/neko-settings-window.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-storage-location.iife.js",
         REPO_ROOT / "static/dist/app-shell/init.js",
     }
     assert set(pages_router._APP_SHELL_ASSET_VERSION_PATHS) == expected_app_shell_paths
@@ -226,7 +256,7 @@ def test_all_templates_ban_legacy_avatar_ui_buttons_and_use_zero_inline_app_shel
             f"Legacy avatar-ui-buttons script tag leaked in {template_path.name}"
         )
 
-    index_html = INDEX_TEMPLATE.read_text(encoding="utf-8")
+    index_html = expand_init_domains(INDEX_TEMPLATE.read_text(encoding="utf-8"))
     assert "__NEKO_APP_SHELL__" not in index_html
     assert "initDomain(" not in index_html
     pet_bundle_tag = (
@@ -259,7 +289,7 @@ def test_all_templates_ban_legacy_avatar_ui_buttons_and_use_zero_inline_app_shel
         < index_html.index(desktop_init_tag)
     )
 
-    chat_html = CHAT_TEMPLATE.read_text(encoding="utf-8")
+    chat_html = expand_init_domains(CHAT_TEMPLATE.read_text(encoding="utf-8"))
     assert "__NEKO_APP_SHELL__" not in chat_html
     assert "initDomain(" not in chat_html
     assert "/static/dist/app-shell/neko-avatar-buttons-base.iife.js" not in chat_html

@@ -17,6 +17,7 @@ import type {
 
 const YUI_GUIDE_PC_OVERLAY_SEQUENCE_KEY = 'yuiGuidePcOverlaySequence';
 const YUI_GUIDE_PC_OVERLAY_SKIP_CONTROL_KEY = 'yuiGuidePcOverlaySkipControl';
+const YUI_GUIDE_PC_OVERLAY_RETIRED_RUN_LIMIT = 16;
 const YUI_GUIDE_PC_OVERLAY_MAX_SAME_RUN_STALE_RETRIES = 3;
 const YUI_GUIDE_PC_OVERLAY_MAX_TOTAL_STALE_RETRIES = 6;
 const YUI_GUIDE_PC_OVERLAY_DEFERRED_RECONCILIATION_DELAY_MS = 48;
@@ -54,6 +55,8 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
     };
     rt.yuiGuidePcOverlayLifecycleClosed = false;
     let yuiGuidePcOverlayLifecycleRunId = '';
+    let latestNamedRunTimestamp = 0;
+    const retiredRunIds: string[] = [];
     rt.getYuiGuidePcOverlayLifecycleRunId = function (): string {
         return yuiGuidePcOverlayLifecycleRunId;
     };
@@ -266,9 +269,8 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
             case 'yui_guide_set_avatar_tool_menu_open':
             case 'yui_guide_click_avatar_tool_button':
             case 'yui_guide_set_compact_history_open':
+            case 'yui_guide_set_compact_tool_drawer_open':
             case 'yui_guide_set_compact_tool_fan_open':
-            case 'yui_guide_rotate_compact_tool_wheel':
-            case 'yui_guide_set_compact_tool_wheel_index':
             case 'yui_guide_overlay_skip_request':
                 return true;
             default:
@@ -282,18 +284,44 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
             || action === 'avatar_floating_guide_started';
     }
 
+    function retireYuiGuidePcOverlayRun(runId: string): void {
+        // Delayed starts can outlive transport deduplication and carry a later
+        // timestamp than the new run. Bound the history in long-lived windows.
+        if (!runId || retiredRunIds.includes(runId)) return;
+        retiredRunIds.push(runId);
+        if (retiredRunIds.length > YUI_GUIDE_PC_OVERLAY_RETIRED_RUN_LIMIT) retiredRunIds.shift();
+    }
+
     function openYuiGuidePcOverlayLifecycle(message: Record<string, any> | null | undefined): boolean {
         const runId = message && typeof message.tutorialRunId === 'string'
             ? message.tutorialRunId
             : '';
         if (
             (runId && isYuiGuidePcOverlayRunEnded(runId))
+            || retiredRunIds.includes(runId)
             || (rt.yuiGuidePcOverlayLifecycleClosed && !runId)
         ) {
             return false;
         }
         const wasClosed = rt.yuiGuidePcOverlayLifecycleClosed === true;
         const previousRunId = yuiGuidePcOverlayLifecycleRunId;
+        if (runId) {
+            // A start can arrive over both transports, even after deduplication
+            // expires. A cold chat's first prepare also establishes the run.
+            const sentAt = Number(message?.timestamp);
+            const timestamp = Number.isFinite(sentAt) && sentAt > 0 ? sentAt : 0;
+            if (runId !== previousRunId && (previousRunId || latestNamedRunTimestamp)) {
+                // A freshly published ID resolves ties and clock rollback. Keep the
+                // time bound for delayed starts that have no matching publication.
+                if (!timestamp || (timestamp <= latestNamedRunTimestamp && readStoredYuiGuidePcOverlayRunId() !== runId)) {
+                    return false;
+                }
+            }
+            latestNamedRunTimestamp = Math.max(latestNamedRunTimestamp, timestamp);
+            // Stop a duplicate relay before it can write this ID over a successor.
+            if (runId === previousRunId) return false;
+            retireYuiGuidePcOverlayRun(previousRunId);
+        }
         if (
             yuiGuidePcOverlayLifecycleEpoch === 0
             || rt.yuiGuidePcOverlayLifecycleClosed
@@ -309,6 +337,7 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
             || (runId && previousRunId && runId !== previousRunId)
         ) {
             yuiGuidePcOverlayLifecycleInvalidationEpoch += 1;
+            rt.releaseYuiGuideCompactChatLease();
         }
         rt.yuiGuidePcOverlayLifecycleClosed = false;
         yuiGuidePcOverlayLifecycleRunId = runId || yuiGuidePcOverlayLifecycleRunId;
@@ -320,10 +349,12 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
     }
 
     function closeYuiGuidePcOverlayLifecycle(): void {
+        retireYuiGuidePcOverlayRun(yuiGuidePcOverlayLifecycleRunId || rt.yuiGuidePcOverlayEndedRunId);
         clearYuiGuidePcOverlayDeferredReconciliation();
         yuiGuidePcOverlayLifecycleEpoch += 1;
         yuiGuidePcOverlayLifecycleInvalidationEpoch += 1;
         rt.yuiGuidePcOverlayLifecycleClosed = true;
+        rt.releaseYuiGuideCompactChatLease();
         yuiGuidePcOverlayLifecycleRunId = '';
         if (typeof rt.cancelPendingYuiGuideAvatarToolClick === 'function') {
             rt.cancelPendingYuiGuideAvatarToolClick();
@@ -343,8 +374,10 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
         const runId = typeof message.tutorialRunId === 'string'
             ? message.tutorialRunId
             : '';
-        return !runId
-            || !yuiGuidePcOverlayLifecycleRunId
+        // Legacy guides can end without an ID only while the receiver is
+        // unbound. Never borrow the current run to authorize an old cleanup.
+        return !yuiGuidePcOverlayLifecycleRunId
+            || (!runId && message.action !== 'yui_guide_tutorial_lifecycle_ended')
             || runId === yuiGuidePcOverlayLifecycleRunId;
     }
 

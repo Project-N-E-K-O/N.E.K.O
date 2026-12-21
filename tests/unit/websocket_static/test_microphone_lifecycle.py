@@ -2,13 +2,14 @@ import re
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
+from tests.support.websocket_source_harness import read_websocket_source
 
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
-APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js"
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js")
 
 pytestmark = pytest.mark.integration_serial
 
@@ -31,7 +32,7 @@ def test_text_session_start_stops_an_active_microphone():
     # session stops recording. One-directional on purpose; rebuilding the audio
     # session from the ingress path would re-arm the start_session teardown
     # ping-pong instead.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     started = websocket_source.split(
         "S.isTextSessionActive = response.input_mode === 'text';",
@@ -72,7 +73,7 @@ def test_blocked_lifecycle_stops_microphone_capture():
     # microphone (and its OS indicator) stayed open and kept uploading PCM the
     # backend decodes, denoises and VADs before dropping -- while the toast on
     # the very next line says voice input has stopped.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     # The teardown is shared with the STARTUP-failure path, which can never
     # emit a BLOCKED lifecycle event, so it lives in a helper now.
@@ -110,7 +111,7 @@ def test_cross_mode_session_started_still_stops_the_microphone():
     # sends text", A receives the text session_started with an audio start
     # pending and would return before the teardown -- leaving the hardware mic
     # open and uploading into a route the text session pinned to blocked.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     guard = websocket_source.split(
         "console.log('[App] ignore cross-mode session_started', response.input_mode,", 1
@@ -128,7 +129,7 @@ def test_auto_restart_unwinds_a_cancelled_microphone_start():
     # backend session has already been accepted by then, so it must enter the
     # common teardown without showing a generic failure toast or continuing to
     # the floating-control/restartComplete success path.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     restart = websocket_source.split("await sessionStartPromise;", 1)[1].split(
         "} catch (error) {", 1
     )[0]
@@ -156,7 +157,7 @@ def test_auto_restart_unwinds_a_cancelled_microphone_start():
 def test_microphone_switch_requires_a_live_committed_replacement():
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
     select_fn = _code_only(
-        _block_after(capture_source, "async function selectMicrophone(deviceId) {")
+        _block_after(capture_source, "async function selectMicrophone(deviceId: MicrophoneId) {")
     )
     await_marker = "const microphoneStarted = await startMicCapture();"
     success_marker = "if (microphoneStarted === true) {"
@@ -189,12 +190,12 @@ def test_microphone_switch_requires_a_live_committed_replacement():
     finish_cancelled = _code_only(
         _block_after(
             capture_source,
-            "function finishCancelledMicStart(micElement, micStartToken) {",
+            "function finishCancelledMicStart(micStartToken: number) {",
         )
     )
     assert (
         start_fn.count(
-            "return finishCancelledMicStart(null, micStartToken);"
+            "return finishCancelledMicStart(micStartToken);"
         )
         == 4
     )
@@ -234,10 +235,10 @@ def test_in_flight_microphone_start_is_cancellable():
     worklet = _block_after(
         capture_source,
         "async function startAudioWorklet(\n"
-        "        mediaStream,\n"
-        "        startToken,\n"
-        "        selectedMicrophoneIdAtStart,\n"
-        "        microphoneSelectionGenerationAtStart,\n"
+        "        mediaStream: MediaStream,\n"
+        "        startToken: number,\n"
+        "        selectedMicrophoneIdAtStart: MicrophoneId,\n"
+        "        microphoneSelectionGenerationAtStart: number,\n"
         "        captureTargetSampleRate = window.appUtils.isMobile() ? 16000 : 48000\n"
         "    ) {",
     )
@@ -316,7 +317,7 @@ def test_in_flight_microphone_start_is_cancellable():
 def test_text_takeover_cancels_a_pending_microphone_start():
     # Both text-session branches stop an ALREADY-recording mic; neither could
     # reach a start still inside its await window.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     # Count the GUARDED form, not the bare call: `if (false) window.invalid...`
     # keeps the bare substring and would satisfy a looser count.

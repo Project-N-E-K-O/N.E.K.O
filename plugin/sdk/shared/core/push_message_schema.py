@@ -58,7 +58,6 @@ from typing import Any
 
 
 SCHEMA_VERSION = "push_message.v2"
-DEPRECATION_REMOVAL_VERSION = "v0.9"  # see docs/changelog
 
 VISIBILITY_VALUES = ("chat", "hud")
 AI_BEHAVIOR_VALUES = ("respond", "read", "blind")
@@ -118,11 +117,10 @@ def format_push_message_v1_static_diagnostic(field: str) -> str:
     migration = LEGACY_PUSH_MESSAGE_FIELD_MIGRATIONS[field]
     return (
         f"push_message v1 keyword '{field}' is deprecated; migrate to "
-        f"{migration} before removal in {DEPRECATION_REMOVAL_VERSION} / "
-        f"push_message v1 参数 '{field}' 已弃用；请在 {DEPRECATION_REMOVAL_VERSION} "
-        f"移除前迁移为 {migration} / "
-        f"push_message v1 キーワード '{field}' は非推奨です。"
-        f"{DEPRECATION_REMOVAL_VERSION} で削除される前に {migration} へ移行してください"
+        f"{migration}, it will be removed in a later release / "
+        f"push_message v1 参数 '{field}' 已弃用，以后的版本会移除；请迁移为 {migration} / "
+        f"push_message v1 キーワード '{field}' は非推奨で、今後のバージョンで削除されます。"
+        f"{migration} へ移行してください"
     )
 
 
@@ -131,11 +129,11 @@ def _warn(field: str, replacement: str | None = None) -> None:
         replacement = LEGACY_PUSH_MESSAGE_FIELD_MIGRATIONS[field]
     warnings.warn(
         f"push_message: '{field}' is deprecated; use {replacement}. "
-        f"Removed in {DEPRECATION_REMOVAL_VERSION}. / "
+        "It will be removed in a later release. / "
         f"push_message 参数 '{field}' 已弃用，请改用 {replacement}；"
-        f"将在 {DEPRECATION_REMOVAL_VERSION} 移除。 / "
+        "以后的版本会移除。 / "
         f"push_message キーワード '{field}' は非推奨です。{replacement} を使用してください。"
-        f"{DEPRECATION_REMOVAL_VERSION} で削除されます。",
+        "今後のバージョンで削除されます。",
         DeprecationWarning,
         stacklevel=4,
     )
@@ -273,6 +271,9 @@ def translate_push_message(
     # ---- visibility / ai_behavior ----
     final_visibility: list[str] = list(DEFAULT_VISIBILITY)
     final_ai_behavior: str = DEFAULT_AI_BEHAVIOR
+    # True when the axes come from the old ``delivery`` / ``reply`` switch
+    # rather than from ``visibility`` / ``ai_behavior``.
+    axes_from_legacy = False
 
     if visibility is not None or ai_behavior is not None:
         if visibility is not None:
@@ -299,8 +300,10 @@ def translate_push_message(
             final_ai_behavior = ai_behavior
     elif delivery is not None:
         final_visibility, final_ai_behavior = _delivery_to_axes(delivery)
+        axes_from_legacy = True
     elif reply is not None:
         final_visibility, final_ai_behavior = _delivery_to_axes(bool(reply))
+        axes_from_legacy = True
 
     # ---- parts ----
     final_parts: list[dict[str, Any]] = []
@@ -394,13 +397,17 @@ def translate_push_message(
         "metadata": md if md is not None else {},
         "target_lanlan": target_lanlan,
         "_legacy_call": legacy_used,
+        # The "hud" above comes from the old delivery="silent" / reply=False.
+        # Such a text only reaches the HUD status line: the task HUD does not
+        # pop it up, as it does for an explicit visibility=["hud"]. Authors of
+        # old plugins wrote it when that text was all but invisible.
+        "legacy_silent": axes_from_legacy and "hud" in final_visibility,
     }
     return payload
 
 
 __all__ = [
     "SCHEMA_VERSION",
-    "DEPRECATION_REMOVAL_VERSION",
     "VISIBILITY_VALUES",
     "AI_BEHAVIOR_VALUES",
     "DEFAULT_VISIBILITY",

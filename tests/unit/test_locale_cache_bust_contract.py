@@ -66,6 +66,27 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-20-role-action-confirmations",
+        "2026-12-20-card-panel-follows-stored",
+        "2026-12-20-avatar-code-live-notices-merge",
+        "2026-12-20-task-hud-live-notices",
+        "2026-12-20-my-profile-avatar-long-code-merge",
+        "2026-12-20-live-plaintext-notice",
+        "2026-12-20-chat-sync-live-notice-merge",
+        "2026-12-20-bubble-live-notice-merge",
+        "2026-12-20-written-in-chat-task-hud-merge",
+        "2026-12-20-my-profile-avatar-hud-notices-merge",
+        "2026-12-20-task-hud-notices",
+        "2026-12-20-my-profile-avatar-one-style",
+        "2026-12-20-my-profile-avatar-chat-sync-merge",
+        "2026-12-20-my-profile-avatar",
+        "2026-12-20-head-words-code-and-tables",
+        "2026-12-20-chat-sync-delete-bubble-text-merge",
+        "2026-12-20-bubble-text-workshop-memory-merge",
+        "2026-12-19-status-text-icons-merge",
+        "2026-12-19-character-publication",
+        "2026-12-19-locale-icon-symbols",
+        "2026-12-18-browser-pairing-refresh",
         "2026-12-14-memory-summary-failure-alerts",
         "2026-12-14-chat-stickers",
         "2026-12-14-chat-toolbar-memory-recovery-merge",
@@ -902,14 +923,28 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-17-retained-hobby-paths",
         "2026-12-16-life-album-cards",
         "2026-12-17-note-hobby-paths-before-confirm",
+        "2026-12-17-album-paths-before-confirm",
         "2026-12-17-retained-work-receipt",
         "2026-12-17-unverified-retained-work",
-        "2026-12-17-album-paths-before-confirm",
         "2026-12-17-game-handbook",
         "2026-12-17-game-handbook-route",
         "2026-12-17-game-hint-feedback",
         "2026-12-17-game-command-status",
         "2026-12-17-album-work-handoff",
+        "2026-12-18-browser-pairing",
+        "2026-12-18-game-handbook-and-album",
+        "2026-12-18-browser-pairing-merge",
+        "2026-12-18-browser-pairing-retry",
+        "2026-12-18-browser-pairing-confirmation",
+        "2026-12-18-chat-sync-cloud-delete",
+        "2026-12-18-chat-sync-cloud-delete-merge",
+        "2026-12-19-publication-icon-merge",
+        "2026-12-19-status-text-without-icons",
+        "2026-12-19-chat-sync-cloud-delete-merge",
+        "2026-12-19-chat-sync-delete-and-icons-merge",
+        "2026-12-19-avatar-crop-workshop-memory",
+        "2026-12-20-bubble-text-setting",
+        "2026-12-20-chat-sync-delete-avatar-crop-merge",
     }
 )
 
@@ -922,7 +957,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "000c6df904bc407ea80e05537ab58557de07240afd43cb83fdad975b867ec867"
+LOCALE_KEY_SIGNATURE = "37b5d864d93c48d5c4958f563dcca13ed34022f5e8033357c6d612cadd9a8d0f"
 
 
 _BUMP_INSTRUCTIONS = (

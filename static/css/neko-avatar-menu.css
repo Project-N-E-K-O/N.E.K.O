@@ -81,10 +81,6 @@
   --nk-orb-hover-edge: var(--nk-line-strong);
   --nk-orb-hover-ink: var(--nk-primary-ink);
   --nk-menu-icon: var(--nk-orb-ink);   /* 面板里磁贴、行首的图标 */
-  --nk-ico-lock: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.5' y='10.5' width='13' height='9.5' rx='2.5'/%3E%3Cpath d='M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5'/%3E%3C/svg%3E");
-  --nk-ico-chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E");
-  --nk-ico-external: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 4h6v6M20 4l-9 9M18 13.5v5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6h5'/%3E%3C/svg%3E");
-  --nk-ico-unlock: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.5' y='10.5' width='13' height='9.5' rx='2.5'/%3E%3Cpath d='M8.5 10.5V8a3.5 3.5 0 0 1 6.8-1.2'/%3E%3C/svg%3E");
 }
 
 /* 星辉：同一套结构，颜色都跟着样式库的夜间变量走（夜空、暗玻璃、金色的点亮和柔光），这里只写夜里不一样的几处：
@@ -221,24 +217,10 @@
   fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
   transition: transform var(--nk-t-slow) var(--nk-ease);
 }
-/* 图标原来分「关 / 开」两层来回换透明度（旧代码还在这么写）。两层现在是同一个图形，只留一层，状态靠颜色和填充表达 */
-.nk-orb__icon--off { opacity: 1 !important; }
-.nk-orb__icon--on { display: none; }
+/* 图标是登记表的入口图标（晴窗剪纸、星辉细线），只有一层；亮起、停用时样式库按 data-active / aria-disabled 自动收成一个颜色 */
 
-/* 图标里会动的小零件（类名写在 avatar-ui-icons.js 的图形里） */
-.nk-orb__icon [class^="nk-i-"] { transform-box: fill-box; transform-origin: center; }
-.nk-orb__icon .nk-i-ring { transform-box: view-box; transform-origin: center; }
-.nk-orb__icon .nk-i-star { transition: transform 520ms var(--nk-ease); }
-.nk-orb:hover .nk-i-star { transform: rotate(90deg); }                       /* 四芒星转四分之一圈 */
-.nk-orb:hover .nk-i-spark { animation: nk-i-twinkle 900ms ease-in-out infinite; }  /* 小十字星一闪一闪 */
-.nk-orb:hover .nk-i-ring { animation: nk-i-tilt 900ms ease-in-out; }          /* 星球的环晃一下 */
-.nk-orb:hover .nk-i-zzz { animation: nk-i-float 1400ms ease-in-out infinite; } /* 小猫头顶的 z 往上飘 */
-.nk-orb:hover [data-nk-icon="mic"] { animation: nk-i-nod 520ms var(--nk-ease); }
-.nk-orb:hover [data-nk-icon="bolt"] { animation: nk-i-nod 520ms var(--nk-ease); }
-@keyframes nk-i-twinkle { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.45); opacity: .45; } }
-@keyframes nk-i-tilt { 0%, 100% { transform: rotate(0); } 35% { transform: rotate(-14deg); } 70% { transform: rotate(8deg); } }
-@keyframes nk-i-float { 0% { transform: translate(0, 2px) scale(.7); opacity: 0; } 30% { opacity: 1; } 100% { transform: translate(2px, -3px) scale(1.1); opacity: 0; } }
-@keyframes nk-i-nod { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-2.5px); } 70% { transform: translateY(1px); } }
+/* 图标里会动的小零件（大星转、小十字星闪、环晃、z 飘、麦克风和闪电点头，以及后来加的那些）不再只认这一列圆钮，
+   搬进样式库了：static/css/neko-ui.css 的「图标动效」。任何可点的控件悬停、聚焦、按下时都生效，圆钮也在那张名单里 */
 
 /* 打开着面板的那一颗、正在进行的那一颗：整颗点亮（晴窗是品牌蓝到柔粉，星辉是金到粉金再带一圈柔光），图标是点亮上面的颜色。
    没有外面那一圈光环 */
@@ -398,9 +380,8 @@
 .nk-orbs-host .neko-mic-action-sub-label { line-height: 1.35; }
 
 /* 锁：挂在圆钮栏下面的小圆钮。
-   锁定状态原来的代码没有写成属性，这里从它已有的痕迹里读：
-   - Live2D / PNGTuber 用两张 <img> 换透明度，「锁上」那张不透明时就是锁定；
-   - VRM / MMD 把图标写在内联的 background-image 里，文件名是 locked_icon 时就是锁定。 */
+   锁定状态写在按钮的 data-nk-locked 上（四种形象建锁、改锁、切形象时都写它），
+   图标是登记表的 lock / unlock（小图标，20px），由脚本跟着这个属性原地换。 */
 #live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon {
   box-sizing: border-box;
   border-radius: 50%;
@@ -410,10 +391,10 @@
   border: 1px solid var(--nk-orb-edge-line);
   box-shadow: var(--nk-shadow-1);
 }
-:is(#live2d-lock-icon, #pngtuber-lock-icon) img { display: none !important; }
-:is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon)::before {
-  content: ""; position: absolute; inset: 6px; background: currentColor;
-  -webkit-mask: var(--nk-ico-unlock) center / contain no-repeat; mask: var(--nk-ico-unlock) center / contain no-repeat;
+/* 按钮的 display 由脚本写在内联样式里（block / none），图标用绝对定位放在正中，不靠 display 排 */
+:is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon) > .nk-lock__icon {
+  position: absolute; inset: 0; margin: auto; display: block;
+  width: 20px; height: 20px; pointer-events: none;
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 :is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon) {
@@ -422,17 +403,12 @@
 :is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon)[style*="display: none"] { opacity: 0 !important; pointer-events: none !important; }
 :is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon):hover { color: var(--nk-orb-hover-ink); border-color: var(--nk-orb-hover-edge); filter: var(--nk-hover, brightness(1.04)); }
 :is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon):active { filter: brightness(.97); }
-:is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon):active::before { transform: scale(.9); transition-duration: var(--nk-t-fast); }
-:is(#live2d-lock-icon, #pngtuber-lock-icon):has(img[src*="/locked_icon"][style*="opacity: 1"]),
-:is(#vrm-lock-icon, #mmd-lock-icon)[style*="/locked_icon"] {
+:is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon):active > .nk-lock__icon { transform: scale(.9); transition-duration: var(--nk-t-fast); }
+:is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon)[data-nk-locked="true"] {
   /* 锁上是长期停在那里的状态，锁又是最小、最不常用的一颗：用「保持」的样子（底上染一点主色、主色的细边、锁扣上），不整颗点亮 */
   color: var(--nk-orb-held-ink);
   background-color: var(--nk-orb-held-bg) !important;
   border-color: var(--nk-orb-held-edge);
-}
-:is(#live2d-lock-icon, #pngtuber-lock-icon):has(img[src*="/locked_icon"][style*="opacity: 1"])::before,
-:is(#vrm-lock-icon, #mmd-lock-icon)[style*="/locked_icon"]::before {
-  -webkit-mask-image: var(--nk-ico-lock); mask-image: var(--nk-ico-lock);
 }
 
 @media (max-width: 768px) {
@@ -559,11 +535,12 @@
 .nk-quick__tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .nk.nk-quick .nk-tile {
   align-content: start;   /* 图标从同一条线往下排：哪一格的字折成两行，三个图标也还是一样高 */
-  aspect-ratio: auto; min-height: 68px; padding: 11px 4px 8px; gap: 7px; border-radius: var(--nk-r-ctl);   /* 68：比内容（66.95）高一点取整。高度带小数的话，旧的定位代码按整数量出来的限高会比内容矮一两像素，凭空多出一点能滚的 */
+  aspect-ratio: auto; min-height: 68px; padding: 9.5px 4px; gap: 7px; border-radius: var(--nk-r-ctl);   /* 68：比内容（66.95）高一点取整。高度带小数的话，旧的定位代码按整数量出来的限高会比内容矮一两像素，凭空多出一点能滚的。
+     上下内边距一样（原来上 11 下 8）：图标加字这一组落在磁贴正中，总高不变 */
   font: var(--nk-type-label); letter-spacing: var(--nk-type-label-track); text-indent: var(--nk-type-label-track);
   width: 100%; cursor: pointer; overflow-wrap: anywhere; text-align: center;
 }
-.nk.nk-quick .nk-tile .nk-icon { width: 24px; height: 24px; stroke-width: 1.4; color: var(--nk-menu-icon); }
+.nk.nk-quick .nk-tile .nk-icon { width: 24px; height: 24px; stroke-width: 1.4; color: var(--nk-menu-icon); }   /* 入口图标（晴窗剪纸、星辉细线） */
 /* 面板两边都放不下、被收窄时（data-narrowed 由 positionPopup 写）：磁贴的留白让给字，免得最后一个字母单独折到下一行 */
 [data-narrowed="true"] > .nk-quick .nk-quick__tiles { column-gap: 0; }
 [data-narrowed="true"] > .nk.nk-quick .nk-tile { padding-inline: 0; }
@@ -626,7 +603,8 @@
    八种语言都按「标题一行、现状最多两行、说明两行」排，改字、改间距以后重新量一遍（tests/frontend/test_quick_panel_power.py） */
 .nk.nk-powerask {
   --nk-ink: var(--nk-ink-ice); --nk-ink-2: var(--nk-ink-ice-2); --nk-ink-3: var(--nk-ink-ice-3); --nk-primary-ink: var(--nk-primary-ink-base);
-  box-sizing: border-box; position: absolute; z-index: 10; width: 294px; max-width: calc(100% - 16px); padding: var(--nk-s-4);
+  box-sizing: border-box; position: absolute; z-index: 10; width: 294px; max-width: calc(100% - 16px);
+  padding: var(--nk-s-4) var(--nk-s-4) calc(var(--nk-s-4) - 3px);   /* 底下少 3px：磁贴的图标放大、居中以后往上走了，卡的下沿跟着收，顶边和里面的东西不挪。收 2px 时卡底离磁贴图标正好 6px（测试的门槛），多收 1px 留点余量 */
   border-radius: var(--nk-r-card); border: 1px solid var(--nk-line); background: var(--nk-surface-solid); color: var(--nk-ink);
   box-shadow: var(--nk-shadow-2); text-align: start; white-space: normal; cursor: default;
 }
@@ -652,7 +630,7 @@
 }
 .nk-powerask__now:empty { display: none; }
 /* 面板被收窄时卡也窄：猫缩小、留白收一点，标题还排得下一行，卡不会变高压到磁贴的图标上 */
-[data-narrowed="true"] > .nk.nk-powerask { padding: var(--nk-s-3); }
+[data-narrowed="true"] > .nk.nk-powerask { padding: var(--nk-s-3) var(--nk-s-3) calc(var(--nk-s-3) - 3px); }
 [data-narrowed="true"] > .nk-powerask .nk-powerask__top { gap: var(--nk-s-2); }
 [data-narrowed="true"] > .nk-powerask .nk-powerask__cat { zoom: .75; }
 [data-narrowed="true"] > .nk-powerask .nk-powerask__then { margin-inline: -4px; }   /* 居中的一句，多给 4px 才排得下两行 */
@@ -826,7 +804,7 @@
 }
 .nk.nk-set-scrim .nk-set__navbtn {
   display: flex; align-items: center; gap: 8px; flex: none; min-width: 0;
-  height: 42px; padding: 0 28px 0 10.5px; border-radius: var(--nk-r-ctl); border: 1.5px solid transparent;   /* 右边 28px：文字后面留的空大约是它前面图标那一截的一倍 */
+  height: 42px; padding: 0 28px 0 9.5px; border-radius: var(--nk-r-ctl); border: 1.5px solid transparent;   /* 右边 28px：文字后面留的空大约是它前面图标那一截的一倍 */
   color: var(--nk-ink-2); font: var(--nk-fw-text) 15px/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .16em); white-space: nowrap;
   transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease, border-color var(--nk-t-base) ease, box-shadow var(--nk-t-fast) ease, filter var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
 }
@@ -834,7 +812,7 @@
 :lang(en) .nk-set__navbtn, :lang(ru) .nk-set__navbtn, :lang(es) .nk-set__navbtn, :lang(pt) .nk-set__navbtn { padding-right: 12px !important; }
 /* 导航里的分组线：上面一组是她的设置，下面一组是这台电脑上这个程序的设置（桌面、快捷键、关于） */
 .nk-set__navsep { flex: none; height: 1px; margin: 8px 10px; background: var(--nk-line-strong); opacity: .7; }
-.nk.nk-set-scrim .nk-set__navbtn .nk-icon { width: 20px; height: 20px; }
+.nk.nk-set-scrim .nk-set__navbtn .nk-icon { width: 22px; height: 22px; }   /* 设置导航算入口：入口图标 22px（原来 20px，左内边距跟着少 1px，字的位置不动） */
 .nk.nk-set-scrim .nk-set__navbtn:active { transform: scale(var(--nk-press, .97)); }
 /* 换分区时内容浮上来 */
 .nk-set__section:not([hidden]) { animation: nk-rise var(--nk-t-base) var(--nk-ease) both; }
@@ -1066,13 +1044,13 @@
   font-size: 0; line-height: 0; color: var(--nk-primary-ink); cursor: pointer; overflow: hidden;
   transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
 }
-/* 图标绝对定位在圆的正中间。「进入」那颗是别的模块建的按钮，里面还有字（字号压成 0）和它自己的间距：
-   图标要是跟着排版走，会被那个看不见的字挤到下面 2px */
-.nk-topic > .nk-topic__link::after, .nk-check > .nk-topic__link::after {
-  content: ""; position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border: 0; transform: none; background: currentColor;
-  -webkit-mask: var(--nk-ico-chev) center / contain no-repeat; mask: var(--nk-ico-chev) center / contain no-repeat;
+/* 图标（登记表的 chev-right / external）绝对定位在圆的正中间。「进入」那颗是别的模块建的按钮，里面还有字（字号压成 0）和它自己的间距：
+   图标要是跟着排版走，会被那个看不见的字挤到下面 2px。尺寸和线宽用样式库的 nk-icon--xs（14px、线宽 2；圆只有 22px，1.5 的线太淡） */
+:is(.nk-topic, .nk-check) > .nk-topic__link > .nk-topic__glyph {
+  position: absolute; left: 50%; top: 50%; margin: -7px 0 0 -7px; pointer-events: none;
 }
-:is(.nk-topic, .nk-check) > .nk-topic__link--external::after { -webkit-mask-image: var(--nk-ico-external); mask-image: var(--nk-ico-external); }
+/* 旧样式（index.css）给「进入」画的那个小折角不要了 */
+:is(.nk-topic, .nk-check) > .nk-topic__link::after { content: none; }
 :is(.nk-topic, .nk-check) > .nk-topic__link:hover { background: var(--nk-primary); color: var(--nk-on-primary); border-color: transparent; }
 :is(.nk-topic, .nk-check) > .nk-topic__link:active { transform: scale(.88); transition-duration: var(--nk-t-fast); }
 /* 独立的设置窗口里话题是勾选格（.nk-check），「连接账号」同样紧跟在名字后面：名字和它排成一行两列。

@@ -7,19 +7,76 @@ async function loadMasterProfile() {
         const data = await resp.json();
         const master = data?.['主人'] || {};
         renderMasterForm(master);
+        // 没选过头像的人看到的那张跟着「性别」走，档案变了就重读一次
+        loadMyAvatar();
     } catch (e) {
         console.error('加载我的档案失败:', e);
     }
 }
 
+/** 这一页的 showMessage 只显示导入的进度和失败，别的会被悄悄丢掉，所以档案这块出错用共用弹窗说 */
+function tellMasterProfileProblem(message) {
+    return showAlert(message, window.t ? window.t('character.masterProfileTitle') : '我的档案');
+}
+
+let _masterSaveFailureShown = false;
+
+/** 档案没存上。弹窗会抢走焦点，正在填的另一格也会跟着存一次；已经在说了就不再叠一个 */
+async function tellMasterSaveFailed(resp) {
+    if (_masterSaveFailureShown) return;
+    _masterSaveFailureShown = true;
+    try {
+        const reason = (await resp?.json().catch(() => null))?.error;
+        const failed = window.t ? window.t('character.saveMasterError') : '保存我的档案失败';
+        await tellMasterProfileProblem(reason ? `${failed}: ${reason}` : failed);
+    } finally {
+        _masterSaveFailureShown = false;
+    }
+}
+
+const _cardSaveProblems = new Set();
+let _cardSaveNotice = Promise.resolve();
+
+/** 角色卡没存上，标题写是哪张卡。自动保存和手动保存共用：同一张卡已经在说了就不再说，别的卡等前一个弹窗点掉再弹 */
+function tellCardSaveProblem(catgirlName, message) {
+    if (_cardSaveProblems.has(catgirlName)) return;
+    _cardSaveProblems.add(catgirlName);
+    _cardSaveNotice = _cardSaveNotice
+        .then(() => showAlert(message, catgirlName))
+        .catch(e => console.error('保存失败的弹窗没能显示:', e))
+        .finally(() => _cardSaveProblems.delete(catgirlName));
+}
+
+/** 左栏窄，删除钮只放一个小图标 */
+function configureMasterFieldDeleteButton(button) {
+    _panelConfigureFieldDeleteButton(button);
+    button.className = 'btn sm delete row-action-btn delete-action setting-field-delete nk-btn nk-btn--danger';
+    if (window.NekoIcons) button.replaceChildren(window.NekoIcons.create('trash', { className: 'nk-icon--xs' }));
+}
+
+/** 档案块最上面的名字。改名的笔跟在名字后面，展开时才出现 */
+function renderMasterProfileName(profileName) {
+    const section = document.getElementById('master-profile-section');
+    const name = document.getElementById('master-profile-name');
+    if (!section || !name) return;
+    section.classList.toggle('is-unnamed', !profileName);
+    if (profileName) {
+        name.removeAttribute('data-i18n');
+        name.textContent = profileName;
+    } else {
+        name.setAttribute('data-i18n', 'character.masterProfileNoName');
+        name.textContent = window.t ? window.t('character.masterProfileNoName') : '还没有名字';
+    }
+    if (window.NekoUI) window.NekoUI.attachMarquee(name, name.closest('.master-profile-head'));
+}
+
 function renderMasterForm(master) {
     const form = document.getElementById('master-form');
     if (!form) return;
-    const fixedFooter = document.getElementById('master-profile-dialog-footer');
     form.innerHTML = '';
-    if (fixedFooter) fixedFooter.innerHTML = '';
     const masterProfileName = normalizeCharacterFieldName(master['档案名']);
     const hasMasterProfileName = !!masterProfileName;
+    renderMasterProfileName(masterProfileName);
 
     // 档案名
     const baseWrapper = document.createElement('div');
@@ -55,8 +112,9 @@ function renderMasterForm(master) {
     renameBtn.className = 'btn sm row-action-btn rename-action nk-btn nk-btn--secondary';
     const renameText = window.t ? window.t('character.rename') : '修改名称';
     const renameTitle = window.t ? window.t('character.renameMasterTitle') : '重命名我的档案';
-    renameBtn.innerHTML = '<img src="/static/icons/edit.png" alt="" class="edit-icon" aria-hidden="true">'
-        + ' <span data-i18n="character.rename">' + renameText + '</span>';
+    renameBtn.innerHTML = '<svg class="nk-icon nk-icon--sm edit-icon" data-nk-icon="edit" aria-hidden="true"></svg>'
+        + '<span data-i18n="character.rename">' + renameText + '</span>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(renameBtn);
     renameBtn.title = renameTitle;
     renameBtn.setAttribute('aria-label', renameTitle);
     renameBtn.disabled = !hasMasterProfileName;
@@ -97,8 +155,7 @@ function renderMasterForm(master) {
 
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'btn sm delete row-action-btn delete-action setting-field-delete nk-btn nk-btn--danger';
-        _panelConfigureFieldDeleteButton(delBtn);
+        configureMasterFieldDeleteButton(delBtn);
         delBtn.onclick = function () { deleteMasterField(this); };
         wrapper.appendChild(delBtn);
 
@@ -114,49 +171,23 @@ function renderMasterForm(master) {
         textarea.addEventListener('change', showMasterActionButtons);
     });
 
-    // 新增设定工具栏：与角色卡设定页使用相同的布局槽位。
-    const addFieldArea = document.createElement('div');
-    addFieldArea.className = 'btn-area add-field-area settings-toolbar-row';
-    addFieldArea.id = 'master-profile-add-actions';
-
-    const addFieldLabelPlaceholder = document.createElement('div');
-    addFieldArea.appendChild(addFieldLabelPlaceholder);
-
-    const addFieldSpacer = document.createElement('div');
-    addFieldArea.appendChild(addFieldSpacer);
-
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'btn sm add settings-primary-action nk-btn nk-btn--secondary';
-    const addText = window.t ? window.t('character.addMasterField') : '新增设定';
-    addBtn.innerHTML = '<img src="/static/icons/add.png" alt="" class="add-icon" aria-hidden="true">'
-        + ' <span data-i18n="character.addMasterField">' + addText + '</span>';
-    addBtn.onclick = addMasterField;
-    addFieldArea.appendChild(addBtn);
-    if (fixedFooter) {
-        fixedFooter.appendChild(addFieldArea);
-    } else {
-        form.appendChild(addFieldArea);
-    }
-
-    // 保存/取消操作区：与角色卡设定页保持同一排布和按钮机制。
+    // 有改动才出现的保存 / 取消
     const btnArea = document.createElement('div');
     btnArea.className = 'btn-area settings-action-row';
-
-    const actionLabelPlaceholder = document.createElement('div');
-    btnArea.appendChild(actionLabelPlaceholder);
-
-    const actionSpacer = document.createElement('div');
-    btnArea.appendChild(actionSpacer);
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.id = 'save-master-btn';
-    saveBtn.className = 'btn sm settings-save-action nk-btn nk-btn--primary';
+    // 右上角「新增角色」是这一页点亮的那一颗，这里用浅底
+    saveBtn.className = 'btn sm settings-save-action nk-btn nk-btn--tonal';
     saveBtn.style.display = hasMasterProfileName ? 'none' : '';
-    const saveText = window.t ? window.t('character.saveMaster') : '保存我的档案';
-    saveBtn.innerHTML = '<img src="/static/icons/set_on.png" alt="" class="save-icon" aria-hidden="true">'
-        + ' <span data-i18n="character.saveMaster">' + saveText + '</span>';
+    const saveText = window.t ? window.t('common.save') : '保存';
+    const saveTitle = window.t ? window.t('character.saveMaster') : '保存我的档案';
+    saveBtn.innerHTML = '<span data-i18n="common.save">' + saveText + '</span>';
+    saveBtn.title = saveTitle;
+    saveBtn.setAttribute('aria-label', saveTitle);
+    saveBtn.setAttribute('data-i18n-title', 'character.saveMaster');
+    saveBtn.setAttribute('data-i18n-aria', 'character.saveMaster');
     saveBtn.onclick = saveMasterForm;
     btnArea.appendChild(saveBtn);
 
@@ -167,14 +198,28 @@ function renderMasterForm(master) {
     cancelBtn.setAttribute('data-nk-ghost-exit', 'true');
     cancelBtn.style.display = 'none';
     const cancelText = window.t ? window.t('character.cancel') : '取消';
-    cancelBtn.innerHTML = '<img src="/static/icons/close_button.png" alt="" class="cancel-icon" aria-hidden="true">'
-        + ' <span data-i18n="character.cancel">' + cancelText + '</span>';
+    cancelBtn.innerHTML = '<span data-i18n="character.cancel">' + cancelText + '</span>';
     cancelBtn.onclick = function () {
         loadMasterProfile();
     };
     btnArea.appendChild(cancelBtn);
 
     form.appendChild(btnArea);
+
+    const addFieldArea = document.createElement('div');
+    addFieldArea.className = 'add-field-area';
+    addFieldArea.id = 'master-profile-add-actions';
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn sm add settings-primary-action nk-btn nk-btn--secondary';
+    const addText = window.t ? window.t('character.addMasterField') : '新增设定';
+    addBtn.innerHTML = '<svg class="nk-icon nk-icon--xs" data-nk-icon="plus" aria-hidden="true"></svg>'
+        + '<span data-i18n="character.addMasterField">' + addText + '</span>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(addBtn);
+    addBtn.onclick = addMasterField;
+    addFieldArea.appendChild(addBtn);
+    form.appendChild(addFieldArea);
 
     // 档案名只允许通过重命名接口修改，避免绕过改名事件记录。
     if (!hasMasterProfileName) {
@@ -202,7 +247,7 @@ async function saveMasterForm() {
     if (!form) return;
     const nameInput = form.querySelector('input[name="档案名"]');
     if (!nameInput || !nameInput.value.trim()) {
-        showMessage(window.t ? window.t('character.profileNameRequired') : '档案名为必填项', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.profileNameRequired') : '档案名为必填项');
         return;
     }
     if (!nameInput.readOnly && !(await ensureValidCharacterProfileName(nameInput.value, nameInput))) {
@@ -216,7 +261,7 @@ async function saveMasterForm() {
         excludeFieldNames: ['档案名'],
     });
     if (duplicateKey) {
-        showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
     try {
@@ -227,13 +272,13 @@ async function saveMasterForm() {
         });
         if (resp.ok) {
             showMessage(window.t ? window.t('character.saveMasterSuccess') : '我的档案保存成功', 'success');
+            announceMyAvatarChange();
             await loadMasterProfile();
         } else {
-            const err = await resp.text();
-            showMessage((window.t ? window.t('character.saveMasterError') : '保存失败') + ': ' + err, 'error');
+            tellMasterSaveFailed(resp);
         }
     } catch (e) {
-        showMessage(window.t ? window.t('character.saveMasterError') : '保存我的档案失败', 'error');
+        tellMasterSaveFailed();
     }
 }
 
@@ -250,13 +295,16 @@ function attachAutoSaveListener(input, type, catgirlName) {
     if (input.dataset.autoSaveAttached === 'true') return;
     input.dataset.autoSaveAttached = 'true';
     storeOriginalValue(input);
+    // 去点自己这张表单的这几个按钮时不自动保存：取消是不想存，我的档案的保存会自己整份存
+    const ownButtons = type === 'master'
+        ? '.btn.delete, #save-master-btn, #cancel-master-btn'
+        : '.btn.delete, #cancel-button';
     input.addEventListener('blur', function (e) {
         if (!hasInputChanged(input)) return;
-        const relatedTarget = e.relatedTarget;
-        if (relatedTarget && (relatedTarget.closest('.btn.delete') || relatedTarget.closest('#cancel-button'))) return;
+        if (e.relatedTarget && e.relatedTarget.closest(ownButtons)) return;
         setTimeout(() => {
             const activeEl = document.activeElement;
-            if (activeEl && (activeEl.closest('.btn.delete') || activeEl.closest('#cancel-button'))) return;
+            if (activeEl && activeEl.closest(ownButtons)) return;
             if (hasInputChanged(input)) {
                 if (type === 'master') {
                     autoSaveMasterField(input);
@@ -266,6 +314,35 @@ function attachAutoSaveListener(input, type, catgirlName) {
             }
         }, 0);
     });
+}
+
+/**
+ * 给一次自动保存记账，发出前调用，有了结果再调用 accept 或 reject。
+ * 每次都是整份发，所以一发出就把这一份记成已保存；没存上，就忘掉这次改过的几格存的是什么，
+ * 之后填成什么值、离开时都会再存。这样等回应时接着改、几次回应先后颠倒，都不会漏存
+ */
+function trackAutoSave(form) {
+    const order = form._autoSaveOrder = (form._autoSaveOrder || 0) + 1;
+    const fields = () => Array.from(form.querySelectorAll('input[name], textarea[name]'));
+    const sentValues = new Map(fields().map(inp => [inp, inp.value]));
+    const changed = fields().filter(hasInputChanged);
+    const rememberSent = () => sentValues.forEach((value, inp) => _inputOriginalValues.set(inp, value));
+    rememberSent();
+
+    /** 存上了。返回这张表单是不是没有别的改动了；后面又存过一次的话，存没存全就看那一次 */
+    function accept() {
+        if (order !== form._autoSaveOrder) return false;
+        rememberSent();
+        return Array.from(sentValues.keys()).every(inp => inp.isConnected) && !fields().some(hasInputChanged);
+    }
+
+    function reject() {
+        changed.forEach(inp => {
+            if (_inputOriginalValues.get(inp) === sentValues.get(inp)) _inputOriginalValues.delete(inp);
+        });
+    }
+
+    return { order, accept, reject };
 }
 
 async function autoSaveMasterField(input) {
@@ -279,9 +356,10 @@ async function autoSaveMasterField(input) {
         excludeFieldNames: ['档案名'],
     });
     if (duplicateKey) {
-        showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
+    const autoSave = trackAutoSave(form);
     // 空对象用于持久化“清空最后一个自定义字段”的自动保存。
     try {
         const resp = await fetch('/api/characters/master', {
@@ -290,19 +368,22 @@ async function autoSaveMasterField(input) {
             body: JSON.stringify(allData)
         });
         if (resp.ok) {
-            storeOriginalValue(input);
-            const allInputs = form.querySelectorAll('input, textarea');
-            allInputs.forEach(inp => storeOriginalValue(inp));
-            const stillDirty = Array.from(allInputs).some(inp => hasInputChanged(inp));
-            if (!stillDirty) {
+            loadMyAvatar();
+            announceMyAvatarChange();
+            if (autoSave.accept()) {
                 const saveBtn = form.querySelector('#save-master-btn');
                 const cancelBtn = form.querySelector('#cancel-master-btn');
                 if (saveBtn) saveBtn.style.display = 'none';
                 if (cancelBtn) cancelBtn.style.display = 'none';
             }
+        } else {
+            autoSave.reject();
+            tellMasterSaveFailed(resp);
         }
     } catch (e) {
-        console.error('自动保存主人字段失败:', e);
+        console.error('自动保存我的档案失败:', e);
+        autoSave.reject();
+        tellMasterSaveFailed();
     }
 }
 
@@ -318,37 +399,45 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
         excludeFieldNames: ['档案名', 'voice_id'],
     });
     if (duplicateKey) {
-        showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+        tellCardSaveProblem(catgirlName, window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
     attachCharacterFieldOrderPayload(data, fieldOrder);
+    const panelSave = trackCatgirlPanelSave(form, catgirlName);
+    const autoSave = trackAutoSave(form);
+    const showActionButtons = visible => form.querySelectorAll('#save-button, #cancel-button').forEach(button => {
+        button.style.display = visible ? '' : 'none';
+    });
+    let saved = false;
+    let result = null;
     try {
         const resp = await fetch('/api/characters/catgirl/' + encodeURIComponent(catgirlName), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         });
-        if (resp.ok) {
-            syncCharacterCardCache(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
-            storeOriginalValue(input);
-            const allInputs = form.querySelectorAll('input, textarea');
-            const sentFields = new Set(Object.keys(data));
-            allInputs.forEach(inp => {
-                if (inp.name && sentFields.has(inp.name)) {
-                    storeOriginalValue(inp);
-                }
-            });
-            const stillDirty = Array.from(allInputs).some(inp => hasInputChanged(inp));
-            if (!stillDirty) {
-                const saveBtn = form.querySelector('#save-button');
-                const cancelBtn = form.querySelector('#cancel-button');
-                if (saveBtn) saveBtn.style.display = 'none';
-                if (cancelBtn) cancelBtn.style.display = 'none';
-            }
-        }
+        result = await resp.json().catch(() => null);
+        saved = resp.ok && result?.success !== false;
     } catch (e) {
         console.error('自动保存猫娘字段失败:', e);
     }
+    if (!saved) {
+        // 几次回应可能先后颠倒。每次都是整份存，更晚发出的已经存上，这一次没存上也不缺什么
+        if (autoSave.order < (form._autoSavedOrder || 0)) return;
+        autoSave.reject();
+        showActionButtons(true);
+        // 面板已经关掉，或者点了取消（表单锁着等这次结果，或已经换了一张新的），
+        // 就没有地方可以手动保存这些内容了，只说没存上
+        const failed = form._cardPanelClosed || form.inert || !form.isConnected
+            ? (window.t ? window.t('character.saveFailed') : '保存失败')
+            : (window.t ? window.t('character.autoSaveFailed') : '自动保存失败，请手动保存后再关闭页面');
+        tellCardSaveProblem(catgirlName, result?.error ? `${failed}\n${result.error}` : failed);
+        return;
+    }
+    panelSave.accept(result);
+    panelSave.publish(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
+    form._autoSavedOrder = Math.max(autoSave.order, form._autoSavedOrder || 0);
+    if (autoSave.accept() && !form._hasManualOnlyEdits) showActionButtons(false);
 }
 
 async function addMasterField() {
@@ -370,7 +459,7 @@ async function addMasterField() {
         el => normalizeCharacterFieldName(el.name) === key
     );
     if (exists) {
-        showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
         return;
     }
     const wrapper = document.createElement('div');
@@ -392,8 +481,7 @@ async function addMasterField() {
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = 'btn sm delete row-action-btn delete-action setting-field-delete';
-    _panelConfigureFieldDeleteButton(delBtn);
+    configureMasterFieldDeleteButton(delBtn);
     delBtn.onclick = function () { deleteMasterField(this); };
     wrapper.appendChild(delBtn);
 
@@ -422,7 +510,7 @@ async function renameMaster() {
     const nameInput = form.querySelector('input[name="档案名"]');
     const oldName = normalizeCharacterFieldName(nameInput?.value || '');
     if (!oldName) {
-        showMessage(window.t ? window.t('character.profileNameRequired') : '档案名为必填项', 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.profileNameRequired') : '档案名为必填项');
         return;
     }
     const promptText = window.t ? window.t('character.renameMasterPrompt') : '请输入新的档案名';
@@ -452,7 +540,7 @@ async function renameMaster() {
                 excludeFieldNames: ['档案名'],
             });
             if (duplicateKey) {
-                showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
+                tellMasterProfileProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
                 return;
             }
             resp = await fetch('/api/characters/master', {
@@ -472,134 +560,42 @@ async function renameMaster() {
             showMessage(window.t ? window.t('character.renameSuccess') : '重命名成功', 'success');
             await loadMasterProfile();
         } else {
-            showMessage(result.error || (window.t ? window.t('character.renameFailed') : '重命名失败'), 'error');
+            tellMasterProfileProblem(result.error || (window.t ? window.t('character.renameFailed') : '重命名失败'));
         }
     } catch (e) {
         const errorMessage = e.message || String(e);
-        showMessage(window.t ? window.t('character.renameError', { error: errorMessage }) : '重命名失败: ' + errorMessage, 'error');
+        tellMasterProfileProblem(window.t ? window.t('character.renameError', { error: errorMessage }) : '重命名失败: ' + errorMessage);
     }
 }
 
-function toggleMasterSection() {
-    const content = document.getElementById('master-profile-content');
+/** 档案在原地往下展开、收起。窄窗口里左栏是顶上一行，展开的是从这一行垂下来的一张 */
+function toggleMasterSection(open) {
+    const section = document.getElementById('master-profile-section');
     const header = document.getElementById('master-profile-header');
-    const backdrop = document.getElementById('master-profile-backdrop');
-    if (!content || !header || !backdrop) return;
-    const isOpening = !content.classList.contains('open');
-
-    if (content._masterProfileHideTimer) {
-        clearTimeout(content._masterProfileHideTimer);
-        content._masterProfileHideTimer = null;
+    const content = document.getElementById('master-profile-content');
+    if (!section || !header || !content) return;
+    const next = typeof open === 'boolean' ? open : !section.classList.contains('open');
+    if (next === section.classList.contains('open')) return;
+    if (!next && content.contains(document.activeElement)) header.focus({ preventScroll: true });
+    section.classList.toggle('open', next);
+    header.setAttribute('aria-expanded', String(next));
+    content.toggleAttribute('inert', !next);
+    if (next) {
+        // 收着的时候量不出字有多高，展开这一刻补量一次
+        content.querySelectorAll('textarea').forEach(textarea => _panelRequestTextareaAutoResize(textarea));
     }
-    if (content._masterProfileHideContent) {
-        content.removeEventListener('transitionend', content._masterProfileHideContent);
-        content._masterProfileHideContent = null;
-    }
-
-    if (isOpening) {
-        content._masterProfilePreviousFocus = document.activeElement;
-        content.removeAttribute('inert');
-        content._masterProfileFocusTrap = function (event) {
-            if (event.key !== 'Tab' || document.querySelector('.modal-overlay')) return;
-
-            const focusableElements = Array.from(content.querySelectorAll([
-                'a[href]',
-                'button:not([disabled])',
-                'input:not([disabled]):not([type="hidden"])',
-                'select:not([disabled])',
-                'textarea:not([disabled])',
-                '[contenteditable="true"]',
-                '[tabindex]:not([tabindex="-1"])'
-            ].join(','))).filter(element => (
-                !element.hidden
-                && element.getAttribute('aria-hidden') !== 'true'
-                && element.getClientRects().length > 0
-            ));
-            if (!focusableElements.length) {
-                event.preventDefault();
-                return;
-            }
-
-            const firstFocusable = focusableElements[0];
-            const lastFocusable = focusableElements[focusableElements.length - 1];
-            const activeElement = document.activeElement;
-            const activeElementIsFocusable = focusableElements.includes(activeElement);
-            if (event.shiftKey && (activeElement === firstFocusable || !activeElementIsFocusable)) {
-                event.preventDefault();
-                lastFocusable.focus({ preventScroll: true });
-            } else if (!event.shiftKey && (activeElement === lastFocusable || !activeElementIsFocusable)) {
-                event.preventDefault();
-                firstFocusable.focus({ preventScroll: true });
-            }
-        };
-        document.addEventListener('keydown', content._masterProfileFocusTrap);
-        backdrop.style.display = 'block';
-        content.style.display = 'flex';
-        content.setAttribute('aria-hidden', 'false');
-        backdrop.setAttribute('aria-hidden', 'false');
-        document.body.classList.add('master-profile-dialog-open');
-        const body = content.querySelector('.master-profile-dialog-body');
-        if (body) body.scrollTop = 0;
-        backdrop.getBoundingClientRect();
-        content.getBoundingClientRect();
-        backdrop.classList.add('open');
-        content.classList.add('open');
-        header.classList.add('open');
-        requestAnimationFrame(() => {
-            content.querySelector('.master-profile-dialog-close')?.focus({ preventScroll: true });
-        });
-        return;
-    }
-
-    backdrop.classList.remove('open');
-    content.classList.remove('open');
-    header.classList.remove('open');
-    if (content._masterProfileFocusTrap) {
-        document.removeEventListener('keydown', content._masterProfileFocusTrap);
-        content._masterProfileFocusTrap = null;
-    }
-    const previousFocus = content._masterProfilePreviousFocus;
-    if (previousFocus && typeof previousFocus.focus === 'function') {
-        previousFocus.focus({ preventScroll: true });
-    }
-    content.setAttribute('aria-hidden', 'true');
-    content.setAttribute('inert', '');
-    backdrop.setAttribute('aria-hidden', 'true');
-    document.body.classList.remove('master-profile-dialog-open');
-
-    const hideContent = function (event) {
-        if (event && event.target !== content) return;
-        if (event && event.propertyName !== 'opacity') return;
-        if (!content.classList.contains('open')) {
-            content.style.display = 'none';
-            backdrop.style.display = 'none';
-            content._masterProfilePreviousFocus = null;
-        }
-        content.removeEventListener('transitionend', hideContent);
-        if (content._masterProfileHideTimer) {
-            clearTimeout(content._masterProfileHideTimer);
-            content._masterProfileHideTimer = null;
-        }
-        if (content._masterProfileHideContent === hideContent) {
-            content._masterProfileHideContent = null;
-        }
-    };
-
-    content.addEventListener('transitionend', hideContent);
-    content._masterProfileHideContent = hideContent;
-    content._masterProfileHideTimer = setTimeout(hideContent, 300);
 }
 
-document.addEventListener('keydown', function (event) {
+/** 垂下来的那张盖在别的东西上面，按 Esc、点别处就收起；宽窗口里它占着自己的位置，不用收 */
+function closeMasterSheetOnLeave(event) {
+    const section = document.getElementById('master-profile-section');
     const content = document.getElementById('master-profile-content');
-    if (
-        event.key === 'Escape'
-        && content?.classList.contains('open')
-        && !document.querySelector('.modal-overlay')
-    ) {
-        toggleMasterSection();
-    }
-});
+    if (!section?.classList.contains('open') || document.querySelector('.modal-overlay, .ccm-modal-overlay')) return;
+    if (getComputedStyle(content).position !== 'absolute') return;
+    if (event.type === 'keydown' ? event.key === 'Escape' : !section.contains(event.target)) toggleMasterSection(false);
+}
+document.addEventListener('keydown', closeMasterSheetOnLeave);
+document.addEventListener('pointerdown', closeMasterSheetOnLeave);
 
 // ===================== 隐藏猫娘 =====================
 
@@ -656,6 +652,12 @@ function renderHiddenCatgirls() {
                 : (window.t ? window.t('character.showHidden') : '显示已隐藏');
         }
         toggleBtn.classList.toggle('active', !!window._showHiddenCatgirls);
+        // 「显示已隐藏」是睁眼，点开以后字变成「隐藏已隐藏」，图标跟着换成划掉的眼睛
+        const eyeIcon = toggleBtn.querySelector('.toggle-hidden-icon');
+        const eyeName = window._showHiddenCatgirls ? 'eye-off' : 'eye';
+        if (eyeIcon && window.NekoIcons && eyeIcon.getAttribute('data-nk-icon') !== eyeName) {
+            window.NekoIcons.set(eyeIcon, eyeName);
+        }
     }
 
     if (hiddenKeys.length === 0) {
@@ -713,15 +715,19 @@ function panelAttachAutoSaveListener(input, catgirlName) {
     if (input.dataset.autoSaveAttached === 'true') return;
     input.dataset.autoSaveAttached = 'true';
     storeOriginalValue(input);
+    const handlesEdit = target => {
+        if (target?.closest?.('.btn.delete, #cancel-button, #rename-catgirl-btn')) return true;
+        const save = target?.closest?.('#save-button');
+        return save && save.form === input.form;
+    };
     input.addEventListener('blur', function (e) {
-        if (!hasInputChanged(input)) return;
-        const relatedTarget = e.relatedTarget;
-        if (relatedTarget && (relatedTarget.closest('.btn.delete') || relatedTarget.closest('#cancel-button') || relatedTarget.closest('#rename-catgirl-btn'))) return;
+        // 同一张表单的保存按钮将提交全部字段，不能在 click 前并发写入相同内容。
+        if (!hasInputChanged(input) || handlesEdit(e.relatedTarget)) return;
         setTimeout(() => {
-            const activeEl = document.activeElement;
-            if (activeEl && (activeEl.closest('.btn.delete') || activeEl.closest('#cancel-button') || activeEl.closest('#rename-catgirl-btn'))) return;
+            // 表单重建、点取消时锁住表单，也会触发 blur，旧表单不能再次写回。
+            if (!input.isConnected || input.form.inert || handlesEdit(document.activeElement)) return;
             if (hasInputChanged(input)) {
-                panelAutoSaveCatgirlField(input, catgirlName);
+                trackCatgirlSave(catgirlName, panelAutoSaveCatgirlField(input, catgirlName));
             }
         }, 0);
     });

@@ -994,7 +994,7 @@ async def test_replay_waits_for_live_enqueue_to_register_its_task(tmp_path, monk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("initial_failure", [None, "held", "connect"], ids=["ready", "held", "connect"])
 async def test_explicit_replay_reads_the_published_rename(tmp_path, monkeypatch, initial_failure):
-    import httpx
+    import httpx2 as httpx
 
     from app.memory_server import outbox_infra, runtime
     from main_routers.characters_router.notify import notify_memory_server_outbox_replay
@@ -1041,7 +1041,7 @@ async def test_explicit_replay_reads_the_published_rename(tmp_path, monkeypatch,
     ids=["abort", "rollback", "incomplete-rollback"],
 )
 async def test_lifecycle_recovery_replays_outbox_when_reload_fails(tmp_path, monkeypatch, rollback, failed_restore):
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
 
     from app.memory_server import outbox_infra, review, runtime
@@ -1062,7 +1062,7 @@ async def test_lifecycle_recovery_replays_outbox_when_reload_fails(tmp_path, mon
     client_factory = httpx.AsyncClient
     monkeypatch.setattr(
         httpx, "AsyncClient",
-        lambda **kwargs: client_factory(transport=httpx.ASGITransport(app=app), **kwargs),
+        lambda **kwargs: client_factory(**{**kwargs, "transport": httpx.ASGITransport(app=app)}),
     )
     monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
     monkeypatch.setattr(runtime, "_reload_lock", asyncio.Lock())
@@ -1216,7 +1216,7 @@ async def test_nonholding_release_rechecks_volatile_repair_without_another_repla
             assert not worker.done()
         elif outcome == "replaced":
             monkeypatch.setattr(review, "_capture_character_admission_generation", lambda _: 12345)
-        # An aborted unsubscribe only releases the claim, without replaying the ledger.
+        # A non-holding caller can release its claim without replaying the ledger.
         await review.release_character_derived_task_admission_claim(name, token)
         finish_read.set()
         await asyncio.wait_for(worker, 3)

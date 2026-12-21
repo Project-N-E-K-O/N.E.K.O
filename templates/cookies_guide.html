@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/cookies_guide.css?v={{ static_asset_version | default('0') }}">
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
@@ -22,16 +23,16 @@
         </div>
         <div class="header-right neko-window-controls">
             <button type="button" class="neko-window-control-btn header-pin" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
-                <span class="neko-window-pin-icon" aria-hidden="true"></span>
+                <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
             </button>
             <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                <span class="neko-window-minimize-icon" aria-hidden="true"></span>
+                <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
             </button>
             <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                <span class="neko-window-maximize-icon" aria-hidden="true"></span>
+                <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
             </button>
             <button type="button" class="neko-window-control-btn close-page-btn" data-neko-window-control="close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
-                <img src="/static/icons/close_button.png" data-i18n-alt="common.close" alt="关闭" draggable="false">
+                <svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg>
             </button>
         </div>
     </header>
@@ -101,7 +102,7 @@
         </section>
 
         <aside class="security-note">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"></path><path d="m9 12 2 2 4-4"></path></svg>
+            <svg class="nk-icon" data-nk-icon="shield"></svg>
             <div><strong data-i18n="cookiesLogin.guide.securityTitle">安全提醒</strong><span data-i18n="cookiesLogin.guide.securityText">凭证等同于登录身份，请勿分享给他人；仅在本机的 N.E.K.O. 页面中粘贴。</span></div>
         </aside>
 

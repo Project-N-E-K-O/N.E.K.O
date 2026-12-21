@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,7 +7,7 @@ const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
 const {
-  readAvatarPartSource,
+  bindAvatarCallbacks, extractAvatarFunctions, readAvatarPartSource,
   extractFunctionSource,
   installLegacyStateAliases,
 } = require('./_avatar_base_vm_helper.cjs');
@@ -135,7 +136,8 @@ async function harness(tier = 'cat1') {
   installLegacyStateAliases(context);
   context.avatarBaseState.rapidDragAssetUrl = context._getNekoCatAppearanceUrl('drag.rapid', { random: false }) || '';
   const playground = read('idle-playground.js');
-  vm.runInContext(playground.slice(0, playground.indexOf('function initIdlePlayground(')), context);
+  vm.runInContext(playground, context);
+  bindAvatarCallbacks(context);
   const assets = read('idle-assets-and-question.js');
   for (const name of ['_isNekoIdleThoughtBubbleEventTarget', '_isNekoIdleThoughtBubbleEventHit',
     '_isNekoIdlePresentationTransitionActive', '_isNekoIdleReturnPending', '_getNekoIdleSleepSoundConfig']) {
@@ -163,8 +165,30 @@ async function harness(tier = 'cat1') {
   const syncAmbient = context._syncNekoIdleCat1AmbientSoundForTier;
   context._syncNekoIdleCat1AmbientSoundForTier = value => { eligibilitySyncs.push(value); syncAmbient(value); };
   const drag = read('idle-drag-and-subactions.js');
-  vm.runInContext(drag.slice(drag.indexOf('function _getNekoIdleReturnDragActionState('),
-    drag.indexOf('function _getNekoIdleReturnSubactionProfile(')), context);
+  vm.runInContext(extractAvatarFunctions(drag, [
+    '_getNekoIdleReturnDragActionState',
+    '_isNekoIdleReturnDragActionActive',
+    '_isAnyNekoIdleReturnDragActionActive',
+    '_getNekoIdleCat1RapidDragAssetUrl',
+    '_isNekoIdleCat1RapidDragCurrentTier',
+    '_resetNekoIdleCat1RapidDragMotion',
+    '_restoreNekoIdleCat1NormalDragArt',
+    '_clearNekoIdleCat1RapidDragReaction',
+    '_activateNekoIdleCat1RapidDragReaction',
+    '_getNekoIdleDragMotionPoint',
+    '_isNekoIdleCat1RapidDragWindowReady',
+    '_getNekoIdleCat1RapidDragVector',
+    '_isNekoIdleCat1RapidDragReversal',
+    '_handleNekoIdleCat1RapidDragMotionForContainer',
+    '_setNekoIdleReturnDragActionClasses',
+    '_setNekoIdleReturnDragPendingClasses',
+    '_getNekoIdleReturnDragActionAssetUrl',
+    '_setNekoIdleReturnDragActionArt',
+    '_prepareNekoIdleReturnDragActionForContainer',
+    '_startNekoIdleReturnDragActionForContainer',
+    '_finishNekoIdleReturnDragAction',
+    '_finishNekoIdleReturnDragActionForContainer',
+  ]), context);
   const journey = read('idle-journey-and-presentation.js');
   vm.runInContext(functionSource(drag, '_getNekoIdleNowMs'), context);
   for (const name of ['_syncNekoIdleCat1PlaygroundMovementPause',
@@ -176,7 +200,7 @@ async function harness(tier = 'cat1') {
   vm.runInContext(functionSource(journey, '_getNekoIdleVisibleElementRect'), context);
   vm.runInContext(functionSource(journey, '_normalizeNekoIdleScreenRect'), context);
   const consumerMatch = journey.match(/window\.addEventListener\(['"]neko:return-ball-manual-move['"]/);
-  const consumerEndMatch = journey.match(/window\.addEventListener\(['"]neko:idle-chat-minimized-state['"]/);
+  const consumerEndMatch = journey.match(/const onMinimized\s*=/);
   assert.ok(consumerMatch && consumerEndMatch && consumerEndMatch.index > consumerMatch.index, 'manual-move consumer slice not found');
   vm.runInContext(journey.slice(consumerMatch.index, consumerEndMatch.index), context);
   // Avoid integration or geometry stubs swallowing the real gesture contract.
@@ -196,7 +220,7 @@ async function harness(tier = 'cat1') {
     },
     _getNekoIdleReturnCurrentArtUrl: () => `idle.${button.getAttribute('data-neko-idle-tier')}`,
   });
-  vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-auto-goodbye.js'), 'utf8'), context);
+  vm.runInContext(flatDomainScript('static/app/app-auto-goodbye.js'), context);
   await Promise.resolve(); await Promise.resolve();
   const tick = () => [...intervals.values()].forEach(fn => fn());
   tick();
@@ -209,7 +233,7 @@ async function harness(tier = 'cat1') {
     assert.equal(window.nekoAutoGoodbye.getState().visualTier, tier);
   }
   button.setAttribute('data-neko-idle-tier', tier);
-  vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-cat-mind.js'), 'utf8'), context);
+  vm.runInContext(flatDomainScript('static/app/app-cat-mind.js'), context);
   window.NekoCatMindActionProviders = { dryRun: () => ({ allowed: false, reason: 'test-no-actions' }) };
   window.dispatchEvent({ type: 'neko:cat-local-active-change', detail: { active: true, tier, appearance: 'cat', timestamp: now } });
   const state = context._getNekoIdleCat1PlaygroundDropState(button);

@@ -1,238 +1,79 @@
 # 最佳实践
 
-## 一致使用 Result 类型
+这一页有十条每个插件都必须遵守的规则，还有一份发布当天用的检查清单。违反规则的插件在你的电脑上也许能用，到了别人那里却可能出错、泄露隐私，或者直接被拒绝。
 
-始终在入口点中返回 `Ok`/`Err`，而不是抛出异常：
+`neko-plugin init` 会把同样的规则写进插件的 `AGENTS.md`，所以你用的 AI 编程工具也知道它们。
 
-```python
-from plugin.sdk.plugin import Ok, Err, SdkError
+## 十条必须遵守的规则 {#the-ten-hard-rules}
 
-@plugin_entry(id="process")
-async def process(self, data: str, **_):
-    if not data:
-        return Err(SdkError("data is required"))
+### 1. 不要改 N.E.K.O 本体 {#_1-do-not-change-n-e-k-o-itself}
 
-    try:
-        result = self._do_work(data)
-        return Ok({"result": result})
-    except ValueError as e:
-        return Err(SdkError(f"Validation error: {e}"))
-    except Exception as e:
-        self.logger.exception(f"Unexpected error: {e}")
-        return Err(SdkError(f"Internal error"))
-```
+只改插件目录里的文件。对 N.E.K.O 本体的改动不会打进你的安装包，用户永远拿不到。
 
-## 代码组织
+### 2. 只导入公开的 SDK {#_2-import-only-the-public-sdk}
 
-将初始化、辅助方法和公共入口点分离：
+用 `plugin.sdk.plugin`，写适配器时再加上 `plugin.sdk.adapter`。`utils`、`config`、`main_logic`、`memory`、`plugin.core`、`plugin.sdk.shared` 这些模块虽然也能导入，但随时会变，不会另行通知。而且这样一来，用户就看不出你的插件读了什么。
 
-```python
-@neko_plugin
-class WellOrganizedPlugin(NekoPluginBase):
-    def __init__(self, ctx):
-        super().__init__(ctx)
-        self._initialize()
+### 3. 不要从 Python 访问 N.E.K.O 的本地服务器 {#_3-do-not-call-n-e-k-o-s-local-servers-from-python}
 
-    # --- 生命周期 ---
-    @lifecycle(id="startup")
-    async def on_startup(self, **_):
-        return Ok({"status": "ready"})
+每台电脑上的端口不一样，地址随时会变，这种调用还绕过了[权限](./permissions)。请改用 `self.plugins`、`self.bus` 和 `self.push_message`，它们都列在 [SDK 参考](./sdk-reference)里。插件自带的网页是另一回事，见[自己的 HTML 页面](./static-ui)。
 
-    # --- 私有辅助方法 ---
-    def _initialize(self):
-        """设置资源。"""
-        pass
+### 4. 不要用 `print` {#_4-do-not-use-print}
 
-    def _validate(self, data):
-        """内部验证。"""
-        pass
+`print` 的输出不会出现在插件日志里。用 `self.logger`。
 
-    # --- 公共入口点 ---
-    @plugin_entry(id="process")
-    async def process(self, data: str, **_):
-        self._validate(data)
-        return Ok({"result": self._do_work(data)})
-```
+### 5. 不要把对话、密钥或令牌写进日志 {#_5-do-not-log-conversations-secrets-or-tokens}
 
-## 日志记录
-
-使用适当的日志级别：
-
-| 级别 | 使用场景 |
-|------|----------|
-| `debug` | 详细的诊断信息 |
-| `info` | 正常运行的里程碑 |
-| `warning` | 意外但已处理的情况 |
-| `error` | 需要关注的错误 |
-| `exception` | 带完整堆栈跟踪的错误 |
-
-不要把原始对话、用户输入的密钥或其他隐私敏感 payload 写进日志或进程输出。正常诊断优先记录脱敏后的长度、ID 和错误类型；确实需要敏感内容才能复现时，应改用合成数据，而不是打印或记录原始 payload。
+用户报告问题时会把日志文件发给别人。只记长度、ID 和错误类型：
 
 ```python
-self.logger.debug(f"Processing item {item_id}")
-self.logger.info(f"Plugin started successfully")
-self.logger.warning(f"Retry attempt {attempt}/3")
-self.logger.error(f"Failed to connect: {err}")
-self.logger.exception(f"Unexpected error in process()")
+self.logger.info(f"回复已生成：{len(text)} 个字符")
+self.logger.warning(f"请求失败：{type(error).__name__}")
 ```
 
-## 状态更新
+如果必须有一段文字才能查出问题，就自己编一段。
 
-在长时间运行的操作中报告进度：
+### 6. 不要写死路径 {#_6-do-not-hard-code-paths}
 
-```python
-@plugin_entry(id="batch_job")
-async def batch_job(self, items: list, **_):
-    total = len(items)
-    for i, item in enumerate(items):
-        self._process(item)
-        self.report_status({
-            "status": "processing",
-            "progress": (i + 1) / total * 100,
-            "message": f"Processing {i+1}/{total}"
-        })
+每台电脑上的目录都不一样。要写文件，用 `self.data_path()` 或 `self.cache_path()`。读取插件自带的文件，用 `self.plugin_dir`，但不要往里面写东西：更新插件时整个目录都会换掉。见[文件](./storage#files)。
 
-    self.report_status({"status": "completed", "progress": 100})
-    return Ok({"processed": total})
-```
+### 7. 不要阻塞事件循环 {#_7-do-not-block-the-event-loop}
 
-## 输入验证
+`async def` 里只要有一个慢调用，你这个插件的所有入口都会停住。其他插件往往也会跟着停住，因为几个插件可能共用一个进程。请用异步库，或者 `await asyncio.to_thread(...)`。见[事件循环和阻塞调用](./runtime-model#event-loops-and-blocking-calls)。
 
-需要校验输入时，用 `params=` 传 Pydantic 模型：插件运行时在调用处理函数前用模型校验参数，不合法的输入直接拒绝。这只对经运行时分发的调用（来自宿主、其他插件或 UI）生效；在插件内部直接调用方法（`await self.fetch(...)`）不会校验。单独的 `input_schema` 映射只会发布给调用方（UI、Agent、其他插件），运行时**不会**校验。`params` 与 `input_schema` 互斥，同时传会抛出 `ValueError`。
+### 8. 不要用 `requirements.txt` {#_8-do-not-use-requirements-txt}
 
-```python
-# 方式 A：Pydantic 模型（调用时校验，schema 由模型生成）
-from pydantic import BaseModel, Field
+依赖包写在 `pyproject.toml` 里。只要有 `requirements.txt`，`check` 和 `build` 就会报错。见 [Python 包](./project-python-packages)。
 
-class UserInput(BaseModel):
-    email: str = Field(..., description="User email")
-    age: int = Field(..., ge=0, le=150)
+### 9. 不要提交 `vendor/`、编译好的程序和特别大的文件 {#_9-do-not-commit-vendor-programs-or-very-large-files}
 
-@plugin_entry(id="validated", params=UserInput)
-async def validated(self, email: str, age: int, **_):
-    return Ok({"email": email, "age": age})
+每次发布都会重新生成 `vendor/`。编译好的程序和库只能在一种系统上用。市场对[大小和文件](./cli#limits)也有限制。
 
-# 方式 B：JSON Schema（只发布、不校验：自己检查参数）
-@plugin_entry(
-    id="described",
-    input_schema={
-        "type": "object",
-        "properties": {
-            "email": {"type": "string", "format": "email"},
-            "age": {"type": "integer", "minimum": 0, "maximum": 150}
-        },
-        "required": ["email", "age"]
-    }
-)
-async def described(self, email: str = "", age: int = -1, **_):
-    if not isinstance(email, str) or "@" not in email:
-        return Err(SdkError("a valid email is required"))
-    if not isinstance(age, int) or isinstance(age, bool) or not 0 <= age <= 150:
-        return Err(SdkError("age must be an integer from 0 to 150"))
-    return Ok({"email": email, "age": age})
-```
+### 10. 不要用 `eval`、`exec`、`pickle`、`shell=True` 或 `verify=False` {#_10-do-not-use-eval-exec-pickle-shell-true-or-verify-false}
 
-## 工作目录
+你的插件和用户拥有同样的系统权限。前四个可能会执行混在数据里的代码，`verify=False` 则让别人能偷看、篡改网络连接。请用 `json`，把命令参数写成列表传入，并且保留 TLS 校验。
 
-`self.plugin_dir` 只用于随包代码和只读资源。运行时配置由 `self.config` 管理；
-持久数据和缓存应写入宿主分配的状态根目录：
+### `check` 能查出什么 {#what-check-finds}
 
-```python
-# 可执行目录（plugin.toml 和随包资源所在位置）
-manifest_path = self.plugin_dir / "plugin.toml"
+| 规则 | `neko-plugin check` |
+| --- | --- |
+| 2、4、7、10 | 打印一行[建议](./cli-reference#advisory-and-runtime-hints)，但不算失败。只认得出最直白的写法，比如直接写在 `async def` 里的 `time.sleep(1)`。 |
+| 8 | 检查失败 |
+| 1、3、5、6、9 | 什么都查不出来，要靠你自己看。 |
 
-# 与可执行代码分离的状态目录
-db_path = self.data_path("cache.db")       # → <plugin-state-root>/data/cache.db
-preview_path = self.cache_path("preview.png")  # → <plugin-state-root>/cache/preview.png
-```
+## 发布之前 {#before-you-publish}
 
-## 跨插件调用的错误处理
+- [ ] `neko-plugin precheck` 通过，而且 `check` 的每条警告你都看过。见[检查级别](./cli-reference#check-levels)。
+- [ ] `plugin.toml` 里的 `description` 和 `short_description` 写清楚了插件做什么、什么时候该用它。Agent（N.E.K.O 里负责办事的部分）就靠它们挑插件。见 [plugin.toml](./plugin-toml)。
+- [ ] 每个入口都有 `description`，并且返回 `Ok(...)`、`Err(...)` 或它声明的模型。见[入口](./entries#output-contract)。
+- [ ] 入口设置了 `llm_result_fields`。没有它，角色通常只知道这次调用已经完成。见[控制 AI 看到什么](./entries#controlling-what-the-ai-sees)。
+- [ ] 对输入有要求的入口，在 `params=` 里用了 Pydantic 模型。`input_schema` 只是给调用方看的，不会用来校验。见[使用 Pydantic 模型](./entries#many-parameters-use-a-pydantic-model)。
+- [ ] 每项权限都[声明了，并且写了理由](./permissions#declare-what-you-use)。用户拒绝时，插件也[能妥善应对](./permissions#handle-a-refusal)。
+- [ ] 慢的入口设置了 `timeout=`。见[超时](./runtime-model#timeouts)。
+- [ ] `startup` 很快就返回，也没有重要数据只在 `shutdown` 里保存。见[启动、停止和崩溃](./runtime-model#starting-stopping-and-crashes)。
+- [ ] 丢了会让用户心疼的数据，都放在键值存储、数据库或 `self.data_path()` 里。`self` 上的属性每次重载都会丢。见[存储](./storage)。
+- [ ] 调用其他插件时处理了 `Err`。见[调用其他插件](./sdk-reference#call-another-plugin)。
+- [ ] 依赖包都是纯 Python 的，否则插件要自带 `uv.lock`。见[带编译代码的包](./project-python-packages#packages-with-compiled-code)。
+- [ ] Git 仓库里没有密钥、令牌或个人数据。在自己电脑上打的包，会把 Git 忽略的文件也装进去，见[安装包里有什么](./cli-reference#what-goes-into-a-package)。
 
-调用其他插件时始终处理 `Err`：
-
-```python
-@plugin_entry(id="orchestrate")
-async def orchestrate(self, **_):
-    # 先检查依赖
-    dep = await self.plugins.require_enabled("dependency_plugin")
-    if isinstance(dep, Err):
-        return Err(SdkError("Required plugin 'dependency_plugin' is not available"))
-
-    # 发起调用
-    result = await self.plugins.call_entry("dependency_plugin:do_work", {"key": "val"})
-    if isinstance(result, Err):
-        self.logger.error(f"Cross-plugin call failed: {result.error}")
-        return Err(SdkError("Dependency call failed"))
-
-    return Ok({"combined": result.value})
-```
-
-## 优雅关闭
-
-在 shutdown 生命周期中清理资源：
-
-```python
-@lifecycle(id="shutdown")
-async def on_shutdown(self, **_):
-    # 停止自己启动的线程（例如它们监听的 threading.Event）。
-    # 不要在这里关闭异步 HTTP client/session：shutdown 运行在独立的事件循环里，
-    # 应在入口内按次创建。
-    stop = getattr(self, "_worker_stop", None)
-    if stop is not None:
-        stop.set()
-
-    # 无需刷新 self.store：每次 set() 都会同步提交。
-    # 如果是你自己打开的 store，可在此关闭（可选）：
-    # await self.store.close()
-
-    # 取消定时器（自动处理，但记录日志）
-    self.logger.info("Plugin shutting down gracefully")
-    return Ok({"status": "stopped"})
-```
-
-## 插件页面发送 CSRF token
-
-如果插件自带静态页面（或其他浏览器代码），并向插件服务器发送 `POST`、`PUT`、`PATCH`、`DELETE` 请求，例如 `/runs`、`/uploads/...`、`/plugin/<id>/ui-api/...`、`/plugin/<id>/config`，请从本版 SDK 起在这些请求里携带实例 CSRF token：
-
-```js
-let tokenPromise = null
-
-async function csrfHeaders() {
-  tokenPromise ??= fetch('/security/csrf-token', { credentials: 'same-origin' })
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .then((data) => data.csrf_token)
-  try {
-    return { 'X-CSRF-Token': await tokenPromise }
-  } catch (error) {
-    // Tokenless page writes are accepted by default: keep working, retry later.
-    tokenPromise = null
-    return {}
-  }
-}
-
-await fetch('/runs', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json', ...(await csrfHeaders()) },
-  body: JSON.stringify({ plugin_id: 'my_plugin', entry_id: 'do_work', args: {} }),
-})
-```
-
-- 默认情况下，不带 token 的页面仍可正常使用：宿主只校验请求是否来自可信来源。市场中已发布的插件不会因此失效。
-- token 是公网部署者的可选项。部署者设置 `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN=1` 后，不带 token 的页面会收到 `403`（`csrf_validation_failed`）。
-- 获取 token 失败时，像示例那样不带 token 照常发请求，不要拦下操作；宿主默认接受。
-- 一旦发送 token，就必须正确。收到 `403` 且 `detail.csrf_failure` 为 `"token"` 时，清掉缓存的 token，重新获取后重试一次。
-- Hosted TSX 界面通过 `props.api` 调用动作，已自动携带 token，无需额外处理。
-
-## 插件检查清单
-
-发布插件前请检查：
-
-- [ ] 所有入口点返回 `Ok`/`Err`（而非原始字典或异常）
-- [ ] 只在确实需要初始化或清理资源时添加生命周期钩子
-- [ ] 需要校验输入的入口使用 Pydantic `params` 模型（显式 `input_schema` 只发布、不校验）
-- [ ] 处理器签名只声明实际消费的字段；只有有意接收额外字段时才使用 `**_`
-- [ ] 普通元数据使用 Logger；原始隐私敏感内容绝不写 Logger
-- [ ] 如果使用了定时器，共享状态已用锁保护
-- [ ] 跨插件调用已处理 `Err` 结果
-- [ ] `plugin.toml` 中宿主加载用的 `[plugin].entry` 路径和 SDK 版本约束正确
-- [ ] 浏览器页面向插件服务器发送写请求时携带 `X-CSRF-Token`
+接下来看[发布和更新插件](./cli)。

@@ -22,6 +22,7 @@ Method-only mixin: every instance attribute is assigned in
 import asyncio
 import time
 from typing import Optional
+from config.ws_events import WsEventType
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.session_state import SessionEvent, CognitionMode, TurnOwner
 from ._shared import logger, _purge_closed_tool_calls
@@ -262,7 +263,7 @@ class FocusMixin:
         if not force and active == getattr(self, "_focus_indicator_active", False):
             return
         self._focus_indicator_active = active
-        msg = {"type": "focus_state", "active": active}
+        msg = WsEventType.FOCUS_STATE.frame(active=active)
         try:
             ws = self.websocket
             if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:
@@ -303,8 +304,10 @@ class FocusMixin:
                     charge = 0.0
             at = snap.get("focus_charge_at") or 0.0
         at_ms = int(at * 1000) if at and at > 0 else int(time.time() * 1000)
-        msg = {"type": "focus_charge", "charge": round(max(0.0, float(charge)), 4),
-               "at_ms": at_ms}
+        msg = WsEventType.FOCUS_CHARGE.frame(
+            charge=round(max(0.0, float(charge)), 4),
+            at_ms=at_ms,
+        )
         try:
             ws = self.websocket
             if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:
@@ -344,7 +347,7 @@ class FocusMixin:
                 active = current
             elif not force and active == current:
                 return
-            msg = {"type": "focus_thinking", "active": active}
+            msg = WsEventType.FOCUS_THINKING.frame(active=active)
             try:
                 ws = self.websocket
                 if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:

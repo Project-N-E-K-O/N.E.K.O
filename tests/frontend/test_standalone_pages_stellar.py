@@ -760,15 +760,14 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
         """() => {
             const btn = document.querySelector('.cloudsave-item-expand');
             const cs = getComputedStyle(btn);
-            const before = getComputedStyle(btn, '::before');
+            const caret = btn.querySelector('svg.nk-icon[data-nk-icon="chev-down"]');
             const statusCard = document.querySelector('details.cloudsave-status-card');
             const nameNote = document.querySelector('details.cloudsave-name-note');
             const overviewRect = document.querySelector('.cloudsave-overview').getBoundingClientRect();
             const listRect = document.querySelector('.cloudsave-list').getBoundingClientRect();
             return {
                 hasRasterBg: cs.backgroundImage.includes('.png'),
-                hasMask: (before.maskImage && before.maskImage !== 'none')
-                    || (before.webkitMaskImage && before.webkitMaskImage !== 'none'),
+                hasVectorCaret: Boolean(caret && caret.querySelector('path')),
                 statusCollapsed: Boolean(statusCard && !statusCard.open),
                 nameNoteHiddenWithoutConflict: Boolean(nameNote && nameNote.hidden),
                 radiiMatch: getComputedStyle(statusCard).borderRadius === getComputedStyle(nameNote).borderRadius,
@@ -779,7 +778,7 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
     )
     assert expand_state == {
         "hasRasterBg": False,
-        "hasMask": True,
+        "hasVectorCaret": True,
         "statusCollapsed": True,
         "nameNoteHiddenWithoutConflict": True,
         "radiiMatch": True,

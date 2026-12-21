@@ -5,19 +5,21 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 
 # 插件宿主：坑和既定规则
 
-这份文档给改**宿主 / 框架**的人看。写一个插件怎么做，在 `.agent/skills/neko-plugin/`，这里不重复。
+这份文档给改**宿主 / 框架**的人看。写一个插件怎么做，在 `docs/plugins/`（给插件作者的正式文档）和 `.agent/skills/neko-plugin/`（它的精简版，会抄进每个新插件），这里不重复。改了插件作者看得见的行为，两处要一起改，见 `docs/contributing/documentation.md`。
 
 已有文档，先读它们，本文只补它们没写的：
 
 - 插件页面写路由的 CSRF 和来源校验：`docs/design/security/local-mutation-auth.md`
 - 宿主和插件子进程之间的控制通道：`docs/design/plugin-control-rpc.md`
 - 插件用模型槽位：`docs/design/plugin-model-slots.md`
-- 回复尾图：`docs/plugin-reply-tail.md`
+- 插件本地 HTTP / SSE / WebSocket 服务：`docs/design/plugin-service-proxy.md`
+- 插件怎么跑（独立进程和共享进程、超时、按需启动），作者视角：`docs/plugins/runtime-model.md`
+- 回复尾图：`docs/plugins/reply-tail.md`
 - 打包：`docs/contributing/nuitka-packaging.md`
 
 ## 必须守住的不变式
 
-1. **插件入口只经 `plugin.core.host._import_plugin_module(module_path, config_path, logger)` 导入，并且要带上 `plugin.toml` 的路径。** 内置插件的模块名是 `plugin.plugins.<id>`，装在用户目录的插件会被改写成顶层 `plugins.<id>`，后者靠「按 `plugin.toml` 所在目录加载」才找得到。不带 `config_path` 就退化成普通 `import`，用户插件会找不到模块。共享的插件根目录**不许**加进 `sys.path`。详见 `references/import-and-roots.md`。
+1. **插件入口只经 `_import_plugin_module(module_path, config_path, logger)` 导入，并且要带上 `plugin.toml` 的路径。** 它定义在 `plugin/core/child_runner.py`，`plugin/core/host.py` 只是再导出。内置插件的模块名是 `plugin.plugins.<id>`，装在用户目录的插件会被改写成顶层 `plugins.<id>`，后者靠「按 `plugin.toml` 所在目录加载」才找得到。不带 `config_path` 就退化成普通 `import`，用户插件会找不到模块。共享的插件根目录**不许**加进 `sys.path`。详见 `references/import-and-roots.md`。
 
 2. **`plugin/settings.py` 的路径根有两种读法并存。** `USER_PLUGIN_CONFIG_ROOT` 这类模块属性是导入时算好的固定值；`get_user_plugin_exec_root()` 这类函数每次调用都重新读环境变量。两种都有代码在用。⚠️ 测试夹具只改其中一种，另一种会悄悄指向开发机上真实的用户目录，表现得像产品 bug。详见 `references/import-and-roots.md`。
 
@@ -31,13 +33,15 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 
 7. **hosted surface 调插件入口只能走 `api.call` 桥，并且只能调标了 `@ui.action` 的入口。** surface 跑在没有同源权限的沙箱 iframe 里，直接 `fetch('/runs')` 在浏览器里会被 CORS 拦掉。详见 `references/hosted-ui-host-side.md`。
 
-8. **任务大脑（NekoPower）挑插件时只看正在运行的插件。** 所以内置插件 `auto_start` 的默认值直接决定它会不会每次都进选择提示词。给一个带很多入口的内置插件开自启动之前，先算这笔开销。详见 `references/host-boundaries.md`。
+8. **任务大脑（NekoPower）挑插件时只看 `running` 和 `standby` 两种状态的插件。** 所以内置插件 `auto_start` 的默认值直接决定它会不会每次都进选择提示词；`activation = "on_demand"` 省的是进程，不省提示词。给一个带很多入口的内置插件开自启动之前，先算这笔开销。详见 `references/host-boundaries.md`。
 
 9. **新增的 SDK 语义一律做成 opt-in。** 不带新参数的既有调用方，行为要逐字节不变。判断「是不是回归」要去翻现有调用方的代码，不要只靠推理。详见 `references/host-boundaries.md`。
 
 10. **插件不直接操作私聊记忆。** SDK 给插件的记忆接口是只读的；聊天平台类插件要写记忆，走按主体划分的群组记忆。详见 `references/host-boundaries.md`。
 
 11. **严守 `PluginRuntimeRegistry` 六级全局锁序、宿主读锁禁重 I/O 与运行取消句柄直投不变量。** 全局锁序固定为 `_plugins_rwlock (1) -> _plugin_hosts_rwlock (2) -> _event_handlers_rwlock (3) -> plugin_status_lock (4) -> _lifecycle_lock (5) -> _snapshot_cache_lock (6)`；`update_plugins_batch` / `update_plugin_meta` / `_remove_project_entry_sync` 在回调或 `store.remove_record()` 之前按 `1 -> 2` 预取 `_plugin_hosts_rwlock` 读锁、并在返回后按需获取 `5 (_lifecycle_lock)`（回调本身不持 `_lifecycle_lock`）；读锁窗口内须尽量维持轻量内存操作或小体积本地 JSON 持久化（`store.remove_record()` 持自身叶级 `RLock` 并执行 `fsync` + Windows 5ms 起步占用退避重试，`<1ms` 仅作优化目标而非现状硬约束），严禁引入重 I/O、网络调用或嵌套获取注册表锁；`bind_execution_handle(None)` 延迟恢复用 `timeout=0` 非阻塞探查，争用时保留 `pending_load_recovery=True`，由后续无错误/非手工 `detach_host`（含 `expected_host` 失配分支在宿主表与句柄均已清空时）或健康元数据刷新自愈；`RunRecord` 取消投递优先经 `plugin/runs/manager.py` 的执行期宿主句柄弱引用侧表直投原执行宿主（受 `on_host_resolved` 管理的待派发/唤醒窗口标记为等待派发态、跳过全局快照回退不误发取消，`HostFreezingError` 唤醒后重绑 `woken_host`，终态/驱逐/关停/fork 必清理），仅未受管的旧调用方回退到 `PluginRuntimeRegistry` 快照缓存显式写失效（`timestamp == 0.0`）vs TTL 过期边界与 `_deferred_cancel`（已闭环 `#4951`）。详见 `references/host-boundaries.md`。
+
+12. **同一份插件代码可能跑在独立进程里，也可能和别的插件共用一个进程、一个事件循环。** 内置插件和市场插件默认共用。`plugin/core/tenant_kernel.py` 是两边共用的执行内核，改命令处理、生命周期钩子、UI context 时改这一处，不要只改其中一条路径。详见 `references/shared-host-and-standby.md`。
 
 ## 测试和 CI 覆盖到哪
 
@@ -54,7 +58,8 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 源码（改之前先读）：
 
 - manifest 结构和语义规则：`plugin/config/schema.py`、`plugin/config/plugin_toml_semantics.py`
-- 运行时注册、子进程、入口导入：`plugin/core/registry.py`、`plugin/core/runtime_registry.py`（锁序、生命周期状态机、快照缓存）、`plugin/core/read_facade.py`（跨线程非阻塞只读门面）、`plugin/core/bus_store.py`（总线队列与变更广播）、`plugin/core/user_context_cache.py`（用户上下文环形缓冲）、`plugin/core/host.py`、`plugin/core/entry_points.py`、`plugin/core/entry_executor.py`
+- 运行时注册、子进程、入口导入：`plugin/core/registry.py`、`plugin/core/runtime_registry.py`（锁序、生命周期状态机、快照缓存）、`plugin/core/read_facade.py`（跨线程非阻塞只读门面）、`plugin/core/bus_store.py`（总线队列与变更广播）、`plugin/core/user_context_cache.py`（用户上下文环形缓冲）、`plugin/core/host.py`（宿主侧的进程代理）、`plugin/core/child_runner.py`（独立子进程的主函数和入口导入）、`plugin/core/entry_points.py`、`plugin/core/entry_executor.py`
+- 共享进程和按需启动：`plugin/core/tenant_kernel.py`（两种进程共用的命令内核）、`plugin/core/shared_worker.py`（共享子进程）、`plugin/core/shared_host.py`（进程池、看门狗、崩溃恢复）、`plugin/core/standby_pool.py`（预热的空壳进程）、`plugin/core/tenant_policy_types.py`（池和阈值的默认值）、`plugin/server/application/runtime/tenant_planner.py`（谁能进共享进程）、`plugin/server/application/runtime/lazy_activation_service.py`（待机、冻结、唤醒）
 - 触发执行与运行取消：`plugin/runs/trigger_service.py`、`plugin/runs/manager.py`（`RunRecord` 生命周期与执行期宿主句柄取消直投侧表）
 - 启停和注册表刷新：`plugin/server/application/plugins/lifecycle_service.py`、`registry_service.py`
 - UI 查询和 action：`plugin/server/application/plugins/ui_query_service.py`、`plugin/server/routes/plugin_ui.py`、`plugin/core/ui_manifest.py`
@@ -71,6 +76,7 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 | CLI 命令契约 | `plugin/tests/unit/test_neko_plugin_cli_cli.py`、`test_neko_plugin_cli_deps.py`、`test_neko_plugin_cli_public.py` |
 | 加载、启动失败 | `plugin/tests/unit/server/test_plugins_lifecycle_service.py` |
 | 注册表与运行时状态机 / 快照缓存 | `plugin/tests/unit/core/test_plugin_runtime_state_machine.py`、`test_snapshot_cache_timeout.py`、`test_plugin_read_facade.py`、`plugin/tests/unit/server/test_plugin_registry_service.py` |
+| 共享进程、分配规则、待机和唤醒 | `plugin/tests/unit/core/test_shared_host_lifecycle.py`、`test_standby_pool.py`、`plugin/tests/unit/server/test_tenant_policy_and_planner.py`、`test_lazy_activation.py`、`plugin/tests/integration/test_shared_extension_host_processes.py` |
 | 触发执行与运行取消 | `plugin/tests/unit/server/test_trigger_service.py`、`test_runs_cooperative_cancel.py`、`test_run_manager_timeout.py` |
 | 入口参数、超时、SDK、装饰器、router | `plugin/tests/unit/core/`、`plugin/tests/unit/sdk/` |
 | manifest 和配置修改 | `plugin/tests/unit/server/test_config_updates.py`、`test_config_validation.py` |
@@ -96,6 +102,7 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 | 未运行的插件，入口的参数 schema 是占位的 | 包里没有可用的 `plugin.meta.json`（缺失、源码改过没重新生成、schema 版本不对）。看插件服务日志里 `packaged plugin metadata` / `plugin source` 开头的行，里面写了回落原因 |
 | surface 上每个按钮都 500 `PLUGIN_UI_CONTEXT_QUERY_FAILED` | `@ui.context` 的 provider 缺失或抛错；现在应该降级成警告，看 `context_error` |
 | surface 调入口 403 `PLUGIN_UI_ACTION_FORBIDDEN` | 入口没标 `@ui.action`，或 surface 没有 `action:call` 权限 |
+| 插件在作者机器上好用，从市场装来就出错或被挪到独立进程 | 作者测的是独立进程，用户跑的是共享进程。见 `references/shared-host-and-standby.md` |
 | 插件服务日志里 `[MESSAGE FORWARD]` 的 `Content length: 0` | 多半是只带图片的推送，不是丢内容。见 `references/host-boundaries.md` |
 | 保存 profile 后某段配置被清空 | 覆盖里留了空表；嵌套层的空表是「替换」不是「不变」。见 `references/install-and-config.md` |
 
@@ -105,5 +112,6 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 - `references/packaged-metadata.md`：改插件发现、入口元数据、`plugin.meta.json`、新装插件自启动时读。
 - `references/install-and-config.md`：改安装 / 升级 / 卸载事务、运行时配置、profile 覆盖编辑器时读。
 - `references/hosted-ui-host-side.md`：改 hosted TSX 打包器、surface 桥、UI context / action 时读。
+- `references/shared-host-and-standby.md`：改插件进程的启停、共享进程、看门狗、按需启动、空闲冻结时读。
 - `references/host-boundaries.md`：改宿主和别的子系统的交界（任务大脑、记忆、消息转发日志、回复尾图、知识包市场、市场 CI）时读；也收了几条评审里已经驳回过的意见。
 - `references/adjacent-fences.md`：改记忆服务的角色释放（改名 / 删除角色前释放 SQLite 句柄）或创意工坊内容目录占用时读。这两块不属于插件宿主，但插件会打到它们。

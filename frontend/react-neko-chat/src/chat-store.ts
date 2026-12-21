@@ -13,9 +13,17 @@ import {
   type TheaterPresentation,
 } from './message-schema';
 
+// Her voice spends `spoken` characters on something the caption leaves out (the
+// cells of a table) after the first `at` characters: the reveal waits there.
+export interface CaptionPause {
+  readonly at: number;
+  readonly spoken: number;
+}
+
 export interface ChatCaptionSegment {
   readonly segmentId: string;
   readonly text: string;
+  readonly pauses?: readonly CaptionPause[];
 }
 
 export interface ChatCaptionSlice {
@@ -32,6 +40,7 @@ export interface ChatCaptionUpdate {
   turnId?: string | null;
   segmentId?: string | null;
   text?: string | null;
+  pauses?: readonly CaptionPause[];
   isEnded?: boolean;
   isTurnEnded?: boolean;
   settlementOnly?: boolean;
@@ -78,7 +87,7 @@ export function applyChatCaptionUpdate(
       const segText = seg.text ? normalizeCompactCaptionText(String(seg.text)) : '';
       if (!segText) continue;
       const segId = seg.segmentId ? String(seg.segmentId) : `legacy-segment-${normalizedSegments.length}`;
-      normalizedSegments.push(Object.freeze({ segmentId: segId, text: segText }));
+      normalizedSegments.push(Object.freeze({ segmentId: segId, text: segText, pauses: freezePauses(seg.pauses) }));
     }
     if (normalizedSegments.length === 0) {
       return null;
@@ -131,10 +140,11 @@ export function applyChatCaptionUpdate(
   if (!text) {
     return null;
   }
+  const pauses = freezePauses(update.pauses);
 
   if (!current || current.turnId !== turnId) {
     const segmentId = explicitSegmentId || 'legacy-segment-0';
-    const initialSegments = Object.freeze([Object.freeze({ segmentId, text })]);
+    const initialSegments = Object.freeze([Object.freeze({ segmentId, text, pauses })]);
     return Object.freeze({
       turnId,
       segmentId,
@@ -168,10 +178,10 @@ export function applyChatCaptionUpdate(
     existingSegmentIndex >= 0
       ? currentSegments.map((segment, index) => (
         index === existingSegmentIndex
-          ? Object.freeze({ segmentId, text })
+          ? Object.freeze({ segmentId, text, pauses })
           : segment
       ))
-      : currentSegments.concat(Object.freeze({ segmentId, text })),
+      : currentSegments.concat(Object.freeze({ segmentId, text, pauses })),
   );
   const nextText = normalizeCompactCaptionText(nextSegments.map(segment => segment.text).join(' '));
   const isTurnEnded = isEnded ? Boolean(update.isTurnEnded || current.isTurnEnded) : false;
@@ -184,6 +194,20 @@ export function applyChatCaptionUpdate(
     isEnded,
     isTurnEnded,
   });
+}
+
+/** The pauses of every segment, counted in the joined caption text. */
+export function captionPauses(segments: readonly ChatCaptionSegment[] | undefined): CaptionPause[] {
+  let before = 0;
+  return (segments ?? []).flatMap(({ text, pauses }) => {
+    const start = before;
+    before += text.length + 1;
+    return (pauses ?? []).map(({ at, spoken }) => ({ at: start + at, spoken }));
+  });
+}
+
+function freezePauses(pauses: readonly CaptionPause[] | undefined): readonly CaptionPause[] | undefined {
+  return pauses && Object.freeze(pauses.map(({ at, spoken }) => Object.freeze({ at, spoken })));
 }
 
 export interface ChatSurfaceSlice {
@@ -210,10 +234,9 @@ export interface ChatComposerSlice {
 
 export interface AvatarToolRequestSlice {
   avatarToolMenuOpenRequest?: ChatWindowNonMessageSchemaProps['avatarToolMenuOpenRequest'];
+  compactToolDrawerOpenRequest?: ChatWindowNonMessageSchemaProps['compactToolDrawerOpenRequest'];
   compactToolFanOpenRequest?: ChatWindowNonMessageSchemaProps['compactToolFanOpenRequest'];
   compactHistoryOpenRequest?: ChatWindowNonMessageSchemaProps['compactHistoryOpenRequest'];
-  compactToolWheelRotateRequest?: ChatWindowNonMessageSchemaProps['compactToolWheelRotateRequest'];
-  compactToolWheelIndexRequest?: ChatWindowNonMessageSchemaProps['compactToolWheelIndexRequest'];
 }
 
 export interface ChatExtensionsSlice {
@@ -390,12 +413,19 @@ const COMPOSER_KEYS = [
   '_avatarToolDeactivationKey',
 ] as const satisfies readonly (keyof ChatComposerSlice)[];
 
+// Normalize each incoming update independently. A legacy desktop patch can
+// follow a new host request on a live store, including an explicit null reset.
+function normalizeDrawerRequest(input: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(input, 'compactToolFanOpenRequest')) return input;
+  const { compactToolFanOpenRequest, ...other } = input;
+  return { compactToolDrawerOpenRequest: compactToolFanOpenRequest, ...other };
+}
+
 const AVATAR_TOOL_REQUEST_KEYS = [
   'avatarToolMenuOpenRequest',
+  'compactToolDrawerOpenRequest',
   'compactToolFanOpenRequest',
   'compactHistoryOpenRequest',
-  'compactToolWheelRotateRequest',
-  'compactToolWheelIndexRequest',
 ] as const satisfies readonly (keyof AvatarToolRequestSlice)[];
 
 const EXTENSION_TOP_KEYS = [
@@ -758,7 +788,8 @@ function isCaptionEqual(a: Readonly<ChatCaptionSlice> | null, b: Readonly<ChatCa
   if (Object.is(segA, segB)) return true;
   if (!segA || !segB || segA.length !== segB.length) return false;
   for (let i = 0; i < segA.length; i += 1) {
-    if (segA[i].segmentId !== segB[i].segmentId || segA[i].text !== segB[i].text) {
+    if (segA[i].segmentId !== segB[i].segmentId || segA[i].text !== segB[i].text
+      || JSON.stringify(segA[i].pauses ?? []) !== JSON.stringify(segB[i].pauses ?? [])) {
       return false;
     }
   }
@@ -1010,7 +1041,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
   ): ChatExtensionsSlice {
     const nextRequests = reconcileFlatSlice(
       prev.avatarToolRequests,
-      source,
+      normalizeDrawerRequest(source),
       AVATAR_TOOL_REQUEST_KEYS,
       AVATAR_REQUEST_DEEP_KEYS,
     );
@@ -1203,7 +1234,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
             avatarToolRequestsSchema.parse(incomingRequests);
             return;
           }
-          const rawReqPatch = incomingRequests as Record<string, unknown>;
+          const rawReqPatch = normalizeDrawerRequest(incomingRequests as Record<string, unknown>);
           const parsedReq = avatarToolRequestsSchema.parse(rawReqPatch) as Record<string, unknown>;
           nextRequests = mergePatchKeys(
             snapshot.extensions.avatarToolRequests,

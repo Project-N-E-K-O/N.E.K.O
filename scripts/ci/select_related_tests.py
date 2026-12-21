@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Pick the tests/unit files a pull request can plausibly affect.
 
-The full ``Unit pytest (Windows)`` job runs every unmarked file under
-tests/unit and takes 30+ minutes, so pull requests run only the files this
+The full ``Unit pytest (Windows, shard N)`` jobs run every unmarked file under
+tests/unit and take an hour of runner time, so pull requests run only the files this
 script selects; the full suite still runs after every merge to main.
 
 Static analysis only: the repository is read as text and parsed with ``ast``.
@@ -41,6 +41,9 @@ Selection rules (the "trans" strategy validated offline on 150 merged PRs):
   their directory) appears as a whole file name in it, or in a test-tree
   module it imports - this catches tests that read static/, templates/ or
   workflow files instead of importing them.
+* An npm manifest or lockfile affects all consumers of the shared install.
+  Workspace sources also select tests of the bundles built from them,
+  including Python wrappers around JavaScript or TypeScript test scripts.
 * Files whose module-level ``pytestmark`` carries a shard marker
   (unit_fast / runtime / integration_serial / frontend_contract) belong to
   unit-test-shards.yml and are never selected here.
@@ -56,8 +59,9 @@ Selection rules (the "trans" strategy validated offline on 150 merged PRs):
   after merge covers the rest, and the layering gate also runs in
   analyze.yml on every PR.
 
-The selected files are split into at most ``MAX_SHARDS`` shards, each holding
-roughly ``SHARD_SHARE`` of the full suite's cost, balanced greedily. A file's
+Partial selections target ``SHARD_SHARE`` of the suite's cost per Windows
+shard. A forced full run uses all ``MAX_SHARDS`` to leave room for runner
+setup and timing variance. Both are balanced greedily by file. A file's
 cost is its measured run time from a JUnit report of an earlier full run
 (``--durations``, xunit1 so every case carries its file); files the report
 does not know are estimated from their test count at the report's average
@@ -79,6 +83,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import configparser
 import heapq
 import json
 import math
@@ -112,7 +117,7 @@ GLOBAL_FILES = frozenset(
 # conftest files whose helpers are global; deeper ones scope to their directory.
 ROOT_CONFTESTS = ("tests/conftest.py", "tests/unit/conftest.py")
 SHARD_SHARE = 0.30
-MAX_SHARDS = 4
+MAX_SHARDS = 6
 MIN_LITERAL_LEN = 6
 VENDOR_ROOT = "deps"
 # Directories holding test samples; a file below one may be globbed by directory.
@@ -149,7 +154,23 @@ _IMPORT_MODULE_RE = re.compile(r"import_module\(\s*['\"]([\w.]+)['\"]")
 _DOTTED_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
 _TOKEN_RE = re.compile(r"[\w.\-]+")
 _GLOB_RE = re.compile(r"""['"]([^'"\n]*\*[^'"\n]*)['"]""")
-SCRIPT_SUFFIXES = (".js", ".mjs", ".cjs")
+SCRIPT_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+
+# Keep in sync with the root npm manifest and utils.frontend_outputs. The
+# selector runs before installation and must never import application code.
+FRONTEND_WORKSPACES = {
+    "frontend/app-shell",
+    "frontend/react-neko-chat",
+    "frontend/plugin-manager",
+    "frontend/shared-contracts",
+    "frontend/shared-yui-guide",
+}
+FRONTEND_SHARED_CONSUMERS = {
+    "frontend/shared-contracts": {"frontend/app-shell", "frontend/react-neko-chat"},
+    "plugin/sdk/hosted-ui": {"frontend/plugin-manager"},
+    "frontend/shared-yui-guide": {"frontend/app-shell", "frontend/plugin-manager"},
+    "frontend/shared/plugin-motifs": {"frontend/react-neko-chat", "frontend/plugin-manager"},
+}
 
 
 @dataclass
@@ -205,6 +226,17 @@ def is_test_module(rel: str) -> bool:
     return base.endswith(".py") and (base.startswith("test_") or base.endswith("_test.py"))
 
 
+def _uncollected_dirs(root: Path) -> list[str]:
+    """The directory patterns pytest does not enter (``norecursedirs`` in pytest.ini).
+
+    The shards name their files one by one, and pytest runs a file it is given
+    wherever it is, so the plan has to leave out what collecting tests/unit would.
+    """
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(root / "pytest.ini", encoding="utf-8")
+    return ini.get("pytest", "norecursedirs", fallback="").split()
+
+
 def _walk(root: Path) -> tuple[list[str], list[str], list[str]]:
     """Python files, vendored packages, and JavaScript test scripts under tests/.
 
@@ -237,7 +269,35 @@ def _read(path: Path) -> str:
         return ""
 
 
+def _applies_shard_marker(value: ast.expr) -> bool:
+    """Whether ``value`` marks the module with a shard marker whatever the machine.
+
+    A marker behind a condition does not count: where the condition is false, no
+    shard job would run the tests and the plan of the full suite would lack them.
+    """
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+        return any(_applies_shard_marker(item) for item in value.elts)
+    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+        return _applies_shard_marker(value.left) or _applies_shard_marker(value.right)
+    if isinstance(value, ast.Call):
+        value = value.func
+    return (
+        isinstance(value, ast.Attribute)
+        and value.attr in SHARD_MARKERS
+        and isinstance(value.value, ast.Attribute)
+        and value.value.attr == "mark"
+    )
+
+
 def _shard_marked(tree: ast.Module) -> bool:
+    """Whether a shard job runs the whole module, so that the full suite need not.
+
+    Read from plain top-level assignments of ``pytestmark``. A module that touches it
+    anywhere else (under a condition, through a method) may end up with other marks
+    when it is imported: it counts as unmarked, and ``-m`` sorts its tests out.
+    """
+    marked = False
+    plain = 0
     for node in tree.body:
         targets: list[ast.expr] = []
         value = None
@@ -247,15 +307,16 @@ def _shard_marked(tree: ast.Module) -> bool:
             targets, value = [node.target], node.value
         if value is None or not any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
             continue
-        for sub in ast.walk(value):
-            if (
-                isinstance(sub, ast.Attribute)
-                and sub.attr in SHARD_MARKERS
-                and isinstance(sub.value, ast.Attribute)
-                and sub.value.attr == "mark"
-            ):
-                return True
-    return False
+        plain += sum(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets)
+        # A later assignment replaces the earlier one; ``+=`` adds to it, and what any
+        # other operator leaves (``*= 0``) is not worked out.
+        if isinstance(node, ast.AugAssign):
+            marked = isinstance(node.op, ast.Add) and (marked or _applies_shard_marker(value))
+        else:
+            marked = _applies_shard_marker(value)
+    if not marked:
+        return False
+    return plain == sum(isinstance(node, ast.Name) and node.id == "pytestmark" for node in ast.walk(tree))
 
 
 def _count_tests(tree: ast.Module) -> int:
@@ -532,8 +593,12 @@ def build_index(
         script_tokens.setdefault(rel, frozenset())
     script_runners = _script_runners(test_tree_text, script_tokens)
     tests: dict[str, TestFile] = {}
+    uncollected = _uncollected_dirs(root)
     for rel, tree in trees.items():
         if not rel.startswith(TEST_ROOT + "/") or not is_test_module(rel):
+            continue
+        folders = rel[len(TEST_ROOT) + 1 :].split("/")[:-1]
+        if any(fnmatch(folder, pattern) for folder in folders for pattern in uncollected):
             continue
         weight = _count_tests(tree) if tree is not None else 1
         tests[rel] = TestFile(rel, max(weight, 1), _shard_marked(tree) if tree is not None else False)
@@ -851,6 +916,14 @@ def _mentioning(index: RepoIndex, literal: tuple[str, ...]) -> set[str]:
         index.test_tree_tokens = {p: _tokens(text) for p, text in index.test_tree_text.items()}
     wanted = set(literal)
     found = {p for p, tokens in index.test_tree_tokens.items() if wanted <= tokens}
+    if literal == ("package.json",):
+        # The harness documents package.json and unrelated fixtures create
+        # their own nested manifests. Match direct root paths or a bare name.
+        manifest = re.compile(
+            r"""(?:\b\w*(?:root|repo)\s*[/,]|\b(?:Path|open)\s*\(|=)\s*['"](?:\./)?package\.json['"]""",
+            re.IGNORECASE,
+        )
+        return {p for p in found if manifest.search(index.test_tree_text[p])}
     generic_dir = any(part.lower() in GENERIC_DIRS or part == "docs" for part in literal[:-1])
     if len(literal) == 1 or (not literal[-1].endswith(".py") and not generic_dir):
         return found
@@ -880,6 +953,42 @@ def _data_dir_literal(rel: str) -> tuple[str, ...] | None:
         if len(part) >= MIN_LITERAL_LEN:
             return (part,)
     return None
+
+
+def _frontend_literals(changed: list[str]) -> set[tuple[str, ...]]:
+    """Include consumers that reference only a workspace, a helper or a built bundle."""
+    affected: set[str] = set()
+    names: set[str] = set()
+    literals: set[tuple[str, ...]] = set()
+    for rel in changed:
+        path = PurePosixPath(rel)
+        if path.name in {"package.json", "package-lock.json"} and (
+            not path.parent.name or path.parent.as_posix() in FRONTEND_WORKSPACES
+        ):
+            # A single npm install hoists dependencies across workspace boundaries.
+            # This includes deleting a former workspace-local lock.
+            affected.update(FRONTEND_WORKSPACES)
+            names.update({"package.json", "package-lock.json", "typescript", "jsdom"})
+            # Many backend tests name node_modules only as a directory to
+            # skip while walking the tree. Match the install command or tools.
+            literals.update({
+                ("npm", "ci"), ("npm.cmd", "ci"), ("npm", "install"),
+                ("node_modules", "bin"), ("package.json", "workspaces"),
+            })
+        elif path.suffix.lower() not in {".md", ".rst"}:
+            for directory in FRONTEND_WORKSPACES | FRONTEND_SHARED_CONSUMERS.keys():
+                if rel.startswith(directory + "/"):
+                    affected.add(directory)
+                    affected.update(FRONTEND_SHARED_CONSUMERS.get(directory, ()))
+
+    if affected:
+        names.update(PurePosixPath(directory).name for directory in affected)
+        names.update({"frontend-builder", "Dockerfile", "Dockerfile.full", "build_frontend.sh", "build_frontend.bat"})
+    if "frontend/app-shell" in affected:
+        names.update({"neko-app-shell", "domain-sources.json", "app-part-test-utils.cjs", "flat-domain-source.cjs"})
+    if "frontend/react-neko-chat" in affected:
+        names.update({"neko-chat-window.iife.js", "neko-chat-window.css"})
+    return literals | {(name,) for name in names}
 
 
 def select(index: RepoIndex, changed: list[str]) -> Selection:
@@ -923,6 +1032,11 @@ def select(index: RepoIndex, changed: list[str]) -> Selection:
     scoped_literal_seeds: set[str] = set()
     name_counts = Counter(PurePosixPath(p).name for p in index.modules.values())
     common_names = frozenset(n for n, count in name_counts.items() if count >= COMMON_NAME_COUNT)
+    literals = _frontend_literals(changed)
+    for literal in literals:
+        hits = _mentioning(index, literal)
+        literal_seeds |= hits
+        scoped_literal_seeds |= hits
     for rel in changed:
         scopes = set(conftest_scope.get(rel, ()))
         if PurePosixPath(rel).name in ("conftest.py", "__init__.py") and rel.startswith(TEST_ROOT + "/"):
@@ -942,6 +1056,7 @@ def select(index: RepoIndex, changed: list[str]) -> Selection:
             scoped_literal_seeds |= dir_hits
         literal = _literal_for(rel, common_names)
         if literal:
+            literals.add(literal)
             hits = _mentioning(index, literal)
             literal_seeds |= hits
             if not (is_test_module(rel) and rel.startswith(TEST_ROOT + "/")):
@@ -951,7 +1066,7 @@ def select(index: RepoIndex, changed: list[str]) -> Selection:
 
     # A wrapper may be a conftest or a helper it loads (an autouse fixture running a
     # script): then it scopes like any file such a conftest names.
-    wrappers = _script_wrappers(index, changed, common_names)
+    wrappers = _script_wrappers(index, changed, literals)
     literal_seeds |= wrappers
     scoped_literal_seeds |= wrappers
 
@@ -1005,18 +1120,16 @@ def shard_costs(index: RepoIndex, durations: dict[str, float]) -> tuple[dict[str
     return costs, "durations"
 
 
-def _script_wrappers(index: RepoIndex, changed: list[str], common_names: frozenset[str]) -> set[str]:
+def _script_wrappers(index: RepoIndex, changed: list[str], literals: set[tuple[str, ...]]) -> set[str]:
     """Python wrappers running a JavaScript test script that is, or reaches, a changed file.
 
     A script reaches a file it names (an ``import`` of ``../../static/x.mjs``),
     and the files the scripts it names reach (a shared harness).
     """
     touched = {rel for rel in changed if rel in index.script_tokens}
-    for rel in changed:
-        literal = _literal_for(rel, common_names)
-        if literal:
-            wanted = set(literal)
-            touched |= {s for s, tokens in index.script_tokens.items() if wanted <= tokens}
+    for literal in literals:
+        wanted = set(literal)
+        touched |= {s for s, tokens in index.script_tokens.items() if wanted <= tokens}
     frontier = set(touched)
     while frontier:
         names = {PurePosixPath(s).name for s in frontier}
@@ -1128,12 +1241,21 @@ def write_outputs(
     return report
 
 
+def _positive_int(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".", help="repository root")
     parser.add_argument("--base", help="base revision; the diff is taken from merge-base(base, head)")
     parser.add_argument("--head", default="HEAD", help="head revision")
     parser.add_argument("--changed-files", help="read changed paths from this file (one per line) instead of git")
+    parser.add_argument("--full", action="store_true", help="select every unmarked file, whatever changed")
+    parser.add_argument("--max-shards", type=_positive_int, default=MAX_SHARDS, help="shards of a full selection")
     parser.add_argument("--out-dir", default="related-tests", help="where selection.json and shard-*.args go")
     parser.add_argument("--github-output", help="append step outputs to this file ($GITHUB_OUTPUT)")
     parser.add_argument("--summary", help="append a Markdown summary to this file ($GITHUB_STEP_SUMMARY)")
@@ -1143,7 +1265,10 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root).resolve()
     changed: list[str] | None
     fallback_reason = ""
-    if args.changed_files:
+    if args.full:
+        changed = None
+        fallback_reason = "full run requested"
+    elif args.changed_files:
         raw = Path(args.changed_files).read_bytes().decode("utf-8")
         changed = [line.strip().replace("\\", "/") for line in raw.splitlines() if line.strip()]
     elif args.base:
@@ -1153,7 +1278,7 @@ def main(argv: list[str] | None = None) -> int:
             changed = None
             fallback_reason = f"could not diff {args.base}...{args.head}: {exc}"
     else:
-        parser.error("either --base or --changed-files is required")
+        parser.error("one of --full, --base or --changed-files is required")
 
     extra = {}
     for rel in changed or []:
@@ -1173,7 +1298,12 @@ def main(argv: list[str] | None = None) -> int:
         selection = select(index, changed)
     durations = load_durations(Path(args.durations)) if args.durations else {}
     costs, basis = shard_costs(index, durations)
-    shards = plan_shards(selection.files, costs, sum(costs.values()))
+    # Four full-suite shards have reached 28 minutes of measured work each
+    # before setup. Keep the existing partial-selection thresholds.
+    full = selection.mode == "full"
+    share = 1 / args.max_shards if full else SHARD_SHARE
+    max_shards = args.max_shards if full else MAX_SHARDS
+    shards = plan_shards(selection.files, costs, sum(costs.values()), share=share, max_shards=max_shards)
     report = write_outputs(
         index,
         selection,

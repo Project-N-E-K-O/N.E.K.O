@@ -6,16 +6,17 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_script
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
+CAPTURE = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js")
 POPUP = ROOT / "static" / "avatar" / "avatar-popup-common.js"
 
 
-def _helpers() -> str:
-    source = CAPTURE.read_text(encoding="utf-8")
+def _helpers(source: str) -> str:
     start = source.index("var MIC_POPUP_IDS")
     end = source.index("// 时域采样 buffer", start)
     return source[start:end]
@@ -27,10 +28,10 @@ def test_volume_meter_resolves_the_open_popup_including_pngtuber() -> None:
         "function stopMicVolumeVisualization()", 1
     )[0]
     render = source.split("window.renderFloatingMicList = async function (popupArg)", 1)[1].split(
-        "if (!micPopup) return false;", 1
+        "if (!targetPopup) return false;", 1
     )[0]
 
-    assert "pngtuber-popup-mic" in _helpers()
+    assert "pngtuber-popup-mic" in _helpers(source)
     assert "findMicPopupForVolume(cachedBarFill)" in visualizer
     assert "document.getElementById('live2d-popup-mic') ||" not in visualizer
     assert "findDisplayedMicPopup()" in render
@@ -99,7 +100,7 @@ def test_open_pngtuber_popup_owns_the_volume_meter() -> None:
         assert.strictEqual(findMicPopupForVolume(bar), null);
         assert.strictEqual(findDisplayedMicPopup(), null);
         """
-    ) % _helpers()
+    ) % _helpers(flat_domain_source("static/app/app-audio-capture.js"))
     result = run_node_script(
         node,
         script,

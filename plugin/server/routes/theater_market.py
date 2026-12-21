@@ -1,6 +1,6 @@
 """Paired Market pages may hand one bounded script to Main's theater importer."""
 
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import Response
 

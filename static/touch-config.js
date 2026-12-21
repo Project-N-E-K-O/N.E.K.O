@@ -2,6 +2,22 @@
 const TOUCH_CUSTOM_AREA_PREFIX = 'custom_'
 const TOUCH_CUSTOM_AREA_MIN_RATIO = 0.01
 
+// 登记表图标（static/avatar/avatar-ui-icons.js 的 NekoIcons）。登记表还没加载时先放一个占位 <svg data-nk-icon>，
+// 登记表加载后 NekoIcons.hydrate 会把它填上
+function touchConfigIcon(name, className) {
+    const cls = className || 'nk-icon--sm'
+    if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+        return window.NekoIcons.create(name, { className: cls })
+    }
+    if (typeof document === 'undefined' || typeof document.createElementNS !== 'function') return null
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('class', 'nk-icon ' + cls)
+    svg.setAttribute('data-nk-icon', name)
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    return svg
+}
+
 function interpolateTouchAnimText(text, options) {
     if (!options || typeof text !== 'string') return text
     return text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (match, name) => {
@@ -502,7 +518,8 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions, inlineHost){
     const customAreaButton = document.createElement("button")
     customAreaButton.type = "button"
     customAreaButton.className = "hitarea-btn hitarea-btn-secondary touch-custom-area-btn nk-btn nk-btn--secondary nk-btn--sm"
-    customAreaButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'
+    const customAreaIcon = touchConfigIcon('plus')
+    if (customAreaIcon) customAreaButton.appendChild(customAreaIcon)
     const customAreaLabel = document.createElement("span")
     customAreaLabel.textContent = touchAnimText('customAreaButton', '自定义区域')
     customAreaButton.appendChild(customAreaLabel)
@@ -788,7 +805,8 @@ function createTouchAreaConfigItem(hitArea, options) {
         editButton.className = "hitarea-icon-btn nk-btn nk-btn--secondary nk-btn--sm"
         editButton.setAttribute("aria-label", editLabel)
         editButton.setAttribute("title", editLabel)
-        editButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>'
+        const editIcon = touchConfigIcon('edit')
+        if (editIcon) editButton.appendChild(editIcon)
         editButton.onclick = function(e) {
             e.stopPropagation()
             const currentData = collectAllTouchSetData()
@@ -815,7 +833,8 @@ function createTouchAreaConfigItem(hitArea, options) {
         deleteButton.className = "hitarea-icon-btn hitarea-icon-btn-danger nk-btn nk-btn--danger nk-btn--sm"
         deleteButton.setAttribute("aria-label", deleteLabel)
         deleteButton.setAttribute("title", deleteLabel)
-        deleteButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>'
+        const deleteIcon = touchConfigIcon('trash')
+        if (deleteIcon) deleteButton.appendChild(deleteIcon)
         deleteButton.onclick = async function(e) {
             e.stopPropagation()
             const ok = await confirmDeleteCustomTouchArea(customArea)
@@ -2320,7 +2339,8 @@ function createTouchConfigFloatingWindow(options = {}){
         const closeLabel = typeof window.t === 'function' ? window.t('common.close', '关闭') : '关闭'
         closeButton.setAttribute("aria-label", closeLabel)
         closeButton.setAttribute("title", closeLabel)
-        closeButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+        const closeIcon = touchConfigIcon('x')
+        if (closeIcon) closeButton.appendChild(closeIcon)
         closeButton.onclick = function(){
             windowObj.close()
         }
@@ -2423,15 +2443,18 @@ async function touchPage_init(){
     touch_set_block.appendChild(d)
     sset(d,{id:"touch-anim-btn","class":"btn btn-primary",type:"button","data-i18n-title":"live2d.touchAnim.title"})
     
-    const icon = document.createElement("img")
-    sset(icon,{src:"/static/icons/persistent_expression_icon.png?v=1",class:"persistent-expression-icon","data-i18n-alt":"live2d.touchAnim.title"})
-    d.appendChild(icon)
-    
+    // 行首「触摸」、行尾「进入」：登记表图标（样式在 model_manager.css 的 .mm-lead-icon / .mm-nav-row__go）
+    const icon = touchConfigIcon('touch', 'nk-icon--sm mm-lead-icon')
+    if (icon) d.appendChild(icon)
+
     const text = document.createElement("span")
     const displayText = window.t('live2d.touchAnim.title', '触摸动画配置')
     sset(text,{id:"touch-anim-text","class":"round-stroke-text","data-i18n":"live2d.touchAnim.title","data-text":displayText,"innerHTML":displayText})
     d.appendChild(text)
-    
+
+    const goIcon = touchConfigIcon('chev-right', 'nk-icon--sm mm-nav-row__go')
+    if (goIcon) d.appendChild(goIcon)
+
     d.onclick = function(){
         touchPage_open()
     }

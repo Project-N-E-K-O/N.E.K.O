@@ -64,20 +64,20 @@
       <el-button
         v-if="draft"
         type="primary"
-        :icon="Promotion"
+        :icon="SendIcon"
         :loading="acting"
         :disabled="metadataBlocking || !pushedHead"
         @click="confirmSubmit"
       >
         {{ t('authoring.submissionSubmitReview') }}
       </el-button>
-      <el-button v-if="draft && metadataDirty" :icon="Check" :disabled="acting" @click="saveMetadata">
+      <el-button v-if="draft && metadataDirty" :icon="SaveIcon" :disabled="acting" @click="saveMetadata">
         {{ t('authoring.submissionSaveMetadata') }}
       </el-button>
       <el-button
         v-if="!draft"
         type="primary"
-        :icon="Plus"
+        :icon="PlusIcon"
         :loading="acting"
         :disabled="metadataBlocking || !pushedHead || !pluginName.trim()"
         @click="createDraft"
@@ -94,7 +94,8 @@ import { useI18n } from 'vue-i18n'
 import type { AuthoringMessageKey } from '@/i18n/authoring'
 import { useLocalizedError } from '@/composables/useLocalizedError'
 import { ElMessageBox } from 'element-plus'
-import { Check, Plus, Promotion } from '@element-plus/icons-vue'
+import { iconPlus, iconSave, iconSend } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import AuthoringSubmissionMetadata from '@/components/authoring/AuthoringSubmissionMetadata.vue'
 import { describeSubmissionError } from '@/components/authoring/submissionErrors'
 import {
@@ -111,6 +112,9 @@ import {
   type SubmissionDraftCreate,
   type SubmissionDraftUpdate,
 } from '@/api/marketSubmissions'
+const PlusIcon = nekoElIcon(iconPlus)
+const SaveIcon = nekoElIcon(iconSave)
+const SendIcon = nekoElIcon(iconSend)
 
 /**
  * A new draft (when `draft` is null) or the author's open draft: plugin name,

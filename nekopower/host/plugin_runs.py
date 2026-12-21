@@ -66,7 +66,7 @@ ProgressCallback = Callable[..., Awaitable[None]]
 
 
 def _default_client_factory(**kwargs: Any) -> Any:
-    import httpx
+    import httpx2 as httpx
     from utils.internal_http_client import merge_internal_service_event_hooks
 
     merged = dict(kwargs)
@@ -481,7 +481,7 @@ class PluginRunner:
         return self._base_url or plugin_server_url()
 
     def _client(self) -> Any:
-        import httpx
+        import httpx2 as httpx
 
         return self._client_factory(timeout=httpx.Timeout(10.0, connect=2.0), proxy=None, trust_env=False)
 

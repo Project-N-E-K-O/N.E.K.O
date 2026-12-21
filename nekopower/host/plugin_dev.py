@@ -140,7 +140,7 @@ class Workbench:
         self._client_factory = client_factory or _default_client_factory
 
     async def _request(self, method: str, path: str, body: Any = None, *, timeout: float = _TIMEOUT_SECONDS) -> Any:
-        import httpx
+        import httpx2 as httpx
 
         from nekopower.host.plugin_runs import plugin_server_url
 

@@ -13,7 +13,7 @@ from main_routers import memory_router as routes
 
 @pytest.fixture
 def editor(tmp_path, monkeypatch):
-    import httpx
+    import httpx2 as httpx
     import utils.config_manager as config
     import services.chat_sync.runtime as runtime_module
 

@@ -11,11 +11,11 @@ Two terms are used throughout: a **commission** is one thing the character hande
 ```text
 Main Server                                   Agent Server (:48915)
 ┌───────────────────────────┐                 ┌──────────────────────────────────┐
-│ LLMSessionManager         │  HTTP           │ NekoPower host (nekopower/host/)  │
+│ LLMSessionManager         │  ASGI / HTTP    │ NekoPower host (nekopower/host/)  │
 │  tools: dispatch_task     │ ──────────────> │  ├─ task brain                   │
 │         query_tasks       │ <── receipt ─── │  │   ledger · decision model     │
 │ cross_server.py           │                 │  ├─ task agent manager           │
-│ MainServerAgentBridge     │  ZeroMQ         │  ├─ capability gateway           │
+│ MainServerAgentBridge     │  local / ZMQ    │  ├─ capability gateway           │
 │ pending_agent_callbacks   │ ─ turn check ─> │  └─ permissions                  │
 │                           │ <── reports ─── │ embedded plugin service (:48916) │
 └───────────────────────────┘                 └──────────────────────────────────┘
@@ -186,7 +186,7 @@ When a commission begins or stops occupying `keyboard_mouse` or visible `browser
 
 ## Reports back to the conversation
 
-Every report is written to the ledger's outbox first and then sent to the Main Server over ZeroMQ. A failed send is retried after one second, doubling up to five minutes. Reports that an earlier process left unsent go out when the host is next used.
+Every report is written to the ledger's outbox first and then sent to the Main Server through the event bridge. A failed send is retried after one second, doubling up to five minutes. Reports that an earlier process left unsent go out when the host is next used.
 
 | Outbox kind | Meaning | Sent as |
 |---|---|---|
@@ -211,14 +211,19 @@ The host first applies a gate that costs nothing: the turn is skipped when the i
 |---|---|
 | Nothing to do, or she declined on purpose | Nothing |
 | She said it cannot be done, but local matching finds a way | She is told and corrects herself |
-| She agreed to do it but did not dispatch | It is dispatched for her, and she is told |
+| She agreed to do it but did not dispatch | It is dispatched for her, and goes on record in that reply (see below) |
 | She said it is done, but no matching commission of hers is `done` | She is told and corrects herself: that it is still under way (a matching commission is `queued`, `working`, or `waiting_user`), that it did not get done (it ended `failed`, `blocked`, or `cancelled`), or that there is no record of it. Only top-level commissions are matched, not those started by another task agent; `done`, `failed` and `cancelled` ones count only when updated in the last 24 hours, while a `blocked` one counts as not done at any age. If she looked her tasks up with `query_tasks` just before and the answer showed a commission that is `done`, she is asked instead, with her next turn |
 
 The check has no authority of its own. A commission is filed only because the character dispatched it or agreed out loud.
 
+Two things keep such promises from piling up in a text session (typed, or transcribed by the independent ASR). Both exist only in what the model is sent; the saved history is not changed.
+
+- **The task note.** A short notice after the user's message (`TURN_CONTEXT_TASK_NOTE`, added by `main_logic/turn_context.py::with_task_note`) asks for the call in the same turn. It rides that turn's requests only. It is there until she has made a `dispatch_task` call of her own in the session. It comes back only while the latest task in the conversation is one dispatched for her and put on record: a record that lands before a later call of her own does not bring it back. Turns she starts herself never get it.
+- **The record.** The notice that a task was dispatched for her carries `filed_task`: the turn's key (`utils/turn_check.py::user_turn_key`), the task, and the receipt. If the running session still holds that turn, the reply she agreed in is sent from then on with that call and its receipt (`record_filed_task`), and the queued notice is dropped when that session takes her next turn. A session that has replaced it by then gets the notice. If the turn cannot be told for certain (the session was replaced, the history was wiped, she was cut off, a realtime voice session), nothing is recorded and the notice reaches her with her next turn as before. A refused or duplicate dispatch is never recorded.
+
 ## Transport map
 
-HTTP carries control and queries on `127.0.0.1:48915`; the embedded plugin service listens on `127.0.0.1:48916`. Events use synchronous ZeroMQ sockets on background receive threads, which also works with the Windows Proactor event loop.
+The [merged launcher](/architecture/three-servers) normally delivers internal requests over ASGI and events on the shared loop. In separate processes, control and queries use HTTP on `127.0.0.1:48915` and events use the ZeroMQ sockets below. Background threads handle synchronous receives on Windows Proactor. The embedded plugin service keeps its HTTP listener on `127.0.0.1:48916`.
 
 | Default address | Pattern | Direction | Purpose |
 |---|---|---|---|
@@ -256,7 +261,7 @@ Managers and the Agent Server initialize these switches off. Persisted runtime i
 |---|---|
 | Task tools and their handlers | `main_logic/core/tool_calling.py`, `config/prompts/prompts_task_tools.py` |
 | Turn-end trigger for the turn check | `main_logic/cross_server.py` |
-| ZeroMQ bridge and ACK/retry | `main_logic/agent_event_bus.py` |
+| Event bridge and ACK/retry | `main_logic/agent_event_bus.py` |
 | Dispatch, query, turn check | `nekopower/host/task_brain.py` |
 | Plugin selection and the decision model | `nekopower/host/selection.py`, `decision.py` |
 | Ledger, outbox, reports, growth | `nekopower/host/ledger/`, `outbox.py`, `reports.py`, `growth.py` |

@@ -11,7 +11,7 @@
       <div class="authoring-precheck-actions">
         <el-button
           type="primary"
-          :icon="User"
+          :icon="UserIcon"
           :loading="marketAuthBusy"
           @click="startMarketLogin()"
         >
@@ -81,7 +81,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useLocalizedError } from '@/composables/useLocalizedError'
 import type { AuthoringMessageKey } from '@/i18n/authoring'
-import { User } from '@element-plus/icons-vue'
+import { iconUser } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import AuthoringSubmissionDraft from '@/components/authoring/AuthoringSubmissionDraft.vue'
 import AuthoringSubmissionStatus from '@/components/authoring/AuthoringSubmissionStatus.vue'
 import { describeSubmissionError } from '@/components/authoring/submissionErrors'
@@ -100,6 +101,7 @@ import {
   type SubmissionPhase,
   type SubmissionWorkspace,
 } from '@/api/marketSubmissions'
+const UserIcon = nekoElIcon(iconUser)
 
 /**
  * The Market submission of this repository. This is the one place that reads

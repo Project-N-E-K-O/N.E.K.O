@@ -19,15 +19,17 @@ import asyncio
 from collections import OrderedDict
 from itertools import islice, zip_longest
 import json
+import logging
 import os
 from pathlib import Path
-import httpx
+import httpx2 as httpx
 from utils.cookies_login import load_cookies_from_file
 from utils.external_http_client import get_external_http_client
 from utils.social_base import DEFAULT_SOCIAL_BASE_URL, social_base_url
 from utils.language_utils import get_global_language_full, normalize_language_code
 import random
 import re
+import threading
 import time
 from typing import TYPE_CHECKING, Dict, List, Any
 from urllib.parse import quote, urljoin, urlparse
@@ -1253,7 +1255,7 @@ async def _enrich_tieba_posts_with_hot_replies(posts: list[dict[str, Any]], erro
         return
 
     try:
-        from aiotieba.enums import PostSortType
+        PostSortType = _import_aiotieba().enums.PostSortType
     except Exception as exc:
         errors.append(f"hot_replies: {exc}")
         logger.debug(f"Tieba hot replies enum import failed: {exc}")
@@ -1321,10 +1323,32 @@ def _diversify_tieba_posts(posts: list[dict[str, Any]], limit: int) -> list[dict
     return selected
 
 
-def _get_aiotieba_client_class():
-    import aiotieba
+# Covers snapshot, import and restore as one step: a thread that took its snapshot
+# while another was mid-import would otherwise restore aiotieba's names for good.
+_AIOTIEBA_IMPORT_LOCK = threading.Lock()
 
-    return aiotieba.Client
+
+def _import_aiotieba():
+    """Import aiotieba without keeping the process-wide logging changes it makes.
+
+    On import, ``aiotieba.logging`` renames WARNING to "WARN" and CRITICAL to
+    "FATAL", and turns ``logging.raiseExceptions`` off, for every logger in the
+    process. Import aiotieba only through this function.
+    """
+    with _AIOTIEBA_IMPORT_LOCK:
+        level_names = {level: logging.getLevelName(level) for level in (logging.WARNING, logging.CRITICAL)}
+        raise_exceptions = logging.raiseExceptions
+        try:
+            import aiotieba
+        finally:
+            for level, name in level_names.items():
+                logging.addLevelName(level, name)
+            logging.raiseExceptions = raise_exceptions
+    return aiotieba
+
+
+def _get_aiotieba_client_class():
+    return _import_aiotieba().Client
 
 
 def _create_aiotieba_client():

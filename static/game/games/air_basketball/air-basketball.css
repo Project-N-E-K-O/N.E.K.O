@@ -133,6 +133,21 @@ body::after {
 
 .close-game:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 
+/* Icons come from static/avatar/avatar-ui-icons.js. The game does not load neko-ui.css,
+   so these are the base .nk-icon rules copied from there. */
+.nk-icon {
+  display: block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.nk-icon [fill="currentColor"] { stroke: none; }
+
 .match-header .header-actions { margin-right: 48px; }
 
 .arcade-floor {

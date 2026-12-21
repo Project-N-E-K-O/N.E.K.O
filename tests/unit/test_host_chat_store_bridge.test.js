@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 /**
  * Targeted behavioral tests for Track 1B-A3a:
@@ -7,11 +8,12 @@
  * 2. Smooth fallback to legacy NekoChatWindow.mount() / mountChatWindow().
  * 3. Deep-frozen ReadonlyChatMessage isolation between store snapshots and host I.state.messages.
  * 4. Preservation of yui-guide-* undefined turnId and baseAvatarUrl contracts.
- * 5. Replacement of 100ms _realisticGeminiQueue setInterval polling with
+ * 5. Replacement of 100ms _assistantReplyQueue setInterval polling with
  *    AssistantTurnPipeline.whenDrained() (normal drain, cancel on reset, timeout,
  *    and safe fallback without AssistantTurnPipeline).
  */
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -19,17 +21,25 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const GEOMETRY_PATH = path.join(ROOT, 'static/app/app-react-chat-window/geometry-and-messages.js');
-const ACTIONS_PATH = path.join(ROOT, 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
+const { readMigratedPartSource, chatHostContext, runMigratedPartInContext, transpileTsSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const GEOMETRY_PATH = 'static/app/app-react-chat-window/geometry-and-messages.js';
+const ACTIONS_PATH = 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js';
 const RESIZE_PATH = path.join(ROOT, 'static/app/app-react-chat-window/resize-drag-and-api.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static/app/app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static/app/app-chat-adapter.js');
 
-const GEOMETRY_SRC = fs.readFileSync(GEOMETRY_PATH, 'utf8');
-const ACTIONS_SRC = fs.readFileSync(ACTIONS_PATH, 'utf8');
-const RESIZE_SRC = fs.readFileSync(RESIZE_PATH, 'utf8');
-const TEXT_UTILS_SRC = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
-const ADAPTER_SRC = fs.readFileSync(ADAPTER_PATH, 'utf8');
+const ACTIONS_SRC = readMigratedPartSource(ACTIONS_PATH, { repoRoot: ROOT });
+const RESIZE_SRC = readMigratedPartSource(RESIZE_PATH);
+const TEXT_UTILS_SRC = flatDomainScript(TEXT_UTILS_PATH);
+const ADAPTER_SRC = flatDomainScript(ADAPTER_PATH);
+
+// Sliced listeners still call the host's real late-binding checks.
+function runHostListener(source, globals) {
+  const context = vm.createContext(globals);
+  const { requireBinding, requireHostFields } = runMigratedPartInContext('frontend/app-shell/src/chat-host/context.ts', context);
+  Object.assign(context, { requireBinding, requireHostFields });
+  return vm.runInContext(source, context);
+}
 
 function deepCloneAndFreeze(value, seen = new WeakMap()) {
   if (value === null || typeof value !== 'object') return value;
@@ -272,9 +282,8 @@ function createInstrumentedChatStore(options = {}) {
         'audioMessageTarget', 'rollbackDraft', '_rollbackKey', '_avatarToolDeactivationKey',
       ]);
       const nextReqs = pick([
-        'avatarToolMenuOpenRequest', 'compactToolFanOpenRequest',
-        'compactHistoryOpenRequest', 'compactToolWheelRotateRequest',
-        'compactToolWheelIndexRequest',
+        'avatarToolMenuOpenRequest', 'compactToolDrawerOpenRequest', 'compactToolFanOpenRequest',
+        'compactHistoryOpenRequest',
       ]);
       const nextExtTop = pick([
         'translateEnabled', 'galgameModeEnabled', 'galgameOptions',
@@ -585,7 +594,6 @@ function createHostHarness(options = {}) {
   }
 
   const windowObj = {
-    __appReactChatWindowParts: I,
     reactChatWindowHost: {},
     NekoChatWindow: makeNekoChatWindowApi(storeMode),
     appState: { lanlan_name: 'Neko' },
@@ -655,8 +663,9 @@ function createHostHarness(options = {}) {
   });
   ctx.globalThis = ctx;
 
-  vm.runInContext(GEOMETRY_SRC, ctx, { filename: 'geometry-and-messages.js', timeout: 5000 });
-  vm.runInContext(ACTIONS_SRC, ctx, { filename: 'message-bundle-actions-and-prompts.js', timeout: 5000 });
+  chatHostContext(ctx, I);
+  runMigratedPartInContext(GEOMETRY_PATH, ctx, { repoRoot: ROOT }).initGeometryAndMessages();
+  runMigratedPartInContext(ACTIONS_PATH, ctx, { repoRoot: ROOT }).initMessageBundleActionsAndPrompts();
 
   // Bind public host methods the same way resize-drag-and-api.js does so tests can call either I.* or host.*.
   Object.assign(windowObj.reactChatWindowHost, {
@@ -1059,7 +1068,7 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
 
   // 1) Normal drain: enqueue realistic bubble -> wait -> flushNow -> resolves drained:true with 0 leaked timers & 0 setInterval.
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-drain-1' });
-  h.window._realisticGeminiQueue.push({ text: 'First sentence.', turnId: 'turn-drain-1' });
+  h.window._assistantReplyQueue.push({ text: 'First sentence.', turnId: 'turn-drain-1' });
   const timeoutsBeforeNormal = h.timeouts.size;
   let resolvedNormal = null;
   const normalWait = h.I.waitForAssistantBubblesFlushed(4000).then((res) => {
@@ -1087,7 +1096,7 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
   h.overlayEl.hidden = true;
 
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-1' });
-  h.window._realisticGeminiQueue.push({ text: 'About to be interrupted.', turnId: 'turn-cancel-1' });
+  h.window._assistantReplyQueue.push({ text: 'About to be interrupted.', turnId: 'turn-cancel-1' });
 
   const timeoutsBeforeCancel = h.timeouts.size;
   const seqBeforeReveal = h.I.state._galgameRequestSeq;
@@ -1129,7 +1138,7 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
   h.I.compactSurfacePendingModelOpen = true;
   h.overlayEl.hidden = true;
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-reveal-ok' });
-  h.window._realisticGeminiQueue.push({ text: 'Completed cleanly.', turnId: 'turn-reveal-ok' });
+  h.window._assistantReplyQueue.push({ text: 'Completed cleanly.', turnId: 'turn-reveal-ok' });
   assert.equal(h.I.revealPendingCompactSurfaceOpen(), true);
   h.window.AssistantTurnPipeline.flushNow();
   await flushMicrotasks();
@@ -1185,13 +1194,13 @@ test('waitForAssistantBubblesFlushed falls back safely without setInterval when 
   assert.equal(h.setIntervalCalls, 0);
 
   // 2) Busy legacy queue wakes on neko-realistic-queue-idle without polling and clears timers/listeners.
-  h.window._realisticGeminiQueue = [{ text: 'pending' }];
+  h.window._assistantReplyQueue = [{ text: 'pending' }];
   h.window._isProcessingRealisticQueue = true;
   const idleWait = h.I.waitForAssistantBubblesFlushed(2000);
   assert.equal(h.setIntervalCalls, 0);
   assert.equal(h.timeouts.size, 1);
 
-  h.window._realisticGeminiQueue = [];
+  h.window._assistantReplyQueue = [];
   h.window._isProcessingRealisticQueue = false;
   h.window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
   const idleResult = await idleWait;
@@ -1200,7 +1209,7 @@ test('waitForAssistantBubblesFlushed falls back safely without setInterval when 
   assert.equal((h.listeners.get('neko-realistic-queue-idle') || []).length, 0, 'idle listener must be removed');
 
   // 3) Busy legacy queue without idle event settles on maxWaitMs timeout and cleans up listener.
-  h.window._realisticGeminiQueue = [{ text: 'stuck' }];
+  h.window._assistantReplyQueue = [{ text: 'stuck' }];
   const timeoutWait = h.I.waitForAssistantBubblesFlushed(1000);
   assert.equal(h.setIntervalCalls, 0);
   assert.equal(h.timeouts.size, 1);
@@ -1252,7 +1261,7 @@ test('clearMessages, rollbackDraft drift, and cancelled wait with visible galgam
   assert.equal(store.getSnapshot().extensions.galgameOptionsLoading, true);
 
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-loading' });
-  h.window._realisticGeminiQueue.push({ text: 'Mid-turn', turnId: 'turn-cancel-loading' });
+  h.window._assistantReplyQueue.push({ text: 'Mid-turn', turnId: 'turn-cancel-loading' });
   const extBeforeCancel = store.counts.patchExtensions;
   const seqBeforePureCancel = h.I.state._galgameRequestSeq;
   const cancelledWait = h.I.waitForAssistantBubblesFlushed(4000);
@@ -1278,12 +1287,12 @@ test('clearMessages, rollbackDraft drift, and cancelled wait with visible galgam
   assert.equal(store.counts.ingestLegacyProps, 0);
 });
 
-test('scalar and ref drift sync covers setAvatarToolMenuOpen/setCompactToolFanOpen, 0-message catLocalTextOnly, same-text _rollbackKey, and external I.state.messages replacement', () => {
+test('scalar and ref drift sync covers setAvatarToolMenuOpen/setCompactToolDrawerOpen, 0-message catLocalTextOnly, same-text _rollbackKey, and external I.state.messages replacement', () => {
   const h = createHostHarness({ storeMode: 'store' });
   assert.equal(h.I.mountWindow(), true);
   const store = h.createdStores[0];
 
-  // 1) Mirror minimize-and-idle-dock.js setAvatarToolMenuOpen(true) / (false) & setCompactToolFanOpen(true):
+  // 1) Mirror minimize-and-idle-dock.js setAvatarToolMenuOpen(true) / (false) & setCompactToolDrawerOpen(true):
   //    mutates I.state.compactChatState directly, then calls setViewProps({ *OpenRequest }).
   assert.equal(store.getSnapshot().surface.compactChatState, 'default');
   const surfaceBeforeAvatarMenu = store.counts.patchSurface;
@@ -1304,14 +1313,23 @@ test('scalar and ref drift sync covers setAvatarToolMenuOpen/setCompactToolFanOp
   assert.equal(store.getSnapshot().surface.compactChatState, 'default');
   assert.equal(store.getSnapshot().extensions.avatarToolRequests.avatarToolMenuOpenRequest.open, false);
 
-  // setCompactToolFanOpen(true) sets compactChatState = 'input' and calls setViewProps({ compactToolFanOpenRequest }).
+  // setCompactToolDrawerOpen(true) sets compactChatState = 'input' and calls setViewProps({ compactToolFanOpenRequest }).
   h.I.state.compactChatState = 'input';
   h.host.setViewProps({
     compactToolFanOpenRequest: { id: 'req-fan-1', open: true, reason: 'tutorial-fan' },
   });
   assert.equal(store.counts.patchSurface, surfaceBeforeAvatarMenu + 3);
   assert.equal(store.getSnapshot().surface.compactChatState, 'input');
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolDrawerOpenRequest.open, true);
   assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolFanOpenRequest.open, true);
+  h.host.setViewProps({
+    compactToolDrawerOpenRequest: { id: 'drawer-new', open: false },
+    compactToolFanOpenRequest: { id: 'ignored-legacy', open: true },
+  });
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolDrawerOpenRequest.open, false);
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolFanOpenRequest.id, 'drawer-new');
+  h.host.setViewProps({ compactToolFanOpenRequest: { id: 'older-desktop', open: true } });
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolDrawerOpenRequest.id, 'older-desktop');
 
   // Direct setViewProps({ chatSurfaceMode: 'full' }) must patchSurface ONCE (no duplicate drift patch).
   const surfaceBeforeDirect = store.counts.patchSurface;
@@ -1805,7 +1823,7 @@ test('#4958 #2: explicit caller cancellation stays resilient even if renderWindo
   };
 
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-throw' });
-  h.window._realisticGeminiQueue.push({ text: 'Pending', turnId: 'turn-cancel-throw' });
+  h.window._assistantReplyQueue.push({ text: 'Pending', turnId: 'turn-cancel-throw' });
   const waitPromise = h.I.waitForAssistantBubblesFlushed(4000);
 
   h.window.AssistantTurnPipeline.reset('character-switch');
@@ -2040,7 +2058,7 @@ test('#4958 #1, #3 & #4918 B5: timeout cancels pipeline waiter, rollback resched
 
   // 1) Timeout on waitForAssistantBubblesFlushed immediately cancels the underlying whenDrained waiter (zero leak)
   pipeline.beginTurn({ turnId: 'turn-timeout-cancel' });
-  h.window._realisticGeminiQueue.push({ text: 'Slow queued item.', turnId: 'turn-timeout-cancel' });
+  h.window._assistantReplyQueue.push({ text: 'Slow queued item.', turnId: 'turn-timeout-cancel' });
   const existingTimers = new Set(h.timeouts.keys());
   const timedWait = h.I.waitForAssistantBubblesFlushed(1500, 'turn-timeout-cancel');
   assert.equal(pipeline.getPendingDrainWaiterCount(), 1, 'waiter should be registered while waiting');
@@ -2060,7 +2078,7 @@ test('#4958 #1, #3 & #4918 B5: timeout cancels pipeline waiter, rollback resched
 
   // 2) #4918 B5: adapter emitCompactCaptionUpdate pushes directly into store.setCaption; clearMessages resets it to null
   pipeline.beginTurn({ turnId: 'turn-caption-store' });
-  h.window.appendMessage('这是推送到 store 的字幕。', 'gemini', true, {
+  h.window.appendMessage('这是推送到 store 的字幕。', 'assistant', true, {
     ui_enabled: false,
     tts_enabled: true,
     turn_id: 'turn-caption-store',
@@ -2172,15 +2190,15 @@ test('CR #1 & #2 host bridge: exact-text segment updates accumulate cleanly and 
   assert.equal(h.I.state.compactCaption.isTurnEnded, false);
 
   // 2) CR #1 host turnLifecycle bridge: execute real turn/game listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'failed to slice resize-drag-and-api turn/game listeners');
   const listenerSlice = RESIZE_SRC.slice(sliceStart, sliceEnd);
 
-  vm.runInNewContext(
-    `(function () { ${listenerSlice} window.addEventListener('neko-assistant-turn-end', function (e) { markHostCompactCaptionEnded(e, true); }); })()`,
+  runHostListener(
+    transpileTsSource(`(function () { ${listenerSlice} window.addEventListener('neko-assistant-turn-end', function (e) { markHostCompactCaptionEnded(e, true); }); })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     {
       window: h.window,
       I: h.I,
@@ -2287,7 +2305,7 @@ test('CR Arch #2: GalGame options fetch re-verifies terminal control at submit t
   h.host.clearMessages();
 
   pipeline.beginTurn({ turnId: 'turn-gal-ro-1' });
-  h.window._realisticGeminiQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
+  h.window._assistantReplyQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
   pipeline.sealTurnEnd('turn-gal-ro-1');
   h.host.restoreSwitchSnapshot(snap, { rescheduleGalgame: true });
   await flushMicrotasks();
@@ -2307,7 +2325,7 @@ test('CR Arch #2: GalGame options fetch re-verifies terminal control at submit t
   isReadonly = false;
   h.host.clearMessages();
   pipeline.beginTurn({ turnId: 'turn-gal-ro-1' });
-  h.window._realisticGeminiQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
+  h.window._assistantReplyQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
   pipeline.sealTurnEnd('turn-gal-ro-1');
   h.host.restoreSwitchSnapshot(snap, { rescheduleGalgame: true });
   await flushMicrotasks();
@@ -2387,15 +2405,15 @@ test('adv-desktop P2 #3 & replay bridge: switch rollback preserves store turnLif
   });
 
   // 3) resize-drag-and-api non-__syncedToStore caption bridge preserves end flags only when __replay === true
-  const capStartAnchor = "        window.addEventListener('neko-compact-caption-update', function (event) {";
-  const capEndAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const capStartAnchor = "        window.addEventListener('neko-compact-caption-update', function (event";
+  const capEndAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const capStart = RESIZE_SRC.indexOf(capStartAnchor);
   const capEnd = RESIZE_SRC.indexOf(capEndAnchor, capStart);
   assert.ok(capStart >= 0 && capEnd > capStart, 'failed to slice resize-drag caption update listener');
   const capBridgeSlice = RESIZE_SRC.slice(capStart, capEnd);
 
-  vm.runInNewContext(
-    `(function () { ${capBridgeSlice} })()`,
+  runHostListener(
+    transpileTsSource(`(function () { ${capBridgeSlice} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, String },
   );
 
@@ -2509,14 +2527,11 @@ test('R4 Arch Finding & pc=4958882766: host restoreSwitchSnapshot blocks GalGame
 });
 
 test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifecycle so refetchGalgameOptionsAfterOpen unblocks while will_retry preserves in-flight state', async () => {
-  const MINIMIZE_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-    'utf8',
+  const MINIMIZE_SRC = readMigratedPartSource(
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js',
+    { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
@@ -2524,13 +2539,13 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
   const pipeline = h.window.AssistantTurnPipeline;
 
   // Wire real turn/cancel listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'failed to slice resize-drag-and-api turn listeners');
-  vm.runInNewContext(
-    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+  runHostListener(
+    transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     {
       window: h.window,
       I: h.I,
@@ -2554,14 +2569,14 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
   h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
     galgameFetches += 1;
   };
-  vm.runInNewContext(
-    `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+  runHostListener(
+    transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
     { I: h.I, window: h.window },
   );
 
   // Extract real response_discarded handler through production discardCurrentTurn() cleanup
-  const discardAnchor = '                    if (!response.will_retry) {';
-  const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+  const discardAnchor = '            if (!response.will_retry) {';
+  const discardEndAnchor = '            window.assistantReplyCurrentTurnId = null;';
   const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
   const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
   assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice response_discarded cleanup block');
@@ -2623,7 +2638,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
     detail: { turnId: 'turn-discarded-1', meta: { source: 'chat' } },
   });
   pipeline.beginTurn({ turnId: 'turn-discarded-1' });
-  h.window.appendMessage('部分输出被安全策略拦截', 'gemini', true, { turn_id: 'turn-discarded-1' });
+  h.window.appendMessage('部分输出被安全策略拦截', 'assistant', true, { turn_id: 'turn-discarded-1' });
   pipeline.flushNow();
   assert.equal(h.I.isLiveAssistantTurnInProgress(), true);
   assert.equal(store.getSnapshot().turnLifecycle.acceptStreaming, true);
@@ -2654,7 +2669,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
     detail: { turnId: 'turn-retry-1', meta: { source: 'chat' } },
   });
   pipeline.beginTurn({ turnId: 'turn-retry-1' });
-  h.window.appendMessage('重试前输出', 'gemini', true, { turn_id: 'turn-retry-1' });
+  h.window.appendMessage('重试前输出', 'assistant', true, { turn_id: 'turn-retry-1' });
   pipeline.flushNow();
 
   runRealResponseDiscarded(wsState, {
@@ -2756,27 +2771,24 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
 });
 
 test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settles orphaned streaming bubbles and socket_close settles live streaming bubbles', async () => {
-  const MINIMIZE_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-    'utf8',
+  const MINIMIZE_SRC = readMigratedPartSource(
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js',
+    { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
   const pipeline = h.window.AssistantTurnPipeline;
 
   // Wire real turn/cancel listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
-  vm.runInNewContext(
-    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+  runHostListener(
+    transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
   );
 
@@ -2792,8 +2804,8 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
   h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
     galgameFetches += 1;
   };
-  vm.runInNewContext(
-    `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+  runHostListener(
+    transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
     { I: h.I, window: h.window },
   );
 
@@ -2868,7 +2880,7 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
     detail: { turnId: 'turn-p2-disconnect', meta: { source: 'chat' } },
   });
   pipeline.beginTurn({ turnId: 'turn-p2-disconnect' });
-  h.window.appendMessage('## 断连前正在流式输出的回复\n- 第一条', 'gemini', true, { turn_id: 'turn-p2-disconnect' });
+  h.window.appendMessage('## 断连前正在流式输出的回复\n- 第一条', 'assistant', true, { turn_id: 'turn-p2-disconnect' });
   await flushMicrotasks();
   assert.equal(h.host.getState().messages.length, 1);
   assert.equal(h.host.getState().messages[0].status, 'streaming', 'precondition: live bubble is streaming');
@@ -2945,27 +2957,24 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
 });
 
 test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences and trailing buffer without losing text or duplicating on worker wakeup', async () => {
-  const MINIMIZE_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-    'utf8',
+  const MINIMIZE_SRC = readMigratedPartSource(
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js',
+    { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
   const pipeline = h.window.AssistantTurnPipeline;
 
   // Wire real turn/cancel listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
-  vm.runInNewContext(
-    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+  runHostListener(
+    transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
   );
 
@@ -2981,8 +2990,8 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
     galgameFetches += 1;
   };
-  vm.runInNewContext(
-    `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+  runHostListener(
+    transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
     { I: h.I, window: h.window },
   );
 
@@ -3063,7 +3072,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   };
   h.window.appState = wsState1;
   pipeline.beginTurn({ turnId: 'turn-realistic-post-end' });
-  h.window.appendMessage('第一句已经显示。第二句正在队列等待。第三句也在队列等待。', 'gemini', true, {
+  h.window.appendMessage('第一句已经显示。第二句正在队列等待。第三句也在队列等待。', 'assistant', true, {
     turn_id: 'turn-realistic-post-end',
   });
   pipeline.sealTurnEnd('turn-realistic-post-end');
@@ -3131,11 +3140,11 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
     detail: { turnId: 'turn-realistic-mid-stream', meta: { source: 'chat' } },
   });
   pipeline.beginTurn({ turnId: 'turn-realistic-mid-stream' });
-  h.window.appendMessage('中段第一句。中段第二句。尚未带句号的尾巴', 'gemini', true, {
+  h.window.appendMessage('中段第一句。中段第二句。尚未带句号的尾巴', 'assistant', true, {
     turn_id: 'turn-realistic-mid-stream',
   });
   // Also inject a null-turnId queued item to verify suppressTurnStart prevents fabricating a new turn on disconnect
-  h.window._realisticGeminiQueue.push({ text: '匿名尾句。', turnId: null });
+  h.window._assistantReplyQueue.push({ text: '匿名尾句。', turnId: null });
   await flushMicrotasks();
   assert.equal(h.host.getState().messages.length, 1);
   assert.equal(h.host.getState().messages[0].status, 'streaming', 'precondition: bubble 1 is streaming before turn_end');
@@ -3162,7 +3171,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
 
   // Reconnect resumes streaming cleanly for a brand new turn
   pipeline.beginTurn({ turnId: 'turn-after-reconnect' });
-  h.window.appendMessage('重连后的新回复。', 'gemini', false, { turn_id: 'turn-after-reconnect' });
+  h.window.appendMessage('重连后的新回复。', 'assistant', false, { turn_id: 'turn-after-reconnect' });
   pipeline.sealTurnEnd('turn-after-reconnect');
   await flushMicrotasks();
   assert.equal(h.host.getState().messages.length, 5);
@@ -3185,7 +3194,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
     pendingAudioChunkMetaQueue: [],
   };
   h.window.appState = wsState3;
-  h.window._realisticGeminiQueue.push({ text: '无轮次标识的队列句。', turnId: null });
+  h.window._assistantReplyQueue.push({ text: '无轮次标识的队列句。', turnId: null });
   turnStartSpuriousCalls = 0;
   runDisconnect(wsState3);
   await flushMicrotasks();
@@ -3267,18 +3276,12 @@ test('CodeRabbit Minor pc=4960427582: failed local user bubble during switch rol
 });
 
 test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so Phase 2 rollback restores live/completed turn-2 while still blocking dropped Phase 2 terminals', async () => {
-  const APP_CHAR_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-character.js'),
-    'utf8',
+  const APP_CHAR_SRC = flatDomainScript('static/app/app-character.js', { preserveSource: true });
+  const MINIMIZE_SRC = readMigratedPartSource(
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js',
+    { repoRoot: ROOT },
   );
-  const MINIMIZE_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-    'utf8',
-  );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const backfillAnchor = "            if (previousChatTurnState && typeof previousChatTurnState === 'object' && previousAssistantTurnLifecycle) {";
   const backfillEndAnchor = '            chatUiClearedForSwitch = true;';
@@ -3294,19 +3297,19 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
   assert.ok(restoreStart >= 0 && restoreEnd > restoreStart, 'failed to slice restorePreviousChatUi');
   const restoreFnSlice = APP_CHAR_SRC.slice(restoreStart, restoreEnd);
 
-  const discardAnchor = '                    if (!response.will_retry) {';
-  const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+  const discardAnchor = '            if (!response.will_retry) {';
+  const discardEndAnchor = '            window.assistantReplyCurrentTurnId = null;';
   const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
   const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
   assert.ok(discardStart >= 0 && discardEnd > discardStart);
   const discardSlice = WEBSOCKET_SRC.slice(discardStart, discardEnd + discardEndAnchor.length);
 
-  const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
-  const onMsgEndAnchor = '            // Binary audio data';
+  const onMsgStartAnchor = 'return function dispatchMessage(event, _thisSocket) {';
+  const onMsgEndAnchor = '        // Binary audio data';
   const onMsgStart = WEBSOCKET_SRC.indexOf(onMsgStartAnchor);
   const onMsgEnd = WEBSOCKET_SRC.indexOf(onMsgEndAnchor, onMsgStart);
   assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart);
-  const onMsgGuardSlice = WEBSOCKET_SRC.slice(onMsgStart, onMsgEnd);
+  const onMsgGuardSlice = WEBSOCKET_SRC.slice(onMsgStart + onMsgStartAnchor.length, onMsgEnd);
 
   const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
 
@@ -3317,13 +3320,13 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     const pipeline = h.window.AssistantTurnPipeline;
 
     // Wire real turn/cancel listeners from resize-drag-and-api.js
-    const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+    const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
     const endAnchor = '        // Refresh option list whenever an ordinary assistant turn finishes streaming.';
     const sliceStart = RESIZE_SRC.indexOf(startAnchor);
     const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
     assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
-    vm.runInNewContext(
-      `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+    runHostListener(
+      transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
       { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
     );
 
@@ -3342,8 +3345,8 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     h.I.fetchGalgameOptionsForLatestTurn = () => {
       galgameFetches += 1;
     };
-    vm.runInNewContext(
-      `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+    runHostListener(
+      transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
       { I: h.I, window: h.window },
     );
 
@@ -3385,7 +3388,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     vm.runInNewContext(
       `(function () {
           var _thisSocket = S.socket;
-          ${onMsgGuardSlice}
+          S.socket.onmessage = function (event) { ${onMsgGuardSlice}
           };
       })()`,
       {
@@ -3504,7 +3507,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
       detail: { turnId: 'turn-2', meta: { source: 'chat' } },
     });
     pipeline.beginTurn({ turnId: 'turn-2' });
-    h.window.appendMessage('## 新回合正在流式输出\n- 第一段', 'gemini', true, { turn_id: 'turn-2' });
+    h.window.appendMessage('## 新回合正在流式输出\n- 第一段', 'assistant', true, { turn_id: 'turn-2' });
     await flushMicrotasks();
     assert.equal(h.host.getState().messages[0].status, 'streaming');
 
@@ -3544,7 +3547,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
       detail: { turnId: 'turn-b2', meta: { source: 'chat' } },
     });
     pipeline.beginTurn({ turnId: 'turn-b2' });
-    h.window.appendMessage('完整的新回合回复。', 'gemini', true, { turn_id: 'turn-b2' });
+    h.window.appendMessage('完整的新回合回复。', 'assistant', true, { turn_id: 'turn-b2' });
     pipeline.flushAndSealTurnEnd('turn-b2');
     h.I.setTurnLifecycle({ turnId: 'turn-b2', acceptStreaming: false, turnEnded: true });
     await flushMicrotasks();
@@ -3578,7 +3581,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
       detail: { turnId: 'turn-2-dropped', meta: { source: 'chat' } },
     });
     pipeline.beginTurn({ turnId: 'turn-2-dropped' });
-    h.window.appendMessage('## 退役期间结束的新回合\n- 段落', 'gemini', true, { turn_id: 'turn-2-dropped' });
+    h.window.appendMessage('## 退役期间结束的新回合\n- 段落', 'assistant', true, { turn_id: 'turn-2-dropped' });
     await flushMicrotasks();
 
     runBackfillAndRollback(h, S, oldSock, { assistantTurnId: 'turn-1' }, { dropPhase2TurnEnd: true });

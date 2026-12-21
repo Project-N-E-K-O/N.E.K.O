@@ -278,7 +278,11 @@ class MMDCore {
             container.style.position = 'fixed';
             container.style.top = '0';
             container.style.left = '0';
-            container.style.setProperty('pointer-events', 'auto');
+            if (container.hasAttribute?.('data-neko-avatar-passthrough')) {
+                container.style.removeProperty('pointer-events');
+            } else {
+                container.style.setProperty('pointer-events', 'auto');
+            }
             // 【修复】确保 z-index 与 vrm-container 一致，作为 CSS 缺失时的后备
             container.style.zIndex = '10';
         }
@@ -1534,11 +1538,10 @@ class MMDCore {
     setLocked(locked) {
         this.manager.isLocked = locked;
 
+        // 锁图标：状态写在 data-nk-locked 上，图形跟着换（见 mmd-ui-buttons.js 建锁的那一段）
         const lockIcon = document.getElementById('mmd-lock-icon');
         if (lockIcon) {
-            lockIcon.style.backgroundImage = locked
-                ? 'url(/static/icons/locked_icon.png)'
-                : 'url(/static/icons/unlocked_icon.png)';
+            lockIcon.dataset.nkLocked = locked ? 'true' : 'false';
         }
 
         if (this.manager.interaction && typeof this.manager.interaction.setLocked === 'function') {

@@ -693,8 +693,8 @@ const messages: PowerMessages = {
     answer: 'Responder…',
     tidy: 'Ordenar posiciones',
     gate: 'Suelta aquí para despedir (se archiva; puede volver)',
-    replay: '▶ Reproducir',
-    pause: '❚❚ Pausar',
+    replay: 'Reproducir',
+    pause: 'Pausar',
     moment: 'Momento mostrado',
     live: 'Ahora',
     at: 'Mostrando: {time}',
@@ -904,6 +904,7 @@ const messages: PowerMessages = {
     },
   },
   transcript: {
+    inOtherRuntime: 'Otro entorno de ejecución guarda esta conversación, por lo que no se puede leer aquí.',
     inDsh: 'Este familiar se ejecuta en dsh, que guarda la conversación por su cuenta: aquí no se puede leer. Su actividad se sigue mostrando.',
     empty: 'Todavía no ha dicho nada, o la conversación ya se borró.',
     earlier: 'Anteriores',

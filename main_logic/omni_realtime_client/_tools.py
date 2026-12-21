@@ -129,7 +129,8 @@ class _ToolingMixin:
         self.on_tool_call = handler
 
     def has_tools(self) -> bool:
-        return bool(self._tool_definitions) and self.on_tool_call is not None
+        return (getattr(self, "_is_openai_live", False) is not True
+                and bool(self._tool_definitions) and self.on_tool_call is not None)
 
     def _capture_tool_task_owner(
         self,
@@ -802,7 +803,7 @@ class _ToolingMixin:
         if not transport.capabilities.supports_mid_session_tool_update:
             # Gemini Live API does not support session.update mid-session;
             # tool list is fixed at connect time. Log + ignore.
-            logger.info("apply_tools_to_session: Gemini Live does not support mid-session tools update — ignoring")
+            logger.info("apply_tools_to_session: no mid-session tool updates for %s", transport.kind)
             return
         api = self._tooling_realtime_dialect()
         if api == 'step' or api == 'free':

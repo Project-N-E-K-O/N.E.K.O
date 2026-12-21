@@ -1039,7 +1039,7 @@ def test_malformed_anthropic_address_is_left_to_the_sdk():
 def test_custom_anthropic_gateway_query_goes_out_as_request_query():
     # The SDK appends /v1/messages to the base URL: a query left on it would swallow
     # the path. The tenant query is sent with every request instead.
-    import httpx
+    import httpx2 as httpx
 
     from utils.llm_client import ChatAnthropic, create_chat_llm
 

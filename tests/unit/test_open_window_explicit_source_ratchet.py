@@ -33,11 +33,11 @@ EXPECTED_LAUNCH_SOURCE_PRIORITY = {
     "user": 6,
 }
 PASSTHROUGH_EXEMPTION = (
-    "static/app/app-react-chat-window/minimize-and-idle-dock.js",
+    "frontend/app-shell/src/chat-host/minimize-and-idle-dock.ts",
     "I.launchCoordinator.openWindow(options)",
 )
 EXPECTED_C4_FILE_SOURCES = {
-    "static/app/app-nekopower-ask.js": ["user"],
+    "frontend/app-shell/src/features/app-nekopower-ask.ts": ["user"],
     "static/theater/curtain/mirror.js": ["theater"],
     "static/tutorial/click-guide/home-steps.js": ["tutorial"],
     "static/tutorial/core/universal-manager.js": ["tutorial", "tutorial"],

@@ -746,7 +746,7 @@ async def test_actual_tool_dispatch_syncs_complete_reply_text(
 
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
     monkeypatch.setattr(
-        "httpx.AsyncClient.send",
+        "httpx2.AsyncClient.send",
         AsyncMock(side_effect=AssertionError("unexpected_http")),
     )
     runtime = make_runtime(tmp_path)

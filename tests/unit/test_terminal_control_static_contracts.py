@@ -15,6 +15,12 @@ import re
 from pathlib import Path
 
 from main_routers import terminal_control
+from scripts.check_ws_events import SOURCES
+from scripts.ws_event_scan import may_send, scan_source
+
+from tests.support.shell_template import expand_init_domains
+from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
+from tests.static_app_parts import production_frontend_script_paths
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,12 +32,17 @@ def _read(relative: str) -> str:
 
 
 def _frontend_sources() -> dict[str, str]:
+    from tests.static_app_parts import load_domain_sources_manifest
+
+    # Keep the manifest names for existing allowlists, scanning every new
+    # source as well, without counting generated bundle copies a second time.
+    mapped = {value: key for key, value in load_domain_sources_manifest()["files"].items()}
     sources: dict[str, str] = {}
-    for path in sorted((ROOT / "static").rglob("*.js")):
+    for path in production_frontend_script_paths():
         relative = path.relative_to(ROOT).as_posix()
-        if "/libs/" in relative or ".min." in relative:
+        if relative.startswith("static/dist/") or "/libs/" in relative or ".min." in relative:
             continue
-        sources[relative] = path.read_text(encoding="utf-8", errors="replace")
+        sources[mapped.get(relative, relative)] = path.read_text(encoding="utf-8", errors="replace")
     return sources
 
 
@@ -41,30 +52,28 @@ def _frontend_sources() -> dict[str, str]:
 # later reaches read-only pages unlisted. Only the exclusions are listed; an
 # exact one that nothing sends or handles any more is stale.
 
-_HANDLED_TYPE_RE = re.compile(r"(?<!typeof )response\.type === '([a-z0-9_]+)'")
-
-
 def _handled_types() -> set[str]:
-    return set(_HANDLED_TYPE_RE.findall(_read("static/app/app-websocket.js")))
-
-
-def _backend_sources() -> str:
-    parts = []
-    for folder in ("main_routers", "main_logic", "utils"):
-        for path in sorted((ROOT / folder).rglob("*.py")):
-            parts.append(path.read_text(encoding="utf-8", errors="replace"))
-    return "\n".join(parts)
+    return set(websocket_handlers())
 
 
 def test_excluded_types_are_still_sent_or_handled() -> None:
     handled = _handled_types()
     assert len(handled) > 40, "socket handler not found; update this scan"
-    backend = _backend_sources()
-    stale = sorted(
-        t for t in terminal_control.UNMIRRORED_TYPES
-        if t not in handled and not re.search(rf"[\"']type[\"']\s*:\s*[\"']{t}[\"']", backend)
-    )
-    assert stale == [], f"no longer sent or handled, drop from UNMIRRORED_TYPES: {stale}"
+    # Reuse the wire checker for both typed and literal frames. An enum
+    # reference alone or a send on a different protocol is not a producer.
+    stale = set(terminal_control.UNMIRRORED_TYPES) - handled
+    for folder in SOURCES:
+        for path in (ROOT / folder).rglob("*.py"):
+            if not stale:
+                return
+            relative = path.relative_to(ROOT)
+            if "tests" in relative.parts or not may_send(source := path.read_bytes()):
+                continue
+            stale.difference_update(
+                event.name for event in scan_source(relative, source, root=ROOT)
+                if event.protocol == "WsEventType" and not event.reference_only
+            )
+    assert not stale, f"no longer sent or handled, drop from UNMIRRORED_TYPES: {sorted(stale)}"
 
 
 def test_device_and_session_frames_are_not_copied_and_display_frames_are() -> None:
@@ -103,19 +112,8 @@ COPIED_ACTING_FRAMES = {
 }
 
 
-def _handler_blocks() -> dict[str, str]:
-    source = _read("static/app/app-websocket.js")
-    hits = list(_HANDLED_TYPE_RE.finditer(source))
-    blocks: dict[str, str] = {}
-    for index, match in enumerate(hits):
-        # Up to the next handled type: a long handler is read to its end.
-        end = hits[index + 1].start() if index + 1 < len(hits) else len(source)
-        blocks[match.group(1)] = blocks.get(match.group(1), "") + source[match.start():end]
-    return blocks
-
-
 def test_copied_frames_that_act_on_the_page_are_reviewed() -> None:
-    blocks = _handler_blocks()
+    blocks = websocket_handlers()
     assert len(blocks) > 40, "socket handler not found; update this scan"
     acting = sorted(
         t for t, body in blocks.items()
@@ -131,7 +129,15 @@ def test_copied_frames_that_act_on_the_page_are_reviewed() -> None:
 
 # ---- G2: typed text has one way out ------------------------------------------
 
-_STREAM_DATA_SEND_RE = re.compile(r"action:\s*['\"]stream_data['\"]")
+# A TypeScript interface member ends in a semicolon, which is not legal
+# after the property value in an executable object literal.
+_STREAM_DATA_SEND_RE = re.compile(r"action:\s*['\"]stream_data['\"](?!\s*;)")
+
+
+def test_stream_data_scan_distinguishes_type_members_from_runtime_objects() -> None:
+    assert not _STREAM_DATA_SEND_RE.search("interface Frame { action: 'stream_data'; data: string }")
+    assert _STREAM_DATA_SEND_RE.search("send({ action: 'stream_data', data: frame })")
+    assert _STREAM_DATA_SEND_RE.search('send({ data: frame, action: "stream_data" })')
 
 
 def test_typed_text_is_sent_from_one_place() -> None:
@@ -144,7 +150,10 @@ def test_typed_text_is_sent_from_one_place() -> None:
         for path, text in _frontend_sources().items()
         if _STREAM_DATA_SEND_RE.search(text)
     }
-    assert sends == {"static/app/app-buttons.js": 3, "static/app/app-screen.js": 1}
+    assert sends == {
+        "static/app/app-buttons.js": 3,
+        "static/app/app-screen.js": 1,
+    }
 
     buttons = _read("static/app/app-buttons.js")
     text_sends = re.findall(r"action:\s*'stream_data',\s*data:\s*text,\s*input_type:\s*'text'", buttons)
@@ -174,6 +183,7 @@ READONLY_DROPPED = {
     "capture_bridge_response": "screen capture comes from the controller only",
     "capture_bridge_region_response": "screen capture comes from the controller only",
     "capture_bridge_computer_use_response": "screen capture comes from the controller only",
+    "browser_pairing": "pairing belongs only to the local controlling window",
     "reviewed_input_activity": "controller's own input bookkeeping",
     "proactive_vision_invalidate": "proactive vision follows the controller",
     # Connect-time handshakes: re-sent by the page when it takes control.
@@ -225,12 +235,23 @@ def test_readonly_branch_allows_only_the_listed_actions() -> None:
 
 
 _SCRIPT_SRC_RE = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*["']([^"'?#]+)""", re.IGNORECASE)
-_SOCKET_SCRIPT = "/static/app/app-websocket.js"
+_SOCKET_SCRIPT = "/static/dist/app-shell/init.js#websocket"
+_INIT_DOMAIN_RE = re.compile(r"""\bdata-init-domain\s*=\s*["']([^"']+)""", re.I)
 
 
 def _scripts_in(html: str) -> list[str]:
     """The scripts a page really loads, in order (commented-out tags left out)."""
-    return _SCRIPT_SRC_RE.findall(re.sub(r"<!--.*?-->", "", html, flags=re.S))
+    scripts = []
+    for tag in re.findall(r"<script\b[^>]*>", expand_init_domains(html), re.I):
+        match = _SCRIPT_SRC_RE.search(tag)
+        if match:
+            src = match.group(1)
+            domains = _INIT_DOMAIN_RE.search(tag)
+            if src == "/static/dist/app-shell/init.js" and domains:
+                scripts.extend(f"{src}#{domain.strip()}" for domain in domains.group(1).split(","))
+            else:
+                scripts.append(src)
+    return scripts
 
 
 def _page_scripts(path: Path) -> list[str]:
@@ -242,8 +263,8 @@ def _socket_pages() -> list[Path]:
 
 
 def test_page_scripts_skip_commented_out_tags() -> None:
-    assert {_SOCKET_SCRIPT, "/static/app/app-readonly-lock.js"} <= set(_page_scripts(ROOT / "templates" / "index.html"))
-    html = '<!-- <script src="/static/app/app-readonly-lock.js?v=1"></script> -->\n<script src="/static/a.js?v=2"></script>'
+    assert {_SOCKET_SCRIPT, "/static/dist/app-shell/init.js#app-readonly-lock"} <= set(_page_scripts(ROOT / "templates" / "index.html"))
+    html = '<!-- <script src="/static/dist/app-shell/init.js?v=1" data-init-domain="app-readonly-lock"></script> -->\n<script src="/static/a.js?v=2"></script>'
     assert _scripts_in(html) == ["/static/a.js"]
 
 
@@ -253,9 +274,9 @@ def test_pages_with_the_chat_socket_load_the_lock_first() -> None:
     for path in pages:
         scripts = _page_scripts(path)
         socket_at = scripts.index(_SOCKET_SCRIPT)
-        for module in ("/static/app/app-readonly-lock.js", "/static/app/app-terminal-control.js"):
+        for module in ("/static/dist/app-shell/init.js#app-readonly-lock", "/static/dist/app-shell/init.js#app-terminal-control"):
             assert module in scripts, f"{path.name} opens the chat socket without {module}"
-            assert scripts.index(module) < socket_at, f"{path.name} must load {module} before app-websocket.js"
+            assert scripts.index(module) < socket_at, f"{path.name} must load {module} before the websocket domain"
 
 
 # ---- G5: the shutdown signal still goes through sendBeacon ---------------------
@@ -348,7 +369,7 @@ def test_promotion_reconciles_the_game_route_like_onopen() -> None:
     # a page that was read-only while a game started or ended has a stale game
     # route. It is re-read from /api/game/route/active on connect and again when
     # the page gains control.
-    source = _read("static/app/app-websocket.js")
+    source = read_websocket_source()
     assert re.search(r"(?m)^    function syncGameWindowStateOnWsConnect\(\) \{", source)
     onopen = source[source.index("S.socket.onopen = "):source.index("S.socket.onmessage = ")]
     assert "syncGameWindowStateOnWsConnect();" in onopen
@@ -434,7 +455,7 @@ def test_goodbye_return_and_survey_skip_buttons_still_match() -> None:
 
 _CHAT_SOCKET_URL_RE = re.compile(r"/ws/(?:['\"`]|\$\{)")
 _CHAT_SOCKET_OPENERS = {
-    "static/app/app-websocket.js": "the main page's socket",
+    "frontend/app-shell/src/websocket/connection-lifecycle.ts": "the main page's socket",
 }
 _CHAT_SOCKET_PAGES = {"index.html", "chat.html"}
 _CHAT_WINDOW_PATH_JS = r"/^\/chat(?:_full)?(?:\/|$)/"
@@ -443,7 +464,7 @@ _ROUTE_RE = re.compile(r"@router\.get\(\s*['\"]([^'\"]+)['\"]")
 
 
 def _socket_url_sources() -> dict[str, str]:
-    sources = dict(_frontend_sources())
+    sources = _frontend_sources()
     for path in sorted((ROOT / "templates").rglob("*.html")):
         sources[path.relative_to(ROOT).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
     react_src = ROOT / "frontend" / "react-neko-chat" / "src"

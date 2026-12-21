@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import may_name
 from utils.storage_migration import (
     MIGRATED_RUNTIME_ENTRY_NAMES,
     REGENERABLE_RUNTIME_ENTRY_NAMES,
@@ -300,16 +301,34 @@ def _scan_state_children(tree: ast.Module) -> set[str]:
     return found
 
 
-def _state_children_in_source() -> dict[str, list[str]]:
-    found: dict[str, list[str]] = {}
+# install_life hands these modules the companion directory as "root".
+_COMPANION_ROOT_MODULES = {"main_logic/hobby_ledger.py", "main_logic/hobby_preview.py"}
+
+
+def _sources_naming_the_runtime_root():
+    """``(path relative to the repository, tree)`` of every file the scans can find something in.
+
+    Both scans start from ``app_docs_dir`` (``_mentions_runtime_root``), so a file
+    without that word has nothing to find. Walking the trees of all the others
+    took over two minutes on a CI runner.
+    """
     for path in REPO_ROOT.rglob("*.py"):
         relative = path.relative_to(REPO_ROOT)
         if _SKIPPED_PARTS.intersection(relative.parts):
             continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            source = path.read_text(encoding="utf-8")
+            if not may_name(source, "app_docs_dir") and relative.as_posix() not in _COMPANION_ROOT_MODULES:
+                continue
+            tree = ast.parse(source)
         except (OSError, UnicodeDecodeError, SyntaxError):
             continue
+        yield relative, tree
+
+
+def _state_children_in_source() -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for relative, tree in _sources_naming_the_runtime_root():
         for name in _scan_state_children(tree):
             found.setdefault(name, []).append(relative.as_posix())
     return found
@@ -317,18 +336,8 @@ def _state_children_in_source() -> dict[str, list[str]]:
 
 def _top_level_dirs_in_source() -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
-    for path in REPO_ROOT.rglob("*.py"):
-        relative = path.relative_to(REPO_ROOT)
-        if _SKIPPED_PARTS.intersection(relative.parts):
-            continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, SyntaxError):
-            continue
-        # install_life hands these modules the companion directory as "root".
-        companion_root = relative.as_posix() in {
-            "main_logic/hobby_ledger.py", "main_logic/hobby_preview.py",
-        }
+    for relative, tree in _sources_naming_the_runtime_root():
+        companion_root = relative.as_posix() in _COMPANION_ROOT_MODULES
         for name in _scan_module(tree, companion_root=companion_root):
             found.setdefault(name, []).append(relative.as_posix())
     return found

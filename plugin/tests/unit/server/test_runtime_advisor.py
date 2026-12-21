@@ -539,6 +539,26 @@ def test_static_dir_advisories_and_cli_check_integration(tmp_path: Path) -> None
     }.issubset(blocked_codes)
     assert "DEV_CANDIDATE_ON_DEMAND" not in blocked_codes
 
+    spawn_dir = _write_plugin(
+        tmp_path,
+        "spawn_tool",
+        py_body=(
+            "import asyncio\n"
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            '        await asyncio.create_subprocess_exec("ls")\n'
+        ),
+    )
+    spawn_hints = [
+        msg for sev, msg in collect_runtime_advisory_issues(spawn_dir)
+        if sev == "runtime-hint" and "runtime[DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS]" in msg
+    ]
+    assert len(spawn_hints) == 1
+    assert "(__init__.py:7): Starting child processes through asyncio" in spawn_hints[0]
+
     # Built-in web_search opted into on_demand must emit 0 spurious static runtime advisories.
     repo_web_search = Path(__file__).resolve().parents[3] / "plugins" / "web_search"
     assert analyze_plugin_dir_runtime_advisories(repo_web_search) == []

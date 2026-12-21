@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Locator, Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 ROOT = Path(__file__).resolve().parents[2]
 STYLES = [
     ROOT / "static" / "css" / "neko-ui.css",
@@ -23,8 +25,6 @@ SCRIPTS_BEFORE_SHELL = [
     ROOT / "static" / "theme-manager.js",
     ROOT / "static" / "avatar" / "avatar-ui-icons.js",
     ROOT / "static" / "neko-ui.js",
-    ROOT / "static" / "app" / "app-settings-store.js",
-    ROOT / "static" / "app" / "app-settings-desktop-keys.js",
 ]
 FAKE_SHELL = ROOT / "tests" / "frontend" / "settings_fake_shell.js"
 SCRIPTS_AFTER_SHELL = [
@@ -44,6 +44,8 @@ def _install(page: Page, shell: bool = False) -> list[str]:
         page.add_style_tag(path=str(style))
     for script in SCRIPTS_BEFORE_SHELL:
         page.add_script_tag(path=str(script))
+    add_migrated_domain_bundle(page, "app-settings-store")
+    add_migrated_domain_bundle(page, "app-settings-desktop-keys")
     if shell:
         page.add_script_tag(path=str(FAKE_SHELL))
         assert page.evaluate("window.NekoSettingsStore.provider") == "fake-shell"

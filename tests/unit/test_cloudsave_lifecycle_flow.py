@@ -35,6 +35,8 @@ def _role_state_from_session_managers(session_managers: dict) -> dict:
 
 import pytest
 
+from tests.env_overrides import override_environment
+
 from utils.cloudsave_autocloud import CloudSaveManager
 
 
@@ -70,7 +72,7 @@ def _make_config_manager(tmp_root: Path):
         "NEKO_STORAGE_ANCHOR_ROOT": "",
         "NEKO_STORAGE_CLOUDSAVE_ROOT": "",
     }
-    with patch.dict("os.environ", cleared_env, clear=False), patch.object(
+    with override_environment(cleared_env), patch.object(
         ConfigManager,
         "_get_documents_directory",
         return_value=tmp_root,
@@ -736,7 +738,6 @@ _SHUTDOWN_CLEANUP_ORDER = [
     "cleanup",
     "connectors",
     "integration_workers",
-    "translation",
     "token",
     "music",
     "cloudsave",
@@ -790,17 +791,12 @@ def _patched_shutdown_steps(cleanup_order: list[str], step_factory):
             )
         for target, name in (
             ("app.main_server.voice_identity_runtime.close_voice_identity_runtime", "voice"),
-            ("utils.language_utils.aclose_translation_service", "translation"),
             ("utils.music_crawlers.close_all_crawlers", "music"),
             ("utils.internal_http_client.aclose_internal_http_client", "internal_http"),
             ("utils.external_http_client.aclose_external_http_client", "external_http"),
         ):
             stack.enter_context(
-                patch(
-                    target,
-                    AsyncMock(side_effect=step_factory(name)),
-                    create=target.startswith("utils.language_utils"),
-                )
+                patch(target, AsyncMock(side_effect=step_factory(name)))
             )
         stack.enter_context(
             patch(
@@ -1427,7 +1423,7 @@ async def test_release_storage_startup_barrier_compensates_ambiguous_continue_ca
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_memory_server_continue_startup_preserves_409_blocking_payload():
-    import httpx
+    import httpx2 as httpx
     from app import main_server
 
     payload = {
@@ -1653,7 +1649,6 @@ async def test_main_server_shutdown_releases_live_sessions_then_uploads_existing
          patch.object(main_server.character_runtime, "role_state", _role_state_from_session_managers({"角色A": manager_with_resampler, "角色B": object(), "空槽": None})), \
          patch.object(main_server, "_run_cloudsave_manager_action", run_cloudsave_action), \
          patch("main_routers.characters_router.release_memory_server_character", AsyncMock(return_value=True)) as mock_release, \
-         patch("utils.language_utils.aclose_translation_service", AsyncMock(return_value=None), create=True), \
          patch("utils.music_crawlers.close_all_crawlers", AsyncMock(return_value=None)), \
          patch("utils.token_tracker.TokenTracker.get_instance", return_value=fake_tracker):
         await main_server.on_shutdown()
@@ -1684,7 +1679,6 @@ async def test_main_server_shutdown_continues_when_memory_release_returns_false(
          patch.object(main_server.character_runtime, "role_state", _role_state_from_session_managers({"角色A": object(), "角色B": object()})), \
          patch.object(main_server, "_run_cloudsave_manager_action", AsyncMock()) as run_cloudsave_action, \
          patch("main_routers.characters_router.release_memory_server_character", AsyncMock(side_effect=[True, False])) as mock_release, \
-         patch("utils.language_utils.aclose_translation_service", AsyncMock(return_value=None), create=True), \
          patch("utils.music_crawlers.close_all_crawlers", AsyncMock(return_value=None)), \
          patch("utils.token_tracker.TokenTracker.get_instance", return_value=fake_tracker), \
          patch.object(main_server.logger, "warning", Mock()) as mock_warning:

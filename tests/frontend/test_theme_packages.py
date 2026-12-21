@@ -12,7 +12,7 @@ from pathlib import Path
 import uvicorn
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from playwright.sync_api import BrowserContext, Page, expect
@@ -20,6 +20,7 @@ from playwright.sync_api import BrowserContext, Page, expect
 from main_routers import theme_packages_router
 from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
 from services.theme_packages import ThemePackage, ThemePackageStore
+from tests.chat_styles import read_chat_styles
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -93,7 +94,7 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
             reads.append(route.request.url)
             route.fulfill(body=stylesheet, content_type="text/css")
         elif path == "/chat.css":
-            route.fulfill(path=ROOT / "frontend/react-neko-chat/src/styles.css", content_type="text/css")
+            route.fulfill(body=read_chat_styles(), content_type="text/css")
         elif path == "/host.css":
             route.fulfill(path=ROOT / "static/css/index.css", content_type="text/css")
         elif path == "/theme-packages.js":
@@ -250,7 +251,7 @@ def test_themed_backgrounds_use_effective_chat_opacity(page: Page, background, t
           </div>
         </html>
     """)
-    page.add_style_tag(path=ROOT / "frontend/react-neko-chat/src/styles.css")
+    page.add_style_tag(content=read_chat_styles())
     page.add_style_tag(content=stylesheet)
     page.add_script_tag(path=ROOT / "static/theme-manager.js")
     measure_alphas = """() => {
@@ -314,7 +315,7 @@ def test_restyled_full_composer_prefers_theme_package_and_follows_chat_opacity(p
     } if themed else {}
     page.set_content(_RESTYLED_FULL_COMPOSER)
     page.add_style_tag(path=ROOT / "static/css/neko-ui.css")
-    page.add_style_tag(path=ROOT / "frontend/react-neko-chat/src/styles.css")
+    page.add_style_tag(content=read_chat_styles())
     if themed:
         page.add_style_tag(content=ThemePackage(info={}, images={}, light=colors, dark=colors).stylesheet())
     page.add_script_tag(path=ROOT / "static/theme-manager.js")
@@ -459,7 +460,7 @@ def theme_settings_chat_app(theme_settings_app):
 
     @app.get("/chat-styles.css")
     def chat_styles():
-        return FileResponse(ROOT / "frontend/react-neko-chat/src/styles.css", media_type="text/css")
+        return Response(read_chat_styles(), media_type="text/css")
 
     @app.get("/theme-chat-preview")
     @app.get("/chat_full")
@@ -674,12 +675,15 @@ def test_host_settings_preview_install_apply_and_reset(
             expect(light_sample.locator(".sample-message")).to_have_css("background-color", "rgb(216, 137, 98)")
             expect(page.locator("#theme-preview-dark")).to_be_hidden()
             install = page.locator("#theme-install")
-            install.hover()
-            expect(install).to_have_css("background-color", "rgb(6, 107, 157)")
-            expect(install).to_have_css("color", "rgb(255, 255, 255)")
+            # The lit button comes from the design library: its ink follows the light / dark ground.
+            on_lit = "el => getComputedStyle(el).color === (() => { const p = document.createElement('i');" \
+                " p.style.color = 'var(--nk-on-lit)'; el.before(p); const c = getComputedStyle(p).color; p.remove(); return c; })()"
+            light_ink = install.evaluate("el => getComputedStyle(el).color")
+            assert install.evaluate("el => getComputedStyle(el).backgroundImage").startswith("linear-gradient")
+            page.wait_for_function("(" + on_lit + ")(document.getElementById('theme-install'))")
             page.evaluate("document.documentElement.dataset.theme = 'dark'")
-            expect(install).to_have_css("background-color", "rgb(161, 219, 247)")
-            expect(install).to_have_css("color", "rgb(16, 46, 64)")
+            page.wait_for_function("ink => getComputedStyle(document.getElementById('theme-install')).color !== ink", arg=light_ink)
+            page.wait_for_function("(" + on_lit + ")(document.getElementById('theme-install'))")
             page.evaluate("delete document.documentElement.dataset.theme")
             page.locator("#theme-cancel").click()
             expect(page.locator("#theme-preview")).to_be_hidden()
@@ -880,3 +884,19 @@ def test_host_settings_preview_install_apply_and_reset(
             expect(chat.locator(".chat-body")).to_have_css("backdrop-filter", "none")
             assert panel.bounding_box() == box
             chat.close()
+
+
+def test_theme_settings_title_bar_stays_while_scrolling(page: Page, theme_settings_app):
+    app, _store = theme_settings_app
+    page.set_viewport_size({"width": 720, "height": 240})
+    with _serve_app(app) as origin:
+        page.goto(origin + "/settings/theme-packages")
+        expect(page.locator(".theme-intro")).to_be_visible()
+        top = page.evaluate(
+            """() => {
+                window.scrollTo(0, 120);
+                return [window.scrollY, document.querySelector('.theme-heading').getBoundingClientRect().top];
+            }"""
+        )
+    assert top[0] > 0
+    assert top[1] == 0

@@ -123,13 +123,13 @@ class HourlyForecastRouter(PluginRouter):
         for h in result_hours[:8]:
             t_str = h["time"].split("T")[1][:5] if "T" in h["time"] else h["time"]
             temp_str = f"{h['temp']}°C" if h["temp"] is not None else "—"
-            hour_lines.append(f"{t_str}  {h['weather']}  {temp_str}  💧{h.get('precip_prob', 0)}%")
+            hour_lines.append(f"{t_str}  {h['weather']}  {temp_str}  {i18n.t('runtime.rain_chance', percent=h.get('precip_prob', 0))}")
 
         blocks = [
-            {"type": "text", "text": f"📊 {loc['city']} — {i18n.t('runtime.hourly_title')}"},
+            {"type": "text", "text": f"{loc['city']} — {i18n.t('runtime.hourly_title')}"},
         ]
         if temps:
-            blocks.append({"type": "text", "text": f"🌡️ {min(temps)}~{max(temps)}°C"})
+            blocks.append({"type": "text", "text": f"{min(temps)}~{max(temps)}°C"})
         if hour_lines:
             blocks.append({"type": "text", "text": "\n".join(hour_lines)})
         if len(result_hours) > 8:

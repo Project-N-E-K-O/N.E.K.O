@@ -13,6 +13,8 @@ from launcher_core.frontend_bundles import (
     rebuild_command_hint,
 )
 
+from utils.frontend_outputs import has_frontend_workspace
+
 from . import backend as backend_mod
 from . import frontend as frontend_mod
 from . import gitops
@@ -20,6 +22,7 @@ from .config import LauncherConfig, without_implicit_sync
 from .errors import Failure, build_failure
 from .logbus import LogBus
 from .state import LaunchState, StateLoadError, state_path
+from .workspace import WORKSPACE_ROOT, install_project, workspace_inputs_changed
 
 #: (title, detail) pushed to the window; the window owns everything visual.
 StateSink = Callable[[str, str], None]
@@ -99,7 +102,7 @@ class Pipeline:
         self._load_saved_state = state is None
         self._state_file = state_path(config)
         self._launch_config = config
-        self._installed_this_run: set[str] = set()
+        self._node_install_results: dict[str, bool] = {}
 
     def state(self, title: str, detail: str = "") -> None:
         if self._on_state is not None:
@@ -158,17 +161,20 @@ class Pipeline:
         """
         repo = self.config.repo.path
         pending: list[str] = []
-        departed: list[str] = []
+        normalized: dict[str, bool] = {}
         for name in dict.fromkeys(
             [*plan.node_projects, *(p for p, v in self._state.node_deps_pending.items() if v)]
         ):
-            if (frontend_mod.project_directory(repo, name) / "package.json").is_file():
-                pending.append(name)
-            else:
-                departed.append(name)
-        if departed and not dry_run:
-            for name in departed:
-                self._state.node_deps_pending.pop(name, None)
+            if not (frontend_mod.project_directory(repo, name) / "package.json").is_file():
+                continue
+            project = install_project(repo, name)
+            if project not in normalized:
+                pending.append(project)
+                normalized[project] = True
+        # Older state records carry member paths. Consume them as one root
+        # obligation even when the Vite server owning that path is now disabled.
+        if not dry_run and self._state.node_deps_pending != normalized:
+            self._state.node_deps_pending = normalized
             self._save_state()
         return pending
 
@@ -177,17 +183,26 @@ class Pipeline:
 
         It is skipped when an install failed or the run was cancelled meanwhile.
 
-        The build scripts only run ``npm ci`` when vite is missing entirely, so a
-        checkout that already built once would compile new sources against stale
-        ``node_modules``.
+        Shared dependencies need to be ready before any packaged frontend and
+        must not be installed again when Vite starts later in this same run.
         """
         if dry_run:
             return True
         if not self._state.frontend_pending:
-            # Persist the build obligation before clearing any node_deps_pending flag,
-            # so an interruption after npm ci still retries the build.
+            # Persist the build obligation before clearing node_deps_pending.
             self._state.frontend_pending = True
             self._save_state()
+        repo = self.config.repo.path
+        if (
+            has_frontend_workspace(repo)
+            and WORKSPACE_ROOT not in projects
+            and frontend_mod.uses_default_build_script(self.config)
+        ):
+            if frontend_mod.node_install_needed(repo):
+                projects = (WORKSPACE_ROOT, *projects)
+                self._record_deps_result(WORKSPACE_ROOT, False)
+            else:
+                self._node_install_results[WORKSPACE_ROOT] = True
         deps_ok = True
         for relative in projects:
             if self.cancelled:
@@ -199,8 +214,7 @@ class Pipeline:
                 reinstall=True,
             )
             self._record_deps_result(relative, installed)
-            if installed:
-                self._installed_this_run.add(relative)
+            self._node_install_results[relative] = installed
             deps_ok = deps_ok and installed
         if not deps_ok:
             self.bus.write("前端依赖安装失败，跳过本次构建（下次启动会重试）")
@@ -231,12 +245,16 @@ class Pipeline:
             if dev_mode
             else frontend_mod.frontend_files_changed(paths)
         )
+        if has_frontend_workspace(repo) and workspace_inputs_changed(paths):
+            # A change to a served member's dependencies can affect hoisting
+            # and the build tool versions of the packaged siblings.
+            frontend = True
         deferred: tuple[str, ...] = ()
         if served and not frontend:
             changed = tuple(path for path in paths if frontend_mod.frontend_files_changed((path,)))
             deferred = tuple(project for project in served if any(path.startswith(f"{project}/") for path in changed))
         built = frontend_mod.dev_server_projects(repo, frontend_mod.BUILD_INSTALL_PROJECTS)
-        projects = tuple(dict.fromkeys((*served, *built)))
+        projects = tuple(dict.fromkeys(install_project(repo, project) for project in (*served, *built)))
         return WorkPlan(
             deps=frontend_mod.needs_dependency_sync(paths),
             frontend=frontend,
@@ -498,11 +516,11 @@ class Pipeline:
             report.frontend_action = "build"
             self.state("构建前端", "前端源码有变化")
 
-        # The build script skips npm ci once vite exists, and the dev-server
-        # step that would reinstall never runs when the backend is reused or
-        # launch is disabled: install what is owed before building.
         deps_ok = self._install_before_build(pending_projects, dry_run=dry_run)
-        built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
+        if self._node_install_results.get(WORKSPACE_ROOT):
+            built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run, workspace_prepared=True)
+        else:
+            built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
         if not dry_run:
             self._state.frontend_pending = not built
             if built:
@@ -595,6 +613,7 @@ class Pipeline:
         )
 
     def run(self, *, dry_run: bool = False) -> PipelineResult:
+        self._node_install_results.clear()
         config = self.config
         repo = config.repo.path
         report = RunReport(repo=str(repo))
@@ -634,7 +653,9 @@ class Pipeline:
             plan = WorkPlan(
                 deps=True,
                 frontend=True,
-                node_projects=frontend_mod.dev_server_projects(repo, projects),
+                node_projects=tuple(dict.fromkeys(
+                    install_project(repo, project) for project in frontend_mod.dev_server_projects(repo, projects)
+                )),
             )
         else:
             # Persist the pre-update HEAD before the fast-forward. A signal between the
@@ -920,7 +941,7 @@ class Pipeline:
                 for p in paths
                 if not any(
                     frontend_mod.node_dependencies_stale((p,), project)
-                    for project in self._installed_this_run
+                    for project, installed in self._node_install_results.items() if installed
                 )
             ]
             self.state("启动前端 dev server", "热更新模式")
@@ -930,6 +951,7 @@ class Pipeline:
                 dry_run=dry_run,
                 changed_paths=dev_changed_paths,
                 pending=self._state.node_deps_pending,
+                prepared_installs=self._node_install_results,
                 on_started=self.dev_servers.append,
                 on_deps_result=self._record_deps_result,
                 plugin_server_port=backend.plugin_server_port(),

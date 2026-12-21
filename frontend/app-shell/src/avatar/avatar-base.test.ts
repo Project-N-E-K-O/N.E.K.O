@@ -1,9 +1,6 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { readBuiltShell, templateScriptSlots } from '../../test/built-shell';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
 import {
@@ -17,14 +14,6 @@ import {
   AVATAR_UI_BUTTONS_BASE_REQUIRED_GLOBALS,
   registerAvatarUiButtonsBaseDomain,
 } from './floating-controls';
-
-interface BuildModule {
-  buildAllEntries(options?: {
-    watch?: boolean;
-    outDir?: string;
-    logLevel?: string;
-  }): Promise<string[]>;
-}
 
 interface EventTargetLike {
   addEventListener(type: string, handler: (...args: unknown[]) => void): void;
@@ -401,30 +390,16 @@ function createBaseSandbox(options?: {
 }
 
 describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B-C4b)', () => {
-  let tempOutDir = '';
   let baseBundleCode = '';
   let petBundleCode = '';
   let chatBundleCode = '';
   let initCode = '';
 
-  beforeAll(async () => {
-    const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-    const buildScriptUrl = pathToFileURL(
-      path.resolve(scriptDir, '../../scripts/build.mjs'),
-    ).href;
-    const buildMod = (await import(buildScriptUrl)) as unknown as BuildModule;
-    tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-avatar-c4b-test-'));
-    await buildMod.buildAllEntries({ outDir: tempOutDir, logLevel: 'silent' });
-    baseBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-avatar-buttons-base.iife.js'), 'utf8');
-    petBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-pet-shell.iife.js'), 'utf8');
-    chatBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-chat-shell.iife.js'), 'utf8');
-    initCode = fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8');
-  }, 60_000);
-
-  afterAll(() => {
-    if (tempOutDir && fs.existsSync(tempOutDir)) {
-      fs.rmSync(tempOutDir, { recursive: true, force: true });
-    }
+  beforeAll(() => {
+    baseBundleCode = readBuiltShell('neko-avatar-buttons-base.iife.js');
+    petBundleCode = readBuiltShell('neko-pet-shell.iife.js');
+    chatBundleCode = readBuiltShell('neko-chat-shell.iife.js');
+    initCode = readBuiltShell('init.js');
   });
 
   it('declares exact domain names and zero requiredGlobals', () => {
@@ -673,7 +648,14 @@ describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B
 
   it('readSessionScreenSharing (#4903 C5) supports isScreenSharing(), getState() fallback, and missing sessionControl', () => {
     const runQuickScreenShareProbe = (sessionControl: any) => {
-      const env = createBaseSandbox({ sessionControl });
+      const env = createBaseSandbox({ sessionControl: {} });
+      // The reader belongs to the early terminal boot, and resolves the
+      // current store again after reconnecting or losing the session.
+      vm.runInContext(readBuiltShell('neko-terminal-boot.iife.js'), env.context);
+      const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+      expect(registry.initDomain('session-control-store')).toBe(true);
+      expect(typeof env.win.nekoReadSessionScreenSharing).toBe('function');
+      env.win.nekoSessionControl = sessionControl;
       vm.runInContext(baseBundleCode, env.context, { filename: 'neko-avatar-buttons-base.iife.js' });
       env.doc.currentScript = {
         src: 'http://127.0.0.1:48911/static/dist/app-shell/init.js?v=c5-probe',
@@ -717,6 +699,16 @@ describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B
         subscribe: () => () => {},
       }),
     ).toBe('true');
+
+    // The current store wins over an obsolete snapshot. Replaced stores may
+    // also throw during teardown, in which case the button stays inactive.
+    expect(runQuickScreenShareProbe({
+      isScreenSharing: () => false,
+      getState: () => ({ screenSharing: true }),
+    })).toBe('false');
+    expect(runQuickScreenShareProbe({
+      getState: () => { throw new Error('window closed'); },
+    })).toBe('false');
 
     // Safe degradation when sessionControl is absent
     expect(runQuickScreenShareProbe(undefined)).toBe('false');
@@ -853,16 +845,17 @@ describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B
     vm.runInContext(petBundleCode, env.context, { filename: 'neko-pet-shell.iife.js' });
     const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
 
-    // Exact index.html order: cat-resource-registry -> home-extras -> base -> desktop-window
-    expect(() => registry.initDomain('cat-resource-registry')).not.toThrow();
-    expect(() => registry.initDomain('avatar-ui-buttons-home-extras')).not.toThrow();
-    expect(() => registry.initDomain('avatar-ui-buttons-base')).not.toThrow();
-    expect(() => registry.initDomain('avatar-ui-buttons-desktop-window')).not.toThrow();
-
-    expect(registry.isDomainInitialized('cat-resource-registry')).toBe(true);
-    expect(registry.isDomainInitialized('avatar-ui-buttons-home-extras')).toBe(true);
-    expect(registry.isDomainInitialized('avatar-ui-buttons-base')).toBe(true);
-    expect(registry.isDomainInitialized('avatar-ui-buttons-desktop-window')).toBe(true);
+    const expected = [
+      'cat-resource-registry', 'avatar-ui-buttons-home-extras',
+      'avatar-ui-buttons-base', 'avatar-ui-buttons-desktop-window',
+    ];
+    const slots = templateScriptSlots('index.html').filter(name => expected.includes(name));
+    expect(slots).toEqual(expected);
+    for (const name of slots) {
+      expect(registry.initDomain(name)).toBe(true);
+      expect(registry.isDomainInitialized(name)).toBe(true);
+      expect(registry.initDomain(name)).toBe(false);
+    }
 
     // Production default: test bridge must NOT be attached and internal symbols must NOT leak.
     expect(env.win.__NEKO_AVATAR_BASE_TEST_INTERNALS__).toBeUndefined();

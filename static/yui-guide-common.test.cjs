@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { expandInitDomains } = require('../tests/support/shell-template.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { hasOrderedDirectorScripts, readDirectorSource } = require('./yui-guide-director-test-parts.cjs');
@@ -8,8 +9,18 @@ const {
     domainSourcePaths,
     readJsParts,
     readMigratedPartSource,
+    runMigratedPartInContext,
     transpileTsSource,
 } = require('./app-part-test-utils.cjs');
+
+function loadResistanceControllers() {
+    const context = vm.createContext({ window: {}, module: { exports: {} }, console, setTimeout, clearTimeout });
+    context.window.NekoGuideCore = runMigratedPartInContext('frontend/app-shell/src/entries/guide-core.ts', context);
+    const filename = path.join(__dirname, 'tutorial/visual/resistance-controllers.js');
+    vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
+    assert.equal(context.window.TutorialResistanceControllers, context.module.exports);
+    return context.module.exports;
+}
 
 let cachedInterpageContractSource = null;
 function readInterpageContractSource() {
@@ -541,7 +552,8 @@ test('chat window adapter is exported from a standalone module and re-exported b
     assert.match(adapterSource, /root\.TutorialChatWindowAdapter = api/);
     assert.match(adapterSource, /function createReactChatTutorialHostAdapter\(options\)/);
     assert.match(adapterSource, /function createChatWindowAdapter\(options\)/);
-    assert.match(adapterSource, /rotateExternalizedChatCompactToolWheel/);
+    assert.match(adapterSource, /setExternalizedChatCompactToolFanOpen/);
+    assert.doesNotMatch(adapterSource, /CompactToolWheel/);
     assert.match(commonSource, /require\('\.\.\/core\/chat-window-adapter\.js'\)/);
     assert.match(commonSource, /tutorialChatWindowAdapterApi\.createReactChatTutorialHostAdapter\(options\)/);
     assert.match(commonSource, /tutorialChatWindowAdapterApi\.createChatWindowAdapter\(options\)/);
@@ -802,12 +814,6 @@ test('target geometry registry and chat window adapter expose phase two boundari
             },
             setCompactHistoryOpen(open, reason) {
                 hostCalls.push(['history', open, reason]);
-            },
-            rotateCompactToolWheel(direction, stepCount, reason) {
-                hostCalls.push(['rotate', direction, stepCount, reason]);
-            },
-            setCompactToolWheelIndex(index, reason) {
-                hostCalls.push(['wheelIndex', index, reason]);
             }
         }
     });
@@ -826,16 +832,14 @@ test('target geometry registry and chat window adapter expose phase two boundari
     assert.equal(localAdapter.setAvatarToolMenuOpen(true, 'phase2-local'), true);
     assert.equal(localAdapter.setCompactToolFanOpen(true, 'phase2-local'), true);
     assert.equal(localAdapter.setCompactHistoryOpen(true, 'phase2-local'), true);
-    assert.equal(localAdapter.rotateCompactToolWheel(-1, 2, 'phase2-local'), true);
-    assert.equal(localAdapter.setCompactToolWheelIndex(3, 'phase2-local'), true);
+    assert.equal(localAdapter.rotateCompactToolWheel, undefined);
+    assert.equal(localAdapter.setCompactToolWheelIndex, undefined);
     assert.deepEqual(hostCalls, [
         ['lockInput', true, 'phase2-local'],
         ['buttons', true, 'phase2-local'],
         ['avatarMenu', true, 'phase2-local'],
         ['toolFan', true, 'phase2-local'],
-        ['history', true, 'phase2-local'],
-        ['rotate', -1, 2, 'phase2-local'],
-        ['wheelIndex', 3, 'phase2-local']
+        ['history', true, 'phase2-local']
     ]);
 
     const externalCalls = [];
@@ -863,12 +867,6 @@ test('target geometry registry and chat window adapter expose phase two boundari
             },
             setExternalizedChatCompactHistoryOpen(open, reason) {
                 externalCalls.push(['history', open, reason]);
-            },
-            rotateExternalizedChatCompactToolWheel(direction, stepCount, reason) {
-                externalCalls.push(['rotate', direction, stepCount, reason]);
-            },
-            setExternalizedChatCompactToolWheelIndex(index, reason) {
-                externalCalls.push(['wheelIndex', index, reason]);
             }
         },
         beforeExternalizedSpotlight(kind) {
@@ -883,8 +881,8 @@ test('target geometry registry and chat window adapter expose phase two boundari
     assert.equal(externalAdapter.setAvatarToolMenuOpen(true, 'phase2-test'), true);
     assert.equal(externalAdapter.setCompactToolFanOpen(true, 'phase2-test'), true);
     assert.equal(externalAdapter.setCompactHistoryOpen(true, 'phase2-test'), true);
-    assert.equal(externalAdapter.rotateCompactToolWheel(1, 2, 'phase2-test'), true);
-    assert.equal(externalAdapter.setCompactToolWheelIndex(4, 'phase2-test'), true);
+    assert.equal(externalAdapter.rotateCompactToolWheel, undefined);
+    assert.equal(externalAdapter.setCompactToolWheelIndex, undefined);
     assert.deepEqual(externalCalls, [
         ['beforeSpotlight', 'capsule-input'],
         ['spotlight', 'capsule-input'],
@@ -893,9 +891,7 @@ test('target geometry registry and chat window adapter expose phase two boundari
         ['buttons', true],
         ['avatarMenu', true, 'phase2-test'],
         ['toolFan', true, 'phase2-test'],
-        ['history', true, 'phase2-test'],
-        ['rotate', 1, 2, 'phase2-test'],
-        ['wheelIndex', 4, 'phase2-test']
+        ['history', true, 'phase2-test']
     ]);
 
     const hookErrorCalls = [];
@@ -977,7 +973,7 @@ test('app interpage sends external chat pet reports through CrossWindowBus', () 
     assert.match(source, /function postYuiGuideMessageToChat\(action,\s*payload,\s*options\) \{/);
     assert.match(source, /postInterpageMessage\(outgoing,\s*\{\s*targetScope:\s*['"]chat['"]\s*\}\)/);
     assert.match(source, /function postYuiGuideMessageToPet\(action,\s*payload,\s*options\) \{/);
-    assert.match(source, /postInterpageMessage\(outgoing,\s*\{\s*targetScope:\s*['"]pet['"]\s*\}\)/);
+    // interpage.test.ts checks the actual bus destination with both native relay outcomes.
     assert.match(source, /case ['"]tutorial_chat_identity_override['"]:/);
     assert.match(source, /applyTutorialChatIdentityOverride\(event\.data\)/);
     assert.match(source, /case ['"]yui_guide_set_chat_input_locked['"]:/);
@@ -1288,7 +1284,7 @@ test('resistance controller support module is loaded before the director', () =>
     const controllerPath = path.join(__dirname, 'tutorial/visual/resistance-controllers.js');
     assert.ok(fs.existsSync(controllerPath), 'tutorial/visual/resistance-controllers.js should exist');
     const source = fs.readFileSync(controllerPath, 'utf8');
-    const controllers = require('./tutorial/visual/resistance-controllers.js');
+    const controllers = loadResistanceControllers();
 
     for (const exportName of [
         'ResetInterruptController',
@@ -1307,7 +1303,9 @@ test('resistance controller support module is loaded before the director', () =>
         'templates/memory_browser.html'
     ]) {
         const templateSource = fs.readFileSync(path.join(repoRoot, templatePath), 'utf8');
+        const coreIndex = templateSource.indexOf('/static/dist/app-shell/neko-guide-core.iife.js');
         const controllerIndex = templateSource.indexOf('/static/tutorial/visual/resistance-controllers.js');
+        assert.ok(coreIndex !== -1 && coreIndex < controllerIndex, templatePath + ' needs the shared guide before resistance');
         const directorIndex = templateSource.indexOf('/static/tutorial/yui-guide/director/bootstrap.js');
 
         assert.notEqual(controllerIndex, -1, templatePath + ' should load tutorial/visual/resistance-controllers.js');
@@ -1317,8 +1315,8 @@ test('resistance controller support module is loaded before the director', () =>
 });
 
 test('interpage consumes common tutorial geometry before chat bridge scripts run', () => {
-    const indexTemplate = fs.readFileSync(path.join(repoRoot, 'templates', 'index.html'), 'utf8');
-    const chatTemplate = fs.readFileSync(path.join(repoRoot, 'templates', 'chat.html'), 'utf8');
+    const indexTemplate = expandInitDomains(fs.readFileSync(path.join(repoRoot, 'templates', 'index.html'), 'utf8'));
+    const chatTemplate = expandInitDomains(fs.readFileSync(path.join(repoRoot, 'templates', 'chat.html'), 'utf8'));
     const appInterpageSource = readInterpageContractSource();
     const interpageInitTag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>';
     const petShellScript = '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}';
@@ -1354,10 +1352,10 @@ test('interpage consumes common tutorial geometry before chat bridge scripts run
         'chat.html should load neko-chat-shell.iife.js before init.js[data-init-domain="interpage"]'
     );
     assert.ok(
-        indexTemplate.indexOf('/static/app/cross-window-bus.js') >= 0
-            && indexTemplate.indexOf('/static/app/cross-window-bus.js') < indexTemplate.indexOf(interpageInitTag)
-            && indexTemplate.indexOf('/static/app/app-state.js') >= 0
-            && indexTemplate.indexOf('/static/app/app-state.js') < indexTemplate.indexOf(interpageInitTag)
+        indexTemplate.indexOf('data-init-domain="cross-window-bus"') >= 0
+            && indexTemplate.indexOf('data-init-domain="cross-window-bus"') < indexTemplate.indexOf(interpageInitTag)
+            && indexTemplate.indexOf('data-init-domain="app-state"') >= 0
+            && indexTemplate.indexOf('data-init-domain="app-state"') < indexTemplate.indexOf(interpageInitTag)
             && indexTemplate.indexOf('/static/tutorial/core/guide-helpers.js') >= 0
             && indexTemplate.indexOf('/static/tutorial/core/guide-helpers.js') < indexTemplate.indexOf('/static/tutorial/yui-guide/common.js')
             && indexTemplate.indexOf('/static/tutorial/core/scoped-resources.js') < indexTemplate.indexOf('/static/tutorial/yui-guide/common.js')
@@ -1372,10 +1370,10 @@ test('interpage consumes common tutorial geometry before chat bridge scripts run
         'index.html should load cross-window-bus, app-state, scoped resources, and common helpers before interpage init.js'
     );
     assert.ok(
-        chatTemplate.indexOf('/static/app/cross-window-bus.js') >= 0
-            && chatTemplate.indexOf('/static/app/cross-window-bus.js') < chatTemplate.indexOf(interpageInitTag)
-            && chatTemplate.indexOf('/static/app/app-state.js') >= 0
-            && chatTemplate.indexOf('/static/app/app-state.js') < chatTemplate.indexOf(interpageInitTag)
+        chatTemplate.indexOf('data-init-domain="cross-window-bus"') >= 0
+            && chatTemplate.indexOf('data-init-domain="cross-window-bus"') < chatTemplate.indexOf(interpageInitTag)
+            && chatTemplate.indexOf('data-init-domain="app-state"') >= 0
+            && chatTemplate.indexOf('data-init-domain="app-state"') < chatTemplate.indexOf(interpageInitTag)
             && chatTemplate.indexOf('/static/tutorial/core/guide-helpers.js') >= 0
             && chatTemplate.indexOf('/static/tutorial/core/guide-helpers.js') < chatTemplate.indexOf('/static/tutorial/yui-guide/common.js')
             && chatTemplate.indexOf('/static/tutorial/core/scoped-resources.js') < chatTemplate.indexOf('/static/tutorial/yui-guide/common.js')
@@ -1544,15 +1542,18 @@ test('standalone chat guide lock uses a transparent shield instead of per-input 
     assert.match(source, /function ensureYuiGuideStandaloneInteractionShield\(\) \{/);
     assert.match(source, /function setYuiGuideStandaloneGlobalInteractionShieldEnabled\(enabled\) \{/);
     assert.match(source, /shield\.id = ['"]yui-guide-standalone-interaction-shield['"];/);
-    assert.match(source, /shield\.addEventListener\(type,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*options\);/);
-    assert.match(source, /window\.addEventListener\(type,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*options\);/);
-    assert.match(source, /window\.removeEventListener\(type,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*options\);/);
+    const interaction = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/interaction.ts'), 'utf8');
+    assert.match(source, /setGuideCaptureListeners\(\s*shield,\s*YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*true/);
+    assert.match(source, /setGuideCaptureListeners\(\s*window,\s*YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*shouldEnable/);
+    assert.match(interaction, /target\.addEventListener\(type,\s*listener,\s*options\)/);
+    assert.match(interaction, /target\.removeEventListener\(type,\s*listener,\s*true\)/);
     assert.match(source, /function isYuiGuideStandaloneMovementEvent\(event\) \{/);
     assert.match(source, /event\.type === ['"]pointermove['"]/);
     assert.match(source, /event\.type === ['"]mousemove['"]/);
     assert.match(source, /event\.type === ['"]touchmove['"]/);
     assert.match(source, /if \(isYuiGuideStandaloneMovementEvent\(event\)\) \{[\s\S]*?return;/);
-    assert.match(source, /event\.isTrusted === false/);
+    assert.match(source, /blockGuideInteraction\(event\)/);
+    assert.match(interaction, /event\.isTrusted === false/);
     assert.match(source, /document\.body\.classList\.add\(['"]yui-guide-standalone-input-shield-active['"]\);/);
     assert.match(lockBlock, /setYuiGuideStandaloneInteractionShieldEnabled\(locked\);/);
     assert.match(lockBlock, /document\.body\.classList\.remove\(['"]yui-guide-chat-buttons-disabled['"]\);/);
@@ -1708,7 +1709,12 @@ test('director routes resistance interrupts through ResistanceController boundar
     const source = readDirectorSource(path.join(repoRoot, 'static'));
     const resistanceSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/visual/resistance-controllers.js'), 'utf8');
     const cssSource = fs.readFileSync(path.join(repoRoot, 'static', 'css/yui-guide.css'), 'utf8');
-    const pluginRuntimeSource = fs.readFileSync(path.join(repoRoot, 'frontend', 'plugin-manager/src/yui-guide-runtime.ts'), 'utf8');
+    const pluginRuntimeSource = ['yui-guide-runtime.ts', 'yui-guide/audio.ts', 'yui-guide/session.ts', 'yui-guide/styles.ts']
+        .map(name => fs.readFileSync(path.join(repoRoot, 'frontend/plugin-manager/src', name), 'utf8'))
+        .join('\n');
+    const sharedProtocol = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/protocol.ts'), 'utf8');
+    const sharedGesture = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/gesture.ts'), 'utf8');
+    const sharedNarration = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/narration.ts'), 'utf8');
     const resetSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/avatar/floating-guide-reset.js'), 'utf8');
     const voiceQueueSource = source.split('    class YuiGuideVoiceQueue {')[1].split(
         '    class YuiGuideEmotionBridge {',
@@ -1754,8 +1760,9 @@ test('director routes resistance interrupts through ResistanceController boundar
     )[0];
 
     assert.match(resistanceSource, /class ResistanceController/);
-    assert.match(resistanceSource, /const DEFAULT_RESISTANCE_VOICE_KEYS = Object\.freeze\(\[/);
-    assert.match(resistanceSource, /'interrupt_resist_light_1',[\s\S]*'interrupt_resist_light_2',[\s\S]*'interrupt_resist_light_3'/);
+    assert.match(resistanceSource, /RESISTANCE_VOICE_KEYS: DEFAULT_RESISTANCE_VOICE_KEYS/);
+    assert.match(sharedNarration, /const RESISTANCE_VOICE_KEYS = Object\.freeze\(\[/);
+    assert.match(sharedNarration, /'interrupt_resist_light_1',[\s\S]*'interrupt_resist_light_2',[\s\S]*'interrupt_resist_light_3'/);
     assert.match(source, /const ResistanceController = TutorialResistanceControllers\.ResistanceController;/);
     assert.doesNotMatch(source, /    class ResistanceController \{/);
     assert.match(constructorBlock, /this\.resistanceController = new ResistanceController\(this\);/);
@@ -1772,23 +1779,20 @@ test('director routes resistance interrupts through ResistanceController boundar
     assert.match(resistanceControllerBlock, /destroy\(\) \{/);
     assert.match(resistanceControllerBlock, /\|\| director\.scenePausedForResistance[\s\S]*\|\| this\.lightResistanceActive/);
     assert.doesNotMatch(resistanceControllerBlock, /shouldAllowPausedLightResistanceInterrupt/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_WINDOW_MS = 1100;/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_DISTANCE = 50;/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_REQUIRED_REVERSALS = 8;/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SPAN_MS = 600;/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED = 1100;/);
-    assert.match(resistanceSource, /reversals\.slice\(1\)\.reduce\(/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_WINDOW_MS = 1100/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_MIN_DISTANCE = 50/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_REQUIRED_REVERSALS = 8/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_MIN_SPAN_MS = 600/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED = 1100/);
+    assert.match(sharedGesture, /reversals\.slice\(1\)\.reduce\(/);
     assert.match(resistanceControllerBlock, /trackInterruptShakeMotion\(point\) \{/);
-    assert.match(resistanceControllerBlock, /shakeReady = isInterruptShakeReady\(motion\.reversals\);/);
+    assert.match(resistanceControllerBlock, /return trackInterruptShakeMotion\(this\.interruptShakeMotion, point,/);
+    assert.match(sharedGesture, /shakeReady = isInterruptShakeReady\(motion\.reversals\)/);
     assert.doesNotMatch(resistanceControllerBlock, /isPrimaryButtonDrag/);
     assert.doesNotMatch(resistanceControllerBlock, /director\.interruptQualifyingMoveStreak \+= 1;/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_WINDOW_MS = 1100/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_DISTANCE = 50/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_REQUIRED_REVERSALS = 8/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SPAN_MS = 600/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED = 1100/);
-    assert.match(pluginRuntimeSource, /reversals\.slice\(1\)\.reduce\(/);
-    assert.match(pluginRuntimeSource, /'interrupt_resist_light_1',[\s\S]*'interrupt_resist_light_2',[\s\S]*'interrupt_resist_light_3'/);
+    assert.doesNotMatch(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_/);
+    assert.match(pluginRuntimeSource, /return trackInterruptShakeMotion\(this\.interruptShakeMotion, point\) !== null/);
+    assert.match(pluginRuntimeSource, /RESISTANCE_VOICE_KEYS[\s\S]*?from '@neko\/shared-yui-guide\/narration'/);
     assert.match(pluginRuntimeSource, /if \(this\.interruptCount >= 4\)/);
     assert.match(pluginRuntimeSource, /const audioLocale = \['zh', 'en', 'ja', 'ko', 'ru'\]\.includes\(locale\) \? locale : 'en'/);
     assert.match(source, /const fileName = hasLocaleFile \? files\[locale\] : \(files\.en \|\| ''\);/);
@@ -1816,7 +1820,7 @@ test('director routes resistance interrupts through ResistanceController boundar
     assert.match(speakBlock, /catch \(error\) \{[\s\S]*?AudioContext 教程语音播放失败[\s\S]*?\}[\s\S]*?if \(this\.stopGeneration !== stopGenerationAtStart\) \{[\s\S]*?return;/);
     assert.match(audioContextPlaybackBlock, /const stopGenerationAtStart = this\.stopGeneration;[\s\S]*?decodeGuideAudioBuffer[\s\S]*?if \(this\.stopGeneration !== stopGenerationAtStart\) \{[\s\S]*?return true;/);
     assert.match(directorSource, /classList\.add\('yui-user-cursor-revealed',\s*'yui-resistance-cursor-reveal'\)/);
-    assert.match(directorSource, /syncPcSystemCursorTemporaryReveal\(normalizedDurationMs,\s*reason\)/);
+    assert.match(directorSource, /syncPcSystemCursorTemporaryReveal\(normalizedDurationMs,\s*reason,\s*\{/);
     assert.match(directorSource, /window\.setTimeout\(\(\) => \{[\s\S]*?this\.suppressResistanceCursorReveal\(\);[\s\S]*?\},\s*normalizedDurationMs\)/);
     assert.match(directorSource, /notifyPluginDashboardSystemCursorTemporaryReveal\(durationMs,\s*reason\) \{/);
     assert.match(directorSource, /type: PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
@@ -1824,8 +1828,10 @@ test('director routes resistance interrupts through ResistanceController boundar
     assert.match(directorSource, /new CustomEvent\(DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
     assert.match(directorSource, /handlePluginDashboardInterruptRequest[\s\S]*?this\.notifyPluginDashboardSystemCursorTemporaryReveal\(2000,\s*'interrupt_resist_light'\);[\s\S]*?await this\.playLightResistance\(x,\s*y,\s*\{[\s\S]*?suppressCursorReveal: true,[\s\S]*?forceSystemCursorReveal: true/);
     assert.match(directorSource, /handlePluginDashboardInterruptRequest[\s\S]*?await this\.playLightResistance\(x,\s*y,\s*\{[\s\S]*?suppressCursorReveal: true,[\s\S]*?forceSystemCursorReveal: true/);
-    assert.match(pluginRuntimeSource, /const SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT = 'neko:yui-guide:plugin-dashboard:system-cursor-temporary-reveal'/);
-    assert.match(pluginRuntimeSource, /const DESKTOP_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT = 'neko:yui-guide:desktop-system-cursor-temporary-reveal'/);
+    assert.match(sharedProtocol, /PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: 'neko:yui-guide:plugin-dashboard:system-cursor-temporary-reveal'/);
+    assert.match(pluginRuntimeSource, /PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
+    assert.match(sharedProtocol, /DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: 'neko:yui-guide:desktop-system-cursor-temporary-reveal'/);
+    assert.match(pluginRuntimeSource, /DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: DESKTOP_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
     assert.match(pluginRuntimeSource, /revealSystemCursorTemporarily\(durationMs = 2000\) \{/);
     assert.match(pluginRuntimeSource, /html\.yui-guide-plugin-dashboard-running\.yui-taking-over\.yui-resistance-cursor-reveal/);
     assert.match(pluginRuntimeSource, /handleSystemCursorTemporaryRevealData\(data: unknown\) \{/);
@@ -2195,7 +2201,7 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /async runOpenScreenPopup\(primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runOpenMicPopup\(primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runOpenCompactHistoryDuringNarration\(scene,\s*narrationStartedAt\) \{/);
-    assert.match(operationRegistryBlock, /async runOpenCompactToolFan\(primaryTarget\) \{/);
+    assert.match(operationRegistryBlock, /async runOpenCompactToolDrawer\(primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runOpenAvatarToolMenu\(scene,\s*primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runShowAvatarToolsThenHideAfterNarration\(scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise\) \{/);
     assert.match(operationRegistryBlock, /async runToggleAvatarToolAfterNarration\(scene,\s*narrationStartedAt\) \{/);
@@ -2265,7 +2271,7 @@ test('day2 Galgame guide moves straight to the drawer tool and holds the target 
     assert.match(day2EntryBlock, /cursorTarget:\s*'chat-galgame'/);
     assert.match(day2EntryBlock, /cursorAction:\s*'move'/);
     assert.doesNotMatch(day2EntryBlock, /operation:/);
-    assert.match(prepareBlock, /scene\.target === 'chat-galgame' \|\| scene\.cursorTarget === 'chat-galgame'[\s\S]*this\.setCompactToolFanOpen\(true, 'avatar-floating-guide-prepare-galgame'\)/);
+    assert.match(prepareBlock, /scene\.target === 'chat-galgame' \|\| scene\.cursorTarget === 'chat-galgame'[\s\S]*this\.setCompactToolDrawerOpen\(true, 'avatar-floating-guide-prepare-galgame'\)/);
 
     assert.doesNotMatch(externalizedSetCursorBlock, /isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(externalizedSetCursorBlock, /cancelYuiGuideChatCursorArcForCommand/);
@@ -2681,7 +2687,7 @@ test('director routes termination requests through TutorialTerminationRouter', (
 });
 
 test('termination router lets Day1 skip record the guide end marker for voice branch timing', () => {
-    const { TutorialTerminationRouter } = require('./tutorial/visual/resistance-controllers.js');
+    const { TutorialTerminationRouter } = loadResistanceControllers();
     const calls = [];
     const director = {
         destroyed: false,
@@ -3007,7 +3013,7 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayActive = false;/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayReady = false;/);
     assert.match(externalCleanupBlock, /(?:var|const) endedRunId = typeof tutorialRunId === ['"]string['"] && tutorialRunId/);
-    assert.match(externalCleanupBlock, /getExistingYuiGuidePcOverlayRunId\(\)/);
+    assert.doesNotMatch(externalCleanupBlock, /getExistingYuiGuidePcOverlayRunId\(\)/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayRunIdOverride = ['"]['"];/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlaySpotlights = \[\];/);
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayCursor = null;/);
@@ -3027,10 +3033,10 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
     assert.match(externalCleanupBlock, /allowCreatePcOverlayRun: false/);
     assert.match(externalCleanupBlock, /skipPcOverlayBegin: true/);
     assert.doesNotMatch(externalCleanupBlock, /relayYuiGuideChatCommand\(\{\s*action: ['"]yui_guide_set_chat_cursor['"]/);
-    assert.match(clearOverlayBlock, /Promise\.resolve\(clearResult\)\.then\(result => \{[\s\S]*window\.nekoTutorialOverlay\.clear\(\{ reason: rawReason \}\)/);
-    assert.match(externalCleanupBlock, /window\.nekoTutorialOverlay\.clear\(\{/);
     assert.match(externalCleanupBlock, /tutorialRunId: endedRunId/);
-    assert.match(externalCleanupBlock, /Promise\.resolve\(clearResult\)\.then\(function\s*\(result\) \{[\s\S]*window\.nekoTutorialOverlay\?\.clear\?\.\(\{ reason: rawReason \}\)/);
+    for (const cleanup of [clearOverlayBlock, externalCleanupBlock]) {
+        assert.doesNotMatch(cleanup, /clear(?:\?\.)?\(\{ reason: rawReason \}\)/);
+    }
     assert.match(appInterpageSource, /case ['"]yui_guide_tutorial_lifecycle_ended['"]:/);
 });
 
@@ -3354,7 +3360,7 @@ test('director consumes phase two target registry and chat adapter boundaries', 
         '        clickChatAvatarToolButton',
         1
     )[0];
-    const toolFanBlock = source.split('        setCompactToolFanOpen(open, reason) {')[1].split(
+    const drawerBlock = source.split('        setCompactToolDrawerOpen(open, reason) {')[1].split(
         '        setCompactHistoryOpen(open, reason) {',
         1
     )[0];
@@ -3380,13 +3386,14 @@ test('director consumes phase two target registry and chat adapter boundaries', 
     assert.match(avatarMenuBlock, /this\.chatWindowAdapter\.setAvatarToolMenuOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(avatarMenuBlock, /this\.interactionTakeover\.setExternalizedChatAvatarToolMenuOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(avatarMenuBlock, /reactHost\.setAvatarToolMenuOpen\(desiredOpen,\s*actionReason\)/);
-    assert.match(toolFanBlock, /const desiredOpen = open === true;/);
-    assert.match(toolFanBlock, /this\.chatWindowAdapter\.setCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
-    assert.match(toolFanBlock, /this\.interactionTakeover\.setExternalizedChatCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
-    assert.match(toolFanBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
-    // 工具抽屉没有槽位、不能转：导演不再转轮盘，开关抽屉只走 setCompactToolFanOpen
+    assert.match(drawerBlock, /const desiredOpen = open === true;/);
+    assert.match(drawerBlock, /this\.chatWindowAdapter\?\.setCompactToolDrawerOpen\s*\?\? this\.chatWindowAdapter\?\.setCompactToolFanOpen/);
+    assert.match(drawerBlock, /command\?\.call\(this\.chatWindowAdapter, desiredOpen, actionReason\)/);
+    assert.match(drawerBlock, /this\.interactionTakeover\?\.setExternalizedChatCompactToolDrawerOpen\s*\?\? this\.interactionTakeover\?\.setExternalizedChatCompactToolFanOpen/);
+    assert.match(drawerBlock, /send\.call\(this\.interactionTakeover, desiredOpen, actionReason\)/);
+    assert.match(drawerBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
     assert.doesNotMatch(source, /rotateCompactToolWheelForGuide|setCompactToolWheelIndexForGuide/);
-    assert.doesNotMatch(toolFanBlock, /window\.reactChatWindowHost/);
+    assert.doesNotMatch(drawerBlock, /window\.reactChatWindowHost/);
     assert.match(historyBlock, /this\.chatWindowAdapter\.setCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.interactionTakeover\.setExternalizedChatCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.resolveAvatarFloatingSelector\('chat-history-handle'\)/);
@@ -3520,6 +3527,7 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
     const yuiGuideCss = fs.readFileSync(path.join(repoRoot, 'static', 'css', 'yui-guide.css'), 'utf8');
     const tutorialStylesCss = fs.readFileSync(path.join(repoRoot, 'static', 'css', 'tutorial-styles.css'), 'utf8');
     const indexCss = fs.readFileSync(path.join(repoRoot, 'static', 'css', 'index.css'), 'utf8');
+    const noticesCss = fs.readFileSync(path.join(repoRoot, 'static', 'css', 'neko-notices.css'), 'utf8');
     const getRuleBody = (source, selector) => {
         const selectorIndex = source.indexOf(selector);
         assert.notEqual(selectorIndex, -1, `missing CSS rule for ${selector}`);
@@ -3530,9 +3538,8 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         return source.slice(blockStart + 1, blockEnd);
     };
     const yuiSkipRule = getRuleBody(yuiGuideCss, '#neko-tutorial-skip-btn');
-    const tutorialSkipRule = getRuleBody(tutorialStylesCss, '#neko-tutorial-skip-btn');
     const pageSkipRule = getRuleBody(tutorialStylesCss, '.neko-page-tutorial-skip-btn');
-    const statusToastRule = getRuleBody(indexCss, '#status-toast');
+    const statusToastRule = getRuleBody(noticesCss, '#status-toast {');
 
     assert.match(yuiGuideCss, /html\.neko-niri-pet-physical-crop \.yui-guide-overlay \{/);
     assert.match(yuiGuideCss, /calc\(var\(--neko-niri-pet-crop-offset-x, 0\) \* 1px\)/);
@@ -3546,14 +3553,8 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         yuiSkipRule,
         /top: calc\(max\(14px, env\(safe-area-inset-top\)\) \+ var\(--neko-tutorial-crop-safe-area-top\)\);/
     );
-    assert.match(
-        tutorialSkipRule,
-        /--neko-tutorial-crop-safe-area-top: max\(var\(--neko-tutorial-safe-area-top, 0px\), calc\(var\(--neko-niri-pet-crop-offset-y, 0\) \* 1px\)\);/
-    );
-    assert.match(
-        tutorialSkipRule,
-        /top: calc\(max\(14px, env\(safe-area-inset-top\)\) \+ var\(--neko-tutorial-crop-safe-area-top\)\);/
-    );
+    // skip-controller.js writes this button's look itself. A second copy here outranked it in the dark theme.
+    assert.equal(tutorialStylesCss.includes('#neko-tutorial-skip-btn'), false);
     assert.match(
         pageSkipRule,
         /--neko-tutorial-crop-safe-area-top: max\(var\(--neko-tutorial-safe-area-top, 0px\), calc\(var\(--neko-niri-pet-crop-offset-y, 0\) \* 1px\)\);/
@@ -3571,10 +3572,9 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         /top: calc\(20px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/
     );
     assert.doesNotMatch(yuiSkipRule, /top: max\(14px, env\(safe-area-inset-top\)\);/);
-    assert.doesNotMatch(tutorialSkipRule, /top: max\(14px, env\(safe-area-inset-top\)\);/);
     assert.doesNotMatch(pageSkipRule, /top: 18px;/);
     assert.doesNotMatch(statusToastRule, /top: 20px;/);
-    assert.match(indexCss, /top: calc\(10px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/);
+    assert.match(noticesCss, /top: calc\(10px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/);
 });
 
 test('day6 chat cursor handoff clears external ownership without hiding the PC cursor', () => {

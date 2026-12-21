@@ -155,6 +155,10 @@
             key: 'cloudsave.error.cloudCharacterNotFound',
             fallback: 'The cloud character could not be found.',
         },
+        LOCAL_CHARACTER_CHANGED: {
+            key: 'cloudsave.error.localCharacterChanged',
+            fallback: 'The local character changed. Refresh the list and try again.',
+        },
         LOCAL_CHARACTER_EXISTS: {
             key: 'cloudsave.error.localCharacterExists',
             fallback: 'A local character with the same name already exists.',
@@ -1505,11 +1509,10 @@
         expandButton.type = 'button';
         expandButton.className = 'cloudsave-item-expand';
 
-        const expandIcon = document.createElement('img');
-        expandIcon.className = 'cloudsave-item-expand-icon';
-        expandIcon.src = '/static/icons/dropdown_arrow.png';
-        expandIcon.alt = '';
-        expandButton.appendChild(expandIcon);
+        // Expand arrow: registry icon chev-down (static/avatar/avatar-ui-icons.js); CSS rotates it 180deg when open.
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            expandButton.appendChild(window.NekoIcons.create('chev-down', { className: 'cloudsave-item-expand-icon' }));
+        }
 
         const titleGroup = document.createElement('div');
         titleGroup.className = 'cloudsave-item-copy';

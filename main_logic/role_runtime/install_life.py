@@ -17,10 +17,11 @@ from uuid import uuid4
 
 from main_logic import desk_intent, hobby_preview
 from main_logic.hobby_ledger import (
-    WORK_SECONDS, CoverSample, HobbyLedger, LedgerBusy, VisitWithdrawn, Work, known_title, valid_preference,
+    WORK_SECONDS, CoverSample, HobbyLedger, LedgerBusy, PreferenceTarget, VisitWithdrawn, Work,
+    known_title, valid_preference,
 )
 
-from . import expression, install_work
+from . import action_confirm, actions, expression, install_work
 
 _log = logging.getLogger(__name__)
 _HEARTBEAT = 90.0
@@ -66,6 +67,45 @@ class _StageEdit:
         return self.committed
 
 
+@dataclass(slots=True)
+class _PreferenceEdit:
+    field: str
+    value: str | None
+    ticket: actions.Ticket
+    explicit: bool
+    target: CoverSample | None = None
+    expected: PreferenceTarget | None = None
+    committed: bool = False
+    status: str | None = None
+    controller: action_confirm.Controller | None = field(default=None, repr=False)
+
+    def needs_confirmation(self) -> bool:
+        if self.field != "next_palette" or self.value is None:
+            return True
+        if self.target:
+            return any((self.target.draft, self.target.previous, self.target.requested_title))
+        return self.expected != PreferenceTarget(self.field)
+
+    def question(self, language) -> str:
+        from utils.locale_text import get_locale_text
+
+        def label(key):
+            path = {"cover": "album.cover", "journal": "album.story"}.get(key, "studio." + key)
+            return get_locale_text(language, "companionSession." + path, "")
+
+        if self.field != "next_palette":
+            key = "prefClear" if self.value is None else "prefSet"
+            args = {"field": label(self.field)}
+        elif self.target and self.target.requested_title:
+            key, args = "coverAndTitle", {"style": label(self.target.requested_title)}
+        else:
+            key, args = ("nextClear" if self.value is None else "nextSet"), {}
+        if self.value:
+            args["value"] = label(self.value)
+        template = get_locale_text(language, "companionSession.intentConfirm." + key, "")
+        return template.format(**args) if all(args.values()) else ""
+
+
 @dataclass(frozen=True, slots=True)
 class _CommittedWithoutView:
     """A committed draft still controls its clock if the display refresh fails."""
@@ -81,10 +121,9 @@ class _Change:
     event_id: str | None = None
     credit_for: tuple[str, int, float] | None = None
     turn: expression.Turn | None = None
-    sample: CoverSample | None = None
     recent: tuple[str, str] | None = None
     disposition: str | None = None
-    edit: _StageEdit | None = None
+    edit: _StageEdit | _PreferenceEdit | None = None
     receipt: asyncio.Future | None = None
     session: object | None = field(default=None, repr=False)
 
@@ -291,6 +330,34 @@ class Studio:
         self._accrue(now)
         self._resume_clock()
 
+    def _offer_preference(self, change):
+        """The click is turn-bound. An accepted write can queue behind accrued time."""
+        edit = change.edit
+
+        def current():
+            return (not self._closed and self.desk.mode != "game" and change.turn.current()
+                    and edit.ticket.current())
+
+        async def apply():
+            if not current() or not edit.ticket.claim():
+                return False
+            receipt = asyncio.get_running_loop().create_future()
+            edit.status = None
+            try:
+                self._submit(replace(change, receipt=receipt))
+                # A stalled credit queue must not leave a confirmation open
+                # indefinitely. An expired receipt cannot be replayed.
+                async with asyncio.timeout(sum(_BUSY_RETRIES) + 8):
+                    return await receipt
+            finally:
+                edit.ticket.finish("done" if edit.committed else "failed")
+
+        language = getattr(self.owner.manager, "user_language", None)
+        edit.controller = action_confirm.Controller(self.owner.manager)
+        edit.status = "pending" if action_confirm.offer(
+            self.owner, edit.question(language), apply, current=current, controller=edit.controller,
+        ) else "not_applied"
+
     def prepare(self, turn, *, local_card=False):
         if self._closed or not turn.current() or not turn.can_read_advice:
             return None
@@ -327,8 +394,31 @@ class Studio:
             self._pause_clock()
         self._recent = None
         session = getattr(self.owner.manager, "session", None) if command in _SHOW or scope else None
-        self._submit(_Change(command, self.today(), turn=turn, sample=sample,
-                             receipt=self._read_receipt, session=session, recent=scope))
+        # Classify the exact write once. Never reinterpret user text after approval.
+        preference = desk_intent.PREFERENCE_INTENTS.get(command)
+        target = None
+        if command in ("next_clear", "clear_next_cover"):
+            preference = ("next_palette", None)
+        elif command.startswith("next_"):
+            preference = ("next_palette", command.removeprefix("next_"))
+        elif command == "reuse_cover" or command in desk_intent.COVER_FEEDBACK:
+            target = sample
+            if target and command in desk_intent.COVER_FEEDBACK:
+                target = target.next_color(*desk_intent.COVER_FEEDBACK[command])
+            if not target:
+                return lambda: '{"studio":"not_applied"}'
+            preference = ("next_palette", target.chosen)
+        edit = None
+        if preference:
+            ticket = actions.capture(self.owner.manager, "studio.preference", scope="session")
+            # decode() has already required an exact registered slash command.
+            # Keep its direct behavior without relaxing checks on ordinary text.
+            explicit = turn.text.strip(" ").startswith("/neko ")
+            edit = _PreferenceEdit(*preference, ticket, explicit, target)
+        # A pending confirmation retains the exact operation and a turn boundary only.
+        change = _Change(command, self.today(), turn=replace(turn, text="") if edit else turn, edit=edit,
+                         receipt=self._read_receipt, session=session, recent=scope)
+        self._submit(change)
 
         def read():
             if not turn.current() or self._closed:
@@ -346,6 +436,10 @@ class Studio:
                 # Retry budget exhausted. Do not present an old choice or palette
                 # as the result of a pending request. A new command can wake it.
                 return '{"studio":"unavailable"}'
+            if edit and edit.status:
+                if edit.status == "pending" and not action_confirm.pending(self.owner):
+                    return '{"studio":"not_applied"}'
+                return json.dumps({"studio": edit.status}, separators=(",", ":"))
             facts = {"studio": "pending" if active else self._outcome}
             if self.work and known_title(self.work.kind, self.work.title):
                 facts.update(kind=self.work.kind, title=self.work.title,
@@ -384,30 +478,31 @@ class Studio:
     def _apply(self, change):
         """Single writer. Only the ledger chooses, renders and advances the active draft."""
         command = change.command
-        # Classify the write once. A next-cover colour is a preference, not
-        # a request to open a draft. Queries and clears need no new ledger.
-        preference = desk_intent.PREFERENCE_INTENTS.get(command)
-        if command in ("next_clear", "clear_next_cover"):
-            preference = ("next_palette", None)
-        elif command.startswith("next_"):
-            preference = ("next_palette", command.removeprefix("next_"))
-        feedback = command == "reuse_cover" or command in desk_intent.COVER_FEEDBACK
+        preference = change.edit if isinstance(change.edit, _PreferenceEdit) else None
+        if preference and not preference.explicit and change.receipt is None:
+            # Read the actual slot before offering a question. A cover sample
+            # already binds its source, prior choice, draft and title.
+            if not preference.target:
+                probe = self._ledger or HobbyLedger(*self.identity, create=False, config_manager=self._config_manager)
+                preference.expected = probe.preference_target(preference.field)
+            if preference.needs_confirmation():
+                return preference
         if self._ledger is None:
             creating = command in _CHOOSE or command == "visit" or (
-                preference is not None and preference[1] is not None
+                preference is not None and preference.value is not None and preference.target is None
             )
             with _detect_busy(command in _CLOCK_WRITES):
                 ledger = HobbyLedger(*self.identity, create=creating, config_manager=self._config_manager)
             if not creating and not ledger.path.exists():
-                if command == "hobby_preferences" or preference is not None or feedback:
-                    return None, None, {}, None, "not_applied" if feedback else "ready", None
+                if command == "hobby_preferences" or preference is not None:
+                    return None, None, {}, None, "not_applied" if preference else "ready", None
                 return None
             self._ledger = ledger
         ledger = self._ledger
         committed = None
         outcome = "ready"
         if command == "stage":
-            if change.edit is None or not change.edit.apply(ledger):
+            if not isinstance(change.edit, _StageEdit) or not change.edit.apply(ledger):
                 outcome = "not_applied"
         elif command in _CHOOSE or command == "visit":
             with _detect_busy():
@@ -426,12 +521,14 @@ class Studio:
                 if committed is None:
                     return None
         elif preference is not None:
-            ledger.prefer(*preference)
-        elif feedback:
-            target = change.sample
-            if target and command in desk_intent.COVER_FEEDBACK:
-                target = target.next_color(*desk_intent.COVER_FEEDBACK[command])
-            if not target or not ledger.prefer("next_palette", target.chosen, cover_target=target):
+            preference.committed = ledger.prefer(
+                preference.field, preference.value, cover_target=preference.target, expected=preference.expected,
+                authorized=lambda: (
+                    not self._closed and preference.ticket.current()
+                    and (preference.controller is None or preference.controller.current(self.owner.manager))
+                ),
+            ) is True
+            if not preference.committed:
                 outcome = "not_applied"
         # The write transaction has ended. A read failure here must never
         # replay its event or undo a confirmed selection or completion.
@@ -473,7 +570,7 @@ class Studio:
         return [{"type": "text", "plain_text": True, "text": text}]
 
     async def _perform(self, change):
-        if change.edit is not None:
+        if isinstance(change.edit, _StageEdit):
             # A failed refresh does not invalidate the settled draft, and
             # a stale edit must not clear a successor's current view.
             expected = change.edit.expected
@@ -500,6 +597,12 @@ class Studio:
             # Discard the open slice, never the progress already on disk.
             self._clear("off")
             return
+        if isinstance(change.edit, _PreferenceEdit):
+            if (self._closed or not change.edit.ticket.current()
+                    or (change.receipt is not None and change.receipt.done())
+                    or (change.edit.explicit and not change.edit.ticket.claim())):
+                change.edit.status = "not_applied"
+                return
         # The user can leave work or pick a different draft during the settings read.
         if change.command == "visit" and not self._can_open(change):
             return
@@ -519,7 +622,14 @@ class Studio:
             # to the primary conversation, even if no matching edition exists.
             change.receipt.set_result(True)
         try:
-            state = await asyncio.to_thread(self._apply, change)
+            try:
+                state = await asyncio.to_thread(self._apply, change)
+            finally:
+                if isinstance(change.edit, _PreferenceEdit) and change.edit.explicit:
+                    change.edit.ticket.finish("done" if change.edit.committed else "failed")
+            if isinstance(state, _PreferenceEdit):
+                self._offer_preference(change)
+                return
             if isinstance(state, _CommittedWithoutView):
                 self._clear("unavailable", keep_clock=True)
                 self._confirm_clock(change, state.work)
@@ -584,6 +694,8 @@ class Studio:
     def _defer_write(self, writer):
         # A busy writer must not keep a card or a stage confirmation waiting.
         for change in self._queue:
+            if isinstance(change.edit, _PreferenceEdit) and not self._closed:
+                continue  # An approved edit has its own bounded wait for the actual write.
             if change.receipt is not None and not change.receipt.done():
                 change.receipt.set_result(_BUSY_CARD if change.command in _SHOW else False)
         if not self._closed or self._queue[0].command != "credit":

@@ -18,6 +18,7 @@ const JS_TO_TS_EXTENSION_MAP = new Map([
 
 let cachedDefaultEsbuild = null;
 const contextModuleCaches = new WeakMap();
+const transformCache = new Map();
 
 
 function toPosixRelative(targetPath, repoRoot) {
@@ -130,8 +131,8 @@ function resolveEsbuild(options = {}) {
 
     const searched = [];
 
-    // Tier 1: frontend/app-shell/package.json
-    // Tier 2: frontend/react-neko-chat/package.json (installed in CI frontend-contract (Node) job)
+    // Node walks from each consumer to the workspace root, so both nested
+    // and hoisted installs work. Explicit package overrides isolate source-only tests.
     for (const pkgPath of [appShellPkg, reactChatPkg]) {
         searched.push(pkgPath);
         if (!fs.existsSync(pkgPath)) {
@@ -177,7 +178,7 @@ function resolveEsbuild(options = {}) {
     throw new Error(
         'Unable to resolve "esbuild" for TypeScript test transpilation. '
         + `Searched: ${searched.join(' -> ')}. `
-        + 'Run "npm ci" in frontend/app-shell or frontend/react-neko-chat, or set NODE_PATH.'
+        + 'Run "npm ci" at the repository root, or set NODE_PATH.'
     );
 }
 
@@ -1684,12 +1685,23 @@ function transpileTsSource(source, filename, options = {}) {
         esbuildError = err;
     }
     if (esbuild) {
+        // A suite can start hundreds of isolated windows from the same files.
+        // Reuse only the generated text. Each VM still runs its own module
+        // wrapper and owns its own exports in contextModuleCaches.
+        const key = format + ':' + filename;
+        const cached = transformCache.get(key);
+        if (cached && cached.compiler === esbuild && cached.source === source) {
+            return cached.code;
+        }
         const result = esbuild.transformSync(source, {
             loader,
             format,
             target: 'es2020',
             sourcefile: filename,
         });
+        if (typeof source === 'string') {
+            transformCache.set(key, { compiler: esbuild, source, code: result.code });
+        }
         return result.code;
     }
     return transpileTsWithNodeBuiltin(source, filename, {
@@ -1877,10 +1889,21 @@ function jsPartPaths(directory, options = {}) {
 
 function readJsParts(directory, options = {}) {
     const source = domainSourcePaths(directory, options)
-        .map((partPath) => fs.readFileSync(partPath, 'utf8'))
+        .map((partPath) => {
+            const text = fs.readFileSync(partPath, 'utf8');
+            if (!options.stripTypes || !isTypeScriptPath(partPath)) return text;
+            // Slices executed by node:vm need JS with the original comments and
+            // marker positions, even when esbuild is available in node_modules.
+            return transpileTsWithNodeBuiltin(text, partPath, {
+                format: 'esm', loader: 'ts',
+                esbuildError: new Error('Reading typed source fragments requires node:module.stripTypeScriptTypes'),
+            });
+        })
         .join('\n');
     if (options.contractView === false) return source;
+    // Match tests/static_app_parts.py for identifier-level assertions only.
     return source
+        .replace(/\brequireBinding\(\s*I\s*,\s*(['"])([A-Za-z_$][\w$]*)\1\s*\)/g, '$2')
         .replace(/\bI\.([A-Za-z_$][\w$]*)\s*=\s*async function\s+\1\s*\(/g, 'async function $1(')
         .replace(/\bI\.([A-Za-z_$][\w$]*)\s*=\s*function\s+\1\s*\(/g, 'function $1(')
         .replace(/^(\s*)I\.([A-Za-z_$][\w$]*)\s*=/gm, '$1var $2 =')
@@ -1888,16 +1911,27 @@ function readJsParts(directory, options = {}) {
 }
 
 
+// The VM and revision fixtures use the workspace source from the checkout
+// under test, even when Node could resolve another checkout's npm symlinks.
+function sharedSourcePath(specifier) {
+    const match = /^@neko\/(shared-contracts|shared-yui-guide)(?:\/(.*))?$/s.exec(specifier);
+    if (!match) return null;
+    const [, workspace, subpath = 'index.ts'] = match;
+    if (subpath.split(/[\\/]/).some(part => !part || part === '.' || part === '..')
+        || path.win32.isAbsolute(subpath)) {
+        throw new Error(`module import ${JSON.stringify(specifier)} escapes allowed root (frontend/${workspace})`);
+    }
+    return path.posix.join('frontend', workspace, subpath);
+}
+
+
 function resolveRelativeModuleFile(fromFile, specifier, repoRoot) {
     let basePath;
     let allowedRoot = repoRoot;
-    if (specifier === '@neko/shared-contracts') {
-        allowedRoot = path.join(repoRoot, 'frontend', 'shared-contracts');
-        basePath = path.join(allowedRoot, 'index.ts');
-    } else if (specifier.startsWith('@neko/shared-contracts/')) {
-        allowedRoot = path.join(repoRoot, 'frontend', 'shared-contracts');
-        const sub = specifier.slice('@neko/shared-contracts/'.length);
-        basePath = path.resolve(allowedRoot, sub);
+    const shared = sharedSourcePath(specifier);
+    if (shared) {
+        basePath = path.resolve(repoRoot, shared);
+        allowedRoot = path.join(repoRoot, ...shared.split('/').slice(0, 2));
         assertPathInsideDir(basePath, allowedRoot, `module import ${JSON.stringify(specifier)}`);
     } else if (specifier.startsWith('.')) {
         basePath = path.resolve(path.dirname(fromFile), specifier);
@@ -1983,6 +2017,11 @@ function runCjsModuleInVmContext(filePath, compiledCode, vmContext, options = {}
         if (cache.has(resolvedKey)) {
             return cache.get(resolvedKey).exports;
         }
+        if (path.extname(resolvedKey) === '.json') {
+            const data = JSON.parse(fs.readFileSync(resolvedKey, 'utf8'));
+            cache.set(resolvedKey, { exports: data });
+            return data;
+        }
         return executeFileInVmContext(resolved, vmContext, options, { forceCjsWrapper: true });
     };
 
@@ -2053,13 +2092,36 @@ function runMigratedPartInContext(legacyPath, context, options = {}) {
 }
 
 
+// Use the same module cache and the same WindowProxy as the VM under test.
+// The host context is private to the app-shell bundle in production.
+function chatHostContext(context, initial) {
+    const sandbox = vm.isContext(context) ? context : vm.createContext(context);
+    const host = runMigratedPartInContext('frontend/app-shell/src/chat-host/context.ts', sandbox);
+    return host.getChatHostContext(vm.runInContext('window', sandbox), initial);
+}
+
+function initChatHostInContext(context) {
+    const sandbox = vm.isContext(context) ? context : vm.createContext(context);
+    const hostModule = (name) => runMigratedPartInContext(
+        'frontend/app-shell/src/chat-host/' + name + '.ts', sandbox,
+    );
+    const parts = hostModule('index').initChatHostCoreDomain();
+    hostModule('surface').initChatHostSurfaceDomain();
+    hostModule('interactions').initChatHostFeaturesDomain();
+    hostModule('resize-drag-and-api').initResizeDragAndApi();
+    return parts;
+}
+
 module.exports = {
+    chatHostContext,
+    initChatHostInContext,
     domainSourcePaths,
     jsPartPaths,
     readJsParts,
     runJsPartsInNewContext,
     loadDomainSourcesManifest,
     resolveEsbuild,
+    sharedSourcePath,
     supportsNodeTypeScriptTransform,
     transpileTsSource,
     resolveMigratedPartPath,

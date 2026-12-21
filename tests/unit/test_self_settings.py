@@ -1312,6 +1312,76 @@ async def test_targeted_low_undo_with_user_requested_true_auto_reverts(isolated_
     assert (await ledger.get_change(c_focus["change_id"]))["status"] == "applied"
 
 
+@pytest.mark.asyncio
+async def test_role_settings_undo_retry_depends_on_config_write(isolated_env, monkeypatch):
+    """A retry may reselect the latest change only if the first attempt never wrote."""
+    from main_logic.role_runtime import actions, composition
+    from main_logic.role_runtime.execution import capture_tool_action, tool_action
+    from utils.config_manager.reserved_schema import set_reserved
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    mgr, prefs, ledger = isolated_env["mgr"], isolated_env["prefs"], isolated_env["ledger"]
+    profile = {}
+    set_reserved(profile, "character_uid", "a" * 32)
+    mgr.lanlan_basic_config = {"Lanlan": profile}
+    mgr.session = object()
+    outcomes = []
+    finish = actions.Ticket.finish
+
+    def record(ticket, outcome):
+        if ticket.capability == "self_settings.undo":
+            outcomes.append(outcome)
+        finish(ticket, outcome)
+
+    monkeypatch.setattr(actions.Ticket, "finish", record)
+
+    async def invoke(action, call_id):
+        _mock_extractor(monkeypatch, ExtractedIntent(
+            action=action, key="subtitleEnabled", value=True if action == "set" else None,
+            user_requested_this_change=True,
+        ))
+        ticket = capture_tool_action(mgr, SimpleNamespace(call_id=call_id), f"self_settings.{action}")
+        token = tool_action.set(ticket)
+        try:
+            return await service.execute_tool_call(
+                lanlan_name="Lanlan", lang="en", arguments={"action": action, "request": "subtitles"},
+                raw_user_text="subtitles", session_manager=isolated_env["sm"], return_result=True,
+            )
+        finally:
+            tool_action.reset(token)
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("synthetic ledger failure")
+
+    first = await invoke("set", "enable-1")
+    assert first["status"] == "applied"
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "begin_change", fail)
+        before = await invoke("undo", "undo-1")
+    assert before["status"] == "failed" and not before["acted"]
+    assert prefs.settings["subtitleEnabled"] is True
+    assert not await ledger.has_pending_reconciliation()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "finalize_change", fail)
+        after = await invoke("undo", "undo-1")
+    assert after["status"] == "failed" and not after["acted"]
+    assert prefs.settings["subtitleEnabled"] is False
+    pending, = await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert pending["reverts_change_id"] == first["change"]["change_id"]
+
+    later = await invoke("set", "enable-2")
+    assert later["status"] == "applied"
+    replay = await invoke("undo", "undo-1")
+    assert replay["status"] == "stale" and not replay["acted"]
+    assert prefs.settings["subtitleEnabled"] is True
+    assert (await ledger.get_change(later["change"]["change_id"]))["status"] == "applied"
+    assert (await invoke("undo", "undo-2"))["status"] == "rolled_back"
+    assert prefs.settings["subtitleEnabled"] is False
+    assert outcomes == ["failed", "unknown", "done"]
+
+
 # ---------------------------------------------------------------------------
 # 6. §4 Hard Invariants (cancellation shielding, lock order, settlement, CAS)
 # ---------------------------------------------------------------------------
@@ -7356,3 +7426,46 @@ async def test_persona_reload_expires_old_opening_if_end_session_fails(
         assert peer._reload_generation == 4 and not peer._reload_pending
     finally:
         await runtime.close_all([mgr, peer] if sm["Lanlan"] is mgr else [mgr, sm["Lanlan"], peer])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("key", "value"), [
+    ("user.profile", {"hobby": "music"}),
+    ("user.rename", "NewName"),
+    ("ui.language", "ja"),
+])
+async def test_role_settings_card_invalidated_during_ledger_begin(isolated_env, monkeypatch, key, value):
+    from main_logic.role_runtime import composition
+    from utils.config_manager.reserved_schema import set_reserved
+
+    env = isolated_env
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    mgr = env["mgr"]
+    profile = {}
+    set_reserved(profile, "character_uid", "a" * 32)
+    mgr.lanlan_basic_config = {"Lanlan": profile}
+    mgr.session = object()
+    original = copy.deepcopy(env["cm"].characters)
+    original_lang = env["prefs"].ui_language
+    _mock_extractor(monkeypatch, ExtractedIntent(action="set", key=key, value=value, user_requested_this_change=True))
+    result = await service.execute_tool_call(
+        lanlan_name="Lanlan", lang="en", arguments={"action": "set", "request": "change"},
+        raw_user_text="change", session_manager=env["sm"], return_result=True,
+    )
+    assert result["status"] == "card_sent"
+    ledger = env["ledger"]
+    begin = ledger.begin_change
+
+    async def switch_during_begin(**kwargs):
+        row = await begin(**kwargs)
+        mgr.session = object()
+        return row
+
+    monkeypatch.setattr(ledger, "begin_change", switch_during_begin)
+    answer = await cards.answer_card(result["card"].task_id, choice="once", session_manager=env["sm"])
+    assert answer["outcome"] == cards.STALE and not answer["success"]
+    assert env["cm"].characters == original and env["prefs"].ui_language == original_lang
+    assert not mgr.callbacks
+    assert not await ledger.list_changes()
+    assert not await ledger.has_pending_reconciliation()

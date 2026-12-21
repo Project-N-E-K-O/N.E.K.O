@@ -42,10 +42,7 @@ from nekopower.host.ledger import (
     extract_capability_target,
 )
 from nekopower.host.reports import CHANNEL_TASK_AGENT
-from nekopower.host.runtimes import (
-    RUNTIME_BUILTIN,
-    RUNTIME_DSH,
-)
+from nekopower.host.runtimes import RUNTIME_BUILTIN
 from .lifecycle import (
     ActiveSetFence,
     RefCountFence,
@@ -251,7 +248,7 @@ class RuntimeEventsMixin:
             # Process-level messages, and events of sessions already released.
             return
         if kind in ("text", "tool_start", "usage", "ended", "error") and not (
-            kind == "error" and event.get("command") == "start" and session.dsh_refused
+            kind == "error" and event.get("command") == "start" and session.refused_runtime
         ):
             session.first_output.set()
         refused: list[int] = []
@@ -373,7 +370,10 @@ class RuntimeEventsMixin:
         # A dsh device-view acknowledgement comes from a model step for this
         # commission. It can precede usage on a long opening prompt. Idle
         # maintenance and a built-in snapshot catch-up do not acknowledge input.
-        working = _shows_run_at_work(event) or (kind == "compacted" and session.runtime_name == RUNTIME_DSH and session.sent > 0)
+        working = _shows_run_at_work(event) or (
+            kind == "compacted" and session.sent > 0
+            and self._runtimes.capabilities(session.runtime_name).compaction_is_activity
+        )
         if kind != "ended" and working:
             # A run is under way, also one the session began by itself (a
             # background job of its own finished).
@@ -1572,16 +1572,16 @@ class RuntimeEventsMixin:
         if command == "start":
             # The runtime reports a start it could not make here, not by
             # raising from ``start``.
-            if session.dsh_refused:
+            if session.refused_runtime:
                 # dsh's word on the session it did not open. The built-in
                 # runtime has the commission by now (``_start``); dsh is
                 # left alone for a while, and why is on the record.
-                session.dsh_refused = False
-                self._runtimes.dsh_refused(message)
+                refused, session.refused_runtime = session.refused_runtime, None
+                self._runtimes.refused(message)
                 await self._ledger.append_event(
                     commission_id,
                     "runtime_fallback",
-                    {"wanted": RUNTIME_DSH, "runtime": RUNTIME_BUILTIN, "reason": message},
+                    {"wanted": refused, "runtime": RUNTIME_BUILTIN, "reason": message},
                 )
                 return
             await self._fail(

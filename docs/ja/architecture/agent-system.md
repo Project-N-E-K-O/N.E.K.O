@@ -11,11 +11,11 @@
 ```text
 Main Server                                   Agent Server (:48915)
 ┌───────────────────────────┐                 ┌──────────────────────────────────┐
-│ LLMSessionManager         │  HTTP           │ NekoPower host (nekopower/host/)  │
+│ LLMSessionManager         │  ASGI / HTTP    │ NekoPower host (nekopower/host/)  │
 │  tools: dispatch_task     │ ──────────────> │  ├─ task brain                   │
 │         query_tasks       │ <── receipt ─── │  │   ledger · decision model     │
 │ cross_server.py           │                 │  ├─ task agent manager           │
-│ MainServerAgentBridge     │  ZeroMQ         │  ├─ capability gateway           │
+│ MainServerAgentBridge     │  local / ZMQ    │  ├─ capability gateway           │
 │ pending_agent_callbacks   │ ─ turn check ─> │  └─ permissions                  │
 │                           │ <── reports ─── │ embedded plugin service (:48916) │
 └───────────────────────────┘                 └──────────────────────────────────┘
@@ -186,7 +186,7 @@ task agent のツール一覧に載るゲートウェイのツールは、どの
 
 ## 会話への報告
 
-報告はすべて、まず台帳の outbox に書き、その後 ZeroMQ で Main Server へ送ります。送信に失敗すると 1 秒後に再試行し、以後は間隔を倍にして最長 5 分まで延ばします。前のプロセスが送れなかった報告は、ホストが次に使われたときに送ります。
+報告はすべて、まず台帳の outbox に書き、その後 イベントブリッジを通して Main Server へ送ります。送信に失敗すると 1 秒後に再試行し、以後は間隔を倍にして最長 5 分まで延ばします。前のプロセスが送れなかった報告は、ホストが次に使われたときに送ります。
 
 | outbox の種類 | 意味 | 送信時のイベント |
 |---|---|---|
@@ -211,14 +211,19 @@ Main Server は報告を該当する `LLMSessionManager` のキューに入れ�
 |---|---|
 | 用件はない、または意図して断った | 何もしない |
 | 「できない」と言ったが、ローカル照合では手段が見つかる | キャラクターに知らせ、本人が訂正する |
-| 引き受けたのに dispatch していない | 代わりに dispatch し、本人に知らせる |
+| 引き受けたのに dispatch していない | 代わりに dispatch し、引き受けたその返答に記録する（下記） |
 | 「終わった」と言ったが、本人の依頼で一致するものに `done` がない | キャラクターに知らせ、本人が訂正する。内容は、まだ進行中（一致する依頼が `queued`、`working`、`waiting_user`）、終わらなかった（`failed`、`blocked`、`cancelled` で終了）、または記録がない、のいずれか。照合するのは最上位の依頼だけで、タスクエージェントが出した子の依頼は見ない。`done`、`failed`、`cancelled` は直近 24 時間に更新されたものだけを見るが、`blocked` は経過時間にかかわらず「終わらなかった」に数える。直前に `query_tasks` で調べ、その結果に `done` の依頼が含まれていた場合は、次のターンで本人に問いかける形になる |
 
 チェック自体に実行の権限はありません。依頼が登録されるのは、キャラクターが dispatch したとき、または口頭で引き受けたときだけです。
 
+テキストセッション（入力、または独立 ASR による文字起こし）では、「引き受けたのに動かない」が積み重ならないように、さらに二つの仕組みがあります。どちらもモデルに送るリクエストの中だけのもので、保存される履歴は変わりません。
+
+- **タスクの注意書き。** ユーザーのメッセージの後に短い通知（`TURN_CONTEXT_TASK_NOTE`、`main_logic/turn_context.py::with_task_note` が付加）を添え、同じターンでの呼び出しを求めます。そのターンのリクエストにだけ付きます。セッション内でキャラクター自身が `dispatch_task` を呼んだ後は付かなくなります。再び付くのは、会話の中でいちばん新しいタスクが、代わりに dispatch されて記録されたものである間だけです。記録された位置より後にキャラクター自身の呼び出しがあれば、付きません。キャラクターが自分から始めたターンには付きません。
+- **記録。** 「代わりに dispatch した」という通知は `filed_task`（そのターンのキー `utils/turn_check.py::user_turn_key`、タスク、受領の返答）を運びます。実行中のセッションにそのターンが残っていれば、引き受けた返答は以後、その呼び出しと受領の返答を添えて送られ（`record_filed_task`）、待機中の通知はそのセッションが次のターンを受け取るときに取り下げられます。それまでにセッションが入れ替わっていれば、通常どおり通知します。ターンを確実に特定できない場合（セッションの入れ替え、履歴の消去、途中で遮られた返答、リアルタイム音声セッション）は記録せず、従来どおり次のターンで通知します。断られた dispatch や重複した dispatch は記録しません。
+
 ## トランスポート
 
-制御と照会は HTTP（`127.0.0.1:48915`）で行い、組み込みのプラグインサービスは `127.0.0.1:48916` で待ち受けます。イベントは同期 ZeroMQ socket とバックグラウンドの受信スレッドで扱うため、Windows Proactor イベントループでも動作します。
+[単一プロセス](/ja/architecture/three-servers)では通常、内部リクエストは ASGI に直接渡し、イベントは共有ループ上で配信します。複数プロセスでは制御と照会に HTTP（`127.0.0.1:48915`）、イベントには下表の ZeroMQ ソケットを使います。同期受信はバックグラウンドスレッドで行い、Windows Proactor イベントループでも動作します。組み込みのプラグインサービスは引き続き `127.0.0.1:48916` で HTTP を受け付けます。
 
 | 既定アドレス | パターン | 方向 | 用途 |
 |---|---|---|---|
@@ -256,7 +261,7 @@ Manager と Agent Server は構築時にすべてオフです。ただし最初�
 |---|---|
 | タスクツールとハンドラー | `main_logic/core/tool_calling.py`、`config/prompts/prompts_task_tools.py` |
 | ターン終了時のターン後チェックの送信 | `main_logic/cross_server.py` |
-| ZeroMQ ブリッジと ACK/再試行 | `main_logic/agent_event_bus.py` |
+| イベント ブリッジと ACK/再試行 | `main_logic/agent_event_bus.py` |
 | dispatch、query、ターン後チェック | `nekopower/host/task_brain.py` |
 | プラグインの選択と判断モデル | `nekopower/host/selection.py`、`decision.py` |
 | 台帳、outbox、報告、成長 | `nekopower/host/ledger/`、`outbox.py`、`reports.py`、`growth.py` |

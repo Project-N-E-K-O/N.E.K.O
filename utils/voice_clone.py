@@ -36,7 +36,7 @@ import binascii
 import logging
 from typing import Optional
 
-import httpx
+import httpx2 as httpx
 
 from utils.dashscope_region import DASHSCOPE_DEFAULT_HTTP_API_URL, dashscope_http_url_from_base
 from utils.tts.providers.minimax import (

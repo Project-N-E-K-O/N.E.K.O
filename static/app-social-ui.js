@@ -7,7 +7,7 @@
  * - NOTIFY_UNREAD           → 未读通知数（普通消息）
  * - LIKE_DAILY_CLAIMABLE    → 每日点赞可领（粘性：打开社区/已读不消，领取后才消）
  * - 红点显示 = max(未读, 可领?1:0)；挂在圆形 social 按钮上（非 wrapper，避免错位）
- * - NOTIFY_INCOMING         → 简短 toast 提示（"📩 新消息"）
+ * - NOTIFY_INCOMING         → 简短 toast 提示（"新消息"，只出字）
  * - QUOTA_CHANGED           → 不直接画 UI（snapshot 数据留给后续 quota panel 用）
  * - FORGE_CREDIT_CHANGED    → 转发给 forge-drop-overlay 的蓝色券数角标
  * - CONN_STATE              → 不画 UI（log 一行调试）
@@ -155,10 +155,11 @@
     if (notif.kind === 'presence_changed' || notif.kind === 'notification_list_changed') return;
     const title = notif.title || (notif.kind === 'reward' ? '获得奖励' : '新消息');
     try {
+      // 提示只是一行字（toast 接口收字符串），不再在字前拼 📩 表情：图标统一走登记表，这里放不进图标
       if (typeof window.electronToast === 'function') {
-        window.electronToast('📩 ' + title);
+        window.electronToast(title);
       } else if (typeof window.showToast === 'function') {
-        window.showToast('📩 ' + title);
+        window.showToast(title);
       }
     } catch (_) { /* silent */ }
   });

@@ -32,16 +32,16 @@
     "99": "Tormenta con fuerte granizo"
   },
   "advice": {
-    "cold": "🧥 Mucho frío: use un abrigo grueso o una chaqueta de plumas",
-    "cool": "🧣 Un poco de frío: trae una chaqueta",
-    "mild": "👕 Cómodo: una capa ligera o mangas largas serán suficientes",
-    "hot": "☀️ Caliente: ve con pantalones cortos y una camiseta.",
-    "rain": "🌂 Se espera lluvia: traiga un paraguas",
-    "snow": "❄️ Se espera nieve: esté atento a las carreteras resbaladizas y manténgase abrigado",
-    "uv_extreme": "🧴 UV extremo: el protector solar es imprescindible",
-    "uv_high": "🕶️ UV alto: se recomienda protector solar",
-    "wind_strong": "💨 Vientos fuertes: tenga cuidado al aire libre",
-    "rain_forecast": "📅 Se espera lluvia: {dates}",
+    "cold": "Mucho frío: use un abrigo grueso o una chaqueta de plumas",
+    "cool": "Un poco de frío: trae una chaqueta",
+    "mild": "Cómodo: una capa ligera o mangas largas serán suficientes",
+    "hot": "Caliente: ve con pantalones cortos y una camiseta.",
+    "rain": "Se espera lluvia: traiga un paraguas",
+    "snow": "Se espera nieve: esté atento a las carreteras resbaladizas y manténgase abrigado",
+    "uv_extreme": "UV extremo: el protector solar es imprescindible",
+    "uv_high": "UV alto: se recomienda protector solar",
+    "wind_strong": "Vientos fuertes: tenga cuidado al aire libre",
+    "rain_forecast": "Se espera lluvia: {dates}",
     "bring_umbrella": "Lleve un paraguas",
     "bring_sunscreen": "Use protector solar"
   },
@@ -80,8 +80,8 @@
     "recommended": "Recomendado",
     "no_destination": "Por favor especifica un destino",
     "invalid_mode": "Modo de viaje no válido '{mode}'. Permitido: {valid}",
-    "mode_transit": "🚇 Transporte público", "mode_walking": "🚶 A pie", "mode_bicycling": "🚲 Bicicleta", "mode_driving": "🚗 Coche",
-    "near_walk": "🚶 Está muy cerca; se recomienda ir a pie", "rain_transit": "🚇 Se espera lluvia; usa transporte público", "good_bike": "🚲 La distancia y el tiempo son adecuados para ir en bicicleta", "transit_advice": "🚇 Se recomienda el transporte público", "step_take": "Toma {line}", "step_walk": "Camina {distance}", "route_unavailable": "No se puede obtener una ruta ahora. Inténtalo de nuevo en breve."
+    "mode_transit": "Transporte público", "mode_walking": "A pie", "mode_bicycling": "Bicicleta", "mode_driving": "Coche",
+    "near_walk": "Está muy cerca; se recomienda ir a pie", "rain_transit": "Se espera lluvia; usa transporte público", "good_bike": "La distancia y el tiempo son adecuados para ir en bicicleta", "transit_advice": "Se recomienda el transporte público", "step_take": "Toma {line}", "step_walk": "Camina {distance}", "route_unavailable": "No se puede obtener una ruta ahora. Inténtalo de nuevo en breve."
   },
   "nearby": {
     "no_query": "Introduzca una palabra clave de búsqueda (por ejemplo, restaurante, cafetería, parque)",
@@ -93,7 +93,7 @@
     "group_summary": "- {location}: {detail}",
     "ambiguity_suggestion": "Los resultados están agrupados por ubicación posible; añada ciudad, región o país para mejorar la precisión.",
     "summary": "Encontrado {count} '{query}' cerca de {location}: {top}",
-    "rain_tip": "🌂 Está lloviendo: considere opciones interiores",
+    "rain_tip": "Está lloviendo: considere opciones interiores",
     "provider_unavailable": "El servicio de mapas no está disponible temporalmente o agotó el tiempo de espera. Inténtelo de nuevo en breve."
   },
   "tz_city": {
@@ -128,8 +128,8 @@
     "random_fail": "No se pudo obtener una receta aleatoria, inténtelo de nuevo más tarde",
     "provider_unavailable": "El servicio de recetas no está disponible temporalmente.",
     "found": "Se encontraron {count} recetas: {names}",
-    "random_summary": "🎲 Sugerencia aleatoria: {recipe}",
-    "entry_search_name": "Buscar recetas", "entry_search_description": "Busca el plato o ingrediente solicitado sin sustituir el plato por un ingrediente genérico.", "entry_random_name": "Receta aleatoria", "entry_random_description": "Recomienda una receta aleatoria.", "ingredients": "Ingredientes", "instructions": "Instrucciones", "today_try": "🎲 Prueba hoy: {recipe}", "action_food": "food_recommend cuisine={query} — find similar restaurants nearby", "action_market": "search_nearby request=nearby supermarket for ingredients place_intent=shopping preference_hints=[supermarket] — find a supermarket"
+    "random_summary": "Sugerencia aleatoria: {recipe}",
+    "entry_search_name": "Buscar recetas", "entry_search_description": "Busca el plato o ingrediente solicitado sin sustituir el plato por un ingrediente genérico.", "entry_random_name": "Receta aleatoria", "entry_random_description": "Recomienda una receta aleatoria.", "ingredients": "Ingredientes", "instructions": "Instrucciones", "today_try": "Prueba hoy: {recipe}", "action_food": "food_recommend cuisine={query} — find similar restaurants nearby", "action_market": "search_nearby request=nearby supermarket for ingredients place_intent=shopping preference_hints=[supermarket] — find a supermarket"
   },
   "air_quality": {
     "fetch_failed": "No se pudieron obtener datos sobre la calidad del aire para {city}",
@@ -144,7 +144,7 @@
   },
   "locations": {"label_required": "La etiqueta de ubicación es obligatoria", "city_required": "La ciudad es obligatoria", "confirm_add": "¿Confirmar la adición de {label} ({city})?", "confirm_remove": "¿Confirmar la eliminación de {label}?", "confirm_default": "¿Establecer {label} como ubicación predeterminada?", "confirm": "Confirmar", "cancel": "Cancelar", "duplicate": "La etiqueta ya existe: {label}", "not_found": "Ubicación no encontrada: {label}", "save_failed": "Error al guardar. Compruebe el almacenamiento del plugin.", "load_failed": "Error al leer las ubicaciones guardadas. Los datos existentes no se modificaron.", "removed": "Ubicación eliminada: {label}", "default_set": "Ubicación predeterminada: {label}"},
   "unit": {"unsupported": "Unidad no compatible: {unit}", "invalid_value": "Valor no válido", "same": "{value} {source} = {value} {target} (misma unidad)", "unsupported_pair": "Conversión no compatible: {source} → {target}"},
-  "date": {"target_required": "Especifica una fecha objetivo", "invalid": "No se pudo interpretar la fecha {value}", "future": "Faltan {days} días para {event} ({date})", "today": "🎉 ¡{event} es hoy!", "past": "{event} fue hace {days} días ({date})", "weeks": "Unas {weeks} semanas | {weekday}", "invalid_start": "No se pudo interpretar la fecha inicial {value}", "invalid_end": "No se pudo interpretar la fecha final {value}", "between": "{start} → {end}: {days} días", "years": "{value} años", "months": "{value} meses", "days": "{value} días", "holiday_alternatives": "{event} (se supone {country}; alternativas: {alternatives})", "weekdays": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]},
+  "date": {"target_required": "Especifica una fecha objetivo", "invalid": "No se pudo interpretar la fecha {value}", "future": "Faltan {days} días para {event} ({date})", "today": "¡{event} es hoy!", "past": "{event} fue hace {days} días ({date})", "weeks": "Unas {weeks} semanas | {weekday}", "invalid_start": "No se pudo interpretar la fecha inicial {value}", "invalid_end": "No se pudo interpretar la fecha final {value}", "between": "{start} → {end}: {days} días", "years": "{value} años", "months": "{value} meses", "days": "{value} días", "holiday_alternatives": "{event} (se supone {country}; alternativas: {alternatives})", "weekdays": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]},
   "panel.title": "LifeKit",
   "panel.subtitle": "Administre la configuración base y las ubicaciones guardadas mientras mantiene disponibles el clima, la ruta, la búsqueda cercana y otras herramientas.",
   "panel.config.title": "Configuración",
@@ -318,5 +318,5 @@
   "entries.daysBetween.description": "Calcula el número de días entre dos fechas.",
   "entries.unitConvert.name": "Convertir unidades",
   "entries.unitConvert.description": "Convierte unidades habituales de longitud, peso, temperatura, volumen, área y velocidad.",
-  "runtime": {"weather_details": "Sensación {feels}°C | humedad {humidity}% | viento {wind} km/h", "hourly_title": "Previsión por horas", "more_hours": "horas", "currency_rate_suffix": " (tipo {rate}, {date})", "currency_rate_card": "Tipo: 1 {from_currency} = {rate} {to_currency} ({date})", "food_title": "Recomendaciones de {query}", "food_scene": "🎯 Ocasión: {scene}", "food_rain": "🌧️ En un día lluvioso apetece comida caliente", "food_hot": "🌡️ Hace {temp}°C; prueba algo fresco", "food_cold": "🌡️ Hace {temp}°C; prueba algo caliente", "travel_title": "Consejos para salir"}
+  "runtime": {"weather_details": "Sensación {feels}°C | humedad {humidity}% | viento {wind} km/h", "hourly_title": "Previsión por horas", "rain_chance": "Precipitación {percent}%", "more_hours": "horas", "currency_rate_suffix": " (tipo {rate}, {date})", "currency_rate_card": "Tipo: 1 {from_currency} = {rate} {to_currency} ({date})", "food_title": "Recomendaciones de {query}", "food_scene": "Ocasión: {scene}", "food_rain": "En un día lluvioso apetece comida caliente", "food_hot": "Hace {temp}°C; prueba algo fresco", "food_cold": "Hace {temp}°C; prueba algo caliente", "travel_title": "Consejos para salir"}
 }

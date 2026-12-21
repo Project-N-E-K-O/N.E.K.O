@@ -2591,12 +2591,6 @@ export function initSurfaceFloatingControls(rt: UiRuntime): void {
                     const buttonData = window.live2dManager._floatingButtons[buttonId];
                     if (buttonData && buttonData.button) {
                         buttonData.button.dataset.active = 'false';
-                        if (buttonData.imgOff) {
-                            buttonData.imgOff.style.opacity = '0.75';
-                        }
-                        if (buttonData.imgOn) {
-                            buttonData.imgOn.style.opacity = '0';
-                        }
                     }
                 });
                 // 隐藏静音按钮（语音功能未开启时不显示）
@@ -2611,12 +2605,6 @@ export function initSurfaceFloatingControls(rt: UiRuntime): void {
                     const buttonData = window.vrmManager._floatingButtons[buttonId];
                     if (buttonData && buttonData.button) {
                         buttonData.button.dataset.active = 'false';
-                        if (buttonData.imgOff) {
-                            buttonData.imgOff.style.opacity = '0.75';
-                        }
-                        if (buttonData.imgOn) {
-                            buttonData.imgOn.style.opacity = '0';
-                        }
                     }
                 });
                 // 隐藏静音按钮（语音功能未开启时不显示）
@@ -2631,12 +2619,6 @@ export function initSurfaceFloatingControls(rt: UiRuntime): void {
                     const buttonData = window.mmdManager._floatingButtons[buttonId];
                     if (buttonData && buttonData.button) {
                         buttonData.button.dataset.active = 'false';
-                        if (buttonData.imgOff) {
-                            buttonData.imgOff.style.opacity = '0.75';
-                        }
-                        if (buttonData.imgOn) {
-                            buttonData.imgOn.style.opacity = '0';
-                        }
                     }
                 });
                 // 隐藏静音按钮（语音功能未开启时不显示）

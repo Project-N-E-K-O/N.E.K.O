@@ -2,6 +2,8 @@ import re
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import read_path_or_parts
+
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
@@ -21,7 +23,7 @@ def test_asr_authority_is_per_key_not_granted_by_unrelated_setting_change():
     # backend's persisted true. Authority for that one key must therefore be
     # tracked separately and granted only by explicit ASR edits/cross-window
     # choices or an authoritative server snapshot.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     user_gate = _block_after(settings_source, "if (userInitiated) {")
     assert "S.settingsHydrated = true;" in user_gate
@@ -46,7 +48,7 @@ def test_asr_authority_is_per_key_not_granted_by_unrelated_setting_change():
     # (2) A full snapshot from a successful partial POST or 412 grants the same
     # server authority when the boot GET was unavailable.
     snapshot_merge = _block_after(
-        settings_source, "function _mergeConversationSettingsSnapshot(data, preservedKeys) {"
+        settings_source, "function _mergeConversationSettingsSnapshot(data: ServerSnapshot, preservedKeys: ReadonlySet<string>) {"
     )
     assert "S.independentAsrAuthoritative = true;" in snapshot_merge
 
@@ -67,7 +69,7 @@ def test_shared_write_metadata_carries_per_key_asr_authority():
     # pre-merge boot ASR default as trustworthy, and a window that HAD merged
     # the server value would adopt it, mis-stamp its next handshake and POST the
     # wrong value back. The receiver needs the per-key fact instead.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     write_fn = settings_source.split("function _writeSharedSettings(", 1)[1].split(
         "\n    }", 1
@@ -98,11 +100,11 @@ def test_cross_window_adopted_values_roll_the_dirty_baseline():
     # changedKeys as an explicit toggle other windows trust, and the pending
     # settings GET skips it as user-owned. That launders an adopted value into
     # user intent with no clock race at all.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "function _handleIncomingSharedSettingsEvent(event) {", 1
+        "function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {", 1
     )[1].split(
         "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
     )[0]
@@ -127,11 +129,11 @@ def test_equal_write_ids_are_broken_by_explicit_asr_intent():
     # is a genuine, explicitly-marked toggle, not an incidental copy. Concurrent
     # writes have no clock order, so the tie is broken on intent instead, which
     # makes both delivery orders converge on the user's choice.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "function _handleIncomingSharedSettingsEvent(event) {", 1
+        "function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {", 1
     )[1].split(
         "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
     )[0]
@@ -152,7 +154,7 @@ def test_write_id_doc_does_not_claim_global_uniqueness():
     # same-millisecond minting across windows. It does not -- that is this
     # finding. A future reader must not be told otherwise by the comment they
     # hit first.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
     id_fn = settings_source.split("function _nextSharedWriteId() {", 1)[1].split(
         "\n    }", 1
     )[0]
@@ -167,7 +169,7 @@ def test_asr_decision_tuple_survives_unrelated_saves():
     # changedKeys -- and used to stamp it with that save's fresh writeId. A then
     # outranks a genuinely newer toggle from B, and the two windows swap. Unlike
     # the same-millisecond tie this follows up, it needs no race at all.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # The write carries the id of the decision that produced the value...
     signature = re.search(
@@ -176,7 +178,8 @@ def test_asr_decision_tuple_survives_unrelated_saves():
     )
     assert signature is not None, "_writeSharedSettings signature is missing"
     parameter_names = {
-        parameter.strip() for parameter in signature.group("params").split(",")
+        parameter.partition(":")[0].strip().removesuffix("?")
+        for parameter in signature.group("params").split(",")
     }
     assert {
         "snapshot",
@@ -189,7 +192,7 @@ def test_asr_decision_tuple_survives_unrelated_saves():
     assert "_lastAsrDecision.value === snapshot.independentAsrEnabled" in write_fn
 
     # ...the reader parses it defensively, falling back to today's behaviour...
-    read_fn = _block_after(settings_source, "function _readSharedWriteMeta(settings) {")
+    read_fn = _block_after(settings_source, "function _readSharedWriteMeta(settings: Snapshot | null): ParsedMeta | null {")
     assert "asrDecision:" in read_fn
     assert "_isValidAsrWriteId(" in read_fn
     assert "meta.asrDecision.writeId," in read_fn

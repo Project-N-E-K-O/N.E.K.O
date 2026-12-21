@@ -1,5 +1,7 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
+const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,37 +12,33 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const APP_MUSIC_DISPATCH_PATH = path.join(ROOT, 'static', 'app', 'app-music-dispatch.js');
 const APP_BUTTONS_PATH = path.join(ROOT, 'static', 'app', 'app-buttons.js');
 const APP_CHARACTER_PATH = path.join(ROOT, 'static', 'app', 'app-character.js');
-const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
-const REACT_HOST_GEOMETRY_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'geometry-and-messages.js');
-const REACT_HOST_ACTIONS_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'message-bundle-actions-and-prompts.js');
+const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
 
-const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
-const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
-const APP_CHARACTER_SOURCE = fs.readFileSync(APP_CHARACTER_PATH, 'utf8');
-const APP_WEBSOCKET_SOURCE = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
-const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
-const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
-const REACT_HOST_GEOMETRY_SOURCE = fs.readFileSync(REACT_HOST_GEOMETRY_PATH, 'utf8');
-const REACT_HOST_ACTIONS_SOURCE = fs.readFileSync(REACT_HOST_ACTIONS_PATH, 'utf8');
+const APP_MUSIC_DISPATCH_SOURCE = flatDomainScript(APP_MUSIC_DISPATCH_PATH);
+const APP_BUTTONS_SOURCE = flatDomainScript(APP_BUTTONS_PATH, { preserveSource: true });
+const APP_CHARACTER_SOURCE = flatDomainScript(APP_CHARACTER_PATH, { preserveSource: true });
+const APP_WEBSOCKET_SOURCE = readWebSocketSource();
+const TEXT_UTILS_SOURCE = flatDomainScript(TEXT_UTILS_PATH);
+const ADAPTER_SOURCE = flatDomainScript(ADAPTER_PATH);
 
 const ALL_16_STREAMING_GLOBALS = [
-    '_realisticGeminiQueue',
-    '_realisticGeminiVersion',
+    '_assistantReplyQueue',
+    '_assistantReplyVersion',
     '_realisticProcessingOwner',
     '_isProcessingRealisticQueue',
-    '_realisticGeminiBuffer',
-    '_geminiTurnFullText',
-    '_geminiTurnEndSealed',
-    'currentGeminiMessage',
-    'currentTurnGeminiBubbles',
-    'currentTurnGeminiAttachments',
+    '_assistantReplyBuffer',
+    '_assistantTurnFullText',
+    '_assistantTurnEndSealed',
+    'currentAssistantMessage',
+    'currentTurnAssistantBubbles',
+    'currentTurnAssistantAttachments',
     '_pendingMusicCommand',
     '_turnIsStructured',
-    '_structuredGeminiStreaming',
-    '_geminiTurnSpokenText',
-    '_geminiTurnSpokenSplit',
+    '_structuredAssistantStreaming',
+    '_assistantTurnSpokenText',
+    '_assistantTurnSpokenSplit',
     '_nekoAssistantTurnId',
 ];
 
@@ -224,8 +222,8 @@ test('all 16 external streaming globals install bidirectional Object.definePrope
     const preQueue = [{ text: 'seeded', turnId: 'pre-turn' }];
     const h = createPipelineHarness({
         preloadedWindow: {
-            _realisticGeminiQueue: preQueue,
-            _realisticGeminiVersion: 5,
+            _assistantReplyQueue: preQueue,
+            _assistantReplyVersion: 5,
             _nekoAssistantTurnId: 'pre-turn',
             _turnIsStructured: true,
         },
@@ -243,8 +241,8 @@ test('all 16 external streaming globals install bidirectional Object.definePrope
     }
 
     // Pre-load values were seeded, not clobbered
-    assert.equal(h.window._realisticGeminiQueue, preQueue, 'pre-loaded queue array reference preserved');
-    assert.equal(h.window._realisticGeminiVersion, 5);
+    assert.equal(h.window._assistantReplyQueue, preQueue, 'pre-loaded queue array reference preserved');
+    assert.equal(h.window._assistantReplyVersion, 5);
     assert.equal(h.window._nekoAssistantTurnId, 'pre-turn');
     assert.equal(h.window._turnIsStructured, true);
     assert.equal(pipeline.getSnapshot().version, 5);
@@ -255,21 +253,21 @@ test('all 16 external streaming globals install bidirectional Object.definePrope
     // Bidirectional writes through window.* reflect in getSnapshot()
     const fakeBubble = { dataset: { reactChatMessageId: 'msg-b1' } };
     const fakeAttachment = { id: 'att-1' };
-    h.window._realisticGeminiQueue = [{ text: 'q1', turnId: 't-bidi' }];
-    h.window._realisticGeminiVersion = 9;
+    h.window._assistantReplyQueue = [{ text: 'q1', turnId: 't-bidi' }];
+    h.window._assistantReplyVersion = 9;
     h.window._realisticProcessingOwner = 'owner-9';
     h.window._isProcessingRealisticQueue = true;
-    h.window._realisticGeminiBuffer = 'buf-tail';
-    h.window._geminiTurnFullText = 'full-text';
-    h.window._geminiTurnEndSealed = true;
-    h.window.currentGeminiMessage = fakeBubble;
-    h.window.currentTurnGeminiBubbles = [fakeBubble];
-    h.window.currentTurnGeminiAttachments = [fakeAttachment];
+    h.window._assistantReplyBuffer = 'buf-tail';
+    h.window._assistantTurnFullText = 'full-text';
+    h.window._assistantTurnEndSealed = true;
+    h.window.currentAssistantMessage = fakeBubble;
+    h.window.currentTurnAssistantBubbles = [fakeBubble];
+    h.window.currentTurnAssistantAttachments = [fakeAttachment];
     h.window._pendingMusicCommand = '[play_music:part';
     h.window._turnIsStructured = true;
-    h.window._structuredGeminiStreaming = true;
-    h.window._geminiTurnSpokenText = 'spoken-summary';
-    h.window._geminiTurnSpokenSplit = true;
+    h.window._structuredAssistantStreaming = true;
+    h.window._assistantTurnSpokenText = 'spoken-summary';
+    h.window._assistantTurnSpokenSplit = true;
     h.window._nekoAssistantTurnId = 't-bidi';
 
     const snap = pipeline.getSnapshot();
@@ -293,21 +291,21 @@ test('all 16 external streaming globals install bidirectional Object.definePrope
 
     // Pipeline reset atomically clears all 16 globals and increments version
     pipeline.reset('manual');
-    assert.equal(h.window._realisticGeminiVersion, 10);
-    assert.equal(h.window._realisticGeminiQueue.length, 0);
+    assert.equal(h.window._assistantReplyVersion, 10);
+    assert.equal(h.window._assistantReplyQueue.length, 0);
     assert.equal(h.window._realisticProcessingOwner, null);
     assert.equal(h.window._isProcessingRealisticQueue, false);
-    assert.equal(h.window._realisticGeminiBuffer, '');
-    assert.equal(h.window._geminiTurnFullText, '');
-    assert.equal(h.window._geminiTurnEndSealed, false);
-    assert.equal(h.window.currentGeminiMessage, null);
-    assert.equal(h.window.currentTurnGeminiBubbles.length, 0);
-    assert.equal(h.window.currentTurnGeminiAttachments.length, 0);
+    assert.equal(h.window._assistantReplyBuffer, '');
+    assert.equal(h.window._assistantTurnFullText, '');
+    assert.equal(h.window._assistantTurnEndSealed, false);
+    assert.equal(h.window.currentAssistantMessage, null);
+    assert.equal(h.window.currentTurnAssistantBubbles.length, 0);
+    assert.equal(h.window.currentTurnAssistantAttachments.length, 0);
     assert.equal(h.window._pendingMusicCommand, '');
     assert.equal(h.window._turnIsStructured, false);
-    assert.equal(h.window._structuredGeminiStreaming, false);
-    assert.equal(h.window._geminiTurnSpokenText, '');
-    assert.equal(h.window._geminiTurnSpokenSplit, false);
+    assert.equal(h.window._structuredAssistantStreaming, false);
+    assert.equal(h.window._assistantTurnSpokenText, '');
+    assert.equal(h.window._assistantTurnSpokenSplit, false);
     assert.equal(h.window._nekoAssistantTurnId, null);
     assert.equal(pipeline.isInFlight(), false);
     assert.equal(pipeline.getSnapshot().phase, 'idle');
@@ -319,46 +317,46 @@ test('array global shims return live internal array references so in-place .push
     pipeline.beginTurn({ turnId: 'turn-live-array' });
 
     // Strict reference identity (not a .slice() copy)
-    assert.strictEqual(h.window._realisticGeminiQueue, h.window._realisticGeminiQueue);
-    assert.strictEqual(h.window.currentTurnGeminiBubbles, h.window.currentTurnGeminiBubbles);
-    assert.strictEqual(h.window.currentTurnGeminiAttachments, h.window.currentTurnGeminiAttachments);
+    assert.strictEqual(h.window._assistantReplyQueue, h.window._assistantReplyQueue);
+    assert.strictEqual(h.window.currentTurnAssistantBubbles, h.window.currentTurnAssistantBubbles);
+    assert.strictEqual(h.window.currentTurnAssistantAttachments, h.window.currentTurnAssistantAttachments);
 
     // Simulate app-websocket.js:1984 in-place push + processRealisticQueue
-    h.window._realisticGeminiQueue.push({
+    h.window._assistantReplyQueue.push({
         text: 'Buffered final sentence.',
         turnId: 'turn-live-array',
     });
     assert.equal(pipeline.getSnapshot().queueLength, 1);
 
-    await h.window.processRealisticQueue(h.window._realisticGeminiVersion);
+    await h.window.processRealisticQueue(h.window._assistantReplyVersion);
     assert.equal(h.messages.length, 1, 'in-place .push() sentence must be delivered, not swallowed');
     assert.equal(h.messages[0].blocks[0].text, 'Buffered final sentence.');
     assert.equal(h.messages[0].turnId, 'turn-live-array');
 
     // Simulate app-proactive.js:2269 in-place attachment push
     const imgBubble = { id: 'proactive-img-1' };
-    h.window.currentTurnGeminiAttachments.push(imgBubble);
+    h.window.currentTurnAssistantAttachments.push(imgBubble);
     assert.equal(pipeline.getSnapshot().turnAttachments.length, 1);
-    assert.equal(h.window.currentTurnGeminiAttachments[0], imgBubble);
+    assert.equal(h.window.currentTurnAssistantAttachments[0], imgBubble);
 
     // Simulate app-character.js snapshot & rollback
     const saved = {
-        currentGeminiMessage: h.window.currentGeminiMessage,
-        _geminiTurnFullText: 'saved full text',
-        _geminiTurnEndSealed: true,
-        currentTurnGeminiBubbles: h.window.currentTurnGeminiBubbles.slice(),
-        currentTurnGeminiAttachments: h.window.currentTurnGeminiAttachments.slice(),
+        currentAssistantMessage: h.window.currentAssistantMessage,
+        _assistantTurnFullText: 'saved full text',
+        _assistantTurnEndSealed: true,
+        currentTurnAssistantBubbles: h.window.currentTurnAssistantBubbles.slice(),
+        currentTurnAssistantAttachments: h.window.currentTurnAssistantAttachments.slice(),
     };
     pipeline.reset('character-switch');
-    assert.equal(h.window.currentTurnGeminiBubbles.length, 0);
-    assert.equal(h.window.currentTurnGeminiAttachments.length, 0);
+    assert.equal(h.window.currentTurnAssistantBubbles.length, 0);
+    assert.equal(h.window.currentTurnAssistantAttachments.length, 0);
 
     // Rollback after failed switch
-    h.window.currentGeminiMessage = saved.currentGeminiMessage;
-    h.window._geminiTurnFullText = saved._geminiTurnFullText;
-    h.window._geminiTurnEndSealed = saved._geminiTurnEndSealed;
-    h.window.currentTurnGeminiBubbles = saved.currentTurnGeminiBubbles;
-    h.window.currentTurnGeminiAttachments = saved.currentTurnGeminiAttachments;
+    h.window.currentAssistantMessage = saved.currentAssistantMessage;
+    h.window._assistantTurnFullText = saved._assistantTurnFullText;
+    h.window._assistantTurnEndSealed = saved._assistantTurnEndSealed;
+    h.window.currentTurnAssistantBubbles = saved.currentTurnAssistantBubbles;
+    h.window.currentTurnAssistantAttachments = saved.currentTurnAssistantAttachments;
 
     const restored = pipeline.getSnapshot();
     assert.equal(restored.fullText, 'saved full text');
@@ -367,29 +365,29 @@ test('array global shims return live internal array references so in-place .push
     assert.equal(restored.turnAttachments.length, 1);
 });
 
-test('structured streaming syncs window._turnIsStructured and window._structuredGeminiStreaming bidirectionally', () => {
+test('structured streaming syncs window._turnIsStructured and window._structuredAssistantStreaming bidirectionally', () => {
     const h = createPipelineHarness({ mergeMessages: false });
     const pipeline = h.window.AssistantTurnPipeline;
     pipeline.beginTurn({ turnId: 'turn-struct' });
 
     assert.equal(h.window._turnIsStructured, false);
-    assert.equal(h.window._structuredGeminiStreaming, false);
+    assert.equal(h.window._structuredAssistantStreaming, false);
 
     // Markdown code block triggers structured detection
     pipeline.ingestTextChunk('Here is code:\n```js\nconst x = 1;\n```\n', { isNewMessage: false });
 
     // External VRM motion bridge reads window._turnIsStructured directly
     assert.equal(h.window._turnIsStructured, true);
-    assert.equal(h.window._structuredGeminiStreaming, true);
+    assert.equal(h.window._structuredAssistantStreaming, true);
     assert.equal(pipeline.getSnapshot().isStructured, true);
     assert.equal(pipeline.getSnapshot().structuredStreaming, true);
     assert.ok(h.structuredMarks.length >= 1);
 
-    // sealTurnEnd drops structured buffer and clears _structuredGeminiStreaming
+    // sealTurnEnd drops structured buffer and clears _structuredAssistantStreaming
     pipeline.sealTurnEnd('turn-struct');
-    assert.equal(h.window._structuredGeminiStreaming, false);
-    assert.equal(h.window._geminiTurnEndSealed, true);
-    assert.equal(h.window._realisticGeminiBuffer, '');
+    assert.equal(h.window._structuredAssistantStreaming, false);
+    assert.equal(h.window._assistantTurnEndSealed, true);
+    assert.equal(h.window._assistantReplyBuffer, '');
     assert.equal(pipeline.getSnapshot().phase, 'sealed');
     assert.equal(pipeline.isInFlight(), false);
 });
@@ -536,7 +534,7 @@ test('whenDrained resolves on normal drain, flushNow, and cancels on external ve
     pipeline.ingestTextChunk('Cancel A. Cancel B. ', { isNewMessage: false });
     await h.flushMicrotasks();
     const legacyWaiter = pipeline.whenDrained('turn-legacy-cancel');
-    h.window._realisticGeminiVersion = h.window._realisticGeminiVersion + 1;
+    h.window._assistantReplyVersion = h.window._assistantReplyVersion + 1;
     const legacyResult = await legacyWaiter;
     assert.equal(legacyResult.drained, false);
     assert.equal(legacyResult.cancelled, true);
@@ -603,10 +601,10 @@ test('split app-music-dispatch.js and app-chat-adapter.js preserve all live symb
     assert.match(h.window.getCurrentTimeString(), /^\d{2}:\d{2}:\d{2}$/);
     assert.equal(typeof h.window.appChat.dispatchMusicPlay, 'function');
 
-    // ensureUserDisplayName keeps /api/characters?language=zh-CN contract
+    // ensureUserDisplayName reads the stored nickname
     const name = await h.window.appChat.ensureUserDisplayName();
     assert.equal(name, '星辉');
-    assert.deepEqual(fetchedUrls, ['/api/characters?language=zh-CN']);
+    assert.deepEqual(fetchedUrls, ['/api/characters']);
 
     // Achievement tracking works after adapter merge
     assert.equal(h.window.appChat.isFirstUserInput(), true);
@@ -618,7 +616,7 @@ test('split app-music-dispatch.js and app-chat-adapter.js preserve all live symb
     assert.equal(h.window.appChat.isFirstAIResponse(), false);
     assert.deepEqual(unlocked, ['ACH_FIRST_DIALOGUE']);
 
-    assert.equal(h.window.appChat.appendMessage('hello after adapter load', 'gemini', true), true);
+    assert.equal(h.window.appChat.appendMessage('hello after adapter load', 'assistant', true), true);
     assert.equal(h.messages.length, 1);
     assert.equal(h.messages[0].blocks[0].text, 'hello after adapter load');
 });
@@ -641,7 +639,6 @@ test('avatar update events are registered once (no duplicate listeners from app-
         isCatLocalChatActive() { return false; },
     };
     const hostWin = {
-        __appReactChatWindowParts: realHostI,
         appState: { lanlan_name: 'Neko' },
         _nekoAssistantTurnId: 'active-real-turn',
         addEventListener() {},
@@ -657,8 +654,9 @@ test('avatar update events are registered once (no duplicate listeners from app-
         setTimeout() { return 1; },
         clearTimeout() {},
     });
-    vm.runInContext(REACT_HOST_GEOMETRY_SOURCE, hostCtx, { filename: 'geometry-and-messages.js' });
-    vm.runInContext(REACT_HOST_ACTIONS_SOURCE, hostCtx, { filename: 'message-bundle-actions-and-prompts.js' });
+    chatHostContext(hostCtx, realHostI);
+    runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', hostCtx, { repoRoot: ROOT }).initGeometryAndMessages();
+    runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', hostCtx, { repoRoot: ROOT }).initMessageBundleActionsAndPrompts();
     realHostI.renderWindow = () => {};
     realHostI.appendMessage({
         id: 'yui-guide-step-1',
@@ -673,7 +671,7 @@ test('avatar update events are registered once (no duplicate listeners from app-
 
     // Calling adapter appendMessage without setting turnId also leaves turnId undefined
     assert.equal(h.window._nekoAssistantTurnId, null);
-    h.window.appendMessage('No turn id message', 'gemini', true);
+    h.window.appendMessage('No turn id message', 'assistant', true);
     assert.equal(h.messages[0].turnId, undefined);
 });
 
@@ -689,8 +687,8 @@ test('legacy global write counter tracks external writes only and dev warnings s
     assert.equal(h.warnings.length, 0);
 
     // External legacy write increments count without noisy console.warn by default
-    h.window._geminiTurnFullText = 'external override';
-    assert.equal(pipeline.getLegacyGlobalWriteCounts()._geminiTurnFullText, 1);
+    h.window._assistantTurnFullText = 'external override';
+    assert.equal(pipeline.getLegacyGlobalWriteCounts()._assistantTurnFullText, 1);
     assert.equal(h.warnings.length, 0);
 
     // Enabling dev warn emits structured console.warn on external legacy write
@@ -710,11 +708,11 @@ test('sealTurnEnd flushes buffered realistic tail into draining phase and ingest
     pipeline.ingestTextChunk('Opening line. Buffered tail.', { isNewMessage: false });
     await h.flushMicrotasks();
     assert.equal(h.messages.length, 1);
-    assert.equal(h.window._realisticGeminiBuffer, ' Buffered tail.');
+    assert.equal(h.window._assistantReplyBuffer, ' Buffered tail.');
 
     pipeline.sealTurnEnd('turn-seal-tail');
-    assert.equal(h.window._geminiTurnEndSealed, true);
-    assert.equal(h.window._realisticGeminiBuffer, '');
+    assert.equal(h.window._assistantTurnEndSealed, true);
+    assert.equal(h.window._assistantReplyBuffer, '');
     assert.equal(pipeline.getSnapshot().phase, 'draining');
     assert.equal(pipeline.isInFlight(), true);
 
@@ -730,12 +728,12 @@ test('sealTurnEnd flushes buffered realistic tail into draining phase and ingest
     assert.equal(pipeline.getSnapshot().phase, 'sealed');
     assert.equal(pipeline.isInFlight(), false);
 
-    // Spoken stream text updates _geminiTurnSpokenText / _geminiTurnSpokenSplit / subtitles / captions
+    // Spoken stream text updates _assistantTurnSpokenText / _assistantTurnSpokenSplit / subtitles / captions
     pipeline.beginTurn({ turnId: 'turn-spoken-api' });
     pipeline.ingestSpokenStreamText('Spoken part one', 'turn-spoken-api', { isNewMessage: true });
     pipeline.ingestSpokenStreamText('and part two', 'turn-spoken-api', { ttsCutover: true });
-    assert.equal(h.window._geminiTurnSpokenSplit, true);
-    assert.equal(h.window._geminiTurnSpokenText, 'Spoken part one and part two');
+    assert.equal(h.window._assistantTurnSpokenSplit, true);
+    assert.equal(h.window._assistantTurnSpokenText, 'Spoken part one and part two');
     assert.equal(pipeline.getSpokenText(), 'Spoken part one and part two');
     assert.equal(h.subtitleUpdates[h.subtitleUpdates.length - 1], 'Spoken part one and part two');
     assert.equal(h.captionEvents[h.captionEvents.length - 1].text, 'Spoken part one and part two');
@@ -748,7 +746,7 @@ test('failed character switch rollback restores turnId and compact captions with
     // Simulate active turn on old socket (S.assistantTurnId + _nekoAssistantTurnId)
     h.window.appState.assistantTurnId = 'turn-old-socket';
     h.window._nekoAssistantTurnId = 'turn-old-socket';
-    h.window.appendMessage('First sentence. Queued second sentence. ', 'gemini', true);
+    h.window.appendMessage('First sentence. Queued second sentence. ', 'assistant', true);
     await h.flushMicrotasks();
     assert.equal(h.messages.length, 1);
     assert.equal(h.messages[0].turnId, 'turn-old-socket');
@@ -762,24 +760,24 @@ test('failed character switch rollback restores turnId and compact captions with
 
     // Step 2: app-character.js snapshots only the 5 display fields
     const previousChatTurnState = {
-        currentGeminiMessage: h.window.currentGeminiMessage,
-        _geminiTurnFullText: h.window._geminiTurnFullText,
-        _geminiTurnEndSealed: Boolean(h.window._geminiTurnEndSealed),
-        currentTurnGeminiBubbles: h.window.currentTurnGeminiBubbles.slice(),
-        currentTurnGeminiAttachments: h.window.currentTurnGeminiAttachments.slice(),
+        currentAssistantMessage: h.window.currentAssistantMessage,
+        _assistantTurnFullText: h.window._assistantTurnFullText,
+        _assistantTurnEndSealed: Boolean(h.window._assistantTurnEndSealed),
+        currentTurnAssistantBubbles: h.window.currentTurnAssistantBubbles.slice(),
+        currentTurnAssistantAttachments: h.window.currentTurnAssistantAttachments.slice(),
     };
 
     // Step 3: app-character.js runs pre-switch reset & global clear (app-character.js:1471-1487)
     h.window._resetReactChatSwitchState();
-    h.window.currentGeminiMessage = null;
-    h.window._geminiTurnFullText = '';
-    h.window._geminiTurnEndSealed = false;
-    h.window.currentTurnGeminiBubbles = [];
-    h.window.currentTurnGeminiAttachments = [];
-    h.window._realisticGeminiQueue = [];
-    h.window._realisticGeminiBuffer = '';
+    h.window.currentAssistantMessage = null;
+    h.window._assistantTurnFullText = '';
+    h.window._assistantTurnEndSealed = false;
+    h.window.currentTurnAssistantBubbles = [];
+    h.window.currentTurnAssistantAttachments = [];
+    h.window._assistantReplyQueue = [];
+    h.window._assistantReplyBuffer = '';
     h.window._pendingMusicCommand = '';
-    h.window._realisticGeminiVersion = (h.window._realisticGeminiVersion || 0) + 1;
+    h.window._assistantReplyVersion = (h.window._assistantReplyVersion || 0) + 1;
     h.window._isProcessingRealisticQueue = false;
     assert.equal(h.window._nekoAssistantTurnId, null);
     const waiterRes = await cancelledWaiter;
@@ -787,15 +785,15 @@ test('failed character switch rollback restores turnId and compact captions with
     assert.equal(waiterRes.cancelled, true);
 
     // Step 4: switch fails before socket teardown -> app-character.js rolls back only the 5 fields
-    h.window.currentGeminiMessage = previousChatTurnState.currentGeminiMessage;
-    h.window._geminiTurnFullText = previousChatTurnState._geminiTurnFullText;
-    h.window._geminiTurnEndSealed = previousChatTurnState._geminiTurnEndSealed;
-    h.window.currentTurnGeminiBubbles = previousChatTurnState.currentTurnGeminiBubbles;
-    h.window.currentTurnGeminiAttachments = previousChatTurnState.currentTurnGeminiAttachments;
+    h.window.currentAssistantMessage = previousChatTurnState.currentAssistantMessage;
+    h.window._assistantTurnFullText = previousChatTurnState._assistantTurnFullText;
+    h.window._assistantTurnEndSealed = previousChatTurnState._assistantTurnEndSealed;
+    h.window.currentTurnAssistantBubbles = previousChatTurnState.currentTurnAssistantBubbles;
+    h.window.currentTurnAssistantAttachments = previousChatTurnState.currentTurnAssistantAttachments;
 
     // turnId is restored even though emitAssistantSpeechCancel already set appState.assistantTurnId = null
     assert.equal(h.window._nekoAssistantTurnId, 'turn-old-socket');
-    assert.equal(h.window._realisticGeminiQueue.length, 0);
+    assert.equal(h.window._assistantReplyQueue.length, 0);
 
     // Advance timers: cancelled second sentence from before switch must NOT revive
     await h.advanceTime(5000);
@@ -803,7 +801,7 @@ test('failed character switch rollback restores turnId and compact captions with
 
     // Continuation chunk from old socket still updates compact captions and tags turnId
     const captionsBefore = h.captionEvents.length;
-    h.window.appendMessage('Resumed continuation. ', 'gemini', false);
+    h.window.appendMessage('Resumed continuation. ', 'assistant', false);
     await h.flushMicrotasks();
     assert.ok(h.captionEvents.length > captionsBefore, 'compact captions must keep updating after failed-switch rollback');
     assert.equal(h.captionEvents[h.captionEvents.length - 1].turnId, 'turn-old-socket');
@@ -813,32 +811,32 @@ test('failed character switch rollback restores turnId and compact captions with
     // MUST NOT resurrect old turnId even before neko-character-switch-settled fires (cloud-pr-review R2 #1)
     h.window.appState.assistantTurnId = null;
     h.window._resetReactChatSwitchState();
-    h.window.currentGeminiMessage = null;
-    h.window._geminiTurnFullText = '';
-    h.window._geminiTurnEndSealed = false;
-    h.window.currentTurnGeminiBubbles = [];
-    h.window.currentTurnGeminiAttachments = [];
-    h.window._geminiTurnEndSealed = true;
+    h.window.currentAssistantMessage = null;
+    h.window._assistantTurnFullText = '';
+    h.window._assistantTurnEndSealed = false;
+    h.window.currentTurnAssistantBubbles = [];
+    h.window.currentTurnAssistantAttachments = [];
+    h.window._assistantTurnEndSealed = true;
     assert.equal(h.window._nekoAssistantTurnId, null, 'turn_end seal after succeeded switch must not resurrect old turnId');
-    h.window._geminiTurnFullText = 'brand new unrelated text';
-    h.window.currentGeminiMessage = { dataset: { reactChatMessageId: 'unrelated-msg' } };
-    h.window.currentTurnGeminiBubbles = [{ dataset: { reactChatMessageId: 'unrelated-msg' } }];
+    h.window._assistantTurnFullText = 'brand new unrelated text';
+    h.window.currentAssistantMessage = { dataset: { reactChatMessageId: 'unrelated-msg' } };
+    h.window.currentTurnAssistantBubbles = [{ dataset: { reactChatMessageId: 'unrelated-msg' } }];
     assert.equal(h.window._nekoAssistantTurnId, null, 'unrelated legacy writes after succeeded switch must not resurrect old turnId');
 
     // Negative check 2: neko-character-switch-settled clears any unconsumed suspended snapshot
     h.window._nekoAssistantTurnId = 'turn-settled-check';
-    const bubbleBeforeSettle = h.window.currentGeminiMessage;
+    const bubbleBeforeSettle = h.window.currentAssistantMessage;
     h.window._resetReactChatSwitchState();
     h.window.dispatchEvent(new h.context.Event('neko-character-switch-settled'));
-    h.window.currentGeminiMessage = bubbleBeforeSettle;
+    h.window.currentAssistantMessage = bubbleBeforeSettle;
     assert.equal(h.window._nekoAssistantTurnId, null, 'neko-character-switch-settled must discard suspended switch snapshot');
 
     // Negative check 3: if a DIFFERENT new turn is already active on appState, rollback must NOT resurrect stale turnId
     h.window._nekoAssistantTurnId = 'turn-before-conflict';
-    const bubbleBeforeConflict = h.window.currentGeminiMessage;
+    const bubbleBeforeConflict = h.window.currentAssistantMessage;
     h.window._resetReactChatSwitchState();
     h.window.appState.assistantTurnId = 'turn-new-character';
-    h.window.currentGeminiMessage = bubbleBeforeConflict;
+    h.window.currentAssistantMessage = bubbleBeforeConflict;
     assert.equal(h.window._nekoAssistantTurnId, null, 'conflicting active appState.assistantTurnId must block old turnId resurrection');
 });
 
@@ -868,12 +866,12 @@ test('beginTurn version stays valid across isNewMessage:true first chunk and sub
     pipeline.ingestSpokenStreamText('Spoken part 1', 'turn-ver-spoken', { version: vSpoken, isNewMessage: true });
     assert.equal(pipeline.getSnapshot().version, vSpoken, 'first spoken chunk must not self-invalidate turn version');
     pipeline.ingestSpokenStreamText('part 2', 'turn-ver-spoken', { version: vSpoken, ttsCutover: true });
-    assert.equal(h.window._geminiTurnSpokenText, 'Spoken part 1 part 2');
+    assert.equal(h.window._assistantTurnSpokenText, 'Spoken part 1 part 2');
 
     // After reset(), old version vSpoken is genuinely invalidated and dropped
     pipeline.reset('character-switch');
     pipeline.ingestSpokenStreamText('stale spoken', 'turn-ver-spoken', { version: vSpoken });
-    assert.equal(h.window._geminiTurnSpokenText, '');
+    assert.equal(h.window._assistantTurnSpokenText, '');
     assert.equal(
         pipeline.ingestTextChunk('stale text', { version: vText, isNewMessage: false }),
         false,
@@ -919,7 +917,7 @@ test('synchronous reset inside bubble-created subscriber stops flushNow batch an
     const h1 = createPipelineHarness({ mergeMessages: false, startNow: 500000 });
     const p1 = h1.window.AssistantTurnPipeline;
     p1.beginTurn({ turnId: 'turn-flush-reset' });
-    h1.window._realisticGeminiQueue.push(
+    h1.window._assistantReplyQueue.push(
         { text: 'First queued.', turnId: 'turn-flush-reset' },
         { text: 'Second queued should drop.', turnId: 'turn-flush-reset' },
     );
@@ -935,7 +933,7 @@ test('synchronous reset inside bubble-created subscriber stops flushNow batch an
     const completed = p1.flushNow();
     assert.equal(completed, false);
     assert.equal(h1.messages.length, 1, 'second queued bubble must not be emitted after subscriber reset');
-    assert.equal(h1.window.currentGeminiMessage, null, 'activeBubble must stay cleared after reset');
+    assert.equal(h1.window.currentAssistantMessage, null, 'activeBubble must stay cleared after reset');
     assert.equal(h1.idleEvents.length, 0, 'invalidated flush batch must not emit neko-realistic-queue-idle');
     assert.equal(events1.includes('flush'), false, 'invalidated flush batch must not emit flush subscriber event');
 
@@ -982,7 +980,7 @@ test('structured conversion emits neko-realistic-queue-idle only when busy and r
 
     // Seal segment 1 (1 bubble exists), then start segment 2 directly with markdown -> must report createdVisibleBubble=true!
     pipeline.sealTurnEnd('turn-struct-seg');
-    const createdInSeg2 = h.window.appendMessage('```py\nprint(1)\n```\n', 'gemini', true);
+    const createdInSeg2 = h.window.appendMessage('```py\nprint(1)\n```\n', 'assistant', true);
     assert.equal(createdInSeg2, true, 'first structured bubble in a new segment must report createdVisibleBubble=true');
 });
 
@@ -1015,32 +1013,32 @@ test('controlled write entry points reject mismatched explicit turnId before mut
         false,
         'conflicting top-level turnId and turn_id must be rejected',
     );
-    assert.equal(h.window._geminiTurnFullText, 'Turn B text.');
+    assert.equal(h.window._assistantTurnFullText, 'Turn B text.');
 
     // Mismatched turnId on ingestSpokenStreamText (positional or conflicting opts) must be rejected without touching spoken state
     assert.equal(pipeline.ingestSpokenStreamText('Stale spoken A', 'turn-A', { version: vB }), false);
     assert.equal(pipeline.ingestSpokenStreamText('Conflicting spoken', 'turn-B', { version: vB, turn_id: 'turn-A' }), false);
-    assert.equal(h.window._geminiTurnSpokenSplit, false);
+    assert.equal(h.window._assistantTurnSpokenSplit, false);
 
     // Mismatched turnId on sealTurnEnd must NOT mark B as sent or seal B
     assert.equal(pipeline.sealTurnEnd('turn-A'), false);
-    assert.equal(h.window._geminiTurnEndSealed, false);
+    assert.equal(h.window._assistantTurnEndSealed, false);
     assert.equal(h.messages[0].status, 'streaming');
 
     // Matching turnId seals B cleanly
     assert.equal(pipeline.sealTurnEnd('turn-B'), true);
-    assert.equal(h.window._geminiTurnEndSealed, true);
+    assert.equal(h.window._assistantTurnEndSealed, true);
     assert.equal(h.messages[0].status, 'sent');
 
     // Omitted turnId still seals the current active turn
     pipeline.beginTurn({ turnId: 'turn-C' });
     assert.equal(pipeline.ingestTextChunk('Turn C text.', { isNewMessage: false }), true);
     assert.equal(pipeline.sealTurnEnd(), true);
-    assert.equal(h.window._geminiTurnEndSealed, true);
+    assert.equal(h.window._assistantTurnEndSealed, true);
     assert.equal(h.messages[1].status, 'sent');
 });
 
-test('legacy global shims are non-configurable so sloppy delete cannot detach currentTurnGeminiBubbles', () => {
+test('legacy global shims are non-configurable so sloppy delete cannot detach currentTurnAssistantBubbles', () => {
     const h = createPipelineHarness({ mergeMessages: false });
 
     for (const prop of ALL_16_STREAMING_GLOBALS) {
@@ -1053,8 +1051,8 @@ test('legacy global shims are non-configurable so sloppy delete cannot detach cu
     const accepted = vm.runInContext(
         `(function () {
             window._nekoAssistantTurnId = 'plugin-passthrough-turn';
-            delete window.currentTurnGeminiBubbles;
-            return window.appendMessage('', 'gemini', true, {
+            delete window.currentTurnAssistantBubbles;
+            return window.appendMessage('', 'assistant', true, {
                 blocks: [{ type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' }]
             });
         })()`,
@@ -1062,12 +1060,12 @@ test('legacy global shims are non-configurable so sloppy delete cannot detach cu
     );
 
     assert.equal(accepted, true);
-    assert.equal(Array.isArray(h.window.currentTurnGeminiBubbles), true);
-    assert.equal(h.window.currentTurnGeminiBubbles.length, 1);
+    assert.equal(Array.isArray(h.window.currentTurnAssistantBubbles), true);
+    assert.equal(h.window.currentTurnAssistantBubbles.length, 1);
     assert.equal(h.messages.length, 1);
     assert.equal(h.messages[0].turnId, 'plugin-passthrough-turn');
     assert.equal(
-        h.window.currentGeminiMessage && h.window.currentGeminiMessage.dataset.reactChatMessageId,
+        h.window.currentAssistantMessage && h.window.currentAssistantMessage.dataset.reactChatMessageId,
         h.messages[0].id,
     );
 });
@@ -1077,7 +1075,7 @@ test('whenDrained during synchronous flushNow waits until batch completes or can
     const h1 = createPipelineHarness({ mergeMessages: false });
     const p1 = h1.window.AssistantTurnPipeline;
     p1.beginTurn({ turnId: 'turn-flush-drain' });
-    h1.window._realisticGeminiQueue.push(
+    h1.window._assistantReplyQueue.push(
         { text: 'First sync item.', turnId: 'turn-flush-drain' },
         { text: 'Second sync item.', turnId: 'turn-flush-drain' },
     );
@@ -1102,7 +1100,7 @@ test('whenDrained during synchronous flushNow waits until batch completes or can
     const h2 = createPipelineHarness({ mergeMessages: false });
     const p2 = h2.window.AssistantTurnPipeline;
     p2.beginTurn({ turnId: 'turn-flush-cancel-on-item2' });
-    h2.window._realisticGeminiQueue.push(
+    h2.window._assistantReplyQueue.push(
         { text: 'Batch item one.', turnId: 'turn-flush-cancel-on-item2' },
         { text: 'Batch item two.', turnId: 'turn-flush-cancel-on-item2' },
     );
@@ -1130,7 +1128,7 @@ test('whenDrained during synchronous flushNow waits until batch completes or can
     const h3 = createPipelineHarness({ mergeMessages: false });
     const p3 = h3.window.AssistantTurnPipeline;
     p3.beginTurn({ turnId: 'turn-flush-ok' });
-    h3.window._realisticGeminiQueue.push(
+    h3.window._assistantReplyQueue.push(
         { text: 'Item one.', turnId: 'turn-flush-ok' },
         { text: 'Item two.', turnId: 'turn-flush-ok' },
     );
@@ -1157,7 +1155,7 @@ test('outer segment/turn transitions abort if flush subscriber starts a new turn
     const h1 = createPipelineHarness({ mergeMessages: false });
     const p1 = h1.window.AssistantTurnPipeline;
     p1.beginTurn({ turnId: 'turn-A' });
-    h1.window._realisticGeminiQueue.push(
+    h1.window._assistantReplyQueue.push(
         { text: 'A queued 1.', turnId: 'turn-A' },
         { text: 'A queued 2.', turnId: 'turn-A' },
     );
@@ -1168,15 +1166,15 @@ test('outer segment/turn transitions abort if flush subscriber starts a new turn
             p1.beginTurn({ turnId: 'turn-B', discardPending: true });
         }
     });
-    assert.equal(h1.window.appendMessage('Stale A new segment', 'gemini', true), false);
+    assert.equal(h1.window.appendMessage('Stale A new segment', 'assistant', true), false);
     assert.equal(p1.getSnapshot().turnId, 'turn-B', 'outer text transition must not overwrite subscriber-started turn-B');
-    assert.equal(h1.window._geminiTurnFullText, '', 'stale A text must not leak into turn-B');
+    assert.equal(h1.window._assistantTurnFullText, '', 'stale A text must not leak into turn-B');
 
     // 2) Spoken startNewSpokenSegment aborts if flush subscriber calls beginTurn('turn-B')
     const h2 = createPipelineHarness({ mergeMessages: false });
     const p2 = h2.window.AssistantTurnPipeline;
     p2.beginTurn({ turnId: 'turn-A' });
-    h2.window._realisticGeminiQueue.push({ text: 'A spoken flush.', turnId: 'turn-A' });
+    h2.window._assistantReplyQueue.push({ text: 'A spoken flush.', turnId: 'turn-A' });
     let switched2 = false;
     p2.subscribe((_snap, evt) => {
         if (!switched2 && evt.type === 'bubble-created') {
@@ -1186,13 +1184,13 @@ test('outer segment/turn transitions abort if flush subscriber starts a new turn
     });
     assert.equal(p2.ingestSpokenStreamText('Stale A spoken', 'turn-A', { isNewMessage: true }), false);
     assert.equal(p2.getSnapshot().turnId, 'turn-B');
-    assert.equal(h2.window._geminiTurnSpokenText, '');
+    assert.equal(h2.window._assistantTurnSpokenText, '');
 
     // 3) Outer beginTurn() returns null without clobbering subscriber-started turn-B
     const h3 = createPipelineHarness({ mergeMessages: false });
     const p3 = h3.window.AssistantTurnPipeline;
     p3.beginTurn({ turnId: 'turn-A' });
-    h3.window._realisticGeminiQueue.push({ text: 'A begin flush.', turnId: 'turn-A' });
+    h3.window._assistantReplyQueue.push({ text: 'A begin flush.', turnId: 'turn-A' });
     let switched3 = false;
     p3.subscribe((_snap, evt) => {
         if (!switched3 && evt.type === 'bubble-created') {
@@ -1213,9 +1211,9 @@ test('outer segment/turn transitions abort if flush subscriber starts a new turn
     assert.notEqual(v1, v2);
     p4.ingestTextChunk('Instance 2 text.', { version: v2, isNewMessage: false });
     assert.equal(p4.sealTurnEnd('reused-id', { version: v1 }), false, 'stale version must not seal restarted turn with same ID');
-    assert.equal(h4.window._geminiTurnEndSealed, false);
+    assert.equal(h4.window._assistantTurnEndSealed, false);
     assert.equal(p4.sealTurnEnd('reused-id', { version: v2 }), true, 'matching version seals restarted turn cleanly');
-    assert.equal(h4.window._geminiTurnEndSealed, true);
+    assert.equal(h4.window._assistantTurnEndSealed, true);
 });
 
 test('host.appendMessage failures report false for createdVisibleBubble and flushNow without duplicating succeeded bubbles', () => {
@@ -1227,7 +1225,7 @@ test('host.appendMessage failures report false for createdVisibleBubble and flus
     h1.host.appendMessage = () => {
         throw new Error('simulated host write failure');
     };
-    const created = h1.window.appendMessage('Will fail to mount. ', 'gemini', true);
+    const created = h1.window.appendMessage('Will fail to mount. ', 'assistant', true);
     assert.equal(created, false, 'failed host.appendMessage must not report createdVisibleBubble=true');
     assert.equal(h1.messages.length, 0);
     h1.host.appendMessage = origAppend1;
@@ -1236,7 +1234,7 @@ test('host.appendMessage failures report false for createdVisibleBubble and flus
     const h2 = createPipelineHarness({ mergeMessages: false });
     const p2 = h2.window.AssistantTurnPipeline;
     p2.beginTurn({ turnId: 'turn-flush-fail' });
-    h2.window._realisticGeminiQueue.push(
+    h2.window._assistantReplyQueue.push(
         { text: 'Good first.', turnId: 'turn-flush-fail' },
         { text: 'Bad second.', turnId: 'turn-flush-fail' },
     );
@@ -1258,12 +1256,12 @@ test('host.appendMessage failures report false for createdVisibleBubble and flus
     assert.equal(h2.messages.length, 1, 'first succeeded bubble stays once and is not duplicated');
 });
 
-test('legacy _realisticGeminiVersion write mid-flush releases flush ownership and never wedges whenDrained or drops sentences', async () => {
-    // 1) Direct flushNow() with subscriber bumping window._realisticGeminiVersion on item 1
+test('legacy _assistantReplyVersion write mid-flush releases flush ownership and never wedges whenDrained or drops sentences', async () => {
+    // 1) Direct flushNow() with subscriber bumping window._assistantReplyVersion on item 1
     const h1 = createPipelineHarness({ mergeMessages: false });
     const p1 = h1.window.AssistantTurnPipeline;
     p1.beginTurn({ turnId: 'turn-ver-bump' });
-    h1.window._realisticGeminiQueue.push(
+    h1.window._assistantReplyQueue.push(
         { text: 'Ver item one.', turnId: 'turn-ver-bump' },
         { text: 'Ver item two.', turnId: 'turn-ver-bump' },
     );
@@ -1272,7 +1270,7 @@ test('legacy _realisticGeminiVersion write mid-flush releases flush ownership an
     p1.subscribe((_snap, evt) => {
         if (!bumped && evt.type === 'bubble-created') {
             bumped = true;
-            h1.window._realisticGeminiVersion = h1.window._realisticGeminiVersion + 1;
+            h1.window._assistantReplyVersion = h1.window._assistantReplyVersion + 1;
             postBumpWaiter = p1.whenDrained('turn-ver-bump');
         }
     });
@@ -1291,15 +1289,15 @@ test('legacy _realisticGeminiVersion write mid-flush releases flush ownership an
     const h2 = createPipelineHarness({ mergeMessages: false, startNow: 600000 });
     const p2 = h2.window.AssistantTurnPipeline;
     p2.beginTurn({ turnId: 'turn-seg-ver' });
-    h2.window._realisticGeminiQueue.push({ text: 'Old queued line.', turnId: 'turn-seg-ver' });
+    h2.window._assistantReplyQueue.push({ text: 'Old queued line.', turnId: 'turn-seg-ver' });
     let bumped2 = false;
     p2.subscribe((_snap, evt) => {
         if (!bumped2 && evt.type === 'bubble-created') {
             bumped2 = true;
-            h2.window._realisticGeminiVersion = h2.window._realisticGeminiVersion + 1;
+            h2.window._assistantReplyVersion = h2.window._assistantReplyVersion + 1;
         }
     });
-    const created = h2.window.appendMessage('Fresh segment sentence. ', 'gemini', true);
+    const created = h2.window.appendMessage('Fresh segment sentence. ', 'assistant', true);
     assert.equal(created, true, 'new segment first chunk must not be silently dropped on legacy version write');
     assert.equal(h2.messages.length, 2);
     assert.equal(h2.messages[1].blocks[0].text, 'Fresh segment sentence.');
@@ -1312,7 +1310,7 @@ test('nested re-entrant flushNow keeps outer batch in-flight and never fires pre
     const h1 = createPipelineHarness({ mergeMessages: false });
     const p1 = h1.window.AssistantTurnPipeline;
     p1.beginTurn({ turnId: 'turn-nested-cancel' });
-    h1.window._realisticGeminiQueue.push(
+    h1.window._assistantReplyQueue.push(
         { text: 'Outer 1.', turnId: 'turn-nested-cancel' },
         { text: 'Outer 2.', turnId: 'turn-nested-cancel' },
     );
@@ -1323,7 +1321,7 @@ test('nested re-entrant flushNow keeps outer batch in-flight and never fires pre
         if (!entered && evt.type === 'bubble-created') {
             entered = true;
             outerWaiter = p1.whenDrained('turn-nested-cancel');
-            h1.window._realisticGeminiQueue.push({ text: 'Inner 1.', turnId: 'turn-nested-cancel' });
+            h1.window._assistantReplyQueue.push({ text: 'Inner 1.', turnId: 'turn-nested-cancel' });
             assert.equal(p1.flushNow(), true, 'nested flushNow succeeds for its own inner item');
             idleCountRightAfterInner = h1.idleEvents.length;
             p1.reset('character-switch');
@@ -1341,7 +1339,7 @@ test('nested re-entrant flushNow keeps outer batch in-flight and never fires pre
     const h2 = createPipelineHarness({ mergeMessages: false });
     const p2 = h2.window.AssistantTurnPipeline;
     p2.beginTurn({ turnId: 'turn-nested-ok' });
-    h2.window._realisticGeminiQueue.push(
+    h2.window._assistantReplyQueue.push(
         { text: 'Outer A.', turnId: 'turn-nested-ok' },
         { text: 'Outer B.', turnId: 'turn-nested-ok' },
     );
@@ -1352,7 +1350,7 @@ test('nested re-entrant flushNow keeps outer batch in-flight and never fires pre
         if (!entered2 && evt.type === 'bubble-created') {
             entered2 = true;
             waiterOk = p2.whenDrained('turn-nested-ok');
-            h2.window._realisticGeminiQueue.push({ text: 'Inner A.', turnId: 'turn-nested-ok' });
+            h2.window._assistantReplyQueue.push({ text: 'Inner A.', turnId: 'turn-nested-ok' });
             assert.equal(p2.flushNow(), true);
             idleAfterInner2 = h2.idleEvents.length;
         }
@@ -1374,7 +1372,7 @@ test('neko-realistic-queue-idle listener preemption aborts outer beginTurn, text
     const h1 = createPipelineHarness({ mergeMessages: false });
     const p1 = h1.window.AssistantTurnPipeline;
     p1.beginTurn({ turnId: 'turn-A' });
-    h1.window._realisticGeminiQueue.push({ text: 'A tail.', turnId: 'turn-A' });
+    h1.window._assistantReplyQueue.push({ text: 'A tail.', turnId: 'turn-A' });
     let fired1 = false;
     h1.window.addEventListener('neko-realistic-queue-idle', () => {
         if (fired1) return;
@@ -1388,22 +1386,22 @@ test('neko-realistic-queue-idle listener preemption aborts outer beginTurn, text
     const h2 = createPipelineHarness({ mergeMessages: false });
     const p2 = h2.window.AssistantTurnPipeline;
     p2.beginTurn({ turnId: 'turn-A' });
-    h2.window._realisticGeminiQueue.push({ text: 'A tail.', turnId: 'turn-A' });
+    h2.window._assistantReplyQueue.push({ text: 'A tail.', turnId: 'turn-A' });
     let fired2 = false;
     h2.window.addEventListener('neko-realistic-queue-idle', () => {
         if (fired2) return;
         fired2 = true;
         p2.beginTurn({ turnId: 'turn-B', discardPending: true });
     });
-    assert.equal(h2.window.appendMessage('Stale outer text. ', 'gemini', true), false);
+    assert.equal(h2.window.appendMessage('Stale outer text. ', 'assistant', true), false);
     assert.equal(p2.getSnapshot().turnId, 'turn-B');
-    assert.equal(h2.window._geminiTurnFullText, '');
+    assert.equal(h2.window._assistantTurnFullText, '');
 
     // 3) Outer ingestSpokenStreamText(..., { isNewMessage: true }) aborted if idle listener starts 'turn-B'
     const h3 = createPipelineHarness({ mergeMessages: false });
     const p3 = h3.window.AssistantTurnPipeline;
     p3.beginTurn({ turnId: 'turn-A' });
-    h3.window._realisticGeminiQueue.push({ text: 'A tail.', turnId: 'turn-A' });
+    h3.window._assistantReplyQueue.push({ text: 'A tail.', turnId: 'turn-A' });
     let fired3 = false;
     h3.window.addEventListener('neko-realistic-queue-idle', () => {
         if (fired3) return;
@@ -1412,13 +1410,13 @@ test('neko-realistic-queue-idle listener preemption aborts outer beginTurn, text
     });
     assert.equal(p3.ingestSpokenStreamText('Stale spoken', 'turn-A', { isNewMessage: true }), false);
     assert.equal(p3.getSnapshot().turnId, 'turn-B');
-    assert.equal(h3.window._geminiTurnSpokenText, '');
+    assert.equal(h3.window._assistantTurnSpokenText, '');
 
     // 4) Outer flushNow() returns false and skips stale flush event if idle listener starts 'turn-B'
     const h4 = createPipelineHarness({ mergeMessages: false });
     const p4 = h4.window.AssistantTurnPipeline;
     p4.beginTurn({ turnId: 'turn-A' });
-    h4.window._realisticGeminiQueue.push({ text: 'A tail.', turnId: 'turn-A' });
+    h4.window._assistantReplyQueue.push({ text: 'A tail.', turnId: 'turn-A' });
     let fired4 = false;
     const flushEvents = [];
     p4.subscribe((_snap, evt) => {
@@ -1451,17 +1449,17 @@ test('delivery_ids remain staged and are not transferred when sync flush is pree
         true,
     );
     p1.beginTurn({ turnId: 'turn-A' });
-    h1.window._realisticGeminiQueue.push({ text: 'A old queued.', turnId: 'turn-A' });
+    h1.window._assistantReplyQueue.push({ text: 'A old queued.', turnId: 'turn-A' });
     let preempted1 = false;
     p1.subscribe((_snap, evt) => {
         if (!preempted1 && evt.type === 'bubble-created') {
             preempted1 = true;
             p1.beginTurn({ turnId: 'turn-B', discardPending: true });
-            h1.window.appendMessage('Subscriber turn-B bubble. ', 'gemini', true, { turn_id: 'turn-B' });
+            h1.window.appendMessage('Subscriber turn-B bubble. ', 'assistant', true, { turn_id: 'turn-B' });
         }
     });
     assert.equal(
-        h1.window.appendMessage('Aborted outer for B. ', 'gemini', true, {
+        h1.window.appendMessage('Aborted outer for B. ', 'assistant', true, {
             turn_id: 'turn-B',
             delivery_ids: ['deliv-text-1'],
         }),
@@ -1477,7 +1475,7 @@ test('delivery_ids remain staged and are not transferred when sync flush is pree
     // Staged outcome must remain intact for a subsequent non-preempted turn
     p1.beginTurn({ turnId: 'turn-C', discardPending: true });
     assert.equal(
-        h1.window.appendMessage('Legitimate turn-C bubble. ', 'gemini', true, {
+        h1.window.appendMessage('Legitimate turn-C bubble. ', 'assistant', true, {
             turn_id: 'turn-C',
             delivery_ids: ['deliv-text-1'],
         }),
@@ -1499,16 +1497,16 @@ test('delivery_ids remain staged and are not transferred when sync flush is pree
         true,
     );
     p2.beginTurn({ turnId: 'turn-A' });
-    h2.window._realisticGeminiQueue.push({ text: 'A spoken queued.', turnId: 'turn-A' });
+    h2.window._assistantReplyQueue.push({ text: 'A spoken queued.', turnId: 'turn-A' });
     let preempted2 = false;
     h2.window.addEventListener('neko-realistic-queue-idle', () => {
         if (preempted2) return;
         preempted2 = true;
         p2.beginTurn({ turnId: 'turn-B', discardPending: true });
-        h2.window.appendMessage('Subscriber turn-B spoken-preempt bubble. ', 'gemini', true, { turn_id: 'turn-B' });
+        h2.window.appendMessage('Subscriber turn-B spoken-preempt bubble. ', 'assistant', true, { turn_id: 'turn-B' });
     });
     assert.equal(
-        h2.window.appendMessage('Aborted spoken.', 'gemini', true, {
+        h2.window.appendMessage('Aborted spoken.', 'assistant', true, {
             ui_enabled: false,
             tts_enabled: true,
             turn_id: 'turn-B',
@@ -1525,7 +1523,7 @@ test('delivery_ids remain staged and are not transferred when sync flush is pree
     );
     p2.beginTurn({ turnId: 'turn-C', discardPending: true });
     assert.equal(
-        h2.window.appendMessage('Legitimate turn-C after spoken preempt. ', 'gemini', true, {
+        h2.window.appendMessage('Legitimate turn-C after spoken preempt. ', 'assistant', true, {
             turn_id: 'turn-C',
             delivery_ids: ['deliv-spoken-1'],
         }),
@@ -1544,7 +1542,7 @@ test('flushNow reports failure when pending-host 50-item cap evicts a batch item
     const p1 = h1.window.AssistantTurnPipeline;
     p1.beginTurn({ turnId: 'turn-cap-evict' });
     for (let i = 1; i <= 51; i++) {
-        h1.window._realisticGeminiQueue.push({ text: `Pending sentence ${i}.`, turnId: 'turn-cap-evict' });
+        h1.window._assistantReplyQueue.push({ text: `Pending sentence ${i}.`, turnId: 'turn-cap-evict' });
     }
     const flushEvents1 = [];
     p1.subscribe((_snap, evt) => {
@@ -1554,7 +1552,7 @@ test('flushNow reports failure when pending-host 50-item cap evicts a batch item
     assert.equal(flushEvents1.length, 0, 'flushNow must not emit success flush event when a batch item was evicted');
     // Mount host later and trigger replay via a new bubble -> 50 surviving items (2..51) + trigger bubble delivered once each
     h1.window.reactChatWindowHost = h1.host;
-    h1.window._realisticGeminiQueue.push({ text: 'Replay trigger.', turnId: 'turn-cap-evict' });
+    h1.window._assistantReplyQueue.push({ text: 'Replay trigger.', turnId: 'turn-cap-evict' });
     assert.equal(p1.flushNow(), true);
     assert.equal(h1.messages.length, 51, '50 surviving queued messages + 1 trigger message, zero duplicates');
     assert.equal(h1.messages[0].blocks[0].text, 'Pending sentence 2.');
@@ -1566,7 +1564,7 @@ test('flushNow reports failure when pending-host 50-item cap evicts a batch item
     const p2 = h2.window.AssistantTurnPipeline;
     p2.beginTurn({ turnId: 'turn-cap-exact' });
     for (let i = 1; i <= 50; i++) {
-        h2.window._realisticGeminiQueue.push({ text: `Exact cap ${i}.`, turnId: 'turn-cap-exact' });
+        h2.window._assistantReplyQueue.push({ text: `Exact cap ${i}.`, turnId: 'turn-cap-exact' });
     }
     const flushEvents2 = [];
     p2.subscribe((_snap, evt) => {
@@ -1584,7 +1582,7 @@ test('flushNow reports failure when pending-host 50-item cap evicts a batch item
         const h3 = createPipelineHarness(Object.assign({ mergeMessages: false, hostReady: false }, compatOpts));
         const p3 = h3.window.AssistantTurnPipeline;
         p3.beginTurn({ turnId: 'turn-mid-mount' });
-        h3.window._realisticGeminiQueue.push(
+        h3.window._assistantReplyQueue.push(
             { text: 'Pre-mount item 1.', turnId: 'turn-mid-mount' },
             { text: 'Post-mount item 2.', turnId: 'turn-mid-mount' },
         );
@@ -1612,7 +1610,7 @@ test('sealTurnEnd patches pending-host message when mounted host.updateMessage r
     const h1 = createPipelineHarness({ mergeMessages: false, hostReady: false });
     const p1 = h1.window.AssistantTurnPipeline;
     p1.beginTurn({ turnId: 'turn-seal-before-replay' });
-    h1.window._realisticGeminiQueue.push({ text: 'Queued before host mount.', turnId: 'turn-seal-before-replay' });
+    h1.window._assistantReplyQueue.push({ text: 'Queued before host mount.', turnId: 'turn-seal-before-replay' });
     assert.equal(p1.flushNow(), true);
     assert.equal(h1.messages.length, 0, 'message must still sit in pending queue while host is unmounted');
 
@@ -1629,7 +1627,7 @@ test('sealTurnEnd patches pending-host message when mounted host.updateMessage r
 
     // Now trigger pending queue replay via a subsequent bubble
     p1.beginTurn({ turnId: 'turn-replay-trigger', discardPending: true });
-    h1.window._realisticGeminiQueue.push({ text: 'Replay trigger.', turnId: 'turn-replay-trigger' });
+    h1.window._assistantReplyQueue.push({ text: 'Replay trigger.', turnId: 'turn-replay-trigger' });
     assert.equal(p1.flushNow(), true);
     const replayed = h1.messages.find((m) => m.turnId === 'turn-seal-before-replay');
     assert.ok(replayed, 'queued message must replay into host');
@@ -1639,7 +1637,7 @@ test('sealTurnEnd patches pending-host message when mounted host.updateMessage r
     const h2 = createPipelineHarness({ mergeMessages: false, hostReady: false });
     const p2 = h2.window.AssistantTurnPipeline;
     p2.beginTurn({ turnId: 'turn-undefined-mock' });
-    h2.window._realisticGeminiQueue.push({ text: 'Queued under undefined mock.', turnId: 'turn-undefined-mock' });
+    h2.window._assistantReplyQueue.push({ text: 'Queued under undefined mock.', turnId: 'turn-undefined-mock' });
     assert.equal(p2.flushNow(), true);
     const mockCalls = [];
     h2.window.reactChatWindowHost = {
@@ -1652,7 +1650,7 @@ test('sealTurnEnd patches pending-host message when mounted host.updateMessage r
     assert.equal(mockCalls.length, 1);
     assert.equal(mockCalls[0][1].status, 'sent');
     p2.beginTurn({ turnId: 'turn-undefined-replay', discardPending: true });
-    h2.window._realisticGeminiQueue.push({ text: 'Trigger replay.', turnId: 'turn-undefined-replay' });
+    h2.window._assistantReplyQueue.push({ text: 'Trigger replay.', turnId: 'turn-undefined-replay' });
     assert.equal(p2.flushNow(), true);
     const untouched = h2.messages.find((m) => m.turnId === 'turn-undefined-mock');
     assert.ok(untouched);
@@ -1687,7 +1685,7 @@ test('#4958 #1: whenDrained supports AbortSignal and cancel() handle without lea
     }
 
     pipeline.beginTurn({ turnId: 'turn-abort-test' });
-    h.window._realisticGeminiQueue.push({ text: 'Still queued.', turnId: 'turn-abort-test' });
+    h.window._assistantReplyQueue.push({ text: 'Still queued.', turnId: 'turn-abort-test' });
     assert.equal(pipeline.getPendingDrainWaiterCount(), 0);
 
     // 1) AbortSignal immediately removes waiter and abort listener, resolving cancelled
@@ -1741,7 +1739,7 @@ test('#4958 #3 (incl. #4917 B3): switch rollback restores pure-spoken turnId, sp
 
     // Pure-spoken structured summary (ui_enabled=false, tts_enabled=true) with zero visible chat bubbles
     pipeline.beginTurn({ turnId: 'turn-pure-spoken-4917' });
-    h.window.appendMessage('这是纯口播总结段。', 'gemini', true, {
+    h.window.appendMessage('这是纯口播总结段。', 'assistant', true, {
         ui_enabled: false,
         tts_enabled: true,
         turn_id: 'turn-pure-spoken-4917',
@@ -1840,13 +1838,13 @@ test('Greptile P2 #1: switch rollback restores multi-segment captions (A + B) an
 
     // Segment A (pure-spoken summary) followed by Segment B (new spoken segment on same turnId)
     pipeline.beginTurn({ turnId: 'turn-multi-seg-rollback' });
-    h.window.appendMessage('第一段纯口播。', 'gemini', true, {
+    h.window.appendMessage('第一段纯口播。', 'assistant', true, {
         turn_id: 'turn-multi-seg-rollback',
         ui_enabled: false,
         tts_enabled: true,
     });
     const segAId = h.window._nekoCompactCaptionSegmentId;
-    h.window.appendMessage('第二段接着说。', 'gemini', true, {
+    h.window.appendMessage('第二段接着说。', 'assistant', true, {
         turn_id: 'turn-multi-seg-rollback',
         ui_enabled: false,
         tts_enabled: true,
@@ -1897,7 +1895,7 @@ test('cloud-pr-review: flushAndSealTurnEnd and stopOutputOnSessionEnd stay resil
     const h = createPipelineHarness({ mergeMessages: false });
     const pipeline = h.window.AssistantTurnPipeline;
     pipeline.beginTurn({ turnId: 'turn-throw-seal' });
-    h.window.appendMessage('气泡一', 'gemini', true, { turn_id: 'turn-throw-seal' });
+    h.window.appendMessage('气泡一', 'assistant', true, { turn_id: 'turn-throw-seal' });
     h.host.updateMessage = () => {
         throw new Error('simulated host failure');
     };
@@ -1906,8 +1904,8 @@ test('cloud-pr-review: flushAndSealTurnEnd and stopOutputOnSessionEnd stay resil
 
     pipeline.beginTurn({ turnId: 'turn-throw-end' });
     h.host.updateMessage = () => {};
-    h.window.appendMessage('气泡二', 'gemini', true, { turn_id: 'turn-throw-end' });
-    h.window._realisticGeminiQueue.push({ text: '仍在队列中。', turnId: 'turn-throw-end' });
+    h.window.appendMessage('气泡二', 'assistant', true, { turn_id: 'turn-throw-end' });
+    h.window._assistantReplyQueue.push({ text: '仍在队列中。', turnId: 'turn-throw-end' });
     const drainPromise = pipeline.whenDrained('turn-throw-end');
     assert.equal(pipeline.getPendingDrainWaiterCount(), 1);
     h.host.updateMessage = () => {
@@ -1928,9 +1926,9 @@ test('cloud-pr-review: fallback caption segment recording updates in-place when 
     delete h.host.getCompactCaption;
     pipeline.beginTurn({ turnId: 'turn-empty-seg' });
     h.window._nekoCompactCaptionSegmentId = '';
-    h.window.appendMessage('你好', 'gemini', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
-    h.window.appendMessage('呀', 'gemini', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
-    h.window.appendMessage('，今天', 'gemini', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
+    h.window.appendMessage('你好', 'assistant', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
+    h.window.appendMessage('呀', 'assistant', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
+    h.window.appendMessage('，今天', 'assistant', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
     const snap = pipeline.captureSwitchSnapshot();
     assert.ok(snap.compactCaption, 'fallback compactCaption should be captured');
     assert.equal(snap.compactCaption.segments.length, 1);
@@ -1948,7 +1946,7 @@ test('app-buttons waitForAssistantTurnEnd uses AssistantTurnPipeline without set
     assert.ok(clearPendingStart >= 0 && clearPendingEnd > clearPendingStart, 'failed to slice clearPendingAssistantTurnStart');
     const clearPendingSlice = APP_WEBSOCKET_SOURCE.slice(clearPendingStart, clearPendingEnd);
 
-    const discardAnchor = "} else if (response.type === 'response_discarded') {";
+    const discardAnchor = "response_discarded(response, _thisSocket) {";
     const discardStart = APP_WEBSOCKET_SOURCE.indexOf(discardAnchor);
     const discardBodyStart = discardStart + discardAnchor.length;
     const discardEnd = APP_WEBSOCKET_SOURCE.indexOf('var _isResponseTooLong = false;', discardBodyStart);
@@ -2354,7 +2352,7 @@ test('CR #3: sealTurnEnd, flushAndSealTurnEnd, and stopOutputOnSessionEnd preser
 
     // 1) Dataset-tagged failed status bubble (matches app-websocket appendAssistantStatusMessage)
     pipeline.beginTurn({ turnId: 'turn-failed-preserve-1' });
-    h.window.appendMessage('正常气泡内容', 'gemini', true, { turn_id: 'turn-failed-preserve-1' });
+    h.window.appendMessage('正常气泡内容', 'assistant', true, { turn_id: 'turn-failed-preserve-1' });
     const normalBubble = pipeline.getTurnBubbles()[0];
     const failedMsgId = 'msg-policy-failed-1';
     h.host.appendMessage({
@@ -2383,7 +2381,7 @@ test('CR #3: sealTurnEnd, flushAndSealTurnEnd, and stopOutputOnSessionEnd preser
 
     // 2) Failed bubble without dataset.reactChatMessageStatus (resolved via host.getState().messages)
     pipeline.beginTurn({ turnId: 'turn-failed-preserve-2' });
-    h.window.appendMessage('第二轮正常流式', 'gemini', true, { turn_id: 'turn-failed-preserve-2' });
+    h.window.appendMessage('第二轮正常流式', 'assistant', true, { turn_id: 'turn-failed-preserve-2' });
     const normalBubble2 = pipeline.getTurnBubbles()[0];
     const failedMsgId2 = 'msg-policy-failed-2';
     h.host.appendMessage({
@@ -2408,7 +2406,7 @@ test('CR #3: sealTurnEnd, flushAndSealTurnEnd, and stopOutputOnSessionEnd preser
 
     // 3) stopOutputOnSessionEnd also preserves failed status while finalizing streaming bubbles
     pipeline.beginTurn({ turnId: 'turn-failed-preserve-3' });
-    h.window.appendMessage('会话结束前流式', 'gemini', true, { turn_id: 'turn-failed-preserve-3' });
+    h.window.appendMessage('会话结束前流式', 'assistant', true, { turn_id: 'turn-failed-preserve-3' });
     const normalBubble3 = pipeline.getTurnBubbles()[0];
     const failedMsgId3 = 'msg-policy-failed-3';
     h.host.appendMessage({
@@ -2442,7 +2440,7 @@ test('CR #5: switch rollback restores appState assistantTurn lifecycle for unsea
     S.assistantTurnAwaitingBubble = true;
     S.assistantTurnRequestId = 'req-cr5';
     pipeline.beginTurn({ turnId: 'turn-unsealed-cr5' });
-    h.window.appendMessage('正在流式回复中', 'gemini', true, { turn_id: 'turn-unsealed-cr5' });
+    h.window.appendMessage('正在流式回复中', 'assistant', true, { turn_id: 'turn-unsealed-cr5' });
 
     const snap = pipeline.captureSwitchSnapshot();
     assert.equal(snap.assistantTurnId, 'turn-unsealed-cr5');
@@ -2476,7 +2474,7 @@ test('CR #5: switch rollback restores appState assistantTurn lifecycle for unsea
 
     // 3) Sealed turn with cleared S.assistantTurnId must NOT fabricate an active S.assistantTurnId on rollback
     pipeline.beginTurn({ turnId: 'turn-sealed-cr5' });
-    h.window.appendMessage('已封口文本', 'gemini', true, { turn_id: 'turn-sealed-cr5' });
+    h.window.appendMessage('已封口文本', 'assistant', true, { turn_id: 'turn-sealed-cr5' });
     pipeline.sealTurnEnd('turn-sealed-cr5');
     S.assistantTurnId = null;
     S.assistantPendingTurnServerId = null;
@@ -2506,7 +2504,7 @@ test('CR Arch #1: switch rollback suppresses revoked minigame compact caption wh
         },
     }));
     pipeline.beginTurn({ turnId: 'turn-game-mirror-1' });
-    h.window.appendMessage('这一步我下在天元！', 'gemini', true, {
+    h.window.appendMessage('这一步我下在天元！', 'assistant', true, {
         turn_id: 'turn-game-mirror-1',
         ui_enabled: false,
         tts_enabled: true,
@@ -2539,7 +2537,7 @@ test('CR Arch #1: switch rollback suppresses revoked minigame compact caption wh
         detail: { turnId: 'turn-ordinary-after-game' },
     }));
     pipeline.beginTurn({ turnId: 'turn-ordinary-after-game' });
-    h.window.appendMessage('普通聊天的口播字幕。', 'gemini', true, {
+    h.window.appendMessage('普通聊天的口播字幕。', 'assistant', true, {
         turn_id: 'turn-ordinary-after-game',
         ui_enabled: false,
         tts_enabled: true,
@@ -2566,7 +2564,7 @@ test('CR Arch #1: switch rollback suppresses revoked minigame compact caption wh
         },
     }));
     pipeline.beginTurn({ turnId: 'turn-game-A' });
-    h.window.appendMessage('A 局还没关，字幕应该保住！', 'gemini', true, {
+    h.window.appendMessage('A 局还没关，字幕应该保住！', 'assistant', true, {
         turn_id: 'turn-game-A',
         ui_enabled: false,
         tts_enabled: true,
@@ -2879,7 +2877,7 @@ test('R4 CR pc=4958882774: closing minigame BEFORE character switch keeps its ca
         },
     });
     pipeline.beginTurn({ turnId: 'turn-preclose-game' });
-    h.window.appendMessage('足球进啦！', 'gemini', true, {
+    h.window.appendMessage('足球进啦！', 'assistant', true, {
         turn_id: 'turn-preclose-game',
         ui_enabled: false,
         tts_enabled: true,
@@ -2920,7 +2918,7 @@ test('R4 CR pc=4958882774: closing minigame BEFORE character switch keeps its ca
         detail: { turnId: 'turn-ordinary-after-close', meta: { source: 'chat' } },
     });
     pipeline.beginTurn({ turnId: 'turn-ordinary-after-close' });
-    h.window.appendMessage('普通聊天回复', 'gemini', true, {
+    h.window.appendMessage('普通聊天回复', 'assistant', true, {
         turn_id: 'turn-ordinary-after-close',
         ui_enabled: false,
         tts_enabled: true,
@@ -2949,7 +2947,7 @@ test('R4 CR pc=4958882774: closing minigame BEFORE character switch keeps its ca
         },
     });
     pipeline.beginTurn({ turnId: 'turn-other-game' });
-    h.window.appendMessage('轮到我走棋了', 'gemini', true, {
+    h.window.appendMessage('轮到我走棋了', 'assistant', true, {
         turn_id: 'turn-other-game',
         ui_enabled: false,
         tts_enabled: true,
@@ -3029,7 +3027,7 @@ test('Greptile P2 pc=4959369315: closed old WS still restores completed spoken-o
 
     // 1) Completed spoken-only turn (no message rows, endSealed=true), old WS CLOSED during failed switch
     pipeline.beginTurn({ turnId: 'turn-spoken-done' });
-    h.window.appendMessage('这是一段纯口播的完整回复。', 'gemini', true, {
+    h.window.appendMessage('这是一段纯口播的完整回复。', 'assistant', true, {
         turn_id: 'turn-spoken-done',
         ui_enabled: false,
         tts_enabled: true,
@@ -3200,7 +3198,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
         },
     });
     pipeline.beginTurn({ turnId: 'turn-game-late-frame' });
-    h.window.appendMessage('开局第一句。', 'gemini', true, {
+    h.window.appendMessage('开局第一句。', 'assistant', true, {
         turn_id: 'turn-game-late-frame',
         ui_enabled: false,
         tts_enabled: true,
@@ -3218,12 +3216,12 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     captionEvents.length = 0;
 
     // 3) Late isNewMessage=false continuation frames (spoken-only and visible-text) MUST NOT write back to host
-    h.window.appendMessage('迟到的口播续帧。', 'gemini', false, {
+    h.window.appendMessage('迟到的口播续帧。', 'assistant', false, {
         turn_id: 'turn-game-late-frame',
         ui_enabled: false,
         tts_enabled: true,
     });
-    h.window.appendMessage('迟到的正文续帧。', 'gemini', false, {
+    h.window.appendMessage('迟到的正文续帧。', 'assistant', false, {
         turn_id: 'turn-game-late-frame',
         ui_enabled: true,
         tts_enabled: true,
@@ -3247,12 +3245,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     assert.ok(wsStartFnStart >= 0 && wsStartFnEnd > wsStartFnStart, 'failed to slice ensureAssistantTurnStarted');
     const wsStartFnSlice = APP_WEBSOCKET_SOURCE.slice(wsStartFnStart, wsStartFnEnd);
 
-    const wsGeminiStartAnchor = "                if (response.type === 'gemini_response') {";
-    const wsGeminiEndAnchor = '                // -------- response_discarded --------';
-    const wsGeminiStart = APP_WEBSOCKET_SOURCE.indexOf(wsGeminiStartAnchor);
-    const wsGeminiEnd = APP_WEBSOCKET_SOURCE.indexOf(wsGeminiEndAnchor, wsGeminiStart);
-    assert.ok(wsGeminiStart >= 0 && wsGeminiEnd > wsGeminiStart, 'failed to slice gemini_response handler');
-    const wsGeminiSlice = APP_WEBSOCKET_SOURCE.slice(wsGeminiStart, wsGeminiEnd);
+    const wsAssistantResponseSlice = handlerBody(APP_WEBSOCKET_SOURCE, 'gemini_response');
 
     const turnStartEvents = [];
     h.window.addEventListener('neko-assistant-turn-start', (ev) => {
@@ -3283,11 +3276,10 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
                 window.dispatchEvent({ type: name, detail: detail });
             }
             ${wsStartFnSlice}
-            function handleGeminiFrame(response) {
-                ${wsGeminiSlice}
-                }
+            function handleAssistantResponseFrame(response) {
+                ${wsAssistantResponseSlice}
             }
-            return { handleGeminiFrame: handleGeminiFrame };
+            return { handleAssistantResponseFrame: handleAssistantResponseFrame };
         })()`,
         {
             window: h.window,
@@ -3302,7 +3294,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
 
     // Same revoked turn_id via real WS handler (isNewMessage=true -> fires neko-assistant-turn-start)
     // Uses actual badminton mirror source 'game-llm-result' + mirror.session_id (without game_route)
-    wsRunner.handleGeminiFrame({
+    wsRunner.handleAssistantResponseFrame({
         type: 'gemini_response',
         isNewMessage: true,
         turn_id: 'turn-game-late-frame',
@@ -3310,7 +3302,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
         metadata: { source: 'game-llm-result', mirror: { session_id: 'sess-late-frame' } },
     });
     // Brand-new turn_id for the same closed game A via game_route.session_id shape
-    wsRunner.handleGeminiFrame({
+    wsRunner.handleAssistantResponseFrame({
         type: 'gemini_response',
         isNewMessage: true,
         turn_id: 'turn-game-late-frame-2',
@@ -3323,7 +3315,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     assert.equal(captionEvents.length, 0, 'late closed-game frame via real WS entry must NOT emit compact caption event');
 
     // 4) Subsequent normal new turn via the SAME real WS entry clears revocation and writes host caption normally
-    wsRunner.handleGeminiFrame({
+    wsRunner.handleAssistantResponseFrame({
         type: 'gemini_response',
         isNewMessage: true,
         turn_id: 'turn-normal-after-late-frame',
@@ -3336,12 +3328,12 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
 });
 
 test('CodeRabbit rev=6388212735 Arch Finding: retired old WS dropping turn_end prevents rollback from resurrecting unsealed active turn', () => {
-    const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
-    const onMsgEndAnchor = '            // Binary audio data';
+    const onMsgStartAnchor = 'return function dispatchMessage(event, _thisSocket) {';
+    const onMsgEndAnchor = '        // Binary audio data';
     const onMsgStart = APP_WEBSOCKET_SOURCE.indexOf(onMsgStartAnchor);
     const onMsgEnd = APP_WEBSOCKET_SOURCE.indexOf(onMsgEndAnchor, onMsgStart);
     assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart, 'failed to slice retired-socket guard from app-websocket.js');
-    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart, onMsgEnd);
+    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart + onMsgStartAnchor.length, onMsgEnd);
 
     const fnStartAnchor = '        const restorePreviousChatUi = () => {';
     const fnEndAnchor = '        // try 体里 line 486';
@@ -3359,7 +3351,7 @@ test('CodeRabbit rev=6388212735 Arch Finding: retired old WS dropping turn_end p
         vm.runInNewContext(
             `(function () {
                 var _thisSocket = S.socket;
-                ${onMsgGuardSlice}
+                S.socket.onmessage = function (event) { ${onMsgGuardSlice}
                 };
             })()`,
             {
@@ -3610,8 +3602,8 @@ test('CodeRabbit rev=6388212735 Arch Finding: retired old WS dropping turn_end p
 });
 
 test('CodeRabbit Minor pc=4960427571: pre-retirement response_discarded(!will_retry) during config await blocks rollback resurrection in both early and post-clear paths', () => {
-    const discardAnchor = '                    if (!response.will_retry) {';
-    const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+    const discardAnchor = '            if (!response.will_retry) {';
+    const discardEndAnchor = '            window.assistantReplyCurrentTurnId = null;';
     const discardStart = APP_WEBSOCKET_SOURCE.indexOf(discardAnchor);
     const discardEnd = APP_WEBSOCKET_SOURCE.indexOf(discardEndAnchor, discardStart);
     assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice live response_discarded handler');
@@ -3805,12 +3797,12 @@ test('CodeRabbit Minor pc=4960427571: pre-retirement response_discarded(!will_re
 });
 
 test('CodeRabbit Minor pc=4960427600: retired WS game_window_state_change closed revokes closed game caption on rollback without leaking to new session', () => {
-    const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
-    const onMsgEndAnchor = '            // Binary audio data';
+    const onMsgStartAnchor = 'return function dispatchMessage(event, _thisSocket) {';
+    const onMsgEndAnchor = '        // Binary audio data';
     const onMsgStart = APP_WEBSOCKET_SOURCE.indexOf(onMsgStartAnchor);
     const onMsgEnd = APP_WEBSOCKET_SOURCE.indexOf(onMsgEndAnchor, onMsgStart);
     assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart);
-    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart, onMsgEnd);
+    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart + onMsgStartAnchor.length, onMsgEnd);
 
     const fnStartAnchor = '        const restorePreviousChatUi = () => {';
     const fnEndAnchor = '        // try 体里 line 486';
@@ -3850,7 +3842,7 @@ test('CodeRabbit Minor pc=4960427600: retired WS game_window_state_change closed
     vm.runInNewContext(
         `(function () {
             var _thisSocket = S.socket;
-            ${onMsgGuardSlice}
+            S.socket.onmessage = function (event) { ${onMsgGuardSlice}
             };
         })()`,
         {
@@ -3973,4 +3965,157 @@ test('CodeRabbit Minor pc=4960427600: retired WS game_window_state_change closed
         }),
     });
     assert.equal(oldSock._nekoDroppedClosedGameSessionIds['sess-game-A'], undefined);
+});
+
+// Code blocks and tables are for the open chat. The chat bar gets her words only (`text`); the bubble beside
+// her head also needs to know where the blocks are (`parts`). Both can only be told while the line breaks are still there.
+const captionOutline = (event) => Array.from(event.parts || []).map((part) => (part.held ? '?' : '') + (part.block || part.text.trim()).replace(/\s+/g, ' ')).filter(Boolean);
+
+test('a caption leaves code blocks and tables out and says where they were, also when they are still arriving', () => {
+    const h = createPipelineHarness();
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-parts' });
+    const seen = [];
+    const chunks = ['先装依赖。\n``', '`bash\nnpm', ' i\n```\n改 `app.ts`。\n| 名字 ', '| 价格 |\n|--', '-|---|\n| 苹果 | 3 |\n\n', '完了。'];
+    chunks.forEach((text, i) => {
+        h.window.appendMessage(text, 'assistant', i === 0, { turn_id: 'turn-parts' });
+        const event = h.captionEvents.at(-1);
+        seen.push([event.text, ...captionOutline(event)]);
+    });
+    assert.deepEqual(seen, [
+        ['先装依赖。', '先装依赖。'],
+        ['先装依赖。', '先装依赖。', 'code'],
+        ['先装依赖。 改 app.ts。', '先装依赖。', 'code', '改 app.ts。', '?| 名字'],
+        ['先装依赖。 改 app.ts。', '先装依赖。', 'code', '改 app.ts。', '?| 名字 | 价格 | |--'],
+        ['先装依赖。 改 app.ts。', '先装依赖。', 'code', '改 app.ts。', 'table'],
+        ['先装依赖。 改 app.ts。 完了。', '先装依赖。', 'code', '改 app.ts。', 'table', '完了。'],
+    ]);
+    // She reads the cells out: the bar waits there for that many characters. Code is not read.
+    assert.deepEqual(JSON.parse(JSON.stringify(h.captionEvents.at(-1).pauses)), [{ at: '先装依赖。 改 app.ts。'.length, spoken: '名字 价格 苹果 3'.length }]);
+});
+
+test('a part of the reply that is only a table: the next one waits in the bar until she has read it, and only that one', () => {
+    const h = createPipelineHarness();
+    h.window.t = (key) => (key === 'chat.writtenInChat' ? '写在聊天里了' : key);
+    const pipeline = h.window.AssistantTurnPipeline;
+    const table = '| 甲 | 乙 |\n|---|---|\n一 | 二\n\n';      // 没写两头竖线的行也是表格
+    const spoken = '甲 乙 一 二'.length;
+    pipeline.beginTurn({ turnId: 'turn-table' });
+    ['我查了一下。', table, table, '就这些。', '还有吗？'].forEach((text) => h.window.appendMessage(text, 'assistant', true, { turn_id: 'turn-table' }));
+    const latest = new Map(h.captionEvents.map((event) => [event.segmentId, [event.text, JSON.parse(JSON.stringify(event.pauses))]]));
+    const waits = [...latest.values()];
+    assert.deepEqual(waits, [['我查了一下。', []], ['', []], ['', []], ['就这些。', [{ at: 0, spoken: spoken * 2 }]], ['还有吗？', []]]);
+    // Nothing but a table: the sentence comes first, the waiting after it.
+    pipeline.beginTurn({ turnId: 'turn-only-table' });
+    h.window.appendMessage(table, 'assistant', true, { turn_id: 'turn-only-table' });
+    pipeline.flushAndSealTurnEnd('turn-only-table');
+    const last = h.captionEvents.at(-1);
+    assert.deepEqual([last.text, JSON.parse(JSON.stringify(last.pauses))], ['写在聊天里了', [{ at: 6, spoken }]]);
+});
+
+test('the bar says where the code is only for a reply that turns out to have no words at all', () => {
+    const h = createPipelineHarness();
+    h.window.t = (key) => (key === 'chat.writtenInChat' ? '写在聊天里了' : key);
+    const pipeline = h.window.AssistantTurnPipeline;
+    const text = (part, isNew, turn) => { h.window.appendMessage(part, 'assistant', isNew, { turn_id: turn }); return h.captionEvents.at(-1).text; };
+    const code = '```js\nconst a = 1;\n```\n';
+    pipeline.beginTurn({ turnId: 'turn-code' });
+    assert.equal(text(code, true, 'turn-code'), '');
+    assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['code'], 'beside her head it is mentioned at once');
+    assert.equal(h.captionEvents.at(-1).__syncedToStore, false);
+    pipeline.flushAndSealTurnEnd('turn-code');
+    assert.equal(h.captionEvents.at(-1).text, '写在聊天里了');
+    // Nothing is written and then taken back when words follow the code.
+    pipeline.beginTurn({ turnId: 'turn-code-first' });
+    assert.equal(text(code, true, 'turn-code-first'), '');
+    assert.equal(text('好了。', false, 'turn-code-first'), '好了。');
+    let count = h.captionEvents.length;
+    pipeline.flushAndSealTurnEnd('turn-code-first');
+    assert.equal(h.captionEvents.length, count);
+    // Nor for a later part of the turn that is only code.
+    pipeline.beginTurn({ turnId: 'turn-words' });
+    assert.equal(text('我查一下。', true, 'turn-words'), '我查一下。');
+    assert.equal(text(code, true, 'turn-words'), '');
+    count = h.captionEvents.length;
+    pipeline.flushAndSealTurnEnd('turn-words');
+    assert.equal(h.captionEvents.slice(count).filter((event) => event.text).length, 0);
+});
+
+test('what could still have become a table is decided when that part of the reply is over', () => {
+    const h = createPipelineHarness();
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-bars' });
+    h.window.appendMessage('两个都行。\n| 甲 | 乙 |', 'assistant', true, { turn_id: 'turn-bars' });
+    assert.equal(h.captionEvents.at(-1).text, '两个都行。');
+    h.window.appendMessage('再说一句。\n| 丙 | 丁 |', 'assistant', true, { turn_id: 'turn-bars' });
+    assert.deepEqual(h.captionEvents.map((event) => event.text), ['两个都行。', '两个都行。 | 甲 | 乙 |', '再说一句。']);
+    assert.notEqual(h.captionEvents.at(-1).segmentId, h.captionEvents.at(-2).segmentId);
+    pipeline.flushAndSealTurnEnd('turn-bars');
+    assert.equal(h.captionEvents.at(-1).text, '再说一句。 | 丙 | 丁 |');
+    const count = h.captionEvents.length;
+    pipeline.sealTurnEnd('turn-bars');
+    assert.equal(h.captionEvents.length, count, 'once is enough');
+});
+
+test('a long reply that switches to a spoken summary inside a code block or a table: the summary is her words', () => {
+    for (const [body, block] of [['```js\nconst a = 1;', 'code'], ['| 甲 | 乙 |\n|---|---|\n| 1 | 2，', 'table'], ['| 甲 | 乙，', ''],
+        ['````md\n```js\nx\n```', 'code'], ['~~~\nconst a = 1;', 'code'], ['```js\nx\n```', 'code'], ['```js', 'code']]) {
+        const h = createPipelineHarness();
+        const pipeline = h.window.AssistantTurnPipeline;
+        pipeline.beginTurn({ turnId: 'turn-cut' });
+        h.window.appendMessage(`写好了。\n${body}`, 'assistant', true, { turn_id: 'turn-cut' });
+        h.window.appendMessage('\nconst b = 2;\n', 'assistant', false, { turn_id: 'turn-cut', tts_enabled: false });
+        h.window.appendMessage('它先算 a，', 'assistant', false, { turn_id: 'turn-cut', ui_enabled: false, tts_enabled: true, tts_cutover: true });
+        h.window.appendMessage('再算 b。', 'assistant', false, { turn_id: 'turn-cut', ui_enabled: false, tts_enabled: true });
+        const cut = block ? '' : ` ${body}`;
+        assert.deepEqual(captionOutline(h.captionEvents.at(-1)), block ? ['写好了。', block, '它先算 a，再算 b。'] : [`写好了。${cut} 它先算 a，再算 b。`]);
+        assert.equal(h.captionEvents.at(-1).text, `写好了。${cut} 它先算 a，再算 b。`);
+    }
+    // Cut on the very line that opens a block at the end of a sentence.
+    const h = createPipelineHarness();
+    h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cut-line' });
+    h.window.appendMessage('代码如下：```js', 'assistant', true, { turn_id: 'turn-cut-line' });
+    h.window.appendMessage('它先算 a。\n再算 b。', 'assistant', false, { turn_id: 'turn-cut-line', ui_enabled: false, tts_enabled: true, tts_cutover: true });
+    assert.deepEqual(captionOutline(h.captionEvents.at(-1)), ['代码如下：', 'code', '它先算 a。 再算 b。']);
+});
+
+test('putting a reply back after a failed character switch brings no code back with it', () => {
+    for (const withHost of [true, false]) {
+        const h = createPipelineHarness();
+        const pipeline = h.window.AssistantTurnPipeline;
+        if (withHost) {
+            let kept = null;
+            h.host.setCompactCaption = (cap) => { kept = cap && { ...cap, segments: [{ segmentId: cap.segmentId, text: cap.text, pauses: cap.pauses }] }; };
+            h.host.getCompactCaption = () => kept;
+        }
+        pipeline.beginTurn({ turnId: 'turn-back' });
+        h.window.appendMessage('写好了。\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n\n```js\nconst a = 1;\n```\n', 'assistant', true, { turn_id: 'turn-back' });
+        const before = h.captionEvents.at(-1);
+        const snapshot = pipeline.captureSwitchSnapshot();
+        pipeline.reset('character-switch');
+        assert.equal(pipeline.restoreSwitchSnapshot(snapshot), true);
+        assert.equal(h.captionEvents.at(-1).__replay, true);
+        assert.equal(h.captionEvents.at(-1).text, '写好了。');
+        assert.deepEqual(h.captionEvents.at(-1).pauses, before.pauses);
+        assert.equal(before.pauses.length, 1);
+        // A bare snapshot has only the reply's own text to go by.
+        pipeline.reset('character-switch');
+        assert.equal(pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null }), true);
+        assert.equal(h.captionEvents.at(-1).text, '写好了。');
+        // A reply that was over keeps its last line, also when that looks like the start of a table.
+        pipeline.reset('character-switch');
+        const bars = '两个都行。\n| 甲 | 乙 |';
+        assert.equal(pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null, endSealed: true, fullText: bars, spokenText: bars }), true);
+        assert.equal(h.captionEvents.at(-1).text, '两个都行。 | 甲 | 乙 |');
+        // One that was nothing but code says where it is, as it did when it ended; one still going does not yet.
+        h.window.t = (key) => (key === 'chat.writtenInChat' ? '写在聊天里了' : key);
+        const code = '```js\nconst a = 1;\n```';
+        for (const [extra, options, said] of [[{ endSealed: true }, undefined, true], [{ endSealed: true }, { captionOnly: true }, true], [{ endSealed: false }, undefined, false]]) {
+            pipeline.reset('character-switch');
+            h.window.appState.assistantTurnId = null;
+            const count = h.captionEvents.length;
+            pipeline.restoreSwitchSnapshot({ ...snapshot, compactCaption: null, fullText: code, spokenText: code, ...extra }, options);
+            assert.equal(h.captionEvents.slice(count).some((event) => event.text === '写在聊天里了'), said, JSON.stringify([extra, options]));
+        }
+    }
 });

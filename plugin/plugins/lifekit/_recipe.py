@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-import httpx
+import httpx2 as httpx
 
 _BASE = "https://www.themealdb.com/api/json/v1/1"
 _TIMEOUT = 8.0

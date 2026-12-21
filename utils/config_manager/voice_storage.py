@@ -36,7 +36,7 @@ from utils.tts.native_voice_registry import (
 from utils.voice_config import read_legacy_voice_id
 
 from ._shared import _as_bool, logger
-from .mutation_service import get_mutation_service, run_async_mutation
+from .mutation_service import get_mutation_service
 from .persona_payload import _DEPRECATED_FREE_YUI_VOICE_IDS
 from .reserved_schema import get_reserved, set_reserved
 from .imported_voices import (
@@ -720,7 +720,11 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
 
     async def asave_voice_for_current_api(self, voice_id, voice_data):
         """Async dual of ``save_voice_for_current_api`` executed off the event loop."""
-        return await run_async_mutation(self.save_voice_for_current_api, voice_id, voice_data)
+        return await get_mutation_service(self).run_async(
+            self.save_voice_for_current_api,
+            voice_id,
+            voice_data,
+        )
 
     @voice_storage_transaction
     def save_voice_for_api_key(self, api_key: str, voice_id: str, voice_data: dict):
@@ -738,7 +742,7 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
 
     async def asave_voice_for_api_key(self, api_key: str, voice_id: str, voice_data: dict):
         """Persist a registered voice without blocking an async request handler."""
-        return await run_async_mutation(
+        return await get_mutation_service(self).run_async(
             self.save_voice_for_api_key,
             api_key,
             voice_id,
@@ -864,7 +868,10 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
 
     async def adelete_voice_for_current_api(self, voice_id):
         """Async dual of ``delete_voice_for_current_api`` executed off the event loop."""
-        return await run_async_mutation(self.delete_voice_for_current_api, voice_id)
+        return await get_mutation_service(self).run_async(
+            self.delete_voice_for_current_api,
+            voice_id,
+        )
 
     def _is_selected_hosted_preset_voice(self, voice_id):
         """Whether voice_id is a built-in (preset) voice of the currently selected
@@ -1171,57 +1178,66 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
             logger.info("[GeoIP] 区域判定尚未落定，跳过本轮无效 voice_id 清理，避免误删海外音色")
             return 0, []
 
-        character_data = self.load_characters()
         # vLLM-Omni speaks the voice entered in the settings whatever a character has saved,
         # so a saved voice cannot fail there: it is only set aside until another service is picked.
         voices_set_aside = self._is_vllm_omni_tts_selected(self.get_core_config())
-        cleaned_count = 0
-        migrated_count = 0
-        legacy_cosyvoice_names: list[str] = []
 
-        catgirls = character_data.get('猫娘', {})
-        for name, config in catgirls.items():
-            # Accept flat strings and structured objects, remapping/validating both as legacy strings;
-            # cleanup does not convert valid entries to objects here (no bulk sweep; migrate only when users set voices).
-            voice_id = read_legacy_voice_id(get_reserved(config, 'voice_id', default='', legacy_keys=('voice_id',)))
-            if not voice_id:
-                continue
-            # An unavailable account is not a missing library entry. Preserve
-            # the binding until the user explicitly deletes or replaces it.
-            if is_imported_voice_ref(voice_id):
-                continue
-            # Deprecated free YUI preset: move to active yui_cn, then continue past subsequent invalid
-            # checks (the new value is valid in free_voices), preserving default YUI voices.
-            remapped = self.remap_deprecated_free_yui_voice_id(voice_id)
-            if remapped and remapped != voice_id:
-                set_reserved(config, 'voice_id', remapped)
-                migrated_count += 1
-                logger.info(
-                    "猫娘 '%s' 的废弃 YUI 预设音色 '%s' 已平移到 '%s'",
-                    name,
-                    voice_id,
-                    remapped,
-                )
-                continue
-            # Legacy CosyVoice voices: retain voice_id and record for notification only.
-            if self.is_legacy_cosyvoice_id(voice_id):
-                legacy_cosyvoice_names.append(name)
-                continue
-            # Clear other invalid voice_ids no longer present in storage.
-            if not voices_set_aside and not self.validate_voice_id(voice_id):
-                logger.warning(
-                    "猫娘 '%s' 的 voice_id '%s' 在当前 API 的 voice_storage 中不存在，已清除",
-                    name,
-                    voice_id,
-                )
-                set_reserved(config, 'voice_id', '')
-                cleaned_count += 1
+        def _mutate(character_data: dict):
+            cleaned_count = 0
+            migrated_count = 0
+            legacy_cosyvoice_names: list[str] = []
 
-        if cleaned_count > 0 or migrated_count > 0:
-            self.save_characters(character_data)
-            if cleaned_count > 0:
-                logger.info("已清理 %d 个无效的 voice_id 引用", cleaned_count)
-            if migrated_count > 0:
-                logger.info("已平移 %d 个废弃 YUI 预设音色", migrated_count)
+            catgirls = character_data.get('猫娘', {})
+            for name, config in catgirls.items():
+                # Accept flat strings and structured objects, remapping/validating both as legacy strings;
+                # cleanup does not convert valid entries to objects here (no bulk sweep; migrate only when users set voices).
+                voice_id = read_legacy_voice_id(get_reserved(config, 'voice_id', default='', legacy_keys=('voice_id',)))
+                if not voice_id:
+                    continue
+                # An unavailable account is not a missing library entry. Preserve
+                # the binding until the user explicitly deletes or replaces it.
+                if is_imported_voice_ref(voice_id):
+                    continue
+                # Deprecated free YUI preset: move to active yui_cn, then continue past subsequent invalid
+                # checks (the new value is valid in free_voices), preserving default YUI voices.
+                remapped = self.remap_deprecated_free_yui_voice_id(voice_id)
+                if remapped and remapped != voice_id:
+                    set_reserved(config, 'voice_id', remapped)
+                    migrated_count += 1
+                    logger.info(
+                        "猫娘 '%s' 的废弃 YUI 预设音色 '%s' 已平移到 '%s'",
+                        name,
+                        voice_id,
+                        remapped,
+                    )
+                    continue
+                # Legacy CosyVoice voices: retain voice_id and record for notification only.
+                if self.is_legacy_cosyvoice_id(voice_id):
+                    legacy_cosyvoice_names.append(name)
+                    continue
+                # Clear other invalid voice_ids no longer present in storage.
+                if not voices_set_aside and not self.validate_voice_id(voice_id):
+                    logger.warning(
+                        "猫娘 '%s' 的 voice_id '%s' 在当前 API 的 voice_storage 中不存在，已清除",
+                        name,
+                        voice_id,
+                    )
+                    set_reserved(config, 'voice_id', '')
+                    cleaned_count += 1
+
+            should_persist = cleaned_count > 0 or migrated_count > 0
+            return should_persist, (cleaned_count, migrated_count, legacy_cosyvoice_names)
+
+        cleaned_count, migrated_count, legacy_cosyvoice_names = get_mutation_service(self).mutate_characters(
+            _mutate
+        )
+        if cleaned_count > 0:
+            logger.info("已清理 %d 个无效的 voice_id 引用", cleaned_count)
+        if migrated_count > 0:
+            logger.info("已平移 %d 个废弃 YUI 预设音色", migrated_count)
 
         return cleaned_count, legacy_cosyvoice_names
+
+    async def acleanup_invalid_voice_ids(self):
+        """Async dual of ``cleanup_invalid_voice_ids`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(self.cleanup_invalid_voice_ids)

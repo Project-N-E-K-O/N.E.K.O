@@ -461,27 +461,20 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
     transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.cloudsave-item-expand::before {
-  content: "";
-  width: 14px;
-  height: 14px;
-  background: currentColor;
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-          mask: var(--nk-caret-mask) center / contain no-repeat;
+.cloudsave-item-expand > .cloudsave-item-expand-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
   transform: rotate(0deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
-.cloudsave-item-expand.open::before {
+.cloudsave-item-expand.open > .cloudsave-item-expand-icon {
   transform: rotate(180deg);
 }
 
 .cloudsave-item-expand:active {
   transform: scale(var(--nk-press-sm));
-}
-
-.cloudsave-item-expand-icon {
-  display: none;
 }
 
 .cloudsave-badges,

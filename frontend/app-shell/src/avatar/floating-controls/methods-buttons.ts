@@ -165,7 +165,8 @@ export function initMethodsButtons(): void {
             return window.t ? window.t('buttons.social') : '喵宇宙';
         }
 
-        function applyButtonState(btn?: any, imgOff?: any, imgOn?: any, status: any = getStatus()) {
+        // 后两个参数是原来「关 / 开」两张图，图标现在只有一层、停用时靠 aria-disabled 收色，留着参数只为兼容旧的调用
+        function applyButtonState(btn?: any, _imgOff?: any, _imgOn?: any, status: any = getStatus()) {
             if (!btn) return status;
             const locked = !status.unlocked;
             const title = getTitle(status);
@@ -181,9 +182,6 @@ export function initMethodsButtons(): void {
             btn.setAttribute('aria-disabled', locked ? 'true' : 'false');
             btn.removeAttribute('data-i18n-title');
 
-            if (imgOff) imgOff.alt = title;
-            if (imgOn) imgOn.alt = title;
-
             if (locked) {
                 btn.style.cursor = 'default';
                 btn.style.filter = 'grayscale(1)';
@@ -192,10 +190,6 @@ export function initMethodsButtons(): void {
                 btn.style.border = 'var(--neko-btn-border, 1px solid rgba(255, 255, 255, 0.18))';
                 btn.style.boxShadow = '0 2px 4px rgba(0,0,0,0.04)';
                 btn.style.transform = 'scale(1)';
-                if (imgOff && imgOn) {
-                    imgOff.style.opacity = '0.75';
-                    imgOn.style.opacity = '0';
-                }
             } else {
                 btn.style.cursor = 'pointer';
                 btn.style.filter = '';
@@ -210,9 +204,7 @@ export function initMethodsButtons(): void {
         function refreshButtons() {
             const status = getStatus();
             document.querySelectorAll('[data-social-button="true"]').forEach((btn?: any) => {
-                // 图层是图标组件画的 SVG（没有图标组件时才是两张 img）
-                const images = btn.querySelectorAll('img');
-                applyButtonState(btn, btn.querySelector('.nk-orb__icon--off') || images[0], btn.querySelector('.nk-orb__icon--on') || images[1], status);
+                applyButtonState(btn, null, null, status);
             });
             if (status.unlocked && midnightTimer) {
                 clearTimeout(midnightTimer);
@@ -385,19 +377,16 @@ export function initMethodsButtons(): void {
     Object.assign(AvatarButtonMixin.methods, {
         buttons(ManagerPrototype?: any, _prefix?: any, _options?: any) {
             ManagerPrototype.getDefaultButtonConfigs = function() {
-                const iconVersion = window.APP_VERSION ? `?v=${window.APP_VERSION}` : `?v=${Date.now()}`;
+                // 图标都在登记表（static/avatar/avatar-ui-icons.js）里，按入口图标画；首页先加载登记表再激活这个域
                 return [
                     {
                         id: 'mic',
-                        emoji: '🎤',
                         icon: 'mic',
                         title: window.t ? window.t('buttons.voiceControl') : '语音聊天',
                         titleKey: 'buttons.voiceControl',
                         hasPopup: true,
                         toggle: true,
-                        separatePopupTrigger: true,
-                        iconOff: `/static/icons/mic_icon_off.png${iconVersion}`,
-                        iconOn: `/static/icons/mic_icon_on.png${iconVersion}`
+                        separatePopupTrigger: true
                     },
                     {
                         // 手机布局不渲染麦克风设置 trigger，因此保留一个可直接触发
@@ -408,37 +397,29 @@ export function initMethodsButtons(): void {
                         titleKey: 'buttons.screenShare',
                         hasPopup: false,
                         toggle: true,
-                        mobileOnly: true,
-                        iconOff: `/static/icons/screen_icon_off.png${iconVersion}`,
-                        iconOn: `/static/icons/screen_icon_on.png${iconVersion}`
+                        mobileOnly: true
                     },
                     {
                         // 喵能力平时收在快捷面板的磁贴里（folded），不占她身边的常驻位置。
                         // 按钮和小面板照常建在页面里：新手教程按 id 找它们，小面板打开时按钮会跟着显示。
                         id: 'agent',
-                        emoji: '🔨',
                         icon: 'bolt',
                         folded: true,
                         title: window.t ? window.t('buttons.agentTools') : 'Agent工具',
                         titleKey: 'buttons.agentTools',
                         hasPopup: true,
                         popupToggle: true,
-                        exclusive: 'settings',
-                        iconOff: `/static/icons/Agent_off.png${iconVersion}`,
-                        iconOn: `/static/icons/Agent_on.png${iconVersion}`
+                        exclusive: 'settings'
                     },
                     {
                         // 四芒星：打开快捷面板（三行常用设置 + 去各处的磁贴）。id 仍是 settings。
                         id: 'settings',
-                        emoji: '⚙️',
                         icon: 'star',
                         title: window.t ? window.t('buttons.settings') : '设置',
                         titleKey: 'buttons.settings',
                         hasPopup: true,
                         popupToggle: true,
-                        exclusive: 'agent',
-                        iconOff: `/static/icons/set_off.png${iconVersion}`,
-                        iconOn: `/static/icons/set_on.png${iconVersion}`
+                        exclusive: 'agent'
                     },
                     {
                         // N.E.K.O.Servers 社交平台入口（替代桌面 screen 槽位）。
@@ -446,20 +427,14 @@ export function initMethodsButtons(): void {
                         icon: 'planet',
                         title: window.t ? window.t('buttons.social') : '喵宇宙',
                         titleKey: 'buttons.social',
-                        hasPopup: false,
-                        iconOff: `/static/icons/neko_community_off.png${iconVersion}`,
-                        iconOn: `/static/icons/neko_community_on.png${iconVersion}`,
-                        imageRendering: 'auto'
+                        hasPopup: false
                     },
                     {
                         id: 'goodbye',
-                        emoji: '💤',
                         icon: 'cat-sleep',
                         title: window.t ? window.t('buttons.leave') : '休息一下',
                         titleKey: 'buttons.leave',
-                        hasPopup: false,
-                        iconOff: `/static/icons/rest_off.png${iconVersion}`,
-                        iconOn: `/static/icons/rest_on.png${iconVersion}`
+                        hasPopup: false
                     }
                 ];
             };
@@ -518,10 +493,10 @@ export function initMethodsButtons(): void {
                     btn.setAttribute('data-i18n-aria', config.titleKey);
                 }
 
-                let imgOff: any = null;
-                let imgOn: any = null;
-
-                // 创建按钮内容（图片或 emoji）
+                // 圆钮的图标：登记表里的入口图标（晴窗是剪纸、星辉是细线），只有一层。
+                // 亮起（data-active）、停用（aria-disabled，喵宇宙充能中）时样式库自动把它收成一个颜色。
+                // 原来「关 / 开」两层来回换透明度、没有登记表时退回 PNG 和 emoji：首页一定先加载登记表，那些分支走不到，已删
+                let icon: any = null;
                 if (config.icon && window.NekoIcons && window.NekoIcons.has(config.icon)) {
                     // 圆钮看得见的那个圆画在这一层（见 neko-avatar-menu.css）：各渲染器会往按钮本身写内联的背景和阴影，
                     // 画在按钮上就只能用 !important 去盖，而那样做不了关键帧动画。按钮本身只当可点的区域。
@@ -531,59 +506,9 @@ export function initMethodsButtons(): void {
                     btn.appendChild(face);
                     const iconLayers = document.createElement('span');
                     iconLayers.className = 'nk-orb__icons';
-                    imgOff = window.NekoIcons.create(config.icon, { className: 'nk-orb__icon nk-orb__icon--off' });
-                    imgOn = window.NekoIcons.create(config.icon, { className: 'nk-orb__icon nk-orb__icon--on' });
-                    imgOff.style.opacity = '0.75';
-                    imgOn.style.opacity = '0';
-                    iconLayers.appendChild(imgOff);
-                    iconLayers.appendChild(imgOn);
+                    icon = window.NekoIcons.create(config.icon, { entry: true, className: 'nk-orb__icon' });
+                    iconLayers.appendChild(icon);
                     btn.appendChild(iconLayers);
-                } else if (config.iconOff && config.iconOn) {
-                    const imgContainer = document.createElement('div');
-                    Object.assign(imgContainer.style, {
-                        position: 'absolute',
-                        inset: '-1px',
-                        boxSizing: 'border-box',
-                        pointerEvents: 'none'
-                    });
-
-                    imgOff = document.createElement('img');
-                    imgOff.src = config.iconOff;
-                    imgOff.alt = config.title;
-                    Object.assign(imgOff.style, {
-                        position: 'absolute',
-                        inset: '0',
-                        width: '100%',
-                        height: '100%',
-                        objectFit: 'contain',
-                        display: 'block',
-                        pointerEvents: 'none',
-                        opacity: '0.75',
-                        transition: 'opacity 0.3s ease',
-                        imageRendering: config.imageRendering || 'auto'
-                    });
-
-                    imgOn = document.createElement('img');
-                    imgOn.src = config.iconOn;
-                    imgOn.alt = config.title;
-                    Object.assign(imgOn.style, {
-                        position: 'absolute',
-                        inset: '0',
-                        width: '100%',
-                        height: '100%',
-                        objectFit: 'contain',
-                        display: 'block',
-                        pointerEvents: 'none',
-                        opacity: '0',
-                        transition: 'opacity 0.3s ease',
-                        imageRendering: config.imageRendering || 'auto'
-                    });
-
-                    imgContainer.appendChild(imgOff);
-                    imgContainer.appendChild(imgOn);
-                    btn.appendChild(imgContainer);
-                } else if (config.emoji) {
-                    btn.innerText = config.emoji;
                 }
 
                 // 按钮样式
@@ -615,7 +540,7 @@ export function initMethodsButtons(): void {
                             e.stopImmediatePropagation();
                         }
                     }, true);
-                    window.nekoSocialUnlock.registerButton(btn, imgOff, imgOn);
+                    window.nekoSocialUnlock.registerButton(btn);
                 }
 
                 if (config.id === 'agent' && window.nekoAgentButton) {
@@ -661,28 +586,17 @@ export function initMethodsButtons(): void {
                 // 悬停效果
                 btn.addEventListener('mouseenter', () => {
                     if (config.id === 'social' && window.nekoSocialUnlock && window.nekoSocialUnlock.isLocked()) {
-                        window.nekoSocialUnlock.applyButtonState(btn, imgOff, imgOn);
+                        window.nekoSocialUnlock.applyButtonState(btn);
                         return;
                     }
                     btn.style.transform = 'scale(1.05)';
                     btn.style.boxShadow = 'var(--neko-btn-shadow-hover, 0 4px 8px rgba(0,0,0,0.08), 0 8px 16px rgba(0,0,0,0.08))';
                     btn.style.background = 'var(--neko-btn-bg-hover, rgba(255, 255, 255, 0.8))';
-
-                    if (config.separatePopupTrigger) {
-                        const popup = document.getElementById(`${prefix}-popup-${config.id}`);
-                        const isPopupVisible = popup && popup.style.display === 'flex' && popup.style.opacity === '1';
-                        if (isPopupVisible) return;
-                    }
-
-                    if (imgOff && imgOn) {
-                        imgOff.style.opacity = '0';
-                        imgOn.style.opacity = '1';
-                    }
                 });
 
                 btn.addEventListener('mouseleave', () => {
                     if (config.id === 'social' && window.nekoSocialUnlock && window.nekoSocialUnlock.isLocked()) {
-                        window.nekoSocialUnlock.applyButtonState(btn, imgOff, imgOn);
+                        window.nekoSocialUnlock.applyButtonState(btn);
                         return;
                     }
                     btn.style.transform = 'scale(1)';
@@ -697,14 +611,9 @@ export function initMethodsButtons(): void {
                     btn.style.background = shouldShowOnIcon
                         ? 'var(--neko-btn-bg-active, rgba(255, 255, 255, 0.75))'
                         : 'var(--neko-btn-bg, rgba(255, 255, 255, 0.65))';
-
-                    if (imgOff && imgOn) {
-                        imgOff.style.opacity = shouldShowOnIcon ? '0' : '0.75';
-                        imgOn.style.opacity = shouldShowOnIcon ? '1' : '0';
-                    }
                 });
 
-                return { btnWrapper, btn, imgOff, imgOn };
+                return { btnWrapper, btn, icon };
             };
 
             ManagerPrototype.syncResponsiveButtonVisibility = function(buttonsContainer?: any) {

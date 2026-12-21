@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 
@@ -40,18 +41,33 @@ def read(identity: tuple[Path, str] | None, game_id: str) -> bool | None:
         return None
 
 
-def set(identity: tuple[Path, str] | None, game_id: str, disabled: bool) -> bool:
-    """Called in user-command order. Restoring the default writes no setting."""
+class _Superseded(Exception):
+    """The proposed change expired before publication."""
+
+
+def set(
+    identity: tuple[Path, str] | None, game_id: str, disabled: bool, *, authorized: Callable[[], bool] | None = None,
+) -> bool | None:
+    """Return True on commit, False on failure, None for a withdrawn change."""
+    def check_current():
+        if authorized is not None and authorized() is not True:
+            raise _Superseded
+
     if type(disabled) is not bool:
         return False
     try:
         path = _marker(identity, game_id)
         if path is None:
             return False
+        # A saved choice changes at the final replace/unlink. The controller
+        # can change during staging, fsync, or backoff between attempts.
+        check_current()
         if disabled:
-            atomic_write_text(path, _DISABLED, encoding="ascii")
+            atomic_write_text(path, _DISABLED, encoding="ascii", before_replace=check_current)
         else:
             path.unlink(missing_ok=True)
         return True
+    except _Superseded:
+        return None
     except (OSError, ValueError):
         return False

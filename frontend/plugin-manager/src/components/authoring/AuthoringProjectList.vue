@@ -3,7 +3,7 @@
     <div class="authoring-filters">
       <el-input
         v-model="query"
-        :prefix-icon="Search"
+        :prefix-icon="SearchIcon"
         :placeholder="t('authoring.search')"
         clearable
         :aria-label="t('authoring.search')"
@@ -18,7 +18,7 @@
     <div v-if="!filtered.length" class="authoring-empty nk-card">
       <EmptyState
         :description="projects.length ? t('common.noData') : t('authoring.noProjects')"
-        :icon="FolderOpened"
+        :icon="iconFolderEntry"
       >
         <el-button v-if="!projects.length" type="primary" @click="emit('create')">{{
           t('authoring.newProject')
@@ -78,12 +78,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { FolderOpened, Search } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
+import { iconFolderEntry, iconSearch } from 'virtual:neko-icons'
 import EmptyState from '@/components/common/EmptyState.vue'
 import AuthoringProjectStatus from '@/components/authoring/AuthoringProjectStatus.vue'
 import AuthoringFamiliarTags from '@/components/authoring/AuthoringFamiliarTags.vue'
 import type { AuthoringProject } from '@/api/pluginProjects'
 import { projectTitle } from '@/composables/useAuthoringProjects'
+const SearchIcon = nekoElIcon(iconSearch)
 
 const props = defineProps<{ projects: AuthoringProject[] }>()
 const emit = defineEmits<{ open: [projectId: string]; create: [] }>()

@@ -190,25 +190,19 @@
     opacity: 1;
 }
 
+/* 本机自建、导入是登记表的 drive、import（16px 细线）；Steam 是满格的实心牌子，缩到 14px 和细线图标看着一样大 */
 .memory-role-source-icon {
     display: block;
-    width: 17px;
-    height: 17px;
+    flex: none;
+    width: 16px;
+    height: 16px;
     opacity: 0.72;
     transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 
 .memory-role-source-icon.is-steam {
-    width: 19px;
-    height: 19px;
-}
-
-svg.memory-role-source-icon {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+    width: 14px;
+    height: 14px;
 }
 
 .cat-btn:hover .memory-role-source-icon,
@@ -264,10 +258,10 @@ body.storage-location-memory-modal-open {
     overflow: hidden;
 }
 
-#memory-export-logs-trigger::before {
-    content: '';
+/* 三态图标（登记表 spinner、check-circle、x-circle，16px）：平时都不显，按状态显一个 */
+#memory-export-logs-trigger > .memory-export-icon {
     display: none;
-    flex: 0 0 auto;
+    flex: none;
 }
 
 #memory-export-logs-trigger > [data-memory-export-label] {
@@ -281,14 +275,8 @@ body.storage-location-memory-modal-open {
     opacity: 1;
 }
 
-#memory-export-logs-trigger[data-export-state="pending"]::before {
+#memory-export-logs-trigger[data-export-state="pending"] > [data-export-icon="pending"] {
     display: block;
-    box-sizing: border-box;
-    width: 12px;
-    height: 12px;
-    border: 2px solid currentColor;
-    border-right-color: transparent;
-    border-radius: 50%;
     animation: memory-export-logs-spin 0.72s linear infinite;
 }
 
@@ -298,12 +286,8 @@ body.storage-location-memory-modal-open {
     color: var(--nk-ok);
 }
 
-#memory-export-logs-trigger[data-export-state="success"]::before {
-    content: '\2713';
+#memory-export-logs-trigger[data-export-state="success"] > [data-export-icon="success"] {
     display: block;
-    font-size: var(--nk-fs-sm);
-    font-weight: 500;
-    line-height: 1;
 }
 
 #memory-export-logs-trigger[data-export-state="error"] {
@@ -312,17 +296,8 @@ body.storage-location-memory-modal-open {
     color: var(--nk-danger);
 }
 
-#memory-export-logs-trigger[data-export-state="error"]::before {
-    content: '!';
-    display: grid;
-    width: 14px;
-    height: 14px;
-    place-items: center;
-    border: 1px solid currentColor;
-    border-radius: 50%;
-    font-size: var(--nk-fs-xs);
-    font-weight: 500;
-    line-height: 1;
+#memory-export-logs-trigger[data-export-state="error"] > [data-export-icon="error"] {
+    display: block;
 }
 
 #memory-export-logs-trigger[data-export-state="success"]:hover,
@@ -479,7 +454,7 @@ body.is-memory-switch-confirming .editor::after {
     }
 
     /* 转圈是无限循环的，样式库在减少动效时只压短每一圈，会变成闪：这里直接停住，状态看图标和字 */
-    #memory-export-logs-trigger[data-export-state="pending"]::before {
+    #memory-export-logs-trigger[data-export-state="pending"] > [data-export-icon="pending"] {
         animation: none;
     }
 }
@@ -833,15 +808,11 @@ body.memory-browser-page .memory-manage-extra > button:not(:has(> svg)) {
     padding-inline-start: calc(var(--nk-s-3) * 2 + 18px);
 }
 
+/* 行首图标：登记表的 safe、id-card、home、import（细线，线宽等由样式库 .nk-icon 给） */
 body.memory-browser-page .memory-manage-icon {
     flex: none;
     width: 18px;
     height: 18px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     color: var(--nk-primary-ink);
 }
 

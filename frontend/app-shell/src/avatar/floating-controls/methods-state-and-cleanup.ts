@@ -7,28 +7,12 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import {
-    AvatarButtonMixin,
-    _removeFloatingButtonsElement,
-    isNekoIdleCatAudioEnabled,
-    setNekoIdleCatAudioEnabled,
-} from './core';
+import { isNekoIdleCatAudioEnabled } from './cat-resources';
+import { AvatarButtonMixin, _removeFloatingButtonsElement, setNekoIdleCatAudioEnabled } from './core';
 
 export function initMethodsStateAndCleanup(): void {
     Object.assign(AvatarButtonMixin.methods, {
         stateAndCleanup(ManagerPrototype?: any, prefix?: any, _options?: any) {
-            const readSessionScreenSharing = () => {
-                const sessionControl: any = window.nekoSessionControl;
-                if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
-                    return Boolean(sessionControl.isScreenSharing());
-                }
-                if (sessionControl && typeof sessionControl.getState === 'function') {
-                    const state = sessionControl.getState();
-                    return Boolean(state && (state.screenSharing || (state.screen && state.screen.active)));
-                }
-                return false;
-            };
-
             const getVoiceSessionQuickControlsRail = (btnWrapper?: any) => {
                 if (btnWrapper._nekoVoiceSessionQuickControlsRail) {
                     return btnWrapper._nekoVoiceSessionQuickControlsRail;
@@ -144,10 +128,14 @@ export function initMethodsStateAndCleanup(): void {
                 muteBtn.title = window.t ? window.t('buttons.micMute') : '静音麦克风';
                 muteBtn.setAttribute('data-i18n-title', 'buttons.micMute');
 
-                const muteSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-                muteSvg.setAttribute('viewBox', '0 0 24 24');
-                muteSvg.setAttribute('width', '16');
-                muteSvg.setAttribute('height', '16');
+                // 登记表的小图标：平时 mic，静音时原地换成 mic-off（颜色由样式表按 data-muted 给）
+                const createQuickIcon = (name: string): any => (window.NekoIcons
+                    ? window.NekoIcons.create(name)
+                    : document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+                const setQuickIcon = (svg: any, name: string) => {
+                    if (window.NekoIcons && svg.getAttribute('data-nk-icon') !== name) window.NekoIcons.set(svg, name);
+                };
+                const muteSvg = createQuickIcon('mic');
                 Object.assign(muteSvg.style, {
                     pointerEvents: 'none',
                     display: 'block',
@@ -155,37 +143,6 @@ export function initMethodsStateAndCleanup(): void {
                     transform: 'scale(1)'
                 });
 
-                const micPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-                // 线性图标：话筒本体和支架都是描边，颜色跟随按钮的文字色（样式表按静音状态换色）
-                micPath.setAttribute('d', 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0Z');
-                micPath.setAttribute('fill', 'none');
-                micPath.setAttribute('stroke', 'currentColor');
-                micPath.setAttribute('stroke-width', '1.8');
-                micPath.setAttribute('stroke-linejoin', 'round');
-                micPath.setAttribute('class', 'mic-mute-body');
-
-                const micStand = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-                micStand.setAttribute('d', 'M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7');
-                micStand.setAttribute('fill', 'none');
-                micStand.setAttribute('stroke', 'currentColor');
-                micStand.setAttribute('stroke-width', '1.8');
-                micStand.setAttribute('stroke-linecap', 'round');
-                micStand.setAttribute('class', 'mic-mute-stand');
-
-                const slashLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-                slashLine.setAttribute('x1', '4');
-                slashLine.setAttribute('y1', '4');
-                slashLine.setAttribute('x2', '20');
-                slashLine.setAttribute('y2', '20');
-                slashLine.setAttribute('stroke', 'currentColor');
-                slashLine.setAttribute('stroke-width', '2');
-                slashLine.setAttribute('stroke-linecap', 'round');
-                slashLine.setAttribute('opacity', '0');
-                slashLine.setAttribute('class', 'mic-mute-slash');
-
-                muteSvg.appendChild(micPath);
-                muteSvg.appendChild(micStand);
-                muteSvg.appendChild(slashLine);
                 muteBtn.appendChild(muteSvg);
 
                 Object.assign(muteBtn.style, {
@@ -206,15 +163,14 @@ export function initMethodsStateAndCleanup(): void {
                 ['pointerdown', 'mousedown', 'touchstart'].forEach((evt: any) => muteBtn.addEventListener(evt, stopMuteEvent));
 
                 const updateMuteButtonState = (isMuted?: any) => {
-                    // 颜色由样式表按 data-muted 给（静音 = 警示色），这里只管图标上的斜线和提示文字
+                    // 颜色由样式表按 data-muted 给（静音 = 警示色），这里只管图标和提示文字
                     muteBtn.dataset.muted = isMuted ? 'true' : 'false';
                     muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
+                    setQuickIcon(muteSvg, isMuted ? 'mic-off' : 'mic');
                     if (isMuted) {
-                        slashLine.setAttribute('opacity', '1');
                         muteBtn.style.background = 'rgba(255, 71, 87, 0.25)';
                         muteBtn.title = window.t ? window.t('buttons.micUnmute') : '取消静音';
                     } else {
-                        slashLine.setAttribute('opacity', '0');
                         muteBtn.style.background = 'var(--neko-btn-bg, rgba(255,255,255,0.65))';
                         muteBtn.title = window.t ? window.t('buttons.micMute') : '静音麦克风';
                     }
@@ -272,9 +228,6 @@ export function initMethodsStateAndCleanup(): void {
                 const muteData: any = {
                     button: muteBtn,
                     svg: muteSvg,
-                    micPath: micPath,
-                    micStand: micStand,
-                    slashLine: slashLine,
                     updateVisibility: updateMuteButtonVisibility
                 };
 
@@ -306,11 +259,10 @@ export function initMethodsStateAndCleanup(): void {
                 screenShareBtn.setAttribute('role', 'button');
                 screenShareBtn.setAttribute('tabindex', '0');
 
-                const monitorSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-                monitorSvg.setAttribute('viewBox', '0 0 24 24');
-                monitorSvg.setAttribute('width', '15');
-                monitorSvg.setAttribute('height', '15');
-                monitorSvg.setAttribute('aria-hidden', 'true');
+                // 登记表的小图标 screen（显示器）；正在共享时整颗按钮点亮，图标跟着文字色变
+                const monitorSvg: any = window.NekoIcons
+                    ? window.NekoIcons.create('screen')
+                    : document.createElementNS('http://www.w3.org/2000/svg', 'svg');
                 Object.assign(monitorSvg.style, {
                     display: 'block',
                     pointerEvents: 'none',
@@ -318,25 +270,6 @@ export function initMethodsStateAndCleanup(): void {
                     transform: 'scale(1)'
                 });
 
-                const monitorFrame = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-                monitorFrame.setAttribute('x', '3');
-                monitorFrame.setAttribute('y', '4');
-                monitorFrame.setAttribute('width', '18');
-                monitorFrame.setAttribute('height', '13');
-                monitorFrame.setAttribute('rx', '2');
-                monitorFrame.setAttribute('fill', 'none');
-                monitorFrame.setAttribute('stroke', 'currentColor');
-                monitorFrame.setAttribute('stroke-width', '1.8');
-
-                const monitorStand = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-                monitorStand.setAttribute('d', 'M8 21h8M12 17v4');
-                monitorStand.setAttribute('fill', 'none');
-                monitorStand.setAttribute('stroke', 'currentColor');
-                monitorStand.setAttribute('stroke-width', '1.8');
-                monitorStand.setAttribute('stroke-linecap', 'round');
-
-                monitorSvg.appendChild(monitorFrame);
-                monitorSvg.appendChild(monitorStand);
                 screenShareBtn.appendChild(monitorSvg);
 
                 Object.assign(screenShareBtn.style, {
@@ -359,7 +292,7 @@ export function initMethodsStateAndCleanup(): void {
                     setVoiceSessionQuickButtonVisible(screenShareBtn, visible, 45);
                 };
 
-                const currentScreenShareState = () => readSessionScreenSharing();
+                const currentScreenShareState = () => window.nekoReadSessionScreenSharing?.() ?? false;
 
                 const updateScreenShareState = (active?: any) => {
                     screenShareActive = Boolean(active);
@@ -533,13 +466,7 @@ export function initMethodsStateAndCleanup(): void {
                 buttonData.button.style.background = active
                     ? 'var(--neko-btn-bg-active, rgba(255, 255, 255, 0.75))'
                     : 'var(--neko-btn-bg, rgba(255, 255, 255, 0.65))';
-
-                if (buttonData.imgOff) {
-                    buttonData.imgOff.style.opacity = active ? '0' : '0.75';
-                }
-                if (buttonData.imgOn) {
-                    buttonData.imgOn.style.opacity = active ? '1' : '0';
-                }
+                // 图标只有一层，亮起时靠 data-active 收色（见 neko-avatar-menu.css），不再换透明度
 
                 this.updateSeparatePopupTriggerIcon(buttonId);
 
@@ -571,7 +498,7 @@ export function initMethodsStateAndCleanup(): void {
                 // 桌面快捷按钮与移动端完整按钮都以 SessionControlStore 为真实状态，
                 // 避免重建按钮后保留乐观状态。
                 if (this._floatingButtons.screen || this._floatingButtons['screen-share-quick']) {
-                    this.setButtonActive('screen', readSessionScreenSharing());
+                    this.setButtonActive('screen', window.nekoReadSessionScreenSharing?.() ?? false);
                 }
             };
 

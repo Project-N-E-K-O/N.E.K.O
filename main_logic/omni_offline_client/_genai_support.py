@@ -148,6 +148,7 @@ class _GenaiMixin:
         tool_image_slots = overrides.pop("_tool_image_slots", None)
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
+        call_gate = overrides.pop("_call_gate", None)
         tool_rounds, _instruction, request_view = self._turn_request_view(overrides)
         proposal = getattr(_instruction, "proposal", None)
         # Loop rounds this attempt completed, read by an OpenAI fallback: it
@@ -178,7 +179,8 @@ class _GenaiMixin:
         # Build tools once per session (registry is identity-stable
         # across iterations within one stream_text call).
         tools_payload: list = []
-        if self.has_tools():
+        allow_tools = overrides.pop("_allow_tools", True)
+        if allow_tools and self.has_tools():
             decls = [t.to_gemini_function_declaration() for t in self._request_tool_definitions()]
             tools_payload = [types.Tool(function_declarations=decls)]
 
@@ -210,7 +212,7 @@ class _GenaiMixin:
                 break
             self._ensure_genai_client()
             system_instruction, contents = _genai_messages_to_contents(
-                _slop_reduced_for_genai(request_view(messages))
+                _slop_reduced_for_genai(request_view(messages, with_tools=bool(tools_payload)))
             )
             cfg_kw = dict(gen_config_kw)
             if system_instruction:
@@ -350,7 +352,7 @@ class _GenaiMixin:
                             continue
                         text = getattr(part, "text", None) or ""
                         fn_call = getattr(part, "function_call", None)
-                        if fn_call is not None:
+                        if allow_tools and fn_call is not None:
                             if proposal is not None:
                                 proposal.invalidate()
                             saw_tool_call_fragment = True
@@ -494,6 +496,16 @@ class _GenaiMixin:
                     getattr(self, "_last_prompt_tokens", None),
                 )
 
+            if call_gate is not None and saw_tool_call_fragment:
+                allowed_names = self._gate_tool_calls(
+                    [(name, extra) for _id, name, _args, _raw, extra in collected_tool_calls], call_gate,
+                )
+                if not allowed_names:
+                    # An answer of calls alone yielded nothing so far: tell the
+                    # caller the request was answered, so it publishes its copies.
+                    yield _answered_chunk()
+                    return
+                collected_tool_calls = [call for call in collected_tool_calls if call[1] in allowed_names]
             if saw_tool_call_fragment and self._has_tool_handler():
                 # Ordering invariant, symmetric with OpenAI _tools.py's finalize/yield-tail-before-notify:
                 # emit every leak-filter-held pretool fragment before
@@ -591,6 +603,8 @@ class _GenaiMixin:
                         arguments=tc_args,
                         call_id=tc_id or f"call_{i}",
                         raw_arguments=tc_raw,
+                        may_run=call_gate[0] if call_gate is not None else None,
+                        never_ran=call_gate[2] if call_gate is not None else None,
                     )
                     for i, (tc_id, tc_name, tc_args, tc_raw, _tc_extra)
                     in enumerate(collected_tool_calls)
@@ -676,7 +690,7 @@ class _GenaiMixin:
             return
         final_cfg_kw = {k: v for k, v in gen_config_kw.items() if k != "tools"}
         final_system_instruction, final_contents = _genai_messages_to_contents(
-            _slop_reduced_for_genai(request_view(messages))
+            _slop_reduced_for_genai(request_view(messages, with_tools=False))
         )
         if final_system_instruction:
             final_cfg_kw["system_instruction"] = final_system_instruction

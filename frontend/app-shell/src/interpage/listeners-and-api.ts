@@ -70,6 +70,7 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
         if (typeof rt.isStandaloneChatPage === 'function' && rt.isStandaloneChatPage()) {
             compactSurfaceTerminalPosted = rt.postIdleChatCompactSurfaceUnavailable('pagehide') !== false;
         }
+        rt.cancelDesktopGuideChat();
         rt.clearYuiGuideChatFlushTimer();
         rt.clearIcebreakerBridgeFlushTimer();
         if (typeof rt.cancelPendingYuiGuideAvatarToolClick === 'function') {
@@ -226,7 +227,9 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
             rt.requestVoiceChatComposerHiddenState();
             postGoodbyeComposerRequest();
             rt.postYuiGuideMessageToPet('request_tutorial_chat_identity');
-            rt.postYuiGuideMessageToPet('yui_guide_chat_ready');
+            rt.postYuiGuideMessageToPet('yui_guide_chat_ready', {
+                supportsTutorialLease: !window.location.pathname.startsWith('/chat_full')
+            });
             rt.yuiGuideInterpageResources.setTimeout(rt.drainPendingYuiGuideChatBridgeQueue, 0);
             // 配置注入后重新请求头像、语音与 goodbye 输入栏状态。
             rt.yuiGuideInterpageResources.addEventListener(window, 'neko:config-injected', postStandaloneChatStateRequests);
@@ -518,6 +521,7 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
     // =====================================================================
 
     rt.mod.nekoBroadcastChannel = rt.nekoBroadcastChannel;
+    rt.mod.prepareClickGuideChat = rt.prepareClickGuideChat;
     rt.mod.handleModelReload = rt.handleModelReload;
     rt.mod.resetToDefaultModel = resetToDefaultModel;
     rt.mod.handleHideMainUI = rt.handleHideMainUI;

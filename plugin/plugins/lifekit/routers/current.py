@@ -96,7 +96,7 @@ class CurrentWeatherRouter(PluginRouter):
             forecast_lines.append(f"{f['date']}  {f['weather']}  {f.get('temp_min', '')}~{f.get('temp_max', '')}°C")
 
         blocks = [
-            {"type": "text", "text": f"🌤️ {loc['city']} — {current['weather']} {current['temperature']}°C"},
+            {"type": "text", "text": f"{loc['city']} — {current['weather']} {current['temperature']}°C"},
             {"type": "text", "text": i18n.t(
                 "runtime.weather_details",
                 feels=current["feels_like"],

@@ -304,6 +304,12 @@ def run_merged_servers() -> int:
     _lr._merged_shutdown_request = _begin_merged_shutdown
 
     async def _serve_all() -> None:
+        from utils.merged_runtime import bind_merged_runtime
+
+        with bind_merged_runtime(_apps, servers_by_name, stopping=lambda: _exiting) as services:
+            await _serve_registered(services)
+
+    async def _serve_registered(services) -> None:
         nonlocal _merged_loop, _shutdown_wakeup
         _shutdown_wakeup = asyncio.Event()
         _merged_loop = asyncio.get_running_loop()
@@ -336,6 +342,7 @@ def run_merged_servers() -> int:
                     _begin_merged_shutdown(reason="startup_failure")
 
             if startup_error is None and not _exiting:
+                services.mark_ready(tasks)
                 print(f"[Merged] All servers ready "
                       f"(ports {_lr.MEMORY_SERVER_PORT}/{_lr.TOOL_SERVER_PORT}/{_lr.MAIN_SERVER_PORT})",
                       flush=True)

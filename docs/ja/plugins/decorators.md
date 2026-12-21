@@ -1,288 +1,203 @@
 # デコレーター
 
-すべてのデコレーターは `plugin.sdk.plugin` からインポートします。
+デコレーターは、プラグインのメソッドをいつ実行するかを N.E.K.O に伝えるものです。このページでは、起動時、終了時、設定が変わったとき、一定の間隔で動くコードを扱います。デコレーターはすべて `plugin.sdk.plugin` からインポートします。下の例は、`config.example.toml` のテーブル `[tea]` にある[設定](./storage#settings) `brew_minutes` を読みます。
 
 ```python
-from plugin.sdk.plugin import (
-    neko_plugin, plugin_entry, lifecycle, timer_interval, message,
-    on_event, custom_event,
-    hook, before_entry, after_entry, around_entry, replace_entry,
-    plugin, quick_action,  # namespace style と command-palette hint
-)
-```
+from plugin.sdk.plugin import NekoPluginBase, lifecycle, neko_plugin, timer_interval
 
-## @neko_plugin
 
-クラスを N.E.K.O. プラグインとしてマークします。すべてのプラグインクラスに**必須**です。
-
-```python
 @neko_plugin
-class MyPlugin(NekoPluginBase):
-    pass
+class TeaPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.brew_minutes = 3
+        self.cups = 0
+
+    @lifecycle(id="startup")
+    async def on_startup(self, **_):
+        self.brew_minutes = await self.config.get_int("tea.brew_minutes", 3)
+
+    @lifecycle(id="config_change")
+    async def on_config_change(self, old_config, new_config, mode, **_):
+        self.brew_minutes = new_config.get("tea", {}).get("brew_minutes", 3)
+
+    @lifecycle(id="shutdown")
+    async def on_shutdown(self, **_):
+        self.logger.info("停止しました。いれたお茶は %d 杯です", self.cups)
+
+    @timer_interval(id="report", seconds=300)
+    async def report(self, **_):
+        self.report_status({"status": "ready", "cups": self.cups})
 ```
 
-## @plugin_entry
+| デコレーター | 使いどころ | 説明のあるページ |
+|---|---|---|
+| `@neko_plugin` | プラグインのクラスに付ける目印。上の例のとおり必須 | このページ |
+| `@plugin_entry` | ユーザー、Agent、ほかのプラグインが呼び出せる機能 | [エントリー](./entries) |
+| `@llm_tool` | キャラクターが会話中に呼び出すツール | [キャラクターが呼べるツール](./tool-calling) |
+| `@ui.context`、`@ui.action` | パネルのデータとボタン | [Hosted UI](./hosted-ui) |
+| `@lifecycle` | 起動、停止、設定の変更、スリープ | [下](#lifecycle) |
+| `@timer_interval` | 数秒おき、数分おきに行う処理 | [下](#timer-interval) |
+| `@custom_event` | ほかのプラグインだけが使える呼び出し口 | [下](#custom-event) |
+| `@quick_action` | チャットのツールバーに出すボタン | [下](#quick-action) |
 
-外部から呼び出し可能なエントリーポイントを定義します。`@llm_tool` との違いは [`@plugin_entry` と `@llm_tool` の選び方](/ja/plugins/tool-calling#choosing-an-entry-type)を参照してください。
+`@plugin_entry`、`@lifecycle`、`@timer_interval`、`@custom_event` には、共通のルールが二つあります。
+
+- メソッド名を `_` で始めないでください。そういうメソッドは、何の知らせもなく無視されます。
+- 同じデコレーターの中で、同じ `id` を二度使わないでください。二つのメソッドの `id` が重なると、動くのは片方だけです。これも何の知らせもありません。
+
+書いても何もしないデコレーターもあります。[書いても実行されないもの](#accepted-but-never-run)を参照してください。
+
+## @lifecycle {#lifecycle}
+
+| `id` | 実行されるとき | 書き方 | 例外が出たとき |
+|---|---|---|---|
+| `startup` | 起動のたび。`__init__` のあと、エントリーやタイマーより前 | `async def` | プラグインは動きますが、起動に問題があったと表示されます。[ほかの扱いに変える](./runtime-model#start)こともできます |
+| `shutdown` | 停止のたび。停止、リロード、スリープに入るとき、N.E.K.O の終了時。クラッシュのあとは当てにしないでください | `async def` か `def` | ログに残ります |
+| `config_change` | 動いているプラグインに新しい設定が送られたとき | `async def` か `def` | ユーザーにエラーが表示されます |
+| `can_freeze` | プラグインをスリープさせる前 | `async def` か `def`。普通の `def` はスレッドで動きます | プラグインは起きたままです |
+| `freeze` | スリープに入る直前 | `async def` | プラグインは起きたままです |
+| `unfreeze` | 保存した状態が復元されたとき、`startup` のあと | `async def` | ログに残ります |
+
+- `async def` が必要なところに普通の `def` を書くと、まったく実行されません。ログには `Lifecycle handler 'startup' must be 'async def'` と出ます。
+- 戻り値が使われるのは `can_freeze` だけです。`startup` から `Err(...)` を返しても、失敗したことは伝わりません。例外を送出してください。
+- `startup` に使える時間は約 10 秒、`shutdown` は約 1.5 秒です。[タイムアウト](./runtime-model#timeouts)を参照してください。
+- `startup`、エントリー、`shutdown` は、それぞれ別のイベントループで動くことがあります。一方で開いた HTTP セッションを、もう一方で使わないでください。[イベントループ](./runtime-model#event-loops-and-blocking-calls)を参照してください。
+
+### 設定が変わったとき {#when-settings-change}
+
+`config_change` が実行されるのは、動いているプラグインの設定をユーザーが保存し、続けて**ホットアップデート**を押したときです。保存しただけでは呼ばれません。このハンドラーがなくても `self.config` は新しい値になりますが、ユーザーはプラグインのリロードを求められます。
+
+| 引数 | 値 |
+|---|---|
+| `old_config`、`new_config` | 変更前と変更後のすべての設定。dict で渡されます |
+| `mode` | **ホットアップデート**のあとは `"sync"`。HTTP API を呼ぶプログラムは、`"temporary"`（プラグインが止まるまで有効）や `"permanent"`（保存もする）も送れます |
+
+- この時点で、`self.config` はもう新しい値を返します。
+- `"temporary"` のときにハンドラーで例外が出ると、古い値に戻ります。
+- ハンドラーが終わるまで新しい呼び出しは待たされます。短く済ませてください。
+- プラグインが自分の[設定](./storage#settings)を変えたときは実行されません。`self.config.update(...)` のあとで、自分の属性も自分で更新してください。
+
+### スリープと再開 {#sleep-and-wake-up}
+
+`can_freeze` と `freeze` が呼ばれるのは、[オンデマンドで起動する](./runtime-model#start-on-demand)プラグインが `idle_freeze_seconds` を設定しているときだけです。`unfreeze` は、保存した状態が復元された起動のたびに実行されます。
+
+`can_freeze` がないプラグインは、いつスリープさせてもよいとみなされます。呼び出しのない間にも何かをするプラグインなら、足してください。
 
 ```python
-@plugin_entry(
-    id="process",                # エントリーポイント ID（省略時はメソッド名から自動生成）
-    name="Process Data",         # 表示名
-    description="Process data",  # 説明
-    params=MyParamsModel,        # Pydantic モデル：呼び出し時に入力を検証（スキーマを自動生成）
-    # input_schema={...},        # 代替：JSON Schema。公開のみで検証されない。params と併用不可
-    kind="action",               # "action" | "service" | "hook" | "custom"
-    auto_start=False,            # metadata flag。通常 entry は load 時に自動実行されない
-    persist=False,               # call 後の state snapshot policy を override
-    model_validate=True,         # params モデルで入力を検証（False なら生の引数を渡す）
-    timeout=30.0,                # 実行タイムアウト（秒）
-    llm_result_fields=["text"],  # LLM 消費用に抽出するフィールド
-    # llm_result_model=MyResult, # 代替：結果スキーマ用 Pydantic モデル（llm_result_fields と排他）
-    output_schema={...},         # 戻り値の JSON Schema（出力契約）
-    strict_output=False,         # True: 戻り値が契約に合わないとき呼び出しを失敗にする
-    metadata={"category": "data"}  # 追加メタデータ
-)
-async def process(self, data: str, **_):
-    return Ok({"result": data})
+@lifecycle(id="can_freeze")
+async def can_freeze(self, **_):
+    if self._jobs:
+        return {"allow": False, "reason": "レポートを作成中です"}
+    if self._next_reminder is not None:
+        return {"allow": True, "wake_at": self._next_reminder.isoformat()}
+    return True
 ```
 
-### パラメーター
+| 戻り値 | 意味 |
+|---|---|
+| `True`、または何も返さない | スリープしてかまいません |
+| `False` | 今はスリープしません |
+| `{"allow": True または False, "reason": "...", "wake_at": "..."}` | 上と同じ意味で、理由を付けられます（240 文字まで）。`allow: True` のときに `wake_at` を付けると、その時刻にプラグインが再び起動します。最大で 10 秒ほど遅れます |
+| それ以外の値、例外、5 秒以内に応答がないとき | 今はスリープしません |
 
-| パラメーター | 型 | デフォルト | 説明 |
-|------------|------|----------|------|
-| `id` | `str` | メソッド名 | 一意のエントリーポイント識別子 |
-| `name` | `str` | `None` | 表示名 |
-| `description` | `str` | `""` | 説明 |
-| `input_schema` | `dict` | `None` | 呼び出し側に公開する JSON Schema。**実行時には検証されない**。`params` と排他 |
-| `params` | `type` | `None` | Pydantic モデル。ハンドラー実行前にこれで入力を検証し、スキーマを `input_schema` として公開する |
-| `kind` | `str` | `"action"` | エントリータイプ |
-| `auto_start` | `bool` | `False` | metadata flag。通常の `plugin_entry` handler は load 時に自動実行されない |
-| `persist` | `bool` | `None` | entry 実行後に configured freezable state を保存するか override |
-| `model_validate` | `bool` | `True` | `params` モデルで入力を検証。`False` なら生の引数を渡す |
-| `timeout` | `float` | `None` | 実行タイムアウト（秒） |
-| `llm_result_fields` | `list[str]` | `None` | LLM 結果抽出用フィールド |
-| `llm_result_model` | `type` | `None` | 結果スキーマ用 Pydantic モデル |
-| `fields` | `type` | `None` | `llm_result_model` のエイリアス |
-| `metadata` | `dict` | `None` | 追加メタデータ |
-| `output_schema` | `dict` | `None` | 戻り値の JSON Schema。省略時、戻り値の型注釈が Pydantic モデルなら自動で推論される。[エントリーとパラメーター](./entries)の「出力契約」を参照 |
-| `strict_output` | `bool` | `False` | 戻り値が出力契約に合わないとき、警告ログに加えて呼び出しを失敗（`PLUGIN_OUTPUT_SCHEMA_VIOLATION`）にする。デフォルトは警告ログのみ。検査されるのは Pydantic の戻り値型注釈から推論した契約だけなので、明示した `output_schema` には効果がない |
+- スリープのたびに二度聞かれます。「今はスリープしない」と答えると、およそ 10 秒おきにまた聞かれます。すばやく答え、何も変更しないでください。
+- `wake_at` は ISO 8601 形式の時刻です。タイムゾーンがなければ UTC とみなされるので、タイムゾーン付きの `datetime` を使ってください。読み取れない値は無視されます。
+- `wake_at` は、N.E.K.O を終了すると忘れられます。ユーザーが止めたプラグインには効きません。
 
-`output_schema` は `llm_result_fields` / `llm_result_model` とは独立しています。後者はモデルが読むフィールドを決め、`output_schema` は戻り値全体を記述します。両方を同時に使えます。
+`freeze` は、[`__freezable__`](./storage#state-kept-across-a-freeze) に名前を書いた属性を更新できる最後の機会です。使える時間は、保存も含めて約 1.5 秒です。`shutdown` はそのあとに実行され、そこでの変更は保存されません。
 
-Pydantic の戻り値型注釈から推論した契約は実行時にモデルで検証され（`params` と同じ）、明示した `output_schema` は公開されるだけです（`input_schema` と同じ）。[エントリーとパラメーター](./entries)の「出力契約」を参照してください。
+次に起動するとき、これらの属性は `startup` より前に復元されています。`startup` で初期値に戻さないでください。
 
-::: tip
-handler が host からの追加 field を意図的に受け取る場合だけ `**_` を使います。明示的な signature では runtime が未対応 keyword を filter するため、必須ではありません。
-:::
+## @timer_interval {#timer-interval}
 
-実行時エントリーは `async def` で定義してください。ホストは同期エントリーを受け付けません。
-
-## @lifecycle
-
-起動、終了、外部からの設定変更、プロセスの一時停止を処理する任意のハンドラーです。初期化には `startup` を使います。通常の `@plugin_entry(auto_start=True)` は、プラグインプロセスの起動時には実行されません。
+プラグインが動いている間、メソッドを繰り返し実行します。
 
 ```python
-@lifecycle(id="startup")
-async def on_startup(self, **_):
-    cfg = await self.config.dump()
-    self.timeout = cfg.get("my_settings", {}).get("timeout", 30)
-    return Ok({"status": "ready"})
-
-@lifecycle(id="shutdown")
-async def on_shutdown(self, **_):
-    stop = getattr(self, "_worker_stop", None)  # 自分で起動したワーカースレッドの threading.Event
-    if stop:
-        stop.set()
-    return Ok({"status": "stopped"})
-
-@lifecycle(id="config_change")
-async def on_config_change(self, old_config, new_config, mode):
-    self.timeout = new_config.get("my_settings", {}).get("timeout", 30)
-    return Ok({"status": "config_updated"})
+@timer_interval(id="check_news", seconds=900)
+async def check_news(self, **_):
+    if not self._started:
+        self._started = True  # 起動直後の一回は飛ばす
+        return
+    await self._fetch_news()
 ```
 
-| ライフサイクル ID または操作 | 実行される時点 | 主な用途 |
-| --- | --- | --- |
-| `startup` | プラグインプロセスの起動時 | 設定の読み込みと検証、通常のリソースの準備 |
-| `shutdown` | プラグインプロセスの終了時 | 自分で起動したスレッドの停止、状態の保存、通常のリソースの解放 |
-| Plugin Manager の再読み込み | ユーザーが再読み込みを実行 | `shutdown` の後にプロセスを起動し、`startup` を実行 |
-| `config_change` | 外部から設定が変更されたとき | 再起動せずに新しい設定を反映 |
-| `freeze` / `unfreeze` | プラグインの一時停止または再開時 | 処理の停止または再開 |
+`self._started` は `__init__` で `False` にしておきます。
 
-SDK は互換性のため `reload` ID を受け付けますが、Plugin Manager の再読み込みボタンはプロセスを再起動するため、このイベントを通知しません。`await self.ctx.update_own_config(...)` または `await self.config.update(...)` で設定を更新した場合も、同じプロセスには `config_change` が通知されません。呼び出し後に派生状態を更新してください。
+| 引数 | 既定値 | 意味 |
+|---|---|---|
+| `id` | 必須 | ログに出る名前 |
+| `seconds` | 必須 | 実行と実行の間隔。0 より大きい整数。数字をそのまま書きます。変数を書くと `neko-plugin check` がエラーにします |
+| `auto_start` | `True` | `False` にすると一度も実行されません。あとから始める方法もありません |
+| `permissions` | `None` | [エントリーやツールの権限を絞り込む](./permissions#narrow-one-entry-or-tool)を参照 |
+| `name`、`description`、`metadata` | | 保存されるだけ |
 
-`startup`、`shutdown`、タイマーの各実行はそれぞれ別のイベントループ（`asyncio.run`）で実行され、すべてのエントリー呼び出しはそれとは別の長期間動くコマンドループを共有します。`startup` 内で `asyncio.create_task` で作成したタスクは `startup` が戻った時点でキャンセルされ、あるフェーズで作成した非同期 client や session は別のフェーズでは使用もクローズもできません。非同期 client はそれを使う呼び出しの中で作成してください（`async with ...`）。
+- メソッドは `async def` にします。引数は渡されず、戻り値は無視されます。
+- 最初の実行は `startup` のすぐあとです。
+- 間隔は、実行が終わったところから数えます。同じタイマーの実行が重なることはありません。
+- 実行中に例外が出ると、エラーがログに残り、次の実行は予定どおり行われます。
+- 実行に制限時間はありません。ネットワークの呼び出しには自分で付けてください。
+- タイマーはエントリーと同時に動くことがあります。[共有するデータを守ってください](./runtime-model#protect-data-you-share)。
+- プラグインがスリープしている間、タイマーは動きません。
 
-## @timer_interval
+## @custom_event {#custom-event}
 
-固定間隔で実行されるスケジュールタスクを定義します。
-
-```python
-@timer_interval(
-    id="cleanup",
-    seconds=3600,           # 1時間ごとに実行
-    name="Cleanup Task",
-    auto_start=True          # 自動的に開始（デフォルト: True）
-)
-async def cleanup(self, **_):
-    # 専用のタイマースレッドで実行。実行のたびに新しいイベントループを使う
-    return Ok({"cleaned": True})
-```
-
-::: info
-timer task は `async def` が必須です。各 task は専用の timer thread で実行され、実行のたびに新しい event loop（`asyncio.run`）が使われるため、async client を `self` に保持して実行をまたいで再利用しないでください。exception は log されますが timer は停止しません。
-:::
-
-## @message
-
-メッセージハンドラーを登録します。
-
-::: warning ホストからは配信されない
-現在、ホストはホストメッセージやチャットメッセージを `@message` ハンドラーに配信しません。ハンドラーが実行されるのは、他のプラグインが `self.plugins.call_event("<plugin_id>:message:<id>", ...)` で明示的に呼び出した場合だけです。これを前提に機能を作らないでください。
-:::
+ほかのプラグインから呼び出せるメソッドです。ただし、プラグイン管理画面の一覧には出ず、Agent にも渡されません。そうする必要がなければ、[`@plugin_entry`](./entries) を使ってください。そのほうが試すのも簡単です。
 
 ```python
-@message(
-    id="handle_chat",
-    source="chat",           # メッセージソースでフィルタリング
-)
-async def handle_chat(self, text: str, sender: str, **_):
-    return Ok({"handled": True})
-```
-
-## @on_event
-
-カスタムイベントタイプの汎用イベントハンドラーです。
-
-```python
-@on_event(
-    event_type="custom_event",
-    id="my_handler",
-    kind="hook"
-)
-async def custom_handler(self, event_data: str, **_):
-    return Ok({"processed": True})
-```
-
-## @custom_event
-
-トリガーメソッド制御を備えた特殊化されたイベントハンドラーです。
-
-```python
-@custom_event(
-    event_type="data_refresh",
-    id="refresh_handler",
-    trigger_method="message",  # このイベントがトリガーされる方法
-    auto_start=False
-)
-async def on_refresh(self, source: str, **_):
+@custom_event(event_type="sync", id="refresh")
+async def refresh(self, source: str = "", **_):
     return Ok({"refreshed": True})
 ```
 
-## @quick_action
-
-plugin entry を command palette で優先表示します。Python が先に適用するよう `@plugin_entry` の下に置きます。
+ほかのプラグインは、次のように呼び出します。
 
 ```python
-@plugin_entry(id="get_weather", name="Get Weather")
-@quick_action(icon="🌤️", priority=10)
-async def get_weather(self, city: str = ""):
-    return Ok({"city": city})
+result = await self.plugins.call_event("my_plugin:sync:refresh", {"source": "diary"})
 ```
 
-`priority` が大きいほど先に表示されます。display metadata だけを変更し、Agent routing や自動実行には影響しません。
+- メソッドは `async def` にします。引数は名前で渡され、チェックはされません。知らない引数が来ると `TypeError` になるので、`**_` を残しておいてください。
+- 呼び出した側には、[`call_entry`](./sdk-reference#call-another-plugin) と同じように `Ok` か `Err` が返ります。`timeout=` を渡さなければ、待つのは 10 秒です。
+- `event_type` は、`plugin_entry`、`lifecycle`、`message`、`timer` 以外なら自由に決められます。
+- `auto_start=True` と `trigger_method="auto"` を両方付けると、`startup` のあとに引数なしで一度だけ実行されます。`trigger_method` にそれ以外の働きはありません。
+- `@on_event(event_type=..., id=...)` は、このデコレーターの一般形です。こちらは `auto_start=True` だけで、同じように一度実行されます。
+- カスタムイベントのあるプラグインは、[オンデマンドで起動](./runtime-model#start-on-demand)できません。
 
----
+## @quick_action {#quick-action}
 
-## フックデコレーター（AOP）
-
-::: warning 現在はメタデータを記録するだけで実行されない
-これらのデコレーターはメソッドにフックのメタデータを記録するだけです。現在のホストと SDK はこれを実行しません（`HookExecutorMixin` は `NotImplementedError` を送出する契約上のスタブです）。そのため、エントリー呼び出しのインターセプト、変更、中止、置換は**行われません**。こうした処理はエントリー本体か、そこから呼ぶヘルパーに書いてください。以下は設計上の意味です。
-:::
-
-### @before_entry
-
-設計上はターゲットのエントリーポイントの前に実行され、引数の変更や実行の中止ができます（現在は実行されません）。
+エントリーを、チャットのツールバーのボタンとして出します。ユーザーがプラグインをツールバーにピン留めして押すと、クイックアクションが並びます。
 
 ```python
-@before_entry(target="process", priority=0)
-def validate_input(self, *, args, entry_id, **_):
-    if not args.get("data"):
-        return Err(SdkError("data is required"))
-    # 続行するには None を返し、中止するには Err を返す
+@plugin_entry(id="roll", name="サイコロを振る", description="サイコロを一つ振る。", llm_result_fields=["summary"])
+@quick_action(icon="play", priority=10)
+async def roll(self, **_):
+    return Ok({"summary": f"{random.randint(1, 6)} が出ました。"})
 ```
 
-### @after_entry
+- `@plugin_entry` の下に書きます。
+- 表示されるのは、必須パラメーターのないエントリーだけです。
+- ボタンの名前はエントリーの `name` です。`priority` が大きいほど先に並びます。
+- `icon` には `bolt`、`star`、`puzzle`、`sliders`、`gear`、`search`、`external`、`link`、`music`、`palette`、`play`、`watch`、`export`、`translate`、`choices`、`screenshot`、`image-add`、`props` のどれかを書きます。それ以外は、絵文字も含めてすべて `bolt` になります。
+- 押すと、結果の `summary`、`message`、`text`、`title`、`result` のどれかにあるテキストが、400 文字までユーザーに表示されます。20 秒たっても結果が出なければ「バックグラウンドで実行中」と表示され、結果はそこには出ません。
+- `@plugin_entry(quick_action=True)` でも同じことができます。アイコンと優先順位は指定できません。
+- Agent がそのエントリーをいつ使うかには影響しません。
 
-設計上はターゲットのエントリーポイントの後に実行され、結果を変更または置換できます（現在は実行されません）。
+ピン留めしたプラグインを押したときの動きを選ぶには、[`[plugin.toolbar]`](./plugin-toml#plugin-toolbar) を参照してください。
 
-```python
-@after_entry(target="process", priority=0)
-def log_result(self, *, result, entry_id, **_):
-    self.logger.info(f"Entry {entry_id} returned: {result}")
-    # 元の結果を維持するには None を返し、置換するには新しい値を返す
-```
+## 書いても実行されないもの {#accepted-but-never-run}
 
-### @around_entry
+次のものは、書いてもエラーになりませんが、何の働きもしません。使わないでください。
 
-設計上はターゲットのエントリーポイントをラップし、実行を完全に制御できます（現在は実行されません）。
+| コード | 代わりに使うもの |
+|---|---|
+| `@message(...)` | [会話](./sdk-reference#conversations)を監視します。ほかのプラグインからこのメソッドを呼ぶこともできません |
+| `@before_entry`、`@after_entry`、`@around_entry`、`@replace_entry`、`@hook` | エントリーの中か、エントリーから呼ぶメソッドに書きます |
+| `@lifecycle(id="reload")` | `shutdown` と `startup`。リロードでは両方が実行されます |
+| `@plugin_entry` の `auto_start=True` | `@lifecycle(id="startup")`。エントリーそのものは使えますが、ひとりでに実行されることはありません |
+| `@timer_interval(auto_start=False)` | `auto_start` は書かないでください |
 
-```python
-@around_entry(target="process", priority=0)
-async def timing_wrapper(self, *, proceed, args, **_):
-    import time
-    start = time.time()
-    result = await proceed(**args)
-    elapsed = time.time() - start
-    self.logger.info(f"Took {elapsed:.2f}s")
-    return result
-```
+古いエントリーフックは削除してください。実行はされませんが、[権限を絞り込む](./permissions#narrow-one-entry-or-tool)ときには数に入ります。
 
-### @replace_entry
+## 短い書き方：`plugin.*` {#short-form-plugin}
 
-設計上はターゲットのエントリーポイントを完全に置換します（現在は実行されません）。
-
-```python
-@replace_entry(target="old_entry", priority=0)
-async def new_implementation(self, **kwargs):
-    return Ok({"replaced": True})
-```
-
-### フックパラメーター
-
-| パラメーター | 型 | デフォルト | 説明 |
-|------------|------|----------|------|
-| `target` | `str` | `"*"` | フック対象のエントリー ID（`"*"` = 全エントリー） |
-| `priority` | `int` | `0` | 実行順序（小さいほど先に実行） |
-| `condition` | `str` | `None` | オプションの条件式 |
-
----
-
-## 名前空間スタイルの代替: `plugin.*`
-
-よりクリーンな構文のために、`plugin` 名前空間オブジェクトを使用できます：
-
-```python
-from plugin.sdk.plugin import plugin
-
-@plugin.entry(id="greet", description="Say hello")
-async def greet(self, name: str = "World", **_):
-    return Ok({"message": f"Hello, {name}!"})
-
-@plugin.lifecycle(id="startup")
-async def on_startup(self, **_):
-    return Ok({"status": "ready"})
-
-@plugin.hook(target="greet", timing="before")  # メタデータのみ、現在は実行されない
-def validate(self, *, args, **_):
-    pass
-
-@plugin.timer(id="heartbeat", seconds=60)
-async def heartbeat(self, **_):
-    return Ok({"alive": True})
-
-@plugin.message(id="on_chat", source="chat")  # ホストからは配信されない、@message を参照
-async def on_chat(self, text: str, **_):
-    return Ok({"handled": True})
-```
+`from plugin.sdk.plugin import plugin` とすると、同じデコレーターを短い名前で使えます。`@plugin.entry`、`@plugin.lifecycle`、`@plugin.timer`、`@plugin.custom_event`、`@plugin.event` です。引数は変わりません。

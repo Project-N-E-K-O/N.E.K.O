@@ -316,7 +316,7 @@ class ChatOpenAI:
         ssl_context = _get_default_ssl_context()
         http_kw: dict[str, Any] = {"verify": ssl_context}
         if keepalive_expiry is not None:
-            import httpx
+            import httpx2 as httpx
             from openai import DEFAULT_CONNECTION_LIMITS
 
             http_kw["limits"] = httpx.Limits(
@@ -339,7 +339,7 @@ class ChatOpenAI:
             pool_loop, pool_epoch = pool_ctx
 
             def _make_shared_async_http(proxy_mount_map: dict[str, str | None]):
-                import httpx
+                import httpx2 as httpx
                 from openai import DEFAULT_CONNECTION_LIMITS
 
                 limits = httpx.Limits(
@@ -823,9 +823,12 @@ class ChatOpenAI:
         ):
             finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = bool(getattr(msg, "tool_calls", None) or getattr(msg, "function_call", None))
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": finish_reason,
             },
@@ -848,9 +851,12 @@ class ChatOpenAI:
         ):
             finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = bool(getattr(msg, "tool_calls", None) or getattr(msg, "function_call", None))
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": finish_reason,
             },

@@ -17,20 +17,7 @@
       aria-controls="sidebar-navigation"
       @click="toggleCollapsed"
     >
-      <svg
-        class="sidebar-edge-toggle__icon"
-        :class="{ 'is-collapsed': effectiveCollapsed }"
-        viewBox="0 0 14 14"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.8"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <path d="M8.75 3.25L5 7l3.75 3.75" />
-      </svg>
+      <NekoIcon :icon="iconChevLeft" class="sidebar-edge-toggle__icon" :class="{ 'is-collapsed': effectiveCollapsed }" />
     </button>
 
     <div id="sidebar-navigation" class="sidebar-nav">
@@ -47,7 +34,8 @@
         :data-yui-guide-id="section.guideId || null"
         @click="open(section, $event)"
       >
-        <NavIcon class="nav-item__icon" :name="section.icon" />
+        <!-- Entry icons: paper cut by day, fine line by night; on the lit entry the whole icon takes one color. -->
+        <NekoIcon :icon="section.icon" class="nav-item__icon" :class="{ 'nk-icon--mono': current === section.id }" />
         <span class="nav-item__label">{{ t(section.label) }}</span>
         <!-- Updates wait: a small dot instead of a list popping up by itself. -->
         <span v-if="dotted(section)" class="nav-item__dot" data-testid="nav-updates-dot" aria-hidden="true" />
@@ -66,7 +54,7 @@
         :data-section="DEVELOPER.id"
         @click="open(DEVELOPER, $event)"
       >
-        <NavIcon class="nav-dev__icon" :name="DEVELOPER.icon" />
+        <NekoIcon :icon="DEVELOPER.icon" class="nav-dev__icon" />
         <span class="nav-dev__label">{{ t(DEVELOPER.label) }}</span>
       </button>
     </div>
@@ -81,7 +69,8 @@ import { usePluginStore } from '@/stores/plugin'
 import { nkFlash } from '@/motion/nkFlash'
 import { useSidebarState } from '@/composables/useSidebarState'
 import { sidebarGuideRevealActive } from '@/composables/useSidebarRuntimeState'
-import NavIcon from './NavIcon.vue'
+import { iconChevLeft } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { SECTIONS, placeOf, type ConsoleSection } from './consoleNav'
 import { pendingPluginUpdates } from './pluginUpdateSignal'
 

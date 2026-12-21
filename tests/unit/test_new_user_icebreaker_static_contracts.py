@@ -6,6 +6,8 @@ from pathlib import Path
 from tests.static_app_parts import read_js_parts, read_path_or_parts
 
 from tests.yui_guide_director_parts import read_director_source
+from tests.support.shell_template import expand_init_domains
+from tests.support.websocket_source_harness import read_websocket_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,7 +18,6 @@ SCRIPTS_PATH = ROOT / "static" / "tutorial" / "icebreaker" / "icebreaker_scripts
 LOCALE_PATH = ROOT / "static" / "tutorial" / "icebreaker" / "locales" / "zh-CN.json"
 LOCALES_DIR = ROOT / "static" / "tutorial" / "icebreaker" / "locales"
 CHAT_HOST_PATH = ROOT / "static" / "app" / "app-react-chat-window"
-APP_WEBSOCKET_PATH = ROOT / "static" / "app" / "app-websocket.js"
 APP_PROACTIVE_PATH = ROOT / "static" / "app" / "app-proactive.js"
 SEVEN_DAY_STATE_PATH = ROOT / "static" / "tutorial" / "core" / "seven-day-state.js"
 UNIVERSAL_TUTORIAL_MANAGER_PATH = ROOT / "static" / "tutorial" / "core" / "universal-manager.js"
@@ -365,8 +366,7 @@ def test_icebreaker_runtime_wires_choice_prompt_and_project_tts():
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
     seven_day_state = SEVEN_DAY_STATE_PATH.read_text(encoding="utf-8")
     chat_host = read_js_parts(CHAT_HOST_PATH)
-    app_websocket = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
-    index_html = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
+    index_html = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
     assert "new_user_icebreaker" in runtime
     assert "var ICEBREAKER_API_BASE = '/api/icebreaker'" in runtime
@@ -403,7 +403,7 @@ def test_icebreaker_runtime_wires_choice_prompt_and_project_tts():
     assert "neko:icebreaker-free-text-submitted" in chat_host
     assert "resolveCurrentAssistantAvatarUrl" in chat_host
     assert "var baseAvatarUrl = message.baseAvatarUrl || message.avatarUrl" in chat_host
-    assert "avatarUrl: resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl)" in chat_host
+    assert "resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl)" in chat_host
     assert "refreshAssistantAvatarUrls" in chat_host
     assert "if (message.avatarUrl === avatarUrl && message.baseAvatarUrl === baseAvatarUrl) return message" in chat_host
     assert "baseAvatarUrl: baseAvatarUrl" in chat_host
@@ -1376,9 +1376,12 @@ def test_yui_guide_native_relay_uses_defined_chat_helpers():
     assert "rt.applyYuiGuideChatInputLocked(message.locked === true, message.reason || '')" in relay_block
     assert "rt.applyYuiGuideAvatarToolMenuOpen(message.open === true, message.reason || '')" in relay_block
     assert "rt.applyYuiGuideCompactHistoryOpen(message.open === true, message.reason || '')" in relay_block
-    assert "rt.applyYuiGuideCompactToolFanOpen(message.open === true, message.reason || '')" in relay_block
-    assert "rt.applyYuiGuideCompactToolWheelRotate(message)" in relay_block
-    assert "rt.applyYuiGuideCompactToolWheelIndex(message)" in relay_block
+    assert "case 'yui_guide_set_compact_tool_drawer_open':" in relay_block
+    assert "case 'yui_guide_set_compact_tool_fan_open':" in relay_block
+    assert "rt.applyYuiGuideCompactToolDrawerOpen(message.open === true, message.reason || '')" in relay_block
+    assert "rt.applyYuiGuideCompactToolDrawerOpen = applyYuiGuideCompactToolDrawerOpen;" in interpage
+    assert "rt.applyYuiGuideCompactToolFanOpen(" not in relay_block
+    assert "CompactToolWheel" not in relay_block
     assert "setYuiGuideChatInputLocked(" not in relay_block
     assert "setYuiGuideAvatarToolMenuOpen(" not in relay_block
     assert "setYuiGuideCompactHistoryOpen(" not in relay_block
@@ -1527,7 +1530,11 @@ def test_icebreaker_start_dedupes_pending_tutorial_end_triggers():
 
 def test_home_tutorial_reset_also_resets_day1_icebreaker_state():
     reset_source = (ROOT / "static" / "tutorial" / "avatar" / "floating-guide-reset.js").read_text(encoding="utf-8")
-    memory_browser_source = (ROOT / "static" / "js" / "memory_browser.js").read_text(encoding="utf-8")
+    browser = ROOT / "static" / "js" / "memory_browser"
+    memory_browser_source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in [browser.with_suffix(".js"), *sorted(browser.glob("*.js"))]
+    )
     seven_day_state = SEVEN_DAY_STATE_PATH.read_text(encoding="utf-8")
 
     assert "neko.new_user_icebreaker.v1" in reset_source
@@ -1580,15 +1587,15 @@ def test_icebreaker_bridge_events_use_monotonic_timestamps_for_deduping():
 
 
 def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
-    app_websocket = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
-    app_proactive = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    app_websocket = read_websocket_source()
+    app_proactive = read_path_or_parts(APP_PROACTIVE_PATH)
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
 
     for source in (app_websocket, app_proactive):
         assert "NEW_USER_ICEBREAKER_STORAGE_KEY = 'neko.new_user_icebreaker.v1'" in source
         assert "NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS = 2 * 60 * 60 * 1000" in source
         assert "function isNewUserIcebreakerPeriodActive()" in source
-        assert "function isRecentNewUserIcebreakerEntry(entry)" in source
+        assert re.search(r"function isRecentNewUserIcebreakerEntry\(entry(?:: Payload|\?: IcebreakerDay)?\)", source)
         assert "Date.now() - latest <= NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS" in source
         assert "isRecentNewUserIcebreakerEntry(entry)" in source
         assert "days['7']" in source
@@ -1618,7 +1625,7 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
             assert "hasRuntimeState" not in active_body
             assert "return isNewUserIcebreakerActiveForGreeting();" in period_body
             entry_body = re.search(
-                r"function isNewUserIcebreakerEntryBlocking\(entry\) \{(?P<body>.*?)\n    \}",
+                r"function isNewUserIcebreakerEntryBlocking\(entry(?:: Payload)?\) \{(?P<body>.*?)\n    \}",
                 source,
                 flags=re.S,
             ).group("body")
@@ -1631,7 +1638,7 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
             assert "state.isPeriodActive()" in period_body
             assert "isNewUserIcebreakerEntryBlocking(entry)" in period_body
             entry_body = re.search(
-                r"function isNewUserIcebreakerEntryBlocking\(entry\) \{(?P<body>.*?)\n    \}",
+                r"function isNewUserIcebreakerEntryBlocking\(entry(?:: Payload|\?: IcebreakerDay)?\) \{(?P<body>.*?)\n    \}",
                 source,
                 flags=re.S,
             ).group("body")
@@ -1675,30 +1682,25 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
 
 
 def test_react_chat_assets_use_react_chat_cache_version():
-    index_html = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
-    chat_html = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
+    index_html = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    chat_html = expand_init_domains((ROOT / "templates" / "chat.html").read_text(encoding="utf-8"))
     pages_router = (ROOT / "main_routers" / "pages_router.py").read_text(encoding="utf-8")
 
     react_chat_assets = [
         "/static/react/neko-chat/neko-chat-window.css",
         "/static/react/neko-chat/neko-chat-window.iife.js",
-        "/static/app/app-react-chat-window/geometry-and-messages.js",
-        "/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js",
-        "/static/app/app-react-chat-window/minimize-and-idle-dock.js",
-        "/static/app/app-react-chat-window/resize-drag-and-api.js",
-        "/static/app/app-chat-adapter.js",
-        "/static/app/app-buttons.js",
     ]
 
     for asset in react_chat_assets:
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in index_html
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in chat_html
 
-    chat_host_core_init = (
-        '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-core"'
-    )
-    assert chat_host_core_init in index_html
-    assert chat_host_core_init in chat_html
+    for domain in ("chat-host-core", "chat-host-surface", "chat-host-features", "chat-host-api", "app-chat-adapter", "app-reply-tail", "app-buttons"):
+        domain_init = (
+            f'/static/dist/app-shell/init.js?v={{{{ static_asset_version }}}}" data-init-domain="{domain}"'
+        )
+        assert domain_init in index_html
+        assert domain_init in chat_html
 
     assert '_PROJECT_ROOT.glob("static/app/app-interpage/*.js")' not in pages_router
     assert pages_router.count("*_APP_SHELL_ASSET_VERSION_PATHS") == 2

@@ -31,6 +31,17 @@ never holds (``config.turn_context_settings``):
 A resident block becomes resident only once the provider answered the turn
 that carried it; until then it belongs to that turn alone.
 
+An ephemeral message may end with the **task note** (``TurnContext.task_note``):
+how to act on what the user just said. It is there with or without material
+to look up, and rides this turn's requests only.
+
+A task she agreed to out loud but did not hand over is filed for her by the
+post-turn check. ``record_filed_task`` then shows her that reply with the call
+in it and its receipt after it, again in the request view only
+(``_with_filed_tasks``): the saved history keeps the plain reply. She does in
+the next turns what she sees herself do in the earlier ones, so a promise left
+without its call is followed by more of them.
+
 A tool result may be evidence for one reply only (``ToolResult.
 expires_with_reply``, e.g. the toolkit's ``music.status``). The reply records
 such results and replaces them with an expiry receipt when it ends, so the
@@ -40,8 +51,10 @@ evidence never becomes later turns' context.
 from __future__ import annotations
 
 import contextvars
+import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional, Sequence
+from uuid import uuid4
 
 from config.turn_context_settings import (
     TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS,
@@ -49,7 +62,9 @@ from config.turn_context_settings import (
     TURN_CONTEXT_RESIDENT_KNOWLEDGE_MAX_TOKENS,
 )
 
-from ._shared import HumanMessage, SystemMessage, logger
+from utils.llm_client.genai_support import composed_tool_call_extra_content
+
+from ._shared import AIMessage, HumanMessage, SystemMessage, logger
 
 
 # Internal metadata key marking a turn-context message. ``metadata`` never
@@ -150,9 +165,19 @@ class TurnContext:
 
     proposal: Any = field(default=None, kw_only=True, repr=False)
 
+    # How to act on this message, last in the ephemeral message. Outside the
+    # recall/advice byte budget: it is fixed text of ours, never looked up.
+    task_note: str | None = field(default=None, kw_only=True, repr=False)
+    # Names this user turn (``utils.turn_check.user_turn_key``), so a task
+    # filed for her after it can be put back into it (``record_filed_task``).
+    turn_key: str = field(default="", kw_only=True, repr=False)
+
     @property
     def empty(self) -> bool:
-        return self.resident is None and self.ephemeral is None and self.read_advice is None
+        return (
+            self.resident is None and self.ephemeral is None
+            and self.read_advice is None and not self.task_note
+        )
 
     def _advice_layout(self) -> tuple[str, str, int]:
         base = getattr(self.ephemeral, "content", "")
@@ -176,6 +201,19 @@ class TurnContext:
         return self._advice_layout()[2]
 
     def request_ephemeral(self):
+        """This request's ephemeral message: recall, live advice, then the task note."""
+        base = self._advised_ephemeral()
+        if not self.task_note:
+            return base
+        content = getattr(base, "content", None)
+        if base is not None and not isinstance(content, str):
+            return base
+        metadata = dict(getattr(base, "metadata", None) or {})
+        metadata[TURN_CONTEXT_MARK] = "ephemeral"
+        text = f"{content}\n{self.task_note}" if content else self.task_note
+        return HumanMessage(content=text, metadata=metadata)
+
+    def _advised_ephemeral(self):
         """Keep recall and its receipts unchanged when advice expires or cannot fit."""
         read = self.read_advice
         if read is None:
@@ -221,7 +259,134 @@ class _RecalledMemoryEntry:
     ids: tuple[str, ...]
 
 
+# Plain replies kept nameable for ``record_filed_task``. The check of a turn
+# takes a minute at most, so only the last few can still be asked for.
+_SPOKEN_TURNS_KEPT = 8
+
+
+@dataclass(eq=False)
+class _SpokenTurn:
+    """A user turn she answered in words alone, until (or with) its filed task."""
+
+    key: str
+    anchor: Any
+    reply: Any
+    # The reply with the call in it, and the receipt, once a task was filed for her.
+    round: tuple[dict, dict] | None = None
+
+
 class _TurnContextMixin:
+    # ---- a task filed for her after she agreed to it ----
+    def _spoken_turns(self) -> list:
+        turns = getattr(self, "_spoken_turn_records", None)
+        if turns is None:
+            turns = []
+            self._spoken_turn_records = turns
+        return turns
+
+    def _note_spoken_turn(self, anchor, key: str) -> None:
+        """Remember the reply to ``anchor`` under ``key``, when it is one plain
+        message right after it; anything else is not named at all."""
+        if not key or anchor is None:
+            return
+        history = self._history_snapshot()
+        at = next((index for index, message in enumerate(history) if message is anchor), -1)
+        reply = history[at + 1] if 0 <= at < len(history) - 1 else None
+        if not isinstance(reply, AIMessage):
+            return
+        present = {id(message) for message in history}
+        turns = [
+            turn for turn in self._spoken_turns()
+            if turn.key != key and id(turn.reply) in present
+        ]
+        open_turns = [turn for turn in turns if turn.round is None]
+        stale = {id(turn) for turn in open_turns[:max(0, len(open_turns) - _SPOKEN_TURNS_KEPT + 1)]}
+        self._spoken_turns()[:] = [
+            *(turn for turn in turns if id(turn) not in stale),
+            _SpokenTurn(key=key, anchor=anchor, reply=reply),
+        ]
+
+    def record_filed_task(self, key: str, *, tool: str, arguments: dict, receipt: str) -> bool:
+        """Put a task filed for her into the turn named ``key``: True once done.
+
+        False, with nothing changed, when that turn cannot be told for
+        certain (not this session's, wiped, answered with more than words),
+        when it has another task already, or when ``tool`` is not hers to call
+        now. The report of a task may come twice: the second time is True too.
+        """
+        turn = next((item for item in self._spoken_turns() if key and item.key == key), None)
+        if turn is None or not str(receipt or "").strip():
+            return False
+        function = {"name": tool, "arguments": json.dumps(arguments, ensure_ascii=False)}
+        if turn.round is not None:
+            said, told = turn.round
+            return said["tool_calls"][0]["function"] == function and told["content"] == str(receipt)
+        if not self.offers_tool(tool):
+            return False
+        history = self._history_snapshot()
+        if not any(
+            message is turn.anchor and index + 1 < len(history) and history[index + 1] is turn.reply
+            for index, message in enumerate(history)
+        ):
+            return False
+        call_id = f"call_{uuid4().hex[:24]}"
+        call = {"id": call_id, "type": "function", "function": function}
+        # Her words and the call in one message: the line first, then the call,
+        # as she is to do it. A call put before her words teaches her to call
+        # without a word (2026-12-20, 30 of 30 replies).
+        turn.round = (
+            {"role": "assistant", "content": turn.reply.content, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": call_id, "name": tool, "content": str(receipt)},
+        )
+        return True
+
+    def shows_filed_task(self, key: str) -> bool:
+        """Whether this session's requests show the task filed under ``key``."""
+        return any(
+            turn.key == key and turn.round is not None
+            and any(message is turn.reply for message in self._history_snapshot())
+            for turn in self._spoken_turns()
+        )
+
+    def last_task_was_her_call(self, tool: str) -> bool:
+        """Whether the last task in this history went out by her own call to ``tool``.
+
+        She goes on doing what she sees herself do. Not so when there is no
+        task yet, or when the last one had to be filed for her.
+        """
+        filed = {id(turn.reply) for turn in self._spoken_turns() if turn.round is not None}
+        for message in reversed(self._history_snapshot()):
+            if id(message) in filed:
+                return False
+            calls = message.get("tool_calls") if isinstance(message, dict) else None
+            if any((call.get("function") or {}).get("name") == tool for call in calls or ()):
+                return True
+        return False
+
+    def _with_filed_tasks(self, messages: Sequence) -> Sequence:
+        """``messages`` with each filed task's call and receipt in the reply she
+        agreed in; ``messages`` itself when there is none."""
+        filed = {id(turn.reply): turn.round for turn in self._spoken_turns() if turn.round is not None}
+        if not filed or not any(id(message) in filed for message in messages):
+            return messages
+        # Asked per request: the session may have moved to another endpoint.
+        extra = composed_tool_call_extra_content(
+            getattr(self, "model", None), getattr(self, "base_url", None),
+            provider_type=getattr(self, "provider_type", None),
+            dialect=getattr(self, "api_protocol", None),
+        )
+        view: list = []
+        for message in messages:
+            if id(message) not in filed:
+                view.append(message)
+                continue
+            said, receipt = filed[id(message)]
+            if extra:
+                calls = [{**call, "extra_content": extra} for call in said["tool_calls"]]
+                said = {**said, "tool_calls": calls}
+            view += [said, receipt]
+        return view
+
     # ---- reply-scoped tool results (one reply each) ----
     def _open_context_tool_turn(self, generation: int) -> _ContextToolTurn:
         """Open this reply's record of reply-scoped results; called once the
@@ -261,6 +426,13 @@ class _TurnContextMixin:
         if getattr(self, "on_tool_call", None) is None:
             return []
         return list(getattr(self, "_tool_definitions", None) or ())
+
+    def offers_tool(self, name: str) -> bool:
+        """Whether this session's requests carry the tool ``name``: registered,
+        and not left out because the endpoint turned tools down."""
+        return not getattr(self, "_openai_tools_unsupported", False) and any(
+            getattr(item, "name", None) == name for item in self._registered_request_tools()
+        )
 
     def _request_tool_definitions(self) -> list:
         """Every tool definition the current request carries."""
@@ -543,9 +715,14 @@ class _TurnContextMixin:
         for entry in self._recalled_memory_entries():
             if entry.anchor is old:
                 entry.anchor = new
+        for turn in self._spoken_turns():
+            if turn.anchor is old:
+                turn.anchor = new
 
     def _clear_turn_context_memory_state(self) -> None:
-        """Drop session memory cooldowns and active recall exclusions."""
+        """Drop session memory cooldowns, active recall exclusions and the
+        turns kept for ``record_filed_task``: the history they refer to is gone."""
+        self._spoken_turns().clear()
         self._memory_cooldown_entries().clear()
         self._recalled_memory_entries().clear()
         self._turn_context_settled_turns = 0

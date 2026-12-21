@@ -11,10 +11,6 @@
    - 全走 --nk-* 变量，零硬编码色值，零 [data-theme="dark"] 覆写。
    ===================================================================== */
 
-:root {
-  --emotion-plus-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M8 3.2v9.6M3.2 8h9.6'/%3E%3C/svg%3E");
-}
-
 .container {
   max-width: 100%;
   margin: 0;
@@ -104,16 +100,15 @@
 
 .emotion-tip-trigger {
   list-style: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   width: 28px;
   height: 28px;
+  box-sizing: border-box;
   border-radius: 50%;
   background: var(--nk-surface-2);
   border: 1px solid var(--nk-edge);
   color: var(--nk-ink-2);
-  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
   cursor: pointer;
   user-select: none;
   transition: border-color var(--nk-t-base) ease,
@@ -125,6 +120,12 @@
 
 .emotion-tip-trigger::-webkit-details-marker {
   display: none;
+}
+
+.emotion-tip-trigger > .nk-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .emotion-tip-trigger:hover,
@@ -231,27 +232,26 @@
   transform: none;
 }
 
-.singleselect-header::after {
-  content: "";
+/* 下拉箭头：登记表 chev-down（模板里的占位 svg），展开时整颗转 180° */
+.singleselect-caret {
+  display: block;
   flex: none;
   width: 14px;
   height: 14px;
-  background: var(--nk-ink-2);
+  color: var(--nk-ink-2);
   opacity: .75;
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-          mask: var(--nk-caret-mask) center / contain no-repeat;
   transition: transform var(--nk-t-base) var(--nk-ease),
-    background-color var(--nk-t-base) ease,
+    color var(--nk-t-base) ease,
     opacity var(--nk-t-base) ease;
 }
 
-.singleselect-header:hover::after,
-.custom-singleselect.active .singleselect-header::after {
-  background: var(--nk-primary-ink-base);
+.singleselect-header:hover .singleselect-caret,
+.custom-singleselect.active .singleselect-caret {
+  color: var(--nk-primary-ink-base);
   opacity: 1;
 }
 
-.custom-singleselect.active .singleselect-header::after {
+.custom-singleselect.active .singleselect-caret {
   transform: rotate(180deg);
 }
 
@@ -354,56 +354,55 @@
   text-overflow: ellipsis;
 }
 
-/* 紧贴已选胶囊右侧的精致圆形「+」触发器；打开后旋转 45° 提示可收起 */
-.multiselect-header::after {
-  content: "";
-  position: relative;
+/* 「+」触发器：模板里一颗登记表 plus（.multiselect-plus 里的占位 svg）。
+   没选任何项时是虚线小芯片末尾的一个小加号；选过以后是紧贴胶囊右侧的 24px 圆钮。打开后整颗转 45° 提示可收起 */
+.multiselect-plus {
   flex: none;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--nk-surface-2);
-  border: 1px solid var(--nk-edge);
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
   box-sizing: border-box;
+  color: var(--nk-ink-3);
   transition: border-color var(--nk-t-base) ease,
     background-color var(--nk-t-fast) ease,
     box-shadow var(--nk-t-base) ease,
+    color var(--nk-t-fast) ease,
     transform var(--nk-t-base) var(--nk-ease);
 }
 
-.multiselect-header:not(:has(.selected-tag))::after {
+.multiselect-plus > .nk-icon {
+  display: block;
   width: 14px;
   height: 14px;
-  border: 0;
-  border-radius: 0;
-  background: var(--nk-ink-3);
-  -webkit-mask: var(--emotion-plus-mask) center / 12px 12px no-repeat;
-          mask: var(--emotion-plus-mask) center / 12px 12px no-repeat;
 }
 
-.multiselect-header:has(.selected-tag)::after {
+.multiselect-header:has(.selected-tag) .multiselect-plus {
   width: 24px;
   height: 24px;
   border-radius: 50%;
   border: 1px solid var(--nk-line-strong);
-  background:
-    linear-gradient(var(--nk-primary-ink-base), var(--nk-primary-ink-base)) center / 9px 1.6px no-repeat,
-    linear-gradient(var(--nk-primary-ink-base), var(--nk-primary-ink-base)) center / 1.6px 9px no-repeat,
-    var(--nk-surface-2);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
 }
 
-.multiselect-header:has(.selected-tag):hover::after,
-.custom-multiselect.active .multiselect-header:has(.selected-tag)::after {
+.multiselect-header:has(.selected-tag) .multiselect-plus > .nk-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.multiselect-header:has(.selected-tag):hover .multiselect-plus,
+.custom-multiselect.active .multiselect-header:has(.selected-tag) .multiselect-plus {
   border-color: var(--nk-primary);
   box-shadow: 0 0 0 3px var(--nk-primary-soft);
 }
 
-.multiselect-header:not(:has(.selected-tag)):hover::after,
-.custom-multiselect.active .multiselect-header:not(:has(.selected-tag))::after {
-  background: var(--nk-primary-ink-base);
+.multiselect-header:not(:has(.selected-tag)):hover .multiselect-plus,
+.custom-multiselect.active .multiselect-header:not(:has(.selected-tag)) .multiselect-plus {
+  color: var(--nk-primary-ink-base);
 }
 
-.custom-multiselect.active .multiselect-header::after {
+.custom-multiselect.active .multiselect-plus {
   transform: rotate(45deg);
 }
 
@@ -975,24 +974,11 @@
     border: 1px solid CanvasText;
   }
 
-  .multiselect-header::after {
-    content: "+";
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: ButtonText;
-    font: var(--nk-fw-title) var(--nk-fs-md)/1 var(--nk-font);
-  }
-
-  .multiselect-header:not(:has(.selected-tag))::after {
-    -webkit-mask: none;
-            mask: none;
-    background: transparent;
-  }
-
-  .multiselect-header:has(.selected-tag)::after {
+  /* 加号是 currentColor 描边的 svg，高对比下本来就看得见；只给圆钮补一圈系统色的边 */
+  .multiselect-header:has(.selected-tag) .multiselect-plus {
     border: 1px solid ButtonText;
     background: ButtonFace;
+    color: ButtonText;
   }
 
   .singleselect-header:focus-visible,

@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import read_path_or_parts
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -40,7 +41,7 @@ EXPECTED_VOWEL_KEYS = ("aa", "ee", "ih", "oh", "ou")
 
 
 def _read(rel):
-    return (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+    return read_path_or_parts(PROJECT_ROOT / rel)
 
 
 # ─────────────────────────── node behaviour suite ───────────────────────────

@@ -1335,7 +1335,7 @@ async def test_new_dialog_reenters_restored_locale_for_nested_renderers(monkeypa
 async def test_new_dialog_locale_order_precedes_summary_wait(monkeypatch, tmp_path, republished):
     from unittest.mock import AsyncMock
 
-    import httpx
+    import httpx2 as httpx
 
     from app.memory_server import locale_state, review, routes, runtime
 
@@ -3338,7 +3338,7 @@ async def test_pregame_history_request_forwards_session_locale(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_external_import_commit_drops_stale_client_locale(monkeypatch):
+async def test_external_import_commit_drops_stale_client_locale(monkeypatch, tmp_path):
     from main_routers import memory_router
     from utils import config_manager, internal_http_client
 
@@ -3382,7 +3382,10 @@ async def test_external_import_commit_drops_stale_client_locale(monkeypatch):
         lambda _payload: ("Neko", analysis),
     )
     monkeypatch.setattr(memory_router, "assert_cloudsave_writable", lambda *_a, **_k: None)
-    monkeypatch.setattr(config_manager, "get_config_manager", object)
+    registry = tmp_path / "characters.json"
+    registry.write_text(json.dumps({"猫娘": {"Neko": {"_reserved": {"character_uid": "1" * 32}}}}), encoding="utf-8")
+    manager = SimpleNamespace(get_runtime_config_path=lambda filename: tmp_path / filename)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: manager)
     monkeypatch.setattr(internal_http_client, "get_internal_http_client", Client)
 
     result = await memory_router.commit_external_memory_import(Request())

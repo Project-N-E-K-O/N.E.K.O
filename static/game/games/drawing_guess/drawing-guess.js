@@ -1216,6 +1216,7 @@
       interruptExisting: false,
       event: {
         kind: 'drawing_guess_neko_line',
+        isUserReply: item.isUserReply,
         source: 'drawing_guess',
         phase: state.phase,
         round: state.roundNumber,
@@ -1251,12 +1252,13 @@
     });
   }
 
-  function enqueueNekoVoice(text) {
+  function enqueueNekoVoice(text, isUserReply) {
     var line = String(text || '').replace(/\s+/g, ' ').trim();
     if (!line || !state.lanlanName || state.routeEnding) return;
     state.nekoVoiceQueue.push({
       line: line,
       requestId: makeRequestId('drawing-guess-voice'),
+      isUserReply: isUserReply === true,
       roundFlowToken: state.roundFlowToken,
       sessionId: state.sessionId,
       routeInstanceId: sdkRouteInstanceId()
@@ -1267,11 +1269,11 @@
     flushNekoVoiceQueue();
   }
 
-  function addNekoMessage(text) {
+  function addNekoMessage(text, isUserReply) {
     var normalized = String(text || '').replace(/\s+/g, ' ').trim();
     if (!normalized) return;
     addMessage('', text, null, 'dg-message-neko');
-    enqueueNekoVoice(normalized);
+    enqueueNekoVoice(normalized, isUserReply);
     pulseModelMood('talking', Math.min(2800, Math.max(1200, String(text).length * 45)));
   }
 
@@ -3651,7 +3653,7 @@
         addMessage('drawingGuess.messages.inputFailed', 'Input failed.');
         return;
       }
-      addNekoMessage(res.message || '');
+      addNekoMessage(res.message || '', true);
       if (res.correct || res.kind === 'give_up') {
         stopCountdown();
         cancelGuessTimeoutRetry();
@@ -3681,7 +3683,7 @@
         addMessage('drawingGuess.messages.inputFailed', 'Input failed.');
         return;
       }
-      addNekoMessage(res.message);
+      addNekoMessage(res.message, true);
     }).finally(function () {
       if (!isCurrentRoundFlow(flowToken)) return;
       state.chatInFlight = false;
@@ -3716,7 +3718,7 @@
         state.pendingAutoGuess = false;
         state.aiGuessAttempts = Number(res.attempt || state.aiGuessAttempts || 0);
         state.maxAiGuessAttempts = Number(res.max_attempts || state.maxAiGuessAttempts || 3);
-        addNekoMessage(res.message);
+        addNekoMessage(res.message, true);
         addEventMessage('drawingGuess.messages.aiGuessLine', 'She guessed: {{guess}}', { guess: guessLabel });
         addAiGuessOutcomeMessage(res);
         if (res.state && res.state.phase === 'summary') {
@@ -3732,7 +3734,7 @@
         }
         return;
       }
-      addNekoMessage(res.message);
+      addNekoMessage(res.message, true);
     }).finally(function () {
       if (!isCurrentRoundFlow(flowToken)) return;
       state.chatInFlight = false;
@@ -3831,7 +3833,7 @@
   function submitDrawing(manual) {
     if (!isCanvasEditablePhase() || state.aiGuessTimeoutSettling) return;
     if (manual && !state.hasDrawn) {
-      addNekoMessage(t('drawingGuess.messages.blankCanvas', 'Give her a few lines first.'));
+      addNekoMessage(t('drawingGuess.messages.blankCanvas', 'Give her a few lines first.'), true);
       return;
     }
     if (state.phase !== 'user_drawing') {
@@ -3856,7 +3858,7 @@
     setChatPlaceholder('drawingGuess.input.hintPlaceholder', 'Keep chatting; give a hint when you want her to guess again');
     startThinkingEventMessage('drawingGuess.messages.aiGuessing', 'She is looking at your drawing...');
     startCountdown(ROUND_FALLBACK_SECONDS, handleAiGuessTimeout);
-    postVisionGuess('', { first_guess: true, image_data_url: commandImage });
+    postVisionGuess('', { first_guess: true, isUserReply: manual, image_data_url: commandImage });
   }
 
   function triggerSupplementGuess(announce, imageDataUrl) {
@@ -3881,7 +3883,7 @@
     state.pendingSupplementGuess = false;
     state.pendingSupplementImage = '';
     startThinkingEventMessage('drawingGuess.messages.aiGuessing', 'She is looking at your drawing...');
-    postVisionGuess('', { supplement: true, image_data_url: commandImage });
+    postVisionGuess('', { supplement: true, isUserReply: true, image_data_url: commandImage });
   }
 
   function postVisionGuess(userHint, options) {
@@ -3935,7 +3937,7 @@
       state.pendingAutoGuess = false;
       state.aiGuessAttempts = Number(res.attempt || state.aiGuessAttempts || 0);
       state.maxAiGuessAttempts = Number(res.max_attempts || state.maxAiGuessAttempts || 3);
-      addNekoMessage(res.message);
+      addNekoMessage(res.message, options && options.isUserReply);
       addEventMessage('drawingGuess.messages.aiGuessLine', 'She guessed: {{guess}}', { guess: guessLabel });
       addAiGuessOutcomeMessage(res);
       if (res.state && res.state.phase === 'summary') {

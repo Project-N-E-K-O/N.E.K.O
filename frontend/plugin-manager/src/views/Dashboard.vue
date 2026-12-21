@@ -9,7 +9,7 @@
 
         <div class="dashboard-server" data-yui-guide-id="plugin-dashboard-server">
           <div v-if="serverInfoLoading && !serverInfo" class="server-meta server-meta--loading">
-            <el-icon class="spin" aria-hidden="true"><Refresh /></el-icon>
+            <el-icon class="spin" aria-hidden="true"><SpinnerIcon /></el-icon>
             <span class="nk-capbox">{{ t('common.loading') }}</span>
           </div>
 
@@ -64,7 +64,7 @@
           :disabled="refreshing"
           @click="handleRefreshAll"
         >
-          <el-icon :class="{ spin: refreshing }" aria-hidden="true"><Refresh /></el-icon>
+          <el-icon :class="{ spin: refreshing }" aria-hidden="true"><RefreshIcon /></el-icon>
         </el-button>
       </div>
     </header>
@@ -179,7 +179,7 @@
                   <span class="consumer-row__cpu nk-capbox">{{ item.cpuDisplay }}</span>
                   <span class="consumer-row__mem nk-capbox">{{ item.memDisplay }}</span>
                 </span>
-                <span class="row-chevron" aria-hidden="true">›</span>
+                <NekoIcon :icon="iconChevRight" class="row-chevron" />
               </button>
               <div v-else class="consumer-row consumer-row--static">
                 <span class="consumer-row__name nk-capbox" :title="item.name">{{ item.name }}</span>
@@ -256,7 +256,7 @@
                   <span v-if="plugin.status !== PluginStatus.CRASHED" class="crashed-row__status nk-capbox">
                     {{ t(plugin.status === 'source_missing' ? 'status.sourceMissing' : 'status.loadFailed') }}
                   </span>
-                  <span class="row-chevron" aria-hidden="true">›</span>
+                  <NekoIcon :icon="iconChevRight" class="row-chevron" />
                 </button>
               </li>
             </ul>
@@ -281,7 +281,7 @@
             <li v-for="link in quickLinks" :key="link.to" class="row-list__item">
               <router-link :to="link.to" class="quick-row">
                 <span class="quick-row__label nk-capbox">{{ link.label }}</span>
-                <span class="row-chevron" aria-hidden="true">›</span>
+                <NekoIcon :icon="iconChevRight" class="row-chevron" />
               </router-link>
             </li>
           </ul>
@@ -294,6 +294,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { iconChevRight, iconRefresh, iconSpinner } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { vMotion } from '@/motion/directive'
 import { useI18n } from 'vue-i18n'
 import { usePluginStore } from '@/stores/plugin'
@@ -305,8 +307,10 @@ import type { PluginDashboardLocalTutorialStep } from '@/yui-guide-runtime'
 import { ElMessage } from 'element-plus'
 import { PluginStatus, METRICS_REFRESH_INTERVAL } from '@/utils/constants'
 import type { ServerInfo, GlobalMetrics } from '@/types/api'
-import { Refresh } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import dayjs from 'dayjs'
+const RefreshIcon = nekoElIcon(iconRefresh)
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 const { t } = useI18n()
 const router = useRouter()
@@ -1330,8 +1334,8 @@ onUnmounted(() => {
 
 .row-chevron {
   flex-shrink: 0;
-  font-size: var(--nk-fs-lg);
-  line-height: 1;
+  width: 16px;
+  height: 16px;
   color: var(--nk-ink-3);
   transition: color var(--nk-t-fast) var(--nk-ease);
 }

@@ -1,9 +1,10 @@
 import json
 from contextlib import contextmanager
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+from tests.env_overrides import override_environment
 from utils.file_utils import atomic_write_json
 from utils.config_manager import ConfigManager
 
@@ -285,13 +286,11 @@ def test_get_documents_directory_preserves_first_readable_legacy_candidate(tmp_p
     legacy_live2d_dir = docs_dir / "N.E.K.O" / "live2d"
     legacy_live2d_dir.mkdir(parents=True, exist_ok=True)
 
-    with patch.object(config_manager_module.sys, "platform", "linux"), patch.dict(
-        config_manager_module.os.environ,
+    with patch.object(config_manager_module.sys, "platform", "linux"), override_environment(
         {
             "XDG_DATA_HOME": str(standard_dir),
             "XDG_DOCUMENTS_DIR": str(docs_dir),
-        },
-        clear=False,
+        }
     ), patch.object(
         ConfigManager,
         "_get_documents_directory",
@@ -339,13 +338,11 @@ def test_get_documents_directory_ignores_non_document_legacy_roots_for_cfa_detec
         config_manager_module.sys,
         "executable",
         str(exe_binary),
-    ), patch.dict(
-        config_manager_module.os.environ,
+    ), override_environment(
         {
             "XDG_DATA_HOME": str(standard_dir),
             "XDG_DOCUMENTS_DIR": str(docs_dir),
-        },
-        clear=False,
+        }
     ), patch.object(
         ConfigManager,
         "_get_documents_directory",
@@ -380,13 +377,11 @@ def test_get_documents_directory_uses_linux_xdg_fallback_when_xdg_data_home_miss
     legacy_live2d_dir = docs_dir / "N.E.K.O" / "live2d"
     legacy_live2d_dir.mkdir(parents=True, exist_ok=True)
 
-    with patch.object(config_manager_module.sys, "platform", "linux"), patch.dict(
-        config_manager_module.os.environ,
+    with patch.object(config_manager_module.sys, "platform", "linux"), override_environment(
         {
             "XDG_DATA_HOME": "",
             "XDG_DOCUMENTS_DIR": str(docs_dir),
-        },
-        clear=False,
+        }
     ), patch.object(
         ConfigManager,
         "_get_documents_directory",

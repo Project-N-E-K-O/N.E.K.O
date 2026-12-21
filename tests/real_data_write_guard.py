@@ -146,6 +146,13 @@ def describe(headline: str, records: list[dict]) -> str:
         "tests.process_isolation.child_process_env(tmp_path / \"runtime\") 给它环境。"
         "不要靠捕获这个 PermissionError 让测试通过。"
     )
+    lines.append(
+        "插件自己的测试：创建插件对象之前先写 "
+        'monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path))，插件的数据就写到 tmp_path。'
+        " / Plugin tests: run that line before creating the plugin object; its data then goes to tmp_path."
+        " / プラグインのテストでは、プラグインのオブジェクトを作る前にこの行を実行してください。"
+        "データは tmp_path に書かれます。"
+    )
     return "\n".join(lines)
 
 

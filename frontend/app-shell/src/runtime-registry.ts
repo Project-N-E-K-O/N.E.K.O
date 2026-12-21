@@ -6,6 +6,25 @@ import type {
 
 export const APP_SHELL_REGISTRY_GLOBAL = '__NEKO_APP_SHELL__' as const;
 
+// A host starts once. Later phases run inside a dependency's load/error
+// event, where document.currentScript is normally null. Small pages still
+// have an individual init.js tag with their own attributes.
+export function getShellInitScript(): HTMLScriptElement | null {
+  if (typeof document === 'undefined') return null;
+  return (document.currentScript as HTMLScriptElement | null)
+    ?? document.querySelector?.<HTMLScriptElement>('script[data-init-domain="pet-all"],script[data-init-domain="chat-all"]')
+    ?? null;
+}
+
+export function getShellAssetVersion(): string {
+  try {
+    const src = getShellInitScript()?.src;
+    return src ? new URL(src, document.baseURI || window.location.href).searchParams.get('v') ?? '' : '';
+  } catch {
+    return '';
+  }
+}
+
 interface StoredDomainDefinition {
   readonly requiresGlobals: readonly string[];
   readonly init: () => void;

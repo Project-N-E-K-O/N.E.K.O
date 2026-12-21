@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-import httpx
+import httpx2 as httpx
 
 from main_logic.watch_together import discovery
 

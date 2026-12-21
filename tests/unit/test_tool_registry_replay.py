@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.tool_calling import ToolDefinition, ToolRegistry
@@ -623,3 +623,28 @@ async def test_replay_after_a_newer_registration_keeps_refusing_the_old_id(monke
     ]
     assert fresh.tool_registry.get("minecraft_task").metadata["registration_id"] == "reg-2"
     assert tr.replay_remote_tools(_rebuilt("Alpha"), "Alpha") == ["minecraft_task"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial_role", [None, "Alpha"])
+async def test_live_registration_refused_before_mutating_or_replaying(monkeypatch, initial_role):
+    alpha, beta = _Mgr("Alpha"), _Mgr("Beta")
+    _use_managers(monkeypatch, alpha, beta)
+    accepted = await _register("kept", role=initial_role, description="original")
+    assert accepted["ok"]
+    alpha.session = SimpleNamespace(_is_openai_live=True)
+    denied = await _register("new", role="Alpha")
+    assert not denied["ok"] and denied["failed_roles"][0]["role"] == "Alpha"
+    assert alpha.tool_registry.get("new") is None
+    # A separate role can register. Rebuilding Alpha must not install Beta's tool.
+    shared = await _register("kept", description="replacement")
+    assert shared["affected_roles"] == ["Beta"]
+    assert shared["failed_roles"][0]["role"] == "Alpha"
+    rebuilt = _rebuilt("Alpha")
+    assert tr.replay_remote_tools(rebuilt, "Alpha") == ["kept"]
+    assert rebuilt.tool_registry.get("kept").description == "original"
+    assert alpha.tool_registry.get("kept").description == "original"
+    assert beta.tool_registry.get("kept").description == "replacement"
+    alpha.session = None
+    retried = await _register("new", role="Alpha")
+    assert retried["ok"]

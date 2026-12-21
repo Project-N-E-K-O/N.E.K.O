@@ -12,7 +12,7 @@ import queue
 import threading
 import time
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.tts_client import _http_pool

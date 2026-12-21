@@ -35,13 +35,13 @@
          timer，业务代码之后加载就抓不到早期注册的那些。默认关，靠
          localStorage.NEKO_DEBUG_HEALTH=1 + 刷新启用。详见 static/debug-health.js。 -->
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
+    <!-- 应用壳层域注册（零顶层副作用，各域在原槽位经 init.js 显式激活） -->
+    <script src="/static/dist/app-shell/neko-terminal-boot.iife.js?v={{ static_asset_version }}"></script>
     <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
          未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
-    <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
     <!-- 会话控制单一状态源（管理语音/屏幕共享/静音/重置/返回状态与显式动作） -->
-    <script src="/static/app/session-control-store.js?v={{ static_asset_version }}"></script>
-    <!-- 应用壳层域注册（零顶层副作用，各域在原槽位经 init.js 显式激活） -->
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="pet-all"></script>
+    <!-- 终端输入保护生效后，再加载主窗口的其余域。 -->
     <script src="/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}"></script>
     <!-- 帧率总闸（仅 Electron Pet 窗口生效）：量显示器刷新率，决定 Live2D/VRM/MMD 在
          配置帧率低于刷新率时改用定时器驱动而非 rAF 跳帧。只在本页加载；其它页面不加载
@@ -68,6 +68,10 @@
     <!-- 存储位置引导与迁移完成卡（晴窗与星辉）：排在 dark-mode.css 与 neko-ui.css 后面 -->
     <link rel="stylesheet" href="/static/css/storage-location.css?v={{ static_asset_version }}">
     <!-- 首页页内浮层与弹窗（晴窗与星辉）：排在 dark-mode.css 与 neko-ui.css 后面 -->
+    <link rel="stylesheet" href="/static/css/neko-notices.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/visit-dialogs.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/chat-media-popups.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/home-notices.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/survey-modal.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/avatar-reaction-bubble.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/visit-cat-scene.css?v={{ static_asset_version }}">
@@ -83,7 +87,6 @@
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <!-- APlayer 库（本地） -->
     <link rel="stylesheet" href="/static/libs/APlayer.min.css?v={{ static_asset_version }}">
-    <script src="/static/libs/APlayer.min.js?v={{ static_asset_version }}"></script>
 </head>
 
 <body class="subtitle-web-host nk-dialogs"{% if initial_chat_surface_mode is defined and initial_chat_surface_mode %}
@@ -100,7 +103,7 @@
     <div id="status" style="display: none;"></div>
 
     <!-- Status 气泡框 -->
-    <div id="status-toast"></div>
+    <div id="status-toast" class="nk-glass--sky"><span class="neko-notice-mark" aria-hidden="true"></span><span id="status-toast-text" aria-hidden="true"></span></div>
     <!-- 字幕显示区域 -->
     <div id="subtitle-display" class="hidden">
         <div id="subtitle-scroll">
@@ -108,24 +111,18 @@
         </div>
         <div id="subtitle-panel-controls" aria-hidden="true">
             <button type="button" id="subtitle-lock-btn" class="subtitle-panel-control-btn" title="锁定位置" aria-label="锁定位置" aria-pressed="false" data-i18n-title="subtitle.settings.lockPosition" data-i18n-aria="subtitle.settings.lockPosition">
-                <svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg" width="14" height="14" aria-hidden="true">
-                    <path d="M7 10V7a5 5 0 0110 0v3h1a1 1 0 011 1v9a1 1 0 01-1 1H6a1 1 0 01-1-1v-9a1 1 0 011-1h1zm2 0h6V7a3 3 0 00-6 0v3z"/>
-                </svg>
+                <svg class="nk-icon nk-icon--xs" data-nk-icon="unlock" aria-hidden="true"></svg>
             </button>
             <button type="button" id="subtitle-settings-btn" class="subtitle-panel-control-btn" title="Subtitle Settings" aria-label="Subtitle Settings" aria-expanded="false" data-i18n-title="subtitle.settings.settingsBtn" data-i18n-aria="subtitle.settings.settingsBtn">
-                <svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg" width="14" height="14" aria-hidden="true">
-                    <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 00-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1115.6 12 3.61 3.61 0 0112 15.6z"/>
-                </svg>
+                <svg class="nk-icon nk-icon--xs" data-nk-icon="gear" aria-hidden="true"></svg>
             </button>
             <button type="button" id="subtitle-close-btn" class="subtitle-panel-control-btn" title="关闭翻译面板" aria-label="关闭翻译面板" data-i18n-title="subtitle.settings.closePanel" data-i18n-aria="subtitle.settings.closePanel">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" xmlns="http://www.w3.org/2000/svg" width="14" height="14" aria-hidden="true">
-                    <path d="M6 6l12 12M18 6L6 18"/>
-                </svg>
+                <svg class="nk-icon nk-icon--xs" data-nk-icon="x" aria-hidden="true"></svg>
             </button>
         </div>
         <div id="subtitle-settings-panel" class="hidden">
             <div class="subtitle-settings-row">
-                <label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><span class="subtitle-settings-label-text">语言</span></label>
+                <label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="globe" aria-hidden="true"></svg><span class="subtitle-settings-label-text">语言</span></label>
                 <select id="subtitle-lang-select" data-i18n-title="subtitle.settings.targetLang" title="语言">
                     <option value="zh">中文</option>
                     <option value="en">English</option>
@@ -137,12 +134,12 @@
                 </select>
             </div>
             <div class="subtitle-settings-row">
-                <label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><span class="subtitle-settings-label-text">不透明度</span></label>
+                <label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="droplet" aria-hidden="true"></svg><span class="subtitle-settings-label-text">不透明度</span></label>
                 <input type="range" id="subtitle-opacity-slider" min="0" max="100" value="95" data-i18n-title="subtitle.settings.opacity" title="不透明度">
                 <span id="subtitle-opacity-value">95%</span>
             </div>
             <div class="subtitle-settings-row">
-                <label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><span class="subtitle-settings-label-text">字体</span></label>
+                <label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="text-size" aria-hidden="true"></svg><span class="subtitle-settings-label-text">字体</span></label>
                 <select id="subtitle-font-size-select" data-i18n-title="subtitle.settings.fontSize" title="字体">
                     <option value="16" data-subtitle-font-size-label="fontSizeSmall">小号</option>
                     <option value="21" data-subtitle-font-size-label="fontSizeSmaller">较小</option>
@@ -152,7 +149,7 @@
                 </select>
             </div>
             <div class="subtitle-settings-row">
-                <label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><span class="subtitle-settings-label-text">配色</span></label>
+                <label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="palette" aria-hidden="true"></svg><span class="subtitle-settings-label-text">配色</span></label>
                 <select id="subtitle-color-scheme-select" data-i18n-title="subtitle.settings.colorScheme" title="配色">
                     <option value="default" data-subtitle-color-scheme-label="colorSchemeDefault">默认</option>
                     <option value="red" data-subtitle-color-scheme-label="colorSchemeRed">红</option>
@@ -165,7 +162,7 @@
                 </select>
             </div>
             <div class="subtitle-settings-row">
-                <label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><span class="subtitle-settings-label-text">弹幕模式</span></label>
+                <label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="danmaku" aria-hidden="true"></svg><span class="subtitle-settings-label-text">弹幕模式</span></label>
                 <label class="subtitle-settings-switch subtitle-danmaku-switch">
                     <input type="checkbox" id="subtitle-danmaku-mode-btn" data-i18n-title="subtitle.settings.danmakuMode" data-i18n-aria="subtitle.settings.danmakuMode" title="弹幕模式" aria-label="弹幕模式">
                     <span class="subtitle-settings-track" aria-hidden="true"></span>
@@ -183,51 +180,47 @@
                         data-i18n-aria="chat.avatarPreview"
                         data-i18n-title="chat.avatarPreview"
                         aria-label="头像" title="头像">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M12 12a3.75 3.75 0 1 0 0-7.5 3.75 3.75 0 0 0 0 7.5Z" />
-                        <path d="M5.5 19.25a6.5 6.5 0 0 1 13 0" />
-                    </svg>
+                    <svg class="nk-icon" data-nk-icon="user" aria-hidden="true"></svg>
                 </button>
                 <button id="exportConversationButton" type="button"
                         data-i18n-aria="chat.exportConversation"
                         data-i18n-title="chat.exportConversation"
                         aria-label="导出对话" title="导出对话">
-                    <img src="/static/icons/fenxiang.svg" alt="" aria-hidden="true" width="20" height="20">
+                    <svg class="nk-icon" data-nk-icon="export" aria-hidden="true"></svg>
                 </button>
                 <button id="reactChatWindowMinimizeButton" type="button" data-i18n-aria="chat.reactWindowMinimize" data-i18n-title="chat.reactWindowMinimize">
                     <img id="reactChatWindowMinimizeIcon" src="/static/icons/expand_icon_off.png" data-i18n-alt="chat.reactWindowMinimize" alt="最小化聊天框" width="32" height="32">
                 </button>
-                <button id="reactChatWindowCloseButton" type="button" data-i18n-aria="chat.reactWindowClose" data-i18n-title="chat.reactWindowClose">×</button>
+                <button id="reactChatWindowCloseButton" type="button" data-i18n-aria="chat.reactWindowClose" data-i18n-title="chat.reactWindowClose"><svg class="nk-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
             <div id="react-chat-window-root"></div>
         </div>
     </div>
     <!-- 独立头像预览弹窗（chat.html / index.html 共用）-->
-    <div id="chat-avatar-preview-popup" class="chat-avatar-preview-popup" role="dialog" aria-modal="false" aria-labelledby="chat-avatar-preview-popup-title" hidden>
-        <div class="chat-avatar-preview-card-header">
-            <div class="chat-avatar-preview-card-title-group">
-                <div id="chat-avatar-preview-popup-title" class="chat-avatar-preview-card-title" data-i18n="chat.avatarPreviewCardTitle">当前头像</div>
-                <div id="chat-avatar-preview-status" class="chat-avatar-preview-card-status" data-i18n="chat.avatarPreviewCardStatus">点击上方按钮生成当前模型头像</div>
-            </div>
-            <button id="chatAvatarPreviewCloseButton" class="chat-avatar-preview-card-close" type="button" data-i18n-title="chat.avatarPreviewClose" data-i18n-aria="chat.avatarPreviewClose" aria-label="关闭头像预览">×</button>
+    <div id="chat-avatar-preview-popup" class="chat-avatar-preview-popup nk-popup nk-popup--sm nk-glass--sky" role="dialog" aria-modal="false" aria-labelledby="chat-avatar-preview-popup-title" hidden>
+        <div class="chat-avatar-preview-card-header nk-popup__head">
+            <i class="nk-star nk-star--mark" aria-hidden="true"></i>
+            <div id="chat-avatar-preview-popup-title" class="chat-avatar-preview-card-title nk-popup__title" data-i18n="chat.avatarPreviewCardTitle">当前头像</div>
+            <button id="chatAvatarPreviewCloseButton" class="chat-avatar-preview-card-close nk-popup__close" type="button" data-i18n-title="chat.avatarPreviewClose" data-i18n-aria="chat.avatarPreviewClose" aria-label="关闭头像预览"><svg class="nk-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
         </div>
-        <div class="chat-avatar-preview-card-body">
+        <div id="chat-avatar-preview-status" class="chat-avatar-preview-card-status" data-i18n="chat.avatarPreviewCardStatus">点击上方按钮生成当前模型头像</div>
+        <div class="chat-avatar-preview-card-body nk-card">
             <div id="chat-avatar-preview-image-shell" class="chat-avatar-preview-image-shell is-empty">
                 <img id="chat-avatar-preview-image" class="chat-avatar-preview-image" data-i18n-alt="chat.avatarPreviewImageAlt" alt="当前头像预览" hidden>
                 <div id="chat-avatar-preview-placeholder" class="chat-avatar-preview-placeholder" data-i18n="chat.avatarPreviewPlaceholder">AVATAR</div>
             </div>
             <div class="chat-avatar-preview-card-meta">
                 <div id="chat-avatar-preview-note" class="chat-avatar-preview-card-note" data-i18n="chat.avatarPreviewCardNote">将基于当前显示中的 Live2D / VRM / MMD 模型生成头像。</div>
-                <button id="chatAvatarPreviewRefreshButton" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chat.avatarPreviewRefresh">刷新头像</button>
+                <button id="chatAvatarPreviewRefreshButton" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--secondary nk-btn--sm" type="button" data-i18n="chat.avatarPreviewRefresh">刷新头像</button>
             </div>
         </div>
         <div class="chat-avatar-custom-controls">
             <div class="chat-avatar-custom-actions">
-                <button id="chat-avatar-upload" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chatAvatar.custom.upload">上传图片</button>
+                <button id="chat-avatar-upload" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--secondary nk-btn--sm" type="button" data-i18n="chatAvatar.custom.upload">上传图片</button>
                 <input id="chat-avatar-file-input" type="file" accept="image/png,image/jpeg,image/webp" hidden>
-                <button id="chat-avatar-restore" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chatAvatar.custom.restore" hidden>恢复模型头像</button>
-                <button id="chat-avatar-save" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chatAvatar.custom.save" hidden>确认保存</button>
-                <button id="chat-avatar-cancel-edit" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chatAvatar.custom.cancel" hidden>取消编辑</button>
+                <button id="chat-avatar-restore" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--secondary nk-btn--sm" type="button" data-i18n="chatAvatar.custom.restore" hidden>恢复模型头像</button>
+                <button id="chat-avatar-save" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--primary nk-btn--sm" type="button" data-i18n="chatAvatar.custom.save" hidden>确认保存</button>
+                <button id="chat-avatar-cancel-edit" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--ghost nk-btn--sm" type="button" data-i18n="chatAvatar.custom.cancel" hidden>取消编辑</button>
             </div>
             <div class="chat-avatar-custom-help" data-i18n="chatAvatar.custom.help">PNG、JPEG 或 WebP，最大 10 MiB</div>
             <div id="chat-avatar-custom-status" class="chat-avatar-custom-status" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -252,23 +245,23 @@
                     </div>
                 </div>
                 <div class="avatar-cropper-controls">
-                    <button class="avatar-cropper-ctrl-btn" data-crop-action="up" data-i18n-title="chat.avatarCropMoveUp" title="上移"><svg viewBox="0 0 16 16"><path d="M8 3L2 10h12z"/></svg></button>
+                    <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="up" data-i18n-title="chat.avatarCropMoveUp" title="上移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-up" aria-hidden="true"></svg></button>
                     <div class="avatar-cropper-controls-row">
-                        <button class="avatar-cropper-ctrl-btn" data-crop-action="left" data-i18n-title="chat.avatarCropMoveLeft" title="左移"><svg viewBox="0 0 16 16"><path d="M3 8l7-6v12z"/></svg></button>
-                        <button class="avatar-cropper-ctrl-btn" data-crop-action="center" data-i18n-title="chat.avatarCropCenter" title="居中"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></button>
-                        <button class="avatar-cropper-ctrl-btn" data-crop-action="right" data-i18n-title="chat.avatarCropMoveRight" title="右移"><svg viewBox="0 0 16 16"><path d="M13 8L6 2v12z"/></svg></button>
+                        <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="left" data-i18n-title="chat.avatarCropMoveLeft" title="左移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-left" aria-hidden="true"></svg></button>
+                        <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="center" data-i18n-title="chat.avatarCropCenter" title="居中"><svg class="nk-icon nk-icon--bold" data-nk-icon="target" aria-hidden="true"></svg></button>
+                        <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="right" data-i18n-title="chat.avatarCropMoveRight" title="右移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-right" aria-hidden="true"></svg></button>
                     </div>
-                    <button class="avatar-cropper-ctrl-btn" data-crop-action="down" data-i18n-title="chat.avatarCropMoveDown" title="下移"><svg viewBox="0 0 16 16"><path d="M8 13l6-7H2z"/></svg></button>
+                    <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="down" data-i18n-title="chat.avatarCropMoveDown" title="下移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-down" aria-hidden="true"></svg></button>
                     <div class="avatar-cropper-ctrl-divider"></div>
-                    <button class="avatar-cropper-ctrl-btn" data-crop-action="bigger" data-i18n-title="chat.avatarCropZoomIn" title="放大"><svg viewBox="0 0 16 16"><path d="M3 8h10M8 3v10" stroke="currentColor" stroke-width="2" fill="none"/></svg></button>
-                    <button class="avatar-cropper-ctrl-btn" data-crop-action="smaller" data-i18n-title="chat.avatarCropZoomOut" title="缩小"><svg viewBox="0 0 16 16"><path d="M3 8h10" stroke="currentColor" stroke-width="2" fill="none"/></svg></button>
+                    <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="bigger" data-i18n-title="chat.avatarCropZoomIn" title="放大"><svg class="nk-icon nk-icon--bold" data-nk-icon="plus" aria-hidden="true"></svg></button>
+                    <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="smaller" data-i18n-title="chat.avatarCropZoomOut" title="缩小"><svg class="nk-icon nk-icon--bold" data-nk-icon="minus" aria-hidden="true"></svg></button>
                 </div>
             </div>
             <div class="avatar-cropper-buttons">
-                <button id="avatar-cropper-retake" class="avatar-cropper-btn" type="button" data-i18n="chat.avatarCropRetake">重新拍照</button>
+                <button id="avatar-cropper-retake" class="avatar-cropper-btn nk-btn nk-btn--secondary nk-btn--sm" type="button" data-i18n="chat.avatarCropRetake">重新拍照</button>
                 <div class="avatar-cropper-decision-buttons">
-                    <button id="avatar-cropper-cancel" class="avatar-cropper-btn" type="button" data-i18n="chat.avatarCropCancel">取消</button>
-                    <button id="avatar-cropper-save" class="avatar-cropper-btn primary" type="button" data-i18n="chat.avatarCropSave">保存</button>
+                    <button id="avatar-cropper-cancel" class="avatar-cropper-btn nk-btn nk-btn--ghost nk-btn--sm" type="button" data-i18n="chat.avatarCropCancel">取消</button>
+                    <button id="avatar-cropper-save" class="avatar-cropper-btn nk-btn nk-btn--primary nk-btn--sm" type="button" data-i18n="chat.avatarCropSave">保存</button>
                 </div>
             </div>
         </div>
@@ -277,11 +270,11 @@
         <canvas id="live2d-canvas"></canvas>
     </div>
     <!-- VRM模型容器 -->
-    <div id="vrm-container" style="display: none;">
+    <div id="vrm-container" data-neko-avatar-passthrough style="display: none;">
         <canvas id="vrm-canvas"></canvas>
     </div>
     <!-- MMD模型容器 -->
-    <div id="mmd-container" style="display: none;">
+    <div id="mmd-container" data-neko-avatar-passthrough style="display: none;">
         <canvas id="mmd-canvas"></canvas>
     </div>
     <div id="pngtuber-container" style="display: none;">
@@ -289,7 +282,7 @@
     </div>
 
     <!-- 存储位置首屏哨兵需要尽早建立启动屏障，避免模型与主业务先行初始化 -->
-    <script src="/static/app/app-storage-location.js?v={{ static_asset_version }}"></script>
+    <script src="/static/libs/APlayer.min.js?v={{ static_asset_version }}" data-shell-dependency></script>
 
     <!-- Live2D SDK 核心库 -->
     <script src="/static/libs/live2dcubismcore.min.js?v={{ static_asset_version }}"></script>
@@ -309,19 +302,13 @@
     <script src="/static/live2d/live2d-interaction.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-popup-common.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/desktop-capture-provider.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-popup-common.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/avatar/avatar-ui-popup.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-settings-store.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-settings-desktop-keys.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/avatar/avatar-ui-menu.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-app.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-power.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-menu-hotkeys.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cat-resource-registry"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-home-extras"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-base"></script>
+    <script src="/static/avatar/avatar-ui-menu-hotkeys.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/app-social-ui.js?v={{ static_asset_version }}"></script>
     <script src="/static/social-hub.js?v={{ static_asset_version }}"></script>
     <script src="/static/forge-drop-tokens.js?v={{ static_asset_version }}"></script>
@@ -329,15 +316,14 @@
     <script src="/static/forge-avatar-reaction.js?v={{ static_asset_version }}"></script>
     <script src="/static/live2d/live2d-ui-buttons.js?v={{ static_asset_version }}"></script>
     <script src="/static/pngtuber-core.js?v={{ static_asset_version }}"></script>
-    <script src="/static/neko-tooltip.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-tooltip.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/agent-hud/agent-hud-view.js?v={{ static_asset_version }}"></script>
     <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-drag.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/seven-day-state.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/avatar-floating-boot-predictor.js?v={{ static_asset_version }}"></script>
-    <script src="/static/live2d/live2d-init.js?v={{ static_asset_version }}"></script>
+    <script src="/static/live2d/live2d-init.js?v={{ static_asset_version }}" data-shell-dependency></script>
 
     <!-- Three.js 核心库和importmap（用于ES6模块导入）-->
     <script type="importmap">
@@ -363,10 +349,7 @@
     </script>
 
     <script type="module" src="/static/js/APlayer/main.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/cross-window-bus.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/cross-window-chat-mirror.js?v={{ static_asset_version }}"></script>
-    <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-recommendations.js?v={{ static_asset_version }}"></script>
+    <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/feedback-upgrade-notice.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/jukebox/jukebox-loader.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/index.js?v={{ static_asset_version }}"></script>
@@ -379,34 +362,10 @@
     <script src="/static/ogg-opus-decoder-wrapper.js?v={{ static_asset_version }}"></script>
 
     <!-- app 解构模块 -->
-    <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-state.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-desktop-window-sensing.js?v={{ static_asset_version }}"></script>
+    <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <!-- Apply shared physics before evaluating optional edge presentations. -->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-desktop-window"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="ui"></script>
-    <script src="/static/app/app-chat-text-utils.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-music-dispatch.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-avatar-image.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-avatar-state.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-avatar-editor.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-avatar.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-adapter.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-reply-tail.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-audio-playback.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-muted-lipsync.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-widget-interaction.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-spatial-audio.js?v={{ static_asset_version }}"></script>
-    <script src="/static/js/microphone-input.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/voice-session-readiness.css?v={{ static_asset_version }}">
-    <script src="/static/app/app-voice-readiness.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-audio-capture.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-capture-mask.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-screen.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-activity-signal.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-crop.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/microphone-input.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/tutorial/core/guide-helpers.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/scoped-resources.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/bridge-command-bus.js?v={{ static_asset_version }}"></script>
@@ -416,16 +375,8 @@
     <script src="/static/tutorial/core/script-normalizer.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/timeline-engine.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/visual-runtime.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>
-    <script src="/static/app/app-proactive.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-reaction-bubble.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-plugin-views.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-agent.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-character.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-websocket.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/game-route-sync.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}" data-shell-dependency></script>
+    <script src="/static/avatar/avatar-reaction-bubble.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <!-- 串门（docs/design/visit-infrastructure.md §5 PR-13）：已播进度回报、估时口型、设置分组；chat.html 不加载 -->
     <script src="/static/visit/visit-pacer.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/text-mouth-driver.js?v={{ static_asset_version }}"></script>
@@ -438,57 +389,31 @@
     <script src="/static/vrm/motion/core.js?v={{ static_asset_version }}"></script>
     <script src="/static/vrm/motion/player.js?v={{ static_asset_version }}"></script>
     <script src="/static/vrm/motion/runtime.js?v={{ static_asset_version }}"></script>
-    <script src="/static/social-embed.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-telemetry.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-buttons.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/social-embed.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/avatar/avatar-music-mood.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-music-listening.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ambient-reactions.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-music-groove.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-listening-context.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-game-voice-control.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-listening-context.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/avatar/avatar-drop-parser.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-drop-intake.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-autostart-provider.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-drop-intake.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/tutorial/core/lifecycle-state-store.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/home-tutorial-runtime.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-context-prompt.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-autostart-prompt.js?v={{ static_asset_version }}"></script>
-    <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app.js?v={{ static_asset_version }}"></script>
-    <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/core/home-tutorial-runtime.js?v={{ static_asset_version }}" data-shell-dependency></script>
+    <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version }}" data-shell-dependency></script>
+    <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <!-- 毛线球的线头曲线与聊天宿主核心层（TypeScript app-shell 域 chat-host-core） -->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-core"></script>
-    <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/geometry-and-messages.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/minimize-and-idle-dock.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/minimized-yarn-ball.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
-    <!-- 毛线球和聊天条同窗时才起作用（只在桌面聊天页里）；这里加载只是保持两页的宿主脚本一致 -->
-    <script src="/static/app/app-react-chat-window/same-window-host.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/legacy-desktop-shim.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}"></script>
-    <!-- 串门聊天面（必须在 resize-drag-and-api.js 之前：它最后会删掉 __appReactChatWindowParts）与串门人设面板 -->
-    <script src="/static/app/app-react-chat-window/visit-chat.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}" data-shell-dependency></script>
+    <!-- 聊天宿主渲染面与桌面兼容层（TypeScript app-shell 域 chat-host-surface） -->
+    <!-- 本地猫聊和串门先于串门人设面板安装，随后才连接宿主 API。 -->
     <script src="/static/visit/native-cat-bridge.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/cat-scene.js?v={{ static_asset_version }}"></script>
-    <script src="/static/visit/cat-world.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/visit-persona-panel.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/resize-drag-and-api.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/visit/cat-world.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <!-- 小剧场本体与选择页共用同一份消息和请求协议。 -->
     <script src="/static/js/theater_transport.js?v={{ static_asset_version }}"></script>
     <!-- Theater curtain: only this small loader runs up front; the staging stack loads when a show starts. -->
-    <script src="/static/theater/curtain/loader.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-theater-runtime.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/js/theater_market.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-export.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-sync.js?v={{ static_asset_version }}"></script>
+    <script src="/static/theater/curtain/loader.js?v={{ static_asset_version }}" data-shell-dependency></script>
+    <script src="/static/js/theater_market.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <!-- Static profile consent shares the local sync API, never browser credentials. -->
-    <script src="/static/app/app-character-profile-sync.js?v={{ static_asset_version }}"></script>
 
     <script src="/static/subtitle/subtitle.js?v={{ static_asset_version }}"></script>
 
@@ -516,6 +441,7 @@
     <script src="/static/tutorial/visual/petal-transition-controller.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/highlight-controller.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/controllers.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/neko-guide-core.iife.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/resistance-controllers.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/operation-registry.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/settings-tour-flow.js?v={{ static_asset_version }}"></script>
@@ -539,9 +465,7 @@
     <script src="/static/tutorial/avatar/floating-guide-reset.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/icebreaker/assistant-loading.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/icebreaker/free-text-runtime.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/icebreaker/new-user-icebreaker.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-auto-goodbye.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-widget-mode.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/icebreaker/new-user-icebreaker.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
             if (window.CharacterPersonalityOnboarding &&
@@ -554,7 +478,7 @@
     </script>
     <!-- 游戏窗口联动：mini-game 路由激活时隐藏 live2d/vrm/mmd 容器（CSS class
          开关，避免 pet 透明窗口在 mini-game 进行时挡屏）。事件源是
-         app-websocket.js dispatch 的 ``neko-game-window-state-change``，与
+         websocket dispatch 的 ``neko-game-window-state-change``，与
          chat.html 的折叠联动同源；多窗口模式下 RAW_MESSAGE forwarding 让
          pet 主窗 + chat.html follower 各自独立响应。 -->
     <script>

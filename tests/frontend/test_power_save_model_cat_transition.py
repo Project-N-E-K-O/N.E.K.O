@@ -33,16 +33,28 @@ def _transpile_ui_part_for_browser(rel_path: str) -> str:
         "  const module = { exports: {} };\n"
         "  const exports = module.exports;\n"
         f"{result.stdout}\n"
-        "  window.__testUiParts = Object.assign(window.__testUiParts || {}, module.exports);\n"
-        "})();\n"
+        "  return module.exports;\n"
+        "})()"
     )
 
 
 def _inject_ui_parts(page, *names: str) -> None:
-    for name in names:
-        page.add_script_tag(
-            content=_transpile_ui_part_for_browser(f"static/app/app-ui/{name}")
-        )
+    registry = _transpile_ui_part_for_browser("frontend/app-shell/src/runtime-registry.ts")
+    parts = ",\n".join(
+        _transpile_ui_part_for_browser(f"static/app/app-ui/{name}") for name in names
+    )
+    # These CommonJS modules share the shell's real registry. Resolve it only
+    # within the fixture and propagate missing imports at injection time.
+    page.evaluate(
+        f"""() => {{
+            const registry = {registry};
+            function require(id) {{
+                if (id === '../runtime-registry') return registry;
+                throw new Error('Unknown UI fixture dependency: ' + id);
+            }}
+            window.__testUiParts = Object.assign({{}}, {parts});
+        }}"""
+    )
 
 
 @pytest.mark.parametrize("model_type", ["live2d", "vrm", "mmd", "pngtuber"])

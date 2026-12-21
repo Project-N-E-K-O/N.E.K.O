@@ -1,3 +1,4 @@
+const { flatDomainScript, flatDomainScriptAtRevision } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -10,7 +11,9 @@ const { JSDOM } = createRequire(path.join(root, 'frontend/react-neko-chat/packag
 const readProduction = file => process.env.RECOMMENDATIONS_REVISION
     ? execFileSync('git', ['show', `${process.env.RECOMMENDATIONS_REVISION}:${file}`], {cwd:root,encoding:'utf8'})
     : fs.readFileSync(path.join(root,file),'utf8');
-const source = readProduction('static/app/app-recommendations.js');
+const source = process.env.RECOMMENDATIONS_REVISION
+    ? flatDomainScriptAtRevision('static/app/app-recommendations.js', process.env.RECOMMENDATIONS_REVISION)
+    : flatDomainScript('static/app/app-recommendations.js');
 const rec = { id: '19f3bbca-a275-43d4-923d-1b2ceee91943', state: 'pending', expires_at: Date.now()/1000 + 1800,
     track: { name: 'Song', artist: 'Artist', url: 'https://example.com/song.mp3', cover: '' } };
 async function flush() { for (let i=0;i<40;i++) await Promise.resolve(); }
@@ -167,14 +170,11 @@ for (const error_code of ['feedback_capacity_reached','feedback_upload_capacity_
     });
 }
 
-function loadChatHostBootstrapForRevision(w, dom, t) {
-    const legacyPath = 'static/app/app-react-chat-window/bootstrap-state-and-geometry.js';
-    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+function loadChatHostPartForRevision(w, dom, legacyPath, initExport, revisionRoot) {
+    const { runMigratedPartInContext, sharedSourcePath } = require(path.join(root, 'static/app-part-test-utils.cjs'));
     const revision = process.env.RECOMMENDATIONS_REVISION;
     if (!revision) {
-        runMigratedPartInContext(legacyPath, dom.getInternalVMContext(), { repoRoot: root })
-            .initBootstrapStateAndGeometry();
-        return;
+        return runMigratedPartInContext(legacyPath, dom.getInternalVMContext(), { repoRoot: root })[initExport]();
     }
     let legacySource = null;
     try {
@@ -188,7 +188,7 @@ function loadChatHostBootstrapForRevision(w, dom, t) {
     }
     if (legacySource !== null) {
         w.eval(legacySource);
-        return;
+        return w.__appReactChatWindowParts; // Historical JS revisions only.
     }
     const manifest = JSON.parse(readProduction('frontend/app-shell/domain-sources.json'));
     const mappedTs = manifest && manifest.files && manifest.files[legacyPath];
@@ -196,8 +196,7 @@ function loadChatHostBootstrapForRevision(w, dom, t) {
         typeof mappedTs === 'string' && mappedTs,
         `Missing ${legacyPath} mapping in ${revision}:frontend/app-shell/domain-sources.json`,
     );
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-music-rec-rev-'));
-    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+    const tmpRoot = revisionRoot;
     const materialized = new Set();
     const materializeRevFile = (relPath) => {
         const normalized = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -210,13 +209,9 @@ function loadChatHostBootstrapForRevision(w, dom, t) {
         if (/\.(?:ts|tsx|js|mjs|cjs)$/.test(normalized)) {
             for (const match of content.matchAll(/(?:from|import)\s+['"]([^'"]+)['"]/g)) {
                 const spec = match[1];
-                if (spec === '@neko/shared-contracts') {
-                    materializeRevFile('frontend/shared-contracts/index.ts');
-                } else if (spec.startsWith('@neko/shared-contracts/')) {
-                    const sub = spec.slice('@neko/shared-contracts/'.length);
-                    materializeRevFile(
-                        `frontend/shared-contracts/${/\.[a-z]+$/i.test(sub) ? sub : `${sub}.ts`}`,
-                    );
+                const shared = sharedSourcePath(spec);
+                if (shared) {
+                    materializeRevFile(path.posix.extname(shared) ? shared : shared + '.ts');
                 } else if (spec.startsWith('.')) {
                     const baseDir = path.posix.dirname(normalized);
                     const joined = path.posix.normalize(path.posix.join(baseDir, spec));
@@ -240,8 +235,8 @@ function loadChatHostBootstrapForRevision(w, dom, t) {
         appShellPackageJson: path.join(root, 'frontend/app-shell/package.json'),
         reactChatPackageJson: path.join(root, 'frontend/react-neko-chat/package.json'),
     });
-    if (mod && typeof mod.initBootstrapStateAndGeometry === 'function') {
-        mod.initBootstrapStateAndGeometry();
+    if (mod && typeof mod[initExport] === 'function') {
+        return mod[initExport]();
     }
 }
 
@@ -250,11 +245,13 @@ function lifecycleSurface(t,{name='First',respond,broadcast,browser=false}={}) {
     t.after(()=>dom.window.close());
     const w=dom.window,calls=[],plays=[],opens=[],popups=[],broadcasts=[];
     w.appState={};w.lanlan_config={lanlan_name:name};w.AbortSignal.timeout=()=>undefined;
-    loadChatHostBootstrapForRevision(w, dom, t);
-    for(const file of ['geometry-and-messages.js','message-bundle-actions-and-prompts.js']) {
-        w.eval(readProduction('static/app/app-react-chat-window/'+file));
-    }
-    const I=w.__appReactChatWindowParts;I.renderWindow=()=>{};
+    // Materialize a single dependency graph per window, including context.ts.
+    const revisionRoot = process.env.RECOMMENDATIONS_REVISION && fs.mkdtempSync(path.join(os.tmpdir(), 'neko-music-rec-rev-'));
+    if (revisionRoot) t.after(() => fs.rmSync(revisionRoot, { recursive: true, force: true }));
+    const I = loadChatHostPartForRevision(w, dom, 'static/app/app-react-chat-window/bootstrap-state-and-geometry.js', 'initBootstrapStateAndGeometry', revisionRoot);
+    loadChatHostPartForRevision(w, dom, 'static/app/app-react-chat-window/geometry-and-messages.js', 'initGeometryAndMessages', revisionRoot);
+    loadChatHostPartForRevision(w, dom, 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'initMessageBundleActionsAndPrompts', revisionRoot);
+    I.renderWindow=()=>{};
     Object.assign(w.reactChatWindowHost,{appendMessage:I.appendMessage,updateMessage:I.updateMessage,
         removeMessage:I.removeMessage,clearMessages:I.clearMessages,getState:I.getStateSnapshot});
     const deliver=data=>w.dispatchEvent(new w.CustomEvent('neko:chat-mirror',{detail:structuredClone(data)}));
@@ -270,7 +267,9 @@ function lifecycleSurface(t,{name='First',respond,broadcast,browser=false}={}) {
         return {ok:result.success,status:result.success?200:409,json:async()=>result};
     };
     w.dispatchMusicPlayDetailed=async track=>{plays.push(track);return {ok:true};};
-    w.eval(readProduction('static/app/app-character.js'));
+    w.eval(process.env.RECOMMENDATIONS_REVISION
+        ? flatDomainScriptAtRevision('static/app/app-character.js', process.env.RECOMMENDATIONS_REVISION)
+        : flatDomainScript('static/app/app-character.js'));
     w.invalidatePendingMusicSearch=()=>{};
     w.eval(source);
     const music=(id=rec.id)=>w.nekoMusicRecommendations.offer({...rec,id},'first-turn');

@@ -30,7 +30,7 @@ import asyncio
 import threading
 from typing import Callable, Dict
 
-import httpx
+import httpx2 as httpx
 
 from config import USER_PLUGIN_SERVER_PORT
 from . import _shared

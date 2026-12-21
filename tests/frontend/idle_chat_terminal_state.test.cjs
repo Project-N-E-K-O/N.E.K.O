@@ -28,6 +28,7 @@ const CHAT_GEOMETRY_SOURCE = path.join(
 );
 const {
     readMigratedPartSource,
+    chatHostContext,
     runMigratedPartInContext,
 } = require(path.join(PROJECT_ROOT, 'static', 'app-part-test-utils.cjs'));
 const {
@@ -43,7 +44,7 @@ function readSource(sourcePath) {
     if (sourcePath === DRAG_SOURCE || sourcePath === JOURNEY_SOURCE) {
         return readAvatarPartSource(path.basename(sourcePath), { repoRoot: PROJECT_ROOT });
     }
-    if (sourcePath.startsWith('static/app/app-interpage/')) {
+    if (sourcePath === CHAT_GEOMETRY_SOURCE || sourcePath.startsWith('static/app/app-interpage/')) {
         return readMigratedPartSource(sourcePath, { repoRoot: PROJECT_ROOT, transpile: true });
     }
     return fs.readFileSync(sourcePath, 'utf8');
@@ -119,6 +120,7 @@ function createHarness() {
     const journey = [
         '_normalizeNekoIdleScreenRect',
         '_getNekoIdleDesktopCompactSurfaceRect',
+        'observeIdleChatSurfaces',
         '_ensureNekoIdleReturnPresentationBridge',
     ].map((name) => readFunction(JOURNEY_SOURCE, name)).join('\n');
 
@@ -183,9 +185,8 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         getCurrentCompactSurfaceRect() { return COMPACT_RECT; },
         dispatchCompactSurfaceLayoutChange(detail) { published.push(detail); },
     };
-    vm.runInNewContext(fs.readFileSync(CHAT_GEOMETRY_SOURCE, 'utf8'), {
+    const hostContext = {
         window: {
-            __appReactChatWindowParts: parts,
             reactChatWindowHost: {},
         },
         document: {},
@@ -198,7 +199,9 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         String,
         Boolean,
         JSON,
-    }, { filename: CHAT_GEOMETRY_SOURCE });
+    };
+    chatHostContext(hostContext, parts);
+    runMigratedPartInContext(CHAT_GEOMETRY_SOURCE, hostContext, { repoRoot: PROJECT_ROOT }).initGeometryAndMessages();
 
     assert.equal(parts.republishCompactSurfaceLayoutChange('visibility-visible'), true);
     assert.deepEqual(JSON.parse(JSON.stringify(published)), [{

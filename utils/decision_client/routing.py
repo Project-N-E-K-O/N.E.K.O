@@ -35,7 +35,7 @@ routes, decided per vendor (owner sign-off 2026-11-27, D26):
 Every failure of the first two routes (error, timeout, cooldown, no
 probabilities) falls back to the site's own chat prompt, never to
 :class:`~utils.decision_client.adapters.ChatFallbackDecisionAdapter`: that
-rewrite regressed several sites and the free tier refuses its prompt.
+rewrite regressed several sites and the free tier does not serve it.
 Each site decides which routes it uses; a site with no rehost reading simply
 treats ``ROUTE_REHOST`` as ``ROUTE_CHAT``.
 """
@@ -73,9 +73,8 @@ SITE_TURN_CHECK = "turn_check"
 LOGPROB_CHAT_DIALECTS = frozenset({"doubao", "deepseek", "kimi", "step"})
 
 # The built-in free tier (request dialect ``free``, the provider the user
-# chose). Its gateways take a request only by fixed opening words of the
-# prompt, so a question written for this rework is turned away ("you are not
-# using Lanlan") until the gateway registers it. Until then the free tier keeps
+# chose). Its gateways do not serve the questions written for this rework
+# yet. Until they do, the free tier keeps
 # every site's own chat request unchanged (owner, 2026-11-28); the mainland
 # route's text endpoint, which is Doubao behind it, joins the rehost route when
 # FREE_TIER_NEW_PROMPTS_ENABLED is switched on.

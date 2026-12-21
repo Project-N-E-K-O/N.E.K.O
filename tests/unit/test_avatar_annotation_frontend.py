@@ -25,11 +25,14 @@ of ``static/app/`` under node rather than asserting on source text:
 import json
 import re
 import shutil
+from functools import cache
 from pathlib import Path
 
 import pytest
 
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_stdin
+from tests.static_app_parts import resolve_migrated_part_path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_SCREEN_PATH = PROJECT_ROOT / "static" / "app" / "app-screen.js"
@@ -118,8 +121,24 @@ def _run(script: str) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+@cache
+def _proactive_src() -> str:
+    # The probes below extract executable function declarations, including async
+    # boundaries. Use the same compiler and manifest as the Node runtime tests.
+    module = json.dumps(APP_PROACTIVE_PATH.as_posix())
+    result = run_node_stdin(
+        _node(),
+        "const { flatDomainScript } = require('./tests/helpers/flat-domain-source.cjs');"
+        f"process.stdout.write(flatDomainScript({module}));",
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
 def _screen_src() -> str:
-    return APP_SCREEN_PATH.read_text(encoding="utf-8")
+    return flat_domain_source(APP_SCREEN_PATH)
 
 
 # --------------------------------------------------------------------------
@@ -360,7 +379,7 @@ captureProactiveChatScreenshotWithSource().then((shot) => {
 
 
 def _helper_script(*, source_id: str, stream: str, native: str = _NATIVE_OK) -> str:
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = _proactive_src()
     return (
         _HELPER_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -412,7 +431,7 @@ def test_proactive_chat_discards_frames_when_remembered_identity_changes(mode: s
     ``fail-switched``: capture failed after the remembered window changed; the
     old Phase 1 image belongs to an unconfirmed window, so this is a decline.
     """
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = _proactive_src()
     script = """
 const mode = '__MODE__';
 const isHomeTutorialFeatureSuppressed = () => false;
@@ -556,8 +575,13 @@ captureScreenshotDataUrl().then((shot) => {
 """
 
 
+def _buttons_src() -> str:
+    _node()
+    return flat_domain_source(APP_BUTTONS_PATH)
+
+
 def _screenshot_entry_script(*, source_id: str, direct: str, prepare: str) -> str:
-    buttons_src = APP_BUTTONS_PATH.read_text(encoding="utf-8")
+    buttons_src = _buttons_src()
     return (
         _SCREENSHOT_ENTRY_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -677,7 +701,7 @@ def _remembered_screenshot_race_script(
     frame: str = "null",
     run_outer: bool = False,
 ) -> str:
-    buttons_src = APP_BUTTONS_PATH.read_text(encoding="utf-8")
+    buttons_src = _buttons_src()
     if run_outer:
         outer = _fn(buttons_src, "captureScreenshotToPendingList")
         run = """mod.captureScreenshotToPendingList = captureScreenshotToPendingList;
@@ -792,7 +816,7 @@ def test_manual_screenshot_reports_remembered_rejection_instead_of_cancellation(
 
 @pytest.mark.unit
 def test_hide_neko_recapture_does_not_widen_remembered_window_to_backend_desktop():
-    buttons_src = APP_BUTTONS_PATH.read_text(encoding="utf-8")
+    buttons_src = _buttons_src()
     script = """
 const results = { calls: [] };
 class MediaStream {}
@@ -1202,7 +1226,7 @@ def test_rejected_remembered_window_stops_active_media_stream(
 
 @pytest.mark.unit
 def test_hide_neko_recapture_restores_hidden_ui_when_identity_expires_during_delay():
-    buttons_src = APP_BUTTONS_PATH.read_text(encoding="utf-8")
+    buttons_src = _buttons_src()
     script = """
 const results = { domHidden: false, satellitesHidden: false, satellitesRestored: false };
 let current = true;
@@ -1250,6 +1274,39 @@ recaptureWithoutNeko({
     assert out["satellitesRestored"] is True
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("success", [True, False, None])
+def test_recapture_requires_no_explicit_host_mask_failure_and_always_restores(success):
+    # Older desktop hosts only return hiddenIds. Explicit failure must stop
+    # every capture path even when a source is selected and still valid.
+    script = """
+const calls = [];
+const S = { selectedScreenSourceId: 'window:active' };
+const setTimeout = (callback) => callback();
+const getDesktopProvider = () => ({
+  captureSourceAsDataUrl() {},
+  hideNekoWindows: async () => (__REPLY__),
+  restoreNekoWindows: async ids => calls.push('restore-' + ids.join(','))
+});
+const hideNekoUI = () => { calls.push('hide'); return 'original'; };
+const restoreNekoUI = value => calls.push(value);
+const window = {
+  captureDesktopSourceWithTimeout: async () => {
+    calls.push('capture');
+    return { success: true, dataUrl: 'synthetic' };
+  },
+  fetchBackendScreenshot: async () => { throw new Error('unexpected backend capture'); }
+};
+__RECAPTURE__
+recaptureWithoutNeko(null).then(data => console.log(JSON.stringify({ calls, data })));
+""".replace("__RECAPTURE__", _fn(_buttons_src(), "recaptureWithoutNeko"))
+    reply = {"hiddenIds": [7]} if success is None else {"hiddenIds": [7], "success": success}
+    result = _run(script.replace("__REPLY__", json.dumps(reply)))
+    expected = ["hide"] + ([] if success is False else ["capture"]) + ["restore-7", "original"]
+    assert result["calls"] == expected
+    assert result["data"] == (None if success is False else "synthetic")
+
+
 _PROACTIVE_REMEMBERED_TMPL = """
 const isHomeTutorialFeatureSuppressed = () => false;
 const isProactiveVisionEnabledNow = () => true;
@@ -1295,7 +1352,7 @@ captureProactiveChatScreenshotWithSource().then((shot) => {
 def _proactive_remembered_script(
     *, source_id: str, provider: str, native: str, prepare: str
 ) -> str:
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = _proactive_src()
     return (
         _PROACTIVE_REMEMBERED_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -1450,7 +1507,7 @@ def _frame_script(
     ),
 ) -> str:
     screen_src = _screen_src()
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = _proactive_src()
     return (
         _FRAME_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -1525,7 +1582,7 @@ def test_speech_time_frame_does_not_widen_remembered_window_to_backend_desktop()
 
 @pytest.mark.unit
 def test_proactive_vision_enable_does_not_accept_backend_for_remembered_window():
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = _proactive_src()
     script = """
 const results = { backendCalls: 0, streamCalls: 0 };
 const isHomeTutorialFeatureSuppressed = () => false;

@@ -1,7 +1,8 @@
 // Chat voice messages during a hosted visit: the transcript is sent as a
 // visit line (same path as typed visit input), not as ordinary chat text.
 //   - static/app/app-buttons.js            sendAudioMessagePayload routes to the visit
-//   - static/app/app-react-chat-window/visit-chat.js  submitVisitAudioTranscript
+//   - frontend/app-shell/src/chat-host/visit-chat-messages.ts  submitVisitAudioTranscript
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -9,9 +10,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '../..');
-const buttonsSource = fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8');
-const visitSource = fs.readFileSync(
-  path.join(ROOT, 'static/app/app-react-chat-window/visit-chat.js'), 'utf8');
+const buttonsSource = flatDomainScript('static/app/app-buttons.js', { preserveSource: true });
+const { chatHostContext, runMigratedPartInContext } = require('../../static/app-part-test-utils.cjs');
 const VID = 'AAAAAAAAAAAAAAAAAAAAAA';
 
 async function settle() {
@@ -172,14 +172,14 @@ test('realtime voice started during transcription: nothing is sent and the draft
 });
 
 test('a queued voice transcript is not sent once realtime voice is busy', () => {
-  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(rawText, options) {');
+  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(');
   const head = buttonsSource.slice(start, buttonsSource.indexOf('var text = String(', start));
   // Checked before any text session is opened (that would retire the voice session).
   assert.match(head, /if \(options\.rerouteToVisit === true && isRealtimeVoiceBusy\(\)\) \{\s*return false;/);
 });
 
 test('the ordinary send path checks for a visit before the bubble and right before sending', () => {
-  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(rawText, options) {');
+  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(');
   const body = buttonsSource.slice(start, buttonsSource.indexOf('\n        function ', start + 10));
   const first = body.indexOf("options.rerouteToVisit === true && visitOwnsComposerForAudioMessage()");
   const second = body.indexOf("options.rerouteToVisit === true && visitOwnsComposerForAudioMessage()", first + 1);
@@ -209,8 +209,8 @@ test('the ordinary send path checks for a visit before the bubble and right befo
 });
 
 test('the chat window offers voice messages while a visit owns the composer', () => {
-  const props = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/geometry-and-messages.js'), 'utf8');
+  const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+  const props = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
   const line = props.split('\n').find((text) => text.includes('audioMessageTarget:'));
   assert.ok(line, 'audioMessageTarget prop missing');
   assert.doesNotMatch(line, /visitOwnsComposer/);
@@ -266,7 +266,6 @@ function visitHarness({ sendResult = true } = {}) {
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
     removeEventListener() {},
     dispatchEvent(event) { (listeners.get(event.type) || []).slice().forEach((fn) => fn(event)); return true; },
-    __appReactChatWindowParts: I,
     reactChatWindowHost: host,
     lanlan_config: { lanlan_name: '咪咪', master_display_name: '阿明' },
     appState: { socket: { readyState: 1, send() {} }, isTextSessionActive: true },
@@ -310,7 +309,8 @@ function visitHarness({ sendResult = true } = {}) {
     })(),
   };
   vm.createContext(sandbox);
-  vm.runInContext(visitSource, sandbox, { filename: 'visit-chat.js' });
+  chatHostContext(sandbox, I);
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/visit-chat.ts', sandbox).initVisitChat();
 
   function advance(ms) {
     const target = wall + ms;

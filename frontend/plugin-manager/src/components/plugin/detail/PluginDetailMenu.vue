@@ -30,6 +30,9 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  iconBolt, iconDownload, iconExpand, iconPower, iconRefresh, iconRefreshAll, iconSliders, iconTrash,
+} from 'virtual:neko-icons'
 import ActionMenu, { type ActionMenuItem } from '@/components/console/ActionMenu.vue'
 import PluginDangerConfirmDialog from '@/components/plugin/PluginDangerConfirmDialog.vue'
 import { buildPluginCli, downloadPluginPackage } from '@/api/pluginCli'
@@ -91,24 +94,24 @@ const autoStartHeld = computed(() => autoStartable.value && props.plugin.autoSta
 
 const items = computed<ActionMenuItem[]>(() => {
   const list: ActionMenuItem[] = []
-  if (props.enlarge) list.push({ id: 'enlarge', label: d('panel.enlarge'), icon: 'expand' })
+  if (props.enlarge) list.push({ id: 'enlarge', label: d('panel.enlarge'), icon: iconExpand })
   list.push(...own.value.map((action, index): ActionMenuItem => ({
-    id: action.id, command: `${OWN}${action.id}`, label: action.label, icon: 'external', disabled: action.disabled, danger: action.danger,
+    id: action.id, command: `${OWN}${action.id}`, label: action.label, icon: iconBolt, disabled: action.disabled, danger: action.danger,
     divided: index === 0 && list.length > 0,
   })))
   list.push(
-    { id: 'reload', label: t('plugins.reload'), icon: 'reloadAll', disabled: reloading.value, divided: list.length > 0 },
-    { id: 'refresh', label: t('common.refresh'), icon: 'refresh', disabled: props.refreshing },
-    { id: 'profiles', label: t('plugins.profiles'), icon: 'sliders', note: props.profile ? d('menu.profileNow', { name: props.profile }) : undefined },
+    { id: 'reload', label: t('plugins.reload'), icon: iconRefreshAll, disabled: reloading.value, divided: list.length > 0 },
+    { id: 'refresh', label: t('common.refresh'), icon: iconRefresh, disabled: props.refreshing },
+    { id: 'profiles', label: t('plugins.profiles'), icon: iconSliders, note: props.profile ? d('menu.profileNow', { name: props.profile }) : undefined },
     {
-      id: 'autoStart', label: d('menu.autoStart'), icon: 'power', disabled: !autoStartable.value || settingAutoStart.value,
+      id: 'autoStart', label: d('menu.autoStart'), icon: iconPower, disabled: !autoStartable.value || settingAutoStart.value,
       note: !autoStartable.value ? d('menu.autoStartProject')
         : props.plugin.runtime_enabled === false ? d('menu.autoStartDisabled')
           : autoStartHeld.value ? d('menu.autoStartHeld') : undefined,
       checked: autoStarts.value, checkedLabel: d('menu.on'), uncheckedLabel: d('menu.off'), divided: true,
     },
-    { id: 'export', label: t('plugins.export'), icon: 'export', disabled: exporting.value, divided: true },
-    { id: 'delete', label: d('menu.uninstall'), icon: 'trash', danger: true },
+    { id: 'export', label: t('plugins.export'), icon: iconDownload, disabled: exporting.value, divided: true },
+    { id: 'delete', label: d('menu.uninstall'), icon: iconTrash, danger: true },
   )
   return list
 })

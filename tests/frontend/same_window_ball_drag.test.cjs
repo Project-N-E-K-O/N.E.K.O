@@ -4,20 +4,20 @@
 // 光标离开视图所在那块屏（拖过屏）时才交给桌面端读光标挪，视图换到那块屏的宿主窗。
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
+const { readMigratedPartSource, runMigratedPartInContext, transpileTsSource } = require('../../static/app-part-test-utils.cjs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..', '..');
-const source = fs.readFileSync(path.join(root, 'static/app/app-react-chat-window/resize-drag-and-api.js'), 'utf8');
+const source = readMigratedPartSource('static/app/app-react-chat-window/resize-drag-and-api.js', { repoRoot: root });
 
 function slice(name) {
   const start = source.indexOf(`    function ${name}(`);
   assert.ok(start >= 0, `missing ${name}`);
   const end = source.indexOf('\n    }\n', start);
   assert.ok(end > start, `missing end of ${name}`);
-  return source.slice(start, end + 6);
+  return transpileTsSource(source.slice(start, end + 6), 'resize-drag-and-api.ts');
 }
 
 function harness(options = {}) {
@@ -68,6 +68,11 @@ function harness(options = {}) {
     Math,
     Number,
   });
+  // The drag functions below run outside the module that imports these guards.
+  const { requireBinding, requireHostFields } = runMigratedPartInContext(
+    'frontend/app-shell/src/chat-host/context.ts', context, { repoRoot: root },
+  );
+  Object.assign(context, { requireBinding, requireHostFields });
   for (const name of ['getCurrentIdleChatLifecycleSequence', 'dispatchMinimizedYarnDragPhase',
     'isPointerOffSameWindowHost', 'startDrag', 'updateDrag', 'finishSameWindowHostDragRelease']) {
     vm.runInContext(slice(name), context);

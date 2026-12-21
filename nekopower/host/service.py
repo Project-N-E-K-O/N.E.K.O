@@ -99,13 +99,14 @@ from nekopower.host.ledger import (
     CronJob,
     Ledger,
     Listener,
+    Session,
     new_commission_id,
 )
 from nekopower.host.model_capabilities import ModelCapabilityStore
 from nekopower.host.orchestrator import WORKING_PRESET
 from nekopower.host.outbox import OutboxSender, SendReport
 from nekopower.host.paths import DEFAULT_PROJECT, HostPaths
-from nekopower.host.runtimes import RUNTIME_DSH
+from nekopower import runtime_drivers
 from nekopower.host.delivery import ManagedDelivery
 from nekopower.host.permissions import PermissionGate, PermissionStore
 from nekopower.host.plugin_dev import Workbench
@@ -222,17 +223,11 @@ class NekoPowerHost:
         self._enabled_switch = enabled
         self._task_agents_enabled = task_agents_enabled
         self._task_agent_model = task_agent_model
-        # Where dsh is, for a user who downloaded it; a page about the
-        # runtimes reads and changes it through the methods further down.
-        # Only the module that knows where dsh would be is imported here;
-        # dsh's driver is imported when a commission first runs in dsh.
-        if dsh is None:
-            from nekopower.dsh.install import DshInstallation
-
-            dsh = DshInstallation(self.paths.dsh)
-        self.dsh = dsh
-        # A change of dsh's plugins counts once dsh is started anew.
-        self.dsh.plugin_manager.bind(self._end_dsh_for_its_plugins)
+        self._runtime_driver = runtime_drivers.installation_driver(dsh, dsh_runtime_factory, root=self.paths.dsh)
+        # The dsh console owns its plugin commands and still addresses the
+        # installation directly. Runtime creation stays behind the driver.
+        self.dsh = self._runtime_driver.installation
+        self._runtime_driver.bind_plugin_restart(self._end_dsh_for_its_plugins)
         self.ledger = Ledger(self.paths.ledger_db, reconcile_report=self._restart_report)
         self.preferences = PreferenceStore(self.ledger)
         self.permission_store = PermissionStore(self.paths.permissions_json)
@@ -305,8 +300,7 @@ class NekoPowerHost:
             leases=self.leases,
             model_capabilities=self.model_capabilities,
             space=self.space,
-            dsh=self.dsh,
-            dsh_runtime_factory=dsh_runtime_factory,
+            runtime_driver=self._runtime_driver,
             conversation=self.conversation,
             switched_on=enabled,
             # The slots of the model panel the presets' models are chosen
@@ -394,7 +388,7 @@ class NekoPowerHost:
             release_session=self.task_agents.release_session,
             hold_files=self.task_agents.hold_files,
             release_files=self.task_agents.release_files,
-            forget_dsh_session=self.dsh.forget_session,
+            forget_dsh_session=self._runtime_driver.forget_session,
             reap_work_dirs=self.storage.reap_work_dirs,
             reap_worktrees=self.storage.reap_worktrees,
             reap_governance=self.governance.cleanup_expired,
@@ -1283,6 +1277,36 @@ class NekoPowerHost:
     # For the console (``app/agent_server/api_console.py``). All of them
     # only read, the two setters apart; no model is called.
 
+    def _missing_transcript_reason(self, session: Session, path: Path) -> str:
+        """Only probe another driver's receipt after local history was ruled out. Blocking."""
+        try:
+            return self.task_agents.external_transcript_reason(session, path.parent) or "empty"
+        except OSError:
+            raise ValueError("record_unreadable") from None
+
+    def _console_transcript_location(self, session: Session) -> tuple[Path, str | None]:
+        """Resolve the same nonempty plain or archived file for pages and search. Blocking."""
+        from nekopower.host.paths import TRANSCRIPT_NAME
+        from nekopower.runtime.transcript_io import resolve_transcript_path
+
+        try:
+            directory = Path(self.task_agents.session_dir_of(session))
+            path = directory / TRANSCRIPT_NAME
+            # A concurrent reopen/compress may swap the two formats between resolve and stat.
+            for _ in range(2):
+                resolved = resolve_transcript_path(directory)
+                if resolved is None:
+                    break
+                try:
+                    if resolved.stat().st_size > 0:
+                        return path, None
+                    break
+                except FileNotFoundError:
+                    continue
+        except OSError:
+            raise ValueError("record_unreadable") from None
+        return path, self._missing_transcript_reason(session, path)
+
     async def transcript(
         self, session_id: str, before: int | None = None, limit: int | None = None, at: int | None = None
     ) -> dict[str, Any] | None:
@@ -1295,8 +1319,8 @@ class NekoPowerHost:
         ``records.read_page`` for an entry. With ``at``, the one entry that
         begins there, within a larger cap. A session the built-in runtime
         keeps no record of comes back as ``{"readable": False, "reason":
-        ...}``: ``"dsh"`` when dsh holds it (it keeps what was said itself,
-        where the host cannot read it), ``"empty"`` when nothing was said
+        ...}``: ``"other_runtime"`` when another driver holds it (the original
+        driver keeps its ``"dsh"`` wire code), ``"empty"`` when nothing was said
         in it yet or what was said was removed. Raises ``ValueError`` with
         a code: ``bad_place`` (no entry begins there), ``too_large`` (the
         one entry asked for is too large to show), ``record_unreadable``
@@ -1304,42 +1328,14 @@ class NekoPowerHost:
         """
         from config import nekopower_settings as settings
         from nekopower.host import records
-        from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
 
         kept = await self.ledger.get_session(session_id)
         if kept is None:
             return None
 
-        def place() -> tuple[Path, bool, bool, bool]:
-            from nekopower.runtime.transcript_io import resolve_transcript_path
-
-            session_dir = Path(self.task_agents.session_dir_of(kept))
-            logical_path = session_dir / TRANSCRIPT_NAME
-            written = False
-            held = False
-            try:
-                # Re-resolve once if a concurrent reopen/compress swapped
-                # transcript.jsonl.gz <-> transcript.jsonl between resolve and stat.
-                for _ in range(2):
-                    resolved = resolve_transcript_path(session_dir)
-                    if resolved is None:
-                        written = False
-                        break
-                    try:
-                        written = resolved.stat().st_size > 0
-                        break
-                    except FileNotFoundError:
-                        continue
-            except OSError:
-                # There, and not to be looked at now: not the same as nothing said.
-                written, held = False, True
-            return logical_path, written, (session_dir / DSH_SESSION_NAME).is_file(), held
-
-        path, in_builtin, in_dsh, held = await asyncio.to_thread(place)
-        if held:
-            raise ValueError("record_unreadable")
-        if not in_builtin:
-            return {"readable": False, "reason": "dsh" if in_dsh else "empty", "entries": [], "before": None}
+        path, reason = await asyncio.to_thread(self._console_transcript_location, kept)
+        if reason is not None:
+            return {"readable": False, "reason": reason, "entries": [], "before": None}
         try:
             if at is not None:
                 entry = await asyncio.to_thread(
@@ -1368,7 +1364,8 @@ class NekoPowerHost:
             raise ValueError("record_unreadable") from None
         except records.RecordError:
             # Gone between the look and the read (cleaned, removed).
-            return {"readable": False, "reason": "empty", "entries": [], "before": None}
+            reason = await asyncio.to_thread(self._missing_transcript_reason, kept, path)
+            return {"readable": False, "reason": reason, "entries": [], "before": None}
         return {"readable": True, **page}
 
     async def search_transcript(self, session_id: str, query: str) -> dict[str, Any] | None:
@@ -1384,7 +1381,6 @@ class NekoPowerHost:
         """
         from config import nekopower_settings as settings
         from nekopower.host import records
-        from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
 
         if not isinstance(query, str) or not query.split():
             raise ValueError("bad_query")
@@ -1392,11 +1388,9 @@ class NekoPowerHost:
         if kept is None:
             return None
 
-        def place() -> tuple[Path, bool]:
-            session_dir = Path(self.task_agents.session_dir_of(kept))
-            return session_dir / TRANSCRIPT_NAME, (session_dir / DSH_SESSION_NAME).is_file()
-
-        path, in_dsh = await asyncio.to_thread(place)
+        path, reason = await asyncio.to_thread(self._console_transcript_location, kept)
+        if reason is not None:
+            return {"readable": False, "reason": reason, "hits": [], "total": 0, "whole": True}
         try:
             found = await asyncio.to_thread(
                 records.search_page,
@@ -1409,8 +1403,8 @@ class NekoPowerHost:
         except records.RecordUnreadable:
             raise ValueError("record_unreadable") from None
         except records.RecordError:
-            # No record (nothing said yet, removed), or one dsh keeps where the host cannot read it.
-            return {"readable": False, "reason": "dsh" if in_dsh else "empty", "hits": [], "total": 0, "whole": True}
+            reason = await asyncio.to_thread(self._missing_transcript_reason, kept, path)
+            return {"readable": False, "reason": reason, "hits": [], "total": 0, "whole": True}
         return {"readable": True, **found}
 
     async def session_usage(self, session_id: str) -> dict[str, Any] | None:
@@ -2094,91 +2088,34 @@ class NekoPowerHost:
                 raise ProjectNotMoved(project)
             return archived.to_json()
 
-    # -- dsh --------------------------------------------------------------
-    #
-    # For the page about the runtimes (``app/agent_server/api_console.py``):
-    # what it shows and what its buttons do.
+    # -- dsh console compatibility ----------------------------------------
 
     async def dsh_status(self) -> dict[str, Any]:
-        """Return what there is to show of dsh.
-
-        ``DshInstallation.status`` (whether it is installed, which version,
-        whether a download is under way, which runtime the user wants), and
-        of this host: ``sessions``, how many commissions are in dsh right
-        now, and ``fallback_reason``, why the last commission that was to
-        run in dsh ran in the built-in runtime instead, if one did.
-        """
-        status = await asyncio.to_thread(self.dsh.status)
-        status["sessions"] = len(self.task_agents.sessions_in(RUNTIME_DSH))
+        """Include live host state alongside the installation's status."""
+        status = await self._runtime_driver.status()
+        status["sessions"] = len(self.task_agents.sessions_in(self._runtime_driver.name))
         status["fallback_reason"] = self.task_agents.dsh_error
         return status
 
     async def install_dsh(self, on_progress: Any = None) -> dict[str, Any]:
-        """Download dsh and install it; returns ``dsh_status``. Raises ``DshUnavailable`` with the reason.
-
-        ``on_progress`` is called with the bytes fetched so far and the size
-        of the file. With the version in use installed already nothing is
-        done. Otherwise dsh is ended first (another version of it may be
-        running, from before the version in use changed), which a commission
-        that is in dsh right now forbids: its program cannot be replaced
-        while it runs.
-        """
-        if not await asyncio.to_thread(self.dsh.installed):
-            await self._with_dsh_stopped(lambda: self.dsh.install(on_progress))
+        await self._runtime_driver.install(self.task_agents.stop_dsh, on_progress)
         return await self.dsh_status()
 
     async def uninstall_dsh(self, *, purge: bool = False) -> dict[str, Any]:
-        """Remove dsh; returns ``dsh_status``. Raises ``DshUnavailable`` while a commission is in dsh.
-
-        Its program goes. What dsh kept (what was said in its sessions, the
-        plugins the user added) stays unless ``purge`` is set: installed
-        again, commissions that began in dsh go on there. Without dsh they
-        start over in the built-in runtime when they are taken up again.
-        """
-        await self._with_dsh_stopped(lambda: self.dsh.uninstall(purge=purge))
+        await self._runtime_driver.uninstall(self.task_agents.stop_dsh, purge=purge)
         return await self.dsh_status()
 
     async def set_dsh_preference(self, preference: str) -> dict[str, Any]:
-        """Set which runtime new commissions run in: ``auto`` (dsh when installed) or ``builtin``.
-
-        Returns ``dsh_status``; raises ValueError for anything else.
-        Commissions that are under way stay where they are.
-        """
-        await asyncio.to_thread(self.dsh.set_preference, preference)
+        await self._runtime_driver.set_preference(preference)
         return await self.dsh_status()
 
     async def dsh_plugins(self) -> dict[str, Any]:
-        """Return all there is to show of dsh's plugins (``DshPlugins.overview``).
-
-        Changing them is ``self.dsh.plugin_manager``'s: ``start`` and
-        ``cancel``. What dsh loads of those that are on is looked up behind
-        this when it is not known, and is there the next time this is read.
-        """
-        runtime = self.task_agents.dsh_runtime
-        running = list(runtime.running_plugins) if runtime is not None else []
-        if await asyncio.to_thread(self.dsh.installed):
-            await self.dsh.plugin_manager.look()
-        return await asyncio.to_thread(self.dsh.plugin_manager.overview, running)
+        return await self._runtime_driver.plugins(self.task_agents.dsh_runtime)
 
     async def _end_dsh_for_its_plugins(self, now: bool) -> bool:
-        """End dsh so that its next start has the plugins as they are; returns whether it was ended.
-
-        While a commission is in it, only ``now``: the user asked for that,
-        and those at work in it fail. Told to go on, they do, with all that
-        was said (``TaskAgentManager.interrupt_runs_in``).
-        """
-
-        async def clear() -> None:
-            await self.task_agents.interrupt_runs_in(RUNTIME_DSH, "dsh was ended to start it again with other plugins")
-
-        return await self.task_agents.stop_dsh(clear=clear if now else None)
-
-    async def _with_dsh_stopped(self, work: Any) -> None:
-        """End dsh and await ``work()``; no commission starts dsh before it is done."""
-        if not await self.task_agents.stop_dsh(work):
-            from nekopower.dsh import DshUnavailable
-
-            raise DshUnavailable("dsh is in use: a commission is running in it")
+        return await self._runtime_driver.restart_for_plugins(
+            now, self.task_agents.stop_dsh, self.task_agents.interrupt_runs_in,
+        )
 
     # -- settings a page shows --------------------------------------------
     #
@@ -3613,7 +3550,7 @@ class NekoPowerHost:
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             # What is being added to dsh is stopped and undone before dsh itself goes.
-            ("plugins of dsh", self.dsh.plugin_manager.aclose),
+            ("plugins of dsh", self._runtime_driver.close_plugins),
             ("task_agents", self.task_agents.shutdown),
             ("built-in tools", self._release_builtins),
             ("gateway", self.gateway.stop),

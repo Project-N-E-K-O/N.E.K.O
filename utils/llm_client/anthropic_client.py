@@ -1053,7 +1053,7 @@ class ChatAnthropic:
                         pass
                     else:
                         if DEFAULT_CONNECTION_LIMITS is not None:
-                            import httpx
+                            import httpx2 as httpx
 
                             http_kw["limits"] = httpx.Limits(
                                 max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,
@@ -1082,7 +1082,7 @@ class ChatAnthropic:
                             pass
                         else:
                             if DEFAULT_CONNECTION_LIMITS is not None:
-                                import httpx
+                                import httpx2 as httpx
 
                                 limits = httpx.Limits(
                                     max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,
@@ -1618,9 +1618,12 @@ class ChatAnthropic:
         usage = getattr(resp, "usage", None)
         usage_dict = _anthropic_usage_to_dict(usage)
         _record_anthropic_token_usage(self.model, usage_dict)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = any(getattr(block, "type", None) == "tool_use" for block in resp.content)
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": _anthropic_stop_reason_to_finish_reason(
                     getattr(resp, "stop_reason", None)
@@ -1639,9 +1642,12 @@ class ChatAnthropic:
         usage = getattr(resp, "usage", None)
         usage_dict = _anthropic_usage_to_dict(usage)
         _record_anthropic_token_usage(self.model, usage_dict)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = any(getattr(block, "type", None) == "tool_use" for block in resp.content)
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": _anthropic_stop_reason_to_finish_reason(
                     getattr(resp, "stop_reason", None)

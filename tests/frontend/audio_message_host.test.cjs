@@ -1,12 +1,13 @@
 // Host glue for chat voice messages (static/app/app-buttons.js):
 // recording -> /api/audio-message/transcribe -> ordinary text message.
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-buttons.js'), 'utf8');
+const source = flatDomainScript('static/app/app-buttons.js', { preserveSource: true });
 
 function section(start, end) {
   const from = source.indexOf(start);
@@ -342,40 +343,39 @@ test('the shared text send re-checks the character right before sending', () => 
 });
 
 // Voice messages during a visit are covered in audio_message_visit.test.cjs.
+const { chatHostContext, readMigratedPartSource, runMigratedPartInContext } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
+
+function audioActivityHost(state) {
+  const context = vm.createContext({ window: {}, document: {} });
+  const host = chatHostContext(context, { state });
+  runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', context)
+    .initMessageBundleActionsAndPrompts();
+  return host;
+}
+
 test('chat-window host: reports draft activity back from the chat window', () => {
-  const props = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/geometry-and-messages.js'), 'utf8');
+  const props = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js');
   assert.match(props, /onAudioMessageActiveChange: I\.handleAudioMessageActiveChange/);
 });
 
 test('chat-window host: draft activity comes from the chat state, not only the DOM', () => {
-  const dock = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/minimize-and-idle-dock.js'), 'utf8');
+  const dock = readMigratedPartSource('static/app/app-react-chat-window/minimize-and-idle-dock.js');
   const start = dock.indexOf('function isAudioMessageActive()');
   const body = dock.slice(start, dock.indexOf('}', dock.indexOf('querySelector', start)));
   assert.ok(body.indexOf('I.state.audioMessageActive') > 0
     && body.indexOf('I.state.audioMessageActive') < body.indexOf('querySelector'));
-  const handlers = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/message-bundle-actions-and-prompts.js'), 'utf8');
-  const sandbox = { I: { state: { audioMessageActive: false } } };
-  vm.runInNewContext(
-    handlers.slice(
-      handlers.indexOf('    I.handleAudioMessageActiveChange = '),
-      handlers.indexOf('    I.handleComposerScreenshot = '),
-    ),
-    sandbox,
-  );
-  sandbox.I.handleAudioMessageActiveChange(true);
-  assert.equal(sandbox.I.state.audioMessageActive, true);
-  sandbox.I.handleAudioMessageActiveChange('yes');
-  assert.equal(sandbox.I.state.audioMessageActive, false);
+  const host = audioActivityHost({ audioMessageActive: false });
+  host.handleAudioMessageActiveChange(true);
+  assert.equal(host.state.audioMessageActive, true);
+  host.handleAudioMessageActiveChange('yes');
+  assert.equal(host.state.audioMessageActive, false);
 });
 
 function deferredQueueHarness(sendHandler) {
   const window = { lanlan_config: { lanlan_name: 'Neko' } };
   const context = vm.createContext({ window, console: { error() {} }, Object, String, Promise });
   vm.runInContext([
-    section('    var avatarInteractionTextContinuationState = {', '    var avatarInteractionDispatchGateState = {'),
+    section('    var avatarInteractionTextContinuationState', '    var avatarInteractionDispatchGateState = {'),
     section('    function hasPendingAvatarInteractionContinuation() {', '    function releaseDeferredTextAfterAvatarInteraction() {'),
     'this.api = { state: avatarInteractionTextContinuationState, queueDeferredTextSubmission, flushDeferredTextSubmissions };',
   ].join('\n'), context);
@@ -433,7 +433,7 @@ test('the deferral branch hands voice messages a promise of the real result', ()
     "                if (deferredOptions.awaitDeferredSend === true) {",
     '                queueDeferredTextSubmission(text, deferredOptions);\n                return true;',
   );
-  assert.match(branch, /return new Promise\(function \(resolve\) \{\s*queueDeferredTextSubmission\(text, deferredOptions, resolve\);/);
+  assert.match(branch, /return new Promise\s*\(function \(resolve\) \{\s*queueDeferredTextSubmission\(text, deferredOptions, resolve\);/);
   assert.match(glue, /awaitDeferredSend: true/);
 });
 
@@ -459,15 +459,17 @@ test('realtime voice keeps a recording that is already being sent until its requ
 });
 
 test('chat-window host: only a capturing draft is stopped for realtime voice', () => {
-  const api = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/resize-drag-and-api.js'), 'utf8');
-  const start = api.indexOf('        setAudioMessageTarget: function (target, options) {');
+  const { readMigratedPartSource, transpileTsSource } = require('../../static/app-part-test-utils.cjs');
+  const api = readMigratedPartSource('static/app/app-react-chat-window/resize-drag-and-api.js');
+  const start = api.indexOf('        setAudioMessageTarget: function (');
   const setter = api.slice(start, api.indexOf('\n        },', start) + 11);
   const run = (state, target, options, active) => {
     const I = { state: Object.assign({ audioMessageTarget: 'Neko', deferredAudioMessageTarget: null }, state),
       isAudioMessageActive: () => active, renderWindow() {} };
-    const sandbox = { I };
-    vm.runInNewContext(`this.setter = { ${setter.trim().replace(/,$/, '')} }.setAudioMessageTarget;`, sandbox);
+    const sandbox = vm.createContext({ I });
+    const { requireBinding, requireHostFields } = runMigratedPartInContext('frontend/app-shell/src/chat-host/context.ts', sandbox);
+    Object.assign(sandbox, { requireBinding, requireHostFields });
+    vm.runInContext(transpileTsSource(`globalThis.setter = { ${setter.trim().replace(/,$/, '')} }.setAudioMessageTarget;`, 'resize-drag-and-api.ts'), sandbox);
     return { applied: sandbox.setter(target, options), I };
   };
   assert.equal(run({ audioMessagePhase: 'recording' }, '', { stopCapture: true }, true).applied, true);
@@ -480,20 +482,14 @@ test('chat-window host: only a capturing draft is stopped for realtime voice', (
 });
 
 test('chat-window host: a deferred hide applies the moment the draft ends', () => {
-  const handlers = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/message-bundle-actions-and-prompts.js'), 'utf8');
   let renders = 0;
-  const sandbox = { I: { state: { audioMessageActive: true, audioMessageTarget: 'Neko', deferredAudioMessageTarget: '' },
-    renderWindow() { renders += 1; } } };
-  vm.runInNewContext(
-    handlers.slice(handlers.indexOf('    I.handleAudioMessageActiveChange = '), handlers.indexOf('    I.handleComposerScreenshot = ')),
-    sandbox,
-  );
-  sandbox.I.handleAudioMessageActiveChange(true, 'sending');
-  assert.equal(sandbox.I.state.audioMessageTarget, 'Neko');
-  sandbox.I.handleAudioMessageActiveChange(false, 'idle');
-  assert.equal(sandbox.I.state.audioMessageTarget, '');
-  assert.equal(sandbox.I.state.deferredAudioMessageTarget, null);
+  const host = audioActivityHost({ audioMessageActive: true, audioMessageTarget: 'Neko', deferredAudioMessageTarget: '' });
+  host.renderWindow = () => { renders += 1; };
+  host.handleAudioMessageActiveChange(true, 'sending');
+  assert.equal(host.state.audioMessageTarget, 'Neko');
+  host.handleAudioMessageActiveChange(false, 'idle');
+  assert.equal(host.state.audioMessageTarget, '');
+  assert.equal(host.state.deferredAudioMessageTarget, null);
   assert.equal(renders, 1);
 });
 
@@ -506,7 +502,7 @@ test('a voice transcript that lands after a theater started is not submitted as 
   assert.ok(start > 0 && branch.length > 0);
   // The refusal is the branch's first check, ahead of any theater dispatch;
   // ordinary typed theater input still reaches handleComposerSubmit.
-  const refusal = branch.indexOf('if (options.audioMessage === true) return false;');
+  const refusal = branch.search(/if \(options\.audioMessage === true\)\s+return false;/);
   assert.ok(refusal >= 0 && refusal < branch.indexOf("options.source !== 'react-chat-window'"));
 });
 
@@ -550,9 +546,9 @@ test('a queued voice transcript whose visit started meanwhile is handed to the s
 });
 
 test('voice messages are refused at the send entry only while a theater owns the chat', () => {
-  const entry = source.indexOf('        async function sendTextPayload(rawText, options) {');
+  const entry = source.indexOf('        async function sendTextPayload(');
   const body = source.slice(entry, source.indexOf('var theaterRuntime = window.nekoTheaterRuntime;', entry));
-  assert.match(body, /if \(options\.audioMessage === true && isTheaterOwningChat\(\)\) return false;/);
+  assert.match(body, /if \(options\.audioMessage === true && isTheaterOwningChat\(\)\)\s+return false;/);
   const helper = source.slice(source.indexOf('    function isTheaterOwningChat() {'), source.indexOf('    // 带 expectedLanlanName 的提交'));
   const sandbox = { window: {} };
   vm.runInNewContext(`${helper}

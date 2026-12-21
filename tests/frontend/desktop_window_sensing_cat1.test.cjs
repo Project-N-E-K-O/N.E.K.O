@@ -1,3 +1,5 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -123,7 +125,7 @@ function createRuntime(options = {}) {
     observations.push(event.detail);
   });
 
-  const source = fs.readFileSync(adapterPath, 'utf8');
+  const source = flatDomainScript(adapterPath);
   const context = vm.createContext({
     window,
     CustomEvent: CustomEventLike,
@@ -188,12 +190,14 @@ function createRuntime(options = {}) {
 }
 
 test('adapter is loaded after Cat Mind and before goodbye can enter CAT1', () => {
-  const template = fs.readFileSync(templatePath, 'utf8');
-  const catMind = '/static/app/app-cat-mind.js';
-  const adapter = '/static/app/app-desktop-window-sensing.js';
-  const autoGoodbye = '/static/app/app-auto-goodbye.js';
+  const template = expandInitDomains(fs.readFileSync(templatePath, 'utf8'));
+  const catMind = 'data-init-domain="app-cat-mind"';
+  const adapter = 'data-init-domain="app-desktop-window-sensing"';
+  const autoGoodbye = 'data-init-domain="app-auto-goodbye"';
 
+  assert.ok(template.includes(catMind));
   assert.ok(template.includes(adapter));
+  assert.ok(template.includes(autoGoodbye));
   assert.ok(template.indexOf(catMind) < template.indexOf(adapter));
   assert.ok(template.indexOf(adapter) < template.indexOf(autoGoodbye));
 });
@@ -758,7 +762,7 @@ test('busy gravity starts stay pending instead of becoming a false empty scene',
 });
 
 test('adapter has no reader, polling timer, DOM state or Cat Mind action producer', () => {
-  const source = fs.readFileSync(adapterPath, 'utf8');
+  const source = flatDomainScript(adapterPath);
 
   assert.doesNotMatch(source, /\b(?:activeWindow|openWindows|get-windows)\b/);
   assert.doesNotMatch(source, /\b(?:setInterval|setTimeout)\s*\(/);

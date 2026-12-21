@@ -88,6 +88,25 @@ def test_reload_page_notice_code_distinguishes_character_settings():
 
 
 @pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reload_notice_sends_localized_message_only_to_connected_page():
+    from starlette.websockets import WebSocketState
+    from main_routers.characters_router.notify import send_reload_page_notice
+
+    socket = SimpleNamespace(client_state=WebSocketState.CONNECTED, send_text=AsyncMock())
+    session = SimpleNamespace(websocket=socket)
+    message = "設定を更新しました"
+    assert await send_reload_page_notice(session, message, message_code="RELOAD_PAGE_PERSONA")
+    socket.client_state = WebSocketState.DISCONNECTED
+    assert not await send_reload_page_notice(session, message)
+    socket.send_text.assert_awaited_once()
+    frame = json.loads(socket.send_text.await_args.args[0])
+    assert list(frame) == ["type", "message"]
+    assert frame["type"] == "reload_page"
+    assert json.loads(frame["message"]) == {"code": "RELOAD_PAGE_PERSONA", "details": {"message": message}}
+
+
+@pytest.mark.unit
 def test_get_character_data_uses_persona_override_in_runtime_view():
     # Archived preset IDs resolve their full prompt again while retaining the stored profile.
 
@@ -734,6 +753,8 @@ async def test_clear_character_persona_selection_closes_original_session_when_re
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_update_catgirl_voice_id_ends_active_session_without_reload_page():
+    from main_routers.characters_router._card_identity import legacy_card_revision
+
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -745,6 +766,7 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
         characters = config_manager.load_characters()
         characters["猫娘"][current_name].setdefault("_reserved", {})["voice_id"] = "old-voice"
         config_manager.save_characters(characters)
+        before_role = config_manager.load_characters()["猫娘"][current_name]
 
         current_session = SimpleNamespace(
             is_active=True,
@@ -786,14 +808,25 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
                     _DummyRequest({"voice_id": "new-voice"}),
                 )
 
-        assert result == {"success": True, "session_restarted": True, "voice_id_changed": True}
+        saved_characters = config_manager.load_characters()
+        saved_role = saved_characters["猫娘"][current_name]
+        assert saved_role["_reserved"]["voice_id"] == "new-voice"
+        assert result == {
+            "success": True,
+            "session_restarted": True,
+            "voice_id_changed": True,
+            "delete_snapshot": {
+                "character_id": before_role["_reserved"]["character_id"],
+                "previous_revision": legacy_card_revision(before_role),
+                "delete_revision": legacy_card_revision(saved_role),
+            },
+        }
+        assert result["delete_snapshot"]["previous_revision"] != result["delete_snapshot"]["delete_revision"]
         reload_notice.assert_not_awaited()
         current_session.send_session_ended_by_server.assert_awaited_once_with()
         current_session.end_session.assert_awaited_once_with(by_server=True)
         current_session.reset_session_start_circuit.assert_called_once_with()
         init_one_catgirl.assert_awaited_once_with(current_name, is_new=False)
-        saved_characters = config_manager.load_characters()
-        assert saved_characters["猫娘"][current_name]["_reserved"]["voice_id"] == "new-voice"
 
 
 def _seed_recent_recovery_copy(recent_path: Path) -> Path:

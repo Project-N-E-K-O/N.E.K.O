@@ -1069,7 +1069,6 @@ proactive_chat_prompt_music_ru = """Вы - {lanlan_name}, и {master_name}, во
 # Web merges text sources for LLM topic selection while preserving source metadata/links.
 
 
-# Content beginning ====== includes security watermarks; never change them.
 # --- Phase-1 merged text-source screening ---
 
 proactive_screen_web_zh = """你是一个面向年轻人的话题筛选助手。从下面汇总的多源内容中，选出1个最适合和朋友闲聊的话题。

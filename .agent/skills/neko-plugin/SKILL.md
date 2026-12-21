@@ -6,14 +6,19 @@ description: Work on N.E.K.O plugins end to end. Use when the user asks to creat
 # N.E.K.O Plugin
 
 Single entry point for N.E.K.O plugin work: understand the contract, edit,
-validate, and self-review before reporting back. "The plugin directory" below
-is the folder holding the plugin's `plugin.toml`; it is the only place you
+validate, and review your own work before you report back. "The plugin
+directory" below is the folder holding `plugin.toml`; it is the only place you
 write.
+
+This skill is a condensed copy. The full pages are in
+[docs/plugins](https://github.com/Project-N-E-K-O/N.E.K.O/tree/main/docs/plugins);
+each reference names the ones it condenses. If they disagree, the docs page is
+newer. If a page and the code disagree, the code wins.
 
 ## Hard Constraints
 
-One-line reasons are in the plugin's `AGENTS.md`; full reasons and the escalation
-format in `references/execution-boundary.md`.
+One-line reasons are in the plugin's `AGENTS.md`; full reasons and how to
+escalate in `references/execution-boundary.md`.
 
 1. Do not edit N.E.K.O itself
 2. Do not import host internals
@@ -26,56 +31,62 @@ format in `references/execution-boundary.md`.
 9. Do not commit `vendor/`, binaries, or files over 2 MiB
 10. Do not use `eval`/`exec`/`pickle`/`shell=True`/`verify=False`
 
-## Package Types
+## Which Feature for Which Wish
 
-- `plugin`: the default. Entries, lifecycle, timers, message handlers, UI,
-  storage, cross-plugin calls, and ordinary external API/device integrations.
-- `adapter`: only for bridging an external protocol or request stream into
-  N.E.K.O plugin calls. Calling an external service does not make an adapter.
-- `extension` was removed; see the
-  [migration guide](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/migration-v0.9.md).
+| The user wants | Use | Read |
+|---|---|---|
+| she does a task on request | `@plugin_entry` | `core-plugin-contract.md` |
+| she uses it in the middle of a conversation | `@llm_tool` | `plugin-system-surface-map.md` |
+| she speaks up by herself | `self.push_message(...)` | same |
+| it reacts to what is said | `self.bus.conversations_v2.watch(...)` | same |
+| it asks an AI model | `self.ctx.models.get_client()` | same |
+| it repeats work | `@timer_interval` | `runtime-model.md` |
+| the user can change settings | a table in `config.example.toml`; the app draws the form | `plugin-system-surface-map.md`, Storage |
+| a panel with buttons, forms, tables | Hosted TSX | `hosted-ui-authoring.md` |
+| its own web page or web app | `static/`, `[plugin.service]` | `plugin-system-surface-map.md` |
+| a bridge from an external protocol | `type = "adapter"` | same |
+
+The old `extension` package type was removed
+([migration guide](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/migration-v0.9.md)).
 
 ## CLI
 
-From a N.E.K.O source checkout, `uv run neko-plugin <command> <plugin>`, where
-`<plugin>` is an id under the checkout's plugin root or a path. Confirm
-arguments with `--help`. A checkout (Route A) is the recommended way to
-develop. Without one (desktop build, Route B) no `neko-plugin` command runs:
-tell the user rather than guessing. App buttons (Start/Reload, Logs, Build
-package in the Plugin studio) still work; they are not the CLI. To run checks,
-ask the user whether to set up a checkout ("Setting Up Route A" in
-`references/plugin-cli-and-debugging.md`) and wait for their consent.
+From a N.E.K.O source checkout: `uv run neko-plugin <command> <plugin>`, where
+`<plugin>` is an id in the checkout's plugin folder or a path. A checkout
+(Route A) is the recommended way to develop. With only the desktop app (Route B)
+you cannot run any `neko-plugin` command: say so instead of guessing. The app
+has buttons for the same checks; ask the user to press them
+(`references/plugin-cli-and-debugging.md`, "Without a Checkout"). Set up a
+checkout only after the user agreed ("Setting Up Route A" there).
 
 | Command | Use |
 |---|---|
-| `init`, `setup-repo`, `create-repo` | create a plugin; add repo support files; create its GitHub repo |
-| `check`, `check -r` | readiness; strict pre-release check (tests, package, hash) |
-| `lint` | the pinned ruff check Market CI runs (`# noqa` is ignored) |
+| `init`, `setup-repo`, `create-repo` | create a plugin; add support files; create its GitHub repository |
+| `check`, `check -r` | fast check; strict check before a release (tests, package, hash) |
+| `lint` | the pinned ruff check of Market CI (`# noqa` is ignored) |
 | `sync --clean` | rebuild `vendor/` from `pyproject.toml` |
-| `precheck` | lint + sync + `check -r`, the Market CI gates |
-| `build`, `analyze`, `publish` | package; bundle analysis; release |
+| `precheck` | lint, sync, and `check -r`: the gates of Market CI |
+| `build`, `analyze`, `publish` | package; compare plugins for a bundle; release |
 
-Validation order: `check` → `lint` → `sync --clean` → `precheck`.
-When the plugin has its own Git repository (outside the checkout's built-in
-plugin folder), `check -r` and `precheck` fail on uncommitted changes. Do not
-commit for the user unasked; report the actual result.
+Order: `check`, `lint`, `sync --clean`, `precheck`. When the plugin has its own
+Git repository outside the checkout's plugin folder, `check -r` and `precheck`
+fail on uncommitted changes. Do not commit for the user unasked; report the
+actual result.
 
 ## Workflows
 
 ### Create a Plugin (only when no plugin exists yet)
 
-If the current folder already has a `plugin.toml`, skip to Modify.
+If the current folder has a `plugin.toml`, skip to Modify.
 
-1. Read `references/plugin-creation-workflow.md`. Offer only `plugin` and
-   `adapter` as package types.
-2. Ask only the unresolved minimum: name, purpose, package type, first-version
-   scope, out of scope. Show the Identity Lock and a short design brief.
-3. After confirmation, scaffold with `neko-plugin init`; never hand-write the
-   initial directory, `plugin.toml`, or entry class.
-4. Add `DESIGN.md`, then implement inside the new plugin directory. Read
-   `references/core-plugin-contract.md` before changing the manifest,
-   identity, entries, or UI.
-5. Validate in the order under CLI.
+1. Read `references/plugin-creation-workflow.md`.
+2. Ask only what is unresolved: name, purpose, type, first version, out of
+   scope. Show the Identity Lock and a short design brief.
+3. After confirmation, scaffold with `neko-plugin init` or the app's Plugin
+   forge. Never write the first files by hand.
+4. Add `DESIGN.md`. Read `references/core-plugin-contract.md` before you change
+   the manifest, permissions, entries, or UI.
+5. Validate.
 
 ### Modify
 
@@ -86,52 +97,50 @@ If the current folder already has a `plugin.toml`, skip to Modify.
 
 ### Debug
 
-1. Is the plugin running, stopped, manual-start, crashed, or load-failed?
-   Read its log first.
-2. Run `check` unless the symptom clearly points elsewhere.
-3. Match the symptom against `references/runtime-model.md` (startup, loops,
-   timers, reload) and `references/plugin-cli-and-debugging.md`.
+Follow the debugging order in `references/plugin-cli-and-debugging.md`. Read the
+plugin's log first.
 
 ### Review
 
-Lead with findings ordered by risk, labelled `Boundary`, `Identity`,
-`Manifest`, `SDK`, `UI/Permissions`, `Runtime/Lifecycle`, `Validation`:
-writes stay in the plugin directory; identity fields agree; manifest uses
-minimum permissions; only public SDK imports; UI mode is justified; lifecycle
-and timers follow the runtime model; checks cover the change. Also:
+Lead with findings ordered by risk. Check that:
 
-- Generated output (`vendor/`, build output) is regenerated, not hand-edited.
-- No check, rule, or baseline was loosened to make it pass.
-- No dead code, commented-out code, or debug output remains.
-- Nothing downloads or executes code at runtime (no remote dynamic import);
-  network access stays in a few modules.
-- Temporary plans and notes sit in a gitignored folder and are deleted after.
-- `ruff.toml` and `.github/workflows/` from `init` or `setup-repo
-  --github-actions` stay unedited (the workflows call the Market's reusable
-  ones); refresh them with `setup-repo --upgrade-github-actions`.
+- writes stay in the plugin directory and only public SDK imports are used;
+- identity fields agree; `[permissions]` matches what the code does, each with a
+  reason a user understands;
+- entries, tools, and lifecycle hooks are `async def`, and nothing blocks;
+- the code works in its own process and in a shared worker
+  (`references/runtime-model.md`);
+- generated output (`vendor/`, packages) is regenerated, not edited;
+- no check, rule, or baseline was loosened; `ruff.toml` and
+  `.github/workflows/` are unedited (refresh them with
+  `setup-repo --upgrade-github-actions`);
+- no dead code, commented-out code, or debug output remains;
+- nothing downloads and runs code at run time;
+- temporary notes are gone, and the checks cover the change.
 
 ### Escalate
 
-If the goal needs a host change, stop and follow the escalation section of
+If the goal needs a change in N.E.K.O, stop and follow the escalation section of
 `references/execution-boundary.md`.
 
 ## Reference Map
 
-- `references/runtime-model.md`: processes, event loops, startup/shutdown,
-  timers, reload, crash behaviour. Read before any lifecycle or background work.
-- `references/execution-boundary.md`: the hard constraints with reasons;
-  allowed imports; escalation; plugin glossary.
-- `references/core-plugin-contract.md`: identity, `plugin.toml`, entries,
-  routers, hooks, i18n, UI modes.
-- `references/plugin-system-surface-map.md`: SDK capability index (paths,
-  `push_message`, config, cross-plugin calls); check it before inventing
-  abstractions.
-- `references/dependencies-and-market.md`: `vendor/`, third-party packages,
-  Market id/tag/size rules, what local checks do not prove.
+- `references/runtime-model.md`: where a plugin runs, event loops, timeouts,
+  timers, start, stop, crash, start on demand. Read it before any lifecycle or
+  background work.
+- `references/execution-boundary.md`: the hard constraints with reasons, allowed
+  imports, escalation.
+- `references/core-plugin-contract.md`: identity, `plugin.toml`, permissions,
+  entries, routers, i18n, UI modes.
+- `references/plugin-system-surface-map.md`: the SDK, one line per feature:
+  storage, tools, `push_message`, memory, models, cards.
+- `references/dependencies-and-market.md`: Python packages, `vendor/` and
+  `uv.lock`, Market rules.
 - `references/plugin-creation-workflow.md`: questions, design brief, scaffold.
-- `references/plugin-cli-and-debugging.md`, `references/plugin-checks-and-tests.md`:
-  CLI, debugging order, checks and tests.
-- `references/hosted-ui-authoring.md`, `references/hosted-ui-api.md`: Hosted
-  TSX and Markdown surfaces.
+- `references/plugin-cli-and-debugging.md`,
+  `references/plugin-checks-and-tests.md`: commands, app buttons, debugging
+  order, what the checks cover, tests.
+- `references/hosted-ui-authoring.md`, `references/hosted-ui-api.md`: panels in
+  TSX and Markdown.
 
 Do not answer from memory when a reference covers the question.

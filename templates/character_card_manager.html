@@ -21,8 +21,11 @@
         }
     </script>
     <link rel="stylesheet" href="/static/css/character_card_manager.css?v=cards9-{{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/character_card_motion.css?v={{ static_asset_version | default('0') }}">
     <link id="character-personality-onboarding-style" rel="stylesheet" href="/static/css/character_personality_onboarding.css?v={{ static_asset_version | default('0') }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/neko-stickers.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version|default('0', true) }}">
@@ -36,16 +39,16 @@
         <h2 class="nk-page-header__title" data-i18n="steam.workshopManager" data-text="Character Card Manager - Project N.E.K.O.">Character Card Manager - Project N.E.K.O.</h2>
         <div class="title-bar-buttons neko-window-controls">
             <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
-                <span class="neko-window-pin-icon" aria-hidden="true"></span>
+                <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
             </button>
             <button type="button" class="neko-window-control-btn minimize-btn" id="minimizeBtn" onclick="minimizeWindow()" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                <span class="neko-window-minimize-icon minimize-icon"></span>
+                <svg class="nk-icon nk-icon--sm neko-window-minimize-icon minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
             </button>
             <button type="button" class="neko-window-control-btn maximize-btn" id="maximizeBtn" onclick="toggleMaximize()" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                <span class="neko-window-maximize-icon maximize-icon"></span>
+                <span class="neko-window-maximize-icon maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
             </button>
             <button type="button" class="neko-window-control-btn close-btn" onclick="window.close(); window.history.back();" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
-                <img src="/static/icons/close_button.png" data-i18n-alt="common.close" draggable="false">
+                <svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg>
             </button>
         </div>
     </header>
@@ -62,69 +65,50 @@
                 </div>
             </div>
 
-            <!-- 我的档案入口 -->
-            <div class="menu-section master-profile-section" id="master-profile-section">
-                <button type="button" class="master-profile-header nk-btn nk-btn--secondary" id="master-profile-header" onclick="toggleMasterSection()" aria-haspopup="dialog" aria-controls="master-profile-content">
-                    <span class="sidebar-entry-icon sidebar-profile-icon" aria-hidden="true"></span>
-                    <span data-i18n="character.masterProfileTitle">我的档案</span>
-                </button>
-            </div>
-
             <!-- 云存档管理入口 -->
             <div class="menu-section sidebar-cloudsave-section">
                 <button type="button" class="btn sm sidebar-cloudsave-btn nk-btn nk-btn--secondary" id="open-cloudsave-manager-btn" aria-haspopup="dialog" data-i18n-title="character.openCloudsaveManager" title="云存档管理">
-                    <span class="sidebar-cloudsave-icon" aria-hidden="true">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 17.5A4.5 4.5 0 0 0 18 8.8h-1.2A7 7 0 1 0 4.5 16.6"/><path d="M12 12.5v6"/><path d="m9.5 16 2.5 2.5 2.5-2.5"/></svg>
-                    </span>
+                    <span class="sidebar-cloudsave-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm" data-nk-icon="cloud" aria-hidden="true"></svg></span>
                     <span data-i18n="character.openCloudsaveManager">云存档管理</span>
                 </button>
             </div>
 
-            <!-- 角色卡封面图展示区域 -->
-            <div class="menu-section character-card-cover-section">
-                <div id="character-card-cover" class="character-card-cover nk-card">
-                    <div class="cover-image-stack">
-                        <img class="cover-bg-bottom" src="/static/icons/sidebar_logo2.png" alt="背景底层" data-i18n-alt="steam.coverBgBottom">
-                        <img id="character-card-cover-img" src="/static/icons/default_character_card.png" alt="角色卡封面" data-i18n-alt="steam.characterCardCover">
-                        <img class="cover-bg-top" src="/static/icons/sidebar_logo1.png" alt="背景顶层" data-i18n-alt="steam.coverBgTop">
-                    </div>
-                    <div id="character-card-cover-placeholder" class="cover-placeholder">
-                        <p data-i18n="steam.selectCharacterForCover">请选择角色查看封面</p>
+            <!-- 我的档案：头像和名字，点开在底下换头像、填信息 -->
+            <section class="menu-section master-profile-section" id="master-profile-section">
+                <!-- 整块都能点：开合的按钮铺在底下，改名的笔压在它上面 -->
+                <div class="master-profile-head">
+                    <button type="button" class="master-profile-header" id="master-profile-header" onclick="toggleMasterSection()" aria-expanded="false" aria-controls="master-profile-content" aria-labelledby="master-profile-name master-profile-tag"></button>
+                    <span class="master-profile-photo" id="master-profile-photo" aria-hidden="true"><svg class="nk-icon nk-icon--lg" data-nk-icon="user" data-nk-entry aria-hidden="true"></svg></span>
+                    <span class="master-profile-nameline">
+                        <span class="master-profile-name" id="master-profile-name"></span>
+                        <button type="button" class="master-profile-rename" id="master-profile-rename" onclick="renameMaster()" data-i18n-title="character.renameMasterTitle" data-i18n-aria="character.renameMasterTitle" title="重命名我的档案" aria-label="重命名我的档案"><svg class="nk-icon nk-icon--xs" data-nk-icon="edit" aria-hidden="true"></svg></button>
+                    </span>
+                    <span class="master-profile-tag"><span id="master-profile-tag" data-i18n="character.masterProfileTitle">我的档案</span><svg class="nk-icon nk-icon--sm master-profile-caret" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
+                </div>
+                <div class="master-profile-content" id="master-profile-content" inert>
+                    <div class="master-profile-body">
+                        <div class="master-avatar-picker" id="master-avatar-picker" hidden></div>
+                        <form id="master-form" onsubmit="event.preventDefault();">
+                            <!-- 由 JS 动态渲染 -->
+                        </form>
                     </div>
                 </div>
-            </div>
+            </section>
 
             <!-- 关于创意工坊集成说明与进阶入口（反平铺：默认折叠，不抢占首屏） -->
             <div class="menu-section workshop-integration-info">
                 <details class="sidebar-guide-note">
-                    <summary class="sidebar-guide-summary" data-i18n="steam.description">描述</summary>
+                    <summary class="sidebar-guide-summary"><span data-i18n="steam.description">描述</span><svg class="nk-icon nk-icon--sm sidebar-guide-caret" data-nk-icon="chev-down" aria-hidden="true"></svg></summary>
                     <div class="info-text">
                         <p data-i18n="steam.pageDescription">通过此页面，您可以浏览、修改、上传、导入导出角色卡和管理Steam创意工坊中的Live2D模型和声音</p>
                         <button type="button" class="api-key-toolbar-btn sidebar-api-key-btn nk-btn nk-btn--secondary" id="api-key-settings-btn" data-i18n-title="character.apiKeySettings" title="API Key" aria-label="API Key" data-i18n-aria="character.apiKeySettings">
-                            <svg class="key-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.8 12.2 8.2-8.2"/><path d="m16 7 2 2"/><path d="m19 4 2 2"/></svg>
+                            <svg class="nk-icon nk-icon--sm key-icon" data-nk-icon="key" aria-hidden="true"></svg>
                             <span data-i18n="character.apiKeySettings">API Key</span>
                         </button>
                     </div>
                 </details>
             </div>
         </aside>
-
-        <!-- 我的档案弹窗 -->
-        <div class="master-profile-backdrop" id="master-profile-backdrop" style="display:none;" aria-hidden="true" onclick="toggleMasterSection()"></div>
-        <div class="master-profile-content" id="master-profile-content" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="master-profile-dialog-title" aria-hidden="true" inert>
-            <div class="master-profile-dialog-header">
-                <span class="master-profile-dialog-title" id="master-profile-dialog-title" data-i18n="character.masterProfileTitle">我的档案</span>
-                <button type="button" class="master-profile-dialog-close" onclick="toggleMasterSection()" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
-                    <span aria-hidden="true">×</span>
-                </button>
-            </div>
-            <div class="master-profile-dialog-body panel-tab-settings settings-form-layout">
-                <form id="master-form" onsubmit="event.preventDefault();">
-                    <!-- 由 JS 动态渲染 -->
-                </form>
-            </div>
-            <div class="master-profile-dialog-footer panel-tab-settings settings-form-layout" id="master-profile-dialog-footer"></div>
-        </div>
 
         <!-- 主内容区域 -->
         <main class="main-content">
@@ -139,7 +123,6 @@
                                         <span class="section-star-mark" aria-hidden="true"></span>
                                         <span data-i18n="steam.mySubscriptions">我的订阅</span>
                                     </div>
-                                    <img src="/static/icons/paw_ui.png" class="card-info-paw" alt="" aria-hidden="true">
                                 </div>
                             </div>
                         </div>
@@ -147,7 +130,7 @@
                         <div class="filter-controls">
                             <div class="filter-group search-group">
                                 <div class="search-input-wrapper">
-                                    <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                                    <svg class="nk-icon nk-icon--sm search-icon" data-nk-icon="search" aria-hidden="true"></svg>
                                     <input type="text" id="search-subscription" class="control-input nk-input" placeholder="" onkeyup="filterSubscriptions(this.value)" data-i18n-placeholder="steam.searchPlaceholder" aria-label="搜索订阅内容" data-i18n-aria="steam.searchAriaLabel">
                                 </div>
                             </div>
@@ -163,11 +146,11 @@
                                         <option value="update_asc" data-i18n="steam.sort.updateAsc">更新时间（升序）</option>
                                         <option value="update_desc" data-i18n="steam.sort.updateDesc">更新时间（降序）</option>
                                     </select>
-                                    <svg class="select-arrow-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                                    <svg class="nk-icon nk-icon--sm select-arrow-icon" data-nk-icon="chev-down" aria-hidden="true"></svg>
                                 </div>
                                 <div class="refresh-button-wrapper">
                                     <button type="button" class="btn btn-primary nk-btn nk-btn--primary" onclick="loadSubscriptions()">
-                                        <svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                                        <svg class="nk-icon nk-icon--sm refresh-icon" data-nk-icon="refresh" aria-hidden="true"></svg>
                                         <span data-i18n="steam.refresh">刷新订阅内容</span>
                                     </button>
                                 </div>
@@ -205,39 +188,38 @@
                                         <span class="section-star-mark" aria-hidden="true"></span>
                                         <span data-i18n="steam.characterCardsList">角色卡列表</span>
                                     </div>
-                                    <img src="/static/icons/paw_ui.png" class="card-info-paw" alt="" aria-hidden="true">
                                 </div>
 
                                 <div class="chara-cards-toggle-bar">
                                     <div class="chara-search-wrapper">
-                                        <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                                        <svg class="nk-icon nk-icon--sm search-icon" data-nk-icon="search" aria-hidden="true"></svg>
                                         <input type="text" id="chara-search-input" class="control-input nk-input" placeholder="搜索角色卡..." oninput="filterCharaCards(this.value)" data-i18n-placeholder="steam.searchCharacterCards" aria-label="搜索角色卡" data-i18n-aria="steam.searchCharacterCards">
                                     </div>
                                     <div class="chara-cards-toolbar-right">
                                         <button type="button" class="toggle-hidden-btn nk-btn nk-btn--secondary" id="toggle-hidden-btn" onclick="toggleShowHiddenCatgirls()" style="display:none;" data-i18n-title="character.showHidden" title="显示已隐藏">
-                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                                            <svg class="nk-icon nk-icon--sm toggle-hidden-icon" data-nk-icon="eye" aria-hidden="true"></svg>
                                             <span data-i18n="character.showHidden">显示已隐藏</span>
                                         </button>
                                         <div class="chara-cards-view-toggle">
                                             <button type="button" class="view-toggle-btn active" id="chara-view-card-btn" onclick="switchCharaCardsView('card')" title="卡片视图" data-i18n-title="steam.cardView" aria-label="卡片视图" data-i18n-aria="steam.cardView">
-                                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                                                <svg class="nk-icon nk-icon--sm" data-nk-icon="grid" aria-hidden="true"></svg>
                                             </button>
                                             <button type="button" class="view-toggle-btn" id="chara-view-list-btn" onclick="switchCharaCardsView('list')" title="列表视图" data-i18n-title="steam.listView" aria-label="列表视图" data-i18n-aria="steam.listView">
-                                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+                                                <svg class="nk-icon nk-icon--sm" data-nk-icon="list" aria-hidden="true"></svg>
                                             </button>
                                         </div>
                                     </div>
                                     <span class="chara-toolbar-sep" aria-hidden="true"></span>
                                     <div class="chara-cards-toolbar-left">
                                         <button type="button" class="chara-import-btn nk-btn nk-btn--secondary" id="chara-import-btn" title="导入角色" data-i18n-title="character.importCard">
-                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><polyline points="7 8 12 3 17 8"/><path d="M5 21h14"/></svg>
+                                            <svg class="nk-icon nk-icon--sm" data-nk-icon="import" aria-hidden="true"></svg>
                                             <span data-i18n="character.importCard">导入角色</span>
                                         </button>
                                         <input type="file" id="chara-import-input" accept="image/png,.nekocfg" style="display:none">
                                         <!-- Cloud role creation remains a deliberate action, separate from card import. -->
                                         <button type="button" class="chara-import-btn nk-btn nk-btn--secondary" onclick="window.nekoCharacterProfileSync.cloudImport()" data-i18n="chatSync.cloudImport">从云端新建</button>
                                         <button type="button" class="chara-add-btn nk-btn nk-btn--primary" onclick="openNewCatgirlPanel()" title="新增角色" data-i18n-title="steam.addNewCatgirl">
-                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                                            <svg class="nk-icon nk-icon--sm" data-nk-icon="plus" aria-hidden="true"></svg>
                                             <span data-i18n="steam.addNewCatgirl">新增角色</span>
                                         </button>
                                     </div>
@@ -254,7 +236,7 @@
                             <!-- 已隐藏猫娘区域 -->
                             <div id="hidden-catgirl-area" class="hidden-catgirl-area" style="display:none;">
                                 <button type="button" class="hidden-catgirl-header-btn" onclick="toggleHiddenCatgirlsHeader()" aria-controls="hidden-catgirl-list" aria-expanded="false">
-                                    <span class="hidden-catgirl-arrow" id="hidden-catgirl-arrow">▶</span>
+                                    <svg class="nk-icon nk-icon--sm hidden-catgirl-arrow" id="hidden-catgirl-arrow" data-nk-icon="chev-right" aria-hidden="true"></svg>
                                     <span id="hidden-catgirl-count" data-i18n="character.hiddenCatgirls">已隐藏猫娘</span>
                                 </button>
                                 <div id="hidden-catgirl-list" class="hidden-catgirl-list" style="display:none;"></div>
@@ -276,7 +258,7 @@
         <div class="modal-content" onclick="event.stopPropagation()">
             <div class="modal-header">
                 <h3 class="modal-title" id="modalTitle" data-i18n="steam.itemDetails">物品详情</h3>
-                <button type="button" class="modal-close" onclick="closeModal()" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">&times;</button>
+                <button type="button" class="modal-close" onclick="closeModal()" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"><svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
             <div class="modal-body">
                 <div id="itemDetailContent" class="item-detail-container">
@@ -299,7 +281,7 @@
         <div class="modal-content ccm-modal-wide" onclick="event.stopPropagation()">
             <div class="modal-header">
                 <h3 class="modal-title" data-i18n="steam.uploadToWorkshop">上传到创意工坊</h3>
-                <button type="button" class="modal-close" onclick="closeUploadModal()" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">&times;</button>
+                <button type="button" class="modal-close" onclick="closeUploadModal()" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"><svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
             <div class="modal-body ccm-modal-body">
                 <div class="control-group">
@@ -409,7 +391,7 @@
         <div class="modal-content ccm-modal-medium" onclick="event.stopPropagation()">
             <div class="modal-header">
                 <h3 class="modal-title" data-i18n="steam.uploadedVersionSnapshot">已上传版本快照</h3>
-                <button type="button" class="modal-close" onclick="closeWorkshopSnapshotModal()" aria-label="关闭">&times;</button>
+                <button type="button" class="modal-close" onclick="closeWorkshopSnapshotModal()" aria-label="关闭"><svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
             <div class="modal-body ccm-modal-body">
                 <div class="control-group">
@@ -443,7 +425,7 @@
         <div class="modal-content ccm-modal-narrow" onclick="event.stopPropagation()">
             <div class="modal-header">
                 <h3 class="modal-title" data-i18n="steam.cancelUpload">取消上传</h3>
-                <button type="button" class="modal-close" onclick="closeCancelUploadModal()" aria-label="关闭">&times;</button>
+                <button type="button" class="modal-close" onclick="closeCancelUploadModal()" aria-label="关闭"><svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
             <div class="modal-body ccm-modal-body">
                 <p class="ccm-modal-text" data-i18n="steam.cancelUploadConfirm">确定要取消上传吗？取消后将删除临时文件。</p>
@@ -460,7 +442,7 @@
         <div class="modal-content ccm-modal-narrow" onclick="event.stopPropagation()">
             <div class="modal-header">
                 <h3 class="modal-title" data-i18n="steam.characterCardAlreadyUploaded">角色卡已上传</h3>
-                <button type="button" class="modal-close" onclick="closeDuplicateUploadModal()" aria-label="关闭">&times;</button>
+                <button type="button" class="modal-close" onclick="closeDuplicateUploadModal()" aria-label="关闭"><svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
             <div class="modal-body ccm-modal-body">
                 <p id="duplicate-upload-message" class="ccm-modal-text"></p>
@@ -498,16 +480,21 @@
     <script src="/static/js/voice_display_utils.js"></script>
     <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version | default('0') }}"></script>
     <!-- Raw profile saves remain local until this separate consent flow approves upload. -->
-    <script src="/static/app/app-character-profile-sync.js?v=cards6-{{ static_asset_version | default('0') }}"></script>
-    <script src="/static/app/app-chat-sync.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/dist/app-shell/neko-chat-sync.iife.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version | default('0') }}" data-init-domain="app-character-profile-sync"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version | default('0') }}" data-init-domain="app-chat-sync"></script>
     <!-- Character card manager parts share the classic-script global scope; keep this dependency order. -->
     <script src="/static/js/character_card_manager/core-and-upload.js?v=inline1-{{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/subscriptions-and-scan.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/character-data-and-transfer.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/character_card_manager/empty-photo.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/character_card_manager/card-motion.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/card-list-and-panel.js?v=cards4-{{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/card-form-and-actions.js?v=cards1-{{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/workshop-card-and-upload.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/model-previews.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/character_card_manager/avatar-cropper.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/character_card_manager/my-avatar.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/master-profile.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/card-companion.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/sync-and-legacy-memory.js?v={{ static_asset_version | default('0') }}"></script>

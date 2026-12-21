@@ -1,77 +1,124 @@
-# 插件系统概览
+# 插件概览
 
-N.E.K.O. 插件系统是一个基于 Python 的插件框架，建立在**进程隔离**和**异步 IPC** 之上。平台只有两种包类型：产品功能使用 **Plugin（插件）**，外部协议桥接使用 **Adapter（适配器）**。原 **Extension（扩展）** 包类型已经移除；`PluginRouter` 仍可在普通 Plugin 内部使用。
+插件给 N.E.K.O 添新本事：角色聊天时能用的工具、由她开口说的提醒、应用里的一个面板。这一页讲插件由什么组成，以及接下来该看哪一页。
 
-## 架构
+## 选你的起点 {#pick-your-path}
 
+| 你的情况 | 从这里开始 |
+| --- | --- |
+| 不写代码，或者想让 AI 编程工具来写 | [用 AI 零基础做插件](./coding-agents) |
+| 自己写 Python | [快速开始](./quick-start)，需要 N.E.K.O 源码 |
+| 已经会基础，只想查某个主题 | [下面的表](#i-want-to) |
+| 手上有给旧版 N.E.K.O 写的插件 | [迁移旧插件](./migration-v0.9) |
+
+::: tip 插件是 2026 年 11 月中之前写的？
+那之后本体改了不少：推送、生命周期钩子、权限、共享进程等。[插件作者须知：本体变更记录](/zh-CN/changelog/plugin-host-changes)开头就是一张「必须改」自查表。
+:::
+
+发布之前先读[最佳实践](./best-practices)，里面有必须遵守的规则和一份检查清单。
+
+如果你自己就是 AI 编程工具，先读插件目录里的 `AGENTS.md`。每次新建插件，N.E.K.O 都会写好这个文件。
+
+## 插件是什么 {#what-a-plugin-is}
+
+插件是一个小型 Python 项目。刚开始只需要关心两个文件：
+
+```text
+hello_world/
+├── plugin.toml   # 插件是什么：ID、名称、版本、Python 类
+└── __init__.py   # 插件做什么
 ```
-┌────────────────────────────────────────────────────┐
-│              Main Process (Host)                   │
-│  ┌──────────────────────────────────────────────┐  │
-│  │   Plugin Host (core/)                        │  │
-│  │   - Plugin lifecycle management              │  │
-│  │   - Bus system (memory, events, messages)    │  │
-│  │   - ZMQ IPC transport                        │  │
-│  └──────────────────────────────────────────────┘  │
-│  ┌──────────────────────────────────────────────┐  │
-│  │   Plugin Server (server/)                    │  │
-│  │   - HTTP API endpoints (FastAPI)             │  │
-│  │   - Plugin registry                          │  │
-│  │   - Message queue                            │  │
-│  └──────────────────────────────────────────────┘  │
-└────────────────────┬───────────────────────────────┘
-                     │ ZMQ IPC
-      ┌──────────────┼──────────────┐
-      ▼              ▼              ▼
-  Plugin A       Plugin B       Adapter D
-  (process)      (process)      (process)
+
+下面这个 `plugin.toml` 加上这个 `__init__.py`，就是一个完整的插件：
+
+```toml
+[plugin]
+id = "hello_world"
+name = "Hello World"
+description = "按名字跟人打招呼。"
+version = "0.1.0"
+type = "plugin"
+entry = "plugin.plugins.hello_world:HelloWorldPlugin"
+
+[plugin.sdk]
+supported = ">=0.1.0,<0.3.0"
 ```
 
-## 包类型
+```python
+from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry
 
-| 范式 | 导入来源 | 使用场景 | 运行方式 |
-|------|----------|----------|----------|
-| **Plugin** | `plugin.sdk.plugin` | 独立功能（搜索、提醒等） | 独立进程 |
-| **Adapter** | `plugin.sdk.adapter` | 将外部协议（MCP、NoneBot）桥接到内部插件调用 | 独立进程，带网关管线 |
 
-### 何时使用哪种范式？
+@neko_plugin
+class HelloWorldPlugin(NekoPluginBase):
+    @plugin_entry(id="hello", name="打招呼", description="跟指定的人打个招呼")
+    async def hello(self, name: str = "世界", **_):
+        return Ok({"message": f"你好，{name}！"})
+```
 
-- **"我想添加一个新的独立功能"** → 使用 **Plugin**
-- **“我想在现有功能周围增加命令”** → 使用普通 **Plugin**；若你维护原宿主且代码很大，可在宿主内使用 `PluginRouter`
-- **"我想接受 MCP/NoneBot/外部协议调用并将其路由到插件"** → 使用 **Adapter**
+这些文件不用手写。`neko-plugin init` 和插件工坊的**新建插件**按钮都会替你生成，还会一并建好测试、给 AI 编程工具看的说明和 Git 仓库。
 
-> 从 **Plugin** 开始。迁移原 Extension 时，把 Router 合并进所属 Plugin，或改造成独立 Plugin。
+N.E.K.O 读取 `plugin.toml`，把插件显示在列表里。用户开启插件后，N.E.K.O 加载这个类，插件就开始等待调用。每次调用会运行一个 `async` 函数，返回 `Ok(...)` 或 `Err(...)`。
 
-## 开始开发
+Agent 是 N.E.K.O 里替角色办事的部分。它可以直接调用插件，也可以把任务派给使魔（N.E.K.O 里专门干活的 Agent）。「喵能力」是管理这一切的窗口，上面有一个总开关。喵能力关着时，所有插件都不运行。
 
-### 能力告知与启动确认
+「入口」这个词有两个意思：
 
-能力分析完成且未发现敏感能力时，插件可以直接启动，权限页会显示「未发现读取对话、记忆或向本体发送内容的调用」。当插件存在尚未确认的能力时，手动启动（启动按钮、右键菜单、批量启动或权限页启动）会弹出确认对话框，逐项列出待确认的能力；同意后插件才会启动。用户的选择（同意或拒绝）会保存在用户运行数据目录，后续启动、重载和正常升级沿用已有决定。
+- `plugin.toml` 里的 `[plugin].entry` 写的是 N.E.K.O 要加载哪个 Python 类。
+- `@plugin_entry(id="hello")` 声明一个可供调用的功能。用户、Agent、面板和其他插件都用这个 ID 来调用它。
 
-自动启动、升级重启、切换安装来源重启、卸载回滚重启、热重载和 reload/reloadAll 永远不被确认拦截。唯一的例外是：被用户明确拒绝的插件会被自动启动跳过，直到用户手动启动并同意为止；自动启动开关本身不受影响。
+插件在主程序之外运行，可能有自己的进程，也可能和其他插件共用一个。详见[插件怎么运行](./runtime-model)。
 
-每次打开插件管理页面时，如果存在正在运行且有待确认能力的插件（例如自动启动、绕过确认启动，或升级后出现新能力），页面顶部会显示一条通知，逐行列出插件名称和待确认的能力（曾同意过的插件标记为「升级后新增」），每行提供「同意」和「拒绝」。拒绝会停止该插件并持久化拒绝决定。忽略或关闭通知不做任何处理，下次打开页面会再次出现。
+### 普通插件还是适配器 {#plugin-or-adapter}
 
-手动启动时如果能力分析尚未完成（排队中、分析中或暂不可用），本次点击会被提示并拦截；30 秒内再次点击同一插件会直接启动且不记录确认。如果在此期间分析完成并发现了待确认能力，则改为弹出确认对话框。分析已完成但失败或仅部分完成且插件未确认时，对话框会显示「分析不完整」警告，同意即可启动。
+`plugin.toml` 里的 `type` 有两个值：
 
-安装成功后，平台在独立的单工作线程中分析插件自有 Python 源码，识别对话读取、记忆读取和向本体发送内容等 SDK 使用，并在详情页的“权限”标签页展示能力与代码位置。扫描不会导入或执行插件代码。安装和启动无需等待分析完成。已有插件会在服务启动或首次查看权限页时进行后台分析。单个插件重载成功后，如果 Python 源码修订发生变化，会排队重新分析。也可以在权限页手动重新分析。
+| `type` | 什么时候用 | 从哪里导入 |
+| --- | --- | --- |
+| `plugin` | 几乎所有情况 | `plugin.sdk.plugin` |
+| `adapter` | 接收外部协议发来的调用，再转给插件 | 还要用 `plugin.sdk.adapter`，见[适配器](./advanced) |
 
-静态分析展示可能的使用情况，不判断代码分支是否实际执行。通过从插件内部其他模块导入的对象发起调用时，扫描可能漏报。扫描失败不会禁用插件，也不会撤销已保存的决定。确认记录与能力分析报告分别保存；安装替换成功提交后才会通知分析服务，回滚不会发布新版本报告。权限页可以随时「撤回确认」删除已保存的决定，插件会被视为未确认。
+## 我想…… {#i-want-to}
 
-如果你是零基础或平时使用 AI 编程助手（如 DeepSeek Harness、Codex、Trae、Claude Code、Cursor、通义灵码、CodeBuddy 等），可以直接前往[用 AI 零基础做插件](./coding-agents)：在插件制作工作台新建项目后，让 AI 自动帮你搭建与检查。想先自己了解目录构成和手动制作流程，请阅读[插件开发入门文档](./plugin-development)，再跟随[快速开始](./quick-start)动手，并在实现功能时查阅[插件能力与 SDK 参考](./sdk-reference)。
+### 做一个功能 {#build-a-feature}
 
-## 快速链接
+| 我想…… | 看这里 |
+| --- | --- |
+| 让用户、Agent 或其他插件调用我的代码 | [入口与参数](./entries) |
+| 给她一个工具，聊天时由她自己调用 | [角色能调用的工具](./tool-calling) |
+| 弄清楚该用入口还是工具 | [选择 `@plugin_entry` 还是 `@llm_tool`](./tool-calling#choosing-an-entry-type) |
+| 让她说点什么，或者给她发一条消息 | [消息推送](./push-message) |
+| 写要她说的内容，并且把名字写对 | [写给角色看的文字](./character-dialogue) |
+| 定时运行代码，或者在启动、关闭时运行 | [装饰器](./decorators) |
+| 保存设置、数据或文件 | [设置、数据与文件](./storage) |
+| 调用 AI 模型 | [调用 AI 模型](./models) |
+| 读取聊天消息或记忆，或者调用其他插件 | [SDK 参考](./sdk-reference) |
+| 声明我的插件可以做什么 | [权限](./permissions) |
+| 使用 Python 库 | [在插件里使用 Python 包](./project-python-packages) |
+| 知道代码最多能跑多久、什么时候会被停掉 | [插件怎么运行](./runtime-model) |
 
-- [用 AI 零基础做插件](./coding-agents) — 在插件制作工作台新建项目，让 AI 编程工具帮你写插件
-- [插件开发入门文档](./plugin-development) — 先了解插件由什么组成，以及怎样完成第一个插件
-- [快速开始](./quick-start) — 按步骤创建你的第一个插件
-- [发布插件](/zh-CN/plugins/cli) — 上传 GitHub、提交审核并持续发布新版本
-- [v0.9 迁移](./migration-v0.9) — 已删除接口与准确替代方案
-- [SDK 参考](./sdk-reference) — 基类、上下文 API、Result 类型
-- [消息推送与结果投递](./push-message) — `push_message` / `finish` 的投递语义、大小限制与角色占位符
-- [装饰器](./decorators) — 所有可用的装饰器
-- [Hosted UI](./hosted-ui) — 构建 TSX 面板和 Markdown 教程页
-- [示例](./examples) — 完整的可运行示例
-- [Adapter 与并发编程](./advanced) — Adapter 网关、异步入口与线程安全
-- [LLM 工具调用](./tool-calling) — 注册插件功能给 LLM 在对话中调用
-- [最佳实践](./best-practices) — 错误处理、代码组织
+### 显示内容 {#show-something}
+
+| 我想…… | 看这里 |
+| --- | --- |
+| 在应用里加一个面板或使用说明页 | [Hosted UI](./hosted-ui) |
+| 在聊天里放一张带按钮的卡片，或者在任务窗口里放一个视图 | [聊天卡片和视图](./chat-cards) |
+| 用自己写的 HTML 页面，或者运行一个本地 Web 服务 | [静态页面和本地服务](./static-ui) |
+| 在她的某句回复之后发一张图 | [回复之后配图](./reply-tail) |
+
+### 检查和发布 {#check-and-publish}
+
+| 我想…… | 看这里 |
+| --- | --- |
+| 运行检查和测试，或者查清楚为什么失败 | [CLI 参考](./cli-reference) |
+| 发布插件或者新版本 | [发布和更新插件](./cli) |
+
+### 查资料 {#look-something-up}
+
+| 我想…… | 看这里 |
+| --- | --- |
+| 查 `plugin.toml` 的某个键 | [plugin.toml](./plugin-toml) |
+| 查 SDK 的某个方法 | [SDK 参考](./sdk-reference) |
+| 把一个大插件拆成几个文件 | [PluginRouter](./router) |
+| 抄一个能跑的例子 | [示例](./examples) |
+
+[主题包](./theme-packages)用来改变聊天界面的样子。它不是插件，也不需要写代码。

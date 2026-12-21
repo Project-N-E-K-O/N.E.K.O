@@ -135,7 +135,7 @@ def _mount_card_maker(
                 seg in path
                 for seg in ("/static/libs/", "/static/live2d", "/static/vrm", "/static/mmd", "/static/avatar/")
             ):
-                if path.endswith(".js"):
+                if path.endswith(".js") and path != "/static/avatar/avatar-ui-icons.js":
                     route.fulfill(
                         status=200,
                         body="/* mocked runtime */\n",
@@ -476,9 +476,28 @@ def test_card_maker_forbids_panel_backdrop_filter_black_scrims_and_keeps_header_
     assert runtime["h"] >= 58, runtime
     assert runtime["panelBlur"] == "none", runtime
     assert runtime["layersBlur"] == "none", runtime
-    # Close button uses window_controls.css pseudo-element X only (no duplicate inner <svg>),
-    # and #layer-panel clears .nk-card padding so dividers sit flush at 184px width.
-    assert page.locator("#back-btn svg").count() == 0
+    # Only the hydrated registry X should paint. CSS supplies a fallback for buttons without an SVG.
+    back = page.locator("#back-btn")
+    expect(back).to_have_accessible_name(re.compile(r"\S"))
+    back.click(trial=True)
+    expect(back.locator("svg")).to_have_count(1)
+    expect(back.locator(':scope > svg[data-nk-icon="x"][aria-hidden="true"] > path')).to_be_visible()
+    close = back.evaluate(
+        """button => {
+            const box = button.getBoundingClientRect();
+            const icon = button.querySelector('svg').getBoundingClientRect();
+            return {
+                size: Math.min(box.width, box.height),
+                dx: (icon.left + icon.right - box.left - box.right) / 2,
+                dy: (icon.top + icon.bottom - box.top - box.bottom) / 2,
+                pseudo: ['::before', '::after'].map(p => getComputedStyle(button, p).content),
+            };
+        }"""
+    )
+    assert close["size"] >= 30 and max(abs(close["dx"]), abs(close["dy"])) <= 0.5, close
+    assert close["pseudo"] == ["none", "none"], close
+
+    # The layer panel clears .nk-card padding so dividers sit flush at 184px width.
     layer_pad = page.evaluate(
         """() => {
             const cs = getComputedStyle(document.getElementById('layer-panel'));

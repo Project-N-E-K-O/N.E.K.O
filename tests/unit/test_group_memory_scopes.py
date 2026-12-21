@@ -238,7 +238,8 @@ async def test_stage2_dequeues_scoped_strays_and_keeps_legacy_batch():
     harness._allm_extract_facts = AsyncMock(return_value=[])
     marked: list[str] = []
 
-    async def _record_mark(name, fact_ids):
+    async def _record_mark(name, fact_ids, *, legacy_private):
+        assert not legacy_private
         marked.extend(fact_ids)
 
     harness.amark_signal_processed = _record_mark

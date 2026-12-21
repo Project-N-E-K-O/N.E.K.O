@@ -1,0 +1,773 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Offline reply ownership, interruption and the turn's closing work.
+
+The host remains the rendezvous point for user, voice and provider callbacks.
+Mutations pass through its compatibility properties so that unbound calls on
+older hosts keep updating their own fields as well.
+"""
+
+import asyncio
+
+from config.ws_events import WsEventType
+
+from ._collaborator import SessionCollaborator
+from ._shared import _ReplyTurn, logger
+
+
+class ReplyTurnCoordinator(SessionCollaborator):
+    """Reply ownership, continuation links and deferred turn completion."""
+
+    __slots__ = ("open_reply", "wrap_up_owed", "setup_depth", "continuations")
+    _slot = "_reply_turn"
+
+    def __init__(self, host) -> None:
+        super().__init__(host)
+        # The last reply handed to the offline client can survive a speech ID
+        # rotation or hot swap. Defer completion while another input sets up.
+        self.open_reply: _ReplyTurn | None = None
+        self.wrap_up_owed = False
+        self.setup_depth = 0
+        self.continuations: dict[str, str] = {}
+
+    def defer_wrap_up(self) -> None:
+        """Mark a skipped completion for the next live, idle owner."""
+        self._host._turn_wrap_up_owed = True
+
+    async def _interrupt_offline_reply(self, session) -> bool:
+        """Stop ``session``'s reply and close it as its own AI turn.
+
+        Every interruption point goes through here rather than awaiting
+        ``handle_interruption()`` itself: an interruption takes the reply's
+        close over from its completion (which then does not run), so it must
+        be followed by the close, or that reply never gets a turn end.
+        Returns whether a reply was interrupted.
+
+        An interrupted reply's completion will not run, so the wrap-up it
+        would have run (``_finalize_turn_after_emit``: renewal check, final
+        swap, queued agent callbacks) is recorded as owed rather than run
+        here: a newer reply is usually about to stream, and running it now
+        could start a final swap or clear the renewal cache mid-reply. The
+        next finalize pays it (the new turn's own completion, as before this
+        change); when none comes, ``_settle_owed_turn_wrap_up`` pays it once
+        the offline session is idle. Only a "response" reply owes one:
+        ``handle_proactive_complete`` never runs that wrap-up.
+        """
+        host = self._host
+        interrupt = getattr(session, "handle_interruption", None)
+        if not callable(interrupt):
+            return False
+        try:
+            kind = await interrupt()
+        except asyncio.CancelledError as exc:
+            # This task was cancelled while the interruption waited for the
+            # reply's task (an ASR detector worker closed on an error or a
+            # restart): the reply is taken over all the same, so close it now,
+            # and send its frontend notice before the cancellation goes on, as
+            # below, so it lands before any newer reply. The sends are best
+            # effort and raise nothing; a second cancellation only cuts one
+            # short.
+            taken_over = getattr(exc, "interrupted_reply", None)
+            if taken_over:
+                frontend_send = host._close_taken_over_offline_reply(
+                    taken_over, displaced=False,
+                )
+                if frontend_send is not None:
+                    await frontend_send()
+            raise
+        if not kind:
+            return False
+        # Every caller starts its reply only after this returns, after its
+        # user_activity, so the frontend notice lands before anything newer.
+        # No TTS done: the interrupting path clears the pipeline itself.
+        frontend_send = host._close_taken_over_offline_reply(kind, displaced=False)
+        if frontend_send is not None:
+            await frontend_send()
+        return True
+
+    def _close_taken_over_offline_reply(self, kind, *, displaced: bool):
+        """Close an Offline reply whose close was taken over from its completion.
+
+        The one rule for both takers: an interrupter
+        (``_interrupt_offline_reply``) and a user reply that began over it
+        (``_close_displaced_offline_turn``, ``displaced``). ``kind`` is what
+        was handed over (``OmniOfflineClient.InterruptedReply``: the kind of
+        turn end the skipped completion would have sent, whether the reply
+        had streamed to the end, and the snapshot of a bound reply). The
+        reply is closed as its own AI turn (``_close_interrupted_offline_turn``)
+        and a "response" records its wrap-up as owed: the completion that
+        would have run it will not run.
+
+        Returns what the frontend still needs, as a callable returning an
+        awaitable, or None:
+
+        - the frontend copy of the reply's turn end, which seals the
+          frontend's current bubble, when the reply said something and that
+          bubble is still its own: a reply that streamed to the end and was
+          only waiting on its completion (``kind.finished``: a claim leaves
+          no live generation, and an interrupter starts its reply only after
+          this), and any displaced reply, finished or cut mid-stream: the
+          displacing reply has emitted nothing yet, and no user_activity came
+          after the displaced reply's text. The turn end also releases the
+          request a bound reply was for.
+        - otherwise ``turn abandoned`` for the request a bound reply was for,
+          which only releases what the frontend held for it: a reply an
+          interrupter cut mid-stream is left to the interruption (its user
+          input has split the bubbles), and one that said nothing has no
+          bubble to seal.
+        - nothing for an unbound reply: it answers no request of its own.
+
+        A bound reply whose turn already ended (``_ReplyTurn.turn_ended``: a
+        final discard sent its turn end while its generation was still live)
+        is not closed again: the frontend already has (or is being sent) its
+        turn end. Only its request id is released, as a close would, should
+        the discard not have reached its own release yet, and nothing is
+        returned. Every bound reply taken over is marked ``taken_over``; a
+        discard recovery still running for it reads that, stops sending, and
+        records and settles its own wrap-up (``_settle_owed_turn_wrap_up``)
+        rather than running it inside the taker's hold.
+        """
+        from . import turn as bridge
+
+        host = self._host
+        owner = bridge._taken_over_reply_turn(kind)
+        if owner is not None:
+            owner.taken_over = True
+            if owner.reply_tail is not None and not owner.reply_tail.completed:
+                owner.reply_tail.registry.cancel_reply(owner.reply_tail, "reply_interrupted")
+        if owner is not None and owner.turn_ended:
+            if owner.request_id and host._active_text_request_id == owner.request_id:
+                host._active_text_request_id = None
+            return None
+        finished = getattr(kind, "finished", False) is True
+        taken_over = kind if isinstance(kind, str) else "response"
+        is_response = str(taken_over) == "response"
+        turn_end_msg = host._close_interrupted_offline_turn(taken_over)
+        if is_response:
+            self.defer_wrap_up()
+        if isinstance(turn_end_msg, dict) and (finished or displaced):
+            return lambda: host._send_turn_end_to_frontend(turn_end_msg)
+        if is_response and owner is not None and owner.request_id:
+            request_id = owner.request_id
+            return lambda: host._send_turn_abandoned(request_id)
+        return None
+
+    async def _send_turn_abandoned(self, request_id) -> None:
+        """Tell the frontend the reply to ``request_id`` was cut off.
+
+        Not a ``turn end``: the reply was cut mid-stream, and the frontend
+        seals whatever bubble is current on a turn end, which the
+        interrupting turn is about to take over. This only releases what was
+        held for ``request_id``: its rollback draft and last-submitted marker
+        (which the skipped completion's turn end used to clear), and any
+        deferred partial policy notice (dropped rather than shown). Best
+        effort.
+        """
+        host = self._host
+        try:
+            if host._has_connected_websocket():
+                await host.websocket.send_json(WsEventType.SYSTEM.frame(
+                    data='turn abandoned',
+                    request_id=request_id,
+                ))
+        except Exception as e:
+            logger.debug("[%s] turn abandoned not sent: %s", host.lanlan_name, e)
+
+    async def _settle_owed_turn_wrap_up(self) -> None:
+        """Pay an interrupted reply's owed wrap-up once nothing else will.
+
+        Runs when the offline session reports it went idle
+        (``_on_offline_session_idle``), when a typed input (a command that
+        starts no reply included) or a mini-game command has been handled
+        (``_with_owed_wrap_up_held``), and when an independent-ASR voice turn
+        ends (``_abandon_core_voice_turn``). Left owed while one of
+        those is still being handled (a typed input's or a voice turn's reply
+        completion pays it, and a wrap-up between the interruption and that
+        reply could start a final swap right before it, or while the user is
+        still speaking; a command seals its own turn first), and while the
+        offline session is not idle: a reply live, guard-paused, waiting on
+        its completion, or a cancelled one still finishing its task (a tool
+        handler, its history commit). The session's idle notification pays
+        it once that drains. Nothing is paid without a live session: a
+        torn-down one has its debt reset (``_init_renew_status``).
+        """
+        from . import turn as bridge
+
+        host = self._host
+        if not getattr(host, "_turn_wrap_up_owed", False):
+            return
+        if host.session is None or not host.is_active:
+            return
+        if getattr(host, "_reply_setup_depth", 0) > 0:
+            return
+        if host._voice_turn_holds_owed_wrap_up():
+            return
+        session = host.session
+        if isinstance(session, bridge.OmniOfflineClient) and not session.is_idle():
+            return
+        await host._finalize_turn_after_emit()
+
+    async def _with_owed_wrap_up_held(self, work, *, skip_settle_if=None):
+        """Await ``work`` holding an owed wrap-up, then settle it.
+
+        For input handling that interrupts the offline reply and then does
+        its own work over several awaits: a typed input setting up its reply
+        (``_process_stream_input``), a mini-game command sealing its own turn
+        (``_maybe_handle_mini_game_magic_command``). The interrupted reply's
+        task can end in that window, and its idle notification must not pay
+        the wrap-up then. Settled once ``work`` is done, unless it returned
+        ``skip_settle_if`` (the input was deferred and its replay settles); a
+        cancelled ``work`` settles in a task of its own, since the session it
+        interrupted may well live on and go idle no more. A failing settle
+        never replaces an error ``work`` raised. Returns what ``work``
+        returned.
+        """
+        host = self._host
+        host._reply_setup_depth = getattr(host, "_reply_setup_depth", 0) + 1
+        cancelled = False
+        result = None
+        try:
+            result = await work
+            return result
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            host._reply_setup_depth -= 1
+            deferred = skip_settle_if is not None and result is skip_settle_if
+            if cancelled:
+                # In a task of its own, and never in place of the
+                # cancellation this finally is carrying.
+                if getattr(host, "_turn_wrap_up_owed", False):
+                    try:
+                        host._fire_task(host._settle_owed_turn_wrap_up())
+                    except Exception as settle_error:
+                        logger.warning(
+                            "[%s] owed turn wrap-up after a cancelled input failed: %s",
+                            host.lanlan_name,
+                            settle_error,
+                        )
+            elif not deferred:
+                try:
+                    await host._settle_owed_turn_wrap_up()
+                except Exception as settle_error:
+                    logger.warning(
+                        "[%s] owed turn wrap-up after an input failed: %s",
+                        host.lanlan_name,
+                        settle_error,
+                    )
+            if (
+                not cancelled
+                and not deferred
+                and host._reply_setup_depth == 0
+                and getattr(host, "_pending_sticker_items", None)
+            ):
+                is_speaking = getattr(host, "_is_speaking_for_sticker", None)
+                schedule_flush = getattr(host, "_schedule_deferred_sticker_flush", None)
+                if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
+                    schedule_flush()
+
+    def _voice_turn_holds_owed_wrap_up(self) -> bool:
+        """Whether an independent-ASR voice turn still holds the owed wrap-up.
+
+        The voice counterpart of ``_with_owed_wrap_up_held``, for a turn that
+        interrupts the offline reply at speech onset and gets its reply only
+        once the user has finished speaking. The hold is the turn's id
+        (``_voice_turn_wrap_up_hold``), set before that interruption and
+        released when the turn ends (``_abandon_core_voice_turn``, which
+        every end of a Core voice turn goes through, after its reply call
+        has returned); the reply's own completion pays the debt. A newer
+        voice turn replaces the hold, ``_init_renew_status`` clears it, and
+        a hold whose turn record is gone (every end of a turn drops its
+        record) no longer counts and is dropped here, so a missed release
+        cannot keep the debt unpaid.
+        """
+        from . import turn as bridge
+
+        host = self._host
+        turn_id = getattr(host, "_voice_turn_wrap_up_hold", None)
+        if turn_id is None:
+            return False
+        if turn_id in (getattr(host, "_core_multimodal_turns", None) or {}):
+            return True
+        bridge.set_manager_voice_turn_wrap_up_hold(host, None)
+        return False
+
+    def _on_offline_session_idle(self) -> None:
+        """``OmniOfflineClient.on_idle``: its last reply call returned.
+
+        Sync (called from the client's own task): an owed wrap-up is paid in
+        a task of its own, which checks the session again when it runs.
+        """
+        host = self._host
+        if getattr(host, "_turn_wrap_up_owed", False):
+            host._fire_task(host._settle_owed_turn_wrap_up())
+
+    def _close_interrupted_offline_turn(self, kind: str = "response") -> dict | None:
+        """Close an offline reply whose close was handed over to the caller.
+
+        ``kind`` is what ``handle_interruption()`` (or a displacing begin)
+        reported: the turn end the skipped completion would have sent. When
+        it carries the reply's own snapshot (``InterruptedReply.owner``, the
+        ``_ReplyTurn`` Core handed over with the reply), the close uses that
+        reply's request id and meta, never the shared fields, which by now
+        may hold another reply's (a newer typed input's id, or the meta a
+        retired client's parked avatar reply staged), and releases the shared
+        ones only while they still hold its own. An unbound reply
+        (independent-ASR voice, proactive) answers no request: only a typed
+        input sets ``_active_text_request_id`` and every typed reply is
+        bound, so whatever that field holds is a typed turn's (one still
+        setting up its reply, under the cut one) and is left alone. An
+        unbound "response" still carries the pending turn meta.
+        "agent_callback" is a proactive reply, closed with ``turn end
+        agent_callback`` as ``handle_proactive_complete`` would, so
+        cross_server does not send an analyze request for it. Without a turn
+        end, the text it already said is glued onto the next reply's AI turn
+        in the activity tracker, and ``cross_server`` never leaves its
+        assistant turn: the next reply lands in the same memory message and
+        the interrupting user input is written after it.
+
+        Runs before the next reply emits anything. For a response it carries
+        any pending turn meta (an interrupted avatar-interaction reply still
+        owns it: the avatar path clears it only after prompt_ephemeral
+        returns), so cross_server keeps that text on the isolated avatar
+        path, off ordinary memory. A bound reply's request id is retired
+        (what the completion would have done) and its turn end carries it.
+        It flushes the tracker and puts a sync-only turn end on the queue;
+        the WebSocket and TTS are the caller's business. Nothing said since
+        the last turn end means no turn end to send, but the request id and
+        the turn meta are taken either way, so neither can ride the next
+        turn's turn end. A discard that emptied the AI-turn buffer did not
+        end cross_server's turn (``_discarded_turn_open``), so that still
+        counts as said. Returns the turn end it queued, or None.
+        """
+        from . import turn as bridge
+
+        host = self._host
+        owner = bridge._taken_over_reply_turn(kind)
+        host._close_reply_observation(owner, "interrupted")
+        if owner is None:
+            host._close_external_reply_observation(getattr(host, "_current_ai_turn_observation", None), "interrupted")
+        kind = str(kind) if isinstance(kind, str) else "response"
+        said = bool(host._current_ai_turn_text) or getattr(
+            host, "_discarded_turn_open", False
+        )
+        if kind == "agent_callback":
+            if not said:
+                # No turn end goes out; what the cut reply noted about its
+                # tool calls must still not ride on the next turn.
+                host._close_turn_tool_state()
+                return None
+            host._flush_ai_turn_text_to_tracker()
+            return host._queue_agent_callback_turn_end()
+        request_id = None
+        if owner is not None:
+            request_id = owner.request_id
+            if request_id and host._active_text_request_id == request_id:
+                host._active_text_request_id = None
+        if not said:
+            if owner is None or (
+                owner.meta is not None and host._pending_turn_meta is owner.meta
+            ):
+                host._pending_turn_meta = None
+            host._close_turn_tool_state()
+            return None
+        turn_end_msg = host._queue_turn_end(request_id, reply_turn=owner)
+        host._flush_ai_turn_text_to_tracker()
+        return turn_end_msg
+
+    def _close_displaced_offline_turn(self, kind: str = "response"):
+        """``OmniOfflineClient.on_response_displaced``: a user reply began
+        over this one without an interruption and handed its close here.
+
+        Called synchronously from the new reply's begin, before it emits
+        anything, so the AI-turn buffer holds only the displaced reply's
+        text, and closed by the same rule as an interrupted one
+        (``_close_taken_over_offline_reply``). Unlike an interruption, no
+        user_activity came between the displaced reply's text and the new
+        reply, so the frontend's current bubble is still the displaced
+        reply's whether it streamed to the end or was cut mid-stream: it gets
+        the frontend copy of its turn end, which seals that bubble before the
+        new reply starts its own (and releases a bound reply's request). This
+        callback is sync, so it returns that send for the client to await
+        right after the begin, before the new reply sends its provider
+        request: it reaches the WebSocket before that reply's first chunk,
+        however long the send itself takes (a task could lose that race).
+        Returns None when there is nothing to send. No TTS done: the new
+        reply streams on the current speech id.
+        """
+        host = self._host
+        return host._close_taken_over_offline_reply(kind, displaced=True)
+
+    def _begin_reply_turn(
+        self,
+        *,
+        speech_id: str | None,
+        request_id: str | None = None,
+        meta: dict | None = None,
+    ) -> _ReplyTurn:
+        """Open the snapshot for a reply Core is about to hand to the Offline client.
+
+        It becomes the open reply that ``_carry_reply_turn`` moves along; the
+        caller attaches ``session`` right before the hand-over and passes the
+        snapshot to ``_end_reply_turn`` once the reply has returned.
+        """
+        from . import turn as bridge
+
+        host = self._host
+        reply_turn = bridge._ReplyTurn(speech_id=speech_id, request_id=request_id, meta=meta)
+        host._open_reply_turn = reply_turn
+        return reply_turn
+
+    def _end_reply_turn(self, reply_turn: _ReplyTurn) -> None:
+        host = self._host
+        if host._open_reply_turn is reply_turn:
+            host._open_reply_turn = None
+            if getattr(host, "_pending_sticker_items", None):
+                is_speaking = getattr(host, "_is_speaking_for_sticker", None)
+                schedule_flush = getattr(host, "_schedule_deferred_sticker_flush", None)
+                if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
+                    schedule_flush()
+
+    def _carry_reply_turn(self, previous_speech_id: str | None, *, reply_in_progress: bool = False) -> None:
+        """Move the open reply onto the speech id that just replaced ``previous_speech_id``.
+
+        Only for the two rotations that start no turn. After the hot-swap
+        promotion, a reply the old session was cut off in is still the host's
+        turn, and its late completion is the only thing that closes it. A
+        truncation recovery re-speaks the same reply under a fresh id, and its
+        remaining steps must keep treating that reply as the owner.
+        """
+        from . import turn as bridge
+
+        host = self._host
+        reply_turn = getattr(host, "_open_reply_turn", None)
+        moved_open_reply = reply_turn is not None and reply_turn.speech_id == previous_speech_id
+        if moved_open_reply:
+            reply_turn.speech_id = host.current_speech_id
+        # A turn she started herself stays hers under the new id.
+        hers = bool(previous_speech_id) and getattr(host, "_assistant_turn_speech_id", None) == previous_speech_id
+        if hers:
+            bridge.set_manager_assistant_turn_speech_id(host, host.current_speech_id)
+        # The same turn for the toolkit too: a play still looking up its song
+        # under the old id is not stale (ToolCallingMixin._toolkit_turn_lineage).
+        remember = getattr(host, "_remember_bounded", None)
+        if previous_speech_id and host.current_speech_id and callable(remember):
+            remember("_tool_continued_from", str(host.current_speech_id), str(previous_speech_id))
+        # And the same user turn: its turn end carries that turn's serial
+        # under the new id (_note_turn_toolkit_state).
+        from main_logic.toolkit.turn_check import carry_user_turn_serial
+
+        # An old id never noted is pinned only for a reply still under way
+        # (``reply_in_progress``: a truncation recovery re-speaking it; or the
+        # open reply moved here). An idle hot swap leaves the new id unnoted,
+        # for the user's next words (_note_user_turn).
+        carry_user_turn_serial(
+            host, previous_speech_id, host.current_speech_id,
+            pin_unknown=not hers and (moved_open_reply or reply_in_progress),
+        )
+
+    def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
+        """Does this reply still own the host's turn?
+
+        While its client is still ``host.session`` the answer is yes, as before
+        replies carried a snapshot: turn succession on a live client belongs to
+        the interruption path, which cancels the reply before the interrupter's
+        turn starts. A retired client (closed by ``end_session`` or a hot swap)
+        has no such hand-over, so its reply owns the turn only while the host is
+        still on the speech id it spoke under. Every writer that starts a turn
+        assigns a fresh speech id, and the rotations that start no turn (the
+        hot-swap promotion, a truncation recovery) carry the open reply along.
+
+        Client identity alone cannot decide it: ``end_session`` closes the client
+        before it clears ``host.session``, and after a hot swap the retired
+        client's completion is still the only thing that closes the turn it cut.
+        """
+        host = self._host
+        if reply_turn.session is host.session:
+            return True
+        return host.current_speech_id == reply_turn.speech_id
+
+    def _stand_down_reply_turn(self, reply_turn: _ReplyTurn) -> None:
+        """Leave the host's newer turn alone; release only the request id this reply owns.
+
+        A newer voice or proactive turn does not replace
+        ``_active_text_request_id``, so the id may still be this reply's and
+        would otherwise ride on that turn's end. A staged meta is left to the
+        path that staged it (the avatar path clears its own once it sees the
+        speech id moved on).
+        """
+        host = self._host
+        logger.info(
+            "[%s] a retired reply completed after the host moved to a newer turn "
+            "(request_id=%s); leaving that turn alone",
+            host.lanlan_name,
+            reply_turn.request_id,
+        )
+        if host._active_text_request_id == reply_turn.request_id:
+            host._active_text_request_id = None
+
+    async def handle_response_complete(self, *, reply_turn: _ReplyTurn | None = None):
+        """Qwen completion callback: handles the Core API's response-complete event, including TTS and hot-swap logic.
+
+        ``reply_turn`` is set when Core bound the callback to one Offline reply
+        (``_ReplyTurn``). Such a completion ends the turn with its own request id
+        and meta rather than whatever the shared fields hold when it finally
+        runs, and when a newer turn already owns the host
+        (``_reply_turn_is_current``) it leaves every shared effect (TTS done,
+        turn end, AI text flush, wrap-up) to that turn. When a final discard
+        already ended its turn (``_ReplyTurn.turn_ended``) it does nothing: the
+        discard sent that turn end and has settled the wrap-up itself, or
+        recorded it as owed when the reply was taken over meanwhile.
+
+        Unbound completions read the shared fields as they stand: realtime
+        clients, which guard their own turn ends, and the Offline replies Core
+        does not bind (independent-ASR voice turns, whose completion runs inside
+        ``close()`` rather than after it, and proactive replies without
+        ``on_proactive_done``). An unbound reply keeps no record of a discard's
+        turn end, so after a final discard it still ends the turn a second
+        time. Skipping the completion on the client side instead would lose the
+        only close whenever the discard stood down without ending the turn.
+        """
+        host = self._host
+        if reply_turn is not None and reply_turn.turn_ended:
+            return
+        # Before takeover cleanup, reject late nonowners so they cannot clear takeover
+        # TTS (mirrored dialogue) and bookkeeping.
+        if reply_turn is not None and not host._reply_turn_is_current(reply_turn):
+            host._stand_down_reply_turn(reply_turn)
+            return
+
+        if reply_turn is None:
+            active_request_id = host._active_text_request_id
+            tts_expected_speech_id = None
+        else:
+            active_request_id = reply_turn.request_id
+            tts_expected_speech_id = reply_turn.speech_id
+
+        if host._takeover_active:
+            logger.info("[%s] session takeover active: dropping ordinary realtime response completion", host.lanlan_name)
+            owns_speech = reply_turn is None or host.current_speech_id == reply_turn.speech_id
+            expected_speech_id = host.current_speech_id if owns_speech else None
+            # Release the old turn before either await can admit a successor.
+            if reply_turn is None or getattr(host, "_pending_turn_meta", None) is reply_turn.meta:
+                host._pending_turn_meta = None
+            if owns_speech:
+                host._reset_ai_turn_buffer()
+                host._discarded_turn_open = False
+            if reply_turn is not None:
+                reply_turn.turn_ended = True
+            if host._active_text_request_id == active_request_id:
+                host._active_text_request_id = None
+            try:
+                if owns_speech:
+                    await host._clear_tts_pipeline(
+                        still_owned=lambda: host.current_speech_id == expected_speech_id,
+                    )
+            finally:
+                if active_request_id:
+                    await host._send_turn_abandoned(active_request_id)
+            return
+
+        if host.use_tts and host.tts_thread and host.tts_thread.is_alive():
+            logger.info("📨 Response complete (LLM 回复结束)")
+            try:
+                await host._request_tts_done_for_turn(
+                    "handle_response_complete",
+                    expected_speech_id=tts_expected_speech_id,
+                )
+            except Exception as e:
+                logger.warning(f"⚠️ 发送TTS结束信号失败: {e}")
+            # A new round may begin while awaiting tts_cache_lock above; recheck.
+            if reply_turn is not None and not host._reply_turn_is_current(reply_turn):
+                host._stand_down_reply_turn(reply_turn)
+                return
+        try:
+            await host._emit_turn_end(active_request_id, reply_turn=reply_turn)
+        finally:
+            # Compare-and-clear shared fields only while matching this snapshot, preserving
+            # new request_ids submitted before turn-end delivery.
+            if host._active_text_request_id == active_request_id:
+                host._active_text_request_id = None
+
+        # WS turn-end sends yield too; intervening new rounds finalize themselves.
+        if reply_turn is not None and not host._reply_turn_is_current(reply_turn):
+            host._stand_down_reply_turn(reply_turn)
+            return
+        note_complete = getattr(host, "_note_voice_response_completed", None)
+        if callable(note_complete):
+            note_complete()
+        await host._finalize_turn_after_emit()
+
+    async def _finalize_turn_after_emit(self) -> None:
+        """Unified wrap-up after turn end: renew/prewarm decision + agent callback delivery.
+
+        Shared by ``handle_response_complete`` and the recovery / too-long-final
+        branches of ``handle_response_discarded``, so that consecutive
+        RESPONSE_LENGTH_TRUNCATED / RESPONSE_TOO_LONG runs don't skip session
+        archiving/prewarming and fall into the "context grows → keeps truncating
+        and recovering" loop.
+        """
+        from . import turn as bridge
+
+        host = self._host
+        host._turn_wrap_up_owed = False
+        # ── Hot-switch logic ─────────────────────────────────────────────────────────
+        # Skip all hot-switch checks while switching.
+        if not host.is_hot_swap_imminent:
+            try:
+                # 1. Turn or context-token thresholds prepare new sessions and archive memory.
+                #    Removed elapsed>=40s time-only triggers: prolonged idle must not force
+                #    cache archives; actual turns/tokens drive them.
+                if hasattr(host, 'is_preparing_new_session') and not host.is_preparing_new_session:
+                    _turn_threshold_met = host._session_turn_count >= bridge.SESSION_TURN_THRESHOLD
+                    # Total history-token threshold on cold post-turn paths;
+                    # synchronous count_tokens suffices (ten messages total <50ms).
+                    # Multimodal m.content is list[dict] with image_url base64;
+                    # str() would count base64, prematurely exhausting budgets.
+                    # Count visible text only.
+                    if isinstance(host.session, bridge.OmniOfflineClient):
+                        from utils.tokenize import count_tokens as _ct
+
+                        def _budget_text(message) -> str:
+                            content = getattr(message, "content", "")
+                            if isinstance(content, str):
+                                return content
+                            if isinstance(content, list):
+                                return "\n".join(
+                                    str(part.get("text") or "").strip()
+                                    for part in content
+                                    if isinstance(part, dict)
+                                    and str(part.get("type") or "") in {"text", "input_text", "output_text"}
+                                )
+                            return ""
+
+                        _ctx_total = sum(
+                            _ct(_budget_text(m))
+                            for m in host.session._conversation_history[1:]
+                        )
+                        _ctx_threshold_met = _ctx_total >= bridge.SESSION_ARCHIVE_TRIGGER_TOKENS
+                    else:
+                        _ctx_threshold_met = False
+                    if _turn_threshold_met or _ctx_threshold_met:
+                        logger.info(
+                            "[%s] Main Listener: session renewal threshold met "
+                            "(turns=%d/%d turn_threshold=%s context_tokens=%d/%d "
+                            "context_threshold=%s). Marking for new session preparation.",
+                            host.lanlan_name,
+                            host._session_turn_count,
+                            bridge.SESSION_TURN_THRESHOLD,
+                            _turn_threshold_met,
+                            _ctx_total if isinstance(host.session, bridge.OmniOfflineClient) else 0,
+                            bridge.SESSION_ARCHIVE_TRIGGER_TOKENS,
+                            _ctx_threshold_met,
+                        )
+                        host.is_preparing_new_session = True
+                        host.summary_triggered_time = bridge.datetime.now()
+                        host.message_cache_for_new_session = []
+                        host._memory_summary_boundary_id = bridge.uuid4().hex
+                        host.initial_cache_snapshot_len = 0
+                        host._primed_context_snapshot = None
+                        host.initial_next_session_context_snapshot_len = 0
+                        host.sync_message_queue.put({
+                            'type': 'system', 'data': 'renew session',
+                            'boundary_id': host._memory_summary_boundary_id,
+                        })
+
+                # 2. Agent results trigger immediate warm-up for pending extra prompts, without 40s waits.
+                has_extra = bool(getattr(host, 'pending_extra_replies', None))
+                if (has_extra and not host.is_preparing_new_session
+                        and getattr(host.session, "_is_openai_live", False) is not True):
+                    await host._trigger_immediate_preparation_for_extra()
+
+                # 3. Background warm-up after 10s for scheduled triggers;
+                #    immediate paths start internally via _trigger_immediate_preparation_for_extra.
+                if host.is_preparing_new_session and \
+                        host.summary_triggered_time and \
+                        (bridge.datetime.now() - host.summary_triggered_time).total_seconds() >= 10 and \
+                        (not host.background_preparation_task or host.background_preparation_task.done()) and \
+                        not (host.pending_session_warmed_up_event and host.pending_session_warmed_up_event.is_set()):
+                    logger.info(f"[{host.lanlan_name}] Main Listener: Conditions met to start BACKGROUND PREPARATION of pending session.")
+                    host.pending_session_warmed_up_event = asyncio.Event()
+                    host.background_preparation_task = asyncio.create_task(host._background_prepare_pending_session())
+
+                # 4. Finished warm-up +current turn completion performs final hot switch.
+                elif host.pending_session_warmed_up_event and \
+                        host.pending_session_warmed_up_event.is_set() and \
+                        not host.is_hot_swap_imminent and \
+                        (not host.final_swap_task or host.final_swap_task.done()):
+                    logger.info(
+                        "Main Listener: OLD session completed a turn & PENDING session is warmed up. Triggering FINAL SWAP sequence.")
+                    bridge.set_manager_hot_swap_imminent(host, True)
+                    host.pending_session_final_prime_complete_event = asyncio.Event()
+                    host.final_swap_task = asyncio.create_task(
+                        host._perform_final_swap_sequence()
+                    )
+            except Exception as e:
+                logger.error(f"💥 Hot-swap preparation error: {e}")
+
+        # After each turn: deliver any queued agent task callbacks via LLM rephrase
+        if host.pending_agent_callbacks:
+            host._fire_task(host.trigger_agent_callbacks())
+
+        # Flush any non-interrupting stickers queued during this turn once TTS
+        # generation is also complete (or immediately when TTS is disabled/unused).
+        if getattr(host, "_pending_sticker_items", None):
+            is_speaking = getattr(host, "_is_speaking_for_sticker", None)
+            schedule_flush = getattr(host, "_schedule_deferred_sticker_flush", None)
+            if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
+                schedule_flush()
+
+    def _remember_bounded(self, attr: str, key: str, value) -> None:
+        host = self._host
+        table = getattr(host, attr, None)
+        if not isinstance(table, dict):
+            table = {}
+            setattr(host, attr, table)
+        table.pop(key, None)
+        table[key] = value
+        # A few recent realtime turns are enough: a continuation follows its call within seconds.
+        while len(table) > 32:
+            table.pop(next(iter(table)))
+
+    def _link_tool_continuation(self, previous_turn_id, new_turn_id) -> None:
+        """Record that ``new_turn_id`` continues ``previous_turn_id`` after a tool call.
+
+        A realtime provider without server VAD rotates the speech id at every
+        response.done (``rotate_speech_id_for_response_done``), including the
+        one of a response that called a tool and is answered by a follow-up
+        response. Called under ``host.lock``; must not await.
+        """
+        host = self._host
+        previous = str(previous_turn_id or "")
+        call_owners = getattr(host, "_tool_call_turn_ids", None) or {}
+        if previous and previous in call_owners:
+            host._remember_bounded("_tool_continued_from", str(new_turn_id or ""), previous)
+            # The continuation answers the same user turn (as _carry_reply_turn).
+            from . import tool_calling as bridge
+
+            bridge.carry_user_turn_serial(
+                host, previous, new_turn_id, pin_unknown=call_owners.get(previous) == "user",
+            )
+
+    def _toolkit_turn_lineage(self, turn_id: str) -> list[str]:
+        """``turn_id`` and the turns it continues after tool calls, newest first."""
+        host = self._host
+        lineage: list[str] = []
+        links = getattr(host, "_tool_continued_from", None) or {}
+        current = str(turn_id or "")
+        while current and current not in lineage and len(lineage) <= 32:
+            lineage.append(current)
+            current = links.get(current, "")
+        return lineage

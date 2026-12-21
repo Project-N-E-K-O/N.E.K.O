@@ -1,0 +1,130 @@
+/* =====================================================================
+   首页和聊天窗里零散的小提示、小卡片
+   ---------------------------------------------------------------------
+   - 依赖 static/css/neko-ui.css（--nk-* 变量、.nk-glass--sky、.nk-popup、.nk-btn）
+     和 static/css/neko-notices.css（左边那颗圆记号 .neko-notice-mark、--notice-*）。
+   - 一句话的是提示条，和右上角状态提示条同一种晴空玻璃；有按钮要选的是小弹窗（.nk-popup）。
+   - 多屏拖动提示在桌面端是独立小窗（/toast?nekoToastHost=avatar-drag-hint），那一页也加载这份。
+   ===================================================================== */
+
+/* ---------- 提示条共用的底 ---------- */
+#neko-feedback-upgrade-notice,
+#neko-avatar-drop-overlay,
+.neko-jukebox-loader-toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  padding: 9px 22px 9px 10px;
+  border: var(--nk-stroke) solid var(--notice-border);
+  border-radius: var(--notice-radius);
+  background: var(--notice-bg);
+  color: var(--notice-ink);
+  box-shadow: var(--nk-shadow-2);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.55 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  text-align: left;
+  --nk-refract-opacity: var(--notice-refract);
+}
+
+/* ---------- 反馈设备要升级（static/feedback-upgrade-notice.js） ----------
+   放在哪、最高多高在 index.css 里（要按桌面宠物窗口看得见的那一块算）。 */
+#neko-feedback-upgrade-notice {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  padding-right: 10px;
+}
+#neko-feedback-upgrade-notice > .neko-notice-upgrade-text { flex: 1 1 180px; min-width: 0; }
+#neko-feedback-upgrade-notice > .nk-btn { flex: none; max-width: 100%; text-decoration: none; }
+/* 桌面宠物窗口裁得很小、又有一半伸到屏幕外时，看得见的只剩两百来像素：收掉记号、字小一号，按钮要露得出来 */
+@media (max-width: 360px), (max-height: 260px) {
+  #neko-feedback-upgrade-notice { row-gap: 6px; padding: 8px 12px; border-radius: var(--nk-r-card); font: var(--nk-type-hint); line-height: 1.4; letter-spacing: normal; }
+  #neko-feedback-upgrade-notice > .neko-notice-mark { display: none; }
+}
+
+/* ---------- 拖文件到她身上时跟着鼠标的气泡（static/avatar/avatar-drop-intake.js） ----------
+   位置、层级、显隐在脚本里。 */
+#neko-avatar-drop-overlay { max-width: min(320px, 72vw); gap: 10px; }
+#neko-avatar-drop-overlay > .avatar-drop-label { min-width: 0; overflow-wrap: anywhere; }
+/* 夜间的暗色玻璃浮在透明桌面上，不做透明度淡入淡出 */
+[data-theme="dark"] #neko-avatar-drop-overlay { transition: none; }
+
+/* ---------- 点歌台加载提示（static/jukebox/jukebox-loader.js） ---------- */
+.neko-jukebox-loader-toast {
+  position: fixed;
+  right: 22px;
+  bottom: 92px;
+  z-index: 10050;
+  max-width: min(320px, calc(100vw - 32px));
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  /* 脚本在收起 180 毫秒以后把它摘掉，动效要赶在那之前播完 */
+  transition: opacity 160ms var(--nk-ease), transform 160ms var(--nk-ease);
+}
+.neko-jukebox-loader-toast.visible { opacity: 1; transform: none; }
+.neko-jukebox-loader-message { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .neko-jukebox-loader-toast { right: 16px; bottom: 74px; }
+}
+
+/* ---------- 排队卡（frontend/app-shell/src/foundation/app-terminal-control.ts） ----------
+   位置、层级和浏览器顶层的几条在脚本里（它要能盖住所有的层，不能等样式表）。 */
+#neko-terminal-queue-card .neko-tq-line { display: flex; align-items: center; gap: 12px; }
+#neko-terminal-queue-card .neko-tq-text { flex: 1 1 auto; min-width: 0; line-height: 1.55; overflow-wrap: anywhere; }
+#neko-terminal-queue-card .neko-tq-hide { align-self: flex-start; margin: 1px -2px 0 0; }
+#neko-terminal-queue-card .neko-tq-actions { padding: 12px 2px 0; }
+#neko-terminal-queue-card :is(.neko-tq-cancel, .neko-tq-take)[hidden] { display: none; }
+/* 只有一句话、没有按钮时不留按钮那一行的空 */
+#neko-terminal-queue-card .neko-tq-actions:not(:has(> button:not([hidden]))) { display: none; }
+
+/* ---------- 多屏拖动提示（static/avatar/avatar-multiscreen-drag-hint.js） ---------- */
+#avatar-multiscreen-drag-hint {
+  position: fixed;
+  left: 50%;
+  top: calc(env(safe-area-inset-top, 0px) + 16px);
+  z-index: 100001;
+  width: min(430px, calc(100vw - 28px));
+  transform: translateX(-50%);
+  pointer-events: auto;
+}
+#avatar-multiscreen-drag-hint .nk-popup__foot { gap: 8px; }
+/* 桌面宠物窗口把 body 按裁切量平移了：按原生窗口还在屏幕上的那一块来放 */
+html.neko-niri-pet-physical-crop #avatar-multiscreen-drag-hint {
+  --crop-left: calc(var(--neko-niri-pet-crop-offset-x, 0) * 1px);
+  --crop-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);
+  --visible-left: max(0px, var(--crop-left));
+  --visible-top: max(0px, var(--crop-top));
+  --visible-right: min(var(--neko-niri-pet-virtual-width, 100vw), calc(var(--crop-left) + 100vw));
+  --visible-bottom: min(var(--neko-niri-pet-virtual-height, 100vh), calc(var(--crop-top) + 100vh));
+  left: calc((var(--visible-left) + var(--visible-right)) / 2);
+  top: calc(var(--visible-top) + env(safe-area-inset-top, 0px) + 16px);
+  width: min(430px, calc(var(--visible-right) - var(--visible-left) - 28px));
+  max-height: calc(var(--visible-bottom) - var(--visible-top) - env(safe-area-inset-top, 0px) - 32px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+/* 独立小窗：卡片铺满窗口，高度由脚本量好报给壳，窗口跟着卡片走。窗口就这么大，外面的影子画不出来 */
+html.neko-avatar-drag-hint-toast #avatar-multiscreen-drag-hint {
+  top: 0;
+  left: 0;
+  width: 100%;
+  max-height: var(--avatar-drag-hint-max-height);
+  overflow: hidden auto;
+  box-shadow: none;
+  animation: none;
+  transform: none;
+}
+/* 放得下就不滚卡片里面，要滚就整张一起滚 */
+:is(html.neko-niri-pet-physical-crop, html.neko-avatar-drag-hint-toast) #avatar-multiscreen-drag-hint > * { flex: none; }
+/* 窗口窄、语言长的时候按钮的字可以换行 */
+:is(html.neko-niri-pet-physical-crop, html.neko-avatar-drag-hint-toast) #avatar-multiscreen-drag-hint .nk-btn {
+  height: auto;
+  min-height: 32px;
+  max-width: 100%;
+  min-width: 0;
+  padding-block: 6px;
+  line-height: 1.2;
+  white-space: normal;
+}

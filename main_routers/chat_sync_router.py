@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
 from typing import Annotated, Literal
@@ -9,6 +10,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
 
+from services.chat_sync.profile_sync import aload_authoritative_characters
 from services.chat_sync.runtime import get_desktop_chat_sync_runtime
 from services.chat_sync.writer import WriterQuarantined
 from utils.config_manager import get_config_manager
@@ -234,9 +236,46 @@ async def local_profile(character_uid: str, runtime: Runtime):
 async def cloud_characters(runtime: Runtime):
     """Cloud discovery is explicit and cannot create local characters."""
     try:
-        return await runtime.profiles.cloud_roles()
+        result = await runtime.profiles.cloud_roles()
     except ValueError as exc:
         raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
+    roles = result.get("characters") if isinstance(result, dict) else None
+    if not isinstance(roles, list):
+        return result
+    if not roles:
+        return result
+    try:
+        roster = await aload_authoritative_characters(get_config_manager())
+        local_uids = {get_character_uid(profile) for profile in roster["猫娘"].values()}
+        bindings_by_uid = {item["character_uid"]: item for item in await asyncio.to_thread(runtime.state.bindings)}
+    except (ValueError, OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
+    annotated = []
+    for role in roles:
+        if not isinstance(role, dict):
+            annotated.append(role)
+            continue
+        uid = role.get("characterSyncId")
+        binding = bindings_by_uid.get(uid) if isinstance(uid, str) else None
+        bound_locally = bool(uid in local_uids or (binding is not None and binding.get("local_deleted_at") is None))
+        locally_deleted = bool(uid not in local_uids and binding is not None and binding.get("local_deleted_at") is not None)
+        annotated.append({**role, "boundLocally": bound_locally, "locallyDeleted": locally_deleted})
+    return {**result, "characters": annotated}
+
+
+@router.delete("/cloud/characters/{character_uid}")
+async def delete_cloud_profile(character_uid: str, runtime: Runtime):
+    """Permanently delete an unbound cloud character after explicit user confirmation."""
+    if not re.fullmatch(r"[0-9a-f]{32}", character_uid):
+        raise HTTPException(400, "invalid_chat_sync_character", headers={"Cache-Control": "no-store"})
+    try:
+        return await runtime.profiles.delete_cloud_role(character_uid)
+    except ValueError as exc:
+        raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
 
 
 @router.get("/cloud/characters/{character_uid}/profile")
@@ -255,6 +294,8 @@ async def import_cloud_profile(character_uid: str, body: ProfileImportRequest, r
         return await runtime.profiles.import_role(character_uid, body.revision, body.profileHash)
     except ValueError as exc:
         raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
 
 
 @router.post("/characters/{character_uid}/profile/approve")
@@ -287,6 +328,18 @@ async def close_runtime() -> None:
     await close_desktop_chat_sync_runtimes()
 
 
+@router.post("/recovery/preview")
+async def installation_recovery_preview(runtime: Runtime, body: None = Body(default=None)):
+    """Renew installation authority without requiring an existing local character."""
+    try:
+        # The runtime always uses its built-in origin; the browser never supplies one.
+        return await runtime.recover_writer_installation()
+    except ValueError as exc:
+        raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
+
+
 @router.post("/characters/{character_uid}/recovery/preview")
 async def recovery_preview(character_uid: str, runtime: Runtime):
     """Renew installation authority and verify one role against the cloud."""
@@ -296,3 +349,5 @@ async def recovery_preview(character_uid: str, runtime: Runtime):
         return await runtime.recover_writer_role(character_uid, character["displayName"])
     except ValueError as exc:
         raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None

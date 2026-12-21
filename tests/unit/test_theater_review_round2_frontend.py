@@ -28,6 +28,7 @@ import shutil
 import pytest
 
 from tests.node_harness import run_node_stdin
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,7 +118,8 @@ function createContext(options = {}) {
   window.window = window;
   vm.createContext(window);
   for (const path of ['static/js/theater_transport.js', 'static/app/app-theater-runtime.js']) {
-    vm.runInContext(fs.readFileSync(path, 'utf8'), window, { filename: path });
+    vm.runInContext(path === 'static/app/app-theater-runtime.js'
+      ? require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript(path) : fs.readFileSync(path, 'utf8'), window, { filename: path });
   }
   function emit(name, detail) { (listeners[name] || []).slice().forEach(fn => fn({ type: name, detail })); }
   function fireDueTimeouts() {
@@ -541,14 +543,16 @@ function createHost() {
     shouldPersistChatSurfaceModePreference: () => true,
     CHAT_SURFACE_MODE_STORAGE_KEY: 'neko.reactChatWindow.chatSurfaceMode',
   });
-  const { runMigratedPartInContext } = require('./static/app-part-test-utils.cjs');
+  const { chatHostContext, runMigratedPartInContext } = require('./static/app-part-test-utils.cjs');
   runMigratedPartInContext(
     'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
     context,
   ).initBootstrapStateAndGeometry();
-  vm.runInContext(fs.readFileSync('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'utf8'),
-    context, { filename: 'message-bundle-actions-and-prompts.js' });
-  const I = window.__appReactChatWindowParts;
+  runMigratedPartInContext(
+    'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js',
+    context,
+  ).initMessageBundleActionsAndPrompts();
+  const I = chatHostContext(context);
   context.I = I;
   I.state = { chatSurfaceMode: 'full', compactChatState: 'default', viewProps: {}, messages: [],
     galgameOptions: [], galgameOptionsLoading: false, _galgameRequestSeq: 0, composerHidden: false,
@@ -643,12 +647,12 @@ def _function_body(source: str, marker: str, length: int = 1400) -> str:
 
 def test_ordinary_text_drop_and_avatar_entries_share_the_theater_guard():
     """Every ordinary entry point consults the local-or-peer theater check before sending."""
-    source = (ROOT / "static/app/app-buttons.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(ROOT / "static/app/app-buttons.js").read_text(encoding="utf-8")
     helper = _function_body(source, "function isOrdinaryChatBlockedByTheater()", 400)
     assert "theaterRuntime.blocksOrdinaryChat()" in helper
     assert "theater.chatUnavailable" in source
 
-    text = source[source.index("async function sendTextPayload(rawText, options)"):source.index("mod.sendTextPayload = sendTextPayload;")]
+    text = source[source.index("async function sendTextPayload("):source.index("mod.sendTextPayload = sendTextPayload;")]
     assert text.index("isOrdinaryChatBlockedByTheater()") < text.index("return sendTextPayloadInternal(")
 
     drop_start = source.index("mod.sendAvatarDropPayload = async function sendAvatarDropPayload(payload)")

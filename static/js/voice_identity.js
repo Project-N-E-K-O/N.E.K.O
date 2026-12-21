@@ -2111,6 +2111,9 @@
             await Promise.all([cancellation, cleanup]);
             return true;
         };
+        if (typeof window.nekoVoiceEnrollment?.onBeforeClose === 'function') {
+            window.nekoVoiceEnrollment.onBeforeClose(window.nekoBeforeWindowClose);
+        }
         window.addEventListener('pagehide', function () {
             window.nekoBeforeWindowClose().catch(function () {});
         });

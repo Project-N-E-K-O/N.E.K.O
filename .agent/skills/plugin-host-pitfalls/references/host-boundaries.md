@@ -1,10 +1,10 @@
 # 宿主和别的子系统的交界
 
-## 1. 任务大脑只看正在运行的插件
+## 1. 任务大脑只看在运行和待机的插件
 
 NekoPower 的任务大脑挑插件时，候选集是这样筛出来的：
 
-1. `nekopower/host/plugin_runs.py` 的 `PluginCatalog.plugins()`：只留 `status == "running"` 的。`status` 由插件服务的 `query_service._resolve_plugin_status` 给出，只有进程真的在跑才是 `running`，其余是 `stopped` / `load_failed` / `source_missing`。
+1. `nekopower/host/plugin_runs.py` 的 `PluginCatalog.plugins()`：只留 `status` 是 `running` 或 `standby` 的。`status` 由插件服务的 `query_service._resolve_plugin_status` 给出：真的在跑才是 `running`；按需启动的插件没有在跑、但调用会把它叫起来，是 `standby`；其余是 `stopped` / `load_failed` / `dependencies_pending` / `source_missing`。
 2. `nekopower/host/selection.py` 的 `routable_plugins`：去掉 `passive` 的插件和没有可见入口的插件。
 3. 入口可见性（`is_entry_hidden`）：入口元数据里 `agent_auto` / `agent_exposed` / `llm_exposed` 任一为 `False`，或 `agent_hidden` 为 `True`，就不可见。`entries` 字段缺失时算有一个默认入口 `run`；是空列表则这个插件没有可见入口。
 4. id 以 `__llm_tool__` 开头的入口先被摘掉。那些是注册给主对话模型的工具，归另一条派发路径，留着会让两边抢着派发。
@@ -13,7 +13,7 @@ NekoPower 的任务大脑挑插件时，候选集是这样筛出来的：
 
 对宿主这边的含义：
 
-- **一个插件只要在运行、不是 `passive`、带可见入口，它的入口描述（含参数提示）就会进每一次选择**，和它当下有没有活干无关。`nekopower/host/decision.py` 的做法是：全部候选的描述加起来不超过 `AGENT_PLUGIN_DESC_BM25_THRESHOLD` 个 token 时，整份直接进选择提示词；超过了才先做本地文本匹配加一次粗筛的模型调用来收窄。也就是说常驻入口越多，要么提示词越长，要么每次选择多一次模型调用。
+- **一个插件只要在运行或待机、不是 `passive`、带可见入口，它的入口描述（含参数提示）就会进每一次选择**，和它当下有没有活干无关。`nekopower/host/decision.py` 的做法是：全部候选的描述加起来不超过 `AGENT_PLUGIN_DESC_BM25_THRESHOLD` 个 token 时，整份直接进选择提示词；超过了才先做本地文本匹配加一次粗筛的模型调用来收窄。也就是说常驻入口越多，要么提示词越长，要么每次选择多一次模型调用。
 - 所以内置插件的 `[plugin_runtime].auto_start` 默认值不只是「开机启不启动」，它还决定这个插件的入口描述会不会长期占着选择提示词。入口多的适配器类插件尤其明显：`mcp_adapter` 即使一个 MCP 服务器都没配，自带的静态管理入口也有好几个。它现在默认不自启；代价是真要用 MCP 得先手动启动它。
 - 给内置插件开自启动、或给一个常驻插件加一批对模型可见的入口之前，先想清楚这笔常驻开销。只给界面或别的插件用的入口，标成对模型不可见。
 
@@ -77,7 +77,7 @@ NekoPower 的任务大脑挑插件时，候选集是这样筛出来的：
 - 「只靠 hostname 兜底通过、又没有 `Sec-Fetch-Site` 头的请求应该拒绝」→ 不收。浏览器对纯 HTTP 的局域网来源不发这个头，这时「外层代理改了端口的市场插件页面」和「同一台 NAS 上别的端口的应用」在请求上分不开，按市场插件优先放行。反过来「带了 `same-site` / `cross-site` 也应该放行」同样不收。
 - 新增插件页面会直接调用的写路由，用 `PluginPageMutationGuardedRoute`。
 
-**回复尾图**（`docs/plugin-reply-tail.md`）。已经定下、文档里写明的行为：一次调用的上下文从工具调用那一刻起保留 120 秒；整条回复的附件提交阶段有 5 秒期限；原文一直不可见的图片到期丢弃。评审里出现下面这些，按既定结论回复：
+**回复尾图**（`docs/plugins/reply-tail.md`）。已经定下、文档里写明的行为：一次调用的上下文从工具调用那一刻起保留 120 秒；整条回复的附件提交阶段有 5 秒期限；原文一直不可见的图片到期丢弃。评审里出现下面这些，按既定结论回复：
 
 - 「把提交附件挪到回合收尾之后，或放进后台任务」→ 不收。连接卡住时后面的发送同样会卡，挪了省不下等待，还会和下一轮并发，归属要重新论证；5 秒期限已经封顶。
 - 「120 秒应该从回复结束起算」「连接写异常应该记成 uncertain 而不是 failed」→ 不收，现行为已在文档里说明。

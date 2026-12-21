@@ -368,9 +368,12 @@ Object.assign(window.Jukebox, {
           this._managerWindow.close();
           this._managerWindow = null;
         } else {
+          // 默认宽敞些，列表能多看几行；小屏幕按能用的大小收
+          const width = Math.min(680, (window.screen.availWidth || 680) - 40);
+          const height = Math.min(760, (window.screen.availHeight || 760) - 40);
           this._managerWindow = window.open(
             '/jukebox/manager', 'neko-jukebox-manager',
-            'width=480,height=600,resizable=yes'
+            `width=${width},height=${height},resizable=yes`
           );
         }
         return;
@@ -405,26 +408,39 @@ Object.assign(window.Jukebox, {
       const wrapper = Jukebox.State.container;
       if (!wrapper || !this.element) return;
       const wrapperRect = wrapper.getBoundingClientRect();
-      const panelWidth = 450;
       const gap = 10;
+      const edge = 12;
       const viewportWidth = document.documentElement.clientWidth;
-      const maxLeft = Math.max(0, viewportWidth - panelWidth);
-      let left = wrapperRect.left - panelWidth - gap;
-      let top = wrapperRect.bottom - this.element.offsetHeight;
-      // 如果左侧空间不够，放到右侧
-      if (left < 0) {
-        left = wrapperRect.right + gap;
+      const viewportHeight = document.documentElement.clientHeight;
+      const roomLeft = wrapperRect.left - gap - edge;
+      const roomRight = viewportWidth - wrapperRect.right - gap - edge;
+      const room = Math.max(roomLeft, roomRight);
+      // 宽度写在样式里。挨着点歌台放，差一点就收窄一点；差得多就不挤，原样居中浮在上面
+      const comfortable = 560;
+      if (this.element.offsetWidth > room && room >= comfortable) {
+        this.element.style.width = Math.floor(room) + 'px';
       }
-      // 限制在视口内
-      left = Math.min(Math.max(0, left), maxLeft);
-      top = Math.max(0, top);
+      const panelWidth = this.element.offsetWidth;
+      const panelHeight = this.element.offsetHeight;
+      let left;
+      let top;
+      if (panelWidth <= room) {
+        left = panelWidth <= roomLeft ? wrapperRect.left - panelWidth - gap : wrapperRect.right + gap;
+        top = wrapperRect.bottom - panelHeight;
+      } else {
+        left = (viewportWidth - panelWidth) / 2;
+        top = (viewportHeight - panelHeight) / 2;
+      }
+      left = Math.max(0, Math.round(left));
+      top = Math.max(0, Math.round(top));
       this.element.style.left = left + 'px';
       this.element.style.top = top + 'px';
     },
 
     create: function() {
       const panel = document.createElement('div');
-      panel.className = 'jukebox-sam-panel';
+      panel.className = window.__NEKO_JUKEBOX_MANAGER_STANDALONE__
+        ? 'jukebox-sam-panel' : 'jukebox-sam-panel nk-jukebox-embed';
       panel.style.display = 'none'; // 默认隐藏
       panel.innerHTML = `
         ${window.__NEKO_JUKEBOX_MANAGER_STANDALONE__ ? '' : `
@@ -471,7 +487,7 @@ Object.assign(window.Jukebox, {
           </div>
           <span class="sam-selection-info" id="sam-selection-info"></span>
           <div class="sam-unified-hint" id="sam-unified-hint">
-            <span class="sam-hint-normal">${window.t('Jukebox.unifiedDropHint', '拖入歌曲 / 舞蹈动作 / 导入包，或点击添加')} · <span class="sam-click-add" onclick="Jukebox.SongActionManager.showUnifiedFilePicker()">+ ${window.t('Jukebox.clickToAdd', '点击添加')}</span></span>
+            <span class="sam-hint-normal">${window.t('Jukebox.unifiedDropHint', '拖入歌曲 / 舞蹈动作 / 导入包，或点击添加')} · <span class="sam-click-add" onclick="Jukebox.SongActionManager.showUnifiedFilePicker()">${Jukebox.iconSvg('plus', 'nk-icon--xs')}<span>${window.t('Jukebox.clickToAdd', '点击添加')}</span></span></span>
             <span class="sam-hint-status" style="display:none"></span>
           </div>
         </div>
@@ -480,6 +496,9 @@ Object.assign(window.Jukebox, {
       // 绑定统一拖拽导入事件
       this.bindUnifiedDropEvents(panel);
 
+      if (!window.__NEKO_JUKEBOX_MANAGER_STANDALONE__ && window.NekoJukeboxDress) {
+        window.NekoJukeboxDress.applyManager(panel);
+      }
       this.element = panel;
       this.bindEvents(panel);
       this.load();
@@ -617,10 +636,10 @@ Object.assign(window.Jukebox, {
                               data-tooltip="${Jukebox.escapeAttr(song.visible === false ? window.t('Jukebox.show', '显示') : window.t('Jukebox.hide', '隐藏'))}"
                               aria-label="${Jukebox.escapeAttr(song.visible === false ? window.t('Jukebox.show', '显示') : window.t('Jukebox.hide', '隐藏'))}">
                         ${song.visible === false
-                          ? '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/><line x1="3" y1="3" x2="21" y2="21" stroke="currentColor" stroke-width="2"/></svg>'
-                          : '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>'}
+                          ? Jukebox.iconSvg('eye-off')
+                          : Jukebox.iconSvg('eye')}
                       </button>
-                      <button class="sam-delete-btn" onclick="Jukebox.SongActionManager.confirmDeleteSong('${idJs}')" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.delete', '删除'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.delete', '删除'))}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M9 7V4h6v3m-9 0 1 13h10l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                      <button class="sam-delete-btn" onclick="Jukebox.SongActionManager.confirmDeleteSong('${idJs}')" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.delete', '删除'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.delete', '删除'))}">${Jukebox.iconSvg('trash')}</button>
                     </div>
                   </div>
                   <div class="sam-item-bindings">
@@ -638,7 +657,7 @@ Object.assign(window.Jukebox, {
                                    data-tooltip="${Jukebox.escapeAttr(titleText)}"
                                    onclick="Jukebox.SongActionManager.setDefaultAction('${idJs}', '${actionIdJs}')"
                                    >
-                        ${isDefault ? '★ ' : ''}${Jukebox.escapeHtml(action.name)}
+                        ${isDefault ? Jukebox.iconSvg('star', 'nk-icon--xs sam-default-star') : ''}${Jukebox.escapeHtml(action.name)}
                       </span>`;
                     }).join('')}
                   </div>
@@ -698,10 +717,10 @@ Object.assign(window.Jukebox, {
                               data-tooltip="${Jukebox.escapeAttr(action.visible === false ? window.t('Jukebox.show', '显示') : window.t('Jukebox.hide', '隐藏'))}"
                               aria-label="${Jukebox.escapeAttr(action.visible === false ? window.t('Jukebox.show', '显示') : window.t('Jukebox.hide', '隐藏'))}">
                         ${action.visible === false
-                          ? '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/><line x1="3" y1="3" x2="21" y2="21" stroke="currentColor" stroke-width="2"/></svg>'
-                          : '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>'}
+                          ? Jukebox.iconSvg('eye-off')
+                          : Jukebox.iconSvg('eye')}
                       </button>
-                      <button class="sam-delete-btn" onclick="Jukebox.SongActionManager.confirmDeleteAction('${idJs}')" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.delete', '删除'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.delete', '删除'))}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M9 7V4h6v3m-9 0 1 13h10l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                      <button class="sam-delete-btn" onclick="Jukebox.SongActionManager.confirmDeleteAction('${idJs}')" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.delete', '删除'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.delete', '删除'))}">${Jukebox.iconSvg('trash')}</button>
                     </div>
                   </div>
                   <div class="sam-item-bindings">
@@ -776,11 +795,11 @@ Object.assign(window.Jukebox, {
                               onclick="Jukebox.SongActionManager.setDefaultAction('${idJs}', '${actionIdJs}')"
                               data-tooltip="${Jukebox.escapeAttr(titleText)}">
                           <span class="sam-format-dot" style="background-color: ${formatColor};"></span>
-                          <span class="sam-binding-tag-label" data-neko-marquee>${isDefault ? '★ ' : ''}${Jukebox.escapeHtml(action.name)}</span>
-                          <button class="sam-unbind-btn" onclick="event.stopPropagation(); Jukebox.SongActionManager.unbindSongFromAction('${idJs}', '${actionIdJs}');" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.unbind', '解除绑定'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.unbind', '解除绑定'))}">×</button>
+                          <span class="sam-binding-tag-label" data-neko-marquee>${isDefault ? Jukebox.iconSvg('star', 'nk-icon--xs sam-default-star') : ''}${Jukebox.escapeHtml(action.name)}</span>
+                          <button class="sam-unbind-btn" onclick="event.stopPropagation(); Jukebox.SongActionManager.unbindSongFromAction('${idJs}', '${actionIdJs}');" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.unbind', '解除绑定'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.unbind', '解除绑定'))}">${Jukebox.iconSvg('x', 'nk-icon--xs')}</button>
                         </span>` : '';
                     }).join('')}
-                    <button class="sam-add-binding-btn" onclick="Jukebox.SongActionManager.showAddBindingInput(this, '${idJs}', 'song')" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.addActionBinding', '手动添加动画绑定'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.addActionBinding', '手动添加动画绑定'))}">+</button>
+                    <button class="sam-add-binding-btn" onclick="Jukebox.SongActionManager.showAddBindingInput(this, '${idJs}', 'song')" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.addActionBinding', '手动添加动画绑定'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.addActionBinding', '手动添加动画绑定'))}">${Jukebox.iconSvg('plus', 'nk-icon--xs')}</button>
                   </div>
                 </div>
               `}).join('')}
@@ -824,10 +843,10 @@ Object.assign(window.Jukebox, {
                       return song ? `
                         <span class="sam-binding-tag-small ${isSongSelected ? 'sam-tag-selected' : ''}" data-tooltip="${Jukebox.escapeAttr(titleText)}">
                           <span class="sam-binding-tag-label" data-neko-marquee>${Jukebox.escapeHtml(song.name)}</span>
-                          <button class="sam-unbind-btn" onclick="Jukebox.SongActionManager.unbindSongFromAction('${songIdJs}', '${idJs}'); event.stopPropagation();" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.unbind', '解除绑定'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.unbind', '解除绑定'))}">×</button>
+                          <button class="sam-unbind-btn" onclick="Jukebox.SongActionManager.unbindSongFromAction('${songIdJs}', '${idJs}'); event.stopPropagation();" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.unbind', '解除绑定'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.unbind', '解除绑定'))}">${Jukebox.iconSvg('x', 'nk-icon--xs')}</button>
                         </span>` : '';
                     }).join('')}
-                    <button class="sam-add-binding-btn" onclick="Jukebox.SongActionManager.showAddBindingInput(this, '${idJs}', 'action')" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.addSongBinding', '手动添加歌曲绑定'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.addSongBinding', '手动添加歌曲绑定'))}">+</button>
+                    <button class="sam-add-binding-btn" onclick="Jukebox.SongActionManager.showAddBindingInput(this, '${idJs}', 'action')" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.addSongBinding', '手动添加歌曲绑定'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.addSongBinding', '手动添加歌曲绑定'))}">${Jukebox.iconSvg('plus', 'nk-icon--xs')}</button>
                   </div>
                 </div>
               `}).join('')}
@@ -2194,8 +2213,8 @@ Object.assign(window.Jukebox, {
       inputWrapper.className = 'sam-add-binding-input-wrapper';
       inputWrapper.innerHTML = `
         <input type="text" class="sam-add-binding-input" placeholder="${Jukebox.escapeAttr(window.t('Jukebox.inputIndexOrName', '输入序号或名称'))}">
-        <button class="sam-add-binding-confirm" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.confirm', '确认'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.confirm', '确认'))}">✓</button>
-        <button class="sam-add-binding-cancel" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.cancel', '取消'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.cancel', '取消'))}">✕</button>
+        <button class="sam-add-binding-confirm" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.confirm', '确认'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.confirm', '确认'))}">${Jukebox.iconSvg('check', 'nk-icon--xs')}</button>
+        <button class="sam-add-binding-cancel" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.cancel', '取消'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.cancel', '取消'))}">${Jukebox.iconSvg('x', 'nk-icon--xs')}</button>
       `;
 
       // 替换按钮为输入框
@@ -3890,6 +3909,29 @@ Object.assign(window.Jukebox, {
           transform: scale(1.1);
         }
 
+        /* 绑定区小钮里的登记表图标：解除绑定 x、手动添加 plus、确认 check、取消 x；默认动画前的 star */
+        .sam-unbind-btn > .nk-icon {
+          display: block;
+          width: 10px;
+          height: 10px;
+        }
+
+        .sam-add-binding-btn > .nk-icon,
+        .sam-add-binding-confirm > .nk-icon,
+        .sam-add-binding-cancel > .nk-icon {
+          display: block;
+          width: 14px;
+          height: 14px;
+        }
+
+        .sam-default-star {
+          width: 12px;
+          height: 12px;
+          margin-inline-end: 3px;
+          /* 标签是 inline-block 的滚动字（data-neko-marquee），改不了 flex，星只能跟着字的行内对齐 */
+          vertical-align: middle;
+        }
+
         /* 绑定页面动画标签格式颜色 */
         .sam-action-tag-small {
           display: inline-flex;
@@ -4306,9 +4348,17 @@ Object.assign(window.Jukebox, {
         }
 
         .sam-click-add {
+          display: inline-flex;
+          align-items: center;
+          gap: 2px;
           color: ${C.functional.success};
           cursor: pointer;
           transition: color 0.3s;
+        }
+
+        .sam-click-add > .nk-icon {
+          width: 14px;
+          height: 14px;
         }
 
         .sam-click-add:hover {

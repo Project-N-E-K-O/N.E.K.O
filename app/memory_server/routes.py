@@ -565,6 +565,11 @@ def _locale_identity(name: str) -> tuple[object | None, int | None]:
     return _published_locale_identities.get(name), review._capture_character_admission_generation(name)
 
 
+def published_character_identity(name: str) -> tuple[object | None, int | None]:
+    """Snapshot the publication token and this process's recent-file generation."""
+    return _locale_identity(validate_lanlan_name(name))
+
+
 def _replace_locale_identity(name: str) -> None:
     # Explicit publication can reuse a name even if the recent-file generation
     # in this process never changed (the rename happened in Main).
@@ -941,6 +946,19 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
     return result
 
 
+async def _restore_legacy_memory(restore, lanlan_name: str):
+    from services.chat_sync.writer import WriterBusy
+
+    try:
+        return await restore(lanlan_name)
+    except WriterBusy as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"ok": False, "reason": "writer_busy"},
+            headers={"Retry-After": "1"},
+        ) from exc
+
+
 @app.post("/internal/memory/{lanlan_name}/legacy_dedup/restore")
 @character_write_policy(CharacterWriteMode.PATH)
 async def api_restore_legacy_dedup(request: Request, lanlan_name: str):
@@ -956,7 +974,7 @@ async def api_restore_legacy_dedup(request: Request, lanlan_name: str):
     if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
         raise HTTPException(status_code=403, detail={"ok": False, "reason": "untrusted_origin"})
     lanlan_name = validate_lanlan_name(lanlan_name)
-    restored = await legacy_dedup.restore(lanlan_name)
+    restored = await _restore_legacy_memory(legacy_dedup.restore, lanlan_name)
     return {"ok": True, "restored": restored, "restored_as_new_ids": True}
 
 
@@ -974,7 +992,7 @@ async def api_restore_legacy_ingame_cleanup(request: Request, lanlan_name: str):
     if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
         raise HTTPException(status_code=403, detail={"ok": False, "reason": "untrusted_origin"})
     lanlan_name = validate_lanlan_name(lanlan_name)
-    result = await legacy_ingame_cleanup.restore(lanlan_name)
+    result = await _restore_legacy_memory(legacy_ingame_cleanup.restore, lanlan_name)
     return {
         "ok": True,
         "restored": result["restored"],
@@ -1014,6 +1032,7 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
     from memory import trust_store
     from memory.facts import FactExtractionFailed
     from memory.long_term_sync import FactEvidenceUnavailable
+    from .extraction_handoff import ExtractionDeferred
     from .received_extraction import extract_owner_dm_messages
 
     lanlan_name = validate_lanlan_name(lanlan_name)
@@ -1055,7 +1074,7 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
                 )
             else:
                 processed = await extract_owner_dm_messages(lanlan_name, clean_messages)
-    except (FactExtractionFailed, FactEvidenceUnavailable, MaintenanceModeError) as exc:
+    except (FactExtractionFailed, FactEvidenceUnavailable, ExtractionDeferred, MaintenanceModeError) as exc:
         logger.warning(f"[OwnerDmExtract] {lanlan_name}: 提取失败，fail-closed: {type(exc).__name__}")
         raise HTTPException(status_code=503, detail={"ok": False, "reason": "extraction_failed"}) from exc
     return {"ok": True, "processed": processed}
@@ -2661,10 +2680,25 @@ async def _prompt_locale_io(operation, *args, **kwargs):
 async def get_prompt_locale_preference(lanlan_name: str):
     """Return the durable internal-template locale for one character."""
     name = validate_lanlan_name(lanlan_name)
+    identity = _locale_identity(name)
+
+    def require_current_publication():
+        # The locale cache is keyed by name. Main may have published a new
+        # card while Memory is still waiting for its reload notification.
+        # Reads need no writer lease, but must never serve the old owner's
+        # cached preference or a result produced across a publication.
+        if review.is_character_publication_held(name) or _locale_identity(name) != identity:
+            raise HTTPException(
+                status_code=409,
+                detail={"error_code": "language_preference_superseded"},
+            )
+
+    require_current_publication()
     language, order = await _prompt_locale_io(
         locale_state.get_character_prompt_locale_state,
         name,
     )
+    require_current_publication()
     return {
         "success": True,
         "language": language,

@@ -9,11 +9,9 @@ Unit tests cannot settle whether a bound is right, because the provider in a
 unit test is one we wrote. This probe asks the provider instead.
 
 It drives the real ``OmniRealtimeClient`` rather than hand-rolling the wire
-protocol. That is not incidental: the Lanlan free routes fingerprint the first
-packet and reject anything that is not the application ("Invalid first packet:
-you are not using Lanlan"), and more importantly the numbers are only worth
-having if they came from the same handshake, session config and event sequence
-production uses. A tap on the socket records every frame with a timestamp; the
+protocol. That is not incidental: the numbers are only worth having if they
+came from the same handshake, session config and event sequence production
+uses. A tap on the socket records every frame with a timestamp; the
 client's own behaviour is untouched.
 
 The arbiter's constants are imported rather than copied, so the margin table
@@ -118,24 +116,20 @@ _FREE_MODEL = "free-model"
 # prompt: it never leaves this dev probe.
 _PROMPT = "用一句话说说今天的天气。"  # noqa: INLINE_PROMPT_NON_EN  # measurement realism, see above
 
-# The Lanlan free routes admit a client by watermark: the session instructions
-# must carry this line from the character system prompt
-# (config/prompts/prompts_chara.py, <Context Awareness>). It is what tells the
-# proxy the connection is N.E.K.O rather than a third party reselling sponsored
-# capacity — without it the socket is closed with
-# ``1008 Invalid first packet: you are not using Lanlan``.
+# The <Context Awareness> section of the character system prompt
+# (config/prompts/prompts_chara.py), as a production session sends it.
 #
 # Reproduced with {LANLAN_NAME} already substituted: update_session runs
 # llm_prompt_leak_check over the payload and asserts on any unrendered
 # {placeholder}.
-_WATERMARK = (
+_CONTEXT_AWARENESS = (
     "- System Info: The system periodically sends some useful information to "
     "Neko. Neko can leverage this information to better understand the context."
 )
 _INSTRUCTIONS = (
     "You are a terse assistant. Answer in one short sentence.\n"
     "<Context Awareness>\n"
-    f"{_WATERMARK}\n"
+    f"{_CONTEXT_AWARENESS}\n"
     "</Context Awareness>"
 )
 

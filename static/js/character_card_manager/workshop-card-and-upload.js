@@ -39,32 +39,15 @@ function buildSteamTabContent(name, rawData, card, container) {
     const infoSection = document.createElement('div');
     infoSection.className = 'character-card-info-section';
 
-    const infoLogo = document.createElement('img');
-    infoLogo.src = '/static/icons/logo_show.png';
-    infoLogo.className = 'card-info-logo';
-    infoLogo.alt = '';
-    infoSection.appendChild(infoLogo);
-
     // 标题区
     const headerRow = document.createElement('div');
     headerRow.className = 'card-info-header-row';
     headerRow.innerHTML = `
-        <svg class="card-info-bg-hexagons" viewBox="-10 -10 370 310" xmlns="http://www.w3.org/2000/svg">
-            <defs><polygon id="hex-header-shape-p" points="25,5 75,5 100,48 75,91 25,91 0,48" fill="#8cd5ff" stroke="#8cd5ff" stroke-width="8" stroke-linejoin="round"/></defs>
-            <use href="#hex-header-shape-p" x="120" y="0" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="240" y="50" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="0" y="50" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="120" y="99" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="240" y="149" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="0" y="149" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="120" y="198" opacity="0.05"/>
-        </svg>
         <div class="card-info-title-area">
             <div class="card-info-header-text">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg"><path d="M12 2 L14.5 9.5 L22 12 L14.5 14.5 L12 22 L9.5 14.5 L2 12 L9.5 9.5 Z" stroke="#7EC8E3" stroke-width="2" stroke-linejoin="round" fill="white"/></svg>
+                <span class="section-star-mark" aria-hidden="true"></span>
                 <span data-i18n="steam.cardInfoPreview">${window.t ? window.t('steam.cardInfoPreview') : '角色卡信息'}</span>
             </div>
-            <img src="/static/icons/paw_ui.png" class="card-info-paw" alt="">
         </div>`;
     infoSection.appendChild(headerRow);
 
@@ -72,33 +55,7 @@ function buildSteamTabContent(name, rawData, card, container) {
     const infoBody = document.createElement('div');
     infoBody.className = 'card-info-body';
     infoBody.innerHTML = `
-        <svg class="card-info-bg-hexagons" viewBox="-10 -10 370 310" xmlns="http://www.w3.org/2000/svg">
-            <defs><polygon id="hex-body-shape-p" points="25,5 75,5 100,48 75,91 25,91 0,48" fill="#8cd5ff" stroke="#8cd5ff" stroke-width="8" stroke-linejoin="round"/></defs>
-            <use href="#hex-body-shape-p" x="120" y="0" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="240" y="50" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="0" y="50" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="120" y="99" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="240" y="149" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="0" y="149" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="120" y="198" opacity="0.05"/>
-        </svg>
         <div class="card-info-body-scroll">
-            <svg class="card-info-bg-stars" xmlns="http://www.w3.org/2000/svg">
-                <defs>
-                    <linearGradient id="card-star-gradient-p" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#8cd5ff"/>
-                    </linearGradient>
-                    <symbol id="card-rounded-star-p" viewBox="0 0 24 24">
-                        <path d="M 12 3 Q 12 12 21 12 Q 12 12 12 21 Q 12 12 3 12 Q 12 12 12 3 Z" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round"/>
-                    </symbol>
-                    <pattern id="card-star-pattern-p" x="0" y="0" width="80" height="80" patternUnits="userSpaceOnUse">
-                        <use href="#card-rounded-star-p" x="5" y="5" width="15" height="15"/>
-                        <use href="#card-rounded-star-p" x="45" y="45" width="15" height="15"/>
-                    </pattern>
-                    <mask id="card-stars-mask-p"><rect width="100%" height="100%" fill="url(#card-star-pattern-p)"/></mask>
-                </defs>
-                <rect width="100%" height="100%" fill="url(#card-star-gradient-p)" mask="url(#card-stars-mask-p)"/>
-            </svg>
             <div id="card-info-preview">
                 <div id="card-info-dynamic-content">
                     <p style="color: #999; text-align: center;" data-i18n="steam.selectCharacterCard">${window.t ? window.t('steam.selectCharacterCard') : '请选择一个角色卡'}</p>
@@ -134,8 +91,9 @@ function buildSteamTabContent(name, rawData, card, container) {
                 <div id="preview-ring-container"></div>
             </div>
             <div id="live2d-preview-overlay" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 100; pointer-events: auto;"></div>
-            <button id="live2d-refresh-btn" style="position: absolute; top: 10px; right: 10px; z-index: 101; width: 30px; height: 30px; border: none; border-radius: 50%; background-color: transparent; color: white; cursor: pointer; display: none; justify-content: center; align-items: center; font-size: 16px; pointer-events: auto;" title="${window.t ? window.t('steam.refreshLive2DPreview') : '刷新Live2D预览'}" onclick="refreshLive2DPreview()">↻</button>
+            <button id="live2d-refresh-btn" style="position: absolute; top: 10px; right: 10px; z-index: 101; width: 30px; height: 30px; border: none; border-radius: 50%; background-color: transparent; color: white; cursor: pointer; display: none; justify-content: center; align-items: center; font-size: 16px; pointer-events: auto;" title="${window.t ? window.t('steam.refreshLive2DPreview') : '刷新Live2D预览'}" onclick="refreshLive2DPreview()"><svg class="nk-icon nk-icon--sm" data-nk-icon="refresh" aria-hidden="true"></svg></button>
         </div>`;
+    if (window.NekoIcons) window.NekoIcons.hydrate(previewContainer);
     live2dSection.appendChild(previewContainer);
 
     // 动作/表情控件
@@ -242,11 +200,6 @@ function buildSteamTabContent(name, rawData, card, container) {
     const tagsArea = document.createElement('div');
     tagsArea.className = 'character-card-tags-area';
 
-    const tagsLogo = document.createElement('img');
-    tagsLogo.src = '/static/icons/logo_show.png';
-    tagsLogo.className = 'card-info-logo';
-    tagsLogo.alt = '';
-    tagsArea.appendChild(tagsLogo);
 
     // 标签标题栏
     const tagsHeaderRow = document.createElement('div');
@@ -354,7 +307,7 @@ function buildSteamTabContent(name, rawData, card, container) {
         const cardForExpand = {
             id: card.id || card.name || name,
             name: name,
-            originalName: card.originalName || name,
+            originalName: card.originalName,
             rawData: rawData,
             tags: card.tags || [],
             description: card.description || ''

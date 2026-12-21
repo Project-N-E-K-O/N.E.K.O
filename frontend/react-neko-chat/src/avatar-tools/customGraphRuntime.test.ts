@@ -3,7 +3,7 @@ import { CUSTOM_GRAPH_MIN_STEP_MS, createCustomGraphRuntime } from './customGrap
 import {
   buildLocalAvatarToolImageInteractions,
   createAvatarToolInteractionPresetState,
-} from './avatarToolInteractionEditorModel';
+} from './editor/avatarToolInteractionEditorModel';
 
 function profile(): CustomGraphProfile {
   return {

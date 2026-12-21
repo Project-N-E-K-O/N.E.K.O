@@ -41,6 +41,7 @@ from memory.cursors import CURSOR_REBUTTAL_CHECKED_UNTIL
 from memory.event_log import EVIDENCE_SOURCE_MIGRATION_SEED
 from memory.message_sources import is_theater_memory_message
 from memory.temporal import cooldown_elapsed
+from utils.asyncio_retirement import await_retirement
 
 from . import gates, outbox_infra, review, runtime
 from .locale_state import (
@@ -1201,41 +1202,123 @@ default_loop_scheduler.register(
 
 # In-process throttling for time-based scoped-subject archival (day-level criteria need no persistence:
 # an extra first sweep after restart is idempotent).
-_subject_archive_last_run: dict[str, datetime] = {}
+_ArchiveProbe = tuple[tuple[object | None, int | None], str | None, datetime]
+_subject_archive_last_run: dict[str, _ArchiveProbe] = {}
 
 # Star Map 周级主题缓存刷新的进程内日粒度节流（真正的 7 天 + corpus_hash 门控
 # 持久化在 star_map_clusters_cache.json 内，进程内节流只为避免每小时重扫磁盘）。
-_star_map_label_last_probe: dict[str, datetime] = {}
+_star_map_label_last_probe: dict[str, _ArchiveProbe] = {}
 _STAR_MAP_LABEL_PROBE_MIN_INTERVAL_SECONDS = 86400
 
 
-async def _amaybe_refresh_star_map_labels(name: str, now: datetime) -> None:
+class _ArchivePass:
+    """Bind one scan to the publication that supplied its candidate IDs."""
+
+    def __init__(self, name: str):
+        from . import routes
+
+        self.name = name
+        self.identity = routes.published_character_identity(name)
+        root = getattr(runtime._config_manager, "memory_dir", None)
+        self.directory = os.path.join(root, name) if root else None
+        self.generation: str | None = None
+
+    @classmethod
+    async def capture(cls, name: str):
+        sweep = cls(name)
+        sweep.generation = await asyncio.to_thread(sweep._view_generation)
+        return sweep
+
+    def _view_generation(self) -> str | None:
+        from memory.long_term_sync import _view_generation, require_consistent_views
+
+        if self.directory is None:
+            return None
+        require_consistent_views(self.directory)
+        return _view_generation(self.directory)
+
+    async def same_view(self) -> bool:
+        """A snapshot can reuse both the character and entry IDs while a lock is queued."""
+        if not self.current():
+            return False
+        generation = await asyncio.to_thread(self._view_generation)
+        return self.current() and generation == self.generation
+
+    def current(self) -> bool:
+        from . import routes
+
+        return (
+            review.is_character_periodic_write_admitted(self.name)
+            and routes.published_character_identity(self.name) == self.identity
+        )
+
+    def reserve(self, probes: dict[str, _ArchiveProbe], now: datetime, seconds: float) -> bool:
+        """Throttle by publication so a replacement never inherits a stale probe."""
+        if not self.current():
+            return False
+        last = probes.get(self.name)
+        if last is not None and last[:2] == (self.identity, self.generation):
+            if (now - last[2]).total_seconds() < seconds:
+                return False
+        probes[self.name] = self.identity, self.generation, now
+        return True
+
+    async def commit_candidate(self, operation, *args, **kwargs):
+        # The store rechecks after acquiring its own snapshot-compatible lock.
+        return await self.commit(operation, *args, view_current=self.same_view, **kwargs)
+
+    async def commit_labels(self, write):
+        async def under_view_lock():
+            # Both local restore and remote apply take the reflection lock.
+            # The label model has already completed by the time we get here.
+            async with runtime.reflection_engine._get_alock(self.name):
+                if not await self.same_view():
+                    return None
+                return await write()
+
+        return await self.commit(under_view_lock)
+
+    async def commit(self, operation, *args, **kwargs):
+        """Run one store operation, returning None if its snapshot has retired."""
+        if not self.current():
+            return None
+        with runtime.lifecycle_gate.periodic_write(self.name) as admitted:
+            if not admitted:
+                return None
+            # One operation includes shard selection, event/view commit AND
+            # shard append. A cancelled to_thread waiter alone cannot drain it.
+            return await await_retirement(operation(*args, **kwargs))
+
+
+async def _amaybe_refresh_star_map_labels(
+    name: str, now: datetime, *, sweep: _ArchivePass | None = None,
+) -> None:
     """Weekly low-cost Star Map theme label cache refresh piggybacked on ArchiveSweep.
 
     Runs only while ``powerful_memory_enabled`` is on: with it off this makes no
     model call at all. Otherwise skips at zero LLM cost when fewer than
     ``STAR_MAP_MIN_EMBEDDED_ENTRIES`` entries have vectors, when the corpus hash
-    has not changed, when cached labels are newer than 7 days, or when the last
-    automatic attempt failed less than 7 days ago.
+    has not changed and no cached name was dropped, when cached labels are newer than 7 days, when the last
+    automatic attempt failed less than 7 days ago, or when every cluster still
+    has its cached name. Only clusters without one are sent to the model.
     """
+    sweep = sweep or await _ArchivePass.capture(name)
     if not await gates._ais_powerful_memory_enabled():
         return
-    last = _star_map_label_last_probe.get(name)
-    if (
-        last is not None
-        and (now - last).total_seconds() < _STAR_MAP_LABEL_PROBE_MIN_INTERVAL_SECONDS
-    ):
+    if not sweep.reserve(_star_map_label_last_probe, now, _STAR_MAP_LABEL_PROBE_MIN_INTERVAL_SECONDS):
         return
-    _star_map_label_last_probe[name] = now
     try:
         from memory.analytics import alabel_star_map_clusters
 
         async def _op(character_name: str):
+            if not sweep.current():
+                return None
             return await alabel_star_map_clusters(
                 character_name,
                 config_manager=runtime._config_manager,
                 force=False,
                 now=now,
+                commit=sweep.commit_labels,
             )
 
         res = await run_with_character_prompt_locale(name, _op, name)
@@ -1248,7 +1331,9 @@ async def _amaybe_refresh_star_map_labels(name: str, now: datetime) -> None:
         logger.debug(f"[StarMapCache] {name}: 周级主题刷新跳过/失败 (非致命): {e}")
 
 
-async def _amaybe_sweep_subject_archive(name: str, now: datetime) -> None:
+async def _amaybe_sweep_subject_archive(
+    name: str, now: datetime, *, sweep: _ArchivePass | None = None,
+) -> None:
     """Scoped subject time-driven archival stage inside the archive sweep.
 
     Dual of the score-driven sweep body: legacy entries leave via
@@ -1265,12 +1350,9 @@ async def _amaybe_sweep_subject_archive(name: str, now: datetime) -> None:
     )
     if not SCOPED_SUBJECT_ARCHIVE_ENABLED:
         return
-    min_interval = SCOPED_SUBJECT_ARCHIVE_MIN_INTERVAL_SECONDS
-    last = _subject_archive_last_run.get(name)
-    if last is not None and (now - last).total_seconds() < min_interval:
+    sweep = sweep or await _ArchivePass.capture(name)
+    if not sweep.reserve(_subject_archive_last_run, now, SCOPED_SUBJECT_ARCHIVE_MIN_INTERVAL_SECONDS):
         return
-    # Reserve the window before running: persistent failures retry at the throttle interval, not hourly.
-    _subject_archive_last_run[name] = now
     from memory.subject_archive import asweep_scoped_subject_archive
     try:
         await asweep_scoped_subject_archive(
@@ -1279,6 +1361,8 @@ async def _amaybe_sweep_subject_archive(name: str, now: datetime) -> None:
             persona_manager=runtime.persona_manager,
             reflection_engine=runtime.reflection_engine,
             now=now,
+            commit=sweep.commit,
+            commit_candidate=sweep.commit_candidate,
         )
     except Exception as e:
         logger.warning(f"[SubjectArchive] {name}: sweep 失败: {e}")
@@ -1303,11 +1387,16 @@ async def _run_archive_sweep_round(*, subject_sweep_fn=None) -> None:
 
     async def _sweep_one(name: str):
         """Scan one character's legacy-private reflections + persona entries."""
-        if not review.is_character_periodic_write_admitted(name):
-            return
         try:
+            if not review.is_character_periodic_write_admitted(name):
+                return
+            sweep = await _ArchivePass.capture(name)
+            if not await review.ais_character_periodic_write_admitted(name) or not sweep.current():
+                return
             # ── reflections ──
             refls = await runtime.reflection_engine._aload_reflections_full(name)
+            if not await sweep.same_view():
+                return
             for r in refls:
                 if not isinstance(r, dict):
                     continue
@@ -1326,8 +1415,8 @@ async def _run_archive_sweep_round(*, subject_sweep_fn=None) -> None:
                 new_count: int | None = None
                 if will_increment:
                     try:
-                        new_count = await runtime.reflection_engine.aincrement_sub_zero(
-                            name, rid, now,
+                        new_count = await sweep.commit_candidate(
+                            runtime.reflection_engine.aincrement_sub_zero, name, rid, now,
                         )
                     except Exception as e:
                         logger.warning(
@@ -1337,14 +1426,17 @@ async def _run_archive_sweep_round(*, subject_sweep_fn=None) -> None:
                 effective_sz = new_count if new_count is not None else pre_sz
                 if effective_sz >= EVIDENCE_ARCHIVE_DAYS:
                     try:
-                        await runtime.reflection_engine.aarchive_reflection(name, rid)
+                        await sweep.commit_candidate(runtime.reflection_engine.aarchive_reflection, name, rid)
                     except Exception as e:
                         logger.warning(
                             f"[ArchiveSweep] {name}: reflection {rid} 归档失败: {e}"
                         )
 
             # ── persona entries ──
-            persona = await runtime.persona_manager.aensure_persona(name)
+            # Even an ensure may initialize or synchronize the card on disk.
+            persona = await sweep.commit(runtime.persona_manager.aensure_persona, name)
+            if persona is None or not await sweep.same_view():
+                return
             # Snapshot (entity_key, entry_id, pre_sz) tuples; mutations
             # go through aincrement / aarchive which re-load.
             snapshots: list[tuple[str, str, int, bool]] = []
@@ -1374,8 +1466,8 @@ async def _run_archive_sweep_round(*, subject_sweep_fn=None) -> None:
                 new_count = None
                 if will_inc:
                     try:
-                        new_count = await runtime.persona_manager.aincrement_sub_zero(
-                            name, entity_key, eid, now,
+                        new_count = await sweep.commit_candidate(
+                            runtime.persona_manager.aincrement_sub_zero, name, entity_key, eid, now,
                         )
                     except Exception as e:
                         logger.warning(
@@ -1385,7 +1477,8 @@ async def _run_archive_sweep_round(*, subject_sweep_fn=None) -> None:
                 effective_sz = new_count if new_count is not None else pre_sz
                 if effective_sz >= EVIDENCE_ARCHIVE_DAYS:
                     try:
-                        await runtime.persona_manager.aarchive_persona_entry(
+                        await sweep.commit_candidate(
+                            runtime.persona_manager.aarchive_persona_entry,
                             name, entity_key, eid, skip_pinned=True,
                         )
                     except Exception as e:
@@ -1394,19 +1487,22 @@ async def _run_archive_sweep_round(*, subject_sweep_fn=None) -> None:
                         )
 
             # -- Scoped subjects (time-driven, group-memory series 5/7). --
-            await sweep_subject(name, now)
+            if not sweep.current():
+                return
+            await sweep_subject(name, now, sweep=sweep)
 
             # -- Aged unabsorbed weak clues (importance < 5, >30 days old). --
             if runtime.fact_store is not None:
                 try:
-                    await runtime.fact_store.aarchive_stale_weak_facts(name)
+                    await sweep.commit_candidate(runtime.fact_store.aarchive_stale_weak_facts, name)
                 except Exception as e:
                     logger.debug(
                         f"[ArchiveSweep] {name}: 超龄弱线索归档失败: {e}"
                     )
 
             # ── Star Map 周级主题缓存刷新（7 天 + corpus_hash 门控，零成本跳过） ──
-            await _amaybe_refresh_star_map_labels(name, now)
+            if await sweep.same_view():
+                await _amaybe_refresh_star_map_labels(name, now, sweep=sweep)
         except Exception as e:
             logger.debug(f"[ArchiveSweep] {name}: 扫描失败，跳过: {e}")
 
@@ -1426,7 +1522,9 @@ async def _periodic_archive_sweep_loop():
     """
     async def _tick() -> None:
         await _run_archive_sweep_round(
-            subject_sweep_fn=lambda name, now: _amaybe_sweep_subject_archive(name, now),
+            subject_sweep_fn=lambda name, now, sweep: _amaybe_sweep_subject_archive(
+                name, now, sweep=sweep,
+            ),
         )
 
     await default_loop_scheduler.run_loop(
@@ -1521,10 +1619,10 @@ def _log_event_log_compaction(name: str, result) -> None:
 async def _acompact_event_log_one(raw_name: str) -> None:
     """Compact one character's journal under its lifecycle lease.
 
-    The lease only excludes rename / delete callers that take a publication
-    hold; cloud downloads and workshop unsubscribe do not, which is why
-    compact_applied_history itself never creates a directory and runs its
-    final write inside the cloud save write transaction.
+    Rename, delete and Workshop removal drain this lease before changing
+    the character directory. Cloud downloads use a separate write fence.
+    Compaction never creates a directory and its final write runs inside
+    the cloud save write transaction.
     """
     try:
         name = validate_lanlan_name(raw_name)

@@ -35,13 +35,16 @@ Kept in memory, per character: a restart forgets it all.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from config.prompts.prompts_nekopower_enable import NEKOPOWER_NAME
 from config.prompts.prompts_sys import _loc
+from config.ws_events import WsEventType
+from main_logic.role_runtime import actions
 
 _ENABLE_CARD_TITLE_KEY = "agent.ask.enableNekoPowerTitle"
 _ENABLE_CARD_QUESTION_KEY = "agent.ask.enableNekoPowerQuestion"
@@ -60,6 +63,7 @@ ACCEPTED = "accepted"
 DECLINED = "declined"
 WORDS = "words"
 STALE = "stale"
+EXPIRED = "expired"
 
 # What asking comes to.
 ASKED = "asked"
@@ -69,11 +73,43 @@ COOLING_DOWN = "cooling_down"
 
 @dataclass
 class _Card:
+    lanlan_name: str
+    revision: int
     question_id: str
     title: str
     title_key: str
     question: Dict[str, Any]
     at: float
+    manager: object | None
+    ticket: actions.Ticket | None
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+    expiry: str | None = None
+
+    def frame(self) -> Dict[str, Any]:
+        return WsEventType.NEKOPOWER_QUESTION.frame(
+            task_id=task_id_for(self.lanlan_name),
+            title=self.title,
+            title_key=self.title_key,
+            route=None,
+            lanlan_name=self.lanlan_name,
+            question=dict(self.question),
+            question_id=self.question_id,
+        )
+
+    async def wait_for_expiry(self) -> bool:
+        """The original timer also owns dismissal when a lookup notices expiry first."""
+        try:
+            async with asyncio.timeout(self.at + CARD_SECONDS - time.time()):
+                await self.done.wait()
+        except TimeoutError:
+            state = _state(self.lanlan_name)
+            if state.card is self:
+                state.remove(expiry=EXPIRED)
+        return self.expiry is not None
+
+    def can_report_expiry(self) -> bool:
+        return (self.expiry == EXPIRED and self.ticket is not None and self.ticket.current()
+                and self.revision == revision(self.lanlan_name))
 
 
 @dataclass
@@ -81,6 +117,14 @@ class _State:
     refusals: int = 0
     cooldown_until: float = 0.0
     card: Optional[_Card] = None
+    revision: int = 0
+
+    def remove(self, *, expiry: str | None = None) -> None:
+        """Detach once. A click or panel switch closes its own display without the timer."""
+        card, self.card = self.card, None
+        if card is not None:
+            card.expiry = expiry
+            card.done.set()
 
 
 _states: Dict[str, _State] = {}
@@ -122,23 +166,65 @@ def cooldown_minutes_left(lanlan_name: str, *, now: Optional[float] = None) -> i
     return max(1, int(-(-left // 60)))
 
 
+def _waiting(lanlan_name: str, *, now: Optional[float] = None) -> _Card | None:
+    state = _state(lanlan_name)
+    card = state.card
+    if card and card.ticket and not card.ticket.current():
+        state.remove(expiry=STALE)
+    elif card and _now(now) >= card.at + CARD_SECONDS:
+        state.remove(expiry=EXPIRED)
+    return state.card
+
+
+def revision(lanlan_name: str) -> int:
+    return _state(lanlan_name).revision
+
+
+def supersede(lanlan_name: str | None = None) -> list[tuple[str, str]]:
+    """Invalidate even a yes whose card is already closing on the page.
+
+    The agent process has one master switch. Local flag sync affects only its
+    own manager. Neither counts as a refusal or resets a character's cooldown.
+    """
+    closed = []
+    for name, state in _states.items():
+        if lanlan_name is None or name == lanlan_name:
+            state.revision += 1
+            if state.card:
+                closed.append((name, state.card.question_id))
+                state.remove()
+    return closed
+
+
 def waiting_card(lanlan_name: str) -> Optional[str]:
     """The question id of the card that waits for the user, if one does."""
-    card = _state(lanlan_name).card
+    card = _waiting(lanlan_name)
     return card.question_id if card else None
 
 
-def ask(lanlan_name: str, *, lang: str, name: str, now: Optional[float] = None) -> Tuple[str, Optional[str]]:
-    """Put up a card unless the rules say no: ``(ASKED, question_id)``, ``(WAITING, None)`` or ``(COOLING_DOWN, None)``."""
+def ask(
+    lanlan_name: str, *, lang: str, name: str, now: Optional[float] = None, manager=None,
+) -> Tuple[str, Optional[str]]:
+    """Offer at most one card to the current session, without enabling anything."""
     if cooling_down(lanlan_name, now=now):
         return COOLING_DOWN, None
     state = _state(lanlan_name)
-    if state.card is not None:
+    card = _waiting(lanlan_name, now=now)
+    if card and (card.manager is None or card.manager is manager):
         return WAITING, None
+    ticket = actions.capture(manager, "enable_nekopower", scope="session") if manager is not None else None
+    if ticket and not ticket.allowed():
+        return STALE, None
+    if card is not None:
+        # A replacement manager must also retire the old manager's display.
+        state.remove(expiry=STALE)
+    state.revision += 1
     del lang
     question_id = "enable-" + uuid.uuid4().hex[:12]
     safe_name = name or ""
     state.card = _Card(
+        lanlan_name=lanlan_name,
+        revision=state.revision,
         question_id=question_id,
         title=_ENABLE_CARD_TITLE_FALLBACK,
         title_key=_ENABLE_CARD_TITLE_KEY,
@@ -151,6 +237,8 @@ def ask(lanlan_name: str, *, lang: str, name: str, now: Optional[float] = None) 
             "question_params": {"name": safe_name},
         },
         at=_now(now),
+        manager=manager,
+        ticket=ticket,
     )
     return ASKED, question_id
 
@@ -162,13 +250,15 @@ def answer(
     choice: str = "",
     text: str = "",
     now: Optional[float] = None,
+    manager=None,
 ) -> str:
     """Take the user's answer to the card ``question_id``: ACCEPTED, DECLINED, WORDS or STALE.
 
     The id must be the card's own: an answer that names no card answers none.
     """
     state = _state(lanlan_name)
-    if state.card is None or question_id != state.card.question_id:
+    card = _waiting(lanlan_name, now=now)
+    if not card or question_id != card.question_id or (card.manager is not None and card.manager is not manager):
         return STALE
     if choice == "yes":
         outcome = ACCEPTED
@@ -183,55 +273,57 @@ def answer(
         outcome = WORDS
     else:
         return STALE
-    state.card = None
+    state.remove()
     return outcome
 
 
+def confirmation(lanlan_name: str, question_id: str) -> _Card | None:
+    """Capture the original card before yielding to the page."""
+    card = _waiting(lanlan_name)
+    return card if card and card.question_id == question_id else None
+
+
+def confirmation_ticket(lanlan_name: str, question_id: str) -> actions.Ticket | None:
+    """Hold the original ticket across the await that removes a clicked card."""
+    card = confirmation(lanlan_name, question_id)
+    return card.ticket if card else None
+
+
 def withdraw(lanlan_name: str, question_id: Optional[str] = None) -> Optional[str]:
-    """Take the card down (it expired, or NekoPower came on otherwise); its question id, if one was up."""
+    """Take the card down after a send failure or switch change, returning its question id."""
     state = _state(lanlan_name)
     card = state.card
     if card is None or (question_id and question_id != card.question_id):
         return None
-    state.card = None
+    state.remove()
     return card.question_id
 
 
 def card_frame(lanlan_name: str) -> Optional[Dict[str, Any]]:
     """The ``nekopower_question`` frame that shows the waiting card on the page."""
-    card = _state(lanlan_name).card
+    card = _waiting(lanlan_name)
     if card is None:
         return None
-    return {
-        "type": "nekopower_question",
-        "task_id": task_id_for(lanlan_name),
-        "title": card.title,
-        "title_key": card.title_key,
-        "route": None,
-        "lanlan_name": lanlan_name,
-        "question": dict(card.question),
-        "question_id": card.question_id,
-    }
+    return card.frame()
 
 
 def closed_frame(lanlan_name: str, question_id: str) -> Dict[str, Any]:
     """The frame that takes a card down on the page."""
-    return {
-        "type": "nekopower_question",
-        "task_id": task_id_for(lanlan_name),
-        "title": "",
-        "route": None,
-        "lanlan_name": lanlan_name,
-        "question": None,
-        "question_id": question_id,
-    }
+    return WsEventType.NEKOPOWER_QUESTION.frame(
+        task_id=task_id_for(lanlan_name),
+        title="",
+        route=None,
+        lanlan_name=lanlan_name,
+        question=None,
+        question_id=question_id,
+    )
 
 
 def waiting_rows() -> List[Dict[str, Any]]:
     """The cards that wait, as ``/api/agent/questions`` lists questions."""
     rows = []
     for lanlan_name, state in _states.items():
-        if state.card is None:
+        if _waiting(lanlan_name) is None:
             continue
         rows.append({
             "task_id": task_id_for(lanlan_name),
