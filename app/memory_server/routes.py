@@ -41,12 +41,14 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from config.prompts.prompts_sys import _loc
 from config.prompts.prompts_memory import (
+    CROSS_DEVICE_CONTINUITY_NOTE,
     INNER_THOUGHTS_HEADER,
     CHAT_GAP_NOTICE, CHAT_GAP_LONG_HINT, CHAT_GAP_CURRENT_TIME,
     CHAT_HOLIDAY_CONTEXT,
     LEGACY_SETTINGS_EMPTY,
     LEGACY_SETTINGS_HEADER,
     LEGACY_SETTINGS_SECTION_HEADER,
+    MEMORY_EVIDENCE_RULE,
     MEMORY_RECALL_HEADER,
     MEMORY_RESULTS_HEADER,
     MEMORY_UNAVAILABLE_NOTICE,
@@ -54,6 +56,10 @@ from config.prompts.prompts_memory import (
     RECENT_HISTORY_INTRO, NO_RECENT_HISTORY,
     get_theater_memory_context,
     _normalize_memory_prompt_lang,
+)
+from memory.recent_sync import (
+    effective_last_conversation_time,
+    format_recent_message_time_prefix,
 )
 from utils.frontend_utils import get_timestamp
 from utils.recent_file import RecentFileLockTimeout, RecentLockDirectoryError
@@ -3318,6 +3324,15 @@ async def _new_dialog(
                 + "\n"
             )
 
+        # ── [Static prefix tail] Memory evidence & cross-device continuity rules ──
+        # Placed before INNER_THOUGHTS_HEADER so find_static_prefix_end keeps them in
+        # the cacheable static prefix across turns and locale-aware prompt rebuilds.
+        result += "\n" + _loc(MEMORY_EVIDENCE_RULE, _lang)
+        result += _loc(CROSS_DEVICE_CONTINUITY_NOTE, _lang).format(
+            name=lanlan_name,
+            master=master_name,
+        )
+
         # ── [Dynamic section] Inner thoughts (changes each time) ──
         result += _loc(INNER_THOUGHTS_HEADER, _lang).format(name=lanlan_name)
         result += _loc(INNER_THOUGHTS_DYNAMIC, _lang).format(
@@ -3362,12 +3377,19 @@ async def _new_dialog(
                 # action while applying the usual filtering to its contents.
                 texts = [t[1:-1] if t.startswith("[") and t.endswith("]") else t for t in texts]
             cleaned_content = "\n".join(brackets_pattern.sub('', text).strip() for text in texts)
-            result += f"{name_mapping[i.type]} | {cleaned_content}\n"
+            time_prefix = format_recent_message_time_prefix(i)
+            if time_prefix and cleaned_content:
+                result += f"{name_mapping[i.type]} | {time_prefix} {cleaned_content}\n"
+            else:
+                result += f"{name_mapping[i.type]} | {cleaned_content}\n"
 
         # ── Time since last chat hint (last, immediately before CONTEXT_SUMMARY_READY) ──
         try:
             from datetime import datetime as _dt
-            last_time = await runtime.time_manager.aget_last_conversation_time(lanlan_name)
+            last_time = await _effective_last_conversation_time(
+                lanlan_name,
+                recent_history=recent_history,
+            )
             if last_time:
                 gap = _dt.now() - last_time
                 gap_seconds = gap.total_seconds()
@@ -3404,6 +3426,19 @@ async def _new_dialog(
         return PlainTextResponse(result)
 
 
+async def _effective_last_conversation_time(lanlan_name: str, *, recent_history=None) -> datetime | None:
+    """Compute max(time_indexed.last_conversation_time, synced recent_memory_time)."""
+    ti_time = await runtime.time_manager.aget_last_conversation_time(lanlan_name)
+    if recent_history is None:
+        recent_mgr = getattr(runtime, "recent_history_manager", None)
+        if recent_mgr is not None and hasattr(recent_mgr, "aget_recent_history"):
+            try:
+                recent_history = await recent_mgr.aget_recent_history(lanlan_name)
+            except Exception:
+                recent_history = ()
+    return effective_last_conversation_time(ti_time, recent_history)
+
+
 @app.get("/last_conversation_gap/{lanlan_name}")
 @character_write_policy(
     CharacterWriteMode.EXEMPT,
@@ -3413,7 +3448,7 @@ async def last_conversation_gap(lanlan_name: str):
     """Return the seconds elapsed since the last conversation, for the main server to decide whether to trigger proactive chat."""
     lanlan_name = validate_lanlan_name(lanlan_name)
     try:
-        last_time = await runtime.time_manager.aget_last_conversation_time(lanlan_name)
+        last_time = await _effective_last_conversation_time(lanlan_name)
         if last_time is None:
             return {"gap_seconds": -1}
         gap = (datetime.now() - last_time).total_seconds()

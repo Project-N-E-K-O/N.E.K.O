@@ -1,6 +1,7 @@
 """Text projection of the existing recent-memory file; archives are never opened."""
 
 from copy import deepcopy
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -20,6 +21,84 @@ from utils.recent_file import (
 
 ID_KEY = "recent_memory_id"
 TIME_KEY = "recent_memory_time"
+_MIN_VALID_EPOCH_MS = 946_684_800_000  # 2000-01-01T00:00:00Z
+_MAX_VALID_EPOCH_MS = 9_007_199_254_740_991
+
+
+def parse_recent_memory_time(value) -> datetime | None:
+    """Parse a synced/recent epoch-millisecond timestamp into a local naive datetime."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped.isascii() or not stripped.isdecimal() or len(stripped) > 16:
+            return None
+        millis = int(stripped)
+    elif isinstance(value, (int, float)):
+        if isinstance(value, float) and not value.is_integer():
+            return None
+        millis = int(value)
+    else:
+        return None
+    if not (_MIN_VALID_EPOCH_MS <= millis <= _MAX_VALID_EPOCH_MS):
+        return None
+    try:
+        return datetime.fromtimestamp(millis / 1000.0)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _message_recent_time(message) -> datetime | None:
+    if isinstance(message, dict):
+        role = message.get("type", message.get("role"))
+        if role in ("system", "memo"):
+            return None
+        if is_theater_memory_message(message):
+            return None
+        meta = message_metadata(message)
+        raw = meta.get(TIME_KEY)
+        if raw is None:
+            proof = meta.get("chat_original_source")
+            raw = proof.get("originalTime") if isinstance(proof, dict) else message.get("originalTime")
+        return parse_recent_memory_time(raw)
+    msg_type = getattr(message, "type", None)
+    if msg_type in ("system", "memo"):
+        return None
+    if is_theater_memory_message(message):
+        return None
+    meta = message_metadata(message)
+    raw = meta.get(TIME_KEY)
+    if raw is None:
+        proof = meta.get("chat_original_source")
+        if isinstance(proof, dict):
+            raw = proof.get("originalTime")
+    return parse_recent_memory_time(raw)
+
+
+def latest_recent_memory_time(messages) -> datetime | None:
+    """Return the latest valid conversation timestamp across recent/synced messages."""
+    latest: datetime | None = None
+    for message in messages or ():
+        ts = _message_recent_time(message)
+        if ts is not None and (latest is None or ts > latest):
+            latest = ts
+    return latest
+
+
+def effective_last_conversation_time(ti_last_time: datetime | None, recent_messages) -> datetime | None:
+    """Merge TimeIndexedMemory's last timestamp with synced recent_memory_time."""
+    recent_time = latest_recent_memory_time(recent_messages)
+    if ti_last_time is None:
+        return recent_time
+    if recent_time is None:
+        return ti_last_time
+    return max(ti_last_time, recent_time)
+
+
+def format_recent_message_time_prefix(message) -> str:
+    """Format a compact [YYYY-MM-DD HH:MM] prefix for timed recent/synced turns."""
+    ts = _message_recent_time(message)
+    return f"[{ts.strftime('%Y-%m-%d %H:%M')}]" if ts is not None else ""
 
 
 def _payload(path):
@@ -211,3 +290,13 @@ class RecentMemoryAdapter:
                 raise
             set_recent_pending_unlocked(resolved, pending.after_flush(projected))
             return True
+
+    def latest_synced_time(self, name) -> datetime | None:
+        """Read the latest valid recent_memory_time currently stored for a character."""
+        path = self.path(name)
+        try:
+            with recent_file_access(path, timeout=1) as resolved:
+                rows, _ = _payload(resolved)
+        except (OSError, ValueError, RecentFileDeletedError):
+            return None
+        return latest_recent_memory_time(rows)
