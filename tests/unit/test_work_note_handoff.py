@@ -165,6 +165,73 @@ async def test_stuck_reservation_requires_the_current_grant(windows):
     assert all("Compare drafts" not in card for card in cards(a))
 
 
+@pytest.mark.parametrize("returned", [False, True])
+async def test_superseded_bookmark_releases_only_its_own_request(windows, monkeypatch, returned):
+    """The new controller can start an avatar reply while the old card is translating."""
+    from collections import deque
+    from unittest.mock import AsyncMock
+
+    from tests.unit.test_avatar_interaction_payload_contract import _fist_payload
+    from tests.unit.test_offline_reply_ownership import _bind_like_lifecycle, _client, _text
+
+    owner, _, a, b, send, switch = windows
+    manager = owner.manager
+    del manager._send_turn_end_to_frontend
+    session = manager.session = _client()
+    _bind_like_lifecycle(manager, session)
+    manager._recent_avatar_interaction_ids = deque(maxlen=32)
+    manager._recent_avatar_interaction_id_set = set()
+    manager._avatar_interaction_gate_lock = asyncio.Lock()
+    manager._last_avatar_interaction_at = manager._last_avatar_interaction_speak_at = 0
+    manager.avatar_interaction_cooldown_ms = manager.avatar_interaction_speak_cooldown_ms = 0
+    manager._proactive_write_lock = asyncio.Lock()
+    manager._finalize_turn_after_emit = AsyncMock()
+    manager.send_avatar_interaction_ack = AsyncMock()
+    manager._note_ai_turn = lambda *args, **kwargs: None
+    manager._fire_task = asyncio.ensure_future
+    await send("/neko bookmark save Draft")
+    started, resume = asyncio.Event(), asyncio.Event()
+    chunks = []
+
+    async def delta(text, *args, **kwargs):
+        chunks.append(text)
+        manager._current_ai_turn_text += text
+
+    async def pause():
+        started.set()
+        await resume.wait()
+
+    session.on_text_delta = delta
+    session.script = [[_text("first"), pause, _text("second"), _text("", "stop")]]
+    original = asyncio.to_thread
+    reading = asyncio.Event()
+
+    async def translate(fn, *args, **kwargs):
+        if fn is work_note._reply and args[1] == "savedText":
+            reading.set()
+            await started.wait()
+        return await original(fn, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", translate)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        old_read = tasks.create_task(manager.stream_data({
+            "input_type": "text", "source": "react-chat-window",
+            "data": "/neko bookmark read", "request_id": "old",
+        }))
+        await reading.wait()
+        await switch()
+        if returned:
+            await switch()
+        reply = tasks.create_task(manager.handle_avatar_interaction(_fist_payload("poke")))
+        await old_read
+        resume.set()
+    assert "".join(chunks) == "firstsecond"
+    assert reply.result()["accepted"]
+    assert [f["data"] for f in a.frames() if f.get("request_id") == "old"] == ["turn abandoned"]
+    if not returned:
+        assert all(f.get("request_id") != "old" for f in b.frames())
+
+
 @pytest.mark.parametrize("outcome", ["pending", "stuck", "cancel-stuck", "timer"])
 async def test_bookmark_does_not_retain_a_departed_connection(outcome):
     manager = SimpleNamespace(websocket=_LiveSocket(), session=object())
