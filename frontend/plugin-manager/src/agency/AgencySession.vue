@@ -24,7 +24,7 @@
             </div>
             <!-- Kept while a question stands in its place: what was typed stays typed. -->
             <ComposerBox
-              v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="busy && stopping === commission"
+              v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="stopping.has(commission)"
               @send="(text, how) => store.say(session, text, how)" @stop="onStop" @typed="typedAt = Date.now()"
             />
           </div>
@@ -39,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, provide, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
@@ -171,11 +171,11 @@ async function back(id: number) {
 }
 
 // -- stop, and call back ---------------------------------------------------------------------------
-/** The commission that is being stopped: the next one does not wait for it. */
-const stopping = ref('')
+/** The commissions that are being stopped: none waits for another. */
+const stopping = shallowReactive(new Set<string>())
 async function stop(of: string = commission.value) {
-  if (!of || stopping.value === of) return
-  stopping.value = of
+  if (!of || stopping.has(of)) return
+  stopping.add(of)
   try {
     await stopCommission(of)
     if (!store.live) await store.loadSessions()
@@ -183,7 +183,7 @@ async function stop(of: string = commission.value) {
     // Behind what is said of the answer it came with.
     said.value = [said.value, describe(failure)].filter(Boolean).join(' ')
   } finally {
-    if (stopping.value === of) stopping.value = ''
+    stopping.delete(of)
   }
 }
 /** Pressed by itself. After an answer, what is said of that answer stays. */

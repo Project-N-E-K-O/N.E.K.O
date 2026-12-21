@@ -79,7 +79,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { iconArrowRight, iconChevDown, iconChevRight, iconEdit, iconWarning } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
@@ -105,10 +105,10 @@ const props = defineProps<{ row: SessionRow; ask: BoardAsk; commission: string; 
 const { t, n, has } = useWords()
 const { t: tt, te } = useI18n()
 
-/** The question an answer to which is on its way: the next one does not wait for it. */
-const going = ref<string | null>(null)
+/** The questions an answer to which is on its way: none waits for another. */
+const going = shallowReactive(new Set<string>())
 const mine = () => props.ask.id ?? ''
-const busy = computed(() => (going.value === mine() ? 'answer' : ''))
+const busy = computed(() => (going.has(mine()) ? 'answer' : ''))
 const error = ref('')
 const form = useAskForm({ ask: () => props.ask, busy: () => busy.value, place: () => props.commission, answer: (given) => void give(given), atOnce: false })
 const {
@@ -237,14 +237,14 @@ function everything(): GivenAnswer {
 async function give(given: GivenAnswer, andStop = false) {
   if (busy.value) return
   const id = mine()
-  going.value = id
+  going.add(id)
   error.value = ''
   try {
     await props.answer(given, andStop)
   } catch (failure) {
     error.value = describeAnswerError(failure, tt, te)
   } finally {
-    if (going.value === id) going.value = null
+    going.delete(id)
   }
 }
 

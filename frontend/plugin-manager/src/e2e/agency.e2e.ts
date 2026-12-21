@@ -593,6 +593,29 @@ test('to be stopped, the next thing in hand does not wait for the last one, whic
   await expect.poll(() => held).toEqual([commission.id, 'c-next'])
 })
 
+test('two being stopped at once, neither can be stopped twice', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const stops: string[] = []
+  await page.route('**/stop', (route) => { stops.push(new URL(route.request().url()).pathname.split('/').slice(-2)[0]!) })
+  let answer!: () => Promise<void>
+  await page.route('**/answer', (route) => { answer = () => route.fulfill({ json: { success: true } }) })
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  const first = row.commission.id
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect.poll(() => Boolean(answer)).toBe(true)
+  // The next thing is in hand, and is stopped, before the answer about the first is taken.
+  Object.assign(row, { state: 'working', ask: null, commission: { ...row.commission, id: 'c-next', status: 'working' }, rev: mock.state.cursor += 1 })
+  mock.push('sessions', { sessions: [row] })
+  await page.getByTestId('composer-stop').click()
+  await expect.poll(() => stops).toEqual(['c-next'])
+  await answer()
+  await expect.poll(() => stops).toEqual(['c-next', first])
+  await page.waitForTimeout(150)
+  await expect(page.getByTestId('composer-stop')).toBeDisabled()
+})
+
 test('refused and to be stopped, it is stopped also where only the reply to the refusal got lost', async ({ page }) => {
   mock.set('asking')
   await open(page)
