@@ -249,7 +249,7 @@ async def test_agent_router_merges_questions_and_routes_self_settings_answers(mo
     monkeypatch.setattr(agent_router, "_remote_backend_block", lambda: None)
 
     outcome, card = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -324,7 +324,7 @@ def test_agent_router_remote_501_exemption_only_for_self_settings_and_keeps_csrf
     monkeypatch.setattr(agent_router, "get_session_manager", lambda: {"Lan": mgr})
 
     _, card = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -454,7 +454,7 @@ async def test_e2e_tool_calling_real_preferences_real_ledger_broadcast_and_rest_
     mgr = _make_session_mixin(agent_enabled=False, lang="zh")
     profile = {}
     set_reserved(profile, "character_uid", "a" * 32)
-    mgr.lanlan_basic_config = {"Lan": profile}
+    mgr.character_basic_config = {"Lan": profile}
     mgr.session = object()
     mgr._register_builtin_tools()
     configure_host(
@@ -553,7 +553,7 @@ async def test_agent_router_is_any_agent_enabled_supports_role_state_field_view_
     assert agent_router._is_any_agent_enabled() is False
 
     _, card = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",

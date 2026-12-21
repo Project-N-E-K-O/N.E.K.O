@@ -14,13 +14,13 @@ from tests.unit.test_self_settings import isolated_env
 async def test_persistent_preset_and_temporary_role_pause_do_not_overwrite_each_other(isolated_env, monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     manager = isolated_env["mgr"]
-    manager.lanlan_basic_config = {"Lanlan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {"Lanlan": {"_reserved": {"character_uid": "a" * 32}}}
     owner = runtime.get_runtime(manager)
     prefs = isolated_env["prefs"]
 
     async def apply(preset):
         result = await service._apply_setting_mutation(
-            SETTING_SPECS["proactive.mode"], preset, lanlan_name="Lanlan", lang="zh",
+            SETTING_SPECS["proactive.mode"], preset, character_name="Lanlan", lang="zh",
             via="tool", session_manager=isolated_env["sm"], ledger=isolated_env["ledger"],
         )
         assert result["success"]

@@ -804,7 +804,7 @@ test('F0443: saveCatgirlFromPanel skips /l2d PUT when #preview-motion-select is 
     assert.deepEqual(l2dCalls[0].body, { live2d_idle_animation: 'motions/idle.motion3.json' });
 });
 
-test('F0353: removeScreenshotFromList immediately excludes item from count, sync, and send within 300ms window', async () => {
+function createScreenshotComposer(pathname = '/', mobile = false) {
     const { doc } = createMiniDom();
     const sentFrames = [];
     const syncedSnapshots = [];
@@ -845,10 +845,10 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
 
     const win = {
         document: doc,
-        location: { pathname: '/' },
+        location: { pathname },
         appState,
         appConst: {},
-        appUtils: { isMobile: () => false },
+        appUtils: { isMobile: () => mobile },
         t: null,
         setInterval: () => 1,
         clearInterval: () => {},
@@ -864,7 +864,8 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
             setOnComposerRemoveAttachment() {},
             setOnComposerImportImage() {},
             setOnComposerScreenshot() {},
-            setOnComposerSubmit() {},
+            setOnComposerSubmit(submit) { this.submit = submit; },
+            setOnAvatarInteraction() {},
         },
         navigator: {},
     };
@@ -894,6 +895,106 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
     const code = flatDomainScript('static/app/app-buttons.js');
     vm.runInContext(code, ctx);
     win.appButtons.init();
+    return { win, doc, sentFrames, syncedSnapshots, scheduledTimers };
+}
+
+for (const [pathname, mobile] of [['/', false], ['/chat', false], ['/', true]]) {
+    test(`composer flags only standalone image frames (${pathname}, mobile=${mobile})`, async () => {
+        const { win, sentFrames } = createScreenshotComposer(pathname, mobile);
+        const { appButtons, reactChatWindowHost } = win;
+        for (const text of ['   ', 'describe']) {
+            sentFrames.length = 0;
+            appButtons.addScreenshotToList('data:image/jpeg;base64,AAAA', null, { source: 'screenshot' });
+            appButtons.addScreenshotToList('data:image/jpeg;base64,BBBB', null, { source: 'user-image' });
+            const requestId = text.trim() ? 'paired' : 'standalone';
+            assert.equal(await reactChatWindowHost.submit({ text, requestId, submitMethod: 'enter' }), true);
+            const expected = [mobile ? 'camera' : 'screen', 'user_image'];
+            if (text.trim()) expected.push('text');
+            assert.deepEqual(sentFrames.map(frame => frame.input_type), expected);
+            for (const frame of sentFrames) {
+                assert.equal(frame.action, 'stream_data');
+                assert.equal(frame.request_id, requestId);
+                if (text.trim()) assert.equal('input_kind' in frame, false);
+                else assert.equal(frame.input_kind, 'image_only');
+            }
+            assert.equal(appButtons.getPendingComposerAttachments().length, 0);
+        }
+    });
+}
+
+for (const [pathname, withdraw] of [['/', false], ['/', true], ['/chat', false]]) {
+    test(`composer snapshots submitted images and keeps later attachments (${pathname}, withdraw=${withdraw})`, async () => {
+        const { win, doc, sentFrames, syncedSnapshots } = createScreenshotComposer(pathname);
+        const { appButtons, reactChatWindowHost } = win;
+        const first = 'data:image/jpeg;base64,AAAA';
+        const later = 'data:image/jpeg;base64,BBBB';
+        const position = { x: 12, y: 34 };
+        const submitted = appButtons.addScreenshotToList(first, position, { source: 'screenshot' });
+        const optimistic = [];
+        let resume;
+        const gate = new Promise(resolve => { resume = resolve; });
+        win.appChat = {
+            appendReactUserMessage(payload) { optimistic.push(payload); return payload; },
+            ensureUserDisplayName: () => gate,
+        };
+        // Electron skips the name lookup, but its composer can change during image processing.
+        const react = pathname === '/chat';
+        if (react) win.appButtons.normalizeImageDataUrlForPendingList = async url => { await gate; return url; };
+        const sending = react
+            ? reactChatWindowHost.submit({ text: 'describe', requestId: 'pair' })
+            : appButtons.sendTextPayload('describe', {
+                source: 'legacy-text-button', requestId: 'pair', forceReactOptimisticMessage: true,
+            });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(optimistic.length, react ? 0 : 1);
+        assert.deepEqual(sentFrames, []);
+        if (withdraw) appButtons.removeScreenshotFromList(submitted);
+        const added = appButtons.addScreenshotToList(later, null, { source: 'user-image' });
+        resume();
+        assert.equal(await sending, true);
+        assert.deepEqual(Array.from(optimistic[0].imageUrls), [first]);
+        const expected = [['text', 'describe', 'pair']];
+        if (!withdraw) expected.unshift(['screen', first, 'pair']);
+        assert.deepEqual(sentFrames.map(f => [f.input_type, f.data, f.request_id]), expected);
+        if (!withdraw) assert.deepEqual(sentFrames[0].avatar_position, position);
+        assert.deepEqual(Array.from(syncedSnapshots.at(-1), image => image.id), [added.dataset.attachmentId]);
+        assert.equal(doc.getElementById('screenshot-count').textContent, '1');
+        assert.equal(doc.getElementById('screenshot-thumbnail-container').classList.contains('show'), true);
+    });
+}
+
+test('extra images keep their request and only a standalone send is image-only', async () => {
+    const { win, sentFrames } = createScreenshotComposer();
+    const dataUrl = 'data:image/jpeg;base64,AAAA';
+    assert.equal(await win.appButtons.sendTextPayload('', {
+        requestId: 'standalone', extraImageDataUrls: [dataUrl],
+    }), true);
+    assert.deepEqual(sentFrames.map(f => [f.input_type, f.request_id, f.input_kind]), [
+        ['avatar_drop_image', 'standalone', 'image_only'],
+    ]);
+
+    sentFrames.length = 0;
+    assert.equal(await win.appButtons.sendTextPayload('', {
+        requestId: 'paired', extraImageDataUrls: [dataUrl], stickerItems: [{ id: 'wave' }],
+    }), true);
+    assert.deepEqual(sentFrames.map(f => [f.input_type, f.input_kind]), [
+        ['avatar_drop_image', undefined], ['text', 'sticker'],
+    ]);
+
+    // Avatar drops supply a prompt even when the user dropped only an image.
+    sentFrames.length = 0;
+    assert.equal(await win.appButtons.sendAvatarDropPayload({
+        items: [{ type: 'image', name: 'photo.jpg', dataUrl, size: 3 }],
+    }), true);
+    assert.deepEqual(sentFrames.map(f => f.input_type), ['avatar_drop_image', 'text']);
+    assert.ok(sentFrames[1].data.trim());
+    assert.ok(sentFrames[0].request_id);
+    assert.equal(sentFrames[0].request_id, sentFrames[1].request_id);
+    assert.equal('input_kind' in sentFrames[0], false);
+});
+
+test('F0353: removeScreenshotFromList immediately excludes item from count, sync, and send within 300ms window', async () => {
+    const { win, doc, sentFrames, syncedSnapshots, scheduledTimers } = createScreenshotComposer();
 
     const itemA = win.appButtons.addScreenshotToList('data:image/jpeg;base64,AAAA', null, { source: 'screenshot' });
     const itemB = win.appButtons.addScreenshotToList('data:image/jpeg;base64,BBBB', null, { source: 'screenshot' });
@@ -1060,11 +1161,11 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
     });
     vm.runInContext(flatDomainScript('static/app/app-chat-text-utils.js'), ctx);
     vm.runInContext(flatDomainScript('static/app/app-chat-adapter.js'), ctx);
-    win.currentGeminiMessage = { id: 'g1' };
-    win._geminiTurnFullText = 'partial reply';
-    win._geminiTurnEndSealed = true;
-    win.currentTurnGeminiBubbles = ['b1'];
-    win.currentTurnGeminiAttachments = ['att1'];
+    win.currentAssistantMessage = { id: 'g1' };
+    win._assistantTurnFullText = 'partial reply';
+    win._assistantTurnEndSealed = true;
+    win.currentTurnAssistantBubbles = ['b1'];
+    win.currentTurnAssistantAttachments = ['att1'];
     const code = flatDomainScript('static/app/app-character.js');
     vm.runInContext(code, ctx);
 
@@ -1074,8 +1175,8 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
     assert.equal(doc.title, 'CatA Terminal - Project N.E.K.O.');
     assert.deepEqual(reactMessages.map(m => m.id), ['m1', 'm2']);
-    assert.equal(win._geminiTurnFullText, 'partial reply');
-    assert.deepEqual(win.currentTurnGeminiBubbles, ['b1']);
+    assert.equal(win._assistantTurnFullText, 'partial reply');
+    assert.deepEqual(win.currentTurnAssistantBubbles, ['b1']);
 
     // Case 2: 45s watchdog timeout BEFORE connectWebSocket -> rolls back to CatA
     shouldFailAudioClear = false;
@@ -1328,7 +1429,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
                 role: 'assistant',
                 blocks: [{ type: 'text', text: 'post-clear greeting' }],
             });
-            win._geminiTurnFullText = 'post-clear live turn';
+            win._assistantTurnFullText = 'post-clear live turn';
             throw new Error('audio clear failed before socket switch');
         },
         connectWebSocket() {
@@ -1431,11 +1532,11 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
     vm.runInContext(flatDomainScript('static/app/app-chat-text-utils.js'), ctx);
     vm.runInContext(flatDomainScript('static/app/app-chat-adapter.js'), ctx);
-    win.currentGeminiMessage = { id: 'old-g1' };
-    win._geminiTurnFullText = 'old partial';
-    win._geminiTurnEndSealed = true;
-    win.currentTurnGeminiBubbles = ['old-b1'];
-    win.currentTurnGeminiAttachments = ['old-att1'];
+    win.currentAssistantMessage = { id: 'old-g1' };
+    win._assistantTurnFullText = 'old partial';
+    win._assistantTurnEndSealed = true;
+    win.currentTurnAssistantBubbles = ['old-b1'];
+    win.currentTurnAssistantAttachments = ['old-att1'];
     const reactParts = chatHostContext(ctx);
     const realState = reactParts.state;
     reactParts.renderWindow = () => {};
@@ -1471,7 +1572,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     assert.ok(activeRevealTimers.length >= 1, '#9a: reveal timer must be re-armed on rollback');
     activeRevealTimers[activeRevealTimers.length - 1].fn();
     assert.ok(reactParts.getRevealedChoicePrompt(), '#9a: firing re-armed timer reveals restored choicePrompt');
-    assert.equal(win._geminiTurnFullText, 'post-clear live turn', '#9b: active post-clear turn text must NOT be clobbered by old partial');
+    assert.equal(win._assistantTurnFullText, 'post-clear live turn', '#9b: active post-clear turn text must NOT be clobbered by old partial');
     assert.equal(appState.socket, oldSocket, '#9b: pre-connection rollback restores oldSocket');
 });
 

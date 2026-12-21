@@ -44,13 +44,13 @@ it('refreshes the active character catalog after the previous character toggles 
     return Promise.resolve(new Response('{}', { status: 404 }));
   }));
 
-  function Harness({ lanlanName }: { lanlanName: string }) {
+  function Harness({ lanlanName: characterName }: { lanlanName: string }) {
     const state = useCompactToolbarPlugins({
       enabled: true,
       drawerOpen: true,
       editing: false,
       hasPinnedPlugins: false,
-      lanlanName,
+      lanlanName: characterName,
     });
     return (
       <div>

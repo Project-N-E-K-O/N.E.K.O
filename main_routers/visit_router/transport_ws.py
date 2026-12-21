@@ -207,14 +207,14 @@ class VisitTransportSession(ABC):
     message contents (the vendor grant and peer text pass through here).
     """
 
-    def __init__(self, *, visit_id: str, side: str, lanlan_name: str, liveness: Any, outbox: Any) -> None:
+    def __init__(self, *, visit_id: str, side: str, character_name: str, liveness: Any, outbox: Any) -> None:
         if side not in SIDES:
             raise ValueError("side must be 'host' or 'guest'")
         if not isinstance(visit_id, str) or VISIT_ID_RE.fullmatch(visit_id) is None:
             raise ValueError("malformed visit_id")
         self.visit_id = visit_id
         self.side = side
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.liveness = liveness
         self.outbox = outbox
 

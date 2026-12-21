@@ -851,16 +851,16 @@ def test_proactive_language_keeps_dynamic_fallback_render_only():
 
     assert "window.getExplicitConversationLanguagePreference" in i18n_source
     assert (
-        "window.getExplicitConversationLanguagePreference(lanlanName)"
+        "window.getExplicitConversationLanguagePreference(characterName)"
         in proactive_source
     )
     assert "if (explicitConversationLanguage)" in proactive_source
     assert "payload.i18n_language = explicitConversationLanguage;" in proactive_source
-    assert "window.getConversationLanguagePreference(lanlanName)" in proactive_source
+    assert "window.getConversationLanguagePreference(characterName)" in proactive_source
     assert "payload.render_language = renderConversationLanguage;" in proactive_source
     proactive_language_block = _slice_between(
         proactive_source,
-        "function _applyProactiveLanguagePayload(payload: LanguagePayload, lanlanName: string) {",
+        "function _applyProactiveLanguagePayload(payload: LanguagePayload, characterName: string) {",
         "function _isChatInputElement(element: HTMLTextAreaElement | null) {",
         "主动搭话语言参数",
     )
@@ -870,10 +870,10 @@ def test_proactive_language_keeps_dynamic_fallback_render_only():
     assert "i18nextLng" not in proactive_language_block
     assert "navigator.language" not in proactive_language_block
     assert proactive_source.count(
-        "_applyProactiveLanguagePayload(voiceProactivePayload, lanlanName);"
+        "_applyProactiveLanguagePayload(voiceProactivePayload, characterName);"
     ) == 1
     assert proactive_source.count(
-        "_applyProactiveLanguagePayload(requestBody, lanlanName);"
+        "_applyProactiveLanguagePayload(requestBody, characterName);"
     ) == 1
     voice_payload = _slice_between(
         proactive_source,
@@ -884,7 +884,7 @@ def test_proactive_language_keeps_dynamic_fallback_render_only():
     assert "voice_mode: true" in voice_payload
     # Serialized at send time (after the language fields are applied).
     assert voice_payload.index(
-        "_applyProactiveLanguagePayload(voiceProactivePayload, lanlanName);"
+        "_applyProactiveLanguagePayload(voiceProactivePayload, characterName);"
     ) < voice_payload.index("JSON.stringify(voiceProactivePayload)")
 
 
@@ -1601,7 +1601,7 @@ def test_conversation_language_hydration_timeout_and_late_response_runtime(node_
         Object.defineProperty(window.i18next, 'language', { get: () => fallback });
         const localStorage = { getItem: () => null };
         const navigator = { language: 'en' };
-        const getWebSocketLanlanName = () => character;
+        const getWebSocketCharacterName = () => character;
         const fetch = url => new Promise((resolve, reject) => {
           fetches.push({ url, resolve, reject });
         });

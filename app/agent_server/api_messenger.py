@@ -96,10 +96,10 @@ def register_messenger_console_routes(
         platform = str(body.get("platform") or "").strip()
         external_chat_id = str(body.get("external_chat_id") or "").strip()
         chat_type = str(body.get("chat_type") or "group").strip().lower()
-        lanlan_name = str(body.get("lanlan_name") or "").strip()
-        if not lanlan_name and character is not None:
+        character_name = str(body.get("lanlan_name") or "").strip()
+        if not character_name and character is not None:
             resolved = await character()
-            lanlan_name = str(resolved or "").strip()
+            character_name = str(resolved or "").strip()
         authorized = body.get("authorized", True)
         if not isinstance(authorized, bool):
             raise refuse(400, "bad_flag", field="authorized")
@@ -114,7 +114,7 @@ def register_messenger_console_routes(
                 platform=platform,
                 external_chat_id=external_chat_id,
                 chat_type=chat_type,
-                lanlan_name=lanlan_name,
+                lanlan_name=character_name,
                 authorized=authorized,
                 respond_mode=respond_mode,
                 display_name=display_name,

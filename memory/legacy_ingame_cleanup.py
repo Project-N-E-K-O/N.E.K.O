@@ -1254,7 +1254,7 @@ def render_legacy_ingame_card_merge_prompt(
     title: str,
     facts_text: str,
     master_name: str,
-    lanlan_name: str,
+    character_name: str,
 ) -> str:
     """Render the legacy card-merge prompt in a single pass with safe fencing."""
     from config.prompts.prompts_memory import (
@@ -1269,7 +1269,7 @@ def render_legacy_ingame_card_merge_prompt(
         {
             "TITLE": fence_safe(title),
             "MASTER_NAME": fence_safe(human_label),
-            "LANLAN_NAME": fence_safe(lanlan_name),
+            "LANLAN_NAME": fence_safe(character_name),
             "FACTS": fence_safe(facts_text),
         },
     )

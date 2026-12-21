@@ -98,7 +98,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
     def __init__(
         self,
         *,
-        lanlan_name: str,
+        character_name: str,
         side: str,
         visit_id: str,
         host: VisitHost,
@@ -114,7 +114,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
     ) -> None:
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.side = side
         self.peer_side = "guest" if side == "host" else "host"
         self.visit_id = visit_id
@@ -1508,7 +1508,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
 
     # -- Input takeover, registry entry --
 
-    async def _voice_dispatcher(self, _lanlan: str, _transcript: str, **_kwargs: Any) -> bool:
+    async def _voice_dispatcher(self, _character: str, _transcript: str, **_kwargs: Any) -> bool:
         await self._voice_unavailable()
         return True
 

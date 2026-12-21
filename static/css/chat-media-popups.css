@@ -220,11 +220,11 @@
 .avatar-cropper-decision-buttons { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-inline-start: auto; }
 
 @media (max-width: 768px) {
-    :where(body:not(.lanlan-pet-mode)) #chat-avatar-preview-popup .chat-avatar-preview-card-body {
+    :where(body:not(.neko-pet-mode)) #chat-avatar-preview-popup .chat-avatar-preview-card-body {
         flex-direction: column;
         align-items: stretch;
     }
-    :where(body:not(.lanlan-pet-mode)) .chat-avatar-preview-image-shell { width: 78px; height: 78px; }
+    :where(body:not(.neko-pet-mode)) .chat-avatar-preview-image-shell { width: 78px; height: 78px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

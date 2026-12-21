@@ -373,11 +373,11 @@ def test_one_config_snapshot_uses_one_region_verdict(config_manager, monkeypatch
     cfg = config_manager.get_core_config()
 
     assert calls['n'] == 1, f'一次快照内判定了 {calls["n"]} 次，各 URL 可能不一致'
-    lanlan = [v for k, v in cfg.items()
+    character = [v for k, v in cfg.items()
               if k.endswith('_URL') and isinstance(v, str) and 'lanlan.' in v]
-    assert lanlan, '前置条件：配置必须处于免费路由'
-    hosts = {'lanlan.app' if 'lanlan.app' in v else 'lanlan.tech' for v in lanlan}
-    assert len(hosts) == 1, f'同一份快照指向了两个区域: {lanlan}'
+    assert character, '前置条件：配置必须处于免费路由'
+    hosts = {'lanlan.app' if 'lanlan.app' in v else 'lanlan.tech' for v in character}
+    assert len(hosts) == 1, f'同一份快照指向了两个区域: {character}'
 
 
 # ---------------------------------------------------------------------------

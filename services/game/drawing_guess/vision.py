@@ -55,16 +55,16 @@ def _build_game_input_intent_prompts(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     user_text: str,
     phase: str,
 ) -> tuple[str, str]:
     system_prompt = build_drawing_guess_input_intent_system_prompt(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
     )
     user_payload = {
         "task": "classify_drawing_guess_input",
@@ -109,7 +109,7 @@ async def _classify_game_input_intent(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     user_text: str,
     phase: str,
     timeout_seconds: float,
@@ -120,16 +120,16 @@ async def _classify_game_input_intent(
         from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
         from utils.token_tracker import set_call_type
 
-        char_info = get_character_info_fn(lanlan_name)
+        char_info = get_character_info_fn(character_name)
         model = str(char_info.get("model") or "")
         if not model.strip():
             return None
         system_prompt, user_prompt = _build_game_input_intent_prompts(
             session=session,
             locale=locale,
-            lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
+            character_name=str(char_info.get("lanlan_name") or character_name or ""),
             master_name=str(char_info.get("master_name") or "player"),
-            lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
+            character_prompt=str(char_info.get("character_prompt") or ""),
             user_text=user_text,
             phase=phase,
         )
@@ -157,7 +157,7 @@ async def _classify_game_input_intent(
         if intent:
             log.info(
                 "drawing_guess input intent ready: lanlan=%s session=%s phase=%s intent=%s confidence=%.2f",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
                 phase,
                 intent["intent"],
@@ -165,11 +165,11 @@ async def _classify_game_input_intent(
             )
         return intent
     except asyncio.TimeoutError:
-        log.info("drawing_guess input intent timed out: lanlan=%s phase=%s", lanlan_name, phase)
+        log.info("drawing_guess input intent timed out: lanlan=%s phase=%s", character_name, phase)
     except Exception as exc:
         log.info(
             "drawing_guess input intent unavailable: lanlan=%s phase=%s err=%s",
-            lanlan_name,
+            character_name,
             phase,
             type(exc).__name__,
         )
@@ -249,17 +249,17 @@ def _build_vision_guess_prompt_parts(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     user_hint: str,
     character_profile_prompt: str = "",
 ) -> tuple[str, str]:
     profile_section = _drawing_guess_character_profile_section(character_profile_prompt)
-    character_setting = _truncate_text(lanlan_prompt, 3600).strip()
+    character_setting = _truncate_text(character_prompt, 3600).strip()
     system_prompt = build_drawing_guess_vision_system_prompt(
         character_setting=character_setting,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
         profile_section=profile_section,
         image_available=True,
@@ -281,9 +281,9 @@ def _build_vision_guess_messages(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     data_url: str,
     user_hint: str,
     character_profile_prompt: str = "",
@@ -291,9 +291,9 @@ def _build_vision_guess_messages(
     system_prompt, user_text = _build_vision_guess_prompt_parts(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         user_hint=user_hint,
         character_profile_prompt=character_profile_prompt,
     )
@@ -313,17 +313,17 @@ def _build_text_context_guess_prompts(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     user_hint: str,
     character_profile_prompt: str = "",
 ) -> tuple[str, str]:
     profile_section = _drawing_guess_character_profile_section(character_profile_prompt)
-    character_setting = _truncate_text(lanlan_prompt, 3600).strip()
+    character_setting = _truncate_text(character_prompt, 3600).strip()
     system_prompt = build_drawing_guess_vision_system_prompt(
         character_setting=character_setting,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
         profile_section=profile_section,
         image_available=False,
@@ -349,7 +349,7 @@ async def _generate_text_context_guess(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     user_hint: str,
     timeout_seconds: float,
     get_character_info_fn: Callable[[str], dict],
@@ -361,16 +361,16 @@ async def _generate_text_context_guess(
         from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
         from utils.token_tracker import set_call_type
 
-        char_info = get_character_info_fn(lanlan_name)
+        char_info = get_character_info_fn(character_name)
         model = str(char_info.get("model") or "")
         if not model.strip():
             return None
         system_prompt, user_prompt = _build_text_context_guess_prompts(
             session=session,
             locale=locale,
-            lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
+            character_name=str(char_info.get("lanlan_name") or character_name or ""),
             master_name=str(char_info.get("master_name") or "player"),
-            lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
+            character_prompt=str(char_info.get("character_prompt") or ""),
             user_hint=user_hint,
             character_profile_prompt=str(char_info.get("character_profile_prompt") or ""),
         )
@@ -398,7 +398,7 @@ async def _generate_text_context_guess(
         if not parsed:
             log.info(
                 "drawing_guess text guess rejected: lanlan=%s session=%s reason=model_payload_unparseable",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
             )
             return None
@@ -406,7 +406,7 @@ async def _generate_text_context_guess(
         if guessed_word is None:
             log.info(
                 "drawing_guess text guess rejected: lanlan=%s session=%s reason=guess_not_in_candidates",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
             )
             return None
@@ -419,7 +419,7 @@ async def _generate_text_context_guess(
         )
         log.info(
             "drawing_guess text guess ready: lanlan=%s session=%s source=model confidence=%.2f",
-            lanlan_name,
+            character_name,
             session.get("session_id") or "",
             confidence,
         )
@@ -430,11 +430,11 @@ async def _generate_text_context_guess(
             "source": "text_context_model",
         }
     except asyncio.TimeoutError:
-        log.info("drawing_guess text guess timed out: lanlan=%s", lanlan_name)
+        log.info("drawing_guess text guess timed out: lanlan=%s", character_name)
     except Exception as exc:
         log.info(
             "drawing_guess text guess unavailable: lanlan=%s err=%s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
     return None
@@ -444,7 +444,7 @@ async def _generate_vision_guess(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     image_data_url: str,
     user_hint: str,
     is_current=None,
@@ -461,21 +461,21 @@ async def _generate_vision_guess(
     if not data_url:
         log.info(
             "drawing_guess vision guess skipped: lanlan=%s session=%s reason=invalid_image",
-            lanlan_name,
+            character_name,
             session.get("session_id") or "",
         )
         return None
     try:
-        char_info = get_character_info_fn(lanlan_name)
+        char_info = get_character_info_fn(character_name)
 
         from utils.game_vision import analyze_game_vision
 
         raw_messages = _build_vision_guess_messages(
             session=session,
             locale=locale,
-            lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
+            character_name=str(char_info.get("lanlan_name") or character_name or ""),
             master_name=str(char_info.get("master_name") or "player"),
-            lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
+            character_prompt=str(char_info.get("character_prompt") or ""),
             data_url=data_url,
             user_hint=user_hint,
             character_profile_prompt=str(char_info.get("character_profile_prompt") or ""),
@@ -492,7 +492,7 @@ async def _generate_vision_guess(
         if not parsed:
             log.info(
                 "drawing_guess vision guess rejected: lanlan=%s session=%s reason=model_payload_unparseable",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
             )
             return None
@@ -500,7 +500,7 @@ async def _generate_vision_guess(
         if guessed_word is None:
             log.info(
                 "drawing_guess vision guess rejected: lanlan=%s session=%s reason=guess_not_in_candidates",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
             )
             return None
@@ -514,7 +514,7 @@ async def _generate_vision_guess(
         )
         log.info(
             "drawing_guess vision guess ready: lanlan=%s session=%s source=model confidence=%.2f",
-            lanlan_name,
+            character_name,
             session.get("session_id") or "",
             confidence,
         )
@@ -527,13 +527,13 @@ async def _generate_vision_guess(
     except ValueError as exc:
         if str(exc) == "route_inactive":
             raise asyncio.CancelledError from exc
-        log.info("drawing_guess shared vision unavailable: lanlan=%s", lanlan_name)
+        log.info("drawing_guess shared vision unavailable: lanlan=%s", character_name)
     except asyncio.TimeoutError:
-        log.info("drawing_guess vision guess timed out: lanlan=%s", lanlan_name)
+        log.info("drawing_guess vision guess timed out: lanlan=%s", character_name)
     except Exception as exc:
         log.info(
             "drawing_guess vision guess unavailable: lanlan=%s err=%s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
     return None
@@ -614,7 +614,7 @@ async def _review_ai_drawing(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     image_data_url: str,
     max_completion_tokens: int,
     timeout_seconds: float,

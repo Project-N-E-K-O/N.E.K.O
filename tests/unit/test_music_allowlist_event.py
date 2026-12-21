@@ -43,8 +43,8 @@ SONG_URL = "http://localhost:48916/plugin/music_pusher/ui/uploads/song.mp3?track
 async def test_music_allowlist_event_sends_exact_http_urls(monkeypatch, fields, domains, urls) -> None:
     websocket = _WebSocket([])
     manager = _Manager(websocket)
-    monkeypatch.setattr(character_runtime, "_get_session_manager", lambda _lanlan: manager)
-    monkeypatch.setattr(main_server, "_get_session_manager", lambda _lanlan: manager)
+    monkeypatch.setattr(character_runtime, "_get_session_manager", lambda _character: manager)
+    monkeypatch.setattr(main_server, "_get_session_manager", lambda _character: manager)
 
     await main_server._handle_agent_event(
         {

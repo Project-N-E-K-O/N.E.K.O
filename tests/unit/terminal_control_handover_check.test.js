@@ -403,26 +403,26 @@ function readonlyTurnEnd(turn) {
     translateAndShowSubtitle: async (text) => { calls.subtitles.push(text); },
     analyzeEmotion: async (text) => { calls.emotions.push(text); },
     processMusicCommands: (text) => { calls.music.push(text); },
-    _geminiTurnFullText: 'full text',
+    _assistantTurnFullText: 'full text',
     ...turn,
   };
   win.AssistantTurnPipeline = {
     getSnapshot: () => ({
-      fullText: win._geminiTurnFullText || '',
+      fullText: win._assistantTurnFullText || '',
       isStructured: !!win._turnIsStructured,
-      spokenSplit: !!win._geminiTurnSpokenSplit,
-      spokenText: typeof win.getGeminiTurnSpokenText === 'function'
-        ? win.getGeminiTurnSpokenText()
-        : (win._geminiTurnSpokenText || ''),
+      spokenSplit: !!win._assistantTurnSpokenSplit,
+      spokenText: typeof win.getAssistantTurnSpokenText === 'function'
+        ? win.getAssistantTurnSpokenText()
+        : (win._assistantTurnSpokenText || ''),
     }),
-    getActiveBubble: () => win.currentGeminiMessage || null,
-    getTurnBubbles: () => win.currentTurnGeminiBubbles || [],
+    getActiveBubble: () => win.currentAssistantMessage || null,
+    getTurnBubbles: () => win.currentTurnAssistantBubbles || [],
     clearSpokenState: () => {
-      win._geminiTurnSpokenText = '';
-      win._geminiTurnSpokenSplit = false;
+      win._assistantTurnSpokenText = '';
+      win._assistantTurnSpokenSplit = false;
     },
-    clearActiveBubble: () => { win.currentGeminiMessage = null; },
-    setTurnBubbles: (b) => { win.currentTurnGeminiBubbles = Array.isArray(b) ? b : []; },
+    clearActiveBubble: () => { win.currentAssistantMessage = null; },
+    setTurnBubbles: (b) => { win.currentTurnAssistantBubbles = Array.isArray(b) ? b : []; },
   };
   const finalizeAssistantTurn = wsFunction(
     '    function finalizeAssistantTurn(assistantTurnId, options) {',
@@ -438,8 +438,8 @@ function readonlyTurnEnd(turn) {
 test('a read-only page keeps the spoken subtitle of a structured turn', () => {
   const calls = readonlyTurnEnd({
     _turnIsStructured: true,
-    _geminiTurnSpokenSplit: true,
-    getGeminiTurnSpokenText: () => 'the spoken summary',
+    _assistantTurnSpokenSplit: true,
+    getAssistantTurnSpokenText: () => 'the spoken summary',
   });
   assert.equal(calls.structured, 0);
   // Its subtitle is finished as on the controller; no emotion or music request.
@@ -482,8 +482,8 @@ test('a read-only page closes a structured turn without spoken text as its place
   assert.equal(readonlyTurnEnd({ _turnIsStructured: true }).structured, 1);
   assert.equal(readonlyTurnEnd({
     _turnIsStructured: true,
-    _geminiTurnSpokenSplit: true,
-    getGeminiTurnSpokenText: () => '  ',
+    _assistantTurnSpokenSplit: true,
+    getAssistantTurnSpokenText: () => '  ',
   }).structured, 1);
 });
 
@@ -507,7 +507,7 @@ function promotionHandshake(pendingClear) {
       window: win,
       S,
       WebSocket: { OPEN: 1 },
-      getWebSocketLanlanName: () => 'Lan',
+      getWebSocketCharacterName: () => 'Lan',
       getConversationLanguageForCurrentCharacter: () => 'en',
       _syncRenderLanguageToBackend: (lng) => sent.push({ render_language: lng }),
       _syncClearedLanguageToBackend: (lng, name) => {

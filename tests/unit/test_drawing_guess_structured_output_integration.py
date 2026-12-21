@@ -22,7 +22,7 @@ def drawing_plan():
 
 
 async def generate(revision):
-    kwargs = {"word": game._WORD_BY_ID["banana"], "locale": "en", "lanlan_name": "YUI"}
+    kwargs = {"word": game._WORD_BY_ID["banana"], "locale": "en", "character_name": "YUI"}
     if revision:
         return await game._generate_model_drawing_revision(
             **kwargs, original_plan=drawing_plan(),
@@ -34,7 +34,7 @@ async def generate(revision):
 def install_model(monkeypatch, outcomes, provider="openai"):
     clients, sdk_calls = [], []
     monkeypatch.setattr(game_router, "_get_character_info", lambda name: {
-        "lanlan_name": name, "master_name": "Player", "lanlan_prompt": "A playful companion.",
+        "lanlan_name": name, "master_name": "Player", "character_prompt": "A playful companion.",
         "model": "test-drawing", "base_url": "https://example.invalid/v1",
         "api_key": "test-key", "provider_type": provider,
     })

@@ -53,7 +53,7 @@ window.__NEKO_MULTI_WINDOW__ === true
 
 区分真 Electron 用运行时信号：
 
-- CSS：`body.neko-electron-runtime`。它由 `chat.html` 的 body 内联脚本同步打上，依据是 `window.nekoChatWindow`、UA 里的 `Electron`、`process.versions.electron`。和 `index.html` 头部的 `__LANLAN_IS_ELECTRON_PET__` 是一对。
+- CSS：`body.neko-electron-runtime`。它由 `chat.html` 的 body 内联脚本同步打上，依据是 `window.nekoChatWindow`、UA 里的 `Electron`、`process.versions.electron`。和 `index.html` 头部的 `__NEKO_IS_ELECTRON_PET__` 是一对。
 - JS：同文件里的 `isElectronChatRuntime()`，或组合好的 `I.isCompactOnlyElectronRuntimeChatHost()`。
 
 另外，`/chat`（`data-chat-host-kind="compact"`）会把 `full` 强制降成 `compact`（`I.coerceChatSurfaceModeForHost`）：`/chat` 的承载窗是透明的紧凑窗，full 由 `/chat_full` 单独承载。
@@ -64,8 +64,8 @@ window.__NEKO_MULTI_WINDOW__ === true
 
 现行排除机制：
 
-- `index.html` 头部有一段同步脚本，检测到 Electron 信号就设 `window.__LANLAN_IS_ELECTRON_PET__` 并给 `<html>` 加 `lanlan-pet-mode`；`<body>` 开头再有一段给 `<body>` 加同一个 class（头部脚本执行时 body 还不存在）。必须同步、必须在样式表之前，否则窄窗口首帧会闪一下黑底。
-- 媒体查询里的选择器用 `:where(body:not(.lanlan-pet-mode))` 前缀排除 pet 窗口。`:where()` 不增加特异性，原规则的优先级不变。新增手机规则照这个写法。
+- `index.html` 头部有一段同步脚本，检测到 Electron 信号就设 `window.__NEKO_IS_ELECTRON_PET__` 并给 `<html>` 加 `neko-pet-mode`；`<body>` 开头再有一段给 `<body>` 加同一个 class（头部脚本执行时 body 还不存在）。必须同步、必须在样式表之前，否则窄窗口首帧会闪一下黑底。
+- 媒体查询里的选择器用 `:where(body:not(.neko-pet-mode))` 前缀排除 pet 窗口。`:where()` 不增加特异性，原规则的优先级不变。新增手机规则照这个写法。
 - chat 窗口靠 `body:not(.electron-chat-window)` 排除。
 - JS 侧的统一谓词是 `window.isMobileWidth()`，定义在 `static/live2d/live2d-core.js`（`static/vrm/vrm-init.js` 有一份兜底；`static/common_ui.js` 的 `uiIsMobileWidth()` 和聊天宿主的 `I.isMobileWidth()` 也各自做了排除）。新代码调谓词，不要内联 `window.innerWidth <= 768`。
 - `static/app/app-state.js` 的 `appUtils.isMobile()` 是按 UA 判的，不是按宽度，桌面 Electron 本来就不命中，两者别混用。

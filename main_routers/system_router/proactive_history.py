@@ -71,22 +71,22 @@ async def _persist_totals_unlocked() -> None:
     await _state._persist_totals_unlocked(memory_dir=_legacy_memory_dir())
 
 
-async def _increment_proactive_chat_total(lanlan_name: str) -> int:
+async def _increment_proactive_chat_total(character_name: str) -> int:
     return await _state._increment_proactive_chat_total(
-        lanlan_name,
+        character_name,
         memory_dir=_legacy_memory_dir(),
     )
 
 
-async def _mark_invite_ever_delivered(lanlan_name: str) -> None:
+async def _mark_invite_ever_delivered(character_name: str) -> None:
     await _state._mark_invite_ever_delivered(
-        lanlan_name,
+        character_name,
         memory_dir=_legacy_memory_dir(),
     )
 
 
-async def _record_invite_delivery_persistent(lanlan_name: str) -> int:
+async def _record_invite_delivery_persistent(character_name: str) -> int:
     return await _state._record_invite_delivery_persistent(
-        lanlan_name,
+        character_name,
         memory_dir=_legacy_memory_dir(),
     )

@@ -283,8 +283,8 @@ def test_drawing_guess_static_route_contract():
     assert "var GAME_TYPE = 'drawing_guess';" in script
     assert "ROUND_API" not in script
     assert "ROUTE_API" not in script
-    assert "lanlan_name: queryLanlan || ''" in html
-    assert "lanlan_name: queryLanlan || 'drawing_guess_demo'" not in html
+    assert "lanlan_name: queryCharacterName || ''" in html
+    assert "lanlan_name: queryCharacterName || 'drawing_guess_demo'" not in html
     assert "source: 'drawing_guess_demo'" not in html
     assert "source: 'drawing_guess_demo'" not in script
     assert "client.avatar.getCurrentCharacter()" in script

@@ -260,7 +260,7 @@ async def test_finish_proactive_delivery_tags_preempted_turn_end_and_chat_origin
             self._proactive_vision_revocation_epoch = 0
             self._preempt_on_send = preempt_on_send
 
-        async def send_lanlan_response(self, _text, **_kwargs):
+        async def send_character_response(self, _text, **_kwargs):
             if self._preempt_on_send:
                 self.last_user_engagement_time = 20.0
             return True

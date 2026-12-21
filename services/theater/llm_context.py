@@ -155,7 +155,7 @@ def _bound_card_by_character_id(characters: dict[str, Any], character_id: str) -
 
 def _load_character_profile(
     config_manager: Any | None,
-    lanlan_name: str,
+    character_name: str,
     *,
     require_card: bool = False,
     character_id: str = "",
@@ -176,9 +176,9 @@ def _load_character_profile(
             raise CharacterProfileReadError("character_profile_read_failed")
         return ""
 
-    if not lanlan_name and not (require_card and character_id):
+    if not character_name and not (require_card and character_id):
         return unavailable()
-    name = str(lanlan_name).strip()
+    name = str(character_name).strip()
     if not name and not (require_card and character_id):
         return unavailable()
     try:

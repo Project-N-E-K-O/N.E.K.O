@@ -23,11 +23,11 @@ interface VoiceConfigSwitchOp {
 export function initComposerVoiceSync(rt: InterpageRuntime): void {
     const _voiceConfigSwitchOps: Record<string, VoiceConfigSwitchOp> = {};
     let _voiceConfigSwitchWaiters: Array<() => void> = [];
-    const _pendingVoiceChatComposerHiddenByLanlan: Record<string, Record<string, any>> = {};
-    const _pendingGoodbyeChatComposerHiddenByLanlan: Record<string, Record<string, any>> = {};
+    const _pendingVoiceChatComposerHiddenByCharacter: Record<string, Record<string, any>> = {};
+    const _pendingGoodbyeChatComposerHiddenByCharacter: Record<string, Record<string, any>> = {};
     let _lastGoodbyeChatComposerHiddenStateTimestamp = 0;
 
-    function getCurrentLanlanName(): string {
+    function getCurrentCharacterName(): string {
         try {
             if (window.appState && typeof window.appState.lanlan_name === 'string' && window.appState.lanlan_name) {
                 return window.appState.lanlan_name;
@@ -106,11 +106,11 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
     }
 
     function requestVoiceChatComposerHiddenState(): boolean {
-        const lanlanName = getCurrentLanlanName();
-        if (!lanlanName) return false;
+        const characterName = getCurrentCharacterName();
+        if (!characterName) return false;
         return postVoiceChatComposerHiddenPayload({
             action: 'request_voice_chat_active',
-            lanlan_name: lanlanName,
+            lanlan_name: characterName,
             timestamp: Date.now()
         });
     }
@@ -122,22 +122,22 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
 
     function prunePendingVoiceChatComposerHiddenMessages(now?: number): void {
         const effectiveNow = now || Date.now();
-        Object.keys(_pendingVoiceChatComposerHiddenByLanlan).forEach(function (lanlanName) {
-            const data = _pendingVoiceChatComposerHiddenByLanlan[lanlanName];
+        Object.keys(_pendingVoiceChatComposerHiddenByCharacter).forEach(function (characterName) {
+            const data = _pendingVoiceChatComposerHiddenByCharacter[characterName];
             if (!data || effectiveNow - getVoiceChatComposerHiddenMessageTimestamp(data) > VOICE_CHAT_COMPOSER_PENDING_STALE_MS) {
-                delete _pendingVoiceChatComposerHiddenByLanlan[lanlanName];
+                delete _pendingVoiceChatComposerHiddenByCharacter[characterName];
             }
         });
     }
 
     function rememberPendingVoiceChatComposerHiddenMessage(data: Record<string, any> | null | undefined): boolean {
         if (!data || !data.lanlan_name) return false;
-        const lanlanName = String(data.lanlan_name);
+        const characterName = String(data.lanlan_name);
         const timestamp = getVoiceChatComposerHiddenMessageTimestamp(data);
         prunePendingVoiceChatComposerHiddenMessages(timestamp);
-        const previous = _pendingVoiceChatComposerHiddenByLanlan[lanlanName];
+        const previous = _pendingVoiceChatComposerHiddenByCharacter[characterName];
         if (!previous || timestamp >= getVoiceChatComposerHiddenMessageTimestamp(previous)) {
-            _pendingVoiceChatComposerHiddenByLanlan[lanlanName] = Object.assign({}, data, {
+            _pendingVoiceChatComposerHiddenByCharacter[characterName] = Object.assign({}, data, {
                 timestamp: timestamp
             });
         }
@@ -157,9 +157,9 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
         return effectiveHidden;
     }
 
-    function isVoiceChatComposerHiddenMessageForCurrentLanlan(data: Record<string, any> | null | undefined): boolean {
+    function isVoiceChatComposerHiddenMessageForCurrentCharacter(data: Record<string, any> | null | undefined): boolean {
         if (!data || !data.lanlan_name) return true;
-        const currentName = getCurrentLanlanName();
+        const currentName = getCurrentCharacterName();
         return !!currentName && data.lanlan_name === currentName;
     }
 
@@ -177,29 +177,29 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
             if (
                 !rt.isStandaloneChatPage()
                 && data.lanlan_name
-                && isVoiceChatComposerHiddenMessageForCurrentLanlan(data)
+                && isVoiceChatComposerHiddenMessageForCurrentCharacter(data)
             ) {
                 syncVoiceChatComposerHidden(shouldKeepVoiceComposerHidden());
             }
             return true;
         }
         if (!data || data.action !== 'voice_chat_active') return false;
-        if (data.lanlan_name && !getCurrentLanlanName()) {
+        if (data.lanlan_name && !getCurrentCharacterName()) {
             rememberPendingVoiceChatComposerHiddenMessage(data);
             return true;
         }
-        if (!isVoiceChatComposerHiddenMessageForCurrentLanlan(data)) return true;
+        if (!isVoiceChatComposerHiddenMessageForCurrentCharacter(data)) return true;
         applyVoiceComposerHiddenFromActive(data.active);
         return true;
     }
 
-    function consumePendingVoiceChatComposerHiddenMessage(lanlanName?: string): boolean {
-        const currentName = lanlanName || getCurrentLanlanName();
+    function consumePendingVoiceChatComposerHiddenMessage(characterName?: string): boolean {
+        const currentName = characterName || getCurrentCharacterName();
         if (!currentName) return false;
         prunePendingVoiceChatComposerHiddenMessages(Date.now());
-        const data = _pendingVoiceChatComposerHiddenByLanlan[currentName];
+        const data = _pendingVoiceChatComposerHiddenByCharacter[currentName];
         if (!data) return false;
-        delete _pendingVoiceChatComposerHiddenByLanlan[currentName];
+        delete _pendingVoiceChatComposerHiddenByCharacter[currentName];
         applyVoiceComposerHiddenFromActive(data.active);
         return true;
     }
@@ -307,53 +307,53 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
     }
 
     function requestGoodbyeChatComposerHiddenState(reason?: string): boolean {
-        const lanlanName = getCurrentLanlanName();
-        if (!lanlanName) return false;
+        const characterName = getCurrentCharacterName();
+        if (!characterName) return false;
         postGoodbyeChatComposerHiddenPayload({
             action: 'request_goodbye_chat_composer_hidden',
             reason: reason || 'request-goodbye-chat-composer-hidden',
-            lanlan_name: lanlanName,
+            lanlan_name: characterName,
             timestamp: Date.now()
         });
         return true;
     }
 
-    function isGoodbyeChatComposerHiddenMessageForCurrentLanlan(data: Record<string, any> | null | undefined): boolean {
+    function isGoodbyeChatComposerHiddenMessageForCurrentCharacter(data: Record<string, any> | null | undefined): boolean {
         if (!data || !data.lanlan_name) return false;
-        const currentName = getCurrentLanlanName();
+        const currentName = getCurrentCharacterName();
         return !!currentName && data.lanlan_name === currentName;
     }
 
     function rememberPendingGoodbyeChatComposerHiddenMessage(data: Record<string, any> | null | undefined): boolean {
         if (!data || !data.lanlan_name) return false;
-        const lanlanName = String(data.lanlan_name);
+        const characterName = String(data.lanlan_name);
         let timestamp = Number(data.timestamp);
         if (!Number.isFinite(timestamp)) timestamp = Date.now();
-        Object.keys(_pendingGoodbyeChatComposerHiddenByLanlan).forEach(function (name) {
-            const pending = _pendingGoodbyeChatComposerHiddenByLanlan[name];
+        Object.keys(_pendingGoodbyeChatComposerHiddenByCharacter).forEach(function (name) {
+            const pending = _pendingGoodbyeChatComposerHiddenByCharacter[name];
             const pendingTimestamp = Number(pending && pending.timestamp);
             if (
                 !Number.isFinite(pendingTimestamp)
                 || timestamp - pendingTimestamp > GOODBYE_CHAT_COMPOSER_PENDING_STALE_MS
             ) {
-                delete _pendingGoodbyeChatComposerHiddenByLanlan[name];
+                delete _pendingGoodbyeChatComposerHiddenByCharacter[name];
             }
         });
-        const previous = _pendingGoodbyeChatComposerHiddenByLanlan[lanlanName];
+        const previous = _pendingGoodbyeChatComposerHiddenByCharacter[characterName];
         if (!previous || timestamp >= Number(previous.timestamp || 0)) {
-            _pendingGoodbyeChatComposerHiddenByLanlan[lanlanName] = Object.assign({}, data, {
+            _pendingGoodbyeChatComposerHiddenByCharacter[characterName] = Object.assign({}, data, {
                 timestamp: timestamp
             });
         }
         return true;
     }
 
-    function consumePendingGoodbyeChatComposerHiddenMessage(lanlanName?: string): boolean {
-        const currentName = lanlanName || getCurrentLanlanName();
+    function consumePendingGoodbyeChatComposerHiddenMessage(characterName?: string): boolean {
+        const currentName = characterName || getCurrentCharacterName();
         if (!currentName) return false;
-        const data = _pendingGoodbyeChatComposerHiddenByLanlan[currentName];
+        const data = _pendingGoodbyeChatComposerHiddenByCharacter[currentName];
         if (!data) return false;
-        delete _pendingGoodbyeChatComposerHiddenByLanlan[currentName];
+        delete _pendingGoodbyeChatComposerHiddenByCharacter[currentName];
         const timestamp = Number(data.timestamp);
         if (
             Number.isFinite(timestamp)
@@ -381,23 +381,23 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
             return true;
         }
         if (data.action === 'goodbye_chat_composer_hidden') {
-            if (data.lanlan_name && !getCurrentLanlanName()) {
+            if (data.lanlan_name && !getCurrentCharacterName()) {
                 rememberPendingGoodbyeChatComposerHiddenMessage(data);
                 return true;
             }
-            if (!isGoodbyeChatComposerHiddenMessageForCurrentLanlan(data)) return true;
+            if (!isGoodbyeChatComposerHiddenMessageForCurrentCharacter(data)) return true;
             applyGoodbyeChatComposerHidden(!!data.hidden, data.reason || via || 'broadcast', data);
             return true;
         }
         if (data.action === 'request_goodbye_chat_composer_hidden') {
             if (rt.isStandaloneChatPage()) return true;
-            if (!isGoodbyeChatComposerHiddenMessageForCurrentLanlan(data)) return true;
+            if (!isGoodbyeChatComposerHiddenMessageForCurrentCharacter(data)) return true;
             postGoodbyeChatComposerHiddenState(undefined, 'request-goodbye-chat-composer-hidden');
             return true;
         }
         if (data.action === 'cat_local_text_submit') {
             if (rt.isStandaloneChatPage()) return true;
-            if (!isGoodbyeChatComposerHiddenMessageForCurrentLanlan(data)) return true;
+            if (!isGoodbyeChatComposerHiddenMessageForCurrentCharacter(data)) return true;
             try {
                 window.dispatchEvent(new CustomEvent('neko:cat-local-chat-submit-request', {
                     detail: {
@@ -416,14 +416,14 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
         const detail = payload && typeof payload === 'object' ? payload : {};
         const text = typeof detail.text === 'string' ? detail.text.trim() : '';
         const requestId = typeof detail.requestId === 'string' ? detail.requestId.trim() : '';
-        const lanlanName = getCurrentLanlanName();
-        if (!text || !requestId || !lanlanName) return false;
+        const characterName = getCurrentCharacterName();
+        if (!text || !requestId || !characterName) return false;
         const message = {
             action: 'cat_local_text_submit',
             text: text,
             request_id: requestId,
             cat_entered_at: Number(detail.enteredAt) || 0,
-            lanlan_name: lanlanName,
+            lanlan_name: characterName,
             timestamp: Date.now()
         };
         if (!rt.isStandaloneChatPage()) {
@@ -445,7 +445,7 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
     }
 
     function postGoodbyeChatComposerHiddenState(hidden?: boolean, reason?: string): void {
-        const lanlanName = getCurrentLanlanName();
+        const characterName = getCurrentCharacterName();
         const nextHidden = hidden === undefined ? readGoodbyeChatComposerHidden() : !!hidden;
         const nextReason = reason || (nextHidden ? 'goodbye' : 'return');
         const catSnapshot = readCatLocalChatSnapshot();
@@ -458,7 +458,7 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
             action: 'goodbye_chat_composer_hidden',
             hidden: nextHidden,
             reason: nextReason,
-            lanlan_name: lanlanName,
+            lanlan_name: characterName,
             cat_active: catSnapshot.active === true,
             cat_tier: catSnapshot.active === true ? (catSnapshot.tier || 'none') : 'none',
             cat_entered_at: catSnapshot.active === true ? Number(catSnapshot.enteredAt) || 0 : 0,
@@ -466,7 +466,7 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
             timestamp: stateTimestamp
         };
         applyGoodbyeChatComposerHidden(nextHidden, nextReason, statePayload);
-        if (!lanlanName) return;
+        if (!characterName) return;
         postGoodbyeChatComposerHiddenPayload(statePayload);
     }
 
@@ -491,8 +491,8 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
         });
     }
 
-    function isVoiceConfigMessageForCurrentLanlan(data: Record<string, any>): boolean {
-        const currentName = getCurrentLanlanName();
+    function isVoiceConfigMessageForCurrentCharacter(data: Record<string, any>): boolean {
+        const currentName = getCurrentCharacterName();
         // 没带 lanlan_name 的广播视为通用通知，所有窗口都接受。
         // 带了 lanlan_name 但本窗口 config 还没注入（currentName 空）时拒绝：
         // 否则别的角色的 op 会被存入 _voiceConfigSwitchOps，配好后又收不到对应的
@@ -503,7 +503,7 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
     }
 
     function handleVoiceConfigSwitchingMessage(data: Record<string, any> | null | undefined): void {
-        if (!data || !isVoiceConfigMessageForCurrentLanlan(data)) return;
+        if (!data || !isVoiceConfigMessageForCurrentCharacter(data)) return;
         const now = Date.now();
         const opId = String(data.op_id || data.operation_id || data.lanlan_name || 'voice_config_switch');
         const active = !!data.active;
@@ -615,12 +615,12 @@ export function initComposerVoiceSync(rt: InterpageRuntime): void {
         postVoiceChatComposerHiddenPayload({
             action: 'voice_chat_active',
             active: effectiveHidden,
-            lanlan_name: getCurrentLanlanName(),
+            lanlan_name: getCurrentCharacterName(),
             timestamp: Date.now()
         });
     }
 
-    rt.getCurrentLanlanName = getCurrentLanlanName;
+    rt.getCurrentCharacterName = getCurrentCharacterName;
     rt.shouldKeepVoiceComposerHidden = shouldKeepVoiceComposerHidden;
     rt.getVoiceChatComposerHiddenElectronBridge = getVoiceChatComposerHiddenElectronBridge;
     rt.postVoiceChatComposerHiddenElectron = postVoiceChatComposerHiddenElectron;

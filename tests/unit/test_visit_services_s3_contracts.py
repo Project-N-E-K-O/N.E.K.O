@@ -220,7 +220,7 @@ async def test_session_speech_factories_stay_replaceable_after_import(monkeypatc
     monkeypatch.setattr(runtime, "UploadJournal", Mock())
     monkeypatch.setattr(runtime, "VISIT_VOICE_DEFAULT", not runtime.VISIT_VOICE_DEFAULT)
     rt = runtime.VisitRuntime(
-        lanlan_name="Host", side="host", visit_id=vid(7), host=SimpleNamespace(park_proactive=Mock()),
+        character_name="Host", side="host", visit_id=vid(7), host=SimpleNamespace(park_proactive=Mock()),
         character_uid="c" * 32, persona_text="test", deps=SimpleNamespace(config_dir=lambda: tmp_path),
     )
     speech_router.assert_called_once_with()

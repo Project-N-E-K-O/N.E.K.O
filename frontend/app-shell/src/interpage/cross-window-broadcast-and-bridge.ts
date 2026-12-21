@@ -354,7 +354,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 return;
             }
             postInterpageMessage(Object.assign({}, idleChatCompactSurfaceLastPayload, {
-                lanlan_name: rt.getCurrentLanlanName(),
+                lanlan_name: rt.getCurrentCharacterName(),
                 timestamp: Date.now(),
                 heartbeat: true
             }));
@@ -399,7 +399,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         const payload = {
             action: 'idle_chat_compact_surface_state',
             source: 'chat-window',
-            lanlan_name: rt.getCurrentLanlanName(),
+            lanlan_name: rt.getCurrentCharacterName(),
             reason: detail && typeof detail.reason === 'string' ? detail.reason : '',
             available: available,
             visible: !!screenRect,
@@ -1036,7 +1036,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
     }
 
     function flushPendingIcebreakerIdentityMessages(): boolean {
-        if (!rt.getCurrentLanlanName() || !_pendingIcebreakerIdentityMessages.length) {
+        if (!rt.getCurrentCharacterName() || !_pendingIcebreakerIdentityMessages.length) {
             return false;
         }
         const batch = _pendingIcebreakerIdentityMessages.splice(0);
@@ -1052,9 +1052,9 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         }, 0);
     }
 
-    function isIcebreakerBridgeForCurrentLanlan(data: Record<string, any> | null | undefined): boolean {
+    function isIcebreakerBridgeForCurrentCharacter(data: Record<string, any> | null | undefined): boolean {
         if (!data || !data.lanlan_name) return false;
-        const currentName = rt.getCurrentLanlanName();
+        const currentName = rt.getCurrentCharacterName();
         return !!currentName && data.lanlan_name === currentName;
     }
 
@@ -1073,13 +1073,13 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
             return true;
         }
         if (!data.lanlan_name) return false;
-        if (!rt.getCurrentLanlanName()) {
+        if (!rt.getCurrentCharacterName()) {
             // Full Chat 的 preload 队列会早于异步配置注入排空。身份未知时不能把
             // 首批 append / prompt 当成跨角色消息丢弃；配置就绪后再按原顺序去重处理。
             queueIcebreakerBridgeMessageUntilIdentity(data);
             return true;
         }
-        if (!isIcebreakerBridgeForCurrentLanlan(data)) return false;
+        if (!isIcebreakerBridgeForCurrentCharacter(data)) return false;
         switch (data.action) {
             case 'icebreaker_append_chat_message':
                 if (rt.isDuplicateMessage(data.action, data.timestamp)) return true;
@@ -1140,7 +1140,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
     function postIcebreakerBridgeEvent(action: string, payload?: Record<string, any>): void {
         const message = Object.assign({
             action: action,
-            lanlan_name: rt.getCurrentLanlanName(),
+            lanlan_name: rt.getCurrentCharacterName(),
             timestamp: Date.now()
         }, payload || {});
         let deliveredViaChannel = false;
@@ -1231,6 +1231,9 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (options && options.bypassDedup === true) {
             message.bypassDedup = true;
         }
+        // A withdrawal can precede a successor's start. Its explicit run
+        // belongs to the original request and cannot republish that run.
+        if (message.action === 'yui_guide_compact_chat_ready' && message.tutorialRunId) return message;
         try {
             const canonicalRunId = rt.resolveCanonicalYuiGuideBridgeRunId(message);
             if (canonicalRunId) {
@@ -1300,25 +1303,34 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (!outgoing) {
             return false;
         }
-        let posted = postInterpageMessage(outgoing, { targetScope: 'pet' });
+        let relayed = false;
+        const posted = postInterpageMessage(outgoing, {
+            targetScope: 'pet',
+            // A late bus error cannot revoke an independent native delivery.
+            onAsyncFailure: options?.onAsyncFailure && (result => {
+                if (!relayed) options.onAsyncFailure?.(result);
+            }),
+        });
         const electronBusActive = typeof rt.isElectronCrossWindowBusActive === 'function'
             && rt.isElectronCrossWindowBusActive();
         if (!electronBusActive || isNativeTutorialOverlayAction(outgoing.action)) {
             try {
-                if (relayYuiGuideMessageToNative('pet', outgoing)) {
-                    posted = true;
-                }
+                relayed = relayYuiGuideMessageToNative('pet', outgoing);
             } catch (_) {}
         }
-        return posted;
+        return posted || relayed;
     }
 
     function handleYuiGuideRelayedMessage(message: Record<string, any> | null | undefined): boolean {
         if (!message || !message.action) {
             return false;
         }
-        if (rt.isYuiGuideLifecycleStartAction(message.action)) {
-            rt.openYuiGuidePcOverlayLifecycle(message);
+        if (message.action === 'yui_guide_compact_chat_heartbeat') {
+            rt.noteYuiGuideHeartbeat(message);
+            return true;
+        }
+        if (rt.isYuiGuideLifecycleStartAction(message.action) && !rt.openYuiGuidePcOverlayLifecycle(message)) {
+            return true;
         }
         if (
             rt.yuiGuidePcOverlayLifecycleClosed
@@ -1335,6 +1347,14 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
             && rt.isYuiGuidePcOverlayRunEnded(message.tutorialRunId)
         ) {
             rt.clearYuiGuidePcOverlayBridgeState('stale-after-lifecycle-ended', message.tutorialRunId || '');
+            return true;
+        }
+        // The home page validates the request and run. A stale receipt must
+        // not change the stored run ID before that check.
+        if (message.action === 'yui_guide_compact_chat_ready') {
+            if (!rt.isStandaloneChatPage()) {
+                window.dispatchEvent(new CustomEvent('neko:yui-guide:compact-chat-ready', { detail: message }));
+            }
             return true;
         }
         if (message.tutorialRunId && message.action !== 'yui_guide_tutorial_lifecycle_ended') {
@@ -1513,14 +1533,6 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                     detail: {
                         timestamp: message.timestamp || Date.now()
                     }
-                }));
-                return true;
-            }
-            case 'yui_guide_compact_chat_ready': {
-                if (rt.isStandaloneChatPage()) return true;
-                // 主页只接受当前 requestId 的回执，重启教程时不会误用上一轮迟到消息。
-                window.dispatchEvent(new CustomEvent('neko:yui-guide:compact-chat-ready', {
-                    detail: message
                 }));
                 return true;
             }

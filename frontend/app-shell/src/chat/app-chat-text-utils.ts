@@ -5,7 +5,7 @@
 import type { CaptionPart, CaptionPause } from './adapter-contracts';
 
 interface ChatTextUtils {
-    normalizeGeminiText(s?: string | null): string;
+    normalizeAssistantText(s?: string | null): string;
     looksLikeStructuredRichText(text?: string | null): boolean;
     splitCaptionParts(text?: string | null): CaptionPart[];
     endOpenBlock(text?: string | null): string;
@@ -16,7 +16,7 @@ export function init(): void {
     'use strict';
 
     // 归一化换行：CRLF → LF，保证下方正则在 Windows 输入下也稳定
-    function normalizeGeminiText(s?: string | null): string {
+    function normalizeAssistantText(s?: string | null): string {
         return (s || '').replace(/\r\n/g, '\n');
     }
 
@@ -27,7 +27,7 @@ export function init(): void {
     //   - markdown 标题 / 列表 / 有序列表 / 引用
     //   - markdown 表格（至少一行带分隔线 |---|---|）
     function looksLikeStructuredRichText(text?: string | null): boolean {
-        var s = normalizeGeminiText(text || '');
+        var s = normalizeAssistantText(text || '');
         return /```[\s\S]*```/.test(s)
             || /(?:^|\n)```/.test(s)
             || /\$\$[\s\S]*\$\$/.test(s)
@@ -83,7 +83,7 @@ export function init(): void {
 
     // openFence：全文停在一个还没收尾的代码块里时，它的开头用的是哪几个记号
     function scanBlocks(text?: string | null): { parts: CaptionPart[]; openFence: string } {
-        const s = normalizeGeminiText(text);
+        const s = normalizeAssistantText(text);
         const parts: CaptionPart[] = [];
         let openFence = '';
         const lines = s.split('\n');
@@ -155,7 +155,7 @@ export function init(): void {
      * 收尾要用和开头一样的记号，四个反引号开的头三个关不上。
      */
     function endOpenBlock(text?: string | null): string {
-        const s = normalizeGeminiText(text);
+        const s = normalizeAssistantText(text);
         const { openFence } = scanBlocks(`${s}\n`);      // 断在开头那一行上的，也算开了头
         const last = splitCaptionParts(s).pop();
         if (openFence) return `${s}\n${openFence}\n`;
@@ -184,7 +184,7 @@ export function init(): void {
 
     const host = window as Window & { appChatTextUtils?: Partial<ChatTextUtils> };
     host.appChatTextUtils = host.appChatTextUtils || {};
-    host.appChatTextUtils.normalizeGeminiText = normalizeGeminiText;
+    host.appChatTextUtils.normalizeAssistantText = normalizeAssistantText;
     host.appChatTextUtils.looksLikeStructuredRichText = looksLikeStructuredRichText;
     host.appChatTextUtils.splitCaptionParts = splitCaptionParts;
     host.appChatTextUtils.endOpenBlock = endOpenBlock;

@@ -709,7 +709,7 @@ def test_second_push_within_interval_returns_429(monkeypatch):
 
 @pytest.mark.unit
 def test_throttle_independent_per_lanlan_name(monkeypatch):
-    """Different lanlan_names have independent throttle buckets."""
+    """Different character_names have independent throttle buckets."""
     mgr_a, tracker_a = _build_mgr()
     mgr_b, tracker_b = _build_mgr()
     client = _build_client(monkeypatch, {"Aria": mgr_a, "Bea": mgr_b})
@@ -756,7 +756,7 @@ def test_push_accepted_after_interval_elapses(monkeypatch):
 
 @pytest.mark.unit
 def test_throttle_dict_bounded(monkeypatch):
-    """An attacker spraying lanlan_names can't grow the throttle dict
+    """An attacker spraying character_names can't grow the throttle dict
     unboundedly — oldest entries get trimmed when over MAX_ENTRIES.
     """
     cap = system_router_module._ACTIVITY_SIGNAL_THROTTLE_MAX_ENTRIES

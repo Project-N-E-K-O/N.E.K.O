@@ -1028,7 +1028,7 @@ async def test_hot_swap_cache_keeps_each_proactive_delivery_apart(monkeypatch):
     mgr.message_cache_for_new_session = [{"role": "Master", "text": "陪我聊聊"}]
     for sid, comment in (("s-1", _COMMENT_A), ("s-2", _COMMENT_B)):
         mgr.current_speech_id = sid
-        await LLMSessionManager.send_lanlan_response(
+        await LLMSessionManager.send_character_response(
             mgr, comment, is_first_chunk=True, expected_speech_id=sid,
         )
     cache = list(mgr.message_cache_for_new_session)
@@ -1042,8 +1042,8 @@ async def test_hot_swap_cache_keeps_each_proactive_delivery_apart(monkeypatch):
     ]
     # An ordinary reply still starts its own entry after a delivery and
     # merges its own chunks, as before.
-    await LLMSessionManager.send_lanlan_response(mgr, "普通回复", is_first_chunk=True)
-    await LLMSessionManager.send_lanlan_response(mgr, "，接着说。")
+    await LLMSessionManager.send_character_response(mgr, "普通回复", is_first_chunk=True)
+    await LLMSessionManager.send_character_response(mgr, "，接着说。")
     assert mgr.message_cache_for_new_session[-1] == {"role": "Lan", "text": "普通回复，接着说。"}
 
 
@@ -1058,7 +1058,7 @@ async def test_hot_swap_cache_replaces_a_retried_proactive_attempt(monkeypatch):
     mgr.is_preparing_new_session = True
     mgr.current_speech_id = "s-1"
     mgr.message_cache_for_new_session = [{"role": "Master", "text": "陪我聊聊"}]
-    send = LLMSessionManager.send_lanlan_response
+    send = LLMSessionManager.send_character_response
     await send(mgr, "屏幕搭话：这个", is_first_chunk=True, expected_speech_id="s-1")
     await send(mgr, "视频", expected_speech_id="s-1")
     await send(mgr, _COMMENT_A, is_first_chunk=True, expected_speech_id="s-1")

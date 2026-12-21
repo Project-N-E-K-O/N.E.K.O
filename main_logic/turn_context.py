@@ -148,7 +148,7 @@ async def _fetch_knowledge(
 
 async def _fetch_memory(
     port: int,
-    lanlan_name: str,
+    character_name: str,
     text: str,
     language: str,
     session_started_at: float | None,
@@ -163,7 +163,7 @@ async def _fetch_memory(
     if not bool((settings or {}).get(MEMORY_SETTING_KEY, True)):
         return None
     return await _post_json(
-        f"http://127.0.0.1:{port}/internal/memory/{lanlan_name}/turn_context",
+        f"http://127.0.0.1:{port}/internal/memory/{character_name}/turn_context",
         {
             "text": text,
             "budget_ms": max(_remaining_ms(deadline), _MIN_PROVIDER_BUDGET_MS),
@@ -178,7 +178,7 @@ async def _fetch_memory(
 def start_turn_context(
     *,
     port: int,
-    lanlan_name: str,
+    character_name: str,
     text: str,
     language: Optional[str],
     exclude_card_ids: Iterable[str] = (),
@@ -212,7 +212,7 @@ def start_turn_context(
         )
     job.tasks["memory"] = asyncio.create_task(
         _fetch_memory(
-            port, lanlan_name, query, language or job.language,
+            port, character_name, query, language or job.language,
             session_started_at, job.deadline, settings_loader,
             exclude_memory_ids=list(exclude_memory_ids),
         )

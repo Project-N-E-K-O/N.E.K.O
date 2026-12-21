@@ -190,13 +190,13 @@ class TakeoverConflictError(RuntimeError):
         self,
         message: str,
         *,
-        lanlan_name: str,
+        character_name: str,
         requested_kind: TakeoverKind,
         blocking_kind: TakeoverKind | None = None,
         blocking_owner_id: str | None = None,
     ) -> None:
         super().__init__(message)
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.requested_kind = requested_kind
         self.blocking_kind = blocking_kind
         self.blocking_owner_id = blocking_owner_id
@@ -400,16 +400,16 @@ class TakeoverLeaseRegistry:
         return hooks
 
     @staticmethod
-    def _theater_key(lanlan_name: Any) -> str:
-        return str(lanlan_name or "").strip()
+    def _theater_key(character_name: Any) -> str:
+        return str(character_name or "").strip()
 
     @staticmethod
-    def _icebreaker_key(lanlan_name: Any) -> str:
-        return str(lanlan_name or "").strip()
+    def _icebreaker_key(character_name: Any) -> str:
+        return str(character_name or "").strip()
 
     @staticmethod
-    def _exact_key(lanlan_name: Any) -> str:
-        return str(lanlan_name or "")
+    def _exact_key(character_name: Any) -> str:
+        return str(character_name or "")
 
     @staticmethod
     def _resolve_icebreaker_state_ttl_locked(state: dict | None) -> float | None:
@@ -542,8 +542,8 @@ class TakeoverLeaseRegistry:
         if not isinstance(bound_state, dict) or bound_state.get("_takeover_token") is None:
             return False
         return any(
-            slot_lanlan == lease.lanlan_name and state is bound_state
-            for (slot_lanlan, _game), state in self._game_states.items()
+            slot_character == lease.lanlan_name and state is bound_state
+            for (slot_character, _game), state in self._game_states.items()
         )
 
     def _promote_remaining_legacy_exclusive_locked(
@@ -561,8 +561,8 @@ class TakeoverLeaseRegistry:
 
         # 1. Active or draining GAME slot.
         matching_games = [
-            state for (slot_lanlan, _game), state in self._game_states.items()
-            if slot_lanlan == key
+            state for (slot_character, _game), state in self._game_states.items()
+            if slot_character == key
             and isinstance(state, dict)
             and state is not exclude_state
         ]
@@ -701,8 +701,8 @@ class TakeoverLeaseRegistry:
 
         if lease.kind is TakeoverKind.GAME:
             matching = [
-                state for (slot_lanlan, _game), state in self._game_states.items()
-                if slot_lanlan == key
+                state for (slot_character, _game), state in self._game_states.items()
+                if slot_character == key
             ]
             if isinstance(bound_state, dict):
                 still_present = any(st is bound_state for st in matching)
@@ -913,12 +913,12 @@ class TakeoverLeaseRegistry:
 
     def get_icebreaker_state(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         now: float | None = None,
     ) -> dict | None:
         """Return the live, non-expired icebreaker route state dict for ``lanlan_name``, or ``None``."""
-        ice_key = self._icebreaker_key(lanlan_name)
+        ice_key = self._icebreaker_key(character_name)
         if not ice_key:
             return None
         current = time.monotonic() if now is None else now
@@ -1395,14 +1395,14 @@ class TakeoverLeaseRegistry:
         claim_id: str,
         fallback_ttl: float,
         *,
-        lanlan_name: str | None = None,
+        character_name: str | None = None,
         include_isolated: bool = True,
     ) -> float:
         best = fallback_ttl
         for (char_key, cid), lease in self._theater_claim_leases.items():
             if cid != claim_id:
                 continue
-            if lanlan_name is not None and char_key != lanlan_name:
+            if character_name is not None and char_key != character_name:
                 continue
             if not include_isolated and lease._isolated:
                 continue
@@ -1516,17 +1516,17 @@ class TakeoverLeaseRegistry:
         phase: LeasePhase,
         hooks: list[Callable[[], None]],
         *,
-        lanlan_name: str | None = None,
+        character_name: str | None = None,
         include_isolated: bool = True,
     ) -> bool:
-        if lanlan_name is not None:
-            lease = self._theater_claim_leases.get((lanlan_name, claim_id))
+        if character_name is not None:
+            lease = self._theater_claim_leases.get((character_name, claim_id))
             if lease is None:
                 return False
             if not include_isolated and lease._isolated and lease.is_live:
                 return False
-            self._theater_claim_leases.pop((lanlan_name, claim_id), None)
-            self._theater_lease_sessions.pop((lanlan_name, claim_id), None)
+            self._theater_claim_leases.pop((character_name, claim_id), None)
+            self._theater_lease_sessions.pop((character_name, claim_id), None)
             if lease.is_live:
                 lease.phase = phase
                 hooks.extend(self._pop_hooks_locked(lease))
@@ -1695,13 +1695,13 @@ class TakeoverLeaseRegistry:
                 if not allow_same_kind_supersede:
                     raise TakeoverConflictError(
                         f"theater lease already active for {(key, claim_id)!r}",
-                        lanlan_name=key,
+                        character_name=key,
                         requested_kind=TakeoverKind.THEATER,
                         blocking_kind=TakeoverKind.THEATER,
                         blocking_owner_id=existing.owner_id,
                     )
             self._terminate_theater_claim_locked(
-                claim_id, LeasePhase.REVOKED, hooks, lanlan_name=key
+                claim_id, LeasePhase.REVOKED, hooks, character_name=key
             )
             lease = TakeoverLease(
                 lease_id=uuid.uuid4().hex,
@@ -1745,7 +1745,7 @@ class TakeoverLeaseRegistry:
             if not allow_same_kind_supersede:
                 raise TakeoverConflictError(
                     f"theater lease already active for {key!r}",
-                    lanlan_name=key,
+                    character_name=key,
                     requested_kind=TakeoverKind.THEATER,
                     blocking_kind=TakeoverKind.THEATER,
                     blocking_owner_id=existing_legacy.owner_id,
@@ -1856,14 +1856,14 @@ class TakeoverLeaseRegistry:
         if expired_during_hooks:
             raise TakeoverConflictError(
                 f"acquired {lease.kind.value!r} lease for {lease.lanlan_name!r} expired while release hooks ran",
-                lanlan_name=lease.lanlan_name,
+                character_name=lease.lanlan_name,
                 requested_kind=lease.kind,
                 blocking_kind=lease.kind,
                 blocking_owner_id=lease.owner_id,
             )
         raise TakeoverConflictError(
             f"acquired {lease.kind.value!r} lease for {lease.lanlan_name!r} was superseded during release hooks",
-            lanlan_name=lease.lanlan_name,
+            character_name=lease.lanlan_name,
             requested_kind=lease.kind,
             blocking_kind=blocking_kind,
             blocking_owner_id=blocking_owner_id,
@@ -1875,7 +1875,7 @@ class TakeoverLeaseRegistry:
 
     def acquire(
         self,
-        lanlan_name: str,
+        character_name: str,
         kind: TakeoverKind | str,
         *,
         owner_id: str = "",
@@ -1916,7 +1916,7 @@ class TakeoverLeaseRegistry:
             if ttl_seconds is not _DEFAULT_TTL and ttl_seconds is not None:
                 raise ValueError("CHARACTER_MUTATION barriers do not support ttl_seconds")
             resolved_ttl: Optional[float] = None
-            key = self._exact_key(lanlan_name)
+            key = self._exact_key(character_name)
             if not key:
                 raise ValueError("lanlan_name must be non-empty")
             hooks: list[Callable[[], None]] = []
@@ -1928,7 +1928,7 @@ class TakeoverLeaseRegistry:
                 if existing_exclusive is not None and existing_exclusive.is_locked:
                     conflict = TakeoverConflictError(
                         f"exclusive {existing_exclusive.kind.value!r} lease active for {key!r}",
-                        lanlan_name=key,
+                        character_name=key,
                         requested_kind=resolved_kind,
                         blocking_kind=existing_exclusive.kind,
                         blocking_owner_id=existing_exclusive.owner_id,
@@ -1939,7 +1939,7 @@ class TakeoverLeaseRegistry:
                         if not allow_same_kind_supersede:
                             conflict = TakeoverConflictError(
                                 f"character mutation barrier already active for {key!r}",
-                                lanlan_name=key,
+                                character_name=key,
                                 requested_kind=resolved_kind,
                                 blocking_kind=TakeoverKind.CHARACTER_MUTATION,
                                 blocking_owner_id=existing.owner_id,
@@ -1952,7 +1952,7 @@ class TakeoverLeaseRegistry:
                         if legacy_existing is not None and legacy_existing.is_live:
                             conflict = TakeoverConflictError(
                                 f"character mutation barrier already active for {key!r}",
-                                lanlan_name=key,
+                                character_name=key,
                                 requested_kind=resolved_kind,
                                 blocking_kind=TakeoverKind.CHARACTER_MUTATION,
                                 blocking_owner_id=legacy_existing.owner_id,
@@ -1983,7 +1983,7 @@ class TakeoverLeaseRegistry:
             return lease
 
         if resolved_kind is TakeoverKind.THEATER:
-            key = self._theater_key(lanlan_name)
+            key = self._theater_key(character_name)
             if not key:
                 raise ValueError("lanlan_name must be non-empty")
             if ttl_seconds is _DEFAULT_TTL or ttl_seconds is None:
@@ -2011,7 +2011,7 @@ class TakeoverLeaseRegistry:
                     if owner_id and self._is_claim_released_locked(key, owner_id):
                         raise TakeoverConflictError(
                             f"theater claim {owner_id!r} was already released",
-                            lanlan_name=key,
+                            character_name=key,
                             requested_kind=resolved_kind,
                             blocking_kind=TakeoverKind.THEATER,
                             blocking_owner_id=owner_id,
@@ -2023,7 +2023,7 @@ class TakeoverLeaseRegistry:
                             if ended and lifecycle <= ended[0]:
                                 raise TakeoverConflictError(
                                     f"theater session {(story_id, session_id)!r} lifecycle {lifecycle} already ended",
-                                    lanlan_name=key,
+                                    character_name=key,
                                     requested_kind=resolved_kind,
                                     blocking_kind=TakeoverKind.THEATER,
                                     blocking_owner_id=session_id,
@@ -2049,7 +2049,7 @@ class TakeoverLeaseRegistry:
                 _run_release_hooks(remaining_expire_hooks)
                 raise TakeoverConflictError(
                     f"theater slot for {key!r} kept expiring during pre-flush hooks",
-                    lanlan_name=key,
+                    character_name=key,
                     requested_kind=resolved_kind,
                     blocking_kind=TakeoverKind.THEATER,
                     blocking_owner_id=owner_id,
@@ -2073,9 +2073,9 @@ class TakeoverLeaseRegistry:
             else:
                 resolved_ttl = _validate_optional_ttl_seconds(ttl_seconds, allow_none=True)
         key = (
-            self._icebreaker_key(lanlan_name)
+            self._icebreaker_key(character_name)
             if resolved_kind is TakeoverKind.ICEBREAKER
-            else self._exact_key(lanlan_name)
+            else self._exact_key(character_name)
         )
         if not key:
             raise ValueError("lanlan_name must be non-empty")
@@ -2090,7 +2090,7 @@ class TakeoverLeaseRegistry:
             if barrier is not None and barrier.is_live:
                 conflict = TakeoverConflictError(
                     f"character {key!r} is locked by a character mutation barrier",
-                    lanlan_name=key,
+                    character_name=key,
                     requested_kind=resolved_kind,
                     blocking_kind=TakeoverKind.CHARACTER_MUTATION,
                     blocking_owner_id=barrier.owner_id,
@@ -2101,7 +2101,7 @@ class TakeoverLeaseRegistry:
                     if existing.kind is not resolved_kind:
                         conflict = TakeoverConflictError(
                             f"character {key!r} already holds exclusive lease {existing.kind.value!r}",
-                            lanlan_name=key,
+                            character_name=key,
                             requested_kind=resolved_kind,
                             blocking_kind=existing.kind,
                             blocking_owner_id=existing.owner_id,
@@ -2109,7 +2109,7 @@ class TakeoverLeaseRegistry:
                     elif not allow_same_kind_supersede:
                         conflict = TakeoverConflictError(
                             f"character {key!r} already holds same-kind lease {existing.kind.value!r}",
-                            lanlan_name=key,
+                            character_name=key,
                             requested_kind=resolved_kind,
                             blocking_kind=existing.kind,
                             blocking_owner_id=existing.owner_id,
@@ -2599,9 +2599,9 @@ class TakeoverLeaseRegistry:
         _run_release_hooks(hooks)
         return released
 
-    def has_barrier(self, lanlan_name: str, *, legacy_only: bool = False) -> bool:
+    def has_barrier(self, character_name: str, *, legacy_only: bool = False) -> bool:
         """True iff a CHARACTER_MUTATION barrier currently holds ``lanlan_name``."""
-        key = self._exact_key(lanlan_name)
+        key = self._exact_key(character_name)
         with self._lock:
             if legacy_only:
                 lease = self._legacy_barriers.get(key)
@@ -2629,7 +2629,7 @@ class TakeoverLeaseRegistry:
 
     def get_exclusive_lease(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         kind: TakeoverKind | str | None = None,
         now: float | None = None,
@@ -2638,9 +2638,9 @@ class TakeoverLeaseRegistry:
         current = time.monotonic() if now is None else now
         filter_kind = normalize_takeover_kind(kind) if kind is not None else None
         key = (
-            self._icebreaker_key(lanlan_name)
+            self._icebreaker_key(character_name)
             if filter_kind is TakeoverKind.ICEBREAKER
-            else self._exact_key(lanlan_name)
+            else self._exact_key(character_name)
         )
         hooks: list[Callable[[], None]] = []
         with self._lock:
@@ -2657,7 +2657,7 @@ class TakeoverLeaseRegistry:
 
     def is_active(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         kind: TakeoverKind | str | None = None,
         now: float | None = None,
@@ -2666,17 +2666,17 @@ class TakeoverLeaseRegistry:
         """Return True if ``lanlan_name`` has an active takeover lease of ``kind`` (or any EXCLUSIVE)."""
         resolved = normalize_takeover_kind(kind) if kind is not None else None
         if resolved is TakeoverKind.CHARACTER_MUTATION:
-            return self.has_barrier(lanlan_name)
+            return self.has_barrier(character_name)
         if resolved is TakeoverKind.THEATER:
             return self.is_theater_active(
-                lanlan_name, now=now, ttl_seconds=theater_ttl_seconds
+                character_name, now=now, ttl_seconds=theater_ttl_seconds
             )
-        lease = self.get_exclusive_lease(lanlan_name, kind=resolved, now=now)
+        lease = self.get_exclusive_lease(character_name, kind=resolved, now=now)
         return lease is not None and lease.is_active
 
     def is_locked(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         exclude_kind: TakeoverKind | str | None = None,
         now: float | None = None,
@@ -2689,7 +2689,7 @@ class TakeoverLeaseRegistry:
         """
         current = time.monotonic() if now is None else now
         excluded = normalize_takeover_kind(exclude_kind)
-        key = self._exact_key(lanlan_name)
+        key = self._exact_key(character_name)
         hooks: list[Callable[[], None]] = []
         locked = False
         with self._lock:
@@ -2711,7 +2711,7 @@ class TakeoverLeaseRegistry:
 
     def has_blocking_activity(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         include_theater: bool = True,
         include_icebreaker: bool = True,
@@ -2719,7 +2719,7 @@ class TakeoverLeaseRegistry:
         theater_ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> bool:
         """Unified activity check across GAME, VISIT, optional ICEBREAKER, and optional THEATER."""
-        lease = self.get_exclusive_lease(lanlan_name, now=now)
+        lease = self.get_exclusive_lease(character_name, now=now)
         if lease is not None and lease.is_active:
             if lease.kind is not TakeoverKind.ICEBREAKER or include_icebreaker:
                 return True
@@ -2727,18 +2727,18 @@ class TakeoverLeaseRegistry:
             not lease.is_active
             or (lease.kind is TakeoverKind.ICEBREAKER and not include_icebreaker)
         ):
-            exact_key = self._exact_key(lanlan_name)
-            ice_key = self._icebreaker_key(lanlan_name)
+            exact_key = self._exact_key(character_name)
+            ice_key = self._icebreaker_key(character_name)
             current = time.monotonic() if now is None else now
             with self._lock:
                 has_other_active_legacy = (
                     (
                         lease.kind is not TakeoverKind.GAME
                         and any(
-                            slot_lanlan == exact_key
+                            slot_character == exact_key
                             and isinstance(st, dict)
                             and bool(st.get("game_route_active"))
-                            for (slot_lanlan, _game), st in self._game_states.items()
+                            for (slot_character, _game), st in self._game_states.items()
                         )
                     )
                     or (
@@ -2762,26 +2762,26 @@ class TakeoverLeaseRegistry:
             if has_other_active_legacy:
                 return True
         if include_theater and self.is_theater_active(
-            lanlan_name, now=now, ttl_seconds=theater_ttl_seconds
+            character_name, now=now, ttl_seconds=theater_ttl_seconds
         ):
             return True
         return False
 
     def get_active_kinds(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         now: float | None = None,
         theater_ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> tuple[TakeoverKind, ...]:
         """Return active kinds for ``lanlan_name`` ordered by descending priority."""
         kinds: list[TakeoverKind] = []
-        if self.has_barrier(lanlan_name):
+        if self.has_barrier(character_name):
             kinds.append(TakeoverKind.CHARACTER_MUTATION)
-        lease = self.get_exclusive_lease(lanlan_name, now=now)
+        lease = self.get_exclusive_lease(character_name, now=now)
         if lease is not None and lease.is_active:
             kinds.append(lease.kind)
-        if self.is_theater_active(lanlan_name, now=now, ttl_seconds=theater_ttl_seconds):
+        if self.is_theater_active(character_name, now=now, ttl_seconds=theater_ttl_seconds):
             kinds.append(TakeoverKind.THEATER)
         kinds.sort(key=lambda item: TAKEOVER_KIND_PRIORITIES[item], reverse=True)
         return tuple(kinds)
@@ -2792,14 +2792,14 @@ class TakeoverLeaseRegistry:
 
     def get_theater_lease(
         self,
-        lanlan_name: Any,
+        character_name: Any,
         *,
         owner_id: str = "",
         now: float | None = None,
         ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> TakeoverLease | None:
         """Return the current live, non-expired THEATER lease for ``(lanlan_name, owner_id)``."""
-        key = self._theater_key(lanlan_name)
+        key = self._theater_key(character_name)
         if not key:
             return None
         current = time.monotonic() if now is None else now
@@ -2819,12 +2819,12 @@ class TakeoverLeaseRegistry:
 
     def get_theater_lease_session_scope(
         self,
-        lanlan_name: Any,
+        character_name: Any,
         *,
         owner_id: str = "",
     ) -> Optional[tuple[str, str, int]]:
         """Return the ``(story_id, session_id, lifecycle)`` bound to ``(lanlan_name, owner_id)``."""
-        key = self._theater_key(lanlan_name)
+        key = self._theater_key(character_name)
         if not key:
             return None
         with self._lock:
@@ -3010,7 +3010,7 @@ class TakeoverLeaseRegistry:
 
     def has_newer_live_theater_lease(
         self,
-        lanlan_name: Any = "",
+        character_name: Any = "",
         *,
         owner_id: str = "",
         after_generation: int,
@@ -3035,7 +3035,7 @@ class TakeoverLeaseRegistry:
         """
         current = time.monotonic() if now is None else now
         claim = str(owner_id or "")
-        key = self._theater_key(lanlan_name)
+        key = self._theater_key(character_name)
         excluded = set(exclude_lease_ids) if exclude_lease_ids else set()
         with self._lock:
             return self._has_newer_live_theater_lease_locked(
@@ -3144,12 +3144,12 @@ class TakeoverLeaseRegistry:
 
     def resolve_theater_rename_targets(
         self,
-        lanlan_name: Any,
+        character_name: Any,
         *,
         owner_id: str = "",
     ) -> tuple[str, ...]:
         """Return all active non-expired rename target character names for ``(lanlan_name, owner_id)``."""
-        key = self._theater_key(lanlan_name)
+        key = self._theater_key(character_name)
         claim = str(owner_id or "").strip()
         if not key or not claim:
             return ()
@@ -3170,12 +3170,12 @@ class TakeoverLeaseRegistry:
 
     def resolve_theater_rename_target(
         self,
-        lanlan_name: Any,
+        character_name: Any,
         *,
         owner_id: str = "",
     ) -> str | None:
         """Return the most recent active rename target character name for a retired lineage, if any."""
-        targets = self.resolve_theater_rename_targets(lanlan_name, owner_id=owner_id)
+        targets = self.resolve_theater_rename_targets(character_name, owner_id=owner_id)
         return targets[-1] if targets else None
 
     def is_theater_handle_fenced(
@@ -3310,7 +3310,7 @@ class TakeoverLeaseRegistry:
 
     def release_theater_claim(
         self,
-        lanlan_name: Any,
+        character_name: Any,
         *,
         activity_claim_id: str = "",
         expected_lease: TakeoverLease | None = None,
@@ -3330,7 +3330,7 @@ class TakeoverLeaseRegistry:
         """
         if scope not in ("claim", "character"):
             raise ValueError(f"unsupported release scope: {scope!r}")
-        key = self._theater_key(lanlan_name)
+        key = self._theater_key(character_name)
         if expected_lease is None and scope == "character" and not key:
             raise ValueError("lanlan_name is required when scope='character' without expected_lease")
         current = time.monotonic() if now is None else now
@@ -3383,7 +3383,7 @@ class TakeoverLeaseRegistry:
                 claim_ttl = self._claim_tombstone_ttl_locked(
                     activity_claim_id,
                     ttl_seconds,
-                    lanlan_name=target_char,
+                    character_name=target_char,
                     include_isolated=include_isolated,
                 )
                 if target_char is not None:
@@ -3395,7 +3395,7 @@ class TakeoverLeaseRegistry:
                             activity_claim_id,
                             LeasePhase.RELEASED,
                             hooks,
-                            lanlan_name=target_char,
+                            character_name=target_char,
                             include_isolated=include_isolated,
                         ):
                             released = True
@@ -3535,7 +3535,7 @@ class TakeoverLeaseRegistry:
 
     def release_character_theater_leases(
         self,
-        lanlan_name: Any,
+        character_name: Any,
         *,
         renamed_to: Any = None,
         now: float | None = None,
@@ -3562,7 +3562,7 @@ class TakeoverLeaseRegistry:
         characters sharing the same claim, while never lifting unrelated
         renames, claim-wide tombstones, or ended-session fences).
         """
-        key = self._theater_key(lanlan_name)
+        key = self._theater_key(character_name)
         if not key:
             return 0
         target_key = self._theater_key(renamed_to)
@@ -3686,7 +3686,7 @@ class TakeoverLeaseRegistry:
                                 cid,
                                 LeasePhase.EXPIRED,
                                 hooks,
-                                lanlan_name=key,
+                                character_name=key,
                                 include_isolated=True,
                             )
                             if claims is not None and cid in claims:
@@ -3718,7 +3718,7 @@ class TakeoverLeaseRegistry:
                             cid,
                             LeasePhase.RELEASED,
                             hooks,
-                            lanlan_name=key,
+                            character_name=key,
                             include_isolated=True,
                         )
                         popped_claim = False
@@ -4126,7 +4126,7 @@ class TakeoverLeaseRegistry:
                     cid,
                     LeasePhase.RELEASED,
                     hooks,
-                    lanlan_name=char_key,
+                    character_name=char_key,
                     include_isolated=include_isolated,
                 )
                 popped_pair = False
@@ -4289,14 +4289,14 @@ class TakeoverLeaseRegistry:
         session_id: str,
         lifecycle: int,
         *,
-        lanlan_name: Any = "",
+        character_name: Any = "",
         activity_claim_id: str = "",
         include_isolated: bool = True,
         now: float | None = None,
         ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> bool:
         """Terminate theater leases bound to ``(story_id, session_id)`` up to ``lifecycle`` and fence replays."""
-        name = self._theater_key(lanlan_name)
+        name = self._theater_key(character_name)
         story = self._theater_key(story_id)
         session = self._theater_key(session_id)
         if not name and not session and not activity_claim_id:
@@ -4320,7 +4320,7 @@ class TakeoverLeaseRegistry:
 
     def mark_theater_activity(
         self,
-        lanlan_name: Any,
+        character_name: Any,
         *,
         now: float | None = None,
         activity_claim_id: str = "",
@@ -4328,7 +4328,7 @@ class TakeoverLeaseRegistry:
         include_isolated: bool = False,
     ) -> bool:
         """Record active theater driving for ``lanlan_name`` (legacy + claim-aware)."""
-        key = self._theater_key(lanlan_name)
+        key = self._theater_key(character_name)
         if key:
             self._preflush_expired_theater_slot(
                 key,
@@ -4378,7 +4378,7 @@ class TakeoverLeaseRegistry:
 
     def clear_theater_activity(
         self,
-        lanlan_name: Any,
+        character_name: Any,
         *,
         activity_claim_id: str = "",
         now: float | None = None,
@@ -4387,7 +4387,7 @@ class TakeoverLeaseRegistry:
     ) -> None:
         """Release one theater claim (recording a tombstone) or the legacy unowned signal."""
         self.release_theater_claim(
-            lanlan_name,
+            character_name,
             activity_claim_id=activity_claim_id,
             scope="claim",
             include_isolated=include_isolated,
@@ -4432,13 +4432,13 @@ class TakeoverLeaseRegistry:
 
     def is_theater_active(
         self,
-        lanlan_name: Any,
+        character_name: Any,
         *,
         now: float | None = None,
         ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> bool:
         """Return True while ``lanlan_name`` has a live non-expired theater claim or legacy signal."""
-        key = self._theater_key(lanlan_name)
+        key = self._theater_key(character_name)
         current = time.monotonic() if now is None else now
         hooks: list[Callable[[], None]] = []
         active = False
@@ -4594,7 +4594,7 @@ class TakeoverLeaseRegistry:
 
     def _sync_legacy_exclusive_locked(
         self,
-        lanlan_key: str,
+        character_key: str,
         kind: TakeoverKind,
         *,
         active: bool,
@@ -4608,25 +4608,25 @@ class TakeoverLeaseRegistry:
     ) -> None:
         current = time.monotonic() if now is None else now
         if not active and not draining:
-            self._reconcile_legacy_exclusive_locked(lanlan_key, hooks)
+            self._reconcile_legacy_exclusive_locked(character_key, hooks)
             return
 
-        existing = self._exclusive_leases.get(lanlan_key)
+        existing = self._exclusive_leases.get(character_key)
         if existing is not None and existing.is_live and existing.kind is not kind:
-            self._reconcile_legacy_exclusive_locked(lanlan_key, hooks)
-            existing = self._exclusive_leases.get(lanlan_key)
+            self._reconcile_legacy_exclusive_locked(character_key, hooks)
+            existing = self._exclusive_leases.get(character_key)
         if existing is not None and existing.is_live and self._is_expired_locked(existing, current):
-            self._exclusive_leases.pop(lanlan_key, None)
+            self._exclusive_leases.pop(character_key, None)
             existing.phase = LeasePhase.EXPIRED
             self._clear_legacy_slots_for_lease_locked(existing)
             hooks.extend(self._pop_hooks_locked(existing))
             bound = existing.payload.get("state")
             self._promote_remaining_legacy_exclusive_locked(
-                lanlan_key,
+                character_key,
                 exclude_state=bound if isinstance(bound, dict) else None,
                 current=current,
             )
-            existing = self._exclusive_leases.get(lanlan_key)
+            existing = self._exclusive_leases.get(character_key)
 
         if existing is not None and existing.is_live:
             if not existing._legacy_managed:
@@ -4650,7 +4650,7 @@ class TakeoverLeaseRegistry:
                 logger.warning(
                     "legacy %s slot write skipped lease overwrite for %r: explicit %s lease held",
                     kind.value,
-                    lanlan_key,
+                    character_key,
                     existing.kind.value,
                 )
                 return
@@ -4658,7 +4658,7 @@ class TakeoverLeaseRegistry:
                 logger.warning(
                     "legacy %s slot write skipped lease overwrite for %r: active %s lease held",
                     kind.value,
-                    lanlan_key,
+                    character_key,
                     existing.kind.value,
                 )
                 return
@@ -4690,7 +4690,7 @@ class TakeoverLeaseRegistry:
             state["_last_activity_monotonic"] = refreshed_at
         lease = TakeoverLease(
             lease_id=uuid.uuid4().hex,
-            lanlan_name=lanlan_key,
+            lanlan_name=character_key,
             kind=kind,
             mode=LeaseMode.EXCLUSIVE,
             priority=TAKEOVER_KIND_PRIORITIES[kind],
@@ -4703,14 +4703,14 @@ class TakeoverLeaseRegistry:
             _registry=self,
             _legacy_managed=True,
         )
-        self._exclusive_leases[lanlan_key] = lease
+        self._exclusive_leases[character_key] = lease
 
     def _set_game_state(self, key: tuple[str, str], state: dict) -> None:
-        lanlan_key = self._exact_key(key[0] if isinstance(key, tuple) and key else "")
+        character_key = self._exact_key(key[0] if isinstance(key, tuple) and key else "")
         hooks: list[Callable[[], None]] = []
         with self._lock:
             self._game_states[key] = state
-            if lanlan_key:
+            if character_key:
                 is_active = isinstance(state, dict) and bool(state.get("game_route_active"))
                 is_draining = (
                     isinstance(state, dict)
@@ -4723,7 +4723,7 @@ class TakeoverLeaseRegistry:
                     else ""
                 )
                 self._sync_legacy_exclusive_locked(
-                    lanlan_key,
+                    character_key,
                     TakeoverKind.GAME,
                     active=is_active,
                     draining=is_draining,
@@ -4735,14 +4735,14 @@ class TakeoverLeaseRegistry:
         _run_release_hooks(hooks)
 
     def _del_game_state(self, key: tuple[str, str]) -> dict:
-        lanlan_key = self._exact_key(key[0] if isinstance(key, tuple) and key else "")
+        character_key = self._exact_key(key[0] if isinstance(key, tuple) and key else "")
         hooks: list[Callable[[], None]] = []
         with self._lock:
             if key not in self._game_states:
                 raise KeyError(key)
             removed = self._game_states.pop(key)
-            if lanlan_key:
-                existing = self._exclusive_leases.get(lanlan_key)
+            if character_key:
+                existing = self._exclusive_leases.get(character_key)
                 if (
                     existing is not None
                     and not existing._legacy_managed
@@ -4750,12 +4750,12 @@ class TakeoverLeaseRegistry:
                     and existing.is_live
                     and existing.payload.get("state") is removed
                 ):
-                    self._exclusive_leases.pop(lanlan_key, None)
+                    self._exclusive_leases.pop(character_key, None)
                     existing.phase = LeasePhase.RELEASED
                     hooks.extend(self._pop_hooks_locked(existing))
                 else:
-                    self._reconcile_legacy_exclusive_locked(lanlan_key, hooks)
-                self._promote_remaining_legacy_exclusive_locked(lanlan_key)
+                    self._reconcile_legacy_exclusive_locked(character_key, hooks)
+                self._promote_remaining_legacy_exclusive_locked(character_key)
         _run_release_hooks(hooks)
         return removed
 
@@ -4775,11 +4775,11 @@ class TakeoverLeaseRegistry:
         _run_release_hooks(hooks)
 
     def _set_visit_state(self, key: str, state: dict) -> None:
-        lanlan_key = self._exact_key(key)
+        character_key = self._exact_key(key)
         hooks: list[Callable[[], None]] = []
         with self._lock:
-            self._visit_states[lanlan_key] = state
-            if lanlan_key:
+            self._visit_states[character_key] = state
+            if character_key:
                 is_active = isinstance(state, dict) and bool(state.get("visit_route_active"))
                 phase = (
                     LeasePhase.RESERVED
@@ -4788,7 +4788,7 @@ class TakeoverLeaseRegistry:
                 )
                 owner = str(state.get("visit_id") or "") if isinstance(state, dict) else ""
                 self._sync_legacy_exclusive_locked(
-                    lanlan_key,
+                    character_key,
                     TakeoverKind.VISIT,
                     active=is_active,
                     draining=False,
@@ -4800,13 +4800,13 @@ class TakeoverLeaseRegistry:
         _run_release_hooks(hooks)
 
     def _del_visit_state(self, key: str) -> dict:
-        lanlan_key = self._exact_key(key)
+        character_key = self._exact_key(key)
         hooks: list[Callable[[], None]] = []
         with self._lock:
-            if lanlan_key not in self._visit_states:
+            if character_key not in self._visit_states:
                 raise KeyError(key)
-            removed = self._visit_states.pop(lanlan_key)
-            existing = self._exclusive_leases.get(lanlan_key)
+            removed = self._visit_states.pop(character_key)
+            existing = self._exclusive_leases.get(character_key)
             if (
                 existing is not None
                 and existing.kind is TakeoverKind.VISIT
@@ -4816,10 +4816,10 @@ class TakeoverLeaseRegistry:
                     or existing.payload.get("state") is removed
                 )
             ):
-                self._exclusive_leases.pop(lanlan_key, None)
+                self._exclusive_leases.pop(character_key, None)
                 existing.phase = LeasePhase.RELEASED
                 hooks.extend(self._pop_hooks_locked(existing))
-            self._promote_remaining_legacy_exclusive_locked(lanlan_key)
+            self._promote_remaining_legacy_exclusive_locked(character_key)
         _run_release_hooks(hooks)
         return removed
 
@@ -4921,13 +4921,13 @@ class TakeoverLeaseRegistry:
 
     def touch_icebreaker_lease(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         state: dict | None = None,
         now: float | None = None,
     ) -> bool:
         """Refresh the active, non-expired ICEBREAKER lease if bound to ``state`` (when given)."""
-        ice_key = self._icebreaker_key(lanlan_name)
+        ice_key = self._icebreaker_key(character_name)
         current = time.monotonic() if now is None else now
         hooks: list[Callable[[], None]] = []
         refreshed = False

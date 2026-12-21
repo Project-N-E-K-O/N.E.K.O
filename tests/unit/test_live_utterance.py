@@ -851,3 +851,717 @@ async def test_shifted_caption_cannot_relabel_prior_audio_for_another_game(monke
         client.on_live_intent.assert_not_called()
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, ("game", "1", "a")])
+async def test_route_conflict_cannot_be_consumed_by_the_first_late_caption(monkeypatch, first):
+    client, _ = await open_client(monkeypatch)
+    route = first
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = ("game", "2", "b")
+        await _pcm(client, 8, loud=True)
+        for offset in (2500, 2700):
+            await live.handle(caption("old fragment", offset))
+            await live.dialogue.commit_input()
+            await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_awaited()
+        client.on_live_intent.assert_not_awaited()
+
+        await _pcm(client, 12, loud=False)
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("new question", 4600))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_awaited_once()
+        assert client.on_input_transcript_with_route.await_args.kwargs["source_game_route_identity"] == route
+        client.on_live_intent.assert_awaited_once_with("new question")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["reject", "accept", "interrupt", "expire"])
+async def test_delegation_between_silent_write_and_receipt(monkeypatch, outcome):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+    from tests.unit.test_voice_live_sessions import _live_receipt
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("pre-read"))
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        sent = sock.sent[-1]
+        assert sent["content"] == "pre-read"
+        await live.handle(delegation("requested"))
+        await asyncio.gather(*live.pending)
+        client.on_live_delegation.assert_awaited_once()
+        client.on_live_delegation.return_value = LiveResult("updated")
+        if outcome == "interrupt":
+            live.dialogue.interrupt()
+        if outcome == "expire":
+            loop = asyncio.get_running_loop()
+            later = loop.time() + 6
+            monkeypatch.setattr(loop, "time", lambda: later)
+        error = {"type": "error", "error": {
+            "type": "invalid_request_error", "client_event_id": sent["event_id"],
+        }}
+        await live.handle(_live_receipt(sent, 200) if outcome == "accept" else error)
+        await asyncio.gather(*live.pending)
+        if outcome == "reject":
+            assert sock.sent[-1]["delegation_id"] == "requested"
+            assert sock.sent[-1]["content"] == "updated"
+            error["error"]["client_event_id"] = sock.sent[-1]["event_id"]
+            await live.handle(error)
+            await asyncio.gather(*live.pending)
+        client.on_live_intent.assert_awaited_once()
+        assert client.on_live_delegation.await_count == 1 + int(outcome == "reject")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [None, ("game", "1", "a")])
+async def test_late_pieces_of_a_verified_span_keep_the_recorded_route(monkeypatch, route):
+    client, _ = await open_client(monkeypatch)
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    try:
+        await _pcm(client, 10, loud=True)
+        for offset in (100, 600):
+            await client.ws.handle(caption("part", offset))
+            await client.ws.dialogue.commit_input()
+        calls = client.on_input_transcript_with_route.await_args_list
+        assert [c.kwargs["source_game_route_identity"] for c in calls] == [route, route]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["extended", "late_piece"])
+async def test_verified_recording_keeps_its_source_across_timeline_changes(monkeypatch, case):
+    client, _ = await open_client(monkeypatch)
+    route = ("game", "1", "a")
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    live = client.ws
+    entered, resume = asyncio.Event(), asyncio.Event()
+    send = live.send
+    writing = None
+
+    async def hold_write(kind, **kwargs):
+        if kind == "session.input_audio.append":
+            entered.set()
+            await resume.wait()
+        await send(kind, **kwargs)
+
+    async def piece(text, offset):
+        await live.handle(caption(text, offset))
+        await live.dialogue.commit_input()
+
+    try:
+        await _pcm(client, 8, loud=True)
+        expected = ["first"]
+        if case == "extended":
+            # The ingress snapshot exists, but the final PCM frame is still in flight.
+            monkeypatch.setattr(live, "send", hold_write)
+            writing = asyncio.create_task(_pcm(client, 1, loud=True))
+            await asyncio.wait_for(entered.wait(), 1)
+            await piece("first", 100)
+            resume.set()
+            await writing
+        else:
+            await piece("first", 100)
+            await _pcm(client, 16, loud=False)
+            await _pcm(client, 8, loud=True)
+            await piece("second", 2500)
+            expected.append("second")
+        await piece("tail", 500)
+        expected.append("tail")
+        calls = client.on_input_transcript_with_route.await_args_list
+        assert [(c.args[0], c.kwargs["source_game_route_identity"]) for c in calls] == [
+            (text, route) for text in expected
+        ]
+    finally:
+        resume.set()
+        if writing:
+            await writing
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["noise", "during_read", "speech", "interrupt", "expired"])
+async def test_resumed_lookup_keeps_its_result_while_pcm_is_queued(monkeypatch, case):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    entered, finish_read = asyncio.Event(), asyncio.Event()
+
+    async def lookup(request):
+        if request.request_id:
+            entered.set()
+            if case == "during_read":
+                await finish_read.wait()
+        return LiveResult("fact")
+
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(side_effect=lookup)
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        event_id = sock.sent[-1]["event_id"]
+        await live.handle(delegation("original"))
+        await asyncio.gather(*live.pending)
+
+        # A quiet upload owns the lock. A new frame is registered after the
+        # recovery starts, but before it can put the fact on the wire.
+        async with live.updates.lock:
+            await live.handle({"type": "error", "error": {
+                "type": "invalid_request_error", "client_event_id": event_id,
+            }})
+            await asyncio.wait_for(entered.wait(), 1)
+            samples = 12000 if case == "speech" else 1600
+            sending = asyncio.create_task(client.stream_audio(b"\x00\x10" * samples))
+            await asyncio.sleep(0)
+            assert not sending.done()
+            finish_read.set()
+            await asyncio.sleep(0)
+            if case == "interrupt":
+                live.dialogue.interrupt()
+            if case == "expired":
+                loop = asyncio.get_running_loop()
+                clock = loop.time
+                monkeypatch.setattr(loop, "time", lambda: clock() + 6)
+            recovering = tuple(live.pending)
+        results = await asyncio.gather(sending, *recovering, return_exceptions=True)
+        for result in results:
+            if case == "expired" and isinstance(result, TimeoutError):
+                continue
+            if isinstance(result, BaseException):
+                raise result
+        ids = [e["delegation_id"] for e in sock.sent if e.get("delegation_id")]
+        assert ids == (["original"] if case in ("noise", "during_read") else [])
+        client.on_live_intent.assert_awaited_once()
+        assert client.on_live_delegation.await_count == 2
+    finally:
+        finish_read.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_resumed_lookup_never_replays_a_partial_write(monkeypatch):
+    from main_logic.omni_realtime_client import _live_updates
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(side_effect=[LiveResult("first"), LiveResult("x" * 600)])
+    monkeypatch.setattr(_live_updates, "count_tokens", len)
+    send = live.send
+    sending = None
+
+    async def interrupt_between_parts(kind, **kwargs):
+        nonlocal sending
+        await send(kind, **kwargs)
+        if kwargs.get("delegation_id") == "original" and sending is None:
+            sending = asyncio.create_task(_pcm(client, 1, loud=True))
+            await asyncio.sleep(0)
+
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        event_id = sock.sent[-1]["event_id"]
+        await live.handle(delegation("original"))
+        await asyncio.gather(*live.pending)
+        monkeypatch.setattr(live, "send", interrupt_between_parts)
+        await live.handle({"type": "error", "error": {
+            "type": "invalid_request_error", "client_event_id": event_id,
+        }})
+        await asyncio.wait_for(asyncio.gather(*live.pending), 1)
+        assert sending is not None
+        await sending
+        parts = [e["content"] for e in sock.sent if e.get("delegation_id") == "original"]
+        assert parts == ["x" * _live_updates.MAX_UPDATE_TOKENS]
+        assert client.on_live_delegation.await_count == 2
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["later_request", "noise", "interrupted", "expired"])
+async def test_pre_read_rejection_resumes_only_a_live_request_in_its_original_window(monkeypatch, case):
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    client.on_live_intent = AsyncMock(return_value="state")
+    client.on_live_delegation = AsyncMock(return_value=LiveResult("fact"))
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        rejection = {"type": "error", "error": {
+            "type": "invalid_request_error", "client_event_id": sock.sent[-1]["event_id"],
+        }}
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        now = 0.0
+        monkeypatch.setattr(loop, "time", lambda: start + now)
+        await live.handle(delegation("one"))
+        await asyncio.gather(*live.pending)
+        if case == "later_request":
+            now = 4.0
+            await live.handle(delegation("two"))
+            await asyncio.gather(*live.pending)
+            now = 5.1
+            await live.handle(rejection)
+        else:
+            async with live.updates.lock:
+                sending = asyncio.create_task(_pcm(client, 1, loud=True))
+                await asyncio.sleep(0)
+                assert not sending.done()
+                await live.handle(rejection)
+                await asyncio.sleep(0)
+                client.on_live_delegation.assert_awaited_once()
+                if case == "interrupted":
+                    live.dialogue.interrupt()
+                if case == "expired":
+                    now = 5.1
+            await sending
+        outcomes = await asyncio.gather(*live.pending, return_exceptions=True)
+        assert all(
+            result is None or (case == "expired" and isinstance(result, TimeoutError))
+            for result in outcomes
+        )
+        expected = {"later_request": ["two"], "noise": ["one"]}.get(case, [])
+        assert [e["delegation_id"] for e in sock.sent if e.get("delegation_id")] == expected
+        client.on_live_intent.assert_awaited_once()
+        assert client.on_live_delegation.await_count == 1 + len(expected)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("successor", [None, ("game", "2", "b")])
+async def test_disputed_audio_cannot_recover_by_silence_or_unmatched_caption(monkeypatch, successor):
+    client, _ = await open_client(monkeypatch)
+    route = ("game", "1", "a")
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = successor
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("shifted", 2500))
+        await live.dialogue.commit_input()
+        if successor is not None:
+            await _pcm(client, 1, loud=False)
+        await live.handle(caption("out of range", 3300))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_drop_prior_tail_without_invalidating_next_game(monkeypatch):
+    client, _ = await open_client(monkeypatch)
+    first, second = ("game", "1", "a"), ("game", "2", "b")
+    route = first
+    client.get_input_route_identity = lambda: route
+    seen = []
+
+    async def accept(text, *, source_game_route_identity, **_):
+        seen.append((text, source_game_route_identity))
+        return source_game_route_identity == route
+
+    client.on_input_transcript_with_route = accept
+    live = client.ws
+    try:
+        await _pcm(client, 10, loud=True)
+        await live.handle(caption("one", 100))
+        await live.dialogue.commit_input()
+        await _pcm(client, 16, loud=False)
+        route = second
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("tail", 600))
+        await live.dialogue.commit_input()
+        # The old proof cannot override newer audio, even before host admission.
+        assert live.dialogue.recent.text() == ""
+        assert seen == [("one", first)]
+        await live.handle(caption("two", 2700))
+        await live.dialogue.commit_input()
+        assert seen == [("one", first), ("two", second)]
+        assert live.dialogue.recent.text() == "two"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["changed", "noise", "no_game"])
+async def test_untranscribed_audio_before_a_caption_is_checked_by_source(monkeypatch, case):
+    client, _ = await open_client(monkeypatch)
+    first = None if case == "no_game" else ("game", "1", "a")
+    route = first
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        await _pcm(client, 8 if case == "changed" else 2, loud=True)
+        if case == "changed":
+            await live.handle(caption("one", 300))
+            await live.dialogue.commit_input()
+            route = ("game", "2", "b")
+        await _pcm(client, 16, loud=False)
+        await _pcm(client, 8, loud=True)
+        if case != "changed":
+            await live.handle(caption("one", 300))
+        await live.handle(caption("two", 4900 if case == "changed" else 4300))
+        await live.dialogue.commit_input()
+        calls = client.on_input_transcript_with_route.await_args_list
+        expected = ["one"] if case == "changed" else ["one", "two"]
+        assert [(c.args[0], c.kwargs["source_game_route_identity"]) for c in calls] == [
+            (text, first) for text in expected
+        ]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_route", [None, ("game", "2", "b")])
+async def test_unmatched_tail_cannot_borrow_a_fresh_recording_after_conflict(monkeypatch, new_route):
+    client, _ = await open_client(monkeypatch)
+    route = ("game", "1", "a")
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = new_route
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("conflict", 2500))
+        await live.dialogue.commit_input()
+        await _pcm(client, 12, loud=False)
+        await _pcm(client, 8, loud=True)
+        await live.handle(caption("old tail in gap", 3500))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
+
+        await live.handle(caption("new question", 4600))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_live_intent.assert_awaited_once_with("new question")
+        assert client.on_input_transcript_with_route.await_args.kwargs["source_game_route_identity"] == route
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pause_frames", [0, 16])
+async def test_game_speech_cannot_reuse_a_verified_chat_span_after_exit(monkeypatch, pause_frames):
+    client, _ = await open_client(monkeypatch)
+    route = None
+    client.get_input_route_identity = lambda: route
+    recorded = []
+
+    async def accept(text, *, source_game_route_identity, **_):
+        if source_game_route_identity != route:
+            return False
+        recorded.append(text)
+        return True
+
+    client.on_input_transcript_with_route = accept
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+
+    async def deliver(text, offset):
+        await live.handle(caption(text, offset))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+
+    try:
+        await _pcm(client, 8, loud=True)
+        await deliver("ordinary chat", 100)
+        await _pcm(client, pause_frames, loud=False)
+        route = ("game", "1", "a")
+        await _pcm(client, 8, loud=True)
+        route = None
+        await deliver("game input", 300)
+        await deliver("late part", 500)
+        if not pause_frames:
+            await deliver("same burst", 1100)
+        assert recorded == ["ordinary chat"]
+        client.on_live_intent.assert_awaited_once_with("ordinary chat")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_game", [False, True])
+@pytest.mark.parametrize("loud", [False, True])
+async def test_unmatched_tail_keeps_the_only_uploaded_source(monkeypatch, exit_game, loud):
+    client, _ = await open_client(monkeypatch)
+    game = ("game", "1", "a")
+    route = game
+    client.get_input_route_identity = lambda: route
+    seen = []
+
+    async def accept(text, *, source_game_route_identity, **_):
+        seen.append(source_game_route_identity)
+        return source_game_route_identity == route
+
+    client.on_input_transcript_with_route = accept
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=loud)
+        await live.handle(caption("first", 100))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_live_intent.reset_mock()
+        if exit_game:
+            route = None
+        await live.handle(caption("tail", 900))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        assert seen == [game, game]
+        if exit_game:
+            client.on_live_intent.assert_not_called()
+        else:
+            client.on_live_intent.assert_awaited_once_with("tail")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loud", [False, True])
+async def test_unmatched_caption_cannot_borrow_an_inflight_frame(monkeypatch, loud):
+    client, _ = await open_client(monkeypatch)
+    route = ("game", "1", "a")
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=loud)
+        await live.handle(caption("first", 100))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_live_intent.reset_mock()
+        client.on_input_transcript_with_route.reset_mock()
+        route = ("game", "2", "b")
+        async with live.updates.lock:
+            sending = asyncio.create_task(_pcm(client, 1, loud=False))
+            await asyncio.sleep(0)
+            assert not sending.done()
+            await live.handle(caption("late tail", 900))
+            await live.dialogue.commit_input()
+        await sending
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("return_audio", ["none", "quiet", "new_speech"])
+async def test_pending_chat_cannot_bridge_a_game_even_with_quiet_audio(monkeypatch, return_audio):
+    client, _ = await open_client(monkeypatch)
+    route = None
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = ("game", "1", "a")
+        await _pcm(client, 8, loud=return_audio != "new_speech")
+        route = None
+        if return_audio != "none":
+            await _pcm(client, 16, loud=False)
+        if return_audio == "new_speech":
+            await _pcm(client, 8, loud=True)
+        offset = 4900 if return_audio == "new_speech" else 300
+        await live.handle(caption("game speech", offset))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
+    finally:
+        await client.close()
+
+
+async def _soft_pcm(client, frames=8):
+    # Non-silent PCM below the local speech threshold, with a server transcript.
+    for _ in range(frames):
+        await client.stream_audio(b"\x00\x01" * 1600)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_game", [False, True])
+async def test_soft_captions_resume_after_a_source_change(monkeypatch, exit_game):
+    client, _ = await open_client(monkeypatch)
+    game = ("game", "1", "a")
+    route = game if exit_game else None
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+
+    async def deliver(text, start):
+        await live.handle(caption(text, start))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+
+    try:
+        await _pcm(client, 8, loud=True)
+        await deliver("loud", 300)
+        original = route
+        route = None if exit_game else game
+        await _soft_pcm(client)
+        await deliver("soft question", 2900)
+        await _soft_pcm(client)
+        await deliver("soft follow-up", 3700)
+        assert len(live.dialogue.timeline.spans) == 1
+        calls = client.on_input_transcript_with_route.await_args_list
+        assert [(c.args[0], c.kwargs["source_game_route_identity"]) for c in calls] == [
+            ("loud", original), ("soft question", route), ("soft follow-up", route)
+        ]
+        assert client.on_live_intent.await_count == 3
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loud_frames, switch_game", [(1, False), (8, False), (8, True)])
+async def test_soft_caption_after_louder_audio(monkeypatch, loud_frames, switch_game):
+    client, _ = await open_client(monkeypatch)
+    route = None
+    client.get_input_route_identity = lambda: route
+    receive = client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        await live.handle(caption("first", 300))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        receive.reset_mock()
+
+        route = ("game", "1", "a")
+        await _soft_pcm(client, 30)  # The question starts at 4.5s, before the loud burst.
+        if switch_game:
+            route = ("game", "2", "b")
+        await _pcm(client, loud_frames, loud=True)
+        await _soft_pcm(client, 1)
+        await live.handle(caption("soft question", 4500))
+        await live.dialogue.commit_input()
+        if switch_game:
+            receive.assert_not_called()
+        else:
+            receive.assert_awaited_once()
+            assert receive.await_args.args[0] == "soft question"
+            assert receive.await_args.kwargs["source_game_route_identity"] == route
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["silence", "boundary", "older_pending", "inflight", "gap"])
+async def test_soft_caption_needs_consistent_source_evidence(monkeypatch, case):
+    client, _ = await open_client(monkeypatch)
+    live = client.ws
+    route = None
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    try:
+        await _pcm(client, 8, loud=True)
+        if case != "older_pending":
+            await live.handle(caption("first", 100))
+            await live.dialogue.commit_input()
+            await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.reset_mock()
+        client.on_live_intent.reset_mock()
+        route = ("game", "1", "a")
+        if case in ("gap", "older_pending"):
+            await _pcm(client, 18, loud=False)
+        if case == "silence":
+            await _pcm(client, 24, loud=False)
+        else:
+            await _soft_pcm(client)
+        start = {"boundary": 1000, "gap": 2200}.get(case, 2900)
+        if case == "inflight":
+            route = ("game", "2", "b")
+            async with live.updates.lock:
+                sending = asyncio.create_task(_soft_pcm(client, 1))
+                await asyncio.sleep(0)
+                assert not sending.done()
+                await live.handle(caption("late", start))
+                await live.dialogue.commit_input()
+            await sending
+        else:
+            await live.handle(caption("late", start))
+            await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        client.on_input_transcript_with_route.assert_not_called()
+        client.on_live_intent.assert_not_called()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_soft_input_after_conflict_requires_new_upload(monkeypatch):
+    client, _ = await open_client(monkeypatch)
+    live = client.ws
+    route = None
+    client.get_input_route_identity = lambda: route
+    client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    try:
+        await _pcm(client, 8, loud=True)
+        await _pcm(client, 16, loud=False)
+        route = ("game", "2", "b")
+        await _soft_pcm(client)
+        await live.handle(caption("ambiguous", 3600))
+        await live.dialogue.commit_input()
+        await _pcm(client, 16, loud=False)
+        await live.handle(caption("tail", 4300))
+        await live.dialogue.commit_input()
+        client.on_input_transcript_with_route.assert_not_called()
+
+        await _soft_pcm(client, 12)
+        await live.handle(caption("new question", 5500))
+        await live.dialogue.commit_input()
+        client.on_input_transcript_with_route.assert_awaited_once()
+        call = client.on_input_transcript_with_route.await_args
+        assert call.args == ("new question",)
+        assert call.kwargs["source_game_route_identity"] == route
+    finally:
+        await client.close()

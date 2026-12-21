@@ -370,8 +370,7 @@ export interface CharacterWindow extends Pick<Window,
     resetAgentUiForCharacterSwitch?(name: string): MaybePromise<unknown>;
     invalidatePendingMusicSearch(): void;
     _resetReactChatSwitchState?(): void;
-    _realisticGeminiTimestamp: number | null;
-    realisticGeminiCurrentTurnId: string | null;
+    assistantReplyCurrentTurnId: string | null;
     appChatAvatarState?: {
         beginCharacterSwitch(id: number): void;
         commitCharacterSwitch(id: number, identity: { uid: string; name: string }): void;

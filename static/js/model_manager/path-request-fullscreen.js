@@ -242,7 +242,7 @@ const ModelPathHelper = {
  *   - 自动验证响应格式（确保是 JSON）
  *
  * 已替换的 fetch() 调用：
- * - getLanlanName() 中的 /api/config/page_config
+ * - getCharacterName() 中的 /api/config/page_config
  * - saveModelToCharacter() 中的 /api/characters 相关调用
  * - loadCurrentCharacterModel() 中的 /api/characters 相关调用
  * - loadCharacterLighting() 中的 /api/characters/

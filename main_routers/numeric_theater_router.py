@@ -335,7 +335,7 @@ def _record_theater_session_activity(response: Any, *, activity_claim_id: str = 
             story_id,
             session_id,
             lifecycle,
-            lanlan_name=catgirl_name,
+            character_name=catgirl_name,
             activity_claim_id=activity_claim_id,
             include_isolated=True,
         )
@@ -2598,9 +2598,9 @@ async def speak_numeric_block(request: Request):
                         session_id=session_id,
                         state_revision=revision,
                         # TTS uses the current name resolved from character_id; renamed characters have no voice config under old names.
-                        lanlan_name=str(current_binding.get("catgirl_name") or ""),
+                        character_name=str(current_binding.get("catgirl_name") or ""),
                         # Report the page's current character, not the Session's binding. An ordinary Session
-                        # compares that name with lanlan_name above and falls back when the viewed character changed.
+                        # compares that name with character_name above and falls back when the viewed character changed.
                         resolve_current_catgirl=lambda: _current_catgirl_binding(config_manager)["catgirl_name"],
                         get_session_manager=get_session_manager,
                         metadata_kind="theater_numeric_v2_dialogue_block",

@@ -502,7 +502,7 @@ async def test_mirror_assistant_speech_rotation_atomically_clears_tts_done():
     mgr.current_speech_id = "prior-sid"
     mgr._tts_done_queued_for_turn = True
     mgr._tts_done_pending_until_ready = True
-    mgr.send_lanlan_response = AsyncMock(return_value=True)
+    mgr.send_character_response = AsyncMock(return_value=True)
     mgr.remember_speech_playback_gain = MagicMock(return_value=None)
     mgr.ensure_tts_pipeline_alive = AsyncMock(return_value=None)
 

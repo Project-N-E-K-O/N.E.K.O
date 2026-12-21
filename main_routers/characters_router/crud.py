@@ -2365,19 +2365,19 @@ async def set_current_catgirl(request: Request):
     # Notify all session_managers concurrently: send_text calls are independent and failures clear only that manager's ws;
     # sequential delivery lets one slow/stuck websocket delay later notifications.
     snapshot = list(session_manager.items())
-    for lanlan_name, mgr in snapshot:
-        logger.info(f"检查 {lanlan_name} 的WebSocket: websocket存在={mgr.websocket is not None}")
+    for character_name, mgr in snapshot:
+        logger.info(f"检查 {character_name} 的WebSocket: websocket存在={mgr.websocket is not None}")
 
-    async def _notify_one(lanlan_name, mgr):
+    async def _notify_one(character_name, mgr):
         ws = mgr.websocket
         if not ws:
             return False
         try:
             await ws.send_text(message)
-            logger.info(f"✅ 已通过WebSocket通知 {lanlan_name} 的连接：猫娘已从 {old_catgirl} 切换到 {catgirl_name}")
+            logger.info(f"✅ 已通过WebSocket通知 {character_name} 的连接：猫娘已从 {old_catgirl} 切换到 {catgirl_name}")
             return True
         except Exception as e:
-            logger.warning(f"❌ 通知 {lanlan_name} 的连接失败: {e}")
+            logger.warning(f"❌ 通知 {character_name} 的连接失败: {e}")
             # Failed sends may indicate disconnection; clear the websocket reference.
             if mgr.websocket == ws:
                 mgr.websocket = None

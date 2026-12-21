@@ -84,14 +84,12 @@ def test_characters_come_back_as_stored_in_every_language(monkeypatch):
     from fastapi.testclient import TestClient
 
     from main_routers.characters_router import crud
-    from utils.language_utils import TranslationService
 
     path = "/api/characters"
     (key,) = desktop_fields(path, "query")
     source = {"主人": {"昵称": "阿澄"}, "猫娘": {"小满": {"昵称": "花花", "性别": "女"}}}
     manager = SimpleNamespace(aload_characters=AsyncMock(return_value=source))
     monkeypatch.setattr(crud, "get_config_manager", lambda: manager)
-    monkeypatch.setattr(TranslationService, "translate_text_robust", AsyncMock(return_value="Translated"))
     app = FastAPI()
     app.include_router(crud.router)
     with TestClient(app) as client:

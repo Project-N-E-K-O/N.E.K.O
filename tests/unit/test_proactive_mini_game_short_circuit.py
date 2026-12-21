@@ -34,7 +34,7 @@ def test_entry_advance_normalizes_resolved_notification(monkeypatch) -> None:
     monkeypatch.setattr(
         invites,
         "_mini_game_invite_advance_response",
-        lambda lanlan_name, last_user_msg_at: {
+        lambda character_name, last_user_msg_at: {
             "session_id": "invite-1",
             "action": "suppress",
         },
@@ -53,7 +53,7 @@ def test_entry_advance_ignores_outcomes_without_session(monkeypatch, outcome) ->
     monkeypatch.setattr(
         invites,
         "_mini_game_invite_advance_response",
-        lambda lanlan_name, last_user_msg_at: outcome,
+        lambda character_name, last_user_msg_at: outcome,
     )
 
     assert invites._advance_mini_game_invite_entry("Yui", 123.0) is None
@@ -72,7 +72,7 @@ async def test_short_circuit_builds_options_for_delivered_invite(monkeypatch) ->
     monkeypatch.setattr(invites, "_attempt_mini_game_invite_delivery", fake_deliver)
 
     short_circuit = await invites._run_mini_game_invite_short_circuit(
-        lanlan_name="Yui",
+        character_name="Yui",
         mgr=object(),
         activity_snapshot=object(),
         invite_lang="zh",
@@ -101,7 +101,7 @@ async def test_short_circuit_preserves_pass_without_options(monkeypatch) -> None
     monkeypatch.setattr(invites, "_attempt_mini_game_invite_delivery", fake_deliver)
 
     short_circuit = await invites._run_mini_game_invite_short_circuit(
-        lanlan_name="Yui",
+        character_name="Yui",
         mgr=object(),
         activity_snapshot=object(),
         invite_lang="zh",
@@ -121,7 +121,7 @@ async def test_short_circuit_returns_none_when_invite_does_not_fire(monkeypatch)
     monkeypatch.setattr(invites, "_attempt_mini_game_invite_delivery", fake_deliver)
 
     assert await invites._run_mini_game_invite_short_circuit(
-        lanlan_name="Yui",
+        character_name="Yui",
         mgr=object(),
         activity_snapshot=object(),
         invite_lang="zh",
@@ -138,7 +138,7 @@ async def test_short_circuit_forwards_injected_persistence_root(
     monkeypatch.setattr(invites, "_attempt_mini_game_invite_delivery", attempt)
 
     await invites._run_mini_game_invite_short_circuit(
-        lanlan_name="Yui",
+        character_name="Yui",
         mgr=object(),
         activity_snapshot=object(),
         invite_lang="zh",
@@ -309,7 +309,7 @@ async def test_router_short_circuit_returns_chat_and_pushes_options_once(
             return_value=("博士", "Yui", None, None, None, {}, None, None, None),
         ),
     )
-    session_manager = SimpleNamespace(get=lambda lanlan_name: mgr)
+    session_manager = SimpleNamespace(get=lambda character_name: mgr)
     request = SimpleNamespace(
         json=AsyncMock(
             return_value={

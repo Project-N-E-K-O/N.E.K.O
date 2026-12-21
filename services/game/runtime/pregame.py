@@ -409,7 +409,7 @@ def _format_badminton_pregame_context_for_prompt(
 
 
 async def _fetch_recent_history_for_pregame(
-    lanlan_name: str, *, language: str | None = None, log: logging.Logger
+    character_name: str, *, language: str | None = None, log: logging.Logger
 ) -> tuple[str, str]:
     try:
         from config import MEMORY_SERVER_PORT
@@ -417,7 +417,7 @@ async def _fetch_recent_history_for_pregame(
 
         client = get_internal_http_client()
         response = await client.get(
-            f"http://127.0.0.1:{MEMORY_SERVER_PORT}/get_recent_history/{quote(str(lanlan_name or ''), safe='')}",
+            f"http://127.0.0.1:{MEMORY_SERVER_PORT}/get_recent_history/{quote(str(character_name or ''), safe='')}",
             params={"language": language} if language else None,
             timeout=5.0,
         )
@@ -425,15 +425,15 @@ async def _fetch_recent_history_for_pregame(
             return "", "recent_history_failed"
         return str(response.text or ""), ""
     except Exception as exc:
-        log.warning("🎮 开局近期记录读取失败，使用空历史: lanlan=%s err=%s", lanlan_name, type(exc).__name__)
+        log.warning("🎮 开局近期记录读取失败，使用空历史: lanlan=%s err=%s", character_name, type(exc).__name__)
         return "", "recent_history_failed"
 
 
 async def _run_pregame_context_ai(
     *,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     recent_history: str,
     neko_initiated: bool,
     neko_invite_text: str,
@@ -443,14 +443,14 @@ async def _run_pregame_context_ai(
     character_info_fn: Callable[[str], dict],
     content_error: type[ValueError],
 ) -> dict:
-    char_info = character_info_fn(lanlan_name)
+    char_info = character_info_fn(character_name)
     user_payload = {
-        "lanlanName": lanlan_name,
+        "lanlanName": character_name,
         "masterName": master_name,
         "recentHistory": recent_history or "开始聊天前，没有历史记录。",
         "nekoInitiated": bool(neko_initiated),
         "nekoInviteText": neko_invite_text,
-        "characterPromptExcerpt": str(lanlan_prompt or "")[:1200],
+        "characterPromptExcerpt": str(character_prompt or "")[:1200],
     }
     if isinstance(extra_payload, dict):
         user_payload.update(extra_payload)
@@ -480,7 +480,7 @@ async def _run_pregame_context_ai(
                 ]
             )
     except Exception as exc:
-        log.warning("🎮 开局上下文分析失败: lanlan=%s err=%s", lanlan_name, type(exc).__name__)
+        log.warning("🎮 开局上下文分析失败: lanlan=%s err=%s", character_name, type(exc).__name__)
         raise
 
     raw = _strip_json_fence(str(result.content or ""))
@@ -495,9 +495,9 @@ async def _run_pregame_context_ai(
 
 async def _run_soccer_pregame_context_ai(
     *,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     recent_history: str,
     neko_initiated: bool,
     neko_invite_text: str,
@@ -507,11 +507,11 @@ async def _run_soccer_pregame_context_ai(
     character_info_fn: Callable[[str], dict],
     pregame_context_fn: Callable[..., Awaitable[dict]],
 ) -> dict:
-    char_info = character_info_fn(lanlan_name)
+    char_info = character_info_fn(character_name)
     return await pregame_context_fn(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         recent_history=recent_history,
         neko_initiated=neko_initiated,
         neko_invite_text=neko_invite_text,
@@ -535,7 +535,7 @@ def _record_soccer_pregame_retry_failures(
     *,
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     failures: Any,
     recovered: bool,
 ) -> None:
@@ -554,7 +554,7 @@ def _record_soccer_pregame_retry_failures(
         append_game_session_debug_log(
             game_type,
             session_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             level="warning",
             category="pregame",
             event="structured_output_retry" if will_retry else "structured_output_retry_exhausted",
@@ -580,7 +580,7 @@ async def _build_soccer_pregame_context(
     *,
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     neko_initiated: bool,
     neko_invite_text: str,
     prompt_locale: str | None = None,
@@ -592,12 +592,12 @@ async def _build_soccer_pregame_context(
     attempts_exhausted: type[ValueError],
     run_structured_fn: Callable[..., Awaitable[Any]],
 ) -> tuple[dict, str, str]:
-    char_info = character_info_fn(lanlan_name)
+    char_info = character_info_fn(character_name)
     effective_prompt_locale = (
         prompt_locale or char_info.get("user_language_full") or char_info.get("user_language")
     )
     recent_history, history_error = await recent_history_fn(
-        lanlan_name,
+        character_name,
         language=effective_prompt_locale,
     )
     debug_material_fn(
@@ -605,15 +605,15 @@ async def _build_soccer_pregame_context(
         recent_history or "开始聊天前，没有历史记录。",
         game_type=game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         source="memory_server_recent_history" if not history_error else "fallback_empty_history",
     )
 
     async def attempt_factory(attempt: int, isolation_id: str) -> dict:
         return await soccer_context_fn(
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             master_name=str(char_info.get("master_name") or "玩家"),
-            lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
+            character_prompt=str(char_info.get("character_prompt") or ""),
             recent_history=recent_history,
             neko_initiated=neko_initiated,
             neko_invite_text=neko_invite_text,
@@ -642,13 +642,13 @@ async def _build_soccer_pregame_context(
         _record_soccer_pregame_retry_failures(
             game_type=game_type,
             session_id=session_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             failures=exc.failures,
             recovered=False,
         )
         log.warning(
             "🎮 开局上下文 JSON 非法，独立通道重试仍失败，使用普通陪玩兜底: lanlan=%s err=%s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         context = _default_soccer_pregame_context()
@@ -660,7 +660,7 @@ async def _build_soccer_pregame_context(
     _record_soccer_pregame_retry_failures(
         game_type=game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         failures=structured_result.failures,
         recovered=structured_result.recovered,
     )
@@ -680,7 +680,7 @@ async def _build_soccer_pregame_context(
         },
         game_type=game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         source="game_pregame_context",
     )
     return context, source, error
@@ -690,7 +690,7 @@ async def _build_badminton_pregame_context(
     *,
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     neko_initiated: bool,
     neko_invite_text: str,
     mode: str = "spectator",
@@ -703,12 +703,12 @@ async def _build_badminton_pregame_context(
     badminton_prompt_fn: Callable[[str | None], str],
 ) -> tuple[dict, str, str]:
     normalized_mode = _normalize_badminton_mode(mode)
-    char_info = character_info_fn(lanlan_name)
+    char_info = character_info_fn(character_name)
     effective_prompt_locale = (
         prompt_locale or char_info.get("user_language_full") or char_info.get("user_language")
     )
     recent_history, history_error = await recent_history_fn(
-        lanlan_name,
+        character_name,
         language=effective_prompt_locale,
     )
     debug_material_fn(
@@ -716,15 +716,15 @@ async def _build_badminton_pregame_context(
         recent_history or "开始聊天前，没有历史记录。",
         game_type=game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         source="memory_server_recent_history" if not history_error else "fallback_empty_history",
     )
 
     try:
         raw_context = await pregame_context_fn(
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             master_name=str(char_info.get("master_name") or "玩家"),
-            lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
+            character_prompt=str(char_info.get("character_prompt") or ""),
             recent_history=recent_history,
             neko_initiated=neko_initiated,
             neko_invite_text=neko_invite_text,
@@ -734,7 +734,7 @@ async def _build_badminton_pregame_context(
     except ValueError as exc:
         log.warning(
             "🎮 羽毛球开局上下文 JSON 非法，使用普通陪玩兜底: lanlan=%s err=%s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         context = _default_badminton_pregame_context(mode=normalized_mode)
@@ -760,7 +760,7 @@ async def _build_badminton_pregame_context(
         },
         game_type=game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         source="game_pregame_context",
     )
     return context, source, error

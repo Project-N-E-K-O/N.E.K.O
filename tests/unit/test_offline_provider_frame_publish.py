@@ -232,8 +232,8 @@ class _Spy:
         self.calls: list[dict] = []
         self._result = result
 
-    async def __call__(self, lanlan_name, **kwargs):
-        self.calls.append({"lanlan_name": lanlan_name, **kwargs})
+    async def __call__(self, character_name, **kwargs):
+        self.calls.append({"lanlan_name": character_name, **kwargs})
         return self._result
 
     @property

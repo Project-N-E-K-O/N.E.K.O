@@ -184,7 +184,7 @@ async def test_passthrough_skips_sync_message_queue():
 
     This is what distinguishes passthrough from
     ``mirror_assistant_output`` — the latter calls
-    ``send_lanlan_response`` which writes to ``sync_message_queue``,
+    ``send_character_response`` which writes to ``sync_message_queue``,
     causing cross_server to add an ``AIMessage`` to chat history.
     Passthrough must keep the LLM blind.
     """

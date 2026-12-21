@@ -1881,7 +1881,7 @@ def test_isolated_theater_lease_is_protected_from_legacy_apis_until_overdue_or_e
         "story-iso",
         "sess-iso",
         2,
-        lanlan_name="Lan",
+        character_name="Lan",
         activity_claim_id="win-iso",
         include_isolated=True,
         now=110.0,
@@ -1946,7 +1946,7 @@ def test_shared_claim_id_across_characters_isolates_session_scope_and_character_
         "story-s",
         "sess-lan",
         1,
-        lanlan_name="Lan",
+        character_name="Lan",
         activity_claim_id="shared-c",
         include_isolated=True,
         now=105.0,
@@ -2262,7 +2262,7 @@ def test_shared_claim_release_and_end_evict_expired_peer_characters_before_tombs
         "story-3",
         "sess-lan-3",
         1,
-        lanlan_name="Lan",
+        character_name="Lan",
         activity_claim_id="shared-exp-3",
         include_isolated=True,
         now=20.0,
@@ -2393,7 +2393,7 @@ def test_theater_character_scoped_release_writes_per_char_tombstone_without_affe
         "story-w",
         "sess-mika",
         1,
-        lanlan_name="Mika",
+        character_name="Mika",
         activity_claim_id="shared-w",
         include_isolated=True,
         now=107.0,
@@ -2732,7 +2732,7 @@ def test_unbound_explicit_theater_lease_is_not_ended_by_peer_session_scope(
         "story-s",
         "sess-yui",
         0,
-        lanlan_name="Yui",
+        character_name="Yui",
         activity_claim_id="shared-scope-c",
         include_isolated=True,
         now=102.0,
@@ -2754,7 +2754,7 @@ def test_unbound_explicit_theater_lease_is_not_ended_by_peer_session_scope(
         "story-other",
         "sess-other",
         0,
-        lanlan_name="Lan",
+        character_name="Lan",
         activity_claim_id="shared-scope-c",
         include_isolated=True,
         now=103.0,
@@ -4001,7 +4001,7 @@ def test_end_theater_session_legacy_rename_pointer_and_sweep_expired_orphans(
         "",
         "",
         0,
-        lanlan_name="Lan",
+        character_name="Lan",
         activity_claim_id="",
         now=115.0,
         ttl_seconds=60.0,
@@ -4783,7 +4783,7 @@ def test_theater_late_noop_char_release_preserves_tombstone_token_for_rename_bac
     isolated_registry.acquire("P2", TakeoverKind.THEATER, owner_id=w2, ttl_seconds=1000.0, now=300.0)
     assert isolated_registry.release_character_theater_leases("A2", renamed_to="B2", now=305.0) == 1
     isolated_registry.end_theater_session(
-        "s-noop", "sess-noop", 1, lanlan_name="A2", activity_claim_id=w2, now=310.0
+        "s-noop", "sess-noop", 1, character_name="A2", activity_claim_id=w2, now=310.0
     )
     isolated_registry.sweep_expired(now=400.0)
     isolated_registry.release_character_theater_leases("B2", renamed_to="A2", now=405.0)

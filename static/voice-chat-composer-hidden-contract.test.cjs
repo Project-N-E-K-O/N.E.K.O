@@ -186,7 +186,7 @@ test('voice chat composer sync handles Electron restore events without rebroadca
 test('voice chat composer state is buffered before full chat config hydration', () => {
     assert.match(
         source,
-        /function handleVoiceChatComposerHiddenMessage\(data[^)]*\)[^{]*\{[\s\S]*?if \(data\.lanlan_name && !getCurrentLanlanName\(\)\) \{[\s\S]*?rememberPendingVoiceChatComposerHiddenMessage\(data\);[\s\S]*?return true;[\s\S]*?\}/,
+        /function handleVoiceChatComposerHiddenMessage\(data[^)]*\)[^{]*\{[\s\S]*?if \(data\.lanlan_name && !getCurrentCharacterName\(\)\) \{[\s\S]*?rememberPendingVoiceChatComposerHiddenMessage\(data\);[\s\S]*?return true;[\s\S]*?\}/,
     );
     assert.doesNotMatch(source, /return data\.active === false;/);
 });

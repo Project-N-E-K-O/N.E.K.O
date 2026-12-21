@@ -353,9 +353,9 @@ def _badminton_row_to_public_dict(row: sqlite3.Row, rank: int) -> dict:
     }
 
 
-def _badminton_player_identity(lanlan_name: str, session_id: str) -> tuple[str, str]:
+def _badminton_player_identity(character_name: str, session_id: str) -> tuple[str, str]:
     """Normalize player name and session id into a bounded lookup pair."""
-    clean_name = _normalize_short_text(lanlan_name, max_chars=80)
+    clean_name = _normalize_short_text(character_name, max_chars=80)
     clean_session = _normalize_short_text(session_id, max_chars=120)
     return clean_name, clean_session
 
@@ -421,7 +421,7 @@ def _prune_badminton_score_sessions(now: float | None = None) -> None:
 
 
 def _remember_badminton_score_session(
-    lanlan_name: str,
+    character_name: str,
     session_id: str,
     mode: Any,
     score_totals: dict | None = None,
@@ -430,7 +430,7 @@ def _remember_badminton_score_session(
     clean_mode = _normalize_badminton_mode(mode)
     if not _is_badminton_scoring_mode(clean_mode):
         return
-    clean_name, clean_session = _badminton_player_identity(lanlan_name, session_id)
+    clean_name, clean_session = _badminton_player_identity(character_name, session_id)
     if not clean_name or not clean_session:
         return
     clean_totals = _badminton_score_totals_from_data(score_totals)
@@ -465,13 +465,13 @@ def _badminton_end_payload_completed_round(data: dict) -> bool:
 def _badminton_score_session_key_from_payload(data: dict) -> tuple[str, str, str] | None:
     """Extract ``(lanlan_name, session_id, mode)`` for an eligible scoring payload."""
     session_id = _normalize_short_text(data.get("session_id"), max_chars=120)
-    lanlan_name = _normalize_short_text(data.get("lanlan_name"), max_chars=80)
-    if not session_id or not lanlan_name:
+    character_name = _normalize_short_text(data.get("lanlan_name"), max_chars=80)
+    if not session_id or not character_name:
         return None
     mode = _normalize_badminton_mode(data.get("mode"))
     if not _is_badminton_scoring_mode(mode):
         return None
-    return lanlan_name, session_id, mode
+    return character_name, session_id, mode
 
 
 def _badminton_score_submission_allowed(data: dict, *, reserve: bool = False) -> bool:
@@ -479,8 +479,8 @@ def _badminton_score_submission_allowed(data: dict, *, reserve: bool = False) ->
     session_key = _badminton_score_session_key_from_payload(data)
     if not session_key:
         return False
-    lanlan_name, session_id, mode = session_key
-    key = (lanlan_name, session_id)
+    character_name, session_id, mode = session_key
+    key = (character_name, session_id)
     with _BADMINTON_SESSION_LOCK:
         _prune_badminton_score_sessions()
         meta = _badminton_recent_score_sessions.get(key)
@@ -500,9 +500,9 @@ def _badminton_score_data_for_insert(data: dict) -> dict:
     session_key = _badminton_score_session_key_from_payload(data)
     if not session_key:
         return data
-    lanlan_name, session_id, mode = session_key
+    character_name, session_id, mode = session_key
     with _BADMINTON_SESSION_LOCK:
-        meta = _badminton_recent_score_sessions.get((lanlan_name, session_id))
+        meta = _badminton_recent_score_sessions.get((character_name, session_id))
         raw_totals = meta.get("score_totals") if isinstance(meta, dict) else None
         totals = dict(raw_totals) if isinstance(raw_totals, dict) else None
     if totals is None:
@@ -522,9 +522,9 @@ def _release_badminton_score_session_reservation(data: dict) -> None:
     session_key = _badminton_score_session_key_from_payload(data)
     if not session_key:
         return
-    lanlan_name, session_id, _mode = session_key
+    character_name, session_id, _mode = session_key
     with _BADMINTON_SESSION_LOCK:
-        meta = _badminton_recent_score_sessions.get((lanlan_name, session_id))
+        meta = _badminton_recent_score_sessions.get((character_name, session_id))
         if meta:
             meta.pop("reserved", None)
 
@@ -534,9 +534,9 @@ def _consume_badminton_score_session(data: dict) -> None:
     session_key = _badminton_score_session_key_from_payload(data)
     if not session_key:
         return
-    lanlan_name, session_id, _mode = session_key
+    character_name, session_id, _mode = session_key
     with _BADMINTON_SESSION_LOCK:
-        _badminton_recent_score_sessions.pop((lanlan_name, session_id), None)
+        _badminton_recent_score_sessions.pop((character_name, session_id), None)
 
 
 def _badminton_leaderboard_total_players(conn: sqlite3.Connection) -> int:
@@ -565,11 +565,11 @@ def _badminton_leaderboard_total_scores(conn: sqlite3.Connection) -> int:
 
 def _badminton_personal_best(
     conn: sqlite3.Connection,
-    lanlan_name: str,
+    character_name: str,
     session_id: str,
 ) -> dict | None:
     """Return the player's top-ranked score entry, or None when unrecorded."""
-    clean_name, clean_session = _badminton_player_identity(lanlan_name, session_id)
+    clean_name, clean_session = _badminton_player_identity(character_name, session_id)
     if not clean_name and not clean_session:
         return None
     if clean_name:
@@ -614,7 +614,7 @@ def _badminton_insert_score(
 ) -> tuple[int, int, bool]:
     """Insert a score atomically and return ``(rank, total_players, is_personal_best)``."""
     session_id = _normalize_short_text(data.get("session_id"), max_chars=120)
-    lanlan_name = _normalize_short_text(data.get("lanlan_name"), max_chars=80)
+    character_name = _normalize_short_text(data.get("lanlan_name"), max_chars=80)
     if not session_id:
         session_id = f"badminton-{uuid.uuid4().hex}"
     score = _normalize_badminton_non_negative_int(data.get("score"))
@@ -638,7 +638,7 @@ def _badminton_insert_score(
                 """,
                 (
                     session_id,
-                    lanlan_name,
+                    character_name,
                     score,
                     streak,
                     max_distance_px,
@@ -664,7 +664,7 @@ def _badminton_insert_score(
             rank = _badminton_rank_for_row(conn, inserted_row)
             inserted_score = _normalize_badminton_non_negative_int(inserted_row["score"])
             total_players = _badminton_leaderboard_total_players(conn)
-            personal_best = _badminton_personal_best(conn, lanlan_name, session_id)
+            personal_best = _badminton_personal_best(conn, character_name, session_id)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -681,7 +681,7 @@ def get_badminton_leaderboard(
     game_type: str,
     *,
     session_id: str = "",
-    lanlan_name: str = "",
+    character_name: str = "",
     limit: int = 10,
     offset: int = 0,
     open_db_fn: Callable[[Any], sqlite3.Connection] | None = None,
@@ -711,7 +711,7 @@ def get_badminton_leaderboard(
             total_players = _badminton_leaderboard_total_players(conn)
             total_scores = _badminton_leaderboard_total_scores(conn)
             top = [_badminton_row_to_public_dict(row, _badminton_rank_for_row(conn, row)) for row in rows]
-            your_best = _badminton_personal_best(conn, lanlan_name, session_id)
+            your_best = _badminton_personal_best(conn, character_name, session_id)
         finally:
             if started_tx and conn.in_transaction:
                 conn.rollback()
@@ -731,7 +731,7 @@ async def aget_badminton_leaderboard(
     game_type: str,
     *,
     session_id: str = "",
-    lanlan_name: str = "",
+    character_name: str = "",
     limit: int = 10,
     offset: int = 0,
     open_db_fn: Callable[[Any], sqlite3.Connection] | None = None,
@@ -754,7 +754,7 @@ async def aget_badminton_leaderboard(
         get_badminton_leaderboard,
         game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         limit=clean_limit,
         offset=clean_offset,
         open_db_fn=open_db_fn,

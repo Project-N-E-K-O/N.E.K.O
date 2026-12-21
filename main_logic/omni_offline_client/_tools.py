@@ -1605,7 +1605,7 @@ class _ToolingMixin(_TurnContextMixin):
         False when THIS stream still owns the active pulse. Required for callers
         without an external unconditional clear — ``prompt_ephemeral``'s proactive /
         greeting / avatar turns clear the bubble only when a visible token reaches
-        ``send_lanlan_response``; a turn that reasons but commits no text (safety /
+        ``send_character_response``; a turn that reasons but commits no text (safety /
         empty / tool-only) would otherwise leave the bubble stuck on (Codex P2).
         ``stream_text``'s Focus path is cleared by core's own unconditional finally
         instead (it must also clear the Focus pre-pulse, which fires with no

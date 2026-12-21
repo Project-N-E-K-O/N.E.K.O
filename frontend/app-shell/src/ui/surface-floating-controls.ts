@@ -2653,10 +2653,10 @@ export function initSurfaceFloatingControls(rt: UiRuntime): void {
             // independent top-right Toast window. Calling the private in-page
             // helper here would pin this bubble to the physically cropped Pet
             // carrier, so it would move and clip together with the avatar.
-            const lanlanConfig = window.lanlan_config || (typeof lanlan_config !== 'undefined' ? lanlan_config : {});
+            const characterConfig = window.lanlan_config || (typeof lanlan_config !== 'undefined' ? lanlan_config : {});
             const welcomeBackText = window.t
-                ? (window.t as any)('app.welcomeBack', { name: lanlanConfig.lanlan_name })
-                : `\u{1FAF4} ${lanlanConfig.lanlan_name}回来了！`;
+                ? (window.t as any)('app.welcomeBack', { name: characterConfig.lanlan_name })
+                : `\u{1FAF4} ${characterConfig.lanlan_name}回来了！`;
             if (typeof window.showStatusToast === 'function') {
                 window.showStatusToast(welcomeBackText, 3000);
             } else if (typeof rt.showStatusToast === 'function') {

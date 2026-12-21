@@ -34,7 +34,7 @@ def unavailable(manager) -> bool:
 def _identity(manager) -> str | None:
     if not settings.enabled() or _retired(manager):
         return None
-    profiles = getattr(manager, "lanlan_basic_config", None)
+    profiles = getattr(manager, "character_basic_config", None)
     name = getattr(manager, "lanlan_name", None)
     if not isinstance(profiles, dict) or not isinstance(name, str) or not name:
         return None

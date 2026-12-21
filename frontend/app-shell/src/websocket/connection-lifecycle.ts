@@ -5,7 +5,7 @@ import { createMessageDispatcher } from './message-dispatcher';
 export function initConnectionLifecycle(services: WebSocketServices): void {
     const { window, mod, S, C } = services;
     const {
-        SETTINGS_SYNC_GATE_TIMEOUT_MS, waitForConversationLanguageHydration, getWebSocketLanlanName,
+        SETTINGS_SYNC_GATE_TIMEOUT_MS, waitForConversationLanguageHydration, getWebSocketCharacterName,
         refreshCoreApiCapability, getExplicitConversationLanguageForCurrentCharacter,
         getConversationLanguageForCurrentCharacter, hydrateConversationLanguage,
         syncProactiveVisionConsent, _syncClearedLanguageToBackend, _syncRenderLanguageToBackend,
@@ -31,8 +31,8 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
     } = services.assistant;
     const dispatchMessage = createMessageDispatcher(services, ensureWebSocketOpen);
 
-    let _lanlanNameWaitAttempts = 0;
-    let _lanlanNameWaitLastLogAt = 0;
+    let _characterNameWaitAttempts = 0;
+    let _characterNameWaitLastLogAt = 0;
     // ========================  Convenience helpers  ========================
 
     /** Check whether the WebSocket is open */
@@ -77,7 +77,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
 
             var settled = false;
             var timer: ReturnType<typeof setTimeout> | null = null;
-            var lanlanWaitTimer: ReturnType<typeof setTimeout> | null = null;
+            var characterNameWaitTimer: ReturnType<typeof setTimeout> | null = null;
             var socketPollTimer: ReturnType<typeof setTimeout> | null = null;
 
             var clearAutoReconnectTimer = function () {
@@ -91,13 +91,13 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
                 if (settled) return;
                 settled = true;
                 if (timer) { clearTimeout(timer); timer = null; }
-                if (lanlanWaitTimer) { clearTimeout(lanlanWaitTimer); lanlanWaitTimer = null; }
+                if (characterNameWaitTimer) { clearTimeout(characterNameWaitTimer); characterNameWaitTimer = null; }
                 if (socketPollTimer) { clearTimeout(socketPollTimer); socketPollTimer = null; }
                 clearAutoReconnectTimer();
                 // 这次 ensureWebSocketOpen 已结束，归零退避状态，避免下次调用继承旧 attempts
                 // 让退避一上来又是 ~2s 的 stale 节奏。
-                _lanlanNameWaitAttempts = 0;
-                _lanlanNameWaitLastLogAt = 0;
+                _characterNameWaitAttempts = 0;
+                _characterNameWaitLastLogAt = 0;
                 if (error) reject(error);
                 else resolve();
             };
@@ -131,24 +131,24 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             } else {
                 // socket does not exist or CLOSED/CLOSING -> rebuild
                 clearAutoReconnectTimer();
-                var connectWhenLanlanNameReady = function () {
+                var connectWhenCharacterNameReady = function () {
                     if (settled) return;
-                    if (getWebSocketLanlanName() !== null) {
+                    if (getWebSocketCharacterName() !== null) {
                         connectWebSocket();
                         return;
                     }
-                    _lanlanNameWaitAttempts += 1;
+                    _characterNameWaitAttempts += 1;
                     var waitNow = Date.now();
-                    if (!_lanlanNameWaitLastLogAt || waitNow - _lanlanNameWaitLastLogAt >= 5000) {
+                    if (!_characterNameWaitLastLogAt || waitNow - _characterNameWaitLastLogAt >= 5000) {
                         console.warn('[WebSocket] lanlan_name not ready, waiting for page config');
-                        _lanlanNameWaitLastLogAt = waitNow;
+                        _characterNameWaitLastLogAt = waitNow;
                     }
-                    lanlanWaitTimer = setTimeout(function () {
-                        lanlanWaitTimer = null;
-                        connectWhenLanlanNameReady();
-                    }, Math.min(3000, 500 + Math.min(_lanlanNameWaitAttempts, 6) * 250));
+                    characterNameWaitTimer = setTimeout(function () {
+                        characterNameWaitTimer = null;
+                        connectWhenCharacterNameReady();
+                    }, Math.min(3000, 500 + Math.min(_characterNameWaitAttempts, 6) * 250));
                 };
-                connectWhenLanlanNameReady();
+                connectWhenCharacterNameReady();
             }
 
             // Polling fallback: track socket reference; re-attach when replaced
@@ -328,7 +328,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
     }
 
     function connectWebSocket() {
-        const currentLanlanName = getWebSocketLanlanName();
+        const currentCharacterName = getWebSocketCharacterName();
         // 进入 connectWebSocket 即意味着"当前已经在主动重连"，排队中的 auto-reconnect 不再需要。
         // 切换档案时 Chat 窗口曾出现这样的 stale 序列：handleCatgirlSwitch 刚 connect 的新代理被
         // 旧 WS 生命周期的 CLOSED IPC 误触发 close，onclose 排了一个 3s auto-reconnect；紧接着
@@ -339,26 +339,26 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             S.autoReconnectTimeoutId = null;
         }
         // 仅在字段未注入（null）时退避等待；空串是合法"当前没有角色"，按下面正常 encode 走。
-        if (currentLanlanName === null) {
-            _lanlanNameWaitAttempts += 1;
+        if (currentCharacterName === null) {
+            _characterNameWaitAttempts += 1;
             var waitNow = Date.now();
-            if (!_lanlanNameWaitLastLogAt || waitNow - _lanlanNameWaitLastLogAt >= 5000) {
+            if (!_characterNameWaitLastLogAt || waitNow - _characterNameWaitLastLogAt >= 5000) {
                 console.warn('[WebSocket] lanlan_name not injected yet, waiting for page config');
-                _lanlanNameWaitLastLogAt = waitNow;
+                _characterNameWaitLastLogAt = waitNow;
             }
             S.autoReconnectTimeoutId = setTimeout(
                 connectWebSocket,
-                Math.min(3000, 500 + Math.min(_lanlanNameWaitAttempts, 6) * 250)
+                Math.min(3000, 500 + Math.min(_characterNameWaitAttempts, 6) * 250)
             );
             return;
         }
-        _lanlanNameWaitAttempts = 0;
-        _lanlanNameWaitLastLogAt = 0;
+        _characterNameWaitAttempts = 0;
+        _characterNameWaitLastLogAt = 0;
         var protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
         // 对 lanlan_name 做 percent-encode：WebSocket.url 会把非 ASCII 字符（中文角色名）
         // 编成 %XX，下面幂等守卫用 S.socket.url === wsUrl 比对，两侧编码口径必须一致，
         // 否则中文名时守卫永远失败、造不出真正的幂等。
-        var wsUrl = protocol + '://' + window.location.host + '/ws/' + encodeURIComponent(currentLanlanName) + '?caps=task_outcome,spoken_delta';
+        var wsUrl = protocol + '://' + window.location.host + '/ws/' + encodeURIComponent(currentCharacterName) + '?caps=task_outcome,spoken_delta';
         // Terminal identity (tid/pid) for multi-terminal input control; fixed per
         // page load so the idempotency check below still compares equal URLs.
         if (window.nekoTerminalControl) wsUrl += '&' + window.nekoTerminalControl.urlQuery();
@@ -386,11 +386,11 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
         // cross-window arbitration timers (handleMusicCommandResponse).
         cancelPendingMusicCommand();
 
-        S._conversationLanguageHydration = hydrateConversationLanguage(currentLanlanName);
+        S._conversationLanguageHydration = hydrateConversationLanguage(currentCharacterName);
         // 新连接重置模型就绪标志，等待模型重新加载
         S._modelReady = false;
 
-        console.log(window.t('console.websocketConnecting'), currentLanlanName, window.t('console.websocketUrl'), wsUrl);
+        console.log(window.t('console.websocketConnecting'), currentCharacterName, window.t('console.websocketUrl'), wsUrl);
         window.nekoBrowserPairing?.reset();
         S.socket = new WebSocket(wsUrl);
         if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.reset();
@@ -414,7 +414,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             const isCurrentAgentWarmup = () => S.socket === _thisSocket
                 && _thisSocket.readyState === WebSocket.OPEN
                 && window._agentBuiltinActivityEpoch === agentWarmupEpoch
-                && getWebSocketLanlanName() === currentLanlanName;
+                && getWebSocketCharacterName() === currentCharacterName;
             if (typeof fetch === 'function') {
                 fetch('/api/agent/builtin/activity')
                     .then(function (r) { return r && r.ok ? r.json() : null; })
@@ -468,7 +468,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
 
             if (S._conversationLanguageClearPending) {
                 var pendingLanguageClear = S._conversationLanguageClearPending;
-                if (pendingLanguageClear.characterName === getWebSocketLanlanName()) {
+                if (pendingLanguageClear.characterName === getWebSocketCharacterName()) {
                     _syncClearedLanguageToBackend(
                         getConversationLanguageForCurrentCharacter(),
                         pendingLanguageClear.characterName
@@ -519,7 +519,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
                 }
                 // Restore active tasks from state snapshot (covers page refresh / reconnect)
                 if (stateResp && stateResp.success && stateResp.snapshot) {
-                    const curName = currentLanlanName;
+                    const curName = currentCharacterName;
                     var activeTasks = stateResp.snapshot.active_tasks || [];
                     var filteredTasks = curName
                         ? activeTasks.filter(function (t: Payload) { return !t.lanlan_name || t.lanlan_name === curName; })
@@ -867,7 +867,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
         // registers its own screen capture just below.
         if (window.appSettings) syncProactiveVisionConsent();
         var pendingLanguageClear = S._conversationLanguageClearPending;
-        if (pendingLanguageClear && pendingLanguageClear.characterName === getWebSocketLanlanName()) {
+        if (pendingLanguageClear && pendingLanguageClear.characterName === getWebSocketCharacterName()) {
             _syncClearedLanguageToBackend(
                 getConversationLanguageForCurrentCharacter(),
                 pendingLanguageClear.characterName

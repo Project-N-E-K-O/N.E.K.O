@@ -81,6 +81,7 @@ class LiveConnection:
         self.closing = False
         self.closed = asyncio.Event()
         self.receiver = None
+        self._reader_released = asyncio.Event()
         self.pending = set()
         self.delegations = set()
         self.seconds = 0.0
@@ -136,8 +137,7 @@ class LiveConnection:
             self._judging.cancel()
         self.judgment = LiveJudgment(self, text)
         self._judging = asyncio.create_task(self.judgment.run(judge))
-        self.pending.add(self._judging)
-        self._judging.add_done_callback(self._submitted)
+        self.track(self._judging)
 
     async def _delegate(self, request_id, offset, input_epoch):
         # A delegation has a timestamp, not a transcript. It can arrive before
@@ -167,7 +167,7 @@ class LiveConnection:
             request = LiveDelegation(request_id, offset, text)
             judgment = self.judgment
             if judgment is not None and judgment.text == text and judgment.current():
-                await judgment.read(request)
+                await judgment.read(request, deadline=deadline)
                 return
             result = await callback(request)
         if isinstance(result, LiveResult) and current():
@@ -176,6 +176,10 @@ class LiveConnection:
             )
             if submitted and current():
                 self.client._note_live_result_sent()
+
+    def track(self, task):
+        self.pending.add(task)
+        task.add_done_callback(self._submitted)
 
     def _submitted(self, task):
         self.pending.discard(task)
@@ -262,8 +266,7 @@ class LiveConnection:
                 task = asyncio.create_task(
                     self._delegate(request_id, offset, self.dialogue.input_epoch)
                 )
-                self.pending.add(task)
-                task.add_done_callback(self._submitted)
+                self.track(task)
         elif kind == "error" and not self.updates.reject(event):
             raise ConnectionError("Live session returned an error")
 
@@ -292,6 +295,7 @@ class LiveConnection:
                 raise RuntimeError("Live already has an event consumer")
             if not self.current():
                 return
+            self._reader_released.clear()
             self.receiver = asyncio.current_task()
         try:
             while self.current():
@@ -320,6 +324,7 @@ class LiveConnection:
         finally:
             self.updates.disconnected()
             self.receiver = None
+            self._reader_released.set()
         if self.client.ws is self and not self.closing:
             self.dialogue.close_observation("unknown")
             await self.client._recover_receive_loop_disconnect(
@@ -342,15 +347,21 @@ class LiveConnection:
                     # A detached reader can be draining its last recv. It owns
                     # that event until it returns or the host cancels it.
                     if self.receiver and self.receiver is not asyncio.current_task():
-                        await asyncio.wait({self.receiver})
+                        # The host can do more work after run(), including
+                        # waiting for our close. Only wait for the recv owner.
+                        await self._reader_released.wait()
                     async with self.updates.prime_lock:
                         while not self.closed.is_set():
                             await self.handle(json.loads(await self.socket.recv()))
-        except (TimeoutError, OSError, ValueError, ConnectionClosed):
-            # Never turn partial usage into a confirmed final bill.
-            pass
+        except (TimeoutError, OSError, ValueError, ConnectionClosed) as exc:
+            # Do not conflate incomplete session shutdown with a later
+            # WebSocket close-handshake failure or log provider payloads.
+            if not self.closed.is_set():
+                logger.info("GPT-Live close unconfirmed (%s)", type(exc).__name__)
         finally:
             await self.socket.close()
+            if self.closed.is_set() and getattr(self.socket, "close_code", None) == 1006:
+                logger.info("GPT-Live session ended before abnormal WebSocket shutdown")
 
 
 class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
@@ -425,13 +436,15 @@ class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
             samples=samples,
             input_sequence=handoff_input_sequence,
         )
-        if loud:
-            end = client._voice_handoff_audio_samples
-            connection.dialogue.timeline.sent(
-                (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity
-            )
-            if connection.dialogue.input_ready.is_set():
-                connection.dialogue.notify_input_change()
+        end = client._voice_handoff_audio_samples
+        connection.dialogue.timeline.sent(
+            (end - samples) // 24, end // 24, handoff_input_sequence, ingress_route_identity,
+            loud=loud,
+            # Ignore resampler tails produced by digitally silent input.
+            soft=not loud and audio_chunk.count(0) < len(audio_chunk),
+        )
+        if loud and connection.dialogue.input_ready.is_set():
+            connection.dialogue.notify_input_change()
         return True if require_output_commit else None
 
     async def clear_audio_buffer(self, client):

@@ -338,14 +338,14 @@ def _sync_active_route_state(session: dict[str, Any], locale: str) -> None:
     """Mirror Drawing Guess round state into the active game route and role game clock."""
     from . import drawing_guess as _dg
 
-    lanlan_name = str(session.get("lanlan_name") or "")
+    character_name = str(session.get("lanlan_name") or "")
     session_id = str(session.get("session_id") or "")
-    key = _dg._session_key(lanlan_name, session_id)
+    key = _dg._session_key(character_name, session_id)
     if _dg._drawing_guess_sessions.get(key) is not session:
         return
     state = (
-        _dg._get_active_game_route_state(lanlan_name, "drawing_guess")
-        if lanlan_name
+        _dg._get_active_game_route_state(character_name, "drawing_guess")
+        if character_name
         else None
     )
     if not isinstance(state, dict):
@@ -373,7 +373,7 @@ def _sync_active_route_state(session: dict[str, Any], locale: str) -> None:
 
     from .route_lifecycle import _route_heartbeat_expired
 
-    owner = getattr(get_session_manager().get(lanlan_name), "_role_runtime", None)
+    owner = getattr(get_session_manager().get(character_name), "_role_runtime", None)
     activation = state.get("_route_activation_id")
     round_id = session.get("round_id")
     guessing = session.get("phase") == "user_guessing" and activation and round_id
@@ -381,7 +381,7 @@ def _sync_active_route_state(session: dict[str, Any], locale: str) -> None:
 
     def is_current():
         return (
-            _dg._get_active_game_route_state(lanlan_name, "drawing_guess") is state
+            _dg._get_active_game_route_state(character_name, "drawing_guess") is state
             and state.get("_route_activation_id") == activation
             and not state.get("_exit_flow_started")
             and not _route_heartbeat_expired(state, _dg.time.time())

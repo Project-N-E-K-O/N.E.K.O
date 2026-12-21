@@ -23,7 +23,7 @@
 
     var WINDOW_NAME_PREFIX = 'neko_';
     var WINDOW_CHECK_INTERVAL_MS = 1000;
-    var DEFAULT_TUTORIAL_MODEL_MANAGER_LANLAN_NAME = 'ATLS';
+    var DEFAULT_TUTORIAL_MODEL_MANAGER_CHARACTER_NAME = 'ATLS';
 
     var _activeWindows = {};
     var _activeTimers = {};
@@ -371,9 +371,9 @@
         try {
             var url = new URL(PAGE_CONFIG_URL, window.location.origin);
             var params = new URLSearchParams(window.location.search || '');
-            var lanlanName = params.get('lanlan_name') || '';
-            if (lanlanName) {
-                url.searchParams.set('lanlan_name', lanlanName);
+            var characterName = params.get('lanlan_name') || '';
+            if (characterName) {
+                url.searchParams.set('lanlan_name', characterName);
             }
             return url.pathname + url.search;
         } catch (_) {
@@ -978,21 +978,21 @@
         return features;
     }
 
-    function getTutorialModelManagerLanlanName() {
-        var explicitName = typeof window.NEKO_YUI_GUIDE_MODEL_MANAGER_LANLAN_NAME === 'string'
-            ? window.NEKO_YUI_GUIDE_MODEL_MANAGER_LANLAN_NAME.trim()
+    function getTutorialModelManagerCharacterName() {
+        var explicitName = typeof window.NEKO_YUI_GUIDE_MODEL_MANAGER_CHARACTER_NAME === 'string'
+            ? window.NEKO_YUI_GUIDE_MODEL_MANAGER_CHARACTER_NAME.trim()
             : '';
         if (explicitName) {
             return explicitName;
         }
 
-        return DEFAULT_TUTORIAL_MODEL_MANAGER_LANLAN_NAME;
+        return DEFAULT_TUTORIAL_MODEL_MANAGER_CHARACTER_NAME;
     }
 
     function getModelManagerWindowName(name, prefix) {
         var normalizedName = typeof name === 'string' && name.trim()
             ? name.trim()
-            : getTutorialModelManagerLanlanName();
+            : getTutorialModelManagerCharacterName();
         var modelPrefix = prefix || getPrefix();
         var stem = modelPrefix === 'vrm'
             ? 'vrm-manage_'
@@ -1477,10 +1477,10 @@
         }));
     }
 
-    function openModelManagerPage(lanlanName) {
-        var name = typeof lanlanName === 'string' && lanlanName.trim()
-            ? lanlanName.trim()
-            : getTutorialModelManagerLanlanName();
+    function openModelManagerPage(characterName) {
+        var name = typeof characterName === 'string' && characterName.trim()
+            ? characterName.trim()
+            : getTutorialModelManagerCharacterName();
         var url = '/model_manager?lanlan_name=' + encodeURIComponent(name);
         var prefix = getPrefix();
         var windowName = getModelManagerWindowName(name, prefix);

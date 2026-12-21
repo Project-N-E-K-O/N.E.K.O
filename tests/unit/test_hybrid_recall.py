@@ -261,7 +261,7 @@ class TestHybridRecallE2E(unittest.IsolatedAsyncioTestCase):
         with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])), \
              patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
             return await hybrid_recall(
-                lanlan_name="testcat",
+                character_name="testcat",
                 query=query,
                 fact_store=fact_store,
                 reflection_engine=reflection_engine,
@@ -466,7 +466,7 @@ class TestHybridRecallE2E(unittest.IsolatedAsyncioTestCase):
         # Disable cosine (mock unavailable) to prove the BM25-only path returns results.
         with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])):
             res = await __import__("memory.hybrid_recall", fromlist=["hybrid_recall"]).hybrid_recall(
-                lanlan_name="testcat",
+                character_name="testcat",
                 query="博士 游戏",
                 fact_store=fact_store,
                 reflection_engine=reflection_engine,
@@ -519,7 +519,7 @@ class TestHybridRecallE2E(unittest.IsolatedAsyncioTestCase):
         with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])), \
              patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
             return await hybrid_recall(
-                lanlan_name="testcat",
+                character_name="testcat",
                 query=query,
                 fact_store=fact_store,
                 reflection_engine=reflection_engine,
@@ -602,7 +602,7 @@ class TestRecallByTime(unittest.IsolatedAsyncioTestCase):
         from memory.hybrid_recall import recall_by_time
         fact_store, reflection_engine = self._make_stores(active_facts, active_reflections)
         return await recall_by_time(
-            lanlan_name="testcat",
+            character_name="testcat",
             time_spec=time_spec,
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -696,7 +696,7 @@ class TestArchiveHalfCommitOverlap(unittest.IsolatedAsyncioTestCase):
              patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0), \
              patch("memory.hybrid_recall.HYBRID_RECALL_BUDGET_EACH", 2):
             res = await hybrid_recall(
-                lanlan_name="testcat", query="博士 游戏",
+                character_name="testcat", query="博士 游戏",
                 fact_store=fact_store, reflection_engine=reflection_engine,
                 config_manager=MagicMock(),
             )
@@ -723,7 +723,7 @@ class TestArchiveHalfCommitOverlap(unittest.IsolatedAsyncioTestCase):
         fact_store, reflection_engine = self._make_stores([dup])
 
         res = await recall_by_time(
-            lanlan_name="testcat", time_spec="2026-05-01",
+            character_name="testcat", time_spec="2026-05-01",
             fact_store=fact_store, reflection_engine=reflection_engine,
         )
 
@@ -742,7 +742,7 @@ class TestArchiveHalfCommitOverlap(unittest.IsolatedAsyncioTestCase):
         with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])), \
              patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
             res = await hybrid_recall(
-                lanlan_name="testcat", query="博士 猫",
+                character_name="testcat", query="博士 猫",
                 fact_store=fact_store, reflection_engine=reflection_engine,
                 config_manager=MagicMock(),
             )
@@ -1075,7 +1075,7 @@ class TestArchiveLoadShedsVectors(_ArchiveTmpCase):
         with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])), \
              patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
             res = await hybrid_recall(
-                lanlan_name="testcat", query="博士 猫",
+                character_name="testcat", query="博士 猫",
                 fact_store=store, reflection_engine=engine,
                 config_manager=MagicMock(),
                 subjects=[{

@@ -33,7 +33,7 @@ declare const window: Pick<Window, 'addEventListener' | 'dispatchEvent' | 'inner
     __nekoGoodbyeChatComposerHidden?: ComposerVisibility;
     waitForStorageLocationStartupBarrier?(): Promise<unknown>;
     __nekoStorageLocationStartupBarrier?: Promise<unknown>;
-    __LANLAN_IS_ELECTRON_PET__?: boolean;
+    __NEKO_IS_ELECTRON_PET__?: boolean;
     nekoChatHistory?: { connect(host: { getMessages(): HostMessage[]; restore(snapshot: HistorySnapshot): void }): void };
 };
 
@@ -1459,7 +1459,7 @@ export function initResizeDragAndApi(): void {
             applyInitialComposerHiddenState();
         } finally {
             var isElectronPetWindow = !!(
-                window.__LANLAN_IS_ELECTRON_PET__ === true
+                window.__NEKO_IS_ELECTRON_PET__ === true
                 && !(document.body && document.body.classList && document.body.classList.contains('electron-chat-window'))
             );
             if (!isElectronPetWindow && typeof I.flushPendingAuthoritativeSnapshotReconcile === 'function') {
@@ -1643,6 +1643,10 @@ export function initResizeDragAndApi(): void {
         },
         acquireLease: function (leaseInput: LeaseInput) {
             return I.shellStateMachine ? I.shellStateMachine.acquireLease(leaseInput) : { accepted: false, reason: 'missing-state-machine' };
+        },
+        renewLease: function (owner: string, leaseId: string) {
+            return I.shellStateMachine?.renewLease(owner, leaseId)
+                ?? Promise.resolve({ accepted: false, reason: 'missing-state-machine' });
         },
         releaseLease: function (owner: string, options?: LeaseRelease) {
             return I.shellStateMachine ? I.shellStateMachine.releaseLease(owner, options) : { accepted: false, reason: 'missing-state-machine' };

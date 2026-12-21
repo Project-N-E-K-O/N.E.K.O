@@ -31,8 +31,8 @@ class SessionOwnershipMixin:
             return state
         fallback = self.__dict__.get("_fallback_stage2_sm")
         if fallback is None:
-            lanlan_name = self.__dict__.get("lanlan_name") or ""
-            fallback = SessionStateMachine(lanlan_name=str(lanlan_name))
+            character_name = self.__dict__.get("lanlan_name") or ""
+            fallback = SessionStateMachine(lanlan_name=str(character_name))
             self.__dict__["_fallback_stage2_sm"] = fallback
         return fallback
 
@@ -125,8 +125,8 @@ class SessionOwnershipMixin:
             # Stage-2 values in _fallback_stage2_sm without ever re-opening
             # pre-state migration onto a future SessionStateMachine.
             if isinstance(prev_state, SessionStateMachine):
-                lanlan_name = self.__dict__.get("lanlan_name") or prev_state.lanlan_name
-                fallback = SessionStateMachine(lanlan_name=str(lanlan_name))
+                character_name = self.__dict__.get("lanlan_name") or prev_state.lanlan_name
+                fallback = SessionStateMachine(lanlan_name=str(character_name))
                 self._copy_stage2_state(prev_state, fallback)
                 self.__dict__["_fallback_stage2_sm"] = fallback
             if value is not None or was_bound:
@@ -140,8 +140,8 @@ class SessionOwnershipMixin:
     def state(self) -> None:
         prev_state = self.__dict__.pop("_state", None)
         if isinstance(prev_state, SessionStateMachine):
-            lanlan_name = self.__dict__.get("lanlan_name") or prev_state.lanlan_name
-            fallback = SessionStateMachine(lanlan_name=str(lanlan_name))
+            character_name = self.__dict__.get("lanlan_name") or prev_state.lanlan_name
+            fallback = SessionStateMachine(lanlan_name=str(character_name))
             self._copy_stage2_state(prev_state, fallback)
             self.__dict__["_fallback_stage2_sm"] = fallback
 
@@ -529,6 +529,9 @@ class SessionOwnershipMixin:
 
     def _close_connection_record(self, record, *, initiating_task=None):
         record.retired = True
+        coordinator = self.__dict__.get("_reply_turn")
+        if coordinator is not None:
+            coordinator.retire_waiting_captions(closing=record.session)
         # A failed close leaves the physical state unknown and therefore keeps
         # capacity reserved. A later retirement attempt may retry the provider
         # close and release that slot only after a confirmed success.

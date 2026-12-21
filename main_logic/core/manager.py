@@ -88,17 +88,17 @@ class LLMSessionManager(
     _VOICE_PLAYBACK_STALE_S = 45.0
 
     def __init__(
-        self, sync_message_queue, lanlan_name, lanlan_prompt,
+        self, sync_message_queue, character_name, character_prompt,
         *, dialogue_output: DialogueOutput | None = None,
     ):
         # Host-owned output; None preserves the desktop transport.
         self._dialogue_output = dialogue_output
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         # Event-driven state machine centralizes turn-ownership & Stage 2
         # playback/lifecycle flags. Initialized first so every Stage 2
         # property assignment in __init__ writes directly into self.state
         # without touching the __new__ test-double fallback.
-        self.state = SessionStateMachine(lanlan_name=lanlan_name)
+        self.state = SessionStateMachine(lanlan_name=character_name)
         self.websocket = None
         self.sync_message_queue = sync_message_queue
         self.session = None
@@ -200,7 +200,7 @@ class LLMSessionManager(
                            "]+", flags=re.UNICODE)
         self.emotion_pattern = re.compile('<(.*?)>')
 
-        self.lanlan_prompt = lanlan_prompt
+        self.character_prompt = character_prompt
         # Get character-related configuration.
         self._config_manager = get_config_manager()
 
@@ -208,9 +208,9 @@ class LLMSessionManager(
             self.master_name,
             self.her_name,
             self.master_basic_config,
-            self.lanlan_basic_config,
+            self.character_basic_config,
             self.name_mapping,
-            self.lanlan_prompt_map,
+            self.character_prompt_map,
             self.time_store,
             self.setting_store,
             self.recent_log
@@ -483,6 +483,8 @@ class LLMSessionManager(
         # (request_id, staged image) pairs for offline attachments still queued in
         # the session's _pending_images; pruned whenever a new image is recorded.
         self._request_staged_images: deque[tuple[str, object]] = deque()
+        # Direct stream_data callers have no per-WebSocket pairing table.
+        self._awaiting_caption: dict[str, object] = {}
         
         # Input buffering prevents loss during session initialization.
         self.session_ready = False  # Whether session is fully ready.
@@ -534,9 +536,9 @@ class LLMSessionManager(
         # See docs/design/user-activity-tracker.md.
         from main_logic.activity import FocusScorer, MasterEmotionTracker, UserActivityTracker
         from main_logic.conversation_turns import create_default_turn_dispatcher
-        self._activity_tracker = UserActivityTracker(lanlan_name)
+        self._activity_tracker = UserActivityTracker(character_name)
         self._turn_dispatcher = create_default_turn_dispatcher(
-            lanlan_name,
+            character_name,
             self._activity_tracker,
         )
 
@@ -545,7 +547,7 @@ class LLMSessionManager(
         # hysteresis state machine to decide whether this turn enables thinking. Per-session instance retaining only
         # rolling cadence-baseline buffer. Both triggers (inline stream_text / idle
         # proactive) share one scorer for consistent behavior.
-        self._focus_scorer = FocusScorer(lanlan_name)
+        self._focus_scorer = FocusScorer(character_name)
         # Edge flag for purging historical thinking / completed tool-call residue on focus exit: arm on FOCUS
         # entry, disarm after exit cleanup (see _maybe_purge_focus_artifacts).
         self._focus_artifacts_pending = False
@@ -554,9 +556,9 @@ class LLMSessionManager(
 
         # Master emotion profile (infrastructure; config MASTER_EMOTION_* docs): asynchronous valence-arousal analysis of
         # user utterances, sole authority. Focus is first consumer (_focus_scorer's
-        # emotion signal reads latest result). Never reuse lanlan avatar outward-emotion pipeline.
+        # emotion signal reads latest result). Never reuse character avatar outward-emotion pipeline.
         # Privacy-independent (input is conversation, not screen), unaffected by privacy gate.
-        self._master_emotion = MasterEmotionTracker(lanlan_name)
+        self._master_emotion = MasterEmotionTracker(character_name)
         # Emotion snapshot for inline focus scoring: _note_user_turn refreshes before
         # starting this turn's analysis, guaranteeing a deterministic one-turn lag.
         self._focus_emotion_reading = None
@@ -597,7 +599,7 @@ class LLMSessionManager(
             self._should_suppress_activity_narration
         )
 
-        # Current AI-turn text buffer: accumulate send_lanlan_response chunks, then at turn end
+        # Current AI-turn text buffer: accumulate send_character_response chunks, then at turn end
         # send one conversation turn to dispatcher. Activity sink uses trailing
         # text to detect questions and trigger unfinished_thread (at most two follow-ups within 5 minutes);
         # topic sink independently consumes the same turn without activity-tracker coupling.
@@ -640,9 +642,7 @@ class LLMSessionManager(
         self._user_language_explicit = False
         self._conversation_render_language = None
         self._conversation_turn_language = None
-        # Translation service (lazy initialization).
-        self._translation_service = None
-        
+
         # Log-throttling mechanism.
         self.session_closed_by_server = False  # Server-closed session flag.
         self.last_audio_send_error_time = 0.0  # Last audio-send-error timestamp.

@@ -107,7 +107,7 @@ def invitation_manager(monkeypatch):
 
     manager = _make_manager()
     manager.lanlan_name = "小雨"
-    manager.lanlan_basic_config = {"小雨": {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {"小雨": {"_reserved": {"character_uid": "a" * 32}}}
     manager.state = SessionStateMachine(lanlan_name=manager.lanlan_name)
     manager.current_speech_id = "original"
     manager._proactive_write_lock = asyncio.Lock()
@@ -187,7 +187,7 @@ async def test_published_invitation_ends_only_its_own_turn(invitation_manager, c
 
     manager = invitation_manager
     opening = _opening()
-    send = manager.send_lanlan_response
+    send = manager.send_character_response
 
     async def publish(*args, **kwargs):
         sent = await send(*args, **kwargs)
@@ -202,7 +202,7 @@ async def test_published_invitation_ends_only_its_own_turn(invitation_manager, c
             manager.current_speech_id = "user"
             await manager.state.fire(SessionEvent.USER_INPUT, sid="user")
 
-    manager.send_lanlan_response = publish
+    manager.send_character_response = publish
     manager.ensure_tts_pipeline_alive = before_audio
     result = await http._deliver_direct_invite_question(opening, visit_id="A" * 22)
     assert result["reason"] == "preempted" and result["delivered"] and not result["audio_sent"]
@@ -222,14 +222,14 @@ async def test_direct_question_rechecks_at_publish_and_releases_after_cancel(inv
     from main_logic.session_state import ProactivePhase, SessionEvent
 
     manager = invitation_manager
-    original = manager.send_lanlan_response
+    original = manager.send_character_response
 
     async def interrupted(*args, **kwargs):
         manager.current_speech_id = "user"
         await manager.state.fire(SessionEvent.USER_INPUT, sid="user")
         return await original(*args, **kwargs)
 
-    manager.send_lanlan_response = interrupted
+    manager.send_character_response = interrupted
     result = await http._deliver_direct_invite_question(_opening(), visit_id="A" * 22)
     assert not result["delivered"]
     assert not manager.sent_responses and not manager.sync_message_queue.messages
@@ -239,7 +239,7 @@ async def test_direct_question_rechecks_at_publish_and_releases_after_cancel(inv
     async def cancelled(*args, **kwargs):
         raise asyncio.CancelledError
 
-    manager.send_lanlan_response = cancelled
+    manager.send_character_response = cancelled
     opening = _opening()
     with pytest.raises(asyncio.CancelledError):
         await http._deliver_direct_invite_question(opening, visit_id="B" * 22)

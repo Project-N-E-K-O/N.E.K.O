@@ -47,7 +47,7 @@ interface StartAttempt {
 interface VoiceState {
     gameRouteActive?: boolean;
     gameRouteGameType?: string;
-    gameRouteLanlanName?: string;
+    gameRouteCharacterName?: string;
     gameRouteSessionId?: string;
     gameRouteInstanceId?: string;
     gameVoiceTranscriptionMode?: string;
@@ -624,7 +624,7 @@ export function init(): void {
         if (action === 'opened') {
             S.gameRouteActive = true;
             S.gameRouteGameType = String(detail.gameType || '');
-            S.gameRouteLanlanName = String(detail.lanlanName || '');
+            S.gameRouteCharacterName = String(detail.lanlanName || '');
             S.gameRouteSessionId = incomingSessionId;
             S.gameRouteInstanceId = incomingRouteInstanceId;
         } else if (action === 'closed') {
@@ -655,7 +655,7 @@ export function init(): void {
                 routeInstanceId: closingRoute.routeInstanceId
             });
             S.gameRouteGameType = '';
-            S.gameRouteLanlanName = '';
+            S.gameRouteCharacterName = '';
             S.gameRouteSessionId = '';
             S.gameRouteInstanceId = '';
         } else {

@@ -473,10 +473,10 @@ _card_drop_active_character: dict[str, str] = {}
 async def _fallback_active_character_identity() -> tuple[str, str]:
     """Use the configured active character when Pet has not posted a snapshot."""
     try:
-        master_name, lanlan_name, *_rest = await _config_manager.aget_character_data()
+        master_name, character_name, *_rest = await _config_manager.aget_character_data()
     except Exception:
         return "", ""
-    return str(lanlan_name or "").strip(), str(master_name or "").strip()
+    return str(character_name or "").strip(), str(master_name or "").strip()
 
 
 def _active_character_cors_headers(request: Request) -> dict[str, str] | None:

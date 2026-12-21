@@ -95,7 +95,7 @@ from utils.natural_expression_candidates import (
     normalize_language,
 )
 from . import gates, habitual_phrase_loop, locale_state, outbox_infra, post_turn, review, runtime
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
 from .rows import _extract_ai_response, _has_human_messages
 from memory.recent import (
@@ -379,7 +379,7 @@ def _activate_request_language(language: str | None) -> str:
 
 
 async def _resolve_foreground_memory_language(
-    lanlan_name: str,
+    character_name: str,
     language: str | None,
     *,
     render_language: str | None = None,
@@ -402,13 +402,13 @@ async def _resolve_foreground_memory_language(
     try:
         durable_language = await asyncio.to_thread(
             locale_state.get_character_prompt_locale,
-            lanlan_name,
+            character_name,
         )
     except locale_state.PromptLocalePersistenceError:
         logger.warning(
             "[PromptLocale] %s: durable locale unreadable, rendering with the "
             "request fallback for this request",
-            lanlan_name,
+            character_name,
         )
         return _activate_request_language(render_language)
     if is_supported_language_code(durable_language):
@@ -460,7 +460,7 @@ def _locale_lookup_subjects(subjects) -> list:
 
 
 async def _resolve_scoped_memory_language(
-    lanlan_name: str,
+    character_name: str,
     subjects,
     language: str | None,
 ) -> str:
@@ -501,7 +501,7 @@ async def _resolve_scoped_memory_language(
         )
         try:
             durable = await locale_state.aget_subject_prompt_locale(
-                lanlan_name,
+                character_name,
                 descriptor,
             )
         except locale_state.PromptLocalePersistenceError:
@@ -511,7 +511,7 @@ async def _resolve_scoped_memory_language(
             logger.warning(
                 "[PromptLocale] %s: scoped locale unreadable, falling through "
                 "to the character locale for this request",
-                lanlan_name,
+                character_name,
             )
             break
         except ValueError:
@@ -520,7 +520,7 @@ async def _resolve_scoped_memory_language(
             continue
         if is_supported_language_code(durable):
             return _activate_request_language(durable)
-    return await _resolve_foreground_memory_language(lanlan_name, None)
+    return await _resolve_foreground_memory_language(character_name, None)
 
 
 # /new_dialog QPS observation: per-character cumulative calls; _periodic_new_dialog_qps_log_loop
@@ -572,7 +572,7 @@ def _locale_identity(name: str) -> tuple[object | None, int | None]:
 
 def published_character_identity(name: str) -> tuple[object | None, int | None]:
     """Snapshot the publication token and this process's recent-file generation."""
-    return _locale_identity(validate_lanlan_name(name))
+    return _locale_identity(validate_character_name_param(name))
 
 
 def _replace_locale_identity(name: str) -> None:
@@ -597,26 +597,26 @@ NEW_DIALOG_QPS_FLUSH_INTERVAL = 60
 
 
 def _promote_new_dialog_locale_generation(
-    lanlan_name: str,
+    character_name: str,
     generation: int,
 ) -> None:
-    _new_dialog_locale_generations[lanlan_name] = max(
-        _new_dialog_locale_generations.get(lanlan_name, 0),
+    _new_dialog_locale_generations[character_name] = max(
+        _new_dialog_locale_generations.get(character_name, 0),
         generation,
     )
-    held = _held_new_dialog_locales.get(lanlan_name)
+    held = _held_new_dialog_locales.get(character_name)
     if held and held.generation <= generation:
-        _held_new_dialog_locales.pop(lanlan_name, None)
+        _held_new_dialog_locales.pop(character_name, None)
 
 
 def _format_legacy_settings_as_text(
     settings: dict,
-    lanlan_name: str,
+    character_name: str,
     language: str | None = None,
 ) -> str:
     """Convert legacy settings JSON into natural-language form, replacing the raw json.dumps output."""
     lang = _normalize_memory_prompt_lang(language or get_global_language_full())
-    header = _loc(LEGACY_SETTINGS_HEADER, lang).format(name=lanlan_name)
+    header = _loc(LEGACY_SETTINGS_HEADER, lang).format(name=character_name)
     empty = _loc(LEGACY_SETTINGS_EMPTY, lang)
     if not settings:
         return header + empty
@@ -695,7 +695,7 @@ async def api_reflect(lanlan_name: str):
     Centralized in the memory_server process, avoiding the absorbed-flag race
     caused by main_server instantiating locally.
     """
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     reflection_result = None
     # Make auto_promote_stale fire-and-forget: with thinking enabled, one promote_merge call
     # can take 30–90s; serial confirmed reflections exceed the client's 15s
@@ -722,7 +722,7 @@ async def api_reflect(lanlan_name: str):
     }
 
 
-async def _safe_auto_promote(lanlan_name: str) -> None:
+async def _safe_auto_promote(character_name: str) -> None:
     """Fire-and-forget wrapper swallowing exceptions from reflection_engine.aauto_promote_*.
 
     Picks one of two based on the powerful-memory switch: on → score-driven +
@@ -734,15 +734,15 @@ async def _safe_auto_promote(lanlan_name: str) -> None:
         else:
             operation = runtime.reflection_engine.aauto_promote_time_driven
         await locale_state.run_with_character_prompt_locale(
-            lanlan_name,
+            character_name,
             operation,
-            lanlan_name,
+            character_name,
         )
     except Exception as e:
-        logger.debug(f"[ReflectAPI] {lanlan_name}: 后台 auto_promote 失败: {e}")
+        logger.debug(f"[ReflectAPI] {character_name}: 后台 auto_promote 失败: {e}")
 
 
-async def _due_commitment_topic(lanlan_name: str) -> dict | None:
+async def _due_commitment_topic(character_name: str) -> dict | None:
     """The open promise proactive chat may lead with, ``{id, text, due}``; None if none.
 
     At most one: due soon and not offered lately (see
@@ -753,29 +753,29 @@ async def _due_commitment_topic(lanlan_name: str) -> dict | None:
     if store is None:
         return None
     try:
-        entry = await store.aget_due_commitment(lanlan_name)
+        entry = await store.aget_due_commitment(character_name)
     except Exception as e:
-        logger.debug(f"[ReflectAPI] {lanlan_name}: 承诺读取失败: {type(e).__name__}")
+        logger.debug(f"[ReflectAPI] {character_name}: 承诺读取失败: {type(e).__name__}")
         return None
     if entry is None:
         return None
     return {"id": entry["id"], "text": entry["text"], "due": pinned_due_date(entry)}
 
 
-async def _record_surfaced_commitments(lanlan_name: str, pinned_ids: list[str]) -> bool:
+async def _record_surfaced_commitments(character_name: str, pinned_ids: list[str]) -> bool:
     """Start the offer cooldown of the promises proactive chat was given; True once written."""
     store = runtime.pinned_fact_store
     if store is None or not pinned_ids:
         return False
     try:
-        written = await store.amark_surfaced(lanlan_name, pinned_ids)
+        written = await store.amark_surfaced(character_name, pinned_ids)
     except Exception as e:
-        logger.debug(f"[ReflectAPI] {lanlan_name}: 承诺 surfaced 记录失败: {type(e).__name__}")
+        logger.debug(f"[ReflectAPI] {character_name}: 承诺 surfaced 记录失败: {type(e).__name__}")
         return False
     return bool(written)
 
 
-async def _due_clarification_topic(lanlan_name: str) -> dict | None:
+async def _due_clarification_topic(character_name: str) -> dict | None:
     """At most one private-chat ``needs_confirm`` conflict for proactive chat; None if none."""
     pm = runtime.persona_manager
     if pm is None:
@@ -784,14 +784,14 @@ async def _due_clarification_topic(lanlan_name: str) -> dict | None:
     if getter is None:
         return None
     try:
-        return await getter(lanlan_name)
+        return await getter(character_name)
     except Exception as e:
-        logger.debug(f"[ReflectAPI] {lanlan_name}: 冲突澄清读取失败: {type(e).__name__}")
+        logger.debug(f"[ReflectAPI] {character_name}: 冲突澄清读取失败: {type(e).__name__}")
         return None
 
 
 async def _record_surfaced_clarifications(
-    lanlan_name: str,
+    character_name: str,
     clarification_ids: list[str],
     *,
     count_ask: bool = True,
@@ -810,9 +810,9 @@ async def _record_surfaced_clarifications(
     if marker is None:
         return False
     try:
-        written = await marker(lanlan_name, clarification_ids, count_ask=count_ask)
+        written = await marker(character_name, clarification_ids, count_ask=count_ask)
     except Exception as e:
-        logger.debug(f"[ReflectAPI] {lanlan_name}: 冲突澄清 surfaced 记录失败: {type(e).__name__}")
+        logger.debug(f"[ReflectAPI] {character_name}: 冲突澄清 surfaced 记录失败: {type(e).__name__}")
         return False
     if isinstance(written, (list, tuple, set, frozenset)):
         confirmed = {
@@ -836,7 +836,7 @@ async def api_followup_topics(lanlan_name: str):
     persona conflict that may be clarified casually. Both ids come back through
     /record_surfaced like reflection ids.
     """
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     try:
         topics = await runtime.reflection_engine.aget_followup_topics(lanlan_name)
     except Exception as e:
@@ -865,7 +865,7 @@ async def api_user_profile(
     screen/OS privacy mode (built solely from private-chat dialogue memory).
     Shares a single validated profile load across all requested slices.
     """
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     store = getattr(runtime, "user_profile_store", None)
     if store is None:
         return {
@@ -915,7 +915,7 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
     ``clarifications_recorded`` tell the caller whether each write landed so a
     failed one is retried with the delivery record.
     """
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     try:
         raw_body = await request.json()
     except Exception as exc:
@@ -951,11 +951,11 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
     return result
 
 
-async def _restore_legacy_memory(restore, lanlan_name: str):
+async def _restore_legacy_memory(restore, character_name: str):
     from services.chat_sync.writer import WriterBusy
 
     try:
-        return await restore(lanlan_name)
+        return await restore(character_name)
     except WriterBusy as exc:
         raise HTTPException(
             status_code=503,
@@ -978,7 +978,7 @@ async def api_restore_legacy_dedup(request: Request, lanlan_name: str):
     # the app's own services may (same rule as the knowledge routes).
     if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
         raise HTTPException(status_code=403, detail={"ok": False, "reason": "untrusted_origin"})
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     restored = await _restore_legacy_memory(legacy_dedup.restore, lanlan_name)
     return {"ok": True, "restored": restored, "restored_as_new_ids": True}
 
@@ -996,7 +996,7 @@ async def api_restore_legacy_ingame_cleanup(request: Request, lanlan_name: str):
     from . import legacy_ingame_cleanup
     if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
         raise HTTPException(status_code=403, detail={"ok": False, "reason": "untrusted_origin"})
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     result = await _restore_legacy_memory(legacy_ingame_cleanup.restore, lanlan_name)
     return {
         "ok": True,
@@ -1040,7 +1040,7 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
     from .extraction_handoff import ExtractionDeferred
     from .received_extraction import extract_owner_dm_messages
 
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     platform = req.platform.strip().lower()
     sender_id = req.sender_id.strip()
     if not platform or not sender_id:
@@ -1237,18 +1237,18 @@ async def _queue_cache_repair(name: str, op_type: str, payload: dict, *, append:
 
 
 async def _queue_accepted_post_turn_signals(
-    lanlan_name: str, messages: list, *, uid: str, turn_at: float, language: str | None,
+    character_name: str, messages: list, *, uid: str, turn_at: float, language: str | None,
     render_language: str | None, locale_admission_order: int | None,
 ) -> bool:
     """Return whether an accepted turn needed a signal repair, independently of its index."""
     try:
         await post_turn._spawn_outbox_post_turn_signals(
-            lanlan_name, messages, language=language,
+            character_name, messages, language=language,
             render_language=render_language, locale_admission_order=locale_admission_order,
         )
         return False
     except Exception as exc:
-        logger.warning("[MemoryServer] %s 回合信号待补写: %s", lanlan_name, type(exc).__name__)
+        logger.warning("[MemoryServer] %s 回合信号待补写: %s", character_name, type(exc).__name__)
         if isinstance(exc, post_turn._SignalRegistrationError):
             payload = exc.payload
             append = not exc.append_attempted
@@ -1256,13 +1256,13 @@ async def _queue_accepted_post_turn_signals(
             # Registration failed before even taking the snapshot.
             try:
                 payload = post_turn._post_turn_payload(
-                    lanlan_name, messages, language=language,
+                    character_name, messages, language=language,
                     render_language=render_language, locale_admission_order=locale_admission_order,
                 )
             except Exception as snapshot_error:
                 # The accepted turn already supplies its UID and time. Replay
                 # without taking context from a later turn or reordering locales.
-                logger.warning("[MemoryServer] %s 回合信号使用原始批次补写: %s", lanlan_name, type(snapshot_error).__name__)
+                logger.warning("[MemoryServer] %s 回合信号使用原始批次补写: %s", character_name, type(snapshot_error).__name__)
                 payload = {"messages": messages_to_dict(messages), "directive_context": []}
                 if is_supported_language_code(language):
                     payload.update(
@@ -1273,7 +1273,7 @@ async def _queue_accepted_post_turn_signals(
             append = True
     if append:
         payload.update(uid=uid, turn_at=turn_at)
-    await _queue_cache_repair(lanlan_name, OP_POST_TURN_SIGNALS, payload, append=append)
+    await _queue_cache_repair(character_name, OP_POST_TURN_SIGNALS, payload, append=append)
     return True
 
 
@@ -1414,7 +1414,7 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
     **and is lighter than the PR-1 implementation** — the per-turn fact_extract
     LLM waste is fully gone.
     """
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     locale_admission_order = (
         locale_state.allocate_character_prompt_locale_order(lanlan_name)
         if is_supported_language_code(request.language)
@@ -1631,7 +1631,7 @@ def _keyed_unconfirmed(message: str) -> JSONResponse:
 
 
 async def _cache_keyed(
-    lanlan_name: str, raw_history: str, input_history: list, key: str, *,
+    character_name: str, raw_history: str, input_history: list, key: str, *,
     language: str | None = None, experience_forget_keys=None,
 ):
     """Keyed ``/cache`` write, idempotent per character (design section 4.6 ``/cache``).
@@ -1661,9 +1661,9 @@ async def _cache_keyed(
     for message in input_history:
         message.metadata = {**(message.metadata or {}), RECENT_IDEMPOTENCY_META_KEY: key}
     session_id = _keyed_cache_session_id(key)
-    async with idempotency.key_lock(lanlan_name, key):
+    async with idempotency.key_lock(character_name, key):
         try:
-            record = await idempotency.read_key(lanlan_name, key)
+            record = await idempotency.read_key(character_name, key)
         except (idempotency.IdempotencyStateError, OSError):
             return _keyed_unconfirmed("idempotency state unreadable; retry later")
         if record is not None and record.get("kind") != "cache":
@@ -1681,46 +1681,46 @@ async def _cache_keyed(
             return {"status": "cached", "duplicate": True, "count": 0}
         # Missing content hash is malformed: never trust it as written; check both stores as if no record exists.
         try:
-            async with runtime._get_settle_lock(lanlan_name):
+            async with runtime._get_settle_lock(character_name):
                 # Check storage evidence first: this key present in recent or removed through retirement proves prior writing;
                 # write neither store again (cloud restore rolling back time_indexed.db must not refill restored-away diary index rows).
                 # Perform no bookkeeping writes first either: return duplicate truthfully even when cloud-maintenance blocks writes.
-                outcome = await runtime.recent_history_manager.keyed_state(lanlan_name, key)
+                outcome = await runtime.recent_history_manager.keyed_state(character_name, key)
                 if outcome == "absent":
                     await idempotency.update_key(
-                        lanlan_name, key,
+                        character_name, key,
                         idempotency.transition(idempotency.KEY_STATE_PENDING, content_hash=content_hash,
                                                kind="cache"),
                     )
-                    had_row = await runtime.time_manager.ahas_conversation(session_id, lanlan_name)
+                    had_row = await runtime.time_manager.ahas_conversation(session_id, character_name)
                     if not had_row:
                         await runtime.time_manager.astore_conversation_strict(
-                            session_id, input_history, lanlan_name,
+                            session_id, input_history, character_name,
                         )
-                    outcome = await runtime.recent_history_manager.append_keyed(input_history, lanlan_name, key)
+                    outcome = await runtime.recent_history_manager.append_keyed(input_history, character_name, key)
                     if outcome == "written" and key.startswith("visit-debrief:"):
                         # First real write of a visit diary only: a retry that finds
                         # it present must not put back a card a forget removed, and
                         # owner-dm-memo writes own their channel experience card separately.
                         await experience_routes.record_visit_experience(
-                            lanlan_name, key, _extract_ai_response(input_history),
+                            character_name, key, _extract_ai_response(input_history),
                             experience_forget_keys, language,
                         )
         except Exception as exc:  # noqa: BLE001 - Either store unconfirmed: keep key pending, return 503 for caller retry.
-            logger.warning(f"[MemoryServer] keyed cache {lanlan_name}: not confirmed: {exc!r}")
+            logger.warning(f"[MemoryServer] keyed cache {character_name}: not confirmed: {exc!r}")
             return _keyed_unconfirmed("keyed write not confirmed; retry later")
         # Both stores confirmed (written now or earlier): done only saves future checks. Failure to record it (cloud maintenance /
         # temporarily unwritable key file) does not affect truthful results: storage proves writing; retries return duplicate.
         try:
             # Record this request's hash only if its content was actually written to both stores now: present / retired proves only prior key writing,
             # not body equality; filling a missing hash from this request could incorrectly bind another content's hash to the key.
-            await idempotency.update_key(lanlan_name, key, _done_repairing(
+            await idempotency.update_key(character_name, key, _done_repairing(
                 content_hash=content_hash if outcome == "written" else None, kind="cache"))
         except Exception as exc:  # noqa: BLE001
-            logger.info(f"[MemoryServer] keyed cache {lanlan_name}: done not recorded: {exc!r}")
+            logger.info(f"[MemoryServer] keyed cache {character_name}: done not recorded: {exc!r}")
     if outcome != "written":
         return {"status": "cached", "duplicate": True, "count": 0}
-    logger.info(f"[MemoryServer] cache: {lanlan_name} keyed +{len(input_history)} 条消息")
+    logger.info(f"[MemoryServer] cache: {character_name} keyed +{len(input_history)} 条消息")
     return {"status": "cached", "count": len(input_history)}
 
 
@@ -1783,9 +1783,9 @@ from .theater_visit_routes import (  # noqa: F401, E402
 )
 
 
-async def _write_settlement_history(request, lanlan_name, messages, *, detailed=False):
+async def _write_settlement_history(request, character_name, messages, *, detailed=False):
     await runtime.recent_history_manager.update_history(
-        messages, lanlan_name, detailed=detailed,
+        messages, character_name, detailed=detailed,
         on_compress_done=review._on_compress_done,
         defer_summary=True, boundary_id=request.boundary_id,
         recent_context=request.recent_context,
@@ -1884,16 +1884,16 @@ async def get_summary_health():
 
 
 async def _record_settlement(
-    request, lanlan_name, uid, messages, *,
+    request, character_name, uid, messages, *,
     endpoint: Literal["process", "renew", "settle"], locale_admission_order: int | None,
 ):
     detailed = (endpoint != "process") if request.detailed is None else bool(request.detailed)
     pending_steps = []
-    identity = _locale_identity(lanlan_name)
-    async with runtime._get_settle_lock(lanlan_name):
+    identity = _locale_identity(character_name)
+    async with runtime._get_settle_lock(character_name):
         try:
             await _write_settlement_history(
-                request, lanlan_name, messages, detailed=detailed,
+                request, character_name, messages, detailed=detailed,
             )
         except RecentHistoryContextUnavailableError as exc:
             return _recent_context_unavailable(exc)
@@ -1912,35 +1912,35 @@ async def _record_settlement(
             # but only indexes and enqueues the new turn, so do both here.
             pending_steps.append("recent")
         except RecentSummaryPendingError as exc:
-            logger.warning("[MemoryServer] %s 已保存对话，摘要登记失败: %s", lanlan_name, type(exc.__cause__).__name__)
+            logger.warning("[MemoryServer] %s 已保存对话，摘要登记失败: %s", character_name, type(exc.__cause__).__name__)
             pending_steps.append("summary")
-            if not request.boundary_id and identity == _locale_identity(lanlan_name):
-                await _queue_cache_repair(lanlan_name, _REPAIR_SUMMARY, {
+            if not request.boundary_id and identity == _locale_identity(character_name):
+                await _queue_cache_repair(character_name, _REPAIR_SUMMARY, {
                     "uid": uid, "retry": exc.retry, "detailed": detailed,
                     "language": get_global_language_full(),
                 }, append=False)
         if request.boundary_id:
             if pending_steps:
-                _pending_hot_summaries[lanlan_name] = _PendingHotSummary(
-                    request.boundary_id, get_global_language_full(), detailed, _locale_identity(lanlan_name),
+                _pending_hot_summaries[character_name] = _PendingHotSummary(
+                    request.boundary_id, get_global_language_full(), detailed, _locale_identity(character_name),
                 )
             else:
-                _pending_hot_summaries.pop(lanlan_name, None)
+                _pending_hot_summaries.pop(character_name, None)
         if messages:
             turn_at = time.time()
-            if not await _index_accepted_turn(lanlan_name, uid, messages, turn_at, strict=True):
+            if not await _index_accepted_turn(character_name, uid, messages, turn_at, strict=True):
                 pending_steps.append("time_index")
 
     # Keep post-turn work outside the settle lock so /new_dialog can proceed.
     if messages:
         if await _queue_accepted_post_turn_signals(
-            lanlan_name, messages, uid=uid, turn_at=turn_at, language=request.language,
+            character_name, messages, uid=uid, turn_at=turn_at, language=request.language,
             render_language=request.render_language, locale_admission_order=locale_admission_order,
         ):
             pending_steps.append("post_turn")
     elif is_supported_language_code(request.language):
         await post_turn._spawn_outbox_post_turn_signals(
-            lanlan_name, messages, language=request.language,
+            character_name, messages, language=request.language,
             render_language=request.render_language,
             locale_admission_order=locale_admission_order,
         )
@@ -1952,7 +1952,7 @@ async def _record_settlement(
         )
 
     # Phase C: the gates keep an existing review alive while new turns arrive.
-    await review.maybe_spawn_review(lanlan_name)
+    await review.maybe_spawn_review(character_name)
     return await _attach_split_process_summary_alert(
         {"status": "settled" if endpoint == "settle" else "processed"}
     )
@@ -1960,18 +1960,18 @@ async def _record_settlement(
 
 async def _handle_settlement(
     request: HistoryRequest,
-    lanlan_name: str,
+    character_name: str,
     *,
     endpoint: Literal["process", "renew", "settle"],
 ):
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    character_name = validate_character_name_param(character_name)
     locale_admission_order = (
-        locale_state.allocate_character_prompt_locale_order(lanlan_name)
+        locale_state.allocate_character_prompt_locale_order(character_name)
         if is_supported_language_code(request.language)
         else None
     )
     memory_language = await _resolve_foreground_memory_language(
-        lanlan_name,
+        character_name,
         request.language,
         render_language=request.render_language,
     )
@@ -1985,13 +1985,13 @@ async def _handle_settlement(
             uid = str(uuid4())
             input_history = convert_to_messages(json.loads(request.input_history))
             if _has_human_messages(input_history):
-                await gates._aclear_review_clean(lanlan_name)
+                await gates._aclear_review_clean(character_name)
             logger.info(
-                f"[MemoryServer] {endpoint}: 收到 {lanlan_name} 的结算请求，消息数: {len(input_history)}"
+                f"[MemoryServer] {endpoint}: 收到 {character_name} 的结算请求，消息数: {len(input_history)}"
             )
             return await _record_settlement(
                 request,
-                lanlan_name,
+                character_name,
                 uid,
                 input_history,
                 endpoint=endpoint,
@@ -2032,11 +2032,11 @@ async def settle_conversation(request: HistoryRequest, lanlan_name: str):
     return await _handle_settlement(request, lanlan_name, endpoint="settle")
 
 
-def _recent_history_until(history, boundary_id: str, lanlan_name: str):
+def _recent_history_until(history, boundary_id: str, character_name: str):
     try:
         boundary = summary_boundary_index(history, boundary_id)
     except RecentSummaryBoundaryLostError:
-        logger.info("[MemoryServer] %s: recent summary boundary missing or ambiguous", lanlan_name)
+        logger.info("[MemoryServer] %s: recent summary boundary missing or ambiguous", character_name)
         raise
     return history[:boundary + 1] + [
         message for message in history[boundary + 1:]
@@ -2136,7 +2136,7 @@ _RECENT_HISTORY_LOCK_TIMEOUT_SECONDS = 4.0
     reason="read-only recent history render; no character-file writes",
 )
 async def get_recent_history(lanlan_name: str, language: str | None = None):
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     _lang = _normalize_memory_prompt_lang(_activate_request_language(language))
     # The only caller (game pregame) gives up after 5s and falls back to empty history.
     # One deadline covers every step that can queue on the default executor or the recent
@@ -2174,27 +2174,27 @@ def _recent_text_parts(content) -> list[str]:
     ]
 
 
-async def _render_recent_history(lanlan_name: str, _lang: str, deadline: float):
+async def _render_recent_history(character_name: str, _lang: str, deadline: float):
     # Check whether character exists in configuration.
     try:
         character_data = await runtime._config_manager.aload_characters()
         catgirl_names = list(character_data.get('猫娘', {}).keys())
-        if lanlan_name not in catgirl_names:
-            logger.warning(f"角色 '{lanlan_name}' 不在配置中，返回空历史记录")
+        if character_name not in catgirl_names:
+            logger.warning(f"角色 '{character_name}' 不在配置中，返回空历史记录")
             return _loc(NO_RECENT_HISTORY, _lang)
     except Exception as e:
         logger.error(f"检查角色配置失败: {e}")
         return _loc(NO_RECENT_HISTORY, _lang)
 
     raw_history = await runtime.recent_history_manager.aget_recent_history(
-        lanlan_name, lock_timeout=max(0.0, deadline - time.monotonic()),
+        character_name, lock_timeout=max(0.0, deadline - time.monotonic()),
     )
     history = _screen_guarded_recent_history(raw_history)
     master_name, _, _, _, name_mapping, _, _, _, _ = await runtime._config_manager.aget_character_data()
-    name_mapping['ai'] = lanlan_name
-    result = _loc(RECENT_HISTORY_INTRO, _lang).format(name=lanlan_name)
+    name_mapping['ai'] = character_name
+    result = _loc(RECENT_HISTORY_INTRO, _lang).format(name=character_name)
     rendered_history = await asyncio.to_thread(lambda: list(_iter_theater_rendered_history(
-        history, lang=_lang, name=lanlan_name, master=master_name,
+        history, lang=_lang, name=character_name, master=master_name,
     )))
     for i, capsule_text in rendered_history:
         if capsule_text is not None:
@@ -2227,7 +2227,7 @@ async def get_memory(
     results. This endpoint keeps returning placeholder text to discourage the old
     path from coming back (semantic recall was taken off this GET long ago).
     """
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     _lang = _normalize_memory_prompt_lang(_activate_request_language(language))
     return (
         _loc(MEMORY_RECALL_HEADER, _lang).format(name=lanlan_name)
@@ -2454,7 +2454,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
     already rendered into the system prompt routinely), facts + reflections take
     the full path, facts_archive only enters the BM25 pool.
     """
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     if runtime.fact_store is None or runtime.reflection_engine is None:
         raise HTTPException(
             status_code=503,
@@ -2501,7 +2501,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                 from memory.hybrid_recall import recall_by_time
                 with language_context(resolved_language):
                     return await recall_by_time(
-                        lanlan_name=lanlan_name,
+                        character_name=lanlan_name,
                         time_spec=time_spec,
                         fact_store=runtime.fact_store,
                         reflection_engine=runtime.reflection_engine,
@@ -2516,7 +2516,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
         from memory.hybrid_recall import hybrid_recall
         with language_context(resolved_language):
             return await hybrid_recall(
-                lanlan_name=lanlan_name,
+                character_name=lanlan_name,
                 query=query_text,
                 fact_store=runtime.fact_store,
                 reflection_engine=runtime.reflection_engine,
@@ -2552,7 +2552,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
     reason="rendering read; best-effort cooldown refresh guarded by optional_character_write",
 )
 async def get_settings(lanlan_name: str):
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     # Check whether character exists in configuration.
     try:
         character_data = await runtime._config_manager.aload_characters()
@@ -2603,7 +2603,7 @@ async def get_settings(lanlan_name: str):
 @character_write_policy(CharacterWriteMode.PATH)
 async def get_private_persona_snapshot(lanlan_name: str):
     """Return the native retained private persona projection."""
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     manager = runtime.persona_manager
     if manager is None:
         raise HTTPException(status_code=503, detail="Memory components are not ready")
@@ -2632,7 +2632,7 @@ async def get_private_persona_snapshot(lanlan_name: str):
 )
 async def get_persona(lanlan_name: str):
     """Return the full persona JSON (for the UI / memory_browser)."""
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     from .long_term_sync import consume_for_name
     await consume_for_name(lanlan_name)
     return await runtime.persona_manager.aget_persona(lanlan_name)
@@ -2688,7 +2688,7 @@ async def api_memory_funnel(lanlan_name: str, since: str | None = None, until: s
     `reflections_merged` / `persona_entries_rewritten`. Until those land
     the corresponding buckets stay at 0.
     """
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     now = datetime.now()
     try:
         since_dt = datetime.fromisoformat(since) if since else now - timedelta(days=7)
@@ -2724,7 +2724,7 @@ async def api_memory_funnel(lanlan_name: str, since: str | None = None, until: s
     reason="cancels correction tasks without writing character files; needed during deletion",
 )
 async def cancel_correction(lanlan_name: str):
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     """Interrupt a character's memory-organization tasks so memory edits take effect immediately."""
     
     if lanlan_name in review.correction_tasks and not review.correction_tasks[lanlan_name].done():
@@ -2765,7 +2765,7 @@ async def _prompt_locale_io(operation, *args, **kwargs):
 )
 async def get_prompt_locale_preference(lanlan_name: str):
     """Return the durable internal-template locale for one character."""
-    name = validate_lanlan_name(lanlan_name)
+    name = validate_character_name_param(lanlan_name)
     identity = _locale_identity(name)
 
     def require_current_publication():
@@ -2802,7 +2802,7 @@ async def set_prompt_locale_preference(
     request: PromptLocalePreferenceRequest,
 ):
     """Persist a character's template locale without injecting prompt text."""
-    name = validate_lanlan_name(lanlan_name)
+    name = validate_character_name_param(lanlan_name)
     if not is_supported_language_code(request.language):
         raise HTTPException(status_code=400, detail="Unsupported language")
 
@@ -2949,7 +2949,7 @@ async def new_dialog(
         read_options["until"] = until
     with language_context(_activate_request_language(request_language)):
         if wait_summary:
-            lanlan_name = validate_lanlan_name(lanlan_name)
+            lanlan_name = validate_character_name_param(lanlan_name)
             if has_explicit_language:
                 # A later cold start can persist its preference while we wait.
                 read_options["locale_admission"] = _capture_dialog_locale_admission(lanlan_name)
@@ -3008,28 +3008,28 @@ async def _run_locale_write(name: str, write, *args, order: int):
 
 
 async def _write_new_dialog_locale(
-    lanlan_name: str,
+    character_name: str,
     language: str,
     generation: int | None,
     *,
     locale_admission_order: int,
 ) -> bool:
     """Return False if publication prevents persisting the selection."""
-    identity = _locale_identity(lanlan_name)
+    identity = _locale_identity(character_name)
     admitted, locale_order = await _run_locale_write(
-        lanlan_name,
+        character_name,
         locale_state.reserve_character_prompt_locale_order,
         order=locale_admission_order,
     )
-    if not admitted or identity != _locale_identity(lanlan_name):
+    if not admitted or identity != _locale_identity(character_name):
         return False
     if (
         generation is not None
-        and _new_dialog_locale_generations.get(lanlan_name) != generation
+        and _new_dialog_locale_generations.get(character_name) != generation
     ):
         return True
     admitted, _ = await _run_locale_write(
-        lanlan_name,
+        character_name,
         locale_state.record_character_prompt_locale,
         language,
         order=locale_order,
@@ -3038,7 +3038,7 @@ async def _write_new_dialog_locale(
 
 
 async def _retry_new_dialog_locale(
-    lanlan_name: str,
+    character_name: str,
     language: str,
     generation: int | None,
     *,
@@ -3048,11 +3048,11 @@ async def _retry_new_dialog_locale(
     maintenance_retry_delay = 0.25
     while (
         generation is None
-        or _new_dialog_locale_generations.get(lanlan_name) == generation
+        or _new_dialog_locale_generations.get(character_name) == generation
     ):
         try:
             persisted = await _write_new_dialog_locale(
-                lanlan_name,
+                character_name,
                 language,
                 generation,
                 locale_admission_order=locale_admission_order,
@@ -3073,7 +3073,7 @@ async def _retry_new_dialog_locale(
 
 
 async def _outbox_new_dialog_locale_handler(
-    lanlan_name: str,
+    character_name: str,
     payload: dict,
 ) -> None:
     """Replay one durable new-dialog locale intent until it is committed."""
@@ -3088,7 +3088,7 @@ async def _outbox_new_dialog_locale_handler(
         raise ValueError("invalid prompt locale order in outbox payload")
 
     await _retry_new_dialog_locale(
-        lanlan_name,
+        character_name,
         language,
         None,
         locale_admission_order=locale_admission_order,
@@ -3124,40 +3124,40 @@ async def _resume_held_new_dialog_locale(name: str) -> None:
             _promote_new_dialog_locale_generation(name, generation)
 
 
-async def _defer_new_dialog_locale(lanlan_name: str, language: str, generation: int) -> bool:
+async def _defer_new_dialog_locale(character_name: str, language: str, generation: int) -> bool:
     """Enqueue a retry only while the original character may still accept writes."""
     payload = {
         'language': language,
         'locale_admission_order': generation,
         'generation': generation,
     }
-    identity = _locale_identity(lanlan_name)
-    async with outbox_infra._outbox_enqueue(lanlan_name):
-        with runtime._optional_character_write(lanlan_name) as admitted:
-            if not admitted or identity != _locale_identity(lanlan_name):
+    identity = _locale_identity(character_name)
+    async with outbox_infra._outbox_enqueue(character_name):
+        with runtime._optional_character_write(character_name) as admitted:
+            if not admitted or identity != _locale_identity(character_name):
                 return False
             try:
                 op_id = await await_retirement(
-                    runtime.outbox.aappend_pending(lanlan_name, OP_PERSIST_PROMPT_LOCALE, payload)
+                    runtime.outbox.aappend_pending(character_name, OP_PERSIST_PROMPT_LOCALE, payload)
                 )
             except Exception as outbox_exc:
                 logger.error(
                     "[PromptLocale] %s: durable locale retry registration failed; "
                     "rejecting new-dialog admission: %s",
-                    lanlan_name,
+                    character_name,
                     outbox_exc,
                 )
                 raise HTTPException(
                     status_code=503,
                     detail="Prompt locale persistence is unavailable",
                 ) from outbox_exc
-            _promote_new_dialog_locale_generation(lanlan_name, generation)
+            _promote_new_dialog_locale_generation(character_name, generation)
             # This retry outlives /new_dialog and must be tracked through release.
             outbox_infra._spawn_outbox_op(
-                lanlan_name,
+                character_name,
                 op_id,
                 _run_durable_new_dialog_locale_retry(
-                    lanlan_name,
+                    character_name,
                     language,
                     generation,
                     locale_admission_order=generation,
@@ -3168,7 +3168,7 @@ async def _defer_new_dialog_locale(lanlan_name: str, language: str, generation: 
 
 
 async def _run_durable_new_dialog_locale_retry(
-    lanlan_name: str,
+    character_name: str,
     language: str,
     generation: int,
     *,
@@ -3182,7 +3182,7 @@ async def _run_durable_new_dialog_locale_retry(
         'generation': generation,
     }
     await outbox_infra._run_outbox_op(
-        lanlan_name,
+        character_name,
         {
             'op_id': op_id,
             'type': OP_PERSIST_PROMPT_LOCALE,
@@ -3216,7 +3216,7 @@ async def _arender_behavior_notes(name: str, lang: str) -> str:
 
 
 async def _new_dialog(
-    lanlan_name: str,
+    character_name: str,
     language: str | None = None,
     render_language: str | None = None,
     *,
@@ -3225,16 +3225,16 @@ async def _new_dialog(
     locale_admission: _DialogLocaleAdmission | None = None,
     settle_deadline: float | None = None,
 ):
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    character_name = validate_character_name_param(character_name)
     if not is_supported_language_code(language):
         locale_admission = None
     elif locale_admission is None:
-        locale_admission = _capture_dialog_locale_admission(lanlan_name)
-    elif locale_admission.identity != _locale_identity(lanlan_name):
+        locale_admission = _capture_dialog_locale_admission(character_name)
+    elif locale_admission.identity != _locale_identity(character_name):
         return _summary_boundary_lost(until) if until else PlainTextResponse("")
 
     from .long_term_sync import consume_for_name
-    await consume_for_name(lanlan_name)
+    await consume_for_name(character_name)
     gates._touch_activity()
 
     # Check whether character exists in configuration.
@@ -3252,8 +3252,8 @@ async def _new_dialog(
         roster = character_data.get("猫娘")
         if not isinstance(roster, dict):
             return _summary_pending() if until else PlainTextResponse("")
-        if lanlan_name not in roster:
-            logger.warning(f"角色 '{lanlan_name}' 不在配置中，返回空上下文")
+        if character_name not in roster:
+            logger.warning(f"角色 '{character_name}' 不在配置中，返回空上下文")
             return _summary_boundary_lost(until) if until else PlainTextResponse("")
     except Exception as e:
         logger.error(f"检查角色配置失败: {e}")
@@ -3261,20 +3261,20 @@ async def _new_dialog(
 
     if locale_admission is None:
         # A dialog may arrive before the scheduled rollback replay runs.
-        await _resume_held_new_dialog_locale(lanlan_name)
+        await _resume_held_new_dialog_locale(character_name)
         # This session speaks its request (UI) language; the habitual-phrase
         # miner follows it. Noted in memory only, never persisted.
-        habitual_phrase_loop.note_session_render_language(lanlan_name, render_language)
+        habitual_phrase_loop.note_session_render_language(character_name, render_language)
         try:
             durable_language = await asyncio.to_thread(
                 locale_state.get_character_prompt_locale,
-                lanlan_name,
+                character_name,
             )
         except locale_state.PromptLocalePersistenceError:
             logger.warning(
                 "[PromptLocale] %s: durable locale unreadable for new-dialog; "
                 "using the request render locale",
-                lanlan_name,
+                character_name,
             )
             durable_language = None
         language = (
@@ -3287,18 +3287,18 @@ async def _new_dialog(
         identity, captured_order = locale_admission
         locale_admission_order = await asyncio.to_thread(
             locale_state.rebase_character_prompt_locale_order,
-            lanlan_name,
+            character_name,
             captured_order,
         )
         # The durable retry generation is the admission order itself.  This
         # prevents a slower, older validation from superseding a newer request
         # merely because it reached persistence later.
         generation = locale_admission_order
-        if identity != _locale_identity(lanlan_name):
+        if identity != _locale_identity(character_name):
             return _summary_boundary_lost(until) if until else PlainTextResponse("")
         try:
             persisted = await _write_new_dialog_locale(
-                lanlan_name,
+                character_name,
                 language,
                 None,
                 locale_admission_order=locale_admission_order,
@@ -3312,27 +3312,27 @@ async def _new_dialog(
             # locale hint instead of preventing a new conversation from opening.
             logger.info(
                 "[PromptLocale] %s: new-dialog locale persistence deferred: %s",
-                lanlan_name,
+                character_name,
                 exc,
             )
-            if identity != _locale_identity(lanlan_name):
+            if identity != _locale_identity(character_name):
                 return _summary_boundary_lost(until) if until else PlainTextResponse("")
-            persisted = await _defer_new_dialog_locale(lanlan_name, language, generation)
+            persisted = await _defer_new_dialog_locale(character_name, language, generation)
         else:
-            if persisted is not False and identity == _locale_identity(lanlan_name):
-                _promote_new_dialog_locale_generation(lanlan_name, generation)
-        if persisted is False and identity == _locale_identity(lanlan_name):
-            previous = _held_new_dialog_locales.get(lanlan_name)
-            if generation > _new_dialog_locale_generations.get(lanlan_name, 0) and (
+            if persisted is not False and identity == _locale_identity(character_name):
+                _promote_new_dialog_locale_generation(character_name, generation)
+        if persisted is False and identity == _locale_identity(character_name):
+            previous = _held_new_dialog_locales.get(character_name)
+            if generation > _new_dialog_locale_generations.get(character_name, 0) and (
                 previous is None or generation > previous.generation
             ):
-                _held_new_dialog_locales[lanlan_name] = _HeldLocale(identity, language, generation)
+                _held_new_dialog_locales[character_name] = _HeldLocale(identity, language, generation)
                 # The release may already have rolled back while a worker exited.
-                await _resume_held_new_dialog_locale(lanlan_name)
+                await _resume_held_new_dialog_locale(character_name)
 
     # Count valid characters only: QPS observation evaluates C+ cache decisions; invalid requests offer
     # no cacheable opportunities and pollute per_char distribution.
-    _new_dialog_qps_counter[lanlan_name] = _new_dialog_qps_counter.get(lanlan_name, 0) + 1
+    _new_dialog_qps_counter[character_name] = _new_dialog_qps_counter.get(character_name, 0) + 1
 
     # Retain settle_lock: serialize against in-flight settlement writes/indices
     # and background memo merges, ensuring consistent reads.
@@ -3348,7 +3348,7 @@ async def _new_dialog(
         budget = asyncio.timeout_at(settle_deadline)
         try:
             async with budget:
-                await stack.enter_async_context(runtime._hold_settle_lock_reporting_stalls(lanlan_name, "/new_dialog"))
+                await stack.enter_async_context(runtime._hold_settle_lock_reporting_stalls(character_name, "/new_dialog"))
         except TimeoutError:
             if not budget.expired():
                 raise
@@ -3357,7 +3357,7 @@ async def _new_dialog(
         # Regex removes all bracket types and contents (including [], (), {}, <>, 【】, （）, etc.).
         brackets_pattern = re.compile(r'(\[.*?\]|\(.*?\)|（.*?）|【.*?】|\{.*?\}|<.*?>)')
         master_name, _, _, _, name_mapping, _, _, _, _ = await runtime._config_manager.aget_character_data()
-        name_mapping['ai'] = lanlan_name
+        name_mapping['ai'] = character_name
         _lang = _normalize_memory_prompt_lang(_activate_request_language(language))
 
         # ── [Static prefix] Persona long-term memory (rarely changes → maximize prefix cache) ──
@@ -3372,10 +3372,10 @@ async def _new_dialog(
             # this block. Read on every call, so a session start or a hot-swap
             # prompt rebuild picks up entries admitted since the previous one.
             from memory.introspection import arender_injected_memory
-            result = _loc(PERSONA_HEADER, _lang).format(name=lanlan_name)
+            result = _loc(PERSONA_HEADER, _lang).format(name=character_name)
             with guard_render_writes(runtime._optional_character_write):
                 injected = await arender_injected_memory(
-                    runtime.persona_manager, runtime.reflection_engine, lanlan_name,
+                    runtime.persona_manager, runtime.reflection_engine, character_name,
                     pinned_fact_store=runtime.pinned_fact_store, lang=_lang,
                 )
         result += injected.pinned_prefix
@@ -3383,31 +3383,31 @@ async def _new_dialog(
         if include_user_profile and user_profile_store is not None:
             try:
                 shared_profile_block = await user_profile_store.arender_for_dialog(
-                    _lang, character_name=lanlan_name,
+                    _lang, character_name=character_name,
                 )
                 if shared_profile_block:
                     result += shared_profile_block + "\n\n"
             except Exception as e:
-                logger.debug(f"[MemoryServer] {lanlan_name}: 共享用户画像渲染跳过: {type(e).__name__}")
+                logger.debug(f"[MemoryServer] {character_name}: 共享用户画像渲染跳过: {type(e).__name__}")
         if injected.persona:
             result += injected.persona
         else:
             # Compatibility fallback: old settings (natural-language format).
             # get_settings uses open() + json.load(); offload to avoid blocking (cold fallback, but multi-file IO when triggered).
-            legacy_settings = await asyncio.to_thread(runtime.settings_manager.get_settings, lanlan_name)
+            legacy_settings = await asyncio.to_thread(runtime.settings_manager.get_settings, character_name)
             result += (
                 _format_legacy_settings_as_text(
                     legacy_settings,
-                    lanlan_name,
+                    character_name,
                     _lang,
                 )
                 + "\n"
             )
 
         # ── [Dynamic section] Inner thoughts (changes each time) ──
-        result += _loc(INNER_THOUGHTS_HEADER, _lang).format(name=lanlan_name)
+        result += _loc(INNER_THOUGHTS_HEADER, _lang).format(name=character_name)
         result += _loc(INNER_THOUGHTS_DYNAMIC, _lang).format(
-            name=lanlan_name,
+            name=character_name,
             time=get_timestamp(),
         )
 
@@ -3421,20 +3421,20 @@ async def _new_dialog(
                     return _summary_pending()
             try:
                 recent_history = await runtime.recent_history_manager.aget_recent_history(
-                    lanlan_name, require_readable=bool(until), lock_timeout=remaining,
+                    character_name, require_readable=bool(until), lock_timeout=remaining,
                 )
                 if until:
                     # A worker may have trimmed the boundary. Validate the exact view we render.
-                    recent_history = _recent_history_until(recent_history, until, lanlan_name)
+                    recent_history = _recent_history_until(recent_history, until, character_name)
             except RecentSummaryBoundaryLostError:
                 return _summary_boundary_lost(until)
             except (OSError, MaintenanceModeError):
                 return _summary_pending()
         else:
-            recent_history = await runtime.recent_history_manager.aget_recent_history(lanlan_name)
+            recent_history = await runtime.recent_history_manager.aget_recent_history(character_name)
         recent_history = _screen_guarded_recent_history(recent_history)
         rendered_history = await asyncio.to_thread(lambda: list(_iter_theater_rendered_history(
-            recent_history, lang=_lang, name=lanlan_name, master=master_name,
+            recent_history, lang=_lang, name=character_name, master=master_name,
         )))
         for i, capsule_text in rendered_history:
             if capsule_text is not None:
@@ -3453,7 +3453,7 @@ async def _new_dialog(
         # ── Time since last chat hint (last, immediately before CONTEXT_SUMMARY_READY) ──
         try:
             from datetime import datetime as _dt
-            last_time = await runtime.time_manager.aget_last_conversation_time(lanlan_name)
+            last_time = await runtime.time_manager.aget_last_conversation_time(character_name)
             if last_time:
                 gap = _dt.now() - last_time
                 gap_seconds = gap.total_seconds()
@@ -3464,7 +3464,7 @@ async def _new_dialog(
                         now_str = _dt.now().strftime("%Y-%m-%d %H:%M")
                         result += _loc(CHAT_GAP_CURRENT_TIME, _lang).format(now=now_str)
                         result += _loc(CHAT_GAP_NOTICE, _lang).format(master=master_name, elapsed=elapsed)
-                        result += _loc(CHAT_GAP_LONG_HINT, _lang).format(name=lanlan_name, master=master_name) + "\n"
+                        result += _loc(CHAT_GAP_LONG_HINT, _lang).format(name=character_name, master=master_name) + "\n"
                     else:
                         result += _loc(CHAT_GAP_NOTICE, _lang).format(master=master_name, elapsed=elapsed) + "\n"
         except Exception as e:
@@ -3485,7 +3485,7 @@ async def _new_dialog(
         # conversation: measured on real reopenings, the same note placed before
         # the history barely changed anything, since the history right after it
         # shows her doing the very thing and she follows that instead.
-        result += await _arender_behavior_notes(lanlan_name, _lang)
+        result += await _arender_behavior_notes(character_name, _lang)
 
         return PlainTextResponse(result)
 
@@ -3497,7 +3497,7 @@ async def _new_dialog(
 )
 async def last_conversation_gap(lanlan_name: str):
     """Return the seconds elapsed since the last conversation, for the main server to decide whether to trigger proactive chat."""
-    lanlan_name = validate_lanlan_name(lanlan_name)
+    lanlan_name = validate_character_name_param(lanlan_name)
     try:
         last_time = await runtime.time_manager.aget_last_conversation_time(lanlan_name)
         if last_time is None:

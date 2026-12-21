@@ -479,7 +479,7 @@ async def test_a_failing_expired_route_state_is_kept_and_does_not_stop_the_other
     Mutation: dropping the state before releasing, removing the token before
     the release succeeds, or letting the error escape the loop turns this red.
     """
-    flaky = TakeoverManagerDouble(lanlan_name="Flaky")
+    flaky = TakeoverManagerDouble(character_name="Flaky")
     flaky_token = flaky.acquire_takeover("game", AsyncMock())
     real_release = flaky.release_takeover
     flaky.release_takeover = lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))
@@ -487,9 +487,9 @@ async def test_a_failing_expired_route_state_is_kept_and_does_not_stop_the_other
     gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Flaky": flaky, "Lan": healthy})
     healthy_token = healthy.acquire_takeover("game", AsyncMock())
     with reset_game_route_state():
-        for lanlan, token in (("Flaky", flaky_token), ("Lan", healthy_token)):
-            gr_runtime._game_route_states[(lanlan, "drawing_guess")] = {
-                "lanlan_name": lanlan,
+        for character, token in (("Flaky", flaky_token), ("Lan", healthy_token)):
+            gr_runtime._game_route_states[(character, "drawing_guess")] = {
+                "lanlan_name": character,
                 "game_type": "drawing_guess",
                 "game_route_active": False,
                 "exit_started_at": 0.0,
@@ -520,7 +520,7 @@ async def test_a_state_replaced_during_the_sweep_is_left_alone(_icebreaker_clean
     Mutation: re-reading the state by key instead of using the one found
     expired turns this red.
     """
-    first = TakeoverManagerDouble(lanlan_name="First", _voice_lease_owner="game")
+    first = TakeoverManagerDouble(character_name="First", _voice_lease_owner="game")
     second = TakeoverManagerDouble()
     first_token = first.acquire_takeover("game", AsyncMock())
     old_second_token = second.acquire_takeover("game", AsyncMock())
@@ -537,9 +537,9 @@ async def test_a_state_replaced_during_the_sweep_is_left_alone(_icebreaker_clean
 
     first._resume_independent_voice_input_after_game = _new_route_starts_meanwhile
     with reset_game_route_state():
-        for lanlan, token in (("First", first_token), ("Lan", old_second_token)):
-            gr_runtime._game_route_states[(lanlan, "drawing_guess")] = {
-                "lanlan_name": lanlan,
+        for character, token in (("First", first_token), ("Lan", old_second_token)):
+            gr_runtime._game_route_states[(character, "drawing_guess")] = {
+                "lanlan_name": character,
                 "game_type": "drawing_guess",
                 "game_route_active": False,
                 "exit_started_at": 0.0,

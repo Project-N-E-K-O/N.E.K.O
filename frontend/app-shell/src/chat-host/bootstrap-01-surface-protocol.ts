@@ -199,7 +199,7 @@ export function createChatSurfaceProtocol(
 
     function isElectronPetHost(): boolean {
         try {
-            if (targetWindow && targetWindow.__LANLAN_IS_ELECTRON_PET__ === true) {
+            if (targetWindow && targetWindow.__NEKO_IS_ELECTRON_PET__ === true) {
                 const body = targetWindow.document && targetWindow.document.body;
                 if (!body || !body.classList || !body.classList.contains('electron-chat-window')) {
                     return true;

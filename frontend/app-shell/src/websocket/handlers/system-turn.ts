@@ -64,7 +64,7 @@ export function createSystemTurnHandlers(services: WebSocketServices) {
                 S.assistantTurnRequestId = null;
                 notifyStickerTurnState();
 
-                // 主动消息 / 热切换回调也产生了 AI 文本（来自 send_lanlan_response），
+                // 主动消息 / 热切换回调也产生了 AI 文本（来自 send_character_response），
                 // 与正常 'turn end' 走同一套收尾（emotion + 字幕）。不在此调
                 // scheduleProactiveChat（见上方
                 // "skipping proactive chat schedule"），防 proactive 自触发。
@@ -119,7 +119,7 @@ export function createSystemTurnHandlers(services: WebSocketServices) {
                 //
                 // 破冰 mirror TTS 的 turn_end 只表示语音播报链路结束；破冰文案
                 // 已在 icebreaker runtime 用 subtitleBridge 精确 finalize。这里
-                // 若再走普通聊天 finalizeAssistantTurn，会用 Gemini buffer /
+                // 若再走普通聊天 finalizeAssistantTurn，会用助手回复 buffer /
                 // 当前聊天气泡的旧文本二次翻译，覆盖破冰字幕。
                 if (!isNewUserIcebreakerMirrorTurnEnd(response)) {
                     finalizeAssistantTurn(assistantTurnId);

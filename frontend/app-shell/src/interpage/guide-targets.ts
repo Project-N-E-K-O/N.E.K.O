@@ -460,7 +460,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
                 || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y) || !Number.isFinite(anchor.at)
                 || anchor.at < previousPlacement || anchor.at > now || now - anchor.at > 30_000
                 || (typeof options.timestamp === 'number' && anchor.at > options.timestamp)
-                || (anchor.lanlan_name && anchor.lanlan_name !== rt.getCurrentLanlanName())
+                || (anchor.lanlan_name && anchor.lanlan_name !== rt.getCurrentCharacterName())
                 || window.nekoTerminalControl?.fromOtherTerminal?.(anchor)) return 0;
 
             const run = rt.getYuiGuidePcOverlayLifecycleRunId();
@@ -786,7 +786,12 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         if (rt.isYuiGuidePcOverlayRunEnded(message.tutorialRunId)) {
             return false;
         }
-        const action = message.action || '';
+        const action = message.action;
+        // Resolving a cursor run writes shared storage. A lifecycle end must
+        // never replace the next run's ID before its own handler checks it.
+        if (action !== 'yui_guide_drag_chat_cursor' && action !== 'yui_guide_set_chat_cursor') {
+            return false;
+        }
         if (!rt.isYuiGuideMessageForCurrentLifecycle(message)) {
             return false;
         }
@@ -796,10 +801,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         if (action === 'yui_guide_drag_chat_cursor') {
             return applyYuiGuideChatCursorDrag(message.kind || '', cursorOptions);
         }
-        if (action === 'yui_guide_set_chat_cursor') {
-            return applyYuiGuideChatCursor(message.kind || '', cursorOptions);
-        }
-        return false;
+        return applyYuiGuideChatCursor(message.kind || '', cursorOptions);
     }
 
     rt.yuiGuideInterpageResources.addEventListener(window, 'neko:tutorial-overlay-relay', function (event: any) {
@@ -817,9 +819,10 @@ export function initGuideTargets(rt: InterpageRuntime): void {
 
     function clearYuiGuidePcOverlayBridgeState(reason?: string, tutorialRunId?: string): void {
         const rawReason = typeof reason === 'string' && reason ? reason : 'lifecycle-ended';
+        // Shared storage may already name the next window's run.
         const endedRunId = typeof tutorialRunId === 'string' && tutorialRunId
             ? tutorialRunId
-            : rt.getExistingYuiGuidePcOverlayRunId();
+            : rt.yuiGuidePcOverlayRunIdOverride;
         if (endedRunId) {
             rt.yuiGuidePcOverlayEndedRunId = endedRunId;
         }
@@ -832,7 +835,9 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         rt.yuiGuidePcOverlaySkipControl = null;
         clearYuiGuideChatPcSpotlightRects();
         try {
-            window.localStorage.removeItem('yuiGuidePcOverlayRunId');
+            if (endedRunId && window.localStorage.getItem('yuiGuidePcOverlayRunId') === endedRunId) {
+                window.localStorage.removeItem('yuiGuidePcOverlayRunId');
+            }
         } catch (_) {}
         rt.yuiGuideChatCursorRequestToken += 1;
         applyYuiGuideChatSpotlight('', {
@@ -857,19 +862,14 @@ export function initGuideTargets(rt: InterpageRuntime): void {
             && typeof window.nekoTutorialOverlay.clear === 'function'
         ) {
             try {
-                const clearResult = window.nekoTutorialOverlay.clear({
+                const clear = () => window.nekoTutorialOverlay?.clear?.({
                     reason: rawReason,
                     tutorialRunId: endedRunId
                 });
-                Promise.resolve(clearResult).then(function (result: any) {
-                    if (result && (result.stale === true || result.ok === false)) {
-                        window.nekoTutorialOverlay?.clear?.({ reason: rawReason });
-                    }
-                }).catch(function () {
-                    try {
-                        window.nekoTutorialOverlay?.clear?.({ reason: rawReason });
-                    } catch (_) {}
-                });
+                const retry = () => endedRunId ? clear() : undefined;
+                Promise.resolve(clear()).then((result: any) => {
+                    if (result?.ok === false && !result.stale) return retry();
+                }, retry).catch(() => {});
             } catch (_) {}
         }
     }

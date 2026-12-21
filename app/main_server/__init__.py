@@ -520,8 +520,8 @@ from .character_runtime import (  # noqa: F401
     initialize_character_data,
     join_sync_connector_tasks,
     join_sync_connector_threads,
-    lanlan_basic_config,
-    lanlan_prompt,
+    character_basic_config,
+    character_prompt,
     master_basic_config,
     master_name,
     name_mapping,
@@ -1685,26 +1685,6 @@ async def on_shutdown():
                     mgr.audio_resampler = None
         except Exception as e:
             logger.debug(f"soxr resampler cleanup failed: {e}")
-
-        # Close translation services.
-        try:
-            from utils import language_utils
-
-            close_fn = getattr(language_utils, "aclose_translation_service", None)
-            if callable(close_fn):
-                shutdown_cancellation = await _run_shutdown_step(
-                    close_fn,
-                    what="translation service cleanup",
-                    deadline_monotonic=time.monotonic() + 2.0,
-                    pending_cancellation=shutdown_cancellation,
-                    cancellation_budget=cancellation_budget,
-                )
-            else:
-                logger.debug(
-                    "Translation service cleanup skipped: function not implemented"
-                )
-        except Exception as e:
-            logger.debug(f"Translation service cleanup failed: {e}")
 
         # Save token usage.
         try:

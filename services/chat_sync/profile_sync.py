@@ -180,7 +180,7 @@ def export_profile(name: str, raw: dict) -> dict:
     raw_system_prompt = get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",))
     exported_system_prompt = raw_system_prompt
     if not isinstance(override, dict) and isinstance(raw_system_prompt, str):
-        from config.prompts.prompts_chara import detect_default_prompt_info, get_lanlan_prompt
+        from config.prompts.prompts_chara import detect_default_prompt_info, get_character_prompt
         from config.prompts.prompts_persona_v2 import PROMPT_VERSION_V1, normalize_prompt_version
 
         effective_version = normalize_prompt_version(
@@ -190,10 +190,10 @@ def export_profile(name: str, raw: dict) -> dict:
         if detected is not None:
             detected_version, detected_lang = detected
             if detected_version != effective_version:
-                exported_system_prompt = get_lanlan_prompt(lang=detected_lang, version=effective_version)
+                exported_system_prompt = get_character_prompt(lang=detected_lang, version=effective_version)
         elif not raw_system_prompt and effective_version == PROMPT_VERSION_V1:
             # Use a fixed canonical locale so an unedited card never drifts across UI language changes.
-            exported_system_prompt = get_lanlan_prompt(lang="en", version=PROMPT_VERSION_V1)
+            exported_system_prompt = get_character_prompt(lang="en", version=PROMPT_VERSION_V1)
     profile = {"schemaVersion": 1, "name": name, "nickname": raw.get("昵称", ""),
                "systemPrompt": exported_system_prompt,
                "fields": fields(ordinary, order if isinstance(order, list) else ()), "persona": persona}
@@ -686,7 +686,7 @@ class DesktopProfileAdapter:
 
     async def import_new(self, uid, profile, commit, *, default_version=None):
         """Explicit imports create once with the cloud UID and local avatar/voice defaults."""
-        from config.character_defaults import DEFAULT_LANLAN_TEMPLATE
+        from config.character_defaults import DEFAULT_CHARACTER_TEMPLATE
         from config.prompts.prompts_chara import detect_default_prompt_version
         from utils import api_config_loader
         from utils.character_memory import character_config_mutation_lock
@@ -703,7 +703,7 @@ class DesktopProfileAdapter:
                         await commit(self.config.save_characters, characters)
                     return name, True
             name = self._validate_import_target(characters, profile)
-            raw = copy.deepcopy(next(iter(DEFAULT_LANLAN_TEMPLATE.values())))
+            raw = copy.deepcopy(next(iter(DEFAULT_CHARACTER_TEMPLATE.values())))
             for key in list(raw):
                 if not key.startswith("_"):
                     raw.pop(key)
