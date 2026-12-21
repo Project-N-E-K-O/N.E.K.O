@@ -90,8 +90,12 @@ def receipt_is_routine(manager: Any, state: str) -> bool:
         return False
     from main_logic.omni_realtime_client import OmniRealtimeClient
 
-    if isinstance(getattr(manager, "session", None), OmniRealtimeClient):
-        return False
+    session = getattr(manager, "session", None)
+    if isinstance(session, OmniRealtimeClient):
+        # Duplex publishes its session before the final ASR check. Until
+        # ready, keep updating the record as if voice had not started yet.
+        if getattr(session, "_is_gemini_duplex", False) is not True or getattr(manager, "session_ready", False):
+            return False
     # Without the built-in toolkit (disabled, or a plugin holds its name)
     # there is no music.status to read the record with: deliver as before.
     is_builtin = getattr(manager, "_toolkit_is_builtin", None)

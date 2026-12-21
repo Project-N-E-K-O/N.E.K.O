@@ -1091,10 +1091,12 @@ class ToolCallingMixin:
         self._fire_task(self._sync_tools_to_active_session())
 
     async def _handle_public_knowledge_call(self, arguments: dict) -> str:
+        live = getattr(getattr(self, "session", None), "_is_openai_live", False) is True
         return await public_knowledge.query_public_knowledge(
             arguments,
             memory_server_port=self.memory_server_port,
             language=self.user_language,
+            max_tokens=public_knowledge.LIVE_REPLY_MAX_TOKENS if live else None,
         )
 
     async def _handle_recall_memory_call(self, arguments: dict) -> str:

@@ -829,9 +829,9 @@ const messages: PowerMessages = {
     },
   },
   ask: {
-    notePlaceholder: '한마디 덧붙이려면 여기에 쓰고 위의 버튼을 누르세요',
+    notePlaceholder: '덧붙일 말을 쓰고 위의 버튼을 누르세요',
     noteLabel: '답과 함께 전할 한마디',
-    addPlaceholder: '글로 답하거나, 한마디 덧붙이고 위의 선택지를 누르세요',
+    addPlaceholder: '글로 답하거나, 한마디 덧붙이고 위에서 고르세요',
     confirm: { yes: '네, 진행해요', no: '아니요' },
     stale: '전달되지 않았어요. 이 질문은 이미 답했거나 새 질문으로 바뀌었어요. 지금 보이는 것이 최신 상황이에요.',
     noteLost: '답은 전달됐지만 덧붙인 한마디는 전달되지 않았어요. 지금은 말을 받을 수 없는 상태예요.',

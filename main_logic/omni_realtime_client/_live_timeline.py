@@ -29,6 +29,7 @@ class SpeechTimeline:
         self._soft_from_ms = None
         self.output_samples = 0
         self.caption_sample = 0
+        self.shared_media_clock = True
 
     def _advance_source(self):
         self._source_generation += 1
@@ -111,7 +112,32 @@ class SpeechTimeline:
             return self._dispute_pending()
         return True, self._source
 
-    def claim_route(self, span, captured, *, start_ms):
+    def _outlasts_old_source(self, span, prefix, captured, start_ms, end_ms):
+        """Whether the caption is too long for what was detected of the old source.
+
+        Untranscribed noise before a source change stays pending. It only
+        blocks the next caption while it could still own it: a shifted
+        timestamp may move words into this recording, but not make them last
+        longer than what was recorded. Quiet time bounds what the onset
+        detector can miss around a recording. Soft speech further away is not
+        counted: any nonzero sample looks like it, so a live microphone would
+        always block. Its shifted caption can still pass. Duplex stamps captions with
+        their arrival, which can stretch, so its captions prove nothing here.
+        """
+        if not self.shared_media_clock:
+            return False
+        old = [item for item in prefix if item.source_generation != span.source_generation]
+        if not old or (captured is not Ellipsis and captured != span.route
+                       and all(captured != item.route for item in old)):
+            return False
+        edge = self.quiet_ms // 2
+        return (
+            span.start - old[-1].end >= 2 * self.quiet_ms
+            and span.start - edge <= start_ms and end_ms <= span.end + edge
+            and end_ms - start_ms >= old[-1].end - old[0].start + self.quiet_ms
+        )
+
+    def claim_route(self, span, captured, *, start_ms, end_ms):
         """A time estimate cannot override the sources recorded at upload."""
         if span is None:
             return self._claim_unmatched(start_ms, captured)
@@ -144,10 +170,11 @@ class SpeechTimeline:
                 for item in prefix:
                     item.source_state = "disputed"
                 return False, None
-        elif conflict:
+        elif conflict and not self._outlasts_old_source(span, prefix, captured, start_ms, end_ms):
             return self._dispute_pending()
         for item in prefix:
-            item.source_state = "verified"
+            same = item.source_generation == span.source_generation
+            item.source_state = "verified" if same else "disputed"
         return True, span.route
 
     def separates(self, parts, start, end):
@@ -168,6 +195,12 @@ class SpeechTimeline:
         end = max(t for _, t, _ in parts)
         start = min(t for t, _, _ in parts)
         span = self.at(start, end)
+        if not self.shared_media_clock:
+            # Duplex timestamps are local uplink positions, not downlink
+            # offsets. Only media received since the caption proves a pause.
+            if span is not None and end + 100 < span.end:
+                return True
+            return self.output_samples >= 2400 and self.output_samples - self.caption_sample < self.quiet_ms * 24
         # A caption timestamp is on the server clock, which can be ahead
         # of the locally sent speech (model startup, queued uplink). Do not
         # infer silence until the continuous output has caught up to it.

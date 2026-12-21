@@ -311,7 +311,7 @@ Formato de retorno {"summary": "uma frase", "replies": ["resposta"]}""",
 
 WATCH_LIVE_EMPTY_TEXT = {
     'zh': '无', 'zh-TW': '無', 'en': 'None', 'ja': 'なし', 'ko': '없음',
-    'es': 'Ninguno', 'pt': 'Nenhum', 'ru': 'Нет',
+    'es': 'No hay', 'pt': 'Não há', 'ru': 'Нет',
 }
 
 

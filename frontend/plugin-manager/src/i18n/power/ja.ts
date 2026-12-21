@@ -829,9 +829,9 @@ const messages: PowerMessages = {
     },
   },
   ask: {
-    notePlaceholder: 'ひとこと添えるならここに書いて、上のボタンを押してください',
+    notePlaceholder: 'ひとこと添えるなら書いてから上のボタンへ',
     noteLabel: '答えに添えるひとこと',
-    addPlaceholder: '文字で答えるか、ひとこと添えて上の選択肢を押してください',
+    addPlaceholder: '文字で答えるか、ひとこと添えて上から選択',
     confirm: { yes: 'はい、進めて', no: 'いいえ' },
     stale: '届きませんでした：この質問はもう答え済みか、新しい質問に変わっています。いま表示しているのが最新の状況です。',
     noteLost: '答えは届きましたが、添えたひとことは届きませんでした：いまは受け取れない状態です。',

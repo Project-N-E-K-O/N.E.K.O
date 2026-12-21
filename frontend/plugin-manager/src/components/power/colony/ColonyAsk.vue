@@ -101,11 +101,13 @@ function give(given: GivenAnswer) {
 
 <style scoped>
 .colony-ask {
-  position: relative; box-sizing: border-box; width: min(280px, var(--cc-room, 280px)); padding: var(--nk-s-4) var(--nk-s-4) var(--nk-s-3);
+  /* 280px; up to 320 where its buttons need more to stay on one line. The words above them do not count (below). */
+  position: relative; box-sizing: border-box; width: max-content; min-width: min(280px, var(--cc-room, 280px)); max-width: min(320px, var(--cc-room, 280px)); padding: var(--nk-s-4) var(--nk-s-4) var(--nk-s-3);
   border-radius: var(--nk-r-card); border: 1px solid var(--nk-card-edge);
   background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2), var(--nk-lit-glow);
   animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;
 }
+.who, .q, .cwd, .error { box-sizing: border-box; width: 0; min-width: 100%; }
 .who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--nk-s-2); }
 .role { color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .for { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }

@@ -291,11 +291,14 @@
                             <!-- 自定义API折叠容器 -->
                             <div id="custom-api-container" class="custom-api-container" style="display: none;">
 
-                                <!-- 清空自定义API按钮 -->
-                                <div class="clear-custom-api-wrapper">
-                                    <button type="button" id="clearCustomApiBtn" class="clear-custom-api-btn" onclick="clearCustomApi()">
-                                        <span data-i18n="api.clearCustomApi">清空单独指定的模型</span>
-                                    </button>
+                                <!-- 最上面一行：脚本把「测试单独指定的模型」和十二个小灯插在「清空」前面 -->
+                                <div class="custom-api-actions">
+                                    <!-- 清空自定义API按钮 -->
+                                    <div class="clear-custom-api-wrapper">
+                                        <button type="button" id="clearCustomApiBtn" class="clear-custom-api-btn" onclick="clearCustomApi()">
+                                            <span data-i18n="api.clearCustomApi">清空单独指定的模型</span>
+                                        </button>
+                                    </div>
                                 </div>
 
                                 <!-- 聊天模型 -->

@@ -1568,6 +1568,20 @@ PROACTIVE_PHASE2_BEGIN_REMINDER = {
     "pt": "(Antes de falar, confira o histórico da conversa: se {master} disse que está ocupado, que não quer ser atrapalhado, que quer ficar sozinho ou deu boa noite, não voltou atrás e ainda não passou uma noite desde então, responda apenas [PASS]; uma promessa vencendo é cumprida normalmente. Quando falar, diga só o que de fato está no material e na conversa: se o material é só um título, não invente o conteúdo; não diga que {master} disse algo que não disse; mantenha horários e números exatamente como estão.)",
 }
 
+# Added after the reminder above when the request carries no tools. The persona
+# says to call recall_memory first; without this the free model wrote the call
+# out as text. The messenger has tools and does not get it.
+PROACTIVE_PHASE2_NO_TOOLS_REMINDER = {
+    "zh": "（这一轮没有工具可用：想不起来的事就别说细节，只写说出口的话，别写工具调用。）",
+    "zh-TW": "（這一輪沒有工具可用：想不起來的事就別說細節，只寫說出口的話，別寫工具呼叫。）",
+    "en": "(No tools are available this round: if you can't recall something, leave the details out; write only the words you say aloud, never a tool call.)",
+    "ja": "（今回はツールを使えない：思い出せないことの細部は言わず、口に出す言葉だけを書き、ツール呼び出しは書かない。）",
+    "ko": "(이번에는 도구를 쓸 수 없음: 기억나지 않는 일의 세부 내용은 말하지 말고, 입 밖으로 하는 말만 쓰고 도구 호출은 쓰지 않기.)",
+    "ru": "(В этот раз инструментов нет: если чего-то не помнишь, не называй подробностей; пиши только то, что говоришь вслух, без вызовов инструментов.)",
+    "es": "(En esta ronda no hay herramientas: si no recuerdas algo, no des detalles; escribe solo lo que dices en voz alta, nunca una llamada a una herramienta.)",
+    "pt": "(Nesta rodada não há ferramentas: se não lembrar de algo, não dê detalhes; escreva só o que você diz em voz alta, nunca uma chamada de ferramenta.)",
+}
+
 BEGIN_GENERATE = {
     "zh": "======请开始======",
     "zh-TW": "======請開始======",

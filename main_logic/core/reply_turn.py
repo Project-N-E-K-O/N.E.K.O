@@ -968,8 +968,19 @@ class ReplyTurnCoordinator(SessionCollaborator):
         host = self._host
         host._turn_wrap_up_owed = False
         # ── Hot-switch logic ─────────────────────────────────────────────────────────
-        # Skip all hot-switch checks while switching.
-        if not host.is_hot_swap_imminent:
+        # Duplex can archive completed turns, but it never has a second
+        # interaction waiting for a summary or a cache to transfer.
+        session = getattr(host, "session", None)
+        if getattr(session, "_is_gemini_duplex", False) is True:
+            archived = getattr(session, "_duplex_archived_turn", 0)
+            if host._session_turn_count - archived >= bridge.SESSION_TURN_THRESHOLD:
+                try:
+                    host.sync_message_queue.put({"type": "system", "data": "renew session"})
+                except Exception as exc:
+                    logger.warning("Duplex archive request failed (%s)", type(exc).__name__)
+                else:
+                    session._duplex_archived_turn = host._session_turn_count
+        elif not host.is_hot_swap_imminent:
             try:
                 # 1. Turn or context-token thresholds prepare new sessions and archive memory.
                 #    Removed elapsed>=40s time-only triggers: prolonged idle must not force

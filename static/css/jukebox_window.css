@@ -258,10 +258,21 @@ html :is(body, div).nk-jukebox-window .jukebox-status-text {
   white-space: nowrap;
 }
 
+/* 报错只在这里说一遍，要能读全：放不下时折成两行，再长才省略（整句在悬停提示里） */
 html :is(body, div).nk-jukebox-window .jukebox-status-text.is-error {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
   border-color: var(--nk-danger);
   background: var(--nk-danger-soft);
   color: var(--nk-danger);
+}
+
+/* 中间的拖动区只占个底，剩下的宽度都给标题和状态（整条标题栏本来就能拖） */
+html :is(body, div).nk-jukebox-window .jukebox-header-drag-fill {
+  flex: 0 1 16px;
 }
 
 html :is(body, div).nk-jukebox-window .jukebox-header-buttons {
@@ -323,6 +334,30 @@ html :is(body, div).nk-jukebox-window .jukebox-settings-icon svg {
 
 html :is(body, div).nk-jukebox-window .jukebox-settings-label {
   text-box: trim-both cap alphabetic;
+}
+
+/* 标题、状态和这颗按钮一排放不下（jukebox-dress.js 量的）：按钮只留图标，原来那几个字在悬停提示里 */
+html :is(body, div).nk-jukebox-window .jukebox-header.is-tight .jukebox-settings {
+  width: 30px;
+  padding: 0;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-tight .jukebox-settings-label {
+  display: none;
+}
+
+/* 收成图标还放不下（浮层拖到很窄）：标题小一号，和窄窗口那一档一样；状态挪到标题下面一行 */
+html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow {
+  height: auto;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow .jukebox-header-left {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+html :is(body, div).nk-jukebox-window .jukebox-header.is-narrow h3 {
+  font-size: var(--nk-fs-lg);
 }
 
 /* 窗口控制钮：全仓统一无外框胶囊、无底色、无阴影，30×30 圆形（对齐 neko-page.css / .nk-winbtn） */

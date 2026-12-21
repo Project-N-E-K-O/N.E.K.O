@@ -637,7 +637,7 @@ _SOCCER_QUICK_LINES_PROMPT_RU = """\
 
 К каждому обязательному ключу даны 2 примера, показывающие событие и тон. Не копируй примеры, пиши свои реплики в образе.
 ======以下为必需 keys======
-goal-scored: Гол! Это моя / Хе, снова я ⟦забила|забил⟧
+goal-scored: Гол! Это мой / Хе, снова я ⟦забила|забил⟧
 goal-conceded: Ах… пропустили / Ничего, отыграемся
 own-goal-by-ai: Что, ⟦сама себе забила|сам себе забил⟧?! / Эт-того не было
 own-goal-by-player: Спасибо за помощь~ / Это же свои ворота, балда
@@ -705,7 +705,7 @@ goal-scored: Gol! Esse é meu / Hehe, de novo eu
 goal-conceded: Ai… tomamos gol / Calma, a gente recupera
 own-goal-by-ai: Quê? Fiz gol contra… / n-não viu nada
 own-goal-by-player: Tá me ajudando? / Esse é o seu gol, bobo
-steal: Agora é meu! / Peguei, minha vez
+steal: Agora é minha! / Peguei, minha vez
 stolen: Roubou de mim! / Eita, que mãos rápidas
 player-idle: Não vacila, a bola tá rolando / Ei… é a sua vez
 player-charging-long: Carregando tanto, perna não cansa? / Chuta logo
@@ -932,7 +932,7 @@ _SOCCER_PREGAME_CONTEXT_PROMPT_RU = """\
 - Если NEKO ⟦подавлена или замкнута|подавлен или замкнут⟧, сосредоточенное совместное участие игрока в игре может слегка смягчить ⟦ее|его⟧ даже без голов.
 - Радостное или обычное начало может в процессе игры перейти к недовольству; это не провал восстановления отношений.
 - Слова игрока во время игры могут естественно повлиять на сложность позже. Здесь задается только начало.
-- Если nekoInviteText уже является приглашением от NEKO, openingLine не должен повторять его.
+- Если nekoInviteText уже является приглашением от NEKO, openingLine не должна повторять его.
 """
 
 _SOCCER_PREGAME_CONTEXT_PROMPT_ES = """\

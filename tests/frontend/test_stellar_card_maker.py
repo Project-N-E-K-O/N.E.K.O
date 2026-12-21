@@ -497,7 +497,7 @@ def test_card_maker_forbids_panel_backdrop_filter_black_scrims_and_keeps_header_
     assert close["size"] >= 30 and max(abs(close["dx"]), abs(close["dy"])) <= 0.5, close
     assert close["pseudo"] == ["none", "none"], close
 
-    # The layer panel clears .nk-card padding so dividers sit flush at 184px width.
+    # The layer panel clears .nk-card padding so dividers sit flush at its 184px minimum width.
     layer_pad = page.evaluate(
         """() => {
             const cs = getComputedStyle(document.getElementById('layer-panel'));

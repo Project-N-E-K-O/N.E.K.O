@@ -1393,10 +1393,12 @@ def test_badminton_quick_lines_uses_dedicated_prompt_module_for_neko_core_locale
     traditional_prompt = prompts_badminton.get_badminton_quick_lines_prompt("zh-TW", mode="duel")
     assert simplified_prompt != english_prompt
     assert traditional_prompt != simplified_prompt
-    assert "正在看球的 Yui" in simplified_prompt
-    assert "正在看球的 NEKO" not in simplified_prompt
-    assert "Yui reacting" in english_prompt
-    assert "NEKO reacting" not in english_prompt
+    # The lines are said by the character playing, whoever that is.
+    for locale in prompts_badminton.NEKO_CORE_LOCALES:
+        for mode in ("spectator", "duel"):
+            prompt = prompts_badminton.get_badminton_quick_lines_prompt(locale, mode=mode)
+            assert "Yui" not in prompt and "NEKO" not in prompt, (locale, mode)
+            assert prompt.count("{name}") >= 2, (locale, mode)
     assert "duel" in english_prompt
     assert "對拉" in traditional_prompt
 

@@ -279,6 +279,18 @@ describe('many groups on one canvas', () => {
     }
   })
 
+  it("goes past the end of its group's tag where a tag of long words reaches under every place beside the familiar", () => {
+    const groups = [{ ...team('a', 5), tag: { w: 360, h: 26 } }, team('b', 3), team('c', 2), team('d', 2)].map((g, i) => (i ? { ...g, tag: { w: 170, h: 26 } } : g))
+    const size = { w: 280, h: 310 }
+    const L = arrange({ groups, W: 988, H: 590, ask: { id: 'a-1', ...size, place: 'side' } }, newMemory())
+    const spot = placeBubble(L, size, new Map(groups.map(g => [g.key, g.tag] as const)))!
+    const covered = L.groups.filter((g) => {
+      const { w, h } = groups.find(each => each.key === g.key)!.tag
+      return spot.x < g.tagAt.x + w / 2 && spot.x + size.w > g.tagAt.x - w / 2 && spot.y < g.tagAt.y + h / 2 && spot.y + size.h > g.tagAt.y - h / 2
+    })
+    expect(covered.map(g => g.key)).toEqual([])
+  })
+
   it('stacks groups vertically without side-by-side jams when a narrow canvas grows taller', () => {
     const narrowCrowd = (prefix: string, tagA: number, tagC: number): Group[] => [
       {
