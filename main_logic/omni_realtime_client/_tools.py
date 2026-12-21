@@ -1006,13 +1006,36 @@ class _ToolingMixin:
             return
         arbiter = self._ensure_response_arbiter()
 
-        def mark_voice_origin(_event: Dict[str, Any]) -> None:
+        # Keep host checks out of the wire payload. Match by event, not
+        # call_id: some providers have no IDs and a batch may repeat one.
+        guarded = {
+            id(event): result for event, result in zip(item_events, results)
+            if result.delivery_check is not None
+        }
+        expired = False
+        origin = ("tool_result", owner.scope_generation) if announced_voice and owner is not None else None
+
+        def may_send_output() -> bool:
+            nonlocal expired
+            if not may_send_reply():
+                return False
+            # An item itself can trigger a response. On other transports,
+            # check again before response.create even after writing an item.
+            expired = len(guarded) == len(results) and all(
+                result.for_delivery() is not result for result in guarded.values()
+            )
+            return not expired
+
+        def prepare_output(event: Dict[str, Any]) -> None:
+            result = guarded.get(id(event))
+            if result is not None and (current := result.for_delivery()) is not result:
+                event["item"]["output"] = current.output_as_json_string()
             # Mark only after acquiring the send semaphore and rechecking
             # ownership. An item-driven reply can start before send_event returns.
             if batch is not None:
                 batch.waiting_for_first_item = False
-            if owner.scope_generation == self._identified_voice_scope:
-                self._pending_voice_origin = ("tool_result", owner.scope_generation) if announced_voice else None
+            if owner is not None and owner.scope_generation == self._identified_voice_scope:
+                self._pending_voice_origin = origin
 
         async def _send_owned_event(event: Dict[str, Any]) -> None:
             is_cancel = event.get("type") == "response.cancel"
@@ -1020,11 +1043,11 @@ class _ToolingMixin:
                 batch.waiting_for_first_item = True
             await self.send_event(
                 event,
-                pre_send=None if is_cancel else mark_voice_origin,
+                pre_send=None if is_cancel else prepare_output,
                 send_guard=(
-                    (lambda: self._tool_task_connection_is_current(owner))
+                    (lambda: owner is None or self._tool_task_connection_is_current(owner))
                     if is_cancel
-                    else may_send_reply
+                    else may_send_output
                 ),
             )
 
@@ -1032,7 +1055,7 @@ class _ToolingMixin:
             source="tool_result",
             events_before_response=tuple(item_events),
             response_event={"type": "response.create"},
-            event_sender=_send_owned_event if owner is not None else None,
+            event_sender=_send_owned_event if owner is not None or guarded else None,
             admission_check=may_send_reply if owner is not None else None,
             priority=5,
         )
@@ -1043,6 +1066,13 @@ class _ToolingMixin:
             await asyncio.shield(ticket.sent)
             if not may_send_reply():
                 await arbiter.cancel_ticket(ticket, wait=False)
+        except ConnectionError:
+            # send_event rejects a failed guard without touching the socket.
+            # Only a suppressed stale continuation is an expected retirement.
+            if not expired:
+                raise
+            if self._pending_voice_origin is origin:
+                self._pending_voice_origin = None
         except asyncio.CancelledError:
             await asyncio.shield(arbiter.cancel_ticket(ticket, wait=False))
             raise

@@ -574,8 +574,13 @@ class _GeminiMixin:
             return
         if types is None:  # SDK unavailable — should never hit here
             return
+        # A sibling can keep a completed lookup waiting. Preserve positional
+        # pairing (including anonymous calls) unless the whole batch expired.
+        delivery = [result.for_delivery() for result in results]
+        if all(current is not original for current, original in zip(delivery, results)):
+            return
         function_responses = []
-        for r in results:
+        for r in delivery:
             payload = r.output if isinstance(r.output, dict) else {"result": r.output}
             kw = {"name": r.name, "response": payload}
             if r.call_id:

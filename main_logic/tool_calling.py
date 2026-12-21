@@ -233,6 +233,18 @@ class ToolResult:
     # handling, the stricter side, so a result never marked stays covered.
     not_screen_evidence: bool = field(default=False, repr=False, kw_only=True)
 
+    # Host-only. A completed realtime lookup may expire while waiting for
+    # siblings or the transport. Return a paired receipt instead of its data.
+    delivery_check: Callable[[], ToolResult | None] | None = field(
+        default=None, repr=False, compare=False, kw_only=True,
+    )
+
+    def for_delivery(self) -> ToolResult:
+        """Use the accepted result or its current replacement, never rerun the tool."""
+        if self.delivery_check is None:
+            return self
+        return self.delivery_check() or self
+
     def output_as_json_string(self) -> str:
         """Render ``output`` as the JSON string that OpenAI Realtime / GLM /
         StepFun expect in ``conversation.item.create.item.output``."""

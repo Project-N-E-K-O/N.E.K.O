@@ -150,7 +150,7 @@ def guard_native_query(manager, session, call):
     return check
 
 
-def capture_query(manager, session, call):
+def capture_query(manager, session, call, *, native=False):
     """Pin the existing built-in lookup before lighting the wait bubble."""
     tool = manager.tool_registry.get(call.name)
     if tool is None or tool.handler is None:
@@ -182,7 +182,11 @@ def capture_query(manager, session, call):
             live=live,
             pending={"detail": isinstance(call.arguments, dict) and "id" in call.arguments},
         )
-        return await decline() if result is None else result
+        if result is None:
+            return await decline()
+        if native and not result.is_error:
+            result.delivery_check = lambda: None if live() else _query_unavailable(call)
+        return result
 
     return invoke
 
