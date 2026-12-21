@@ -189,6 +189,53 @@ test('while a lot is written it goes along, and lets go at the first turn of the
   }
 })
 
+test('while a lot is written, the bar can be dragged up without being pulled back, and stays where it was let go', async ({ page }) => {
+  mock.set('long')
+  const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
+  Object.assign(last, { ended_at: null, end: null })
+  await open(page)
+  const bottom = () => scroller(page).evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))
+  await expect.poll(bottom).toBeLessThan(4)
+  const writing = setInterval(() => mock.push('delta', { session: 's-xiaodi', entry: 'more', type: 'reply', turn: last.id, commission: last.commission, text: '又写了一段。\n\n' }), 15)
+  try {
+    const box = (await scroller(page).boundingBox())!
+    const x = box.x + box.width - 3
+    const y = box.y + box.height - 12
+    // The bar shows where the pointer comes near.
+    await page.mouse.move(x - 40, y - 60)
+    await page.mouse.move(x, y, { steps: 5 })
+    await page.waitForTimeout(300)
+    // How far it was pulled back down, each time that it was, once it had left the end.
+    await scroller(page).evaluate((el) => {
+      const back = ((window as unknown as { back: number[] }).back = [] as number[])
+      let least = Infinity
+      const look = () => {
+        if (el.scrollTop > least + 50) back.push(Math.round(el.scrollTop - least))
+        if (el.scrollHeight - el.clientHeight - el.scrollTop > 60) least = Math.min(least, el.scrollTop)
+      }
+      el.addEventListener('scroll', look, { capture: true })
+      const frame = () => {
+        look()
+        requestAnimationFrame(frame)
+      }
+      frame()
+    })
+    await page.mouse.down()
+    for (let at = 1; at <= 20; at += 1) {
+      await page.mouse.move(x, y - at * 2)
+      await page.waitForTimeout(16)
+    }
+    await page.mouse.up()
+    const top = await scroller(page).evaluate((el) => el.scrollTop)
+    expect(await page.evaluate(() => (window as unknown as { back: number[] }).back)).toEqual([])
+    expect(await bottom()).toBeGreaterThan(1000)
+    await page.waitForTimeout(300)
+    expect(Math.abs(await scroller(page).evaluate((el) => el.scrollTop) - top)).toBeLessThanOrEqual(1)
+  } finally {
+    clearInterval(writing)
+  }
+})
+
 test('scrolling in the output of a step is not leaving the end of the conversation, until that output is at its top', async ({ page }) => {
   mock.set('long')
   const list = mock.state.journals.get('s-xiaodi')!

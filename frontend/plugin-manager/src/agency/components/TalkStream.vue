@@ -40,7 +40,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { iconArrowDown } from 'virtual:neko-icons'
@@ -154,10 +154,10 @@ function leave(event: WheelEvent | KeyboardEvent) {
 function onScroll() {
   const el = scroller.value
   if (!el) return
-  // Up it goes by the user; or by the browser, where it went less far down for a moment. Then more or less is drawn than
-  // before; where it is as much again, whoever did that put it back (`glide.ts`).
+  // Up it goes by the user, by whatever means, also while more is written; or by the browser, where it goes less far down
+  // than before. Where that was so for a moment only, it was put right in that moment (`settle`, `glide.ts`).
   if (el.scrollTop < lastTop - .5) {
-    if (endOf(el) === lastEnd) follow.value = false
+    if (endOf(el) >= lastEnd) follow.value = false
     else stick()
   } else if (el.scrollTop > lastTop && atEnd()) follow.value = true
   lastTop = el.scrollTop
@@ -171,6 +171,12 @@ function stick() {
   lastTop = el.scrollTop
   lastEnd = endOf(el)
 }
+/** After each time something is drawn, before the next: at the end again, and where that is now is known. */
+function settle() {
+  stick()
+  look()
+}
+onUpdated(settle)
 async function toLatest() {
   follow.value = true
   // Far away, the turns on the way are not worth drawing: there at once.
@@ -182,7 +188,7 @@ async function toLatest() {
 let growing: ResizeObserver | null = null
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined') {
-    growing = new ResizeObserver(() => { stick(); look() })
+    growing = new ResizeObserver(settle)
     if (inner.value) growing.observe(inner.value)
     if (scroller.value) growing.observe(scroller.value)
   }
@@ -218,7 +224,7 @@ function look() {
   if (!whole.value) return
   if (props.journal.last.value) store.seen(props.journal.session, props.journal.last.value)
 }
-watch(() => [props.journal.last.value, whole.value], () => void nextTick(look))
+watch(() => [props.journal.last.value, whole.value], () => void nextTick(settle))
 
 /** The last turn's reply, and whose it is: the same words in the next turn are a reply of their own. */
 const aloud = ref({ of: '', text: '' })
