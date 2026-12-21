@@ -249,8 +249,9 @@ def unresolved_reads(
             visit(child, function, resolved, cached)
 
     for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
         # A table put together from marked ones is itself in ``own``, so its reads are checked instead.
-        visit(node, "", bool(own) and isinstance(node, (ast.Assign, ast.AnnAssign)), False)
+        visit(node, "", all(isinstance(target, ast.Name) and target.id in own for target in targets), False)
     return problems
 
 
@@ -274,6 +275,8 @@ def test_marked_text_is_read_through_a_resolver():
     ("def f(lang): return prompts.TABLE[lang]", False),
     ("def f(lang): return TABLE.get(lang)", False),
     ("from config.prompts.prompts_x import TABLE\ndef f(lang): return TABLE[lang]", False),
+    ("ALIAS = gendered(TABLE)", True),
+    ("ALIAS = gendered(TABLE) + TABLE", False),
     ("@lru_cache\ndef f(lang): return _loc(TABLE, lang)", False),
     ("@functools.cache\ndef f(): return gendered(TABLE)", False),
 ])
