@@ -4258,11 +4258,14 @@ async def test_duplex_duplicate_keeps_recorder_until_original_is_ready(monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", [
-    "cancel", "capture_failed", "timeout", "wrong_id", "renewed", "other_owner",
-    "active_conflict", "active_join", "activated", "slow_route", "disconnected",
+@pytest.mark.parametrize(("route", "case"), [
+    *(("duplex", case) for case in (
+        "cancel", "capture_failed", "timeout", "wrong_id", "renewed", "other_owner",
+        "active_conflict", "active_join", "activated", "slow_route", "disconnected",
+    )),
+    *((route, case) for route in ("native", "independent") for case in ("capture_failed", "activated", "timeout")),
 ])
-async def test_duplex_handoff_preserves_original_until_ack_and_scopes_cleanup(monkeypatch, case):
+async def test_voice_handoff_preserves_original_until_ack_and_scopes_cleanup(monkeypatch, route, case):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -4272,13 +4275,15 @@ async def test_duplex_handoff_preserves_original_until_ack_and_scopes_cleanup(mo
 
     manager = _ProtocolManager()
     manager.websocket_lock = asyncio.Lock()
-    manager.core_api_type = "gemini"
+    duplex = route == "duplex"
+    manager.core_api_type = "gemini" if duplex else "qwen"
     manager._starting_session_count = 0 if case.startswith("active_") else 1
     manager._starting_input_mode = "audio"
     manager._voice_lease_connection_id = "recorder"
-    manager._asr_route_mode = "native"
+    manager._asr_route_mode = "native" if duplex else route
+    manager._rerun_route_for_deduped_start = AsyncMock(return_value=True)
     manager.is_active = True
-    client = manager.session = SimpleNamespace(_is_gemini_duplex=True, _connection_generation=1)
+    client = manager.session = SimpleNamespace(_is_gemini_duplex=duplex, _connection_generation=1)
     manager._read_asr_config = lambda: SimpleNamespace(slot_may_override=False)
     manager.session_start_guard_coordinator = SessionStartGuardCoordinator(ManagerSessionStartGuardHost(manager))
     manager.request_end_session = Mock(wraps=manager.request_end_session)
@@ -4294,15 +4299,16 @@ async def test_duplex_handoff_preserves_original_until_ack_and_scopes_cleanup(mo
     if not manager._starting_session_count:
         operation.finished.set()
     start = {"action": "start_session", "input_type": "audio", "request_id": "second",
-             "independent_asr_enabled": case == "active_conflict"}
+             "independent_asr_enabled": not duplex or case == "active_conflict"}
     failure = {"action": "end_session", "failed_start_request_id": "wrong" if case == "wrong_id" else "second"}
     if case not in ("timeout", "cancel"):
         failure["capture_failed"] = True
     after = [failure, failure] if case != "disconnected" else []
-    if case == "capture_failed":
-        after.insert(0, {**_ENGAGED_LEASE_SYNC_MESSAGE, "owner": "none"})
     if case in ("activated", "active_join"):
         after = [_ENGAGED_LEASE_SYNC_MESSAGE, _PCM_MESSAGE, failure]
+    if case in ("capture_failed", "activated", "timeout"):
+        # Waiting for device permission counts as engaged, not as capturing.
+        after.insert(0, {**_ENGAGED_LEASE_SYNC_MESSAGE, "owner": "none"})
     socket = _TwoPhaseWebSocket([start], after)
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
     entered, release = asyncio.Event(), asyncio.Event()
@@ -4361,12 +4367,16 @@ async def test_duplex_handoff_preserves_original_until_ack_and_scopes_cleanup(mo
         socket.release.set()
         async with asyncio.timeout(2):
             await asyncio.shield(endpoint)
+        if case in ("capture_failed", "activated", "timeout"):
+            assert not any(k == "control" and value.get("owner") == "none" for k, value in manager.calls)
         if case == "capture_failed":
             manager.request_end_session.assert_called_once_with(expected_session=client)
             manager.send_session_ended_by_server.assert_awaited_once_with(handoff_failed=True)
         else:
             manager.request_end_session.assert_not_called()
         if case in ("active_join", "activated"):
+            assert sum(k == "begin" for k, _ in manager.calls) == 1
+            assert any(k == "control" and value.get("owner") == "core" for k, value in manager.calls)
             assert any(k == "stream_data" for k, _ in manager.calls)
         elif case != "other_owner":
             assert not any(k == "begin" for k, _ in manager.calls)

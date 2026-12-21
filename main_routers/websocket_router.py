@@ -2258,13 +2258,17 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # historical claim-on-first-control behavior: older
                 # frontends and mid-recording reconnects (engaged: true)
                 # still claim the identity here immediately.
-                # A page awaiting getUserMedia is already engaged but still
-                # reports owner=none. It has not opened a microphone yet.
+                # Every route using capture_handoff waits for actual device
+                # capture. The frontend is already engaged during getUserMedia,
+                # but owner=none cannot claim the mic or consume the offer.
                 if (
                     message.get("event") == "lease_sync" and message.get("owner") == "none"
                     and not _owns_voice_connection()
-                    and getattr(getattr(session_manager[lanlan_name], "session", None), "_is_gemini_duplex", False) is True
                     and getattr(session_manager[lanlan_name], "_voice_lease_connection_id", None)
+                    and (
+                        capture_handoff is not None
+                        or getattr(getattr(session_manager[lanlan_name], "session", None), "_is_gemini_duplex", False) is True
+                    )
                 ):
                     continue
                 if message.get("engaged") is not False:
