@@ -1767,7 +1767,12 @@ class StreamingMixin:
                         # see _collect_turn_context).
                         _turn_context = await self._collect_turn_context(
                             _turn_context_job,
-                            still_current=lambda: self.current_speech_id == new_user_sid,
+                            still_current=lambda: (
+                                self.current_speech_id == new_user_sid if is_sticker_msg
+                                # An announcement yields to this text, so what
+                                # was looked up for it still answers it.
+                                else coordinator.can_submit_text(text_order, new_user_sid)
+                            ),
                         )
 
                         async def response_discarded_callback(

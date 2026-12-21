@@ -482,6 +482,8 @@ _ORDINARY_INPUTS = [
     {"action": "stream_data", "input_type": "avatar_drop_image", "data": "data:image/png;base64,AA=="},
     {"action": "stream_data", "input_type": "user_image", "data": "data:image/png;base64,AA=="},
     {"action": "avatar_interaction", "interaction_id": "tap-1", "tool_id": "fist", "action_id": "poke"},
+    {"action": "stream_data", "input_type": "screen", "request_id": "r1", "data": "data:image/png;base64,AA=="},
+    {"action": "stream_data", "input_type": "camera", "request_id": "r2", "data": "data:image/png;base64,AA=="},
 ]
 
 
@@ -501,7 +503,7 @@ async def test_ordinary_text_and_avatar_turns_are_declined_while_theater_is_acti
     statuses = [json.loads(item["message"]) for item in sent if item.get("type") == "status"]
     assert statuses == [
         {"code": "THEATER_SESSION_ACTIVE", "details": {"reason": "theater_session_active", "input_type": kind}}
-        for kind in ("text", "avatar_drop_image", "user_image", "avatar_interaction")
+        for kind in ("text", "avatar_drop_image", "user_image", "avatar_interaction", "screen", "camera")
     ]
 
     # A character that is not performing, and the same one once released, proceed unchanged.
@@ -513,7 +515,7 @@ async def test_ordinary_text_and_avatar_turns_are_declined_while_theater_is_acti
     await websocket_router.websocket_endpoint(websocket, "Lan")
     for _ in range(5):
         await asyncio.sleep(0)
-    assert [name for name, _ in manager.calls if name == "stream_data"] == ["stream_data"] * 3
+    assert [name for name, _ in manager.calls if name == "stream_data"] == ["stream_data"] * 5
     assert ("avatar_ingress", "tap-1") in manager.calls
     assert ("avatar_interaction", "tap-1") in manager.calls
     assert not [
@@ -531,3 +533,16 @@ def test_frontend_maps_the_decline_status_to_the_theater_voice_notice():
     assert "theater.chatUnavailable" in block
     assert "statusDetails.input_type" in block
     assert branch < source.index("var translatedMessage = window.translateStatusMessage")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [{"live_share": True, "request_id": "r1"}, {"live_share": True}, {}])
+async def test_live_share_frames_get_no_theater_notice(monkeypatch, fields):
+    """A share running in the background must not raise a notice for every frame."""
+    theater_activity.mark_theater_activity("Lan")
+    manager = _AvatarProtocolManager()
+    frame = {"action": "stream_data", "input_type": "screen", "data": "data:image/png;base64,AA==", **fields}
+    websocket = _EventWebSocket([frame])
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=websocket)
+    await websocket_router.websocket_endpoint(websocket, "Lan")
+    assert not any("THEATER_SESSION_ACTIVE" in payload for payload in websocket.sent_text)

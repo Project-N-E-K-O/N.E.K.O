@@ -748,6 +748,42 @@ async def test_text_is_answered_when_an_announcement_starts_during_its_setup(mon
     assert {"hello", "answer"} <= {m.content for m in session._conversation_history}
 
 
+@pytest.mark.parametrize("claimed_by", ["announcement", "voice"])
+@pytest.mark.parametrize("during", ["_focus_inline_decision", "lookup"])
+async def test_context_looked_up_for_a_text_survives_an_announcement(chat, monkeypatch, claimed_by, during):
+    from main_logic import turn_context
+    from main_logic.session_state import rotate_manager_speech_id
+
+    async def claim():
+        async with chat.lock:
+            rotate_manager_speech_id(chat, "other", assistant_initiated=claimed_by == "announcement")
+
+    async def decide(_text):
+        if during == "_focus_inline_decision":
+            await claim()
+        return False
+
+    async def lookup(_job):
+        if during == "lookup":
+            await claim()
+        return {}
+
+    found = turn_context.TurnContext(ephemeral="remembered")
+    job = turn_context.TurnContextJob(started=0.0, deadline=0.0, language="en")
+    job.session = chat.session
+    chat._start_turn_context = Mock(return_value=job)
+    chat._focus_inline_decision = decide
+    monkeypatch.setattr(turn_context, "collect_turn_context", lookup)
+    monkeypatch.setattr(turn_context, "abuild_turn_context", AsyncMock(return_value=found))
+    monkeypatch.setattr(turn_context, "describe", lambda *_: "")
+    chat.__dict__.pop("_collect_turn_context", None)
+    await chat.stream_data(_message(chat, "text"))
+    if claimed_by == "voice":
+        chat.session.stream_text.assert_not_awaited()
+    else:
+        assert chat.session.stream_text.await_args.kwargs["turn_context"] is found
+
+
 async def test_realtime_terminal_during_mirror_still_launches_game(chat):
     session = object.__new__(core.OmniRealtimeClient)
     chat.session = session
