@@ -24,7 +24,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-SendEvent = Callable[[dict[str, Any]], Awaitable[None]]
+SendEvent = Callable[[dict[str, Any]], Awaitable[bool | None]]
 AbortTransport = Callable[[str], Awaitable[None]]
 OnStuckRelease = Callable[[str, "str | None"], Awaitable[None]]
 
@@ -65,6 +65,17 @@ class ResponseTicket:
     sent: asyncio.Future[None]
     started: asyncio.Future[None]
     done: asyncio.Future[ResponseDispatchResult]
+
+
+@dataclass(slots=True)
+class _UnownedCancelTargets:
+    """Replies and outstanding announcements present when cancellation began."""
+
+    generation: int
+    ids: set[str]
+    idless_at: float | None
+    vad_pending: bool
+    handoff_pending: bool
 
 
 @dataclass(frozen=True, slots=True)

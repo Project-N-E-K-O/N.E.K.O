@@ -349,6 +349,8 @@ class _ArbiterEventMixin:
         if not self._server_announcement_pending:
             return
         self._server_vad_response_pending = self._handoff_item_pending = False
+        for targets in self._unowned_cancels.values():
+            targets.vad_pending = targets.handoff_pending = False
         # The backstop is a guess, not evidence the automatic response was
         # abandoned: past this point a genuine VAD response.created can still
         # arrive and will land in the unowned bucket. Advancing the epoch is
@@ -502,7 +504,8 @@ class _ArbiterEventMixin:
         if self._server_announcement_pending:
             # Order is unknown. Consume one reservation per announcement;
             # the first terminal cannot release the other reservation.
-            if self._server_vad_response_pending:
+            vad = self._server_vad_response_pending
+            if vad:
                 self._server_vad_response_pending = False
             else:
                 self._handoff_item_pending = False
@@ -513,6 +516,19 @@ class _ArbiterEventMixin:
                 self._remember_server_response_id(response_id)
             else:
                 self._remember_idless_server_response()
+            # Bind only the reservation just consumed. A later VAD boundary
+            # must not extend a cancellation that was waiting for this reply.
+            for targets in self._unowned_cancels.values():
+                if vad and targets.vad_pending:
+                    targets.vad_pending = False
+                elif not vad and targets.handoff_pending:
+                    targets.handoff_pending = False
+                else:
+                    continue
+                if response_id is not None:
+                    targets.ids.add(response_id)
+                else:
+                    targets.idless_at = self._idless_server_response_at
             # Neither the VAD reply nor a handed-off item belongs to a queued request.
             if self._trace:
                 self._trace_created(event, owner, "server_vad_response")

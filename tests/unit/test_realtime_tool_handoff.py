@@ -157,6 +157,51 @@ async def test_cancel_waits_for_the_unannounced_handoff_item():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("release", ["after_terminal", "before_announcement", "while_live"])
+async def test_cancel_follows_handoff_announcement_without_waiting_for_new_voice(release):
+    gate = _SendGate()
+    async with _voice_racing_second_item("expired", cancel_gate=gate) as (arbiter, socket, first):
+        voice = {"response": {"id": "voice"}}
+        arbiter.notify_response_created(voice)
+        arbiter.notify_response_terminal(voice)
+        assert arbiter._handoff_item_pending and not arbiter.server_vad_response_pending
+
+        socket.send_observed.clear()
+        cancel = asyncio.create_task(arbiter.cancel_current(timeout=1))
+        try:
+            await gate.entered.wait()
+            if release == "before_announcement":
+                gate.release.set()
+                await socket.send_observed.wait()
+            handoff = {"response": {"id": "handoff"}}
+            arbiter.notify_response_created(handoff)
+            arbiter.notify_server_vad_response_pending()
+            if release == "while_live":
+                gate.release.set()
+                await socket.send_observed.wait()
+            assert not cancel.done()
+            arbiter.notify_response_terminal(handoff)
+            gate.release.set()
+            await asyncio.wait({cancel}, timeout=0.5)
+            if release == "after_terminal":
+                assert socket.sent == [first]
+            else:
+                assert [e["type"] for e in socket.sent] == ["conversation.item.create", "response.cancel"]
+            assert cancel.done(), "the original cancel is waiting for a later utterance"
+            await cancel
+            assert arbiter._connection_available and arbiter.server_vad_response_pending
+            later = {"response": {"id": "later"}}
+            arbiter.notify_response_created(later)
+            arbiter.notify_response_terminal(later)
+            assert not arbiter.is_busy
+        finally:
+            gate.release.set()
+            cancel.cancel()
+            await asyncio.gather(cancel, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("announced", [False, True], ids=["handoff_pending", "named_reply"])
 @pytest.mark.parametrize("blocked", ["semaphore", "socket", "semaphore_terminal"])
 async def test_unowned_cancel_bounds_the_write_and_never_sends_late(announced, blocked):

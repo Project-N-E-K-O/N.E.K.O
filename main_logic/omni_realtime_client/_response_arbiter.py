@@ -50,6 +50,7 @@ from ._arbiter_types import (  # noqa: F401 - facade re-exports
     _ItemDeleteWaiter,
     _QueuedResponse,
     _TurnPreparationToken,
+    _UnownedCancelTargets,
     _retrieve_exception,
 )
 from ._protocol_capabilities import (
@@ -180,7 +181,7 @@ class RealtimeResponseArbiter(
     ) -> None:
         self._send_event = send_event
         self._guarded_send_event = guarded_send_event
-        self._unowned_cancels: dict[asyncio.Event, Callable[[], bool]] = {}
+        self._unowned_cancels: dict[asyncio.Event, _UnownedCancelTargets] = {}
         self.pause_owner_alive = pause_owner_alive
         # Structural decision trace (NEKO_REALTIME_WIRE_TRACE), injected by the
         # construction site like ``fail_open`` so this module reads no
@@ -649,50 +650,55 @@ class RealtimeResponseArbiter(
         )
 
     def _settle_unowned_cancels(self) -> None:
-        for terminal, live in self._unowned_cancels.items():
-            if not live():
+        for terminal, targets in self._unowned_cancels.items():
+            targets.ids.intersection_update(self._server_response_ids)
+            if targets.idless_at != self._idless_server_response_at:
+                targets.idless_at = None
+            if (
+                targets.generation != self._connection_generation
+                or self._response_owner is not None
+                or not (targets.vad_pending or targets.handoff_pending or targets.ids or targets.idless_at is not None)
+            ):
                 terminal.set()
 
     async def _cancel_unowned_response(self, timeout: float, *, include_handoff: bool) -> None:
         """Bound the write and wait for the original responses, not the next idle lane."""
-        generation = self._connection_generation
-        pending = self._server_vad_response_pending or (include_handoff and self._handoff_item_pending)
-        ids = set(self._server_response_ids)
-        idless_at = self._idless_server_response_at
+        targets = _UnownedCancelTargets(
+            generation=self._connection_generation,
+            ids=set(self._server_response_ids),
+            idless_at=self._idless_server_response_at,
+            vad_pending=self._server_vad_response_pending,
+            handoff_pending=include_handoff and self._handoff_item_pending,
+        )
         terminal = asyncio.Event()
         write_complete = False
 
         def same_connection() -> bool:
-            return generation == self._connection_generation
-
-        def live() -> bool:
-            if not same_connection() or self._response_owner is not None:
-                return False
-            if pending:
-                # An expected announcement may become a named or anonymous reply.
-                return self._has_server_response(include_handoff=include_handoff)
-            return not ids.isdisjoint(self._server_response_ids) or (
-                idless_at is not None and self._idless_server_response_at == idless_at
-            )
+            return targets.generation == self._connection_generation
 
         def check_cancel(_event: dict) -> None:
             # Recheck under the send semaphore. Only the connection guard
             # runs after a socket error: a terminal cannot hide a failed write.
-            if terminal.is_set() or not live():
+            self._settle_unowned_cancels()
+            if terminal.is_set():
                 raise _EventExpiredBeforeWrite("server response already ended")
 
-        self._unowned_cancels[terminal] = live
+        self._unowned_cancels[terminal] = targets
         try:
             with self._report_wait_margin("unowned cancel", timeout):
                 async with asyncio.timeout(timeout):
                     event = {"type": "response.cancel"}
                     if self._guarded_send_event is None:
-                        await self._send_event(event)
+                        sent = await self._send_event(event)
                     else:
-                        await self._guarded_send_event(event, send_guard=same_connection, pre_send=check_cancel)
+                        sent = await self._guarded_send_event(event, send_guard=same_connection, pre_send=check_cancel)
+                    if sent is False:
+                        if not same_connection():
+                            return
+                        raise ConnectionError("server response cancel was not written")
                     write_complete = True
-                    if live():
-                        await terminal.wait()
+                    self._settle_unowned_cancels()
+                    await terminal.wait()
         except (_EventExpiredBeforeWrite, _RealtimeEventOwnerRetired):
             return
         except Exception:
