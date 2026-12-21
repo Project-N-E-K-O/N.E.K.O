@@ -1336,8 +1336,8 @@ class EventsMixin:
         """Return what a commission is stuck on where the runtime it was asked to run in could not take it, or None.
 
         ``{"wanted", "reason"}``, the runtime and why, of the last time it
-        was to start: None once it was at work after that, and while it is
-        under way.
+        was to start: None once it was at work or was given to another
+        runtime after that, and while it is under way.
         """
 
         def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
@@ -1345,14 +1345,14 @@ class EventsMixin:
             if row is None or row["status"] not in ("blocked", "failed"):
                 return None
             for event in conn.execute(
-                "SELECT type, payload FROM events WHERE commission_id = ? AND type IN ('runtime_unavailable', 'status') "
+                "SELECT type, payload FROM events WHERE commission_id = ? AND type IN ('runtime_unavailable', 'runtime_changed', 'status') "
                 "ORDER BY seq DESC",
                 (commission_id,),
             ):
                 payload = _load(event["payload"])
                 if event["type"] == "runtime_unavailable":
                     return {"wanted": str(payload.get("wanted") or ""), "reason": str(payload.get("reason") or "")}
-                if payload.get("to") == "working":
+                if event["type"] == "runtime_changed" or payload.get("to") == "working":
                     return None
             return None
 

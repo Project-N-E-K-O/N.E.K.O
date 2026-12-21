@@ -193,6 +193,90 @@ async def test_a_task_agent_follows_its_starter_into_a_third_runtime_and_out_of_
     await wait_status(host, commission_id, "done")
 
 
+@pytest.mark.parametrize("asked", [False, True])
+async def test_a_refusal_that_is_heard_before_the_start_returns_is_a_refusal_all_the_same(with_a_third, monkeypatch, asked):
+    """A runtime may take its time in ``start`` after it said that it opens no session."""
+    from nekopower.runtime import protocol
+    from nekopower.runtime.core import InProcessRuntime
+
+    host, third = with_a_third(ScriptedLLM([_report("ready", "done")]))
+    started = InProcessRuntime.start
+
+    async def refuses(runtime: Any, spec: Any) -> None:
+        if runtime is not host.task_agents.runtime_instance("third"):
+            return await started(runtime, spec)
+        host.task_agents._on_runtime_event(
+            protocol.dump(protocol.ErrorEvent(session_id=spec.session_id, command="start", message="no such directory"))
+        )
+        await host.task_agents._caught_up()
+
+    monkeypatch.setattr(InProcessRuntime, "start", refuses)
+    if asked:
+        await host.open_session("Lan", "Shop site", runtime="third")
+    else:
+        await host.set_default_runtime("third")
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    over = await wait_status(host, commission_id, "blocked" if asked else "done")
+    if asked:
+        assert "no such directory" in over.status_reason
+        assert (await host.commission_detail(commission_id))["stuck_on_runtime"]["reason"] == "no such directory"
+        assert await _fallbacks(host, commission_id) == []
+    else:
+        assert over.runtime == RUNTIME_BUILTIN
+        assert await _fallbacks(host, commission_id) == [
+            {"wanted": "third", "runtime": RUNTIME_BUILTIN, "reason": "no such directory"}
+        ]
+
+
+async def test_a_session_at_work_in_a_third_runtime_is_copied_by_that_runtime(with_a_third, monkeypatch):
+    """It has the last of what was said in hand, and writes it out first."""
+    llm, release = _waiting_llm()
+    host, _third = with_a_third(llm)
+    await host.set_default_runtime("third")
+    commission_id = await _working(host)
+    await wait_until(lambda: bool(llm.requests), what="its first request")
+    runtime = host.task_agents.runtime_instance("third")
+    asked: list[str] = []
+    fork = runtime.fork
+
+    async def noted(session_id: str, **kwargs: Any) -> None:
+        asked.append(kwargs["source_session_id"])
+        await fork(session_id, **kwargs)
+
+    monkeypatch.setattr(runtime, "fork", noted)
+    source = (await host.ledger.get(commission_id)).session_id
+    copy = await host.task_agents.fork_session(source)
+    assert asked == [source] and copy.runtime == "third" and host.fake.builtin.created == []
+    release.set()
+    await wait_status(host, commission_id, "done")
+
+
+async def test_the_console_passes_on_why_a_third_runtime_is_not_removed(with_a_third):
+    import httpx2 as httpx
+    from fastapi import FastAPI
+
+    from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+
+    llm, release = _waiting_llm()
+    host, _third = with_a_third(llm)
+    await host.set_default_runtime("third")
+    commission_id = await _working(host)
+
+    async def get_host() -> Any:
+        return host
+
+    app = FastAPI()
+    app.include_router(build_console_router(get_host, lambda: "token"))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://agent.test", headers={TOKEN_HEADER: "token"},
+    ) as client:
+        refused = await client.post("/console/runtimes/third/uninstall")
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == {"code": "runtime_refused", "runtime": "third", "message": "a session is in it"}
+    release.set()
+    await wait_status(host, commission_id, "done")
+
+
 async def test_a_third_runtime_that_fails_is_backed_off_alone_and_leaves_only_what_named_it_stuck(with_a_third):
     host, third = with_a_third(ScriptedLLM([_report("ready", str(number)) for number in range(5)]))
     await host.set_default_runtime("third")

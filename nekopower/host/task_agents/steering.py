@@ -398,9 +398,11 @@ class SteeringMixin:
         For one that could not start there (``stuck_on_runtime``).
         Its session is asked for in the built-in runtime from here on, over
         what its preset names too, and the commission is started anew with
-        what it was given to start with. Returns whether it was started or
-        queued: False for one that is not stuck on that, or not any more.
-        Raises ``LookupError`` for an unknown commission.
+        what it was given to start with. Returns whether it was given to it:
+        False for one that is not stuck on that, or not any more. What
+        becomes of the start is told of the commission, as of any other's:
+        that it goes to the built-in runtime stands either way. Raises
+        ``LookupError`` for an unknown commission.
         """
         if self._closed:
             return False
@@ -408,15 +410,20 @@ class SteeringMixin:
         if commission is None or commission.route != "task_agent":
             raise LookupError(commission_id)
         stuck = await self.stuck_on_runtime(commission)
-        if stuck is None or not await self._ledger.goes_on_in(commission.session_id):
+        if (
+            stuck is None
+            or not await self._ledger.goes_on_in(commission.session_id)
+            or await self._ledger.awaits_project_pr(commission_id)
+        ):
             return False
         await self._ledger.update_session(str(commission.session_id), wanted_runtime=RUNTIME_BUILTIN)
         await self._ledger.append_event(
             commission_id, "runtime_changed", {"wanted": stuck["wanted"], "runtime": RUNTIME_BUILTIN}
         )
-        return await self._take_up_again(
+        await self._take_up_again(
             commission_id, None, excerpt=self._said_before(commission, upto=commission.created_at)
         )
+        return True
 
     async def _back_from_copy(self, commission: Commission) -> "list[str] | None":
         """Put a commission that ended stuck in a copy it was carried on in on record as the session itself's.

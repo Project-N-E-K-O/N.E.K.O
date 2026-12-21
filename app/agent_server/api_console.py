@@ -281,17 +281,22 @@ def build_console_router(
         install["task"] = asyncio.create_task(work())
 
     async def uninstall(host: Any, name: str, *, purge: bool) -> None:
-        """Remove a runtime; refused while it is downloaded, and where it says itself why it is not removed."""
+        """Remove a runtime; refused while it is downloaded, and where it says itself why it is not removed.
+
+        The codes of dsh are those its page has words for; any other
+        runtime is refused with its name and what it said.
+        """
         install = install_of(name)
         running = install["task"]
         if running is not None and not running.done():
-            raise _refuse(409, "dsh_downloading")
+            raise _refuse(409, "dsh_downloading" if name == "dsh" else "runtime_installing", runtime=name)
         try:
             await host.uninstall_runtime(name, purge=purge)
         except Exception as exc:  # noqa: BLE001 - a runtime's own error, imported nowhere here
             if isinstance(exc, LookupError) or not host.runtime_refused(name, exc):
                 raise
-            raise _refuse(409, _error_code(str(exc)) or "dsh_install") from None
+            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else "runtime_refused"
+            raise _refuse(409, code, runtime=name, message=str(exc)) from None
         install["error"] = None
 
     async def runtimes_view(host: Any) -> dict[str, Any]:

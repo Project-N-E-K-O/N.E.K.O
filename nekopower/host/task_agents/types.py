@@ -390,9 +390,10 @@ class _Session:
     # moment it is started there.
     runtime: Any = None
     runtime_name: str | None = None
-    # A runtime, though it was made ready, opened no session for it: the event
-    # in which it says why is on its way. (The built-in one took it, or the
-    # start waits to be told: see ``start_refusal``.)
+    # The optional runtime it is being started in, until that opened the
+    # session: what it says of a start until then is that it opened none.
+    # (The built-in one takes it then, or the start waits to be told why:
+    # see ``start_refusal``.)
     refused_runtime: str | None = None
     # What that runtime says of it, for a start that waits to be told: one that
     # was to run there and nowhere else (``_said_of_refused_start``).

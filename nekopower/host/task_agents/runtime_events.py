@@ -1583,12 +1583,11 @@ class RuntimeEventsMixin:
                     if not awaited.done():
                         awaited.set_result(message)
                     return
-                # The one that took its place has the commission by now
-                # (``_start``), and why is on the record.
+                # Another one takes the commission (``_start``), and why is on the record.
                 await self._ledger.append_event(
                     commission_id,
                     "runtime_fallback",
-                    {"wanted": refused, "runtime": session.runtime_name, "reason": message},
+                    {"wanted": refused, "runtime": self._runtimes.fallback_name, "reason": message},
                 )
                 return
             await self._fail(

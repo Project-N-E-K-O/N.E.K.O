@@ -217,6 +217,31 @@ async def test_a_commission_stuck_on_its_runtime_goes_on_there_once_it_is_back(h
     assert [item["reason"] for item in await _fallbacks(host, commission_id)] == ["dsh is no longer installed"]
 
 
+async def test_a_commission_given_to_the_built_in_runtime_is_no_longer_stuck_on_the_other_whatever_comes_of_it(
+    hosts, tmp_path, monkeypatch
+):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "header fixed")]), installation)
+    await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    installation.is_installed = False
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, commission_id, "blocked")
+    await _at_rest(host)
+
+    async def broken(model: Any, where: Any) -> Any:
+        raise RuntimeError("no model is configured for task agents")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(host.task_agents, "_choose_runtime", broken)
+        # Given to it, which stands; that it did not start there is told of the commission.
+        assert await host.give_to_builtin(commission_id)
+    await _at_rest(host)
+    assert "no model is configured" in (await host.ledger.get(commission_id)).status_reason
+    assert (await host.commission_detail(commission_id))["stuck_on_runtime"] is None
+    assert await host.tell(commission_id, "go on")
+    assert (await wait_status(host, commission_id, "done")).runtime == RUNTIME_BUILTIN
+
+
 async def test_a_commission_is_not_given_to_the_built_in_runtime_once_its_session_went_on_elsewhere(hosts, tmp_path):
     llm = ScriptedLLM([_report("ready", "page written"), _report("ready", "header fixed")])
     installation = Installation()

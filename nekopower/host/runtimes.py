@@ -124,6 +124,9 @@ class _DriverState:
 class Runtimes:
     """The runtimes of one host: the built-in one, and the optional ones registered beside it."""
 
+    # The one that takes a commission another could not (``fallback``).
+    fallback_name = RUNTIME_BUILTIN
+
     def __init__(
         self,
         *,
@@ -289,7 +292,7 @@ class Runtimes:
 
     def fallback(self) -> tuple[str, Any]:
         """Return the runtime that takes a commission another one could not, by name and itself."""
-        return RUNTIME_BUILTIN, self.builtin()
+        return self.fallback_name, self.builtin()
 
     def _missing(self, where: Destination) -> str | None:
         if where.by == "owner":

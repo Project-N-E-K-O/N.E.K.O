@@ -943,8 +943,10 @@ class SchedulingMixin:
         loaded_space_fp: dict[str, Any] | None = None
         extra_carried: list[str] = []
 
+        refusal: asyncio.Future[str] | None = None
+
         async def open_if_authorized(runtime, spec) -> bool:
-            nonlocal brief_loaded, loaded_space_fp
+            nonlocal brief_loaded, loaded_space_fp, refusal
             # A preset without memory is told nothing that was noted before:
             # it works with what it is handed. The user's rules it is told
             # like any other; they are no memory, and it may run commands.
@@ -1013,16 +1015,19 @@ class SchedulingMixin:
                     spec = spec.model_copy(update={"instructions": joined, "space_brief_tokens": brief_tokens})
                 else:
                     spec = spec.model_copy(update={"space_brief_tokens": 0})
-            await runtime.start(spec)
-            if driver is not None and not driver.opened(runtime, session.session_id):
-                # start has queued the refusal. Mark it before yielding to
-                # the event pump, or it counts as the first provider output.
-                # Only the runtime that opens the session is told its preset.
+            if driver is not None:
+                # Should it refuse the session, it says so in an event, which may be
+                # taken in before ``start`` returns. Marked ahead of that, or it counts
+                # as the first provider output, and as the end of the commission.
                 session.refused_runtime = driver.name
                 if where.by == "asked":
-                    session.start_refusal = asyncio.get_running_loop().create_future()
+                    refusal = session.start_refusal = asyncio.get_running_loop().create_future()
+            await runtime.start(spec)
+            if driver is not None and not driver.opened(runtime, session.session_id):
+                # Only the runtime that opens the session is told its preset.
                 session.opened_in_runtime = False
-                return True  # Authorized. The caller will open the fallback.
+                return True  # Authorized. The caller decides what becomes of it.
+            session.refused_runtime = session.start_refusal = None
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:
                 # Its row says it is sent to another model than its task agent last ran on (its
@@ -1494,10 +1499,10 @@ class SchedulingMixin:
                 return False
             if driver is not None and not session.opened_in_runtime:
                 # The runtime was made ready and still opened no session. It
-                # says why in an event, which is on its way.
-                if where.by == "asked":
+                # says why in an event, which came or is on its way.
+                if refusal is not None:
                     # It was asked for by name: nothing else takes its place.
-                    raise RuntimeUnavailable(where.name, await self._said_of_refused_start(session))
+                    raise RuntimeUnavailable(where.name, await self._said_of_refused_start(refusal))
                 # The reason is recorded there (``_on_error``). The runtime
                 # does not hold the commission, so the built-in one takes it
                 # here and now, as when it could not be made ready (starting
@@ -1882,15 +1887,12 @@ class SchedulingMixin:
             self._keep_unsent(session)
             return False
 
-    async def _said_of_refused_start(self, session: _Session) -> str:
+    async def _said_of_refused_start(self, refusal: asyncio.Future[str]) -> str:
         """Return why the runtime a session was asked to run in opened none, as its event says (``_on_error``)."""
-        awaited = session.start_refusal
         try:
-            if awaited is not None:
-                return await asyncio.wait_for(awaited, _START_REFUSAL_WAIT_SECONDS)
+            return await asyncio.wait_for(refusal, _START_REFUSAL_WAIT_SECONDS)
         except asyncio.TimeoutError:
-            session.start_refusal = None
-        return "it opened no session"
+            return "it opened no session"
 
     async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.

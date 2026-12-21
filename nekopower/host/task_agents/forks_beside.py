@@ -1441,7 +1441,10 @@ class ForksBesideMixin:
             raise ForkRefused("the host is shutting down")
         session_id = new_session_id()
         target_dir = self._paths.session_dir(session_id, source.project)
-        runtime = self._runtimes.builtin()
+        # The runtime that has the session open writes out what was said last before it copies; one
+        # that is open nowhere is copied by the built-in runtime, whose record it is.
+        live = self._sessions.get(self._held_by.get(source.id, ""))
+        runtime = live.runtime if live is not None and live.opened_in_runtime else self._runtimes.builtin()
         if self._pump is None:
             self._pump = asyncio.ensure_future(self._pump_events())
         answer: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
