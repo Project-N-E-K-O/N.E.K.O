@@ -53,6 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from config.prompts._gender import prompt_character
 from config.prompts.prompts_visit import (
     build_visit_persona_private_scan_prompt,
     build_visit_persona_prompt,
@@ -945,16 +946,17 @@ async def _regenerate(
         if card is None:
             _errors[character_uid] = "unknown_catgirl"
             return
-        result = await generate_visit_persona(
-            card,
-            _hooks.lang(),
-            family_names=ctx.family_names,
-            llm=_hooks.llm,
-            scan_llm=_hooks.scan_llm,
-            card_max_tokens=card_max_tokens_fn() if card_max_tokens_fn is not None else None,
-            private_sections_max=private_sections_max_fn() if private_sections_max_fn is not None else None,
-            privacy_check_fn=privacy_check_fn_getter() if privacy_check_fn_getter is not None else None,
-        )
+        with prompt_character(current):
+            result = await generate_visit_persona(
+                card,
+                _hooks.lang(),
+                family_names=ctx.family_names,
+                llm=_hooks.llm,
+                scan_llm=_hooks.scan_llm,
+                card_max_tokens=card_max_tokens_fn() if card_max_tokens_fn is not None else None,
+                private_sections_max=private_sections_max_fn() if private_sections_max_fn is not None else None,
+                privacy_check_fn=privacy_check_fn_getter() if privacy_check_fn_getter is not None else None,
+            )
         if result.doc is None:
             _errors[character_uid] = result.error or "llm_unavailable"
             return

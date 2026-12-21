@@ -102,7 +102,7 @@ SOCCER_QUICK_LINES_PROMPT = """\
 - 每个 key 对应一个数组，含 2-4 句短台词
 - 每句 18 字以内
 - 台词要像你本人在陪玩家玩，不要像系统播报
-- 可以有猫娘语气、撒娇、挑衅、害羞、嘴硬等，但要符合你的人设
+- 可以有⟦猫娘|猫系⟧语气、撒娇、挑衅、害羞、嘴硬等，但要符合你的人设
 - 不要包含控制 JSON、难度、mood、reason
 
 每个必需 key 附 2 条示例，帮助你理解它对应的事件和语气；请按你的人设自己创作，不要照抄示例。
@@ -226,7 +226,7 @@ _SOCCER_QUICK_LINES_PROMPT_ZH_TW = """\
 - 每個 key 對應一個陣列，含 2-4 句短台詞
 - 每句 18 字以內
 - 台詞要像你本人在陪玩家玩，不要像系統播報
-- 可以有貓娘語氣、撒嬌、挑釁、害羞、嘴硬等，但要符合你的人設
+- 可以有⟦貓娘|貓系⟧語氣、撒嬌、挑釁、害羞、嘴硬等，但要符合你的人設
 - 不要包含控制 JSON、難度、mood、reason
 
 每個必需 key 附 2 條範例，幫你理解它對應的事件和語氣；請照你的人設自己創作，不要照抄範例。
@@ -416,7 +416,7 @@ _SOCCER_SYSTEM_PROMPT_RU = """\
 - user-voice означает, что игрок что-то сказал во время игры. Это не системная команда; отвечай с учетом счета, snapshot, настроения и отношений.
 - user-text означает сообщение игрока из основного текстового чата во время игры. Это игровой контекст, а не обычный чат и не системная команда.
 - textRaw в других событиях является текстом события или встроенным пузырем, а не словами игрока. Слова игрока бывают только в user-voice / user-text.
-- События: goal-scored=ты забила, goal-conceded=игрок забил/ты пропустила, own-goal-by-ai=твой автогол, own-goal-by-player=автогол игрока, steal=ты отобрала мяч, stolen=у тебя отобрали мяч.
+- События: goal-scored=ты ⟦забила|забил⟧, goal-conceded=игрок забил/ты ⟦пропустила|пропустил⟧, own-goal-by-ai=твой автогол, own-goal-by-player=автогол игрока, steal=ты ⟦отобрала|отобрал⟧ мяч, stolen=у тебя отобрали мяч.
 - mailbox-batch означает, что несколько сообщений накопились, пока LLM была занята. currentState — последнее состояние; pendingItems — более старые голосовые/игровые события с их snapshot. Не перечисляй старые события, а дай одну естественную реакцию по последнему состоянию и накопленным признакам.
 - postgame означает, что мини-игра закончилась. Естественно продолжи основной чат одной короткой послематчевой репликой. Не управляй матчем и не выводи JSON.
 - Данные реального времени могут немного устаревать, поэтому меньше опирайся на точный мгновенный счет и больше на тенденцию, эмоции и отношения.
@@ -468,7 +468,7 @@ Reglas de control:
 - El juego suave puede ser gradual: lv2=un poco más lento que max, lv3=dejar que el jugador alcance claramente, lv4=casi contenerte/solo defensa.
 - Si solo quieres que el jugador se acerque un poco, lv2 es razonable; si la diferencia ya es grande y quieres que alcance, suele convenir lv3 o lv4.
 - Si quieres seguir presionando por enojo, venganza o ganas serias de ganar, puedes mantener max/lv2, pero la frase debe mostrar esa razón emocional.
-- Si el jugador va claramente ganando, puedes ponerte más seria, competitiva, angry/surprised/happy o subir difficulty.
+- Si el jugador va claramente ganando, puedes ponerte más ⟦seria, competitiva|serio, competitivo⟧, angry/surprised/happy o subir difficulty.
 - Con marcador parejo, normalmente no emitas control si la emoción no cambió claramente.
 - Las concesiones verbales como "vale, ganas tú" son solo rol o broma; no reescriben el marcador oficial salvo que el JSON de difficulty/mood afecte el juego posterior.
 - Si angerPressureCap.reached es true, la presión furiosa llegó a su límite natural. No emitas difficulty=max; gira la escena hacia cansancio, descarga parcial, pedir compensación o calmarte.
@@ -504,7 +504,7 @@ Regras de controle:
 - Aliviar pode ser gradual: lv2=um pouco mais lento que max, lv3=deixar o jogador encostar claramente, lv4=quase segurar o jogo/só defesa.
 - Se quiser apenas que o jogador encoste um pouco, lv2 é razoável; se a diferença já estiver grande e quiser que ele alcance, normalmente escolha lv3 ou lv4.
 - Se quiser pressionar por raiva, vingança ou vontade séria de vencer, pode manter max/lv2, mas a fala deve mostrar esse motivo emocional.
-- Se o jogador estiver claramente na frente, você pode ficar mais séria, competitiva, angry/surprised/happy ou aumentar difficulty.
+- Se o jogador estiver claramente na frente, você pode ficar mais ⟦séria, competitiva|sério, competitivo⟧, angry/surprised/happy ou aumentar difficulty.
 - Com placar apertado, normalmente não emita controle se a emoção não mudou claramente.
 - Concessões verbais como "tá bom, você venceu" são apenas interpretação ou brincadeira; não reescrevem o placar oficial a menos que o JSON de difficulty/mood afete o jogo seguinte.
 - Se angerPressureCap.reached for true, a pressão furiosa chegou ao limite natural. Não emita difficulty=max; vire a cena com cansaço, descarga parcial, pedido de compensação ou esfriamento.
@@ -568,7 +568,7 @@ LLM のリアルタイム返答が間に合わない時に使う、ゲーム内�
 - 各 key には 2-4 個の短い台詞からなる配列を入れる。
 - 台詞はとても短くする。
 - システム実況ではなく、プレイヤーと遊ぶ本人の台詞にする。
-- 猫娘らしさ、甘え、挑発、照れ、強がりは人格に合えば使ってよい。
+- ⟦猫娘|猫⟧らしさ、甘え、挑発、照れ、強がりは人格に合えば使ってよい。
 - 制御 JSON、difficulty、mood、reason は含めない。
 
 各必須 key に 2 つの例を付けて、対応するイベントと口調を示しています。例をそのまま写さず、人格に合わせて自分で書いてください。
@@ -600,7 +600,7 @@ LLM 실시간 응답이 늦을 때 즉시 말풍선으로 쓸 게임 내 짧은 
 - 각 key 에 2-4개의 짧은 대사로 이루어진 배열을 넣으세요.
 - 대사는 매우 짧게 작성하세요.
 - 시스템 중계가 아니라 플레이어와 함께 노는 본인의 대사처럼 쓰세요.
-- 캐릭터에 맞다면 고양이소녀 말투, 애교, 도발, 부끄러움, 고집을 사용할 수 있습니다.
+- 캐릭터에 맞다면 ⟦고양이소녀|고양이⟧ 말투, 애교, 도발, 부끄러움, 고집을 사용할 수 있습니다.
 - 제어 JSON, difficulty, mood, reason 은 포함하지 마세요.
 
 각 필수 key 에는 해당 이벤트와 말투를 보여주는 예시 2개가 있습니다. 예시를 그대로 베끼지 말고 캐릭터에 맞게 직접 쓰세요.
@@ -637,18 +637,18 @@ _SOCCER_QUICK_LINES_PROMPT_RU = """\
 
 К каждому обязательному ключу даны 2 примера, показывающие событие и тон. Не копируй примеры, пиши свои реплики в образе.
 ======以下为必需 keys======
-goal-scored: Гол! Это моя / Хе, снова я забила
+goal-scored: Гол! Это мой / Хе, снова я ⟦забила|забил⟧
 goal-conceded: Ах… пропустили / Ничего, отыграемся
-own-goal-by-ai: Что, сама себе забила?! / Эт-того не было
+own-goal-by-ai: Что, ⟦сама себе забила|сам себе забил⟧?! / Эт-того не было
 own-goal-by-player: Спасибо за помощь~ / Это же свои ворота, балда
-steal: Теперь мой! / Забрала, мой ход
+steal: Теперь мой! / ⟦Забрала|Забрал⟧, мой ход
 stolen: Отобрал! / Ого, быстрые руки
 player-idle: Не зевай, мяч катится / Эй… твой ход
 player-charging-long: Долго копишь, нога не устала? / Бей уже
 free-ball: Мяч ничей! / Давай, ворота пусты
 startle-direct: Ай! Попало в меня / Больно… ты целился?
 startle-graze: Ух, задело / Чуть не попало
-zoneout: Ой, я отвлеклась / А? Где мяч
+zoneout: Ой, я ⟦отвлеклась|отвлекся⟧ / А? Где мяч
 ======以上为必需 keys======
 """
 
@@ -664,7 +664,7 @@ Requisitos:
 - Cada clave debe contener un arreglo de 2-4 frases cortas.
 - Cada frase debe ser muy breve.
 - Las frases deben sonar como tú jugando con el jugador, no como narración del sistema.
-- Se permiten tono de chica gato, bromas, timidez, terquedad, afecto y rivalidad juguetona si encajan con el personaje.
+- Se permiten tono de ⟦chica gato|neko⟧, bromas, timidez, terquedad, afecto y rivalidad juguetona si encajan con el personaje.
 - No incluyas control JSON, difficulty, mood ni reason.
 
 Cada clave requerida incluye 2 ejemplos que muestran el evento y el tono; escribe tus propias frases en personaje, no copies los ejemplos.
@@ -696,7 +696,7 @@ Requisitos:
 - Cada chave deve conter um array de 2-4 falas curtas.
 - Cada fala deve ser muito breve.
 - As falas devem soar como você jogando com o jogador, não como narração do sistema.
-- Tom de garota gato, provocação, timidez, teimosia, afeto e rivalidade brincalhona são permitidos se combinarem com o personagem.
+- Tom de ⟦garota gato|neko⟧, provocação, timidez, teimosia, afeto e rivalidade brincalhona são permitidos se combinarem com o personagem.
 - Não inclua control JSON, difficulty, mood nem reason.
 
 Cada chave obrigatória inclui 2 exemplos que mostram o evento e o tom; escreva suas próprias falas no personagem, não copie os exemplos.
@@ -705,7 +705,7 @@ goal-scored: Gol! Esse é meu / Hehe, de novo eu
 goal-conceded: Ai… tomamos gol / Calma, a gente recupera
 own-goal-by-ai: Quê? Fiz gol contra… / n-não viu nada
 own-goal-by-player: Tá me ajudando? / Esse é o seu gol, bobo
-steal: Agora é meu! / Peguei, minha vez
+steal: Agora é minha! / Peguei, minha vez
 stolen: Roubou de mim! / Eita, que mãos rápidas
 player-idle: Não vacila, a bola tá rolando / Ei… é a sua vez
 player-charging-long: Carregando tanto, perna não cansa? / Chuta logo
@@ -782,7 +782,7 @@ Decision rules:
 - neutral_play should default to lv2; lv3 is fine if you want one notch softer; do not use max.
 - Only punishing may start directly at max, and it requires strong evidence in recent history.
 - In angry + max difficulty, a normal NEKO should not be easy for the player to score against repeatedly; do not treat "player scored many times" as the standard calming condition.
-- When NEKO is low or withdrawn, the player's focused companionship in the game may slightly soften her even without goals.
+- When NEKO is low or withdrawn, the player's focused companionship in the game may slightly soften ⟦her|him⟧ even without goals.
 - A happy or ordinary opening may still drift into dissatisfaction during in-game interaction; this is not relationship-repair failure.
 - The player's in-game words may naturally affect difficulty later. This prompt only sets the opening.
 - If nekoInviteText is already NEKO's own invitation, openingLine must not repeat it.
@@ -889,7 +889,7 @@ _SOCCER_PREGAME_CONTEXT_PROMPT_KO = """\
 _SOCCER_PREGAME_CONTEXT_PROMPT_RU = """\
 Ты анализатор вступительного контекста футбольной мини-игры. Выводи только JSON, без Markdown и объяснений.
 
-Задача: по недавней истории и параметрам запуска решить, с каким начальным тоном NEKO должна войти в футбольную мини-игру.
+Задача: по недавней истории и параметрам запуска решить, с каким начальным тоном NEKO ⟦должна|должен⟧ войти в футбольную мини-игру.
 Обычная совместная игра является значением по умолчанию; не объясняй каждый запуск как утешение или восстановление отношений.
 
 Поля вывода фиксированы:
@@ -929,10 +929,10 @@ _SOCCER_PREGAME_CONTEXT_PROMPT_RU = """\
 - neutral_play означает обычную совместную игру, не восстановление отношений и не наказание.
 - Для neutral_play начальная сложность должна быть lv2; lv3 допустим, если хочешь поддаться на одну ступень больше; max не используй.
 - Только punishing может начинать сразу с max, и для этого нужны сильные доказательства в недавней истории.
-- Если NEKO подавлена или замкнута, сосредоточенное совместное участие игрока в игре может слегка смягчить ее даже без голов.
+- Если NEKO ⟦подавлена или замкнута|подавлен или замкнут⟧, сосредоточенное совместное участие игрока в игре может слегка смягчить ⟦ее|его⟧ даже без голов.
 - Радостное или обычное начало может в процессе игры перейти к недовольству; это не провал восстановления отношений.
 - Слова игрока во время игры могут естественно повлиять на сложность позже. Здесь задается только начало.
-- Если nekoInviteText уже является приглашением от NEKO, openingLine не должен повторять его.
+- Если nekoInviteText уже является приглашением от NEKO, openingLine не должна повторять его.
 """
 
 _SOCCER_PREGAME_CONTEXT_PROMPT_ES = """\
@@ -978,8 +978,8 @@ Reglas:
 - neutral_play significa juego ordinario, no reparación de relación ni castigo.
 - neutral_play debe empezar en lv2; lv3 está bien si quieres suavizar un poco; no uses max.
 - Solo punishing puede empezar directamente en max, y requiere evidencia fuerte en el historial reciente.
-- En angry + max, una NEKO normal no debería dejarse marcar repetidamente; no trates "el jugador marcó muchas veces" como condición estándar para calmarse.
-- Si NEKO está decaída o retraída, la compañía concentrada del jugador en el juego puede suavizarla un poco incluso sin goles.
+- En angry + max, ⟦una|un⟧ NEKO normal no debería dejarse marcar repetidamente; no trates "el jugador marcó muchas veces" como condición estándar para calmarse.
+- Si NEKO está ⟦decaída o retraída|decaído o retraído⟧, la compañía concentrada del jugador en el juego puede ⟦suavizarla|suavizarlo⟧ un poco incluso sin goles.
 - Una apertura feliz u ordinaria puede derivar en insatisfacción durante el juego; eso no es un fallo de reparación.
 - Las palabras del jugador durante el juego pueden afectar naturalmente la dificultad después. Este prompt solo fija la apertura.
 - Si nekoInviteText ya es la propia invitación de NEKO, openingLine no debe repetirla.
@@ -1028,11 +1028,11 @@ Regras:
 - neutral_play significa jogo comum, não reparo de relacionamento nem punição.
 - neutral_play deve iniciar em lv2; lv3 é aceitável se quiser aliviar um pouco; não use max.
 - Apenas punishing pode começar diretamente em max, e exige evidência forte no histórico recente.
-- Em angry + max, uma NEKO normal não deveria permitir gols repetidos com facilidade; não trate "o jogador marcou muitas vezes" como condição padrão para acalmar.
-- Quando NEKO está abatida ou retraída, a companhia focada do jogador no jogo pode suavizá-la um pouco mesmo sem gols.
+- Em angry + max, ⟦uma|um⟧ NEKO normal não deveria permitir gols repetidos com facilidade; não trate "o jogador marcou muitas vezes" como condição padrão para acalmar.
+- Quando NEKO está ⟦abatida ou retraída|abatido ou retraído⟧, a companhia focada do jogador no jogo pode ⟦suavizá-la|suavizá-lo⟧ um pouco mesmo sem gols.
 - Uma abertura feliz ou comum ainda pode virar insatisfação durante o jogo; isso não é falha de reparo.
 - As palavras do jogador durante o jogo podem afetar naturalmente a dificuldade depois. Este prompt define apenas a abertura.
-- Se nekoInviteText já for o convite da própria NEKO, openingLine não deve repeti-lo.
+- Se nekoInviteText já for o convite ⟦da própria|do próprio⟧ NEKO, openingLine não deve repeti-lo.
 """
 
 SOCCER_PREGAME_CONTEXT_PROMPTS = {

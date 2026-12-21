@@ -39,6 +39,7 @@ from uuid import uuid4
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
+from config.prompts._gender import prompt_character
 from config.prompts.prompts_sys import _loc
 from config.prompts.prompts_memory import (
     INNER_THOUGHTS_HEADER,
@@ -1067,7 +1068,7 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
         render_language=None,
     )
     try:
-        with language_context(memory_language):
+        with language_context(memory_language), prompt_character(lanlan_name):
             if raw_prov is not None:
                 processed = await extract_owner_dm_messages(
                     lanlan_name,
@@ -1132,7 +1133,7 @@ async def _repair_summary(name: str, payload: dict) -> None:
             if await manager.enforce_hard_cap(name, generation, expected_prefix=snapshot) == "failed":
                 raise outbox_infra.OutboxDeferred
         else:
-            with language_context(payload["language"]):
+            with language_context(payload["language"]), prompt_character(name):
                 await review._on_compress_done(
                     name, snapshot, False, payload["detailed"], generation,
                 )
@@ -1370,7 +1371,7 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
         request.language,
         render_language=request.render_language,
     )
-    with language_context(memory_language):
+    with language_context(memory_language), prompt_character(lanlan_name):
         gates._touch_activity()
         try:
             input_history = convert_to_messages(json.loads(request.input_history))
@@ -1935,7 +1936,7 @@ async def _handle_settlement(
         request.language,
         render_language=request.render_language,
     )
-    with language_context(memory_language):
+    with language_context(memory_language), prompt_character(character_name):
         gates._touch_activity()
         # P2 vector warmup: first settlement is a cheap "frontend ready" signal
         # after greeting; notify_first_process is a sync flag set with no latency.
@@ -2104,7 +2105,8 @@ async def get_recent_history(lanlan_name: str, language: str | None = None):
     deadline = time.monotonic() + _RECENT_HISTORY_LOCK_TIMEOUT_SECONDS
     try:
         async with asyncio.timeout(_RECENT_HISTORY_LOCK_TIMEOUT_SECONDS):
-            return await _render_recent_history(lanlan_name, _lang, deadline)
+            with prompt_character(lanlan_name):
+                return await _render_recent_history(lanlan_name, _lang, deadline)
     except RecentFileLockTimeout:
         # Already reported by the lock or the manager; one stuck wait counts once.
         return JSONResponse(
@@ -2459,7 +2461,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
             elif not query_text:
                 # time only, no query → return nearest entries by temporal proximity.
                 from memory.hybrid_recall import recall_by_time
-                with language_context(resolved_language):
+                with language_context(resolved_language), prompt_character(lanlan_name):
                     return await recall_by_time(
                         character_name=lanlan_name,
                         time_spec=time_spec,
@@ -2474,7 +2476,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
         # query (+ optional time_window) → semantic retrieval; nonempty time_window combines semantic +
         # temporal search (query ranking within window).
         from memory.hybrid_recall import hybrid_recall
-        with language_context(resolved_language):
+        with language_context(resolved_language), prompt_character(lanlan_name):
             return await hybrid_recall(
                 character_name=lanlan_name,
                 query=query_text,
@@ -2852,7 +2854,7 @@ async def _resume_pending_hot_summary(name: str, pending: _PendingHotSummary) ->
         if current is not pending:
             return "ready" if current is None else "pending"  # A concurrent reader may have registered it.
         try:
-            with language_context(pending.language):
+            with language_context(pending.language), prompt_character(name):
                 await runtime.recent_history_manager.update_history(
                     [], name, detailed=pending.detailed, defer_summary=True,
                     resume_boundary_id=boundary_id,
@@ -2907,9 +2909,9 @@ async def new_dialog(
     read_options = {} if include_user_profile else {"include_user_profile": False}
     if until is not None:
         read_options["until"] = until
-    with language_context(_activate_request_language(request_language)):
+    lanlan_name = validate_character_name_param(lanlan_name)
+    with language_context(_activate_request_language(request_language)), prompt_character(lanlan_name):
         if wait_summary:
-            lanlan_name = validate_character_name_param(lanlan_name)
             if has_explicit_language:
                 # A later cold start can persist its preference while we wait.
                 read_options["locale_admission"] = _capture_dialog_locale_admission(lanlan_name)
@@ -3324,7 +3326,7 @@ async def _new_dialog(
         # Without explicit request language, outer context still uses process fallback. Durable locale
         # is read after entry, so reenter context before nested renderers that may read
         # global language; explicit _lang still serves table-driven strings in this function.
-        with language_context(_activate_request_language(language)):
+        with language_context(_activate_request_language(language)), prompt_character(character_name):
             # Pinned important facts (their own section, ahead of the persona
             # sections; private chat only, no scoped renderer reads them) and
             # persona + pending/confirmed reflections (labeled sections).

@@ -150,7 +150,8 @@ def test_auto_restart_unwinds_a_cancelled_microphone_start():
     catch_code = _code_only(catch)
     assert "error && error.microphoneStartCancelled" in catch_code
     assert "if (!isMicrophoneStartCancelled" in catch_code
-    assert "S.socket.send(JSON.stringify({ action: 'end_session' }));" in catch_code
+    assert "action: 'end_session'" in catch_code
+    assert "failed_start_request_id: window.sessionStartRequestId(restartStartOwner)" in catch_code
     assert "window.syncFloatingMicButtonState(false)" in catch_code
 
 

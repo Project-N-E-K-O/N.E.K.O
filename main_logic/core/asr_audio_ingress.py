@@ -1289,12 +1289,15 @@ async def _route_microphone_audio_unfiltered(
         token = ingress_token or self._capture_native_ingress_token()
         session_ref = self.session
         connection_generation = getattr(session_ref, "_connection_generation", None)
+        duplex = getattr(session_ref, "_is_gemini_duplex", False) is True
+        duplex_owner = getattr(session_ref, "ws", None) if duplex else None
 
         def native_send_is_current() -> bool:
             return bool(
                 self.session is session_ref
                 and getattr(session_ref, "_connection_generation", None)
                 == connection_generation
+                and (not duplex or getattr(session_ref, "ws", None) is duplex_owner)
                 and self._asr_route_mode == "native"
                 and token == self._capture_native_ingress_token()
                 and self._voice_lease_owner == "core"
@@ -1323,12 +1326,15 @@ async def _route_microphone_audio_unfiltered(
             return OutputCommit.NOT_SENT
         try:
             if isinstance(session_ref, _asr_facade._core_facade.OmniRealtimeClient):
-                if require_output_commit:
+                # Duplex can still own local playback after the provider has
+                # closed input. Don't count a rejected frame as delivered.
+                if require_output_commit or duplex:
                     written = await stream_audio(
                         pcm16,
                         captured_at=captured_at,
-                        raise_on_error=True,
+                        raise_on_error=require_output_commit,
                         require_output_commit=True,
+                        **({"send_guard": native_send_is_current} if duplex else {}),
                     )
                 else:
                     await stream_audio(
@@ -1339,9 +1345,11 @@ async def _route_microphone_audio_unfiltered(
             else:
                 await stream_audio(pcm16)
                 written = None
-            if require_output_commit and written is False:
+            if written is False:
                 return OutputCommit.NOT_SENT
-            if not native_send_is_current():
+            # A socket may retire during send(), even before its client
+            # advances the connection generation. Never retry that frame.
+            if not native_send_is_current() or (duplex_owner is not None and not duplex_owner.current()):
                 return OutputCommit.UNKNOWN
             if require_output_commit and written is None:
                 if delivery is not None:

@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 import regex
 
+from config.prompts._gender import gendered, prompt_character
 from config.prompts.prompts_watch_together import WATCH_TOGETHER_CAPTION_DIRECTOR
 from utils.tokenize import _INTRA_WORD_CHARS, atruncate_to_tokens
 
@@ -182,7 +183,9 @@ async def review(
         def field(text):
             return text.replace("=", "=\u200b")
 
-        system = WATCH_TOGETHER_CAPTION_DIRECTOR.format(
+        with prompt_character(character):
+            director = gendered(WATCH_TOGETHER_CAPTION_DIRECTOR)
+        system = director.format(
             character=field(character), language=field(language), persona=await atruncate_to_tokens(field(persona), 512)
         )
         if distant_quote and not offset:

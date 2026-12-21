@@ -19,6 +19,7 @@ from datetime import datetime
 from fastapi import HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
+from config.prompts._gender import prompt_character
 from utils.language_utils import is_supported_language_code, language_context
 from utils.llm_client import convert_to_messages
 from .lifecycle_gate import CharacterWriteMode, character_write_policy
@@ -119,7 +120,8 @@ async def append_scoped_facts(lanlan_name: str, req: ScopedFactsWriteRequest):
 @character_write_policy(CharacterWriteMode.PATH)
 async def process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
     """Extract scoped facts from a bounded group-chat digest/history batch."""
-    with language_context(_routes._activate_request_language(req.language)):
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
+    with language_context(_routes._activate_request_language(req.language)), prompt_character(lanlan_name):
         return await _routes._process_scoped_history(lanlan_name, req)
 
 
@@ -968,7 +970,7 @@ async def memory_turn_context(lanlan_name: str, req: MemoryTurnContextRequest):
         if isinstance(item, str) and item.strip()
     ][:max(0, int(TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS))]
 
-    with language_context(resolved_language):
+    with language_context(resolved_language), prompt_character(lanlan_name):
         return await amemory_turn_context(
             character_name=lanlan_name,
             text=req.text,
@@ -1001,7 +1003,7 @@ async def get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
         req.subjects,
         req.language,
     )
-    with language_context(resolved_language), guard_render_writes(_routes.runtime._optional_character_write):
+    with language_context(resolved_language), prompt_character(lanlan_name), guard_render_writes(_routes.runtime._optional_character_write):
         return await _routes._get_scoped_context(lanlan_name, req)
 
 

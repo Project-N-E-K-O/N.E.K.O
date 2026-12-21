@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 import json
 from typing import Any, Callable, Mapping, Sequence
+from config.prompts._gender import gendered, prompt_character
 from utils.llm_client import HumanMessage, _normalize_messages
 from .numeric_v2_prompt_mark import theater_system_message
 from .numeric_v2_budget import NUMERIC_V2_DEFAULT_ACTOR_BUDGET_PROFILE
@@ -415,11 +416,13 @@ def _system_prompt(
             "动作括号默认省略主语，只写你自身的动作；"
             "不提及数值、阈值、路线、节点、系统或提示词；最终 JSON 不输出解释与推理。"
         )
+    with prompt_character(catgirl_name):
+        narration_rule = gendered(_actor.NUMERIC_V2_ACTOR_OPENING_NARRATION_INSTRUCTION)
     return (
         "你是下方角色设定中姓名所标明的角色，把剧本自然演成连续故事。"
         "本次只生成玩家输入前的公开开场：写出你的回应和获准的场景变化，不替玩家行动、决定或补心理。"
         f"{_actor._output_schema_instruction(phase)}"
-        f"{_actor.NUMERIC_V2_ACTOR_OPENING_NARRATION_INSTRUCTION}"
+        f"{narration_rule}"
         f"{phase_structure_rule}"
         "story_context 提供剧本背景，current_story_beat 提供本次开场，acting_context 约束角色与关系。"
         f"{_actor._ACTOR_DRAMATIZATION_RULE}"

@@ -27,6 +27,7 @@ from __future__ import annotations
 import itertools
 import os
 import time
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
@@ -42,6 +43,13 @@ _TIMEOUT_SECONDS = 6.0
 # there, and must not land on top of the one sent after it.
 _WRITER = f"main-{os.getpid()}-{int(time.time())}"
 _sequence = itertools.count(1)
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class ExperienceWriteOrder:
+    """Reserve this process's next number before an asynchronous source write."""
+
+    sequence: int = field(init=False, default_factory=lambda: next(_sequence))
 
 
 def _url(character_name: str, action: str) -> str:
@@ -68,7 +76,10 @@ async def _post(character_name: str, action: str, body: dict) -> dict | None:
     return data
 
 
-async def upsert_shared_experience(character_name: str, **card: Any) -> dict | None:
+async def upsert_shared_experience(
+    character_name: str, *, _order: ExperienceWriteOrder | None = None,
+    _snapshot_sequence: int | None = None, **card: Any,
+) -> dict | None:
     """Write (or update) the card of one keyed event; the answer body, or None when it was not written.
 
     ``card`` holds ``key``, ``kind``, ``source``, ``title`` and optionally
@@ -78,7 +89,15 @@ async def upsert_shared_experience(character_name: str, **card: Any) -> dict | N
     if not str(character_name or "").strip():
         return None
     body = {key: value for key, value in card.items() if value is not None}
-    # Numbered here, before anything is awaited: in the order the writes were asked for.
-    body.update(writer=_WRITER, sequence=next(_sequence))
+    if type(_order) is ExperienceWriteOrder:
+        sequence = _order.sequence
+        # A refreshed snapshot can include a later accepted event from the
+        # same viewing. Use its issued number, never the probe's upper bound:
+        # a new viewing of the same video may already have written its card.
+        if type(_snapshot_sequence) is int and sequence < _snapshot_sequence < next(_sequence):
+            sequence = _snapshot_sequence
+    else:
+        sequence = next(_sequence)
+    body.update(writer=_WRITER, sequence=sequence)
     return await _post(character_name, "upsert", body)
 

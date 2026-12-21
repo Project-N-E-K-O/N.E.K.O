@@ -293,6 +293,7 @@
             else if (t.status === 'cancelled') tx.textContent = W('lineCancelled');
             else {
                 const whoEl = h('span', 'nkh-who', t.who || '');
+                if (t.kind === 'plugin') whoEl.dataset.kind = 'plugin';   // 插件名长短没数，样式里只给它限宽
                 if (t.whoFull && t.whoFull !== t.who) whoEl.title = t.whoFull;
                 tx.appendChild(whoEl);
                 let rest = say;

@@ -162,10 +162,7 @@ def _render_work_break_prompt(
         WORK_BREAK_SEED_HINTS,
     )
 
-    template = WORK_BREAK_REMINDER_PROMPT.get(
-        lang,
-        WORK_BREAK_REMINDER_PROMPT.get("en", WORK_BREAK_REMINDER_PROMPT["zh"]),
-    )
+    template = _loc(WORK_BREAK_REMINDER_PROMPT, lang)
     seeds = WORK_BREAK_SEED_HINTS.get(
         lang,
         WORK_BREAK_SEED_HINTS.get("en", WORK_BREAK_SEED_HINTS["zh"]),

@@ -423,6 +423,7 @@ body.storage-location-modal-open {
   font-family: var(--sl-font);
   color: var(--sl-ink-3);
   opacity: 1;
+  text-overflow: ellipsis;
 }
 
 :root .storage-location-input:hover:not(:disabled),
@@ -842,7 +843,7 @@ body.storage-location-modal-open {
 
 .storage-location-completion-skipped {
   display: flex;
-  max-height: 28vh;
+  max-height: 42vh;   /* 清理旧数据没清完时的说明最长，俄语、西语有十几行 */
   overflow-y: auto;
   align-items: flex-start;
   gap: 8px;
