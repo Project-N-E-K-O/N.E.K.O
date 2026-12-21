@@ -275,6 +275,8 @@ class _Roster:
     # Abandon a waiting handover on cancellation, denial, reload, character
     # switch or a new holder taking the vacant slot, even if it leaves again.
     handover_gen: int = 0
+    # A vacancy check ran before its readers' replacement profile arrived.
+    profile_vacancy_gen: int | None = None
     # A reconnect of the same page cannot revive a withdrawn grant. Pages
     # without a stamp only have a connection identity, never a shared key.
     declined_pages: dict[str | int, int] = field(default_factory=dict)
@@ -788,6 +790,11 @@ def _prune_stale_requests(roster: _Roster, manager: Any) -> None:
         if uid is None or window.owns_uid(manager, roster.lanlan_name, uid):
             for terminal in pending:
                 terminal.awaiting_profile = False
+            # Only resume a check that already missed this publication.
+            # An in-flight recovery will see the new readers under the lock.
+            missed, roster.profile_vacancy_gen = roster.profile_vacancy_gen, None
+            if manager is not None and missed == roster.handover_gen:
+                _run_on_loop(roster, lambda: _spawn(_recover_vacancy(roster, missed)))
 
 
 def _eligible_reader(roster: _Roster, manager: Any, candidates: Iterable[Terminal]) -> Terminal | None:
@@ -933,6 +940,7 @@ def admit(
     _remember_tid(roster, terminal.tid)
 
     if replaced_reader is not None:
+        terminal.awaiting_profile = replaced_reader.awaiting_profile
         replaced_reader.role = ROLE_SUPERSEDED
         replaced_reader.left_as_reader = True
         _stop_pump(replaced_reader)
@@ -1763,6 +1771,8 @@ async def _switch(
                         return False
                     new = _vacancy_reader(roster, manager, priority)
                     if new is None:
+                        if any(t.awaiting_profile for t in roster.readers()):
+                            roster.profile_vacancy_gen = gen
                         _cancel_reservation(roster)
                         return False
                 else:

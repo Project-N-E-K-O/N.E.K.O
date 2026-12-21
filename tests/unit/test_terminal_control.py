@@ -2831,6 +2831,84 @@ async def test_ordinary_reader_can_request_again_without_a_unique_uid(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["publish", "late_cancel", "reconnect", "left", "new_holder", "reload", "reserved"])
+async def test_late_profile_publication_resumes_only_the_unfilled_vacancy(monkeypatch, change) -> None:
+    from main_logic.role_runtime import window
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager, ids, holder, first = await _fixed_controller(monkeypatch)
+    manager._window_initial_uid = "a" * 32
+    old, again = _LiveSocket("a", "a"), _LiveSocket("a", "a")
+    pairs = [(holder, first), (old, _connect(old))]
+    roster = terminal_control._rosters["Lan"]
+    current = _Manager()
+    current.lanlan_name = "Lan"
+    current.websocket_lock = manager.websocket_lock
+    current.character_basic_config = {"Lan": {"_reserved": {"character_uid": "b" * 32}}}
+    try:
+        await _until(lambda: old.control("role"))
+        _request(old)
+        await _until(lambda: holder.control("check"))
+        pairs.append((again, _connect(again)))
+        await _until(lambda: again.control("queue"))
+        reader, = roster.waiting
+        expired = roster.holder
+
+        # Startup and prewarm both read profiles outside the publication
+        # lock. Let recovery exhaust the old profile before the rebuild.
+        with pytest.raises(asyncio.CancelledError):
+            await window.refresh_profiles(manager, current.character_basic_config, holder)
+        await asyncio.wait_for(expired.expiry_recovery, 2)
+        await asyncio.wait_for(first, 2)
+        assert holder.close_code == 4409 and roster.holder is None and manager.websocket is None
+        assert not roster.waiting and reader.awaiting_profile and not again.control("action_scope")
+
+        if change == "reconnect":
+            again = _LiveSocket("a", "a")
+            pairs.append((again, _connect(again)))
+            await _until(lambda: again.control("role"))
+            reader, = roster.readers()
+            assert reader.websocket is again and reader.queue_origin is None and not roster.waiting
+            assert not again.control("action_scope") and not again.control("queue")
+        elif change == "left":
+            await _close(pairs[-1])
+        elif change == "new_holder":
+            other = _LiveSocket("other", "other")
+            pairs.append((other, _connect(other)))
+            await _until(lambda: manager.websocket is other)
+            current.websocket = other
+        elif change == "reserved":
+            terminal_control._set_reservation(roster, "pid", "other", strict=True)
+        elif change == "reload":
+            terminal_control._on_config_reload(roster)
+        elif change == "late_cancel":
+            # Its inherited application has already been cancelled.
+            _request(again, "cancel")
+            await _settle()
+
+        async with current.websocket_lock:
+            websocket_router.get_session_manager()["Lan"] = current
+            terminal_control.expire_mismatched_windows("Lan", current)
+            terminal_control.expire_mismatched_windows("Lan", current)
+        await _settle()
+
+        if change in ("publish", "late_cancel", "reconnect"):
+            assert current.websocket is again and roster.holder is reader
+            assert ids["Lan"] == reader.session_uuid
+            assert again.control("action_scope") == [_scope_frame(again)]
+        else:
+            assert not again.control("action_scope")
+            if change == "new_holder":
+                assert current.websocket is other and roster.holder.websocket is other
+            else:
+                assert current.websocket is None and roster.holder is None
+                if change == "reserved":
+                    assert roster.reservation.value == "other"
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
 async def test_queued_terminal_keeps_its_turn_when_the_controller_leaves(monkeypatch) -> None:
     # A leaves while B is queued; until A's disconnect is handled, control is
     # kept for B. C asking in that gap is told so instead of taking it.
