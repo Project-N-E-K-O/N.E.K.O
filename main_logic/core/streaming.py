@@ -638,6 +638,18 @@ class StreamingMixin:
             and self._live_share_frame_targets_text_session()
         )
 
+    def photo_restarts_session(self, message: dict) -> bool:
+        """Whether this paired screenshot has to bring the text session back up.
+
+        Like a pasted image it is then handled in wire order. In the background
+        its caption would be buffered and replayed while it is still decoding.
+        """
+        return (
+            message.get("input_type") in _LIVE_VISION_STREAM_INPUT_TYPES
+            and message.get(AttachmentRequest) is not None
+            and self.session is None
+        )
+
     def _is_stale_live_share_frame(self, message: dict) -> bool:
         """A live share frame that reached the server before the last ``screen_share_stopped``."""
         if not _is_live_share_frame(message):

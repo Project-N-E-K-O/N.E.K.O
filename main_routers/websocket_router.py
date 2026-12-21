@@ -1920,7 +1920,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     stream_mgr, message, websocket=websocket, waiting=awaiting_caption,
                 ):
                     continue
-                if input_type in _ORDERED_STREAM_INPUT_TYPES:
+                restarts_session = getattr(stream_mgr, "photo_restarts_session", None)
+                if input_type in _ORDERED_STREAM_INPUT_TYPES or (
+                    callable(restarts_session) and restarts_session(message)
+                ):
                     await stream_mgr.stream_data(message)
                 else:
                     stream_task = _fire_task(stream_mgr.stream_data(message))

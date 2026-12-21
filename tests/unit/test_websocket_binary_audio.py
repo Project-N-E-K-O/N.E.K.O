@@ -1388,6 +1388,53 @@ async def test_first_photo_auto_starts_once_with_its_caption(startup_photos, kin
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["screen", "camera"])
+async def test_caption_cannot_overtake_the_screenshot_that_restarts_the_session(
+    startup_photos, monkeypatch, kind,
+):
+    """Through the socket loop: the caption arrives while the start and the decode are pending."""
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+
+    old, new, manager, _send, replace_session = startup_photos
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.cleanup = AsyncMock()
+
+    async def start(*args, **kwargs):
+        manager._starting_session_count = 1
+        for _ in range(5):
+            await asyncio.sleep(0)
+        replace_session()
+        # Startup schedules the replay of whatever was buffered meanwhile.
+        manager._fire_task(manager._flush_pending_input_data())
+
+    async def decode(data):
+        # Longer than the caption needs to reach the model on its own.
+        for _ in range(300):
+            await asyncio.sleep(0)
+        return data
+
+    manager.start_session = AsyncMock(side_effect=start)
+    monkeypatch.setattr(core, "process_screen_data", decode)
+    frame = {"action": "stream_data", "request_id": "A"}
+    socket = _TwoPhaseWebSocket([
+        {**frame, "input_type": kind, "data": _png_b64(16, 16)},
+        {**frame, "input_type": "text", "data": "caption"},
+    ], [])
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
+    endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    try:
+        await _drain_until(lambda: bool(new.requests), attempts=5000)
+    finally:
+        socket.release.set()
+        await endpoint
+    manager.start_session.assert_awaited_once()
+    assert not old.requests and len(new.requests) == 1
+    assert [_decode(image).width for image in _attached_b64(new.requests)] == [16]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["screen", "camera"])
 @pytest.mark.parametrize("live", [True, False])
 async def test_unattached_frame_never_starts_a_session(startup_photos, kind, live):
     """A share frame, or a frame no message claims, still leaves her idle."""
