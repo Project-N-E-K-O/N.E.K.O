@@ -400,8 +400,9 @@ class SynthesisMixin:
                         f"{bucket['subject'].key}: scoped prompt locale "
                         f"解析失败，使用角色 locale: {locale_error}"
                     )
+            from config.prompts._gender import prompt_character
             from utils.language_utils import language_context
-            with language_context(selected_locale):
+            with language_context(selected_locale), prompt_character(character_name):
                 created.extend(await self.synthesize_reflections(
                     character_name, subject=bucket['subject'],
                 ))

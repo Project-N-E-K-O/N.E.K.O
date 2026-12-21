@@ -14,6 +14,7 @@ import json
 
 import pytest
 
+from config.prompts._gender import gender_variants
 from config.prompts.prompts_nekopower_enable import ENABLE_NEKOPOWER_TOOL_DESCRIPTION, ENABLE_NEKOPOWER_TOOL_NAME
 from config.prompts.prompts_self_settings import (
     SELF_SETTINGS_TOOL_DESCRIPTION,
@@ -95,13 +96,18 @@ def _registered_tools(lang: str) -> list[dict]:
     return [tool.to_openai_chat() for tool in tools]
 
 
+def _opening_tokens(text: str) -> int:
+    """Tokens of the longer of the two wordings a card's gender picks from."""
+    return max(count_tokens(wording) for wording in gender_variants(text))
+
+
 def _compact(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)
 def test_opening_sentence_and_the_tool_definitions_stay_within_the_limit(lang):
-    opening = count_tokens(SESSION_INIT_PROMPT_AGENT[lang])
+    opening = _opening_tokens(SESSION_INIT_PROMPT_AGENT[lang])
     definitions = sum(count_tokens(_compact(tool)) for tool in _registered_tools(lang))
 
     assert opening + definitions <= ON_LIMIT[lang], (lang, opening, definitions)
@@ -113,7 +119,7 @@ def test_the_chinese_limit_is_the_one_the_design_set():
 
 @pytest.mark.parametrize("lang", LANGUAGES)
 def test_opening_sentence_without_nekopower_stays_within_its_limit(lang):
-    assert count_tokens(SESSION_INIT_PROMPT[lang]) <= OFF_LIMIT[lang]
+    assert _opening_tokens(SESSION_INIT_PROMPT[lang]) <= OFF_LIMIT[lang]
 
 
 def _enable_tool_definition(lang: str) -> dict:
@@ -131,7 +137,7 @@ def _enable_tool_definition(lang: str) -> dict:
 
 @pytest.mark.parametrize("lang", LANGUAGES)
 def test_opening_with_the_master_switch_off_stays_within_its_limit(lang):
-    opening = count_tokens(SESSION_INIT_PROMPT[lang] + SESSION_INIT_NO_NEKOPOWER[lang])
+    opening = _opening_tokens(SESSION_INIT_PROMPT[lang] + SESSION_INIT_NO_NEKOPOWER[lang])
     definition = count_tokens(_compact(_enable_tool_definition(lang)))
 
     assert opening + definition <= OFF_WITH_NOTE_LIMIT[lang], (lang, opening, definition)

@@ -310,6 +310,30 @@ describe('AskBox.vue setting_change rendering and safety guards', () => {
     expect(answers).toEqual([{ choice: 'once', note: undefined }])
   })
 
+  it.each([['male', '病弱弟弟', '优雅全能管家'], ['female', '病弱妹妹', '优雅全能管家'], [undefined, '病弱妹妹', '优雅全能管家']])(
+    'names a preset the way a %s character has it, on the card and in the history', async (target_gender, name, sameForBoth) => {
+      const values = { before: 'elegant_butler', after: 'frail_younger_sister' }
+      const ask: BoardAsk = {
+        id: 'q-preset-name', kind: 'permission', category: 'self_persona', question: '?', options: ['once', 'deny'],
+        detail: { setting_change: {
+          setting_key: 'character.persona_preset', risk: 'persona', target_name: 'Lanlan', target_gender,
+          diffs: [{ field: 'character.persona_preset', ...values }],
+        } },
+      }
+      const card = await mount(AskBox, { ask, busy: '' }, 'zh-CN')
+      expect(card.container.querySelector('[data-testid="ask-setting-diff-before"]')?.textContent).toBe(sameForBoth)
+      expect(card.container.querySelector('[data-testid="ask-setting-diff-after"]')?.textContent).toBe(name)
+
+      selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [{
+        change_id: 'chg-preset-name', lanlan_name: 'Lanlan', target_gender, setting_key: 'character.persona_preset',
+        target_scope: 'character:Lanlan', risk: 'persona', via: 'tool', old_value: values.before, new_value: values.after,
+        restarts_session: true, clears_recent_history: true, status: 'applied', reverted_by_change_id: null, created_at: 1764676800,
+      } satisfies SettingChange] })
+      const history = await mount(SettingChangesTab, {}, 'zh-CN')
+      expect(history.container.querySelector('.val-new')?.textContent).toBe(name)
+    },
+  )
+
   it('disables non-deny buttons when self_persona diffs are missing or empty', async () => {
     const answers: unknown[] = []
     const askMissingDiffs: BoardAsk = {

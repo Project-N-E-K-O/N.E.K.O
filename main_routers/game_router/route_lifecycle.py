@@ -28,6 +28,7 @@ import time  # noqa: F401
 import uuid  # noqa: F401
 from typing import Any
 
+from config.prompts._gender import prompt_character
 from config.ws_events import WsEventType
 
 from services.game.runtime import lifecycle as _lifecycle
@@ -321,13 +322,14 @@ def _apply_game_context_organizer_failure(state: dict, snapshot: list[dict], err
 
 
 async def _run_game_context_organizer_task(state: dict, snapshot: list[dict]) -> None:
-    await _organizer._run_game_context_organizer_task(
-        state,
-        snapshot,
-        log=logger,
-        organize_fn=_run_game_context_organizer_ai,
-        schedule_fn=_maybe_schedule_game_context_organizer,
-    )
+    with prompt_character(state.get("lanlan_name")):
+        await _organizer._run_game_context_organizer_task(
+            state,
+            snapshot,
+            log=logger,
+            organize_fn=_run_game_context_organizer_ai,
+            schedule_fn=_maybe_schedule_game_context_organizer,
+        )
 
 
 async def _settle_game_context_organizer_before_archive(state: dict) -> None:
