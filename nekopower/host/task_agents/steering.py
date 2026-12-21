@@ -1054,6 +1054,7 @@ class SteeringMixin:
                 "needs_disk": bool(event.get("needs_disk")),
                 "cancelled": bool(event.get("cancelled")),
                 "error": event.get("error"),
+                "truncated": bool(event.get("truncated")),
             }
         except asyncio.TimeoutError:
             self._ephemeral_waiters.pop(ask_id, None)

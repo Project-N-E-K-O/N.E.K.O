@@ -1058,6 +1058,38 @@ async def test_the_answer_says_which_chat_was_asked_inside_the_frame(host, monke
     assert "猫咖" not in answer.text.splitlines()[0]
 
 
+@pytest.mark.parametrize("lang", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
+async def test_a_long_chat_name_leaves_whose_session_it_is(host, monkeypatch, lang):
+    _stand_in(host, monkeypatch, _Copy("好。"))
+    long_name = "周末一起去爬山看日出顺便野餐的朋友们" * 6
+    one = await _chat(host, platform="telegram", chat_type="group", chat_id="g-1", shown_as=long_name)
+    await _chat(host, platform="telegram", chat_type="group", chat_id="g-2", shown_as=long_name + "二")
+
+    answered = await host.ask_task_agent(one.id, "?", lang=lang)
+    listed = await host.ask_task_agent("telegram group", "?", lang=lang)
+
+    assert (answered.status, listed.status) == (main_ask.ANSWERED, main_ask.CANDIDATES)
+    who = _framed(answered.text)[1][0]
+    assert who.startswith(FRAME_INDENT + "telegram") and "周末一起" in who and who.endswith("… · Lan")
+    assert len(_framed(listed.text)[1]) == 2
+    assert all("… · Lan · " in line for line in _framed(listed.text)[1])
+
+
+@pytest.mark.parametrize("truncated", [True, False])
+async def test_a_short_answer_that_stopped_at_the_models_limit_is_said_to_be_cut(host, monkeypatch, truncated):
+    copy = _stand_in(host, monkeypatch)
+    session = await _task(host, name="live")
+
+    async def live(session_id: str, question: str, **_kwargs: Any) -> dict[str, Any]:
+        return {"session_id": session_id, "answer": "写到一半", "mode": "ephemeral", "truncated": truncated}
+
+    monkeypatch.setattr(host.task_agents, "side_ask", live)
+    answer = await host.ask_task_agent(session.id, "?", lang="zh")
+
+    assert answer.status == main_ask.ANSWERED and copy.calls == []
+    assert (main_ask._texts("zh")["answer_cut"] in answer.text) is truncated
+
+
 async def test_a_candidate_line_keeps_the_whole_id_and_the_chat_s_name(host, monkeypatch):
     _stand_in(host, monkeypatch)
     one = await _chat(host, platform="wechat", chat_type="group", chat_id="49876543210@chatroom", shown_as="周末爬山群")

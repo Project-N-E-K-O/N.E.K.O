@@ -1777,6 +1777,52 @@ async def test_r2_hardening_ephemeral_reject_wakes_immediately_and_no_prepaid_le
         await host.shutdown()
 
 
+@pytest.mark.parametrize("reason", ["stop", "length"])
+async def test_a_live_side_answer_cut_at_the_output_limit_is_said_to_be_cut(
+    monkeypatch: Any, tmp_path: Path, reason: str
+) -> None:
+    # A session at work answers beside its run (no copy): that it stopped at the
+    # limit has to come back all the way, also when the answer is short.
+    from config.prompts.prompts_task_tools import ASK_TOOL_RESULTS
+
+    server = FakePluginServer.install(monkeypatch)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold() -> None:
+        started.set()
+        await release.wait()
+
+    llm = ScriptedLLM([[hold, say("done"), finish()], [say("Half of it"), finish(reason)]])
+    host = make_host(
+        tmp_path / "ephem_cut",
+        server,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+
+    async def available(_session: Any = None) -> tuple[bool, str]:
+        return True, ""
+
+    monkeypatch.setattr(host.task_agents, "available", available)
+    try:
+        comm, _ = await host.ledger.create(
+            lanlan_name="Lan", title="ephem", dispatch_text="go", source="dispatch", route="task_agent"
+        )
+        await host.task_agents.submit(comm)
+        await asyncio.wait_for(started.wait(), 10.0)
+        session_id = host.task_agents._sessions[comm.id].session_id
+
+        direct = await host.ask_task_agent(session_id, "How far is it?", lang="en")
+
+        assert direct.status == "answered" and "Half of it" in direct.text
+        assert (ASK_TOOL_RESULTS["en"]["answer_cut"] in direct.text) is (reason == "length")
+    finally:
+        release.set()
+        await host.shutdown()
+
+
 async def test_r2_hardening_tell_non_human_does_not_answer_waiting_user_and_redirect_keeps_child(
     monkeypatch: Any, tmp_path: Path
 ) -> None:

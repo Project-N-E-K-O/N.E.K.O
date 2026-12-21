@@ -627,6 +627,8 @@ class EphemeralAnswerEvent(_SessionEvent):
     error: str | None = None
     cancelled: bool = False
     needs_disk: bool = False
+    # The model stopped at its output limit: ``answer`` is as far as it got.
+    truncated: bool = False
     model_attempted: bool = False
     # Exact model name that failed when ``error`` stems from a model request.
     error_model: str | None = None

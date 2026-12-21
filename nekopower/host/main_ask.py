@@ -376,9 +376,14 @@ def _described(candidate: Candidate, lang: str) -> str:
     """
     from config.prompts.prompts_task_tools import ASK_TOOL_SESSION_KINDS
     from nekopower.host.task_brain import _texts as localized
+    from utils.tokenize import truncate_to_tokens
 
     kinds = localized(ASK_TOOL_SESSION_KINDS, lang)
-    return " ".join(kinds[candidate.kind].format(platform=candidate.platform, chat=candidate.chat).split())
+    whole = " ".join(candidate.chat.split())
+    chat = truncate_to_tokens(whole, settings.ASK_TASK_AGENT_CHAT_NAME_MAX_TOKENS)
+    if chat != whole:
+        chat += "…"
+    return " ".join(kinds[candidate.kind].format(platform=candidate.platform, chat=chat).split())
 
 
 def _about(candidate: Candidate) -> str:

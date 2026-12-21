@@ -92,6 +92,10 @@ ASK_TASK_AGENT_ROUTE_CANDIDATES = 5
 ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS = 40
 """Cap on what the line of a candidate session says after its id (the id is whole)."""
 
+ASK_TASK_AGENT_CHAT_NAME_MAX_TOKENS = 16
+"""Cap on a chat's name in that line and in the one that says which session answered,
+so that a long name leaves room for whose session it is."""
+
 MAIN_ASK_TASK_AGENT_PER_HOUR = 40
 """Default hourly cap on the main dialogue asking a session (``ask_task_agent``),
 counted globally, in a pool of its own (not that of

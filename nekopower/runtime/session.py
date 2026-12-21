@@ -5537,6 +5537,7 @@ class TaskAgentSession(SessionInbox):
     ) -> None:
         text = ""
         needs_disk = False
+        truncated = False
         cancelled = False
         error: str | None = None
         model_attempted = False
@@ -5623,6 +5624,7 @@ class TaskAgentSession(SessionInbox):
                             request_started_at=ephem_started_at,
                         )
                     )
+                truncated = reply.stop_reason == "length"
                 text = reply.text.strip()
                 if text.startswith("[NEEDS_DISK]"):
                     needs_disk = True
@@ -5644,6 +5646,7 @@ class TaskAgentSession(SessionInbox):
                 ask_id=ask_id,
                 answer=text,
                 needs_disk=needs_disk,
+                truncated=truncated,
                 cancelled=cancelled,
                 error=error,
                 model_attempted=model_attempted,
