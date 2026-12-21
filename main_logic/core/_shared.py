@@ -39,7 +39,6 @@ from utils.logger_config import get_module_logger
 _TEXT_SESSION_INPUT_TYPES = input_frames.TEXT_SESSION_INPUT_TYPES
 _IMAGE_INPUT_TYPES = input_frames.IMAGE_INPUT_TYPES
 _LIVE_VISION_STREAM_INPUT_TYPES = input_frames.LIVE_VISION_STREAM_INPUT_TYPES
-_LIVE_SHARE_FRAME_FIELD = input_frames.LIVE_SHARE_FRAME_FIELD
 _is_live_share_frame = input_frames.is_live_share_frame
 
 # Sentinel for `send_character_response(request_id=...)` so we can tell apart

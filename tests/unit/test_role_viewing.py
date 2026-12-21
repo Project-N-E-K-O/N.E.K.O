@@ -220,6 +220,7 @@ async def test_late_exit_cannot_overwrite_a_newer_card(roles, movies, monkeypatc
             assert release.wait(5)
             if outcome == "failed":
                 raise ValueError("save failed")
+        return None
 
     monkeypatch.setattr(movies.scene, "_library_call", save)
     monkeypatch.setattr(movies.scene, "_schedule_watch_experience", lambda ident, data: scheduled.append(ident))
