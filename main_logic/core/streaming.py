@@ -638,6 +638,18 @@ class StreamingMixin:
             and self._live_share_frame_targets_text_session()
         )
 
+    def photo_restarts_session(self, message: dict) -> bool:
+        """Whether this paired screenshot has to bring the text session back up.
+
+        Like a pasted image it is then handled in wire order. In the background
+        its caption would be buffered and replayed while it is still decoding.
+        """
+        return (
+            message.get("input_type") in _LIVE_VISION_STREAM_INPUT_TYPES
+            and message.get(AttachmentRequest) is not None
+            and self.session is None
+        )
+
     def _is_stale_live_share_frame(self, message: dict) -> bool:
         """A live share frame that reached the server before the last ``screen_share_stopped``."""
         if not _is_live_share_frame(message):
@@ -801,7 +813,10 @@ class StreamingMixin:
         if request is not None and not request.matches(self):
             return False
         input_type = message.get("input_type")
-        if input_type in _LIVE_VISION_STREAM_INPUT_TYPES:
+        # A paired screen/camera frame is a photo the user attached to a
+        # message, never a live share frame. Starting for it keeps the photo
+        # and its caption together, exactly like a pasted image.
+        if input_type in _LIVE_VISION_STREAM_INPUT_TYPES and request is None:
             return False
         if self._emit_cooldown_turn_end_if_needed() or self._session_start_circuit_open:
             return False
@@ -813,7 +828,7 @@ class StreamingMixin:
                 self.sync_message_queue.put({"type": "system", "data": "websocket disconnected"})
                 return False
 
-        mode = "text" if input_type in _TEXT_SESSION_INPUT_TYPES else "audio"
+        mode = "text" if input_type in _TEXT_SESSION_INPUT_TYPES or request is not None else "audio"
         logger.info(f"Session 不可用，根据输入类型 {input_type} 自动创建 session")
         try:
             await self.start_session(socket, new=False, input_mode=mode)
@@ -935,7 +950,7 @@ class StreamingMixin:
         if not self.session_ready and self._starting_session_count == 0:
             if not self.session or not self.is_active:
                 # External audio routes have first refusal, before the normal
-                # session cooldown. Manual screenshots never start a session.
+                # session cooldown. Share frames never start a session.
                 if input_type not in _TEXT_SESSION_INPUT_TYPES and input_type not in _LIVE_VISION_STREAM_INPUT_TYPES:
                     # A route replaced while deciding is re-asked inside the
                     # registry; an owner that keeps changing drops this frame.
@@ -1752,7 +1767,12 @@ class StreamingMixin:
                         # see _collect_turn_context).
                         _turn_context = await self._collect_turn_context(
                             _turn_context_job,
-                            still_current=lambda: self.current_speech_id == new_user_sid,
+                            still_current=lambda: (
+                                self.current_speech_id == new_user_sid if is_sticker_msg
+                                # An announcement yields to this text, so what
+                                # was looked up for it still answers it.
+                                else coordinator.can_submit_text(text_order, new_user_sid)
+                            ),
                         )
 
                         async def response_discarded_callback(

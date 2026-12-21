@@ -466,6 +466,19 @@ def _apply_session_language_message(manager, message: dict) -> str | None:
     return render_language
 
 
+def _is_captioned_photo(message: dict) -> bool:
+    """A screenshot or camera photo attached to a message, not a live share frame.
+
+    Like a pasted image it can start an ordinary text session.
+    """
+    return (
+        message.get("input_type") in {"screen", "camera"}
+        and bool(message.get("request_id"))
+        and message.get("live_share") is not True
+        and message.get("input_kind") != "image_only"
+    )
+
+
 async def _decline_ordinary_input_for_theater(websocket, character_name: str, input_type: str) -> None:
     """Tell the client an ordinary text/image/avatar turn was dropped because a theater is running.
 
@@ -1750,7 +1763,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             elif action == "stream_data":
                 input_type = message.get("input_type")
                 if (
-                    input_type in _TEXT_SESSION_INPUT_TYPES
+                    (input_type in _TEXT_SESSION_INPUT_TYPES or _is_captioned_photo(message))
                     and _is_theater_blocking(lanlan_name)
                     and not _has_active_external_route(lanlan_name)
                 ):
@@ -1920,7 +1933,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     stream_mgr, message, websocket=websocket, waiting=awaiting_caption,
                 ):
                     continue
+                restarts_session = getattr(stream_mgr, "photo_restarts_session", None)
                 if input_type in _ORDERED_STREAM_INPUT_TYPES:
+                    await stream_mgr.stream_data(message)
+                elif callable(restarts_session) and restarts_session(message):
                     await stream_mgr.stream_data(message)
                 else:
                     stream_task = _fire_task(stream_mgr.stream_data(message))
