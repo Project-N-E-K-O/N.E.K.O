@@ -981,7 +981,7 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
             failure = {"role": role_name, "error": err_text}
             # register_tool_and_sync writes first. A later provider error
             # does not undo that write or the role's replay record.
-            if req.live_confirmation and mgr.tool_registry.get(req.name) is tool:
+            if host_metadata and mgr.tool_registry.get(req.name) is tool:
                 failure["registration_id"] = registration_id
             failed.append(failure)
     # Every target this request actually tried refused: no registry holds the tool, so the record goes.

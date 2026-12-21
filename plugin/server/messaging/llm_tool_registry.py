@@ -562,12 +562,23 @@ def _track_registration(plugin_id, name, role, record, failed_roles=()):
         owned[name] = {"scopes": scopes}
 
 
+def _matching_registration(current, role, registration_id):
+    """Only a known definition for this role can carry a Live binding."""
+    if not current or not registration_id:
+        return None
+    if current.get("registration_id") == registration_id:
+        return current
+    previous = current.get("previous", {})
+    known = previous.get(role, previous.get(None))
+    return known if known and known.get("registration_id") == registration_id else None
+
+
 def _forget_registration(plugin_id, name, role, expected=None, *, refused=()):
     owned = _plugin_tools.get(plugin_id)
     if not owned or name not in owned:
         return
     entry = owned[name]
-    if "scopes" not in entry and "live_host" not in entry:
+    if not _uses_registration_ids(entry):
         if refused or (expected and entry.get("registration_id") != expected):
             return
     else:
@@ -577,13 +588,16 @@ def _forget_registration(plugin_id, name, role, expected=None, *, refused=()):
             active = decision.get("registration_id")
             if not target:
                 return  # Legacy reply: no scope to reconcile safely.
-            previous = _registration(entry, target)
-            if previous and previous.get("registration_id") != active:
-                # Main still routes ordinary calls here. Its ID alone is
-                # insufficient evidence for a new Live handler binding.
-                scopes[target] = {
+            current = _registration(entry, target)
+            if current and current.get("registration_id") != active:
+                # A refusal identifies the survivor. Reuse its original
+                # definition if known. Older IDs carry only a timeout.
+                known = _matching_registration(current, target, active)
+                scopes[target] = known or {
                     "registration_id": active,
-                    "timeout_seconds": previous.get("timeout_seconds"),
+                    "timeout_seconds": current.get("unsettled_timeouts", {}).get(
+                        active, current.get("timeout_seconds"),
+                    ),
                 }
         for scope in list(scopes) if role is None else [role]:
             record = scopes.get(scope, scopes.get(None))
@@ -791,7 +805,7 @@ async def _register_remote_tool_locked(
                 why="register failed after plugin stop", cause=exc,
                 body=exc.body if isinstance(exc, RemoteToolError) else None,
             )
-        if live_binding and isinstance(exc, RemoteToolError) and exc.code == "rejected":
+        if host is not None and isinstance(exc, RemoteToolError) and exc.code == "rejected":
             failures = exc.body.get("failed_roles") or ()
             if any(isinstance(f, dict) and f.get("registration_id") == registration_id for f in failures):
                 async with _lock:
@@ -959,13 +973,9 @@ async def _post_register(
             "main_server /api/tools/register returned a non-object body",
             code="timeout",  # answered, but unreadable: outcome unknown
         )
-    # ``main_server`` distinguishes HTTP-level failures (caught above as
-    # status >= 400) from per-role logic failures — the latter come back
-    # as 200 with ``{"ok": false, "failed_roles": [...]}`` when *no* role
-    # accepted the registration. Treat that as a hard failure: skip
-    # local tracking so a later ``has_plugin_tool`` doesn't lie, and
-    # raise so the IPC handler logs and the caller can see what
-    # happened.
+    # Report a failed registration to the caller even when an individual
+    # registry stored the definition before session synchronization failed.
+    # The caller uses the returned IDs to keep those callbacks routable.
     if body.get("ok") is False:
         affected = body.get("affected_roles") or []
         failed = body.get("failed_roles") or []
@@ -1272,9 +1282,8 @@ async def _apply_unregister_answer(
             if isinstance(r, dict) and r.get("reason") == "different registration"
         ]
         # A late response for a different ID must not remove a sibling.
-        scoped = "scopes" in entry or "live_host" in entry
         _forget_registration(
-            plugin_id, name, role, expected if scoped else drop_tracking_only_of,
+            plugin_id, name, role, expected if _uses_registration_ids(entry) else drop_tracking_only_of,
             refused=other_registration,
         )
     return body
@@ -1388,13 +1397,9 @@ def confirmed_tool_binding(
     """Resolve handler identity and timeout from the same active registration."""
     if not isinstance(role, str) or not role or (plugin_id, name) in _name_locks:
         return None
-    entry = _registration(_plugin_tools.get(plugin_id, {}).get(name), role)
-    if not entry or host is None or not registration_id:
-        return None
-    if entry.get("registration_id") != registration_id:
-        previous = entry.get("previous", {})
-        entry = previous.get(role, previous.get(None))
-    if not entry or entry.get("registration_id") != registration_id or not entry.get("live_handler_id"):
+    current = _registration(_plugin_tools.get(plugin_id, {}).get(name), role)
+    entry = _matching_registration(current, role, registration_id)
+    if not entry or host is None or not entry.get("live_handler_id"):
         return None
     channel = entry.get("startup_channel")
     if channel is not None and getattr(host, "comm_manager", None) is channel:

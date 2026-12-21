@@ -276,14 +276,14 @@ async def test_live_registration_before_host_publication(monkeypatch, replacemen
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["sync_failed", "all_sync_failed", "refused", "lost", "lost_legacy"])
-async def test_live_global_registration_preserves_actual_role_owners(monkeypatch, case):
+@pytest.mark.parametrize("case", ["sync_failed", "all_sync_failed", "refused", "lost"])
+@pytest.mark.parametrize("handler", [None, "same-handler"])
+async def test_live_global_registration_preserves_actual_role_owners(monkeypatch, case, handler):
     managers = {role: _Session(role) for role in ("A", "B")}
-    lost = case in ("lost", "lost_legacy")
-    handler = None if case == "lost_legacy" else "same-handler"
+    lost = case == "lost"
     async with _services(monkeypatch, managers) as host:
         async def register(number, timeout):
-            await registry.register_remote_tool(
+            return await registry.register_remote_tool(
                 plugin_id="demo", name="save", description="test", parameters={},
                 timeout_seconds=timeout, registration_id=number, live_handler_id=handler,
             )
@@ -307,9 +307,11 @@ async def test_live_global_registration_preserves_actual_role_owners(monkeypatch
             monkeypatch.setattr(registry, "_remove_registration", AsyncMock(return_value=False))
         if lost or case == "all_sync_failed":
             with pytest.raises(registry.RemoteToolError):
-                await register("second", 20)
+                await register("second", 45)
         else:
-            await register("second", 20)
+            reply = await register("second", 45)
+            failed = next(r for r in reply["failed_roles"] if r["role"] == "B")
+            assert failed.get("registration_id") == ("second" if case == "sync_failed" else None)
 
         stale = ToolCall(name="save", call_id="stale", arguments={},
                          provider_meta={"live_confirmation": ("host-A", "first"), "live_role": "A"})
@@ -319,7 +321,7 @@ async def test_live_global_registration_preserves_actual_role_owners(monkeypatch
             rebuilt = _Session(role)
             assert tool_router.replay_remote_tools(rebuilt, role) == ["save"]
             registration = "first" if role == "B" and (case == "refused" or lost) else "second"
-            expected = 90 if registration == "first" else 20
+            expected = 90 if registration == "first" else 45
             assert rebuilt.tool_registry.get("save").metadata["registration_id"] == registration
             call = ToolCall(name="save", call_id=role, arguments={},
                             provider_meta={"live_confirmation": ("host-A", registration), "live_role": role})
@@ -470,6 +472,26 @@ async def test_ordinary_timeout_after_repeated_lost_replies(monkeypatch, handler
             assert not result.is_error
             assert host.trigger.await_args.args[2] == expected
 
+        await registry.unregister_remote_tool(
+            plugin_id="demo", name="save", expected_registration_id="third",
+        )
+        # Only C's prior binding is still known. Recover B's timeout without
+        # manufacturing Live consent for the older ID reported by main.
+        for role, number, expected in (("B", "first", 90), ("C", "second", 40)):
+            rebuilt = _Session(role)
+            assert tool_router.replay_remote_tools(rebuilt, role) == ["save"]
+            result = await rebuilt.tool_registry.execute(ToolCall(name="save", arguments={}, call_id=role))
+            assert not result.is_error
+            assert host.trigger.await_args.args[2] == expected
+            host.trigger.reset_mock()
+            result = await rebuilt.tool_registry.execute(ToolCall(
+                name="save", arguments={}, call_id="live",
+                provider_meta={"live_confirmation": ("host-A", number), "live_role": role},
+            ))
+            allowed = role == "C" and handler is not None
+            assert result.is_error is not allowed
+            assert host.trigger.await_count == int(allowed)
+        assert registry.get_plugin_tool_timeout("demo", "save", "third") is None
         for manager in managers.values():
             manager.session.supports_live_plugin_proposals = True
         await register("clean", 15)
