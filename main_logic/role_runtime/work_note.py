@@ -286,14 +286,14 @@ class Bookmark:
         self._expires = desk.clock() + _LIFETIME
         self._expiry = asyncio.get_running_loop().call_later(_LIFETIME, self.close)
         self.on_stuck = self.dismissed = False
-        self.reminder = None
+        self.reminder = self._reservation_scope = None
         self.last_hint = None
 
     def close(self):
         self._expiry.cancel()
         self.body = ""
         self.on_stuck = False
-        self.session = self.reminder = None
+        self.session = self.reminder = self._reservation_scope = None
 
     def current(self, desk):
         return (bool(self.body) and desk.mode == "work" and self._expires > desk.clock()
@@ -302,6 +302,19 @@ class Bookmark:
     def has_reminders(self):
         return self.on_stuck or self.reminder is not None
 
+    def reservations_current(self, desk):
+        # Both optional reminders belong to one grant. A successor may read
+        # the same note or make a fresh reservation, never inherit an old one.
+        # Only retain the rotating grant. The eight-hour note must not pin a
+        # departed socket or its transport after a one-shot reminder is spent.
+        return (self._reservation_scope is None
+                or self._reservation_scope == action_confirm.Controller(desk.owner.manager).scope)
+
+    def expire_reservations(self, desk):
+        if not self.reservations_current(desk):
+            self.on_stuck = False
+            self.reminder = self._reservation_scope = None
+
     def answer(self, desk, op):
         if op == "read":
             return "savedText", self.body
@@ -309,7 +322,7 @@ class Bookmark:
             self.on_stuck = False
             if op == "cancel-stuck":
                 return "stuckCancelled", ""
-            self.reminder = None
+            self.reminder = self._reservation_scope = None
             if op == "dismiss":
                 self.dismissed = True
                 return "dismissed", ""
@@ -320,6 +333,7 @@ class Bookmark:
             interval = desk.timer.interval()
             if not interval or interval.phase != "focus" or not desk.timer.remind:
                 return "needFocus", ""
+            self._reservation_scope = action_confirm.Controller(desk.owner.manager).scope
             self.reminder = interval.revision
             return "reserved", ""
         key, detail = _hint(self.body)
@@ -328,6 +342,7 @@ class Bookmark:
         if op == "on-stuck":
             if key != "next":
                 return "needNext", ""
+            self._reservation_scope = action_confirm.Controller(desk.owner.manager).scope
             self.on_stuck = True
             return ("stuckCooling" if cooling else "stuckReserved"), ""
         if op == "stuck":
@@ -357,6 +372,8 @@ def _active(desk):
     if item is not None and not item.current(desk):
         desk.timer.clear_bookmark()
         return None
+    if item is not None:
+        item.expire_reservations(desk)
     return item
 
 
@@ -368,6 +385,14 @@ def reminder(desk, interval):
     return None
 
 
+def take_reminder(desk, reservation):
+    item, revision = reservation
+    if _active(desk) is not item or item.reminder != revision:
+        return False
+    item.reminder = None
+    return True
+
+
 _QUESTIONS = {
     "save": "confirmSave", "clear": "confirmClear", "dismiss": "confirmDismiss",
     "remind": "confirmRemind", "cancel": "confirmCancel",
@@ -375,14 +400,13 @@ _QUESTIONS = {
 }
 
 
-async def _show(desk, key, detail=""):
+async def _show(desk, controller, key, detail=""):
     """Local translation may yield to a different draft, mode or session."""
     owner = desk.owner
     turn = Turn(owner, "", "text", owner.input_revision)
     target, revision = desk.timer.bookmark, desk.revision
-    controller = getattr(owner.manager, "websocket", None)
     line = await asyncio.to_thread(_reply, owner.manager, key, detail)
-    if (line and turn.current() and getattr(owner.manager, "websocket", None) is controller
+    if (line and turn.current() and controller.current(owner.manager)
             and desk.revision == revision and desk.timer.bookmark is target
             and (target is None or target.current(desk))):
         await owner.manager.render_chat_blocks(
@@ -417,28 +441,45 @@ def _commit(desk, item, command, ticket):
         ticket.finish("done" if done else "failed")
 
 
-async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
+def _local_command(desk, text, item):
+    command = parse(text, working=desk.mode == "work", bookmarked=item is not None)
+    if command is None:
+        if item is not None and item.on_stuck and states_difficulty(text) and item.reservations_current(desk):
+            return Command("stuck")
+        return None
+    if not command.explicit and (command.op == "invalid" or (item is None and command.op != "save")):
+        return None
+    return command
+
+
+def handles_locally(desk, text) -> bool:
+    """Inspect without expiring a note or changing the current controller's reminders."""
+    item = desk.timer.bookmark
+    if item is not None and not item.current(desk):
+        item = None
+    return _local_command(desk, text, item) is not None
+
+
+async def consume(desk, text, enabled, *, controller=None, on_dispatch_attempted=None):
     owner = desk.owner
     item = _active(desk)
-    command = parse(text, working=desk.mode == "work", bookmarked=item is not None)
-    if command is None and item is not None and item.on_stuck and states_difficulty(text):
-        command = Command("stuck")
+    command = _local_command(desk, text, item)
     task_update = command is None
     if task_update:
         if item is None or not item.has_reminders() or not _suggest_cancel(text):
             return False
         command = Command("cancel")
     op = command.op
-    if not command.explicit and (op == "invalid" or (item is None and op != "save")):
-        return False
 
     ticket = actions.capture(owner.manager, "work.bookmark")
-    controller = action_confirm.Controller(owner.manager)
+    # The same socket can regain control under a new grant while settings or
+    # a translation are in flight. Keep the grant on the request, not the note.
+    controller = controller or action_confirm.Controller(owner.manager)
     revision = desk.revision
 
     def current():
         return (ticket.owner is owner and ticket.current()
-                and getattr(owner.manager, "websocket", None) is controller.socket
+                and controller.current(owner.manager)
                 and owner.component("work") is desk and desk.revision == revision
                 and desk.timer.bookmark is item and (item is None or item.current(desk))
                 and (not task_update or item.has_reminders()))
@@ -448,21 +489,19 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
         if result is None:
             return False
         key, detail, done = result
-        await _show(desk, key, detail)
+        await _show(desk, controller, key, detail)
         return done
 
     async def unavailable():
         if current():
-            await _show(desk, "manual", op)
+            await _show(desk, controller, "manual", op)
 
     async def confirmed():
-        # The same socket can lose and regain control while we read settings.
-        # Only a card needs its original grant. Direct commands stay local.
         local = await enabled("focus")
-        if not controller.current(owner.manager) or not current():
+        if not current():
             return False
         if not local:
-            await _show(desk, "unavailable")
+            await _show(desk, controller, "unavailable")
             return False
         return await commit()
 
@@ -491,13 +530,13 @@ async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
     if command.explicit and op == "clear" and item is not None:
         await commit()
     elif not local or desk.mode != "work":
-        await _show(desk, "unavailable")
+        await _show(desk, controller, "unavailable")
     elif op == "invalid" or (op == "save" and not valid_text(command.body)):
-        await _show(desk, "invalid")
+        await _show(desk, controller, "invalid")
     elif item is None and op != "save":
-        await _show(desk, "empty")
+        await _show(desk, controller, "empty")
     elif op in ("read", "hint", "next_step"):
-        await _show(desk, *item.answer(desk, op))
+        await _show(desk, controller, *item.answer(desk, op))
     elif command.explicit or op == "stuck":
         await commit()
     elif _cannot_reserve(desk, item, op):

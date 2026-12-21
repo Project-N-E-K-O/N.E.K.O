@@ -3968,6 +3968,7 @@
         "useRecommended": "Usar caminho recomendado"
     },
     "character": {
+        "pinnedRoleUnavailable": "Não foi possível confirmar o personagem original desta janela. Selecione novamente nos cartões de personagem.",
         "openInNewWindow": "Abrir em nova janela",
         "moliliMasterTitle":  "A sua identidade",
         "moliliMasterDetected": "Você no Molili: {{fields}}",

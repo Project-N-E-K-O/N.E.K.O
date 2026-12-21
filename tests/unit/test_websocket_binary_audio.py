@@ -817,9 +817,27 @@ async def test_explicit_voice_control_stays_on_authoritative_path(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_mode", [None, "0", "1"], ids=["default", "off", "on"])
 async def test_voice_input_control_noops_for_manager_without_mixin_hook(
-    monkeypatch,
+    monkeypatch, runtime_mode,
 ) -> None:
+    from uuid import UUID
+
+    from config.session_settings import role_runtime_enabled
+
+    if runtime_mode is None:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+        expect_grant = role_runtime_enabled()
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", runtime_mode)
+        expect_grant = runtime_mode == "1"
+
+    class _ObservedSocket(_EventWebSocket):
+        async def send_text(self, payload: str) -> None:
+            if json.loads(payload) == {"type": "pong"}:
+                self.scope_at_pong = getattr(self, "_neko_action_scope", None)
+            await super().send_text(payload)
+
     class _MixinlessManager:
         def __init__(self) -> None:
             self.pending_agent_callbacks = []
@@ -835,7 +853,7 @@ async def test_voice_input_control_noops_for_manager_without_mixin_hook(
             self.cleanup_calls += 1
 
     manager = _MixinlessManager()
-    websocket = _EventWebSocket(
+    websocket = _ObservedSocket(
         [
             {
                 "action": "voice_input_control",
@@ -855,9 +873,19 @@ async def test_voice_input_control_noops_for_manager_without_mixin_hook(
 
     # Without the getattr guard the missing hook raises AttributeError, the
     # loop dies with SERVER_ERROR and the trailing ping never gets its pong.
-    assert [json.loads(payload) for payload in websocket.sent_text] == [
-        {"type": "pong"}
-    ]
+    frames = [json.loads(payload) for payload in websocket.sent_text]
+    if expect_grant:
+        scope = websocket.scope_at_pong
+        grant = UUID(scope)
+        assert grant.version == 4 and grant.hex == scope
+        assert frames == [
+            {"type": "terminal_control", "event": "action_scope", "action_scope": scope},
+            {"type": "pong"},
+        ]
+        assert websocket._neko_action_scope == ""
+    else:
+        assert frames == [{"type": "pong"}]
+        assert websocket.scope_at_pong is None
     assert manager.statuses == []
     assert manager.cleanup_calls == 1
 
@@ -2585,6 +2613,376 @@ async def test_controller_recorder_leaving_first_tears_down_once(
     assert manager.cleanup_calls == 1
     assert "Lan" not in session_ids
     assert manager.websocket is recording_socket
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "original", "both", "successor", "during", "cancel", "error", "reclaimed", "resync", "resync_disconnect",
+])
+async def test_fixed_recorder_demotion_releases_only_its_connection(monkeypatch, case):
+    from unittest.mock import Mock
+    from uuid import uuid4
+    from tests.unit.test_terminal_control import _LiveSocket
+
+    monkeypatch.setattr(websocket_router, "_voice_connection_sockets", {})
+    uid = "a" * 32
+
+    def host():
+        manager = _ProtocolManager()
+        manager.lanlan_name = "Lan"
+        manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+        manager.input_mode = "text"
+        manager._clear_voice_input_websocket = Mock()
+        return manager
+
+    page = _LiveSocket()
+    page.push(_LEASE_SYNC_MESSAGE)
+    page.push(_PCM_MESSAGE)
+    page.query_params = {"character_uid": uid, "tid": "fixed", "pid": "page"}
+    old = host()
+    ids, _ = _install_protocol_endpoint(monkeypatch, manager=old, websocket=page)
+    sessions = {"Lan": old}
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    task = asyncio.create_task(websocket_router.websocket_endpoint(page, "Lan"))
+    new = None
+    try:
+        await _drain_until(lambda: any(action == "stream_data" for action, _ in old.calls))
+        connection = str(ids["Lan"])
+        assert old._voice_lease_connection_id == connection
+        old.websocket = None
+        current = sessions["Lan"] = host()
+        current.websocket = page
+        if case in {"both", "during", "cancel", "error"}:
+            current._begin_voice_input_connection(connection)
+        if case == "successor":
+            current._begin_voice_input_connection("headset")
+        if case == "reclaimed":
+            old._begin_voice_input_connection("headset")
+        if case.startswith("resync"):
+            page.push(_LEASE_SYNC_MESSAGE)
+            if case == "resync_disconnect":
+                # No scheduling opportunity between the last frame and close.
+                page.hang_up()
+                await asyncio.wait_for(task, 2)
+                assert ("begin", connection) in current.calls
+                assert not old._voice_lease_connection_id and current.cleanup_calls == 1
+                return
+            await _drain_until(lambda: current._voice_lease_connection_id == connection)
+        reader = _TwoPhaseWebSocket([], [])
+        reader.query_params = {"character_uid": uid, "tid": "new", "pid": "new"}
+        roster = terminal_control._rosters["Lan"]
+        new = terminal_control.admit("Lan", reader, uuid4(), session_id_map=ids, session_manager=sessions)
+        revoke = old._revoke_voice_input_connection
+
+        async def release(connection_id):
+            released = await revoke(connection_id)
+            await asyncio.sleep(0)
+            if case == "during":
+                current._begin_voice_input_connection("headset")
+            elif case == "cancel":
+                raise asyncio.CancelledError
+            elif case == "error":
+                raise RuntimeError("synthetic failure after release")
+            return released
+
+        old._revoke_voice_input_connection = release
+        change = terminal_control._switch(roster, new, old=roster.holder)
+        if case == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await change
+        else:
+            assert await change
+        assert old._voice_lease_connection_id == ("headset" if case == "reclaimed" else "")
+        assert current._voice_lease_connection_id == ("headset" if case in {"successor", "during"} else "")
+        if case == "successor":
+            current._clear_voice_input_websocket.assert_not_called()
+        assert current.websocket is reader and ids["Lan"] == new.session_uuid
+        assert "Lan" not in websocket_router._voice_connection_sockets
+        assert not old.cleanup_calls and not current.cleanup_calls
+    finally:
+        page.hang_up()
+        try:
+            await asyncio.wait_for(task, 2)
+        finally:
+            # This manually admitted terminal has no endpoint to detach its
+            # queue if send_text wins the race with pump cancellation.
+            if new is not None:
+                pump = new.pump
+                terminal_control.depart(new, reserve_reconnect=False)
+                if pump is not None:
+                    await asyncio.gather(pump, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", ["none", "display", "new_lease", "during_revoke", "replacement", "same_uid"])
+async def test_expired_fixed_recorder_releases_only_its_own_voice(monkeypatch, handoff):
+    uid = "a" * 32
+    manager = _ProtocolManager()
+    manager.lanlan_name = "Lan"
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+    manager.cleanup = AsyncMock()
+    original = manager.session
+    recorder = _TwoPhaseWebSocket([_LEASE_SYNC_MESSAGE, _PCM_MESSAGE], [])
+    recorder.query_params = {"character_uid": uid, "tid": "fixed", "pid": "recording"}
+    recorder.close = AsyncMock()
+    ids, _ = _install_protocol_endpoint(monkeypatch, manager=manager, websocket=recorder)
+    sessions = {"Lan": manager}
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    task = asyncio.create_task(websocket_router.websocket_endpoint(recorder, "Lan"))
+    try:
+        await _drain_until(lambda: any(action == "stream_data" for action, _ in manager.calls))
+        connection = str(ids["Lan"])
+        assert manager._voice_lease_connection_id == connection
+        # A refresh with a missing or duplicate UID keeps the active manager
+        # but detaches its fixed page before the disconnect reaches the router.
+        manager._window_registry_uid = None
+        manager.websocket = None
+        terminal_control.expire_mismatched_windows("Lan", manager)
+        await _drain_until(lambda: recorder.close.await_count == 1)
+        successor = object()
+        if handoff == "display":
+            ids["Lan"] = "display"
+            manager.websocket = successor
+        elif handoff == "new_lease":
+            manager._begin_voice_input_connection("next")
+        elif handoff == "during_revoke":
+            revoke = manager._revoke_voice_input_connection
+
+            async def replace(connection_id):
+                released = await revoke(connection_id)
+                manager.session = successor
+                return released
+
+            manager._revoke_voice_input_connection = replace
+        elif handoff in {"replacement", "same_uid"}:
+            other = sessions["Lan"] = _ProtocolManager()
+            other.lanlan_name = "Lan"
+            other.character_basic_config = manager.character_basic_config if handoff == "same_uid" else {}
+            other._begin_voice_input_connection("another")
+            other._clear_voice_input_websocket = lambda: pytest.fail("cleared the successor's voice socket")
+        recorder.release.set()
+        await asyncio.wait_for(task, 2)
+        assert manager._voice_lease_connection_id == ("next" if handoff == "new_lease" else "")
+        if handoff in {"none", "replacement", "same_uid"}:
+            manager.cleanup.assert_awaited_once_with(expected_websocket=recorder, expected_session=original)
+        else:
+            manager.cleanup.assert_not_awaited()
+        if handoff in {"replacement", "same_uid"}:
+            assert other.cleanup_calls == 0 and other._voice_lease_connection_id == "another"
+    finally:
+        recorder.release.set()
+        await asyncio.wait_for(task, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    "none", "manager", "session", "page", "microphone", "late_binding", "handover", "handover_replaced",
+    "idle", "idle_start", "idle_lease", "idle_generation", "idle_page",
+])
+async def test_fixed_page_text_disconnect_after_recorder_rebuild(monkeypatch, change):
+    monkeypatch.setattr(websocket_router, "_voice_connection_sockets", {})
+    uid = "a" * 32
+    page = _TwoPhaseWebSocket([_LEASE_SYNC_MESSAGE, _PCM_MESSAGE], [])
+    page.query_params = {"character_uid": uid, "tid": "fixed", "pid": "page"}
+
+    def host():
+        manager = _ProtocolManager()
+        manager.lanlan_name = "Lan"
+        manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+        manager.cleanup = AsyncMock()
+        return manager
+
+    original = host()
+    ids, _ = _install_protocol_endpoint(monkeypatch, manager=original, websocket=page)
+    sessions = {"Lan": original}
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    task = asyncio.create_task(websocket_router.websocket_endpoint(page, "Lan"))
+    try:
+        await _drain_until(lambda: any(action == "stream_data" for action, _ in original.calls))
+        assert original._voice_lease_connection_id == str(ids["Lan"])
+        original.websocket = None
+        text = sessions["Lan"] = host()
+        if change.startswith("idle"):
+            successor = _TwoPhaseWebSocket([], [])
+            text.session = None
+            text._session_generation = 0
+            text.websocket_lock = asyncio.Lock()
+        else:
+            text.input_mode = "text"
+        session = text.session
+        if change != "late_binding":
+            text.websocket = page
+        if change.startswith("handover"):
+            text.input_mode = "audio"
+            headset = _TwoPhaseWebSocket([], [])
+            text._begin_voice_input_connection("headset")
+            websocket_router._voice_connection_sockets["Lan"] = ("headset", headset)
+        revoke = original._revoke_voice_input_connection
+
+        async def during_release(connection_id):
+            released = await revoke(connection_id)
+            await asyncio.sleep(0)
+            if change == "manager":
+                sessions["Lan"] = host()
+                sessions["Lan"].websocket = page
+            elif change == "session":
+                text.session = object()
+            elif change == "page":
+                text.websocket = object()
+            elif change == "microphone":
+                text._begin_voice_input_connection("next")
+            elif change == "late_binding":
+                text.websocket = page
+            elif change == "handover_replaced":
+                text._begin_voice_input_connection("later")
+                ids["Lan"] = "later"
+            elif change == "idle_start":
+                text._starting_session_count = 1
+            elif change == "idle_lease":
+                text._begin_voice_input_connection("next")
+            elif change == "idle_generation":
+                text._session_generation += 1
+            elif change == "idle_page":
+                text.websocket = successor
+            return released
+
+        original._revoke_voice_input_connection = during_release
+        page.release.set()
+        await asyncio.wait_for(task, 2)
+        assert not original._voice_lease_connection_id
+        if change == "none":
+            text.cleanup.assert_awaited_once_with(expected_websocket=page, expected_session=session)
+        else:
+            text.cleanup.assert_not_awaited()
+            sessions["Lan"].cleanup.assert_not_awaited()
+        if change == "handover":
+            assert ids["Lan"] == "headset" and text.websocket is headset
+        elif change == "handover_replaced":
+            assert ids["Lan"] == "later" and text.websocket is not headset
+        elif change == "idle":
+            assert text.websocket is None
+        elif change.startswith("idle"):
+            assert text.websocket is (successor if change == "idle_page" else page)
+    finally:
+        page.release.set()
+        await asyncio.wait_for(task, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    "pending", "published", "finished", "other_page", "other_start", "other_session", "other_manager",
+    "other_record", "new_display", "new_microphone", "reconnected",
+    "reserved", "before_mode", "reserved_replaced", "reserved_reconnect", "stale_generation",
+])
+async def test_fixed_page_disconnect_during_rebuilt_text_start(monkeypatch, change):
+    from dataclasses import replace
+    from tests.unit.session_handoff_harness import ProviderClient, make_full_manager
+
+    monkeypatch.setattr(websocket_router, "_voice_connection_sockets", {})
+    uid = "a" * 32
+    page = _TwoPhaseWebSocket([_LEASE_SYNC_MESSAGE, _PCM_MESSAGE], [])
+    page.query_params = {"character_uid": uid, "tid": "fixed", "pid": "page"}
+    original = _ProtocolManager()
+    original.cleanup = AsyncMock()
+    original.lanlan_name = "Lan"
+    original.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+    ids, _ = _install_protocol_endpoint(monkeypatch, manager=original, websocket=page)
+    sessions = {"Lan": original}
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    text, _, _ = await make_full_manager(monkeypatch)
+    text.lanlan_name = "Lan"
+    text.character_basic_config = original.character_basic_config
+    text._window_initial_uid = uid
+    # Exercise real start ownership, revocation and unbinding. Physical
+    # retirement is outside this routing test.
+    text.end_session = AsyncMock()
+    task = asyncio.create_task(websocket_router.websocket_endpoint(page, "Lan"))
+    operation = None
+    try:
+        await _drain_until(lambda: any(action == "stream_data" for action, _ in original.calls))
+        assert original._voice_lease_connection_id == str(ids["Lan"])
+        original.websocket = None
+        sessions["Lan"] = text
+        text.websocket = page
+        # start_session reserves the next generation before handoff and
+        # changes the inherited audio mode only later in prepare_runtime.
+        reserved = change.startswith("reserved")
+        if not reserved and change != "before_mode":
+            text.input_mode = "text"
+        operation, token = text._claim_start_operation(
+            object() if change == "other_page" else page, "start", "text", asyncio.get_running_loop().time() + 15,
+            advance_generation=not reserved,
+        )
+        if change == "stale_generation":
+            text._session_generation += 1
+        assert text.session is None
+        connecting = ProviderClient()
+        if change in {"published", "finished", "other_record"}:
+            record = text._register_connection(connecting)
+            assert record.operation is operation
+        successor = _TwoPhaseWebSocket([], [])
+        revoke = original._revoke_voice_input_connection
+        valid_at_revoke = None
+
+        async def during_release(connection_id):
+            nonlocal valid_at_revoke
+            valid_at_revoke = operation.valid
+            released = await revoke(connection_id)
+            await asyncio.sleep(0)
+            if change in {"published", "finished", "other_record"}:
+                text.session = connecting
+                if change == "finished":
+                    operation.finished.set()
+                elif change == "other_record":
+                    record.operation = replace(operation, request_id="other")
+            elif change == "other_start":
+                text._start_operation = replace(operation, request_id="new")
+            elif change in {"reserved_replaced", "reserved_reconnect"}:
+                ids["Lan"] = "successor"
+                text.websocket = successor
+                text._voice_lease_connection_id = "successor"
+                if change == "reserved_replaced":
+                    text._start_operation = replace(operation, request_id="new", websocket=successor, valid=True)
+            elif change == "other_session":
+                text.session = object()
+            elif change == "other_manager":
+                sessions["Lan"] = original
+            elif change == "new_display":
+                text.websocket = object()
+            elif change == "new_microphone":
+                text._voice_lease_connection_id = "other"
+            elif change == "reconnected":
+                ids["Lan"] = "new"
+            return released
+
+        original._revoke_voice_input_connection = during_release
+        page.release.set()
+        await asyncio.wait_for(task, 2)
+        assert not original._voice_lease_connection_id
+        if reserved or change == "before_mode":
+            # prepare_runtime must not restore the dead page after a reconnect.
+            assert valid_at_revoke is False
+        if reserved or change in {"pending", "published", "finished", "before_mode"}:
+            assert operation.finished.is_set() or not operation.valid
+            expected = connecting if change in {"published", "finished"} else None
+            text.end_session.assert_awaited_once_with(
+                by_server=True, expected_session=expected, reset_starting_count=True,
+            )
+            if change in {"reserved_replaced", "reserved_reconnect"}:
+                assert text.websocket is successor
+                assert text._voice_lease_connection_id == "successor"
+                if change == "reserved_replaced":
+                    assert text._start_operation.valid
+            else:
+                assert text.websocket is None
+        else:
+            text.end_session.assert_not_awaited()
+            assert text._start_operation.valid and text.websocket is not None
+    finally:
+        if operation is not None:
+            text._finish_start_operation(operation, token)
+        page.release.set()
+        await asyncio.wait_for(task, 2)
 
 
 @pytest.mark.asyncio

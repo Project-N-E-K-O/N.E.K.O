@@ -3968,6 +3968,7 @@
         "useRecommended": "추천 경로 사용하기"
     },
     "character": {
+        "pinnedRoleUnavailable": "이 창에 원래 연결된 캐릭터를 확인할 수 없습니다. 캐릭터 카드에서 다시 선택해 주세요.",
         "openInNewWindow": "새 창에서 열기",
         "moliliMasterTitle":  "당신의 정보",
         "moliliMasterDetected": "Molili에서의 당신: {{fields}}",

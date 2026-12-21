@@ -31,6 +31,7 @@ from fastapi import WebSocket
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.toolkit.turn_check import carry_user_turn_serial
+from main_logic.role_runtime import window
 from main_logic.turn_context import with_task_note
 from main_logic.session_state import (
     rotate_manager_speech_id,
@@ -687,6 +688,7 @@ class LifecycleMixin:
         if (
             getattr(self, "_reload_pending", False)
             or getattr(self, "_reload_generation", 0) != expected_reload_gen
+            or not window.matches(websocket, getattr(self, "lanlan_name", None), self)
         ):
             logger.info(
                 "[%s] start_session aborted before binding websocket: reload_page pending or superseded",
@@ -780,8 +782,9 @@ class LifecycleMixin:
             logger.warning(f"⚠️ start_session 绑定默认 YUI 音色失败，继续启动会话: {e}")
 
         # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-        master, _, _, self.character_basic_config, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
+        master, _, _, profiles, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
         self._check_start_operation()
+        await window.refresh_profiles(self, profiles, websocket)
         # Snapshot the selected role rules at session start, including any authored prompt.
         from utils.config_manager import get_reserved
         name = self.lanlan_name
@@ -1925,15 +1928,32 @@ class LifecycleMixin:
         """[Hot-swap related] Prewarm the pending session in the background"""
 
         live_session = self.session
+        live_socket = getattr(self, "websocket", None)
+        pinned_uid = window.pin(live_socket)
+        role_name = getattr(self, "lanlan_name", None)
+        role_uid = getattr(self, "_window_initial_uid", None)
+        reload_generation = getattr(self, "_reload_generation", 0)
         if getattr(live_session, "waiting_for_voice_activation", False) is True:
             return
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
 
         def still_current():
+            if (self.session is not live_session
+                    or getattr(self, "_memory_summary_boundary_id", None) != boundary_id
+                    or self.background_preparation_task not in (None, asyncio.current_task())):
+                return False
+            # A fixed page and an ordinary page can share the same character.
+            # Check both pins against the manager's original identity.
+            controller = getattr(self, "websocket", None)
+            current_pin = window.pin(controller)
+            if role_uid is None:
+                return pinned_uid is None and current_pin is None  # legacy unpinned call
             return (
-                self.session is live_session
-                and getattr(self, "_memory_summary_boundary_id", None) == boundary_id
-                and self.background_preparation_task in (None, asyncio.current_task())
+                (controller is not None or pinned_uid is None)
+                and pinned_uid in (None, role_uid) and current_pin in (None, role_uid)
+                and not getattr(self, "_reload_pending", False)
+                and getattr(self, "_reload_generation", 0) == reload_generation
+                and window.owns_uid(self, role_name, role_uid)
             )
 
         # Release previous pending sessions to prevent a third-instance leak.
@@ -1961,6 +1981,8 @@ class LifecycleMixin:
             realtime_config = await self._config_manager.aget_model_api_config(
                 'realtime', core_config=core_config_snapshot
             )
+            if not still_current():
+                return
             self.core_api_type = realtime_config.get('api_type', '') or core_config_snapshot.get('CORE_API_TYPE', '')
             self.audio_api_key = core_config_snapshot['AUDIO_API_KEY']
 
@@ -1981,10 +2003,19 @@ class LifecycleMixin:
                 logger.warning(f"⚠️ 热切换准备: 绑定默认 YUI 音色失败，继续准备会话: {e}")
 
             # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-            _, _, _, self.character_basic_config, _, _, _, _, _ = await self._config_manager.aget_character_data()
+            _, _, _, profiles, _, _, _, _, _ = await self._config_manager.aget_character_data()
+            if not still_current():
+                return
+            # The original socket owns this read. A matching reconnect can
+            # reuse it, but a stale profile can never evict the new socket.
+            await window.refresh_profiles(
+                self, profiles, live_socket, prewarming_session=live_session, prewarming_uid=role_uid,
+            )
             settings_voice_id = await self.asettings_voice_over_default(
                 self._get_voice_id(), core_config_snapshot,
             )
+            if not still_current():
+                return
             old_voice_id = self.voice_id
             self._apply_voice_id_for_route(settings_voice_id)
 
@@ -2035,6 +2066,8 @@ class LifecycleMixin:
                 # Mirror main-session construction: character-data awaits separate the initial snapshot from here,
                 # so read a fresh snapshot shared by conversation / vision to avoid torn configuration.
                 _fresh_core_config = await self._config_manager.aget_core_config()
+                if not still_current():
+                    return
                 # Mirror main-session construction: region may flip during cleanup / character reads
                 # above because Steam fallback at preparation does not finalize _region_cache.
                 # self.voice_id came from the old region; apply the same fail-safe, clearing free

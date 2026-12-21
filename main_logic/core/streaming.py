@@ -71,6 +71,15 @@ from main_logic import core as _core_facade
 class StreamingMixin:
     """Live input streaming methods (see module docstring)."""
 
+    def _input_controller(self, message):
+        """Preserve a server-captured grant across startup and pending-input replay."""
+        if getattr(self, "_role_runtime", None) is None:
+            return None
+        from main_logic.role_runtime.action_confirm import Controller
+
+        received = message.get("_local_controller")
+        return received if isinstance(received, Controller) else Controller(self)
+
     @staticmethod
     def _user_input_ingress_time(message: dict) -> float:
         """Return the server-captured ingress time, or sample a safe fallback."""
@@ -881,6 +890,8 @@ class StreamingMixin:
                 **message,
                 "_user_input_ingress_time": self._user_input_ingress_time(message),
             }
+            if input_type == "text" and (controller := self._input_controller(message)) is not None:
+                message["_local_controller"] = controller
             # Genuine one-shot input must reset unanswered evidence even if a
             # circuit breaker, failed startup, or final voice-mode flush drops
             # it before the normal text/image processing branches are reached.
@@ -1165,6 +1176,7 @@ class StreamingMixin:
                 text_order = message.get("_text_input_order") or coordinator.next_text_input()
         if input_type in _IMAGE_INPUT_TYPES and "data" not in message:
             return  # This buffered attachment was retired after the batch detached.
+        controller = self._input_controller(message) if input_type == "text" else None
         if input_type == "audio" and any(
             not retirement.handoff_safe.is_set()
             for retirement in getattr(self, "_session_retirements", ())
@@ -1465,9 +1477,13 @@ class StreamingMixin:
                                 request.retired = True
                             if str(attachment_id) in attachment_ids and stream_owner.is_current(self):
                                 self.discard_text_attachments(attachment_id)
+                            source = message.get(_TEXT_SOURCE_SOCKET)
+                            if source is None and controller is not None and controller.scope:
+                                # Direct Core dispatch can skip the socket's attachment pairing.
+                                source = controller.socket
                             await coordinator.abandon_superseded_input(
                                 message.get("request_id"), context_job=_turn_context_job, reply_turn=reply,
-                                source_socket=message.get(_TEXT_SOURCE_SOCKET),
+                                source_socket=source,
                             )
 
                         # Resolving stickers can yield to a later submission.
@@ -1484,10 +1500,9 @@ class StreamingMixin:
                     if (owner is not None and record_data.strip() and is_chat_input_source(message_source)):
                         from main_logic.role_runtime.runtime import interrupt
 
-                        interrupt(self)
                         # A local original is a system card, not a prompt. Keep mixed
                         # submissions on the normal path so their attachments are consumed.
-                        if (
+                        can_read_locally = (
                             not is_sticker_msg and not absorbed
                             and message.get("input_kind") in (None, "", "text")
                             and record_data == data and data == message.get("data")
@@ -1496,17 +1511,35 @@ class StreamingMixin:
                             and not getattr(self.session, "_pending_images", None)
                             and not getattr(self.session, "_pending_plugin_images", None)
                             and (owner.component("work") is not None or owner.component("games") is not None)
-                        ):
+                        )
+                        if (can_read_locally and controller is not None and controller.scope
+                                and not controller.current(self)):
+                            # Reject a retired local request before advancing the role's
+                            # input revision or withdrawing the new controller's question.
+                            from main_logic.role_runtime import work_note
+
+                            desk = owner.component("work")
+                            if desk is not None and work_note.handles_locally(desk, record_data):
+                                await abandon_text()
+                                return
+
+                        interrupt(self)
+                        if can_read_locally:
                             from main_logic.role_runtime.install_work import try_local_read
 
                             revision = owner.input_revision
 
                             def _same_read_turn():
+                                # A retired local command must not interrupt the next
+                                # controller's reply, even if the session is unchanged.
                                 return (self.session is role_session and owner.current()
-                                        and owner.input_revision == revision)
+                                        and owner.input_revision == revision
+                                        and (not local_read or controller is None or not controller.scope
+                                             or controller.current(self)))
 
                             local_read = await try_local_read(
-                                owner, record_data, on_dispatch_attempted=on_dispatch_attempted,
+                                owner, record_data, controller=controller,
+                                on_dispatch_attempted=on_dispatch_attempted,
                             )
                             if not local_read and _same_read_turn():
                                 from main_logic.role_runtime import install_game
@@ -1514,6 +1547,8 @@ class StreamingMixin:
                                     owner, record_data, on_dispatch_attempted=on_dispatch_attempted,
                                 )
                             if not _same_read_turn():
+                                if local_read:
+                                    await abandon_text()
                                 return
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,
                     # alongside interruption, TTS cleanup, and focused-cognition checks below; retrieve results before model submission,
