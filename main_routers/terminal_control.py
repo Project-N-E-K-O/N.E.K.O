@@ -203,6 +203,9 @@ class Terminal:
     queue_origin: tuple[uuid.UUID, str] | None = None
     # An invalidated reader can participate normally on a published profile.
     awaiting_profile: bool = False
+    # Only this connection saw the old request card. A click can be in
+    # flight until this vacancy is filled or superseded.
+    withdrawable_gen: int | None = None
     # Closed here because its frames could not get through (queue full, send
     # timeout); the page reconnects as itself.
     closing: bool = False
@@ -1545,14 +1548,17 @@ def _queue_state(roster: _Roster) -> str:
 
 
 def _cancel_request(roster: _Roster, terminal: Terminal, *, withdrawn: bool = True) -> None:
-    if terminal not in roster.waiting:
+    queued = terminal in roster.waiting
+    if roster.holder is None:
+        if queued and not withdrawn:
+            terminal.withdrawable_gen = roster.handover_gen
+        elif withdrawn and (queued or terminal.withdrawable_gen == roster.handover_gen):
+            # Keep the cleanup barrier and timer for the other readers.
+            roster.declined_pages[terminal.pid or terminal.seq] = roster.handover_gen
+    if not queued:
         return
     roster.waiting.remove(terminal)
     terminal.queue_origin = None
-    if withdrawn and roster.holder is None:
-        # Withdraw only this application. Keep the cleanup barrier and timer
-        # so a remaining reader can take over when either completes.
-        roster.declined_pages[terminal.pid or terminal.seq] = roster.handover_gen
     # Said back on the connection: a desktop pet window shares it with the
     # chat window whose card was cancelled, and is still queued otherwise.
     _send_control(terminal, "queue", state="cancelled")

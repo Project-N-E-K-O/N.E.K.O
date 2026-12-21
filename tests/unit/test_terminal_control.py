@@ -2831,7 +2831,9 @@ async def test_ordinary_reader_can_request_again_without_a_unique_uid(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["publish", "late_cancel", "reconnect", "left", "new_holder", "reload", "reserved"])
+@pytest.mark.parametrize("change", [
+    "publish", "late_cancel", "published_cancel", "reconnect", "left", "new_holder", "reload", "reserved",
+])
 async def test_late_profile_publication_resumes_only_the_unfilled_vacancy(monkeypatch, change) -> None:
     from main_logic.role_runtime import window
 
@@ -2853,6 +2855,14 @@ async def test_late_profile_publication_resumes_only_the_unfilled_vacancy(monkey
         await _until(lambda: again.control("queue"))
         reader, = roster.waiting
         expired = roster.holder
+
+        async def deliver_cancel():
+            # A click on the visible queue card can reach the server after
+            # it sent the cancellation notice. Wait for this connection to
+            # process the withdrawal before advancing the handoff.
+            _request(again, "cancel")
+            again.push({"action": "ping"})
+            await _until(lambda: any(f["type"] == "pong" for f in again.frames()))
 
         # Startup and prewarm both read profiles outside the publication
         # lock. Let recovery exhaust the old profile before the rebuild.
@@ -2881,18 +2891,22 @@ async def test_late_profile_publication_resumes_only_the_unfilled_vacancy(monkey
             terminal_control._set_reservation(roster, "pid", "other", strict=True)
         elif change == "reload":
             terminal_control._on_config_reload(roster)
-        elif change == "late_cancel":
-            # Its inherited application has already been cancelled.
-            _request(again, "cancel")
-            await _settle()
+        if change in ("late_cancel", "reconnect", "reload"):
+            await deliver_cancel()
+            if change != "late_cancel":
+                assert not roster.declined(reader)  # another connection or vacancy
 
         async with current.websocket_lock:
             websocket_router.get_session_manager()["Lan"] = current
             terminal_control.expire_mismatched_windows("Lan", current)
             terminal_control.expire_mismatched_windows("Lan", current)
+            if change == "published_cancel":
+                await _until(lambda: roster.switching)
+                assert not reader.awaiting_profile
+                await deliver_cancel()
         await _settle()
 
-        if change in ("publish", "late_cancel", "reconnect"):
+        if change in ("publish", "reconnect"):
             assert current.websocket is again and roster.holder is reader
             assert ids["Lan"] == reader.session_uuid
             assert again.control("action_scope") == [_scope_frame(again)]
@@ -2904,6 +2918,12 @@ async def test_late_profile_publication_resumes_only_the_unfilled_vacancy(monkey
                 assert current.websocket is None and roster.holder is None
                 if change == "reserved":
                     assert roster.reservation.value == "other"
+                if change in ("late_cancel", "published_cancel"):
+                    assert [f["state"] for f in again.control("queue")].count("cancelled") == 1
+                    _request(again)
+                    await _until(lambda: again.control("action_scope"))
+                    assert current.websocket is again and ids["Lan"] == reader.session_uuid
+                    assert again.control("action_scope") == [_scope_frame(again)]
     finally:
         await _close(*pairs)
 
