@@ -1134,7 +1134,7 @@ def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: 
     for item in profiler_checks["dotChecks"]:
         assert item["idleMatch"] is True and item["activeMatch"] is True, item
 
-    # 4b. Russian profiler rating labels wrap cleanly inside 2-column rating grid without overflow
+    # 4b. Russian profiler rating labels wrap cleanly inside one-item-per-row rating grid without overflow
     rating_wrap = page.evaluate(
         """() => {
             const box = document.querySelector('#profiler-mount [data-section="assessment"]');

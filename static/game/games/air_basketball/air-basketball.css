@@ -408,6 +408,7 @@ canvas { display: block; width: 100%; height: 100%; cursor: grab; }
   display: grid;
   place-items: center;
   padding: 20px;
+  overflow-y: auto;
   background: rgba(111,159,190,.38);
   backdrop-filter: blur(16px) saturate(.86);
   transition: opacity .24s;

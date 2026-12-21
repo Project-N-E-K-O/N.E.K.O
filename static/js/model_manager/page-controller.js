@@ -791,7 +791,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 defaultTextKey: 'live2d.pngtuberStatePreview',
                 iconAlt: window.i18next?.t('live2d.pngtuberStatePreview') || '状态预览',
                 iconAltKey: 'live2d.pngtuberStatePreview',
-                maxVisualWidth: 12,
                 alwaysShowDefault: true,
                 shouldSkipOption: (option) => !option.value,
             });
