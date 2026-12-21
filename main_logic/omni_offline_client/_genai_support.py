@@ -240,10 +240,7 @@ class _GenaiMixin:
                 raise _GenaiToolsUnsupported(f"GenerateContentConfig rejected: {e}") from e
 
             request_model = getattr(self, "model", None) or "unknown"
-            if isinstance(card, CardProjection):
-                # Once handed to the SDK a lost response cannot prove non-delivery.
-                card.consume()
-                card = None
+            rejected_before_generation = False
             try:
                 stream = await self._genai_client.aio.models.generate_content_stream(
                     model=self.model,
@@ -270,10 +267,18 @@ class _GenaiMixin:
                     ("tool" in err_msg or "function" in err_msg)
                     and ("not support" in err_msg or "not_support" in err_msg or "unsupported" in err_msg or "invalid" in err_msg)
                 ):
+                    # Only a request validation rejection can pass the card
+                    # to this turn's compatibility request. Similar wording
+                    # in a server error cannot establish non-delivery.
+                    rejected_before_generation = bool(tools_payload) and getattr(e, "code", None) in (400, 422)
                     raise _GenaiToolsUnsupported(
                         f"generate_content_stream rejected tools: {e}"
                     ) from e
                 raise
+            finally:
+                if isinstance(card, CardProjection) and not rejected_before_generation:
+                    card.consume()
+                    card = None
 
             # No cancellation check here. With tools declared the SDK sends the
             # request during the await above, so a cancellation that landed

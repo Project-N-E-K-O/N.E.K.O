@@ -64,10 +64,11 @@ class LiveDialogue:
     QUIET_S = 0.8
     MAX_AUDIO_EXTENSION_S = 2.0
 
-    def __init__(self, client, current, *, output_caption, on_admitted=None, clock=time.monotonic):
+    def __init__(self, client, current, *, output_caption, on_admitted=None, on_reply_end=None, clock=time.monotonic):
         self.client = client
         self.output_caption = output_caption
         self.on_admitted = on_admitted
+        self.on_reply_end = on_reply_end
         self.output_floor = 0
         self.current = current
         self.clock = clock
@@ -411,12 +412,20 @@ class LiveDialogue:
             return ""
         return self.recent.text()
 
+    def _end_reply(self):
+        # Expire reply-only results before a host callback can yield to a
+        # pending write. Interruptions may also precede the first output.
+        self.speaking = False
+        if self.on_reply_end is not None:
+            self.on_reply_end()
+
     def discard_output(self):
         """A server interruption ends output only. Keep the incoming utterance."""
+        self._end_reply()
         self.close_observation("cancelled")
         self.assistant = _Transcript()
         self.play_until = 0.0
-        self.has_audio = self.has_text = self.speaking = False
+        self.has_audio = self.has_text = False
         self.deadline = self.input_deadline
         self.client._clear_turn_response_state()
 
@@ -479,7 +488,7 @@ class LiveDialogue:
         self.deadline = None
         if not self.current() or revision != self.revision or not self.speaking:
             return
-        self.speaking = False
+        self._end_reply()
         if self.has_audio and not self.muted and client.on_audio_done:
             await client.on_audio_done()
         self.has_audio = self.has_text = False

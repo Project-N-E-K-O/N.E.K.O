@@ -41,17 +41,21 @@ async def test_enable_uses_one_notice_not_a_second_connection(case):
 @pytest.mark.parametrize("case", ["repeat", "different_args", "same_socket", "withdraw", "next_turn", "stop",
                                   "second_failure", "normal_write", "mismatch_then_match", "taken",
                                   "taken_before_error", "expired_with_reply", "interrupted",
-                                  "interrupted_temp", "interrupted_screen", "interrupted_in_queue"])
+                                  "interrupted_temp", "interrupted_screen", "interrupted_in_queue",
+                                  "completed", "completed_temp", "completed_screen", "completed_in_queue"])
 async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, case):
     first, second = Socket(), Socket()
     client, api = setup(monkeypatch, first, second)
     client.set_tools([ToolDefinition("save", "save a note")])
+    client.on_response_done = AsyncMock()
+
     async def save(call):
         if case == "taken_before_error":
             await client.cancel_for_audio_takeover()
         return ToolResult("one", "save", {"saved": True},
-                          expires_with_reply=case in ("expired_with_reply", "interrupted_temp", "interrupted_in_queue"),
-                          screen_evidence=case == "interrupted_screen")
+                          expires_with_reply=case in ("expired_with_reply", "interrupted_temp", "interrupted_in_queue",
+                                                      "completed_temp", "completed_in_queue"),
+                          screen_evidence=case in ("interrupted_screen", "completed_screen"))
 
     client.on_tool_call = AsyncMock(side_effect=save)
     attempts = []
@@ -80,6 +84,9 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
         await until(lambda: attempts and not client._tool_tasks)
         if case in ("interrupted", "interrupted_temp", "interrupted_screen"):
             first.push("output.interrupted")
+        elif case in ("completed", "completed_temp", "completed_screen"):
+            first.caption("model", "reply", "ok")
+            await until(lambda: client.on_response_done.await_count)
         if case != "same_socket":
             first.push("interaction.requires_reconnection")
             first.items.put_nowait(None)
@@ -92,13 +99,17 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
             client.ws.interrupt()
         elif case == "different_args":
             call["arguments"] = {"note": "red"}
-        elif case == "interrupted_in_queue":
+        elif case in ("interrupted_in_queue", "completed_in_queue"):
             async with client.ws.send_lock:
                 client.ws._function_call(SimpleNamespace(**call))
                 assert client._tool_tasks
-                before = client.ws._reply_epoch
-                second.push("output.interrupted")
-                await until(lambda: client.ws._reply_epoch != before)
+                if case == "completed_in_queue":
+                    second.caption("model", "reply", "ok")
+                    await until(lambda: client.on_response_done.await_count)
+                else:
+                    before = client.ws._reply_epoch
+                    second.push("output.interrupted")
+                    await until(lambda: client.ws._reply_epoch != before)
         elif case == "mismatch_then_match":
             for change in ({"arguments": {"note": "red"}}, {"name": "wrong"}):
                 client.ws._function_call(SimpleNamespace(**(call | change)))
@@ -110,7 +121,7 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
             client.ws._function_call(SimpleNamespace(**call))
             await asyncio.gather(*tuple(client._tool_tasks), return_exceptions=True)
         replay = case in ("repeat", "second_failure", "mismatch_then_match", "taken", "taken_before_error",
-                          "interrupted")
+                          "interrupted", "completed")
         assert len(attempts) == (2 if replay else 1)
         assert attempts[0] == attempts[-1]
         api.create.assert_awaited_once()

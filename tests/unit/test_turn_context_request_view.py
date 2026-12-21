@@ -466,7 +466,8 @@ async def test_duplex_card_alone_reaches_stream_text_once(provider, previous_dis
     assert "BLUE-CARD-135" not in _saved(client)
 
 
-@pytest.mark.parametrize("failure", ["config", "session", "turn", "replacement", "expired", "sent"])
+@pytest.mark.parametrize("failure", ["config", "session", "turn", "replacement", "expired", "sent",
+                                     "rejected", "rejected_expired", "rejected_replaced", "server_error"])
 async def test_duplex_card_native_config_fallback(monkeypatch, failure):
     from types import SimpleNamespace
     from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
@@ -496,29 +497,43 @@ async def test_duplex_card_native_config_fallback(monkeypatch, failure):
             card[CALLBACK_EXPIRES_AT_KEY] = 1.0
         raise ValueError("unsupported config")
 
-    async def lose_reply(**kwargs):
+    sent = failure in ("sent", "rejected", "rejected_expired", "rejected_replaced", "server_error")
+
+    async def fail_native(**kwargs):
+        from google.genai.errors import ClientError, ServerError
+
         native.append(_view(kwargs["contents"], "gemini"))
-        raise TimeoutError("response lost")
+        if failure == "sent":
+            raise TimeoutError("response lost")
+        if failure == "rejected_expired":
+            card[CALLBACK_EXPIRES_AT_KEY] = 1.0
+        elif failure == "rejected_replaced":
+            cards["one"] = {"role": card["role"], "status": "completed", "summary": "NEW-CARD"}
+        # Identical error wording cannot turn an uncertain 5xx into a rejection.
+        error = {"error": {"message": "function declarations are not supported on this model"}}
+        if failure == "server_error":
+            raise ServerError(503, error)
+        raise ClientError(400, error)
 
     assert _ofc_genai._ensure_genai()
-    if failure == "sent":
-        monkeypatch.setattr(client._genai_client.aio.models, "generate_content_stream", lose_reply)
+    if sent:
+        monkeypatch.setattr(client._genai_client.aio.models, "generate_content_stream", fail_native)
     else:
         monkeypatch.setattr(_ofc_genai._genai_support_impl._genai_types, "GenerateContentConfig", reject_config)
     await client.stream_text("task", turn_context=context)
     assert client._genai_tools_unsupported == (failure != "sent")
     first, = client.requests
     fallback = _view(first, "openai")
-    assert sum("BLUE-CARD-135" in text for _, text, _ in fallback) == (failure == "config")
+    assert sum("BLUE-CARD-135" in text for _, text, _ in fallback) == (failure in ("config", "rejected"))
     assert not any("NEW-CARD" in text for _, text, _ in fallback)
-    if failure == "sent":
+    if sent:
         assert len(native) == 1 and any("BLUE-CARD-135" in text for _, text, _ in native[0])
-    if failure == "replacement":
+    if failure in ("replacement", "rejected_replaced"):
         assert cards["one"]["summary"] == "NEW-CARD"
     if failure == "turn":
         later = await prepare_duplex_cards(owner, client)
         assert later is None or not later(6144)
-    if failure in ("config", "sent"):
+    if failure in ("config", "sent", "rejected", "rejected_expired", "server_error"):
         assert not cards
     assert "BLUE-CARD-135" not in _saved(client)
 

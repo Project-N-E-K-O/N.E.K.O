@@ -125,7 +125,9 @@ class DuplexConnection:
         self.last_frame = 0.0
         self.last_route = None
         self.gap_bytes = 0
-        self.dialogue = LiveDialogue(client, self.current, output_caption=lambda *_: None)
+        self.dialogue = LiveDialogue(
+            client, self.current, output_caption=lambda *_: None, on_reply_end=self._retire_reply,
+        )
         self.dialogue.timeline.shared_media_clock = False
         self.streams = {}
         self.queue = deque()
@@ -324,9 +326,9 @@ class DuplexConnection:
             for t in self.client._tool_definitions
         )
 
-    def _interrupt_reply(self):
-        # A provider interruption does not necessarily start a new user
-        # turn. Keep ordinary same-turn outcomes, retire reply-only data.
+    def _retire_reply(self):
+        # Both completion and interruption end this reply, not necessarily
+        # the user turn. Keep ordinary same-turn outcomes.
         self._reply_epoch += 1
         self._unsent = {key: item for key, item in self._unsent.items() if item.reply_epoch is None}
 
@@ -534,7 +536,6 @@ class DuplexConnection:
                 if kind == "output.audio.append":
                     self._buffer(event.data)
                 elif kind == "output.interrupted":
-                    self._interrupt_reply()
                     self._clear_playback()
                     self.streams = {key: source for key, source in self.streams.items() if source == "user"}
                     had_audio = self.dialogue.has_audio
@@ -590,7 +591,6 @@ class DuplexConnection:
         self.gap_bytes = self.queued_bytes = 0
 
     def interrupt(self, *, pause_tools=True):
-        self._interrupt_reply()
         if pause_tools:
             self._unsent.clear()
             self.tools_paused = True
