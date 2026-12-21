@@ -15,9 +15,7 @@ with the session, the page and the agent process stood in for.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import os
-import re
 import time
 
 import httpx2 as httpx
@@ -934,16 +932,47 @@ def test_a_page_that_connects_gets_the_waiting_card_whatever_the_agent_process_s
     asyncio.run(websocket_router._show_waiting_enable_card(_Page(fail=True), NAME))
 
 
-def test_the_card_is_sent_as_soon_as_the_page_is_the_session_s():
-    source = inspect.getsource(websocket_router.websocket_endpoint)
-    attaches = [
-        match.start()
-        for match in re.finditer(r"^\s+\w+\.websocket = websocket$", source, re.MULTILINE)
-    ]
-    assert attaches, "expected manager websocket assignment in websocket_endpoint"
-    shown = source.index("    await _show_waiting_enable_card(websocket, lanlan_name)\n")
-    assert all(pos < shown for pos in attaches)
-    assert shown < attaches[-1] + 300
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True], ids=["ordinary", "fixed"])
+async def test_the_card_is_sent_as_soon_as_the_page_is_the_session_s(monkeypatch, pinned):
+    from config.session_settings import role_runtime_enabled
+    from tests.unit.test_terminal_control import _LiveSocket, _Manager
+
+    manager = _Manager()
+    manager.lanlan_name = NAME
+    uid = "a" * 32
+    manager.character_basic_config = {NAME: {"_reserved": {"character_uid": uid}}}
+    sessions, ids = {NAME: manager}, {}
+    monkeypatch.setattr(websocket_router, "get_config_manager", object)
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    monkeypatch.setattr(websocket_router, "get_session_id", lambda: ids)
+    monkeypatch.setattr(websocket_router._terminals, "_rosters", {})
+    monkeypatch.setattr(websocket_router, "_ws_disconnect_time", {})
+
+    _ask()
+    card = nekopower_enable.card_frame(NAME)
+    sent = []
+
+    class Page(_LiveSocket):
+        async def send_json(self, frame):
+            sent.append((manager.websocket is self, manager.websocket_lock.locked(), frame))
+            await super().send_json(frame)
+
+    page = Page("tab", "page")
+    if pinned:
+        page.query_params["character_uid"] = uid
+    connection = asyncio.create_task(websocket_router.websocket_endpoint(page, NAME))
+    try:
+        # With an uncontended slot, binding and sending the card must finish
+        # in the first loop turn, before the page sends any input.
+        await asyncio.sleep(0)
+        expected = [(True, False, card)]
+        if role_runtime_enabled():
+            expected.append((True, False, {"type": "role_action_state", "lanlan_name": NAME, "quiet": False}))
+        assert sent == expected
+    finally:
+        page.hang_up()
+        await asyncio.wait_for(connection, 2)
 
 
 # ---- switched on mid-session: the session is renewed (owner, 2026-11-27) -------------------
