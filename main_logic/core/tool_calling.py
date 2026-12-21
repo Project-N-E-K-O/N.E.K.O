@@ -1121,9 +1121,20 @@ class ToolCallingMixin:
 
         On the safe side, these stay held for one more
         input: a new input whose reply calls ``dispatch_task`` before its
-        transcript is in; one that cuts in before she has said anything
-        after the answer; the reply to an input the user gave while the
-        answer was on its way (that reply has the answer in front of it).
+        transcript is in; one whose words reach the host before a turn has
+        ended after she relayed the answer, which takes in words said while
+        she is still relaying it (on the free and livestream routes the user
+        does not cut her off, so "yes, hand it over" said over her relay is
+        held and has to be said again once she is done; the held result
+        tells her to ask for that); the reply to an input the user gave
+        while the answer was on its way (that reply has the answer in front
+        of it). Counting words said during the relay as after it would let
+        the late transcript of the input she asked in lift the hold while
+        that same reply goes on, which is far more common than the gap above.
+
+        Only her ordinary replies count as having said something
+        (``TurnMixin._note_she_said``): a proactive line, a callback report
+        or a mirrored line published after the answer is not her relaying it.
         """
         at = getattr(self, "_external_answer_at", None)
         if at is None:

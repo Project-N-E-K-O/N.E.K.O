@@ -322,6 +322,23 @@ async def test_a_platform_name_inside_a_word_is_not_that_platform(host, monkeypa
     assert [call["session_id"] for call in copy.calls] == [online.id]
 
 
+@pytest.mark.parametrize(
+    ("description", "platform"),
+    [("the QQQ portfolio", "qq"), ("discordance report", "discord"), ("weixinhelper notes", "wechat")],
+)
+def test_a_latin_platform_alias_inside_a_word_names_no_platform(description, platform):
+    # The aliases table in config/prompts lists plain Latin names next to the key itself.
+    assert main_ask._PLATFORM_TOKEN + platform not in main_ask.cue_tokens(description, set())
+
+
+@pytest.mark.parametrize(
+    ("description", "platform"),
+    [("QQ群里那个", "qq"), ("the qq group", "qq"), ("微信群", "wechat"), ("weixin 群", "wechat"), ("the discord channel", "discord")],
+)
+def test_a_platform_alias_of_its_own_still_names_the_platform(description, platform):
+    assert main_ask._PLATFORM_TOKEN + platform in main_ask.cue_tokens(description, set())
+
+
 async def test_asking_leaves_the_timeline_of_the_task_agents_alone(host, monkeypatch):
     _stand_in(host, monkeypatch)
     session = await _task(host, name="job")

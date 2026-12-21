@@ -162,10 +162,14 @@ def _platform_patterns(platform: str) -> tuple[str, ...]:
     clean = platform.casefold()
     if not clean:
         return ()
-    # The platform's own key as a word of its own in Latin letters ("line" is not in "online"),
-    # but next to any other script ("QQ群").
-    own = rf"(?<![a-z0-9]){re.escape(clean)}(?![a-z0-9])"
-    return (own, *ASK_ROUTE_PLATFORM_ALIASES.get(clean, ()))
+    # The platform's key and its plain Latin aliases as words of their own in Latin letters
+    # ("line" is not in "online", "qq" not in "QQQ", "weixin" not in "weixinhelper"),
+    # but next to any other script ("QQ群"). Other aliases are patterns as written.
+    def word(name: str) -> str:
+        return rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])"
+
+    aliases = ASK_ROUTE_PLATFORM_ALIASES.get(clean, ())
+    return (word(clean), *(word(alias) if re.fullmatch(r"[a-z0-9]+", alias, re.IGNORECASE) else alias for alias in aliases))
 
 
 def cue_tokens(description: str, platforms: set[str]) -> frozenset[str]:

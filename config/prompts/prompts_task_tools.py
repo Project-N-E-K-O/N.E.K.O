@@ -207,16 +207,18 @@ ASK_TOOL_NO_ANSWER_IN_TIME = {
 # ``dispatch_task`` in the rest of a user input in which she was handed an
 # answer from an external chat (group or private): what outsiders said there
 # must not set work going in the same breath (owner, 2026-12-05). Nothing is
-# dispatched; the user's next words lift it.
+# dispatched; the user's next words after she has finished a reply lift it
+# (words said while she was still speaking do not: see
+# ToolCallingMixin._asked_external_this_input).
 ASK_TOOL_DISPATCH_HELD = {
-    'zh': '刚问过外部群聊或私聊会话，这一轮不派任务，这件事没有交出去。需要的话，等用户下一句再说。',
-    'zh-TW': '剛問過外部群聊或私聊會話，這一輪不派任務，這件事沒有交出去。需要的話，等使用者下一句再說。',
-    'en': 'An external group or private chat was just asked, so nothing is dispatched in this turn; this was not handed over. If it is needed, wait for the user\'s next words.',
-    'ja': '外部のグループチャットか個別チャットに尋ねたばかりなので、このターンでは用件を任せません。この用件は渡していません。必要ならユーザーの次の発言を待ってください。',
-    'ko': '방금 외부 단톡이나 개인 대화 세션에 물었으므로 이번 차례에는 일을 맡기지 않습니다. 이 일은 넘기지 않았습니다. 필요하면 사용자의 다음 말을 기다리세요.',
-    'ru': 'Только что спросили внешний групповой или личный чат, поэтому в этом ходе ничего не поручается; это не передано. Если нужно, дождитесь следующих слов пользователя.',
-    'es': 'Se acaba de preguntar a un chat externo de grupo o privado, así que en este turno no se encarga nada; esto no se entregó. Si hace falta, espera a lo siguiente que diga el usuario.',
-    'pt': 'Acabou-se de perguntar a um chat externo de grupo ou privado, então neste turno nada é encarregado; isto não foi entregue. Se for preciso, espere a próxima fala do usuário.',
+    'zh': '刚问过外部群聊或私聊会话，这一轮不派任务，这件事没有交出去。需要的话，等用户下一句再说；用户刚才已经要你去办的，跟他说等你说完再交代一次。',
+    'zh-TW': '剛問過外部群聊或私聊會話，這一輪不派任務，這件事沒有交出去。需要的話，等使用者下一句再說；使用者剛才已經要你去辦的，跟他說等你說完再交代一次。',
+    'en': 'An external group or private chat was just asked, so nothing is dispatched in this turn; this was not handed over. If it is needed, wait for the user\'s next words; if the user already asked for it, tell them to ask again once you have finished speaking.',
+    'ja': '外部のグループチャットか個別チャットに尋ねたばかりなので、このターンでは用件を任せません。この用件は渡していません。必要ならユーザーの次の発言を待ってください。ユーザーがすでに頼んでいた場合は、話し終えてからもう一度頼むよう伝えてください。',
+    'ko': '방금 외부 단톡이나 개인 대화 세션에 물었으므로 이번 차례에는 일을 맡기지 않습니다. 이 일은 넘기지 않았습니다. 필요하면 사용자의 다음 말을 기다리세요. 사용자가 이미 부탁했다면, 말을 마친 뒤에 다시 부탁해 달라고 전하세요.',
+    'ru': 'Только что спросили внешний групповой или личный чат, поэтому в этом ходе ничего не поручается; это не передано. Если нужно, дождитесь следующих слов пользователя; если пользователь уже попросил об этом, скажите ему повторить просьбу, когда вы договорите.',
+    'es': 'Se acaba de preguntar a un chat externo de grupo o privado, así que en este turno no se encarga nada; esto no se entregó. Si hace falta, espera a lo siguiente que diga el usuario; si el usuario ya lo pidió, dile que lo vuelva a pedir cuando termines de hablar.',
+    'pt': 'Acabou-se de perguntar a um chat externo de grupo ou privado, então neste turno nada é encarregado; isto não foi entregue. Se for preciso, espere a próxima fala do usuário; se o usuário já pediu, diga para pedir de novo quando você terminar de falar.',
 }
 
 # What the host answers her with. Rendered with str.format; ``{name}`` is the
@@ -226,7 +228,7 @@ ASK_TOOL_RESULTS = {
         'empty_question': '没有说要问什么。',
         'empty_target': '没有说要问哪个会话。',
         'nothing': '现在没有能问的会话（都不存在、已过期或已清除）。',
-        'expired': '「{name}」已经不再可用（结束太久或已经关闭），问不了。',
+        'expired': '「{name}」已经不再可用（结束太久、被收起，或它的使魔已经去了别的会话），问不了；使魔去了别的会话的话，去问那个会话。',
         'other_main': '「{name}」是另一个角色的主对话，不是任务会话或外部聊天，这里问不了。',
         'cleared': '「{name}」的记录已经清除，问不了。',
         'rotated': '「{name}」这个对话已经换成了新会话，旧的问不了，去问现在那个。',
@@ -246,7 +248,7 @@ ASK_TOOL_RESULTS = {
         'empty_question': '沒有說要問什麼。',
         'empty_target': '沒有說要問哪個會話。',
         'nothing': '現在沒有能問的會話（都不存在、已過期或已清除）。',
-        'expired': '「{name}」已經不再可用（結束太久或已經關閉），問不了。',
+        'expired': '「{name}」已經不再可用（結束太久、被收起，或它的使魔已經去了別的會話），問不了；使魔去了別的會話的話，去問那個會話。',
         'other_main': '「{name}」是另一個角色的主對話，不是任務會話或外部聊天，這裡問不了。',
         'cleared': '「{name}」的紀錄已經清除，問不了。',
         'rotated': '「{name}」這個對話已經換成了新會話，舊的問不了，去問現在那個。',
@@ -266,7 +268,7 @@ ASK_TOOL_RESULTS = {
         'empty_question': 'No question was given.',
         'empty_target': 'It was not said which session to ask.',
         'nothing': 'There is no session that can be asked right now (none exists, or they have expired or been cleared).',
-        'expired': '"{name}" is no longer available (it ended too long ago or was closed); it cannot be asked.',
+        'expired': '"{name}" is no longer available (it ended too long ago, was dismissed, or its task agent has moved to another session); it cannot be asked. If its task agent moved, ask the session it is in now.',
         'other_main': '"{name}" is the main conversation of another character, not a task agent or an external chat; it cannot be asked from here.',
         'cleared': 'The record of "{name}" has been cleared; it cannot be asked.',
         'rotated': '"{name}" has been replaced by a new session of the same chat; ask the current one instead.',
@@ -286,7 +288,7 @@ ASK_TOOL_RESULTS = {
         'empty_question': '尋ねる内容がありません。',
         'empty_target': 'どのセッションに尋ねるかが書かれていません。',
         'nothing': 'いま尋ねられるセッションはありません（存在しない、期限切れ、または消去済み）。',
-        'expired': '「{name}」はもう使えません（終了から時間がたった、または閉じられた）。尋ねられません。',
+        'expired': '「{name}」はもう使えません（終了から時間がたった、片付けられた、またはその task agent が別のセッションに移った）。尋ねられません。task agent が移った場合は、今いるセッションに尋ねてください。',
         'other_main': '「{name}」は別のキャラクターのメインの会話で、task agent でも外部チャットでもないため、ここからは尋ねられません。',
         'cleared': '「{name}」の記録は消去済みのため、尋ねられません。',
         'rotated': '「{name}」は同じチャットの新しいセッションに切り替わっています。今のほうに尋ねてください。',
@@ -306,7 +308,7 @@ ASK_TOOL_RESULTS = {
         'empty_question': '물을 내용이 없습니다.',
         'empty_target': '어느 세션에 물을지 말하지 않았습니다.',
         'nothing': '지금 물을 수 있는 세션이 없습니다(없거나 만료되었거나 지워짐).',
-        'expired': '"{name}"은(는) 더 이상 쓸 수 없습니다(끝난 지 오래되었거나 닫혔음). 물을 수 없습니다.',
+        'expired': '"{name}"은(는) 더 이상 쓸 수 없습니다(끝난 지 오래되었거나, 정리되었거나, 그 작업 에이전트가 다른 세션으로 옮겨 갔음). 물을 수 없습니다. 옮겨 간 경우에는 지금 있는 세션에 물으세요.',
         'other_main': '"{name}"은(는) 다른 캐릭터의 메인 대화로, 작업 세션도 외부 대화도 아니라서 여기서는 물을 수 없습니다.',
         'cleared': '"{name}"의 기록은 지워졌습니다. 물을 수 없습니다.',
         'rotated': '"{name}"은(는) 같은 대화의 새 세션으로 바뀌었습니다. 지금 세션에 물으세요.',
@@ -326,7 +328,7 @@ ASK_TOOL_RESULTS = {
         'empty_question': 'Вопрос не задан.',
         'empty_target': 'Не сказано, какую сессию спросить.',
         'nothing': 'Сейчас нет сессий, которые можно спросить (их нет, они истекли или очищены).',
-        'expired': 'Сессия «{name}» больше недоступна (закончилась давно или была закрыта); спросить её нельзя.',
+        'expired': 'Сессия «{name}» больше недоступна (закончилась давно, была закрыта или её исполнитель перешёл в другую сессию); спросить её нельзя. Если исполнитель перешёл, спросите сессию, где он сейчас.',
         'other_main': '«{name}» — основной разговор другого персонажа, а не сессия задачи или внешний чат; отсюда её спросить нельзя.',
         'cleared': 'Запись сессии «{name}» очищена; спросить её нельзя.',
         'rotated': 'Сессию «{name}» в этом чате сменила новая; спросите текущую.',
@@ -346,7 +348,7 @@ ASK_TOOL_RESULTS = {
         'empty_question': 'No se dio ninguna pregunta.',
         'empty_target': 'No se dijo a qué sesión preguntar.',
         'nothing': 'Ahora no hay ninguna sesión a la que preguntar (no existen, han caducado o se han borrado).',
-        'expired': '"{name}" ya no está disponible (terminó hace demasiado o se cerró); no se le puede preguntar.',
+        'expired': '"{name}" ya no está disponible (terminó hace demasiado, se cerró o su agente se pasó a otra sesión); no se le puede preguntar. Si su agente se pasó a otra sesión, pregunta a esa.',
         'other_main': '"{name}" es la conversación principal de otro personaje, no una sesión de tarea ni un chat externo; no se le puede preguntar desde aquí.',
         'cleared': 'El registro de "{name}" se ha borrado; no se le puede preguntar.',
         'rotated': '"{name}" fue sustituida por una sesión nueva del mismo chat; pregunta a la actual.',
@@ -366,7 +368,7 @@ ASK_TOOL_RESULTS = {
         'empty_question': 'Nenhuma pergunta foi dada.',
         'empty_target': 'Não foi dito a qual sessão perguntar.',
         'nothing': 'Agora não há nenhuma sessão a que perguntar (não existem, expiraram ou foram apagadas).',
-        'expired': '"{name}" não está mais disponível (terminou há muito tempo ou foi encerrada); não dá para perguntar.',
+        'expired': '"{name}" não está mais disponível (terminou há muito tempo, foi encerrada ou o agente dela passou para outra sessão); não dá para perguntar. Se o agente passou para outra sessão, pergunte a essa.',
         'other_main': '"{name}" é a conversa principal de outro personagem, não uma sessão de tarefa nem um chat externo; não dá para perguntar daqui.',
         'cleared': 'O registro de "{name}" foi apagado; não dá para perguntar.',
         'rotated': '"{name}" foi substituída por uma sessão nova do mesmo chat; pergunte à atual.',
@@ -415,7 +417,8 @@ ASK_ROUTE_CUES = {
     ),
 }
 
-# Other names of chat platforms users call them by, by the platform's own key.
+# Other names of chat platforms users call them by, by the platform's own key. Plain Latin
+# ones are matched as whole words (nekopower/host/main_ask.py:_platform_patterns).
 ASK_ROUTE_PLATFORM_ALIASES = {
     'qq': ('qq', '扣扣'),
     'wechat': ('wechat', 'weixin', '微信'),

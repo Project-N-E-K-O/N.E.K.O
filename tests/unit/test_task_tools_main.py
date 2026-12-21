@@ -746,9 +746,11 @@ async def test_an_earlier_ask_coming_back_late_does_not_set_back_a_later_hold(mo
 def test_the_hold_is_read_only_from_what_the_host_itself_notes():
     import inspect
 
-    # When she said something: right where a published chunk marks the turn as spoken.
+    # When she said something: right where a published chunk of an ordinary reply
+    # marks the turn as spoken (what is and is not one: the publish tests below).
     send = inspect.getsource(TurnMixin.send_character_response)
-    assert "self._turn_has_spoken = True\n            self._note_she_said()" in send
+    assert "self._note_she_said()" in send
+    assert send.index("self._turn_has_spoken = True") < send.index("self._note_she_said()")
     # No provider signal goes into it.
     hold = inspect.getsource(ToolCallingMixin._asked_external_this_input)
     assert "session" not in hold.split('"""')[-1]
@@ -1671,6 +1673,29 @@ async def test_only_text_that_was_published_counts_as_having_spoken(published):
     assert manager._turn_has_spoken is published
     # And when she said it, for the hold on dispatch after an external chat answered.
     assert (getattr(manager, "_last_said_at", 0.0) > 0) is published
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mirrored", "proactive"])
+async def test_a_line_that_is_not_her_reply_does_not_count_as_relaying_the_answer(kind):
+    # Mirrored and recovered lines (track_ai_turn=False) and proactive ones
+    # (an expected speech id) are published, but are not her relaying what an
+    # external chat answered: the dispatch hold goes by her ordinary replies.
+    from tests.unit.test_core_game_route_memory_contract import _make_manager
+
+    manager = _make_manager()
+    manager._turn_has_spoken = False
+    if kind == "mirrored":
+        kwargs = {"track_ai_turn": False}
+    else:
+        manager.current_speech_id = "speech-p"
+        kwargs = {"expected_speech_id": "speech-p"}
+
+    result = await TurnMixin.send_character_response(manager, "好的", is_first_chunk=True, **kwargs)
+
+    assert result is not None
+    assert manager._turn_has_spoken is True
+    assert getattr(manager, "_last_said_at", 0.0) == 0.0
 
 
 @pytest.mark.asyncio

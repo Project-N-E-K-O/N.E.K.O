@@ -3035,7 +3035,11 @@ class TurnMixin:
             # longer leaves the user facing silence. Not before the check
             # above: text it turns away was never said.
             self._turn_has_spoken = True
-            self._note_she_said()
+            # Only an ordinary reply relays what she was handed: mirrored and
+            # recovered lines (track_ai_turn=False) and proactive ones (an
+            # expected speech id) are not it.
+            if track_ai_turn and expected_speech_id is None:
+                self._note_she_said()
 
         # Append to current AI text buffer, later flushed for activity-tracker
         # unfinished_thread detection. Rejected guarded publishing must not pollute buffers,
