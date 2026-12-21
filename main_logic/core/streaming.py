@@ -1484,10 +1484,9 @@ class StreamingMixin:
                     if (owner is not None and record_data.strip() and is_chat_input_source(message_source)):
                         from main_logic.role_runtime.runtime import interrupt
 
-                        interrupt(self)
                         # A local original is a system card, not a prompt. Keep mixed
                         # submissions on the normal path so their attachments are consumed.
-                        if (
+                        can_read_locally = (
                             not is_sticker_msg and not absorbed
                             and message.get("input_kind") in (None, "", "text")
                             and record_data == data and data == message.get("data")
@@ -1496,7 +1495,20 @@ class StreamingMixin:
                             and not getattr(self.session, "_pending_images", None)
                             and not getattr(self.session, "_pending_plugin_images", None)
                             and (owner.component("work") is not None or owner.component("games") is not None)
-                        ):
+                        )
+                        if (can_read_locally and controller is not None and controller.scope
+                                and not controller.current(self)):
+                            # Reject a retired local request before advancing the role's
+                            # input revision or withdrawing the new controller's question.
+                            from main_logic.role_runtime import work_note
+
+                            desk = owner.component("work")
+                            if desk is not None and work_note.handles_locally(desk, record_data):
+                                await abandon_text()
+                                return
+
+                        interrupt(self)
+                        if can_read_locally:
                             from main_logic.role_runtime.install_work import try_local_read
 
                             revision = owner.input_revision

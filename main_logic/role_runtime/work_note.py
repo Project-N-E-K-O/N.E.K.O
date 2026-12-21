@@ -301,13 +301,16 @@ class Bookmark:
     def has_reminders(self):
         return self.on_stuck or self.reminder is not None
 
-    def expire_reservations(self, desk):
+    def reservations_current(self, desk):
         # Both optional reminders belong to one grant. A successor may read
         # the same note or make a fresh reservation, never inherit an old one.
         # Only retain the rotating grant. The eight-hour note must not pin a
         # departed socket or its transport after a one-shot reminder is spent.
-        if (self._reservation_scope is not None
-                and self._reservation_scope != action_confirm.Controller(desk.owner.manager).scope):
+        return (self._reservation_scope is None
+                or self._reservation_scope == action_confirm.Controller(desk.owner.manager).scope)
+
+    def expire_reservations(self, desk):
+        if not self.reservations_current(desk):
             self.on_stuck = False
             self.reminder = self._reservation_scope = None
 
@@ -431,20 +434,35 @@ def _commit(desk, item, command, ticket):
         ticket.finish("done" if done else "failed")
 
 
+def _local_command(desk, text, item):
+    command = parse(text, working=desk.mode == "work", bookmarked=item is not None)
+    if command is None:
+        if item is not None and item.on_stuck and states_difficulty(text) and item.reservations_current(desk):
+            return Command("stuck")
+        return None
+    if not command.explicit and (command.op == "invalid" or (item is None and command.op != "save")):
+        return None
+    return command
+
+
+def handles_locally(desk, text) -> bool:
+    """Inspect without expiring a note or changing the current controller's reminders."""
+    item = desk.timer.bookmark
+    if item is not None and not item.current(desk):
+        item = None
+    return _local_command(desk, text, item) is not None
+
+
 async def consume(desk, text, enabled, *, controller=None, on_dispatch_attempted=None):
     owner = desk.owner
     item = _active(desk)
-    command = parse(text, working=desk.mode == "work", bookmarked=item is not None)
-    if command is None and item is not None and item.on_stuck and states_difficulty(text):
-        command = Command("stuck")
+    command = _local_command(desk, text, item)
     task_update = command is None
     if task_update:
         if item is None or not item.has_reminders() or not _suggest_cancel(text):
             return False
         command = Command("cancel")
     op = command.op
-    if not command.explicit and (op == "invalid" or (item is None and op != "save")):
-        return False
 
     ticket = actions.capture(owner.manager, "work.bookmark")
     # The same socket can regain control under a new grant while settings or
