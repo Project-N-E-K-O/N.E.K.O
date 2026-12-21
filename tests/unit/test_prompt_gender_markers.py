@@ -213,13 +213,27 @@ def _picks_table(node: ast.AST, tables: set[str]) -> bool:
     return isinstance(node, ast.Name) and node.id in tables
 
 
-def _reads_keys_only(node: ast.AST) -> bool:
-    """``key in TABLE`` or ``TABLE.keys()``."""
+def _key_containers(node: ast.AST) -> list[ast.AST]:
+    """``TABLE`` where only its keys are read: ``key in TABLE``, ``TABLE.keys()``."""
     if isinstance(node, ast.Compare):
-        return all(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops) and all(
-            isinstance(item, ast.Name) for item in node.comparators
-        )
-    return isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "keys"
+        pairs = zip(node.ops, node.comparators)
+        return [item for op, item in pairs if isinstance(op, (ast.In, ast.NotIn)) and isinstance(item, ast.Name)]
+    if isinstance(node, ast.Attribute) and node.attr == "keys" and isinstance(node.value, ast.Name):
+        return [node.value]
+    return []
+
+
+def _local_tables(function: ast.AST, tables: set[str]) -> set[str]:
+    """Names in ``function`` that stand for one of ``tables``, or for a name that does."""
+    names = set(tables)
+    while True:
+        more = {
+            name for node in ast.walk(function)
+            if isinstance(node, ast.Assign) and _picks_table(node.value, names) for name in _assigned_names(node)
+        }
+        if more <= names:
+            return names
+        names |= more
 
 
 def unresolved_reads(
@@ -242,14 +256,9 @@ def unresolved_reads(
             return  # one marked table put together from others; reads of it are checked
         if isinstance(node, ast.Assign) and function and not cached and _picks_table(node.value, local):
             return  # likewise: from here on the local name is checked in its place
-        if _reads_keys_only(node):
-            return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             function = function or node.name
-            local = local | {
-                name for item in ast.walk(node)
-                if isinstance(item, ast.Assign) and _picks_table(item.value, local) for name in _assigned_names(item)
-            }
+            local = _local_tables(node, local)
             cached = cached or any("cache" in ast.unparse(item).lower() for item in node.decorator_list)
         if isinstance(node, ast.Call):
             callee = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
@@ -261,8 +270,10 @@ def unresolved_reads(
                 problems.append(f"{filename}:{node.lineno}: cached function reads {name}")
             elif not resolved and (filename, function) not in WHOLE_PROMPT_BUILDERS:
                 problems.append(f"{filename}:{node.lineno}: {name} read without a resolver")
+        keys = _key_containers(node)
         for child in ast.iter_child_nodes(node):
-            visit(child, function, resolved, cached, local)
+            if child not in keys:
+                visit(child, function, resolved, cached, local)
 
     visit(tree, "", False, False, local)
     return problems
@@ -297,7 +308,11 @@ def test_marked_text_is_read_through_a_resolver():
     ("def f(side, lang):\n    table = TABLE if side else OTHER\n    return table[lang]", False),
     ("def f(lang):\n    text = TABLE[lang]\n    return text.format(name=1)", False),
     ("@cache\ndef f(lang):\n    table = TABLE['x']\n    return _loc(table, lang)", False),
+    ("def f(lang):\n    table = TABLE\n    text = table[lang]\n    return text", False),
     ("def f(key): return key in TABLE or list(TABLE.keys())", True),
+    ("def f(lang, allowed): return TABLE[lang] in allowed", False),
+    ("def f(lang): return TABLE.get(lang) in TABLE", False),
+    ("def f(lang): return 'she' in TABLE[lang]", False),
 ])
 def test_unresolved_reads_are_reported(source, ok):
     tree = ast.parse('TABLE = {"en": "⟦she|he⟧"}\n' + source)

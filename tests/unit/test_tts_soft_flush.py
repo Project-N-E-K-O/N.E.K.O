@@ -372,6 +372,7 @@ def test_soft_flush_releases_a_short_tail_still_below_the_language_buffer(worker
 
 def _make_mgr() -> LLMSessionManager:
     mgr = LLMSessionManager.__new__(LLMSessionManager)
+    mgr.lanlan_name = "Lan"
     mgr.tts_cache_lock = asyncio.Lock()
     mgr.tts_request_queue = Queue()
     mgr.tts_pending_chunks = []
