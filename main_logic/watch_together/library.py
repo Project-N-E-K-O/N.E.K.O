@@ -628,7 +628,9 @@ class Library:
         ``played`` is whether the media host ever reported actual playback in
         this session. ``completed`` and the times cover every session of the
         same video and character, so a later partial rewatch does not undo
-        "played through to the end".
+        "played through to the end". The completion card names the newest
+        viewing that reached the end. Version and progress below still
+        describe the requested viewing, even if it was only a partial replay.
         """
         with self.connect() as db:
             row = db.execute(
@@ -652,20 +654,19 @@ class Library:
             return [event for event in events if isinstance(event, dict)] if isinstance(events, list) else []
 
         stamps = []
-        latest_played = None
+        completed_version = None
         for sibling in siblings:
+            if sibling["completed"]:
+                completed_version = sibling["version"]
             for event in events_of(sibling["events"]):
-                if event.get("type") in played_types:
-                    latest_played = sibling["version"]
-                    if event.get("recorded_at"):
-                        stamps.append(str(event["recorded_at"]))
-        completed = any(sibling["completed"] for sibling in siblings)
+                if event.get("type") in played_types and event.get("recorded_at"):
+                    stamps.append(str(event["recorded_at"]))
         progress = row["progress"]
         return {
             "job": row["job"], "version": row["version"], "character": row["character"],
             "progress": float(progress) if type(progress) in (int, float) and math.isfinite(progress) else None,
             "played": any(event.get("type") in played_types for event in events_of(row["events"])),
-            "completed": completed, "completed_version": latest_played if completed else None,
+            "completed": completed_version is not None, "completed_version": completed_version,
             "first_played": min(stamps) if stamps else None,
             "last_played": max(stamps) if stamps else None,
         }

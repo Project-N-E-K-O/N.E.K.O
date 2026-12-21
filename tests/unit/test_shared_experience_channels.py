@@ -727,6 +727,26 @@ def test_watch_brief(tmp_path):
     assert other["completed"] is False and other["first_played"] == "2026-12-02T13:00:00+00:00"
 
 
+def test_partial_rewatch_keeps_the_version_that_reached_the_end(tmp_path):
+    library = _library(tmp_path)
+    with library.connect() as db:
+        db.execute("INSERT INTO versions(job,version,source,manifest) VALUES('job-1','v2','src','{}')")
+    first = library.start_watch("job-1", "v1", NAME)
+    library.record_watch(first, 19, {"type": "ended"})
+    second = library.start_watch("job-1", "v2", NAME)
+    library.record_watch(second, 1, {"type": "play"})
+    other = library.start_watch("job-1", "v2", "Other")
+    library.record_watch(other, 30, {"type": "ended"})
+
+    brief = library.watch_brief(second)
+    assert brief["completed"] and brief["completed_version"] == "v1"
+    assert brief["version"] == "v2" and brief["progress"] == 1
+    library.record_watch(second, 7, {"type": "pause"})
+    assert library.watch_brief(second)["completed_version"] == "v1"
+    library.record_watch(second, 30, {"type": "ended"})
+    assert library.watch_brief(first)["completed_version"] == "v2"
+
+
 async def _record_watch(monkeypatch, brief, *, title="Dune", duration=2700.0):
     from main_routers import watch_together_router as router
 
@@ -777,7 +797,7 @@ async def test_a_video_that_was_only_opened_writes_nothing(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["replay", "ended", "unplayed", "failed"])
+@pytest.mark.parametrize("case", ["replay", "ended", "both_ended", "unplayed", "failed"])
 async def test_watch_card_reaches_store_before_an_earlier_save_finishes(tmp_path, monkeypatch, case):
     import asyncio
     from threading import Event
@@ -825,7 +845,7 @@ async def test_watch_card_reaches_store_before_an_earlier_save_finishes(tmp_path
         record(identifier, *args)
 
     monkeypatch.setattr(library, "record_watch", save)
-    event = "ended" if case == "ended" else "exit"
+    event = "ended" if case in {"ended", "both_ended"} else "exit"
     late = asyncio.create_task(watch(id=old, position=19, event={"type": event}))
     try:
         await asyncio.wait_for(entered.wait(), 5)
@@ -833,7 +853,8 @@ async def test_watch_card_reaches_store_before_an_earlier_save_finishes(tmp_path
         new = (await watch(action="start", job="job-1", version="v2"))["id"]
         if case != "unplayed":
             await watch(id=new, position=7, event={"type": "progress"})
-        assert await watch(id=new, position=7, event={"type": "pause"}) == {"ok": True}
+        new_event = "ended" if case == "both_ended" else "pause"
+        assert await watch(id=new, position=7, event={"type": new_event}) == {"ok": True}
         if router._watch_card_tail:
             await router._watch_card_tail[-1]
         early = store.load_cards(NAME)
@@ -848,15 +869,18 @@ async def test_watch_card_reaches_store_before_an_earlier_save_finishes(tmp_path
     [final] = store.load_cards(NAME)
     if case in {"failed", "unplayed"}:
         assert not early and final["title"] == "v1" and "0:19" in final["progress"]
+    elif case == "both_ended":
+        # A late end for v1 cannot replace the more recent completed v2.
+        assert early[0]["title"] == final["title"] == "v2"
+        assert early[0]["status"] == final["status"] == "completed"
     else:
         assert len(early) == 1 and early[0]["title"] == "v2" and "0:07" in early[0]["progress"]
-        assert final["title"] == "v2"
         if case == "ended":
-            assert final["status"] == "completed" and not final["progress"]
-            brief = library.watch_brief(old)
-            assert brief["version"] == "v1" and brief["completed_version"] == "v2"
+            assert final["title"] == "v1" and final["status"] == "completed" and not final["progress"]
+            brief = library.watch_brief(new)
+            assert brief["version"] == "v2" and brief["progress"] == 7 and brief["completed_version"] == "v1"
         else:
-            assert "0:07" in final["progress"]
+            assert final["title"] == "v2" and "0:07" in final["progress"]
 
 
 @pytest.mark.asyncio
