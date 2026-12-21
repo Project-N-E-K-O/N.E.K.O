@@ -49,7 +49,13 @@ from nekopower.host.permissions import (
     DENIED_BY_SETTINGS,
     SessionActionScope,
 )
-from nekopower.host.runtimes import RUNTIME_BUILTIN
+from nekopower.host.runtimes import (
+    RUNTIME_BUILTIN,
+    RUNTIME_REFUSALS,
+    Destination,
+    RuntimeUnavailable,
+    unfit_for,
+)
 from nekopower.host.tree_work import PullRequestUnderReview
 from .lifecycle import (
     ActiveSetFence,
@@ -86,6 +92,10 @@ from .types import (
 # from-import those names here: a from-import snapshots the value at
 # import time and the facade patch would silently miss this module.
 from nekopower.host import task_agents as _task_agents_facade
+
+# How long a start waits to be told why a runtime opened no session, which that runtime
+# has said by the time its ``start`` returns: only the queue of events is waited for.
+_START_REFUSAL_WAIT_SECONDS = 5.0
 
 
 class SchedulingMixin:
@@ -565,6 +575,7 @@ class SchedulingMixin:
             parent = await self._ledger.get(commission.parent_id)
             parent_session = await self._ledger.get_session(parent.session_id) if parent is not None else None
             lead = parent_session.name if parent_session is not None else commission.parent_id
+            chosen = await self._chosen(commission.id)
             commission, session = await self._ledger.give_session(
                 commission.id,
                 kind="child",
@@ -572,9 +583,10 @@ class SchedulingMixin:
                 parent_id=parent_session.id if parent_session is not None else None,
                 # The one its starter named; a worker when it named none.
                 preset=await self._preset_chosen(commission.id),
+                wanted_runtime=chosen.get("runtime"),
                 duty=commission.title,
                 # One of a leader's team that changes files works in a git worktree (``start_team``).
-                seat="tree" if (await self._chosen(commission.id)).get("seat") == "tree" else None,
+                seat="tree" if chosen.get("seat") == "tree" else None,
             )
         elif commission.project and commission.project != DEFAULT_PROJECT:
             commission, session = await self._project_home(commission)
@@ -1007,6 +1019,8 @@ class SchedulingMixin:
                 # the event pump, or it counts as the first provider output.
                 # Only the runtime that opens the session is told its preset.
                 session.refused_runtime = driver.name
+                if where.by == "asked":
+                    session.start_refusal = asyncio.get_running_loop().create_future()
                 session.opened_in_runtime = False
                 return True  # Authorized. The caller will open the fallback.
             session.opened_in_runtime = True
@@ -1201,34 +1215,35 @@ class SchedulingMixin:
             opened = opened_at is not None
             at_it = opened and await self._ledger.opened_last(session.session_id) == commission.id
 
-            # A preset that withholds tools is held to in dsh by what its session is told
-            # (its role, and that the tools dsh has of its own are not used: ``preset_notes``)
-            # and by the tools of the host's it is opened without; the tools dsh has of its
-            # own the host cannot keep from it. So such a session is opened wherever any
-            # other would be, the leader of a project included (it hands work out by the
-            # host's tools, which dsh is served), and one begun in dsh goes on there. Only a
-            # session whose preset caps its requests stays with the built-in runtime, where
-            # it is not begun in dsh already: the host cannot count requests in dsh.
-            previous = self._runtimes.capabilities(begun_in)
-            optional = self._runtimes.installed_driver
-            builtin_only = (
-                template.max_requests is not None and not previous.owns_transcript
-                and (optional is None or not optional.capabilities.counts_requests)
-            )
-            if not choice.agent:
-                # A model the user set for the preset is used in the
-                # built-in runtime only, for now: dsh starts its processes
-                # by the task agent model. A session that was begun in dsh
-                # goes on there, with that model, as before.
-                if not previous.per_session_model:
+            # A preset that withholds tools is held to in a runtime with tools of its own by
+            # what its session is told (its role, and that those tools are not used:
+            # ``preset_notes``) and by the tools of the host's it is opened without; the
+            # runtime's own the host cannot keep from it. So such a session is opened
+            # wherever any other would be, the leader of a project included (it hands work
+            # out by the host's tools, which every runtime is served). What decides is
+            # whether the runtime counts the requests of a preset that may make only so
+            # many, and takes the model of one that has its own.
+            where = await self._destination_of(commission, kept, template, begun_in)
+            capabilities = self._runtimes.capabilities(where.name)
+            if where.by == "owner":
+                if not choice.agent and not capabilities.per_session_model:
+                    # It goes on where it was begun, with the model that runtime has.
                     choice = await self.role_models.agent()
                     config = choice.config
                     if not config or not config.get("model"):
                         raise RuntimeError("no model is configured for task agents")
                     # On record as what it is sent to, for whoever reads it.
                     await self._keep_model(kept, choice, True)
-                elif optional is None or not optional.capabilities.per_session_model:
-                    builtin_only = True
+            else:
+                unfit = unfit_for(capabilities, template, own_model=not choice.agent)
+                if unfit is not None and where.by != "asked":
+                    # Nobody meant that runtime for it, and it belongs in the built-in one.
+                    where = Destination(RUNTIME_BUILTIN, where.by)
+                elif unfit is not None and self._runtimes.driver_for(where.name) is not None:
+                    # It was looked at when the runtime was named (``runtime_refusal``): its
+                    # preset or its model was changed since, or the preset names the runtime
+                    # itself. (Of one that is not there, that is the reason: ``choose``.)
+                    raise RuntimeUnavailable(where.name, RUNTIME_REFUSALS[unfit])
             from nekopower.host.role_models import is_free_key
 
             model = await self._model_of(config)
@@ -1241,16 +1256,18 @@ class SchedulingMixin:
                 model.fallback_model.model if model.fallback_model is not None else None
             )
 
-            runtime_name, runtime, fallback = await self._choose_runtime(
-                commission, model, begun_in, builtin_only=builtin_only
-            )
+            runtime_name, runtime, fallback = await self._choose_runtime(model, where)
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
             driver = self._runtimes.driver_for(runtime_name)
-            # COMPACT-16: before resuming a long built-in transcript on a new
+            # COMPACT-16: before resuming a long transcript of the host's on a new
             # model with a smaller context window, pre-compact once using the
             # previous larger-window model (best-effort, fail-open).
-            if runtime_name == RUNTIME_BUILTIN and begun_in == RUNTIME_BUILTIN and not session.cleared_before:
+            if (
+                begun_in == runtime_name
+                and self._runtimes.capabilities(runtime_name).host_compacts
+                and not session.cleared_before
+            ):
                 precompacted = await self._maybe_precompact_for_model_switch(
                     commission,
                     kept,
@@ -1443,10 +1460,10 @@ class SchedulingMixin:
             # member of while this start was under way (what was read above is from before).
             await self._ledger.note_project(session.session_id, place.project)
             if fallback is not None:
-                # It was to run in dsh and runs in the built-in runtime instead.
+                # It was to run elsewhere and runs in the built-in runtime instead.
                 await self._ledger.append_event(
                     commission.id, "runtime_fallback",
-                    {"wanted": begun_in or self._runtimes.optional_name, "runtime": runtime_name, "reason": fallback},
+                    {"wanted": where.name, "runtime": runtime_name, "reason": fallback},
                 )
             # What the commission is: said once, in the session it is worked
             # on in, and again only where that is not there to be read, or
@@ -1476,23 +1493,28 @@ class SchedulingMixin:
             if not await open_if_authorized(runtime, spec):
                 return False
             if driver is not None and not session.opened_in_runtime:
-                # dsh was made ready and still opened no session. It says
-                # why in an event, which is on its way and is where the
-                # reason is recorded (``_on_error``). dsh does not hold the
-                # commission, so the built-in runtime takes it here and now,
-                # as when dsh could not be made ready (starting over, should
-                # dsh have a session of it from before): the user is not
-                # left with a failed commission to hand in again.
+                # The runtime was made ready and still opened no session. It
+                # says why in an event, which is on its way.
+                if where.by == "asked":
+                    # It was asked for by name: nothing else takes its place.
+                    raise RuntimeUnavailable(where.name, await self._said_of_refused_start(session))
+                # The reason is recorded there (``_on_error``). The runtime
+                # does not hold the commission, so the built-in one takes it
+                # here and now, as when it could not be made ready (starting
+                # over, should it have a session of it from before): the user
+                # is not left with a failed commission to hand in again.
                 driver = None
-                runtime_name, runtime = RUNTIME_BUILTIN, self._runtimes.builtin()
+                runtime_name, runtime = self._runtimes.fallback()
                 session.runtime, session.runtime_name = runtime, runtime_name
                 await self._ledger.update(commission.id, runtime=runtime_name)
                 await self._ledger.update_session(session.session_id, runtime=runtime_name)
                 if not await open_if_authorized(runtime, spec):
                     return False
-            if driver is not None and begun_in == runtime_name and not driver.resumed(runtime, session.session_id):
-                # dsh is noted to have the session, and could not take it up
-                # (its log is gone, say): it began a new one, in which
+            if driver is not None and begun_in == runtime_name and not (
+                driver.capabilities.resume and driver.resumed(runtime, session.session_id)
+            ):
+                # The runtime is noted to have the session, and could not take it
+                # up (its log is gone, say): it began a new one, in which
                 # nothing was said. So the commission is opened there as in
                 # a session that holds nothing, with what it is and, when
                 # it follows another up, what came of that one.
@@ -1815,6 +1837,7 @@ class SchedulingMixin:
             if outcome is not None and outcome != ["prompted"]:
                 outcome[:] = ["failed"]
             logger.warning("starting a task agent for %s failed: %s", commission_id, exc)
+            stuck_on = exc if isinstance(exc, RuntimeUnavailable) else None
             if commission_id in self._deferred_queued and commission_id in self._queue:
                 if self._close_unstarted(session):
                     # Runtime close failed transiently for a paused deferred
@@ -1843,15 +1866,31 @@ class SchedulingMixin:
             # Its work may have gone through before what came after it was
             # refused (what was passed on meanwhile): then it was at work.
             said = "run" if session.sent else "start"
-            await self._fail(
-                commission_id, f"the task agent could not be started: {exc}", said=said, detail=str(exc), free=session.free,
-                start_noted=noted,
-            )
+            reason = f"the task agent could not be started: {exc}"
+            if stuck_on is not None and commission_id in self._starts_awaited:
+                # The task agent that asked for it is told by the tool it called, and decides there.
+                self._starts_awaited[commission_id] = str(exc)
+                await self._ledger.transition(commission_id, "failed", reason=reason)
+            else:
+                await self._fail(
+                    commission_id, reason, said=said, detail=str(exc), free=session.free,
+                    start_noted=noted, stuck_on=stuck_on,
+                )
             # A git worktree this start took as its commission's is let go of (one that was
             # stuck before ends as it was, which nothing else acts on): the user decides on it.
             await self._tree_not_started(commission_id)
             self._keep_unsent(session)
             return False
+
+    async def _said_of_refused_start(self, session: _Session) -> str:
+        """Return why the runtime a session was asked to run in opened none, as its event says (``_on_error``)."""
+        awaited = session.start_refusal
+        try:
+            if awaited is not None:
+                return await asyncio.wait_for(awaited, _START_REFUSAL_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            session.start_refusal = None
+        return "it opened no session"
 
     async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.

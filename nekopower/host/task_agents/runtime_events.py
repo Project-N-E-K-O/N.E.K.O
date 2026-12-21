@@ -42,7 +42,7 @@ from nekopower.host.ledger import (
     extract_capability_target,
 )
 from nekopower.host.reports import CHANNEL_TASK_AGENT
-from nekopower.host.runtimes import RUNTIME_BUILTIN
+from nekopower.host.runtimes import RuntimeUnavailable
 from .lifecycle import (
     ActiveSetFence,
     RefCountFence,
@@ -1573,15 +1573,22 @@ class RuntimeEventsMixin:
             # The runtime reports a start it could not make here, not by
             # raising from ``start``.
             if session.refused_runtime:
-                # dsh's word on the session it did not open. The built-in
-                # runtime has the commission by now (``_start``); dsh is
-                # left alone for a while, and why is on the record.
+                # A runtime's word on the session it did not open. It is left
+                # alone for a while by whatever does not ask for it by name.
                 refused, session.refused_runtime = session.refused_runtime, None
-                self._runtimes.refused(message)
+                self._runtimes.refused(refused, message)
+                awaited, session.start_refusal = session.start_refusal, None
+                if awaited is not None:
+                    # Asked for by name: the start decides, and waits for this.
+                    if not awaited.done():
+                        awaited.set_result(message)
+                    return
+                # The one that took its place has the commission by now
+                # (``_start``), and why is on the record.
                 await self._ledger.append_event(
                     commission_id,
                     "runtime_fallback",
-                    {"wanted": refused, "runtime": RUNTIME_BUILTIN, "reason": message},
+                    {"wanted": refused, "runtime": session.runtime_name, "reason": message},
                 )
                 return
             await self._fail(
@@ -1706,9 +1713,13 @@ class RuntimeEventsMixin:
 
     async def _fail(
         self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False,
-        start_noted: bool | None = None, stops_seen: int | None = None,
+        start_noted: bool | None = None, stops_seen: int | None = None, stuck_on: RuntimeUnavailable | None = None,
     ) -> None:
         """End a commission as failed for a reason of the host's own.
+
+        As stuck, not failed, with ``stuck_on``: the runtime it was asked to
+        run in by name cannot take it. Nothing was tried in its place, and it
+        is for the user to say what is (``give_to_builtin``).
 
         ``reason`` is what goes on record, in English. ``said`` says what
         it was: ``quota`` (the task agent's model ran out of quota before a
@@ -1767,7 +1778,7 @@ class RuntimeEventsMixin:
                 except Exception:  # noqa: BLE001 - only what is said of it: the failure is written all the same
                     # Not known whether the note waits again: nothing is said of another try.
                     logger.warning("reading whether a commission filed for a note took it failed", exc_info=True)
-        if said in ("start", "run") and detail and not free:
+        if said in ("start", "run") and detail and not free and stuck_on is None:
             said = model_failure_kind(detail) or said
         told, shown, ui_notice = reason, None, None
         if commission is not None and commission.parent_id is None:
@@ -1802,9 +1813,14 @@ class RuntimeEventsMixin:
                         }
                     )
                 ui_notice = {"parts": parts}
+        if stuck_on is not None:
+            # Before its status: whoever reads that it is stuck finds on what.
+            await self._ledger.append_event(
+                commission_id, "runtime_unavailable", {"wanted": stuck_on.runtime, "reason": stuck_on.reason}
+            )
         await self._end(
             commission_id,
-            "failed",
+            "failed" if stuck_on is None else "blocked",
             reason=reason,
             text=told,
             shown=shown,

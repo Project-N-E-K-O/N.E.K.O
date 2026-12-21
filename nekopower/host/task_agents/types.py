@@ -33,8 +33,7 @@ from nekopower.host import call_audit
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
 from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
-from nekopower.host.runtimes import RUNTIME_BUILTIN
-from nekopower.runtime_drivers import legacy_transcript_reason, recorded_capabilities
+from nekopower.runtime_drivers import BUILTIN_CAPABILITIES, legacy_transcript_reason, recorded_capabilities
 
 if TYPE_CHECKING:
     from nekopower.host.task_agents.manager import TaskAgentManager
@@ -391,9 +390,13 @@ class _Session:
     # moment it is started there.
     runtime: Any = None
     runtime_name: str | None = None
-    # dsh, though it was made ready, opened no session for it and the
-    # built-in runtime took it: the event in which dsh says why is on its way.
+    # A runtime, though it was made ready, opened no session for it: the event
+    # in which it says why is on its way. (The built-in one took it, or the
+    # start waits to be told: see ``start_refusal``.)
     refused_runtime: str | None = None
+    # What that runtime says of it, for a start that waits to be told: one that
+    # was to run there and nowhere else (``_said_of_refused_start``).
+    start_refusal: "asyncio.Future[str] | None" = None
     # Model requests already counted against the quota before they were
     # sent; that many usage reports are not counted again.
     prepaid_requests: int = 0
@@ -996,13 +999,8 @@ def _shows_run_at_work(event: dict[str, Any]) -> bool:
 
 def _in_builtin(session_dir: Any) -> bool:
     """Whether the built-in runtime keeps a plain or archived transcript in a session directory. Blocking."""
-    for name in TRANSCRIPT_NAMES:
-        try:
-            if (session_dir / name).stat().st_size > 0:
-                return True
-        except OSError:
-            continue
-    return False
+    kept = BUILTIN_CAPABILITIES.has_transcript
+    return kept is not None and kept(session_dir)
 
 
 def _in_dsh(session_dir: Any) -> bool:
@@ -1028,12 +1026,10 @@ def _begun_in(session: Any, session_dir: Any) -> str | None:
     nothing of it, and neither does one whose record was removed since,
     being old: such a session is free to be opened in the other.
     """
-    profile = recorded_capabilities(session.runtime)
-    if profile.owns_transcript and profile.has_transcript is not None:
-        return session.runtime if profile.has_transcript(session_dir) else None
-    if session.runtime == RUNTIME_BUILTIN:
-        return RUNTIME_BUILTIN if _in_builtin(session_dir) else None
-    return None
+    has_transcript = recorded_capabilities(session.runtime).has_transcript
+    if not session.runtime or has_transcript is None:
+        return None
+    return session.runtime if has_transcript(session_dir) else None
 
 
 def _has_files(session_dir: Any) -> bool:

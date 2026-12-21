@@ -1,0 +1,214 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""A third runtime takes part in everything by being registered: nothing of the host names it or is changed for it.
+
+``Third`` is a driver written here. It is added to the drivers the host is
+built with, and is then chosen, followed, backed off, asked for by name,
+removed and installed like the two that are shipped.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
+from nekopower.runtime_drivers import RuntimeCapabilities
+from tests.unit.nekopower.fakes import ScriptedLLM
+from tests.unit.nekopower.host_fakes import scripted_runtime, wait_status, wait_until
+from tests.unit.nekopower.test_host_dsh_wiring import (
+    Installation,
+    _dispatch,
+    _fallbacks,
+    _host,
+    _report,
+    _waiting_llm,
+    _working,
+)
+
+
+class Third:
+    """The driver of a runtime the host has never heard of; it runs the scripted sessions the others run."""
+
+    name = "third"
+    capabilities = RuntimeCapabilities(redirect=False, ephemeral_ask=False, steer_mid_turn=False, images=False)
+
+    def __init__(self, pick: Any) -> None:
+        self._factory = scripted_runtime(pick)
+        self.is_installed = True
+        self.failure: Exception | None = None
+        self.prepared = 0
+
+    def create(self, on_event: Any, host: Any) -> Any:
+        return self._factory(on_event, host)
+
+    def installed(self) -> bool:
+        return self.is_installed
+
+    def unsupported_reason(self, model: Any) -> str | None:
+        return None
+
+    def retry_seconds(self) -> float:
+        return 60.0
+
+    def is_unavailable(self, error: Exception) -> bool:
+        return isinstance(error, ConnectionError)
+
+    def supports_device_schemas(self, runtime: Any, model: Any) -> bool:
+        return False
+
+    def opened(self, runtime: Any, session_id: str) -> bool:
+        return session_id in runtime.core.session_ids
+
+    def resumed(self, runtime: Any, session_id: str) -> bool:
+        return True
+
+    async def prepare(self, runtime: Any, model: Any) -> None:
+        self.prepared += 1
+        if self.failure is not None:
+            raise self.failure
+
+    def forget_session(self, session_dir: Path) -> bool:
+        return False
+
+    async def status(self) -> dict[str, Any]:
+        return {"version": "1"}
+
+    async def install(self, stop: Any, on_progress: Any = None) -> None:
+        async def work() -> None:
+            self.is_installed = True
+
+        assert await stop(work)
+
+    async def uninstall(self, stop: Any, *, purge: bool = False) -> None:
+        async def work() -> None:
+            self.is_installed = False
+
+        if not await stop(work):
+            raise ConnectionError("a session is in it")
+
+
+@pytest.fixture
+async def with_a_third(tmp_path, monkeypatch) -> Any:
+    from nekopower import runtime_drivers
+
+    shipped = runtime_drivers.shipped_drivers
+    hosts: list[Any] = []
+
+    def host_with(llm: Any) -> tuple[Any, Third]:
+        pick = llm if callable(llm) else (lambda spec: llm)
+        third = Third(pick)
+        monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), third))
+        return _host(hosts, tmp_path, pick, Installation(), default=RUNTIME_BUILTIN), third
+
+    yield host_with
+    for host in hosts:
+        await host.shutdown()
+
+
+async def _at_rest(host: Any) -> None:
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+
+
+async def test_a_third_runtime_takes_work_by_every_way_there_is(with_a_third):
+    llm = ScriptedLLM([_report("failed", "one"), _report("ready", "two"), _report("ready", "three")])
+    host, _third = with_a_third(llm)
+    listed = (await host.runtimes())["runtimes"]
+    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, "third"]
+    assert listed[2]["installed"] is True and listed[2]["capabilities"]["steer_mid_turn"] is False
+
+    # Asked for by name, and gone on with where it began.
+    made = await host.open_session("Lan", "Shop site", runtime="third")
+    first = await _dispatch(host, "fix the header of the shop site")
+    failed = await wait_status(host, first, "failed")
+    await _at_rest(host)
+    assert (failed.runtime, failed.session_id) == ("third", made["session_id"])
+    assert await host.tell(first, "it is in web/")
+    assert (await wait_status(host, first, "done")).runtime == "third"
+
+    # By default.
+    await host.set_default_runtime("third")
+    assert (await wait_status(host, await _dispatch(host, "back up the notes"), "done")).runtime == "third"
+    assert host.fake.dsh == [] and host.fake.builtin.created == []
+
+
+async def test_a_task_agent_follows_its_starter_into_a_third_runtime_and_out_of_it_by_name(with_a_third):
+    lead, release = _waiting_llm()
+    child = ScriptedLLM([_report("ready", "looked"), _report("ready", "looked again")])
+    host, third = with_a_third(lambda spec: lead if spec.top_level else child)
+    await host.set_default_runtime("third")
+    commission_id = await _working(host)
+    assert (await host.ledger.get(commission_id)).runtime == "third"
+
+    await host.task_agents._cb_subagent_start(commission_id, {"description": "look", "prompt": "Look."})
+    (follows,) = await host.ledger.select(parent_id=commission_id)
+    assert (await wait_status(host, follows.id, "done")).runtime == "third"
+    await host.task_agents._cb_subagent_start(
+        commission_id, {"description": "look", "prompt": "Look.", "runtime": RUNTIME_DSH}
+    )
+    (elsewhere,) = [item for item in await host.ledger.select(parent_id=commission_id) if item.id != follows.id]
+    assert (await wait_status(host, elsewhere.id, "done")).runtime == RUNTIME_DSH
+
+    # What it can do is what is asked of it: not redirected, and answered no question beside its session.
+    assert not await host.redirect(commission_id, "the other way")
+    with pytest.raises(RuntimeError, match="answers no side question"):
+        await host.ask_ephemeral(commission_id, "how far?")
+    # In use, it is not removed.
+    with pytest.raises(ConnectionError) as refused:
+        await host.uninstall_runtime("third")
+    assert host.runtime_refused("third", refused.value) and third.is_installed
+    release.set()
+    await wait_status(host, commission_id, "done")
+
+
+async def test_a_third_runtime_that_fails_is_backed_off_alone_and_leaves_only_what_named_it_stuck(with_a_third):
+    host, third = with_a_third(ScriptedLLM([_report("ready", str(number)) for number in range(5)]))
+    await host.set_default_runtime("third")
+    third.failure = ConnectionError("nobody is logged in")
+
+    # By default: the built-in runtime has it, with the reason, and the next is not made to wait for it.
+    first = await wait_status(host, await _dispatch(host, "sort the photos"), "done")
+    second = await wait_status(host, await _dispatch(host, "back up the notes"), "done")
+    assert (first.runtime, second.runtime, third.prepared) == (RUNTIME_BUILTIN, RUNTIME_BUILTIN, 1)
+    assert await _fallbacks(host, first.id) == [
+        {"wanted": "third", "runtime": RUNTIME_BUILTIN, "reason": "nobody is logged in"}
+    ]
+    assert "a moment ago" in (await _fallbacks(host, second.id))[0]["reason"]
+    view = {item["name"]: item for item in (await host.runtimes())["runtimes"]}
+    assert view["third"]["last_error"] == "nobody is logged in" and view[RUNTIME_DSH]["last_error"] is None
+    # dsh is none the worse for it.
+    await host.set_default_runtime(RUNTIME_DSH)
+    assert (await wait_status(host, await _dispatch(host, "plan the trip"), "done")).runtime == RUNTIME_DSH
+
+    # By name: stuck, and the user gives it to the built-in one.
+    await host.open_session("Lan", "Shop site", runtime="third")
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    stuck = await wait_status(host, commission_id, "blocked")
+    assert "nobody is logged in" in stuck.status_reason and third.prepared == 2
+    await _at_rest(host)
+    assert await host.give_to_builtin(commission_id)
+    assert (await wait_status(host, commission_id, "done")).runtime == RUNTIME_BUILTIN
+    await _at_rest(host)
+
+    # Removed and put back, it starts with a clean slate.
+    await host.uninstall_runtime("third")
+    assert (await host.runtimes())["runtimes"][2]["installed"] is False
+    third.failure = None
+    status = await host.install_runtime("third")
+    assert status["installed"] is True and status["last_error"] is None and status["installation"] == {"version": "1"}
+    await host.set_default_runtime("third")
+    assert (await wait_status(host, await _dispatch(host, "water the plants"), "done")).runtime == "third"

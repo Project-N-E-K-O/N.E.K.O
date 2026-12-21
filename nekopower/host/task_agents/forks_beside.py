@@ -1555,7 +1555,8 @@ class ForksBesideMixin:
                 project=source.project,
                 workdir=source.workdir,
                 session_dir=str(target_dir),
-                runtime=RUNTIME_BUILTIN,
+                # Where the session it was copied from is: only a record the host holds is copied.
+                runtime=source.runtime or RUNTIME_BUILTIN,
                 forked_from=source.id,
                 forked_at=forked_at,
                 status="closed",

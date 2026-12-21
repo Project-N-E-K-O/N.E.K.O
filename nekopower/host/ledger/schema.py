@@ -66,13 +66,14 @@ _ENDED_MARKS = ", ".join("?" for _ in ENDED_STATUSES)
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     # Waiting for the user before it ever started: asked whether another
     # member is to do it beside the busy one it waits for (``TaskAgentManager._beside``).
-    "queued": frozenset({"working", "waiting_user", "failed", "cancelled"}),
+    # Stuck before it ever started: the runtime it was asked to run in cannot take it.
+    "queued": frozenset({"working", "waiting_user", "blocked", "failed", "cancelled"}),
     # Queued again when its idle session was closed while its own task agents
     # worked, and one of their results is to take it up again.
     "working": frozenset({"waiting_user", "queued", "done", "blocked", "failed", "cancelled"}),
     # Queued when its session was closed while it waited and the answer
-    # finds no free place.
-    "waiting_user": frozenset({"working", "queued", "failed", "cancelled"}),
+    # finds no free place. Stuck as a queued one is, where nothing of its session is left.
+    "waiting_user": frozenset({"working", "queued", "blocked", "failed", "cancelled"}),
     # Blocked and failed commissions can be taken up again: the task agent's
     # transcript is on disk. That of a failed one is removed 30 days after
     # the commission last changed (``SpaceKeeper``); taken up after that, it
@@ -210,8 +211,10 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # per-channel consolidation cursors and owner inbox queue for proactive turns.
 # 20: an inbound external message carries its own dispatch state on its
 # ``channel_messages`` row (``nekopower.host.inbound_state``), and a budget
-# reservation names the claim it was made under; earlier rows are given theirs.)
-_SCHEMA_VERSION = 20
+# reservation names the claim it was made under; earlier rows are given theirs.
+# 21: a session may be asked to run in one runtime by name; nobody asked that of
+# one of an earlier ledger.)
+_SCHEMA_VERSION = 21
 # The first version in which an inbound external message carries its own dispatch
 # state: the messages of a ledger of an earlier one are given theirs from
 # ``dispatch_pending`` and the approval records.
@@ -347,7 +350,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     agent_id TEXT,
     forked_event_rowid INTEGER,
     model_set TEXT NOT NULL DEFAULT '',
-    adhoc INTEGER NOT NULL DEFAULT 0
+    adhoc INTEGER NOT NULL DEFAULT 0,
+    wanted_runtime TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -888,6 +892,10 @@ class Session:
     # ``SESSION_SINGLE_LIFETIME_DAYS`` so it releases its project slot sooner.
     # Cleared when explicitly recalled by the user.
     adhoc: int = 0
+    # The runtime this session was asked to run in by name, by whoever made it;
+    # "" where nobody named one. Not ``runtime``, which is where it was opened
+    # last: once something was said there it stays there, whatever this says.
+    wanted_runtime: str = ""
 
     @property
     def tokens(self) -> int:
@@ -1009,6 +1017,7 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("forked_event_rowid", "INTEGER"),
     ("model_set", "TEXT NOT NULL DEFAULT ''"),
     ("adhoc", "INTEGER NOT NULL DEFAULT 0"),
+    ("wanted_runtime", "TEXT NOT NULL DEFAULT ''"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")

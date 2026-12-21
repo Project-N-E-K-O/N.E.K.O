@@ -1332,6 +1332,32 @@ class EventsMixin:
 
         return await self.run(work)
 
+    async def stuck_on_runtime(self, commission_id: str) -> dict[str, Any] | None:
+        """Return what a commission is stuck on where the runtime it was asked to run in could not take it, or None.
+
+        ``{"wanted", "reason"}``, the runtime and why, of the last time it
+        was to start: None once it was at work after that, and while it is
+        under way.
+        """
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            if row is None or row["status"] not in ("blocked", "failed"):
+                return None
+            for event in conn.execute(
+                "SELECT type, payload FROM events WHERE commission_id = ? AND type IN ('runtime_unavailable', 'status') "
+                "ORDER BY seq DESC",
+                (commission_id,),
+            ):
+                payload = _load(event["payload"])
+                if event["type"] == "runtime_unavailable":
+                    return {"wanted": str(payload.get("wanted") or ""), "reason": str(payload.get("reason") or "")}
+                if payload.get("to") == "working":
+                    return None
+            return None
+
+        return await self.run(work)
+
     async def has_event(self, commission_id: str, kind: str) -> bool:
         """Return whether a commission has an event of a kind."""
         return await self.first_event_at(commission_id, kind) is not None
@@ -1616,7 +1642,8 @@ class EventsMixin:
                         continue
                     dest = sp.get("to") or sp.get("status")
                     src = sp.get("from")
-                    if dest == "waiting_user" and src == "queued":
+                    if dest in ("waiting_user", "blocked") and src == "queued":
+                        # Nothing ran: it is asked about, or the runtime it was to run in did not take it.
                         continue
                     if dest not in ("working", "waiting_user", "done", "blocked") and not (
                         dest in ("failed", "stopped") and src == "working"

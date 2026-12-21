@@ -25,24 +25,25 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, Runtimes
+from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, RuntimeUnavailable, Runtimes
 from nekopower.runtime_drivers import (
     BUILTIN_CAPABILITIES,
+    UNKNOWN_CAPABILITIES,
     RuntimeCapabilities,
-    installation_driver,
+    dsh_driver,
     recorded_capabilities,
+    shipped_drivers,
 )
 
 
-def _driver():
+def _driver(name="standin"):
     """Minimal optional provider. No installation, model endpoint or tool process."""
     instance = SimpleNamespace(shutdown=AsyncMock())
     driver = SimpleNamespace(
-        name="standin",
+        name=name,
         capabilities=RuntimeCapabilities(counts_requests=False, owns_transcript=True),
         create=Mock(return_value=instance),
         installed=Mock(return_value=True),
-        wanted=Mock(return_value=True),
         unsupported_reason=Mock(return_value=None),
         prepare=AsyncMock(),
         is_unavailable=lambda exc: isinstance(exc, ValueError),
@@ -55,34 +56,47 @@ def _driver():
     return driver, instance
 
 
-def _registry(driver):
-    return Runtimes(on_event=Mock(), callbacks=lambda: "callback", builtin_factory=Mock(), driver=driver)
+class Registry(Runtimes):
+    """The registry, with where a session goes and the making ready of it asked for in one call, as a start does."""
+
+    async def go(self, model, *, begun_in=None, asked=None, parent_runtime=None):
+        where = await self.destination(begun_in=begun_in, asked=asked, parent_runtime=parent_runtime)
+        return await self.choose(model, where)
 
 
-async def test_optional_provider_can_be_substituted_without_constructing_dsh(monkeypatch):
+def _registry(*drivers, default=None):
+    """Runtimes with these beside the built-in one; new work goes to the first of them unless ``default`` says otherwise."""
+    return Registry(
+        on_event=Mock(), callbacks=lambda: "callback", builtin_factory=Mock(), drivers=drivers,
+        default=default or (lambda: drivers[0].name),
+    )
+
+
+async def test_optional_provider_can_be_registered_without_constructing_dsh(monkeypatch):
     from nekopower.host import runtimes as module
 
-    monkeypatch.setattr(module, "installation_driver", lambda *_: pytest.fail("dsh was constructed"))
+    monkeypatch.setattr(module, "dsh_driver", lambda *_: pytest.fail("dsh was constructed"))
     driver, runtime = _driver()
-    registry = _registry(driver)
+    default = Mock(return_value=driver.name)
+    registry = _registry(driver, default=default)
     assert not registry.started and registry.capabilities(driver.name) is driver.capabilities
     assert registry.capabilities(RUNTIME_BUILTIN) is BUILTIN_CAPABILITIES
     assert registry.driver_for(RUNTIME_BUILTIN) is None
     assert registry.driver_for(driver.name) is driver
     driver.create.assert_not_called()
     driver.installed.assert_not_called()
-    driver.wanted.assert_not_called()
+    default.assert_not_called()
 
-    assert await registry.choose("model") == ("standin", runtime, None)
+    assert await registry.go("model") == ("standin", runtime, None)
     assert driver.create.call_args.args[1] == "callback"
     driver.prepare.assert_awaited_once_with(runtime, "model")
-    driver.wanted.return_value = False
-    assert (await registry.choose("model"))[0] == RUNTIME_BUILTIN
-    assert (await registry.choose("model", parent_runtime=driver.name))[1] is runtime
-    assert (await registry.choose("model", begun_in=driver.name, parent_runtime=RUNTIME_BUILTIN))[1] is runtime
+    default.return_value = RUNTIME_BUILTIN
+    assert (await registry.go("model"))[0] == RUNTIME_BUILTIN
+    assert (await registry.go("model", parent_runtime=driver.name))[1] is runtime
+    assert (await registry.go("model", begun_in=driver.name, parent_runtime=RUNTIME_BUILTIN))[1] is runtime
     driver.create.assert_called_once()
-    assert not await registry.retire(lambda: True)
-    assert await registry.retire(lambda: False)
+    assert not await registry.retire(driver.name, lambda: True)
+    assert await registry.retire(driver.name, lambda: False)
     runtime.shutdown.assert_awaited_once_with()
     assert registry.get(driver.name) is None and registry.get(RUNTIME_BUILTIN) is not None
 
@@ -91,27 +105,27 @@ async def test_failed_prepare_is_backed_off_only_for_new_sessions():
     driver, runtime = _driver()
     registry = _registry(driver)
     driver.unsupported_reason.return_value = "unsupported"
-    assert (await registry.choose("bad_model"))[2] == "unsupported"
+    assert (await registry.go("bad_model"))[2] == "unsupported"
     driver.create.assert_not_called()
-    assert registry.last_error is None
+    assert registry.last_error_of("standin") is None
 
     driver.unsupported_reason.return_value = None
     driver.prepare.side_effect = ValueError("unavailable")
-    assert (await registry.choose("model"))[2] == "unavailable"
+    assert (await registry.go("model"))[2] == "unavailable"
     driver.prepare.side_effect = None
-    assert (await registry.choose("model"))[0] == RUNTIME_BUILTIN
+    assert (await registry.go("model"))[0] == RUNTIME_BUILTIN
     driver.prepare.assert_awaited_once()
-    assert (await registry.choose("model", begun_in=driver.name))[1] is runtime
-    assert registry.last_error is None
+    assert (await registry.go("model", begun_in=driver.name))[1] is runtime
+    assert registry.last_error_of("standin") is None
     driver.prepare.side_effect = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
-        await registry.choose("model")
-    assert registry.last_error is None
+        await registry.go("model")
+    assert registry.last_error_of("standin") is None
 
 
 @pytest.mark.parametrize(
     ("hook", "owner", "calls"),
-    [("wanted", None, 1), ("unsupported_reason", None, 1), ("installed", None, 1),
+    [("unsupported_reason", None, 1), ("installed", None, 1), ("installed", None, 2),
      ("installed", "standin", 1), ("installed", "standin", 2)],
 )
 @pytest.mark.parametrize("cancelled", [False, True])
@@ -124,20 +138,20 @@ async def test_selection_probes_fail_over_but_never_swallow_cancellation(hook, o
 
     if cancelled:
         with pytest.raises(asyncio.CancelledError):
-            await registry.choose("model", begun_in=owner)
-        assert not registry.started and registry.last_error is None
+            await registry.go("model", begun_in=owner)
+        assert not registry.started and registry.last_error_of("standin") is None
     else:
-        name, fallback, reason = await registry.choose("model", begun_in=owner)
+        name, fallback, reason = await registry.go("model", begun_in=owner)
         assert name == RUNTIME_BUILTIN and fallback is registry.builtin()
-        assert reason == registry.last_error and "PermissionError" in reason
+        assert reason == registry.last_error_of("standin") and "PermissionError" in reason
         # A fresh commission must not immediately repeat the broken probe.
-        assert "a moment ago" in (await registry.choose("model"))[2]
+        assert "a moment ago" in (await registry.go("model"))[2]
     assert probe.call_count == calls
     driver.create.assert_not_called()
 
     probe.side_effect = None
-    assert (await registry.choose("model", begun_in=driver.name))[1] is runtime
-    assert registry.last_error is None
+    assert (await registry.go("model", begun_in=driver.name))[1] is runtime
+    assert registry.last_error_of("standin") is None
 
 
 async def test_registered_transcript_receipt_controls_resume_and_fork(tmp_path):
@@ -148,14 +162,12 @@ async def test_registered_transcript_receipt_controls_resume_and_fork(tmp_path):
     driver.capabilities = RuntimeCapabilities(
         owns_transcript=True, has_transcript=lambda folder: (folder / "standin.session").is_file(),
     )
-    driver.wanted.return_value = False
-    registry = _registry(driver)
+    registry = _registry(driver, default=lambda: pytest.fail("the default was asked for a session that has an owner"))
     saved = SimpleNamespace(runtime=driver.name)
     assert registry.session_owner(saved, tmp_path, _begun_in) is None
     (tmp_path / "standin.session").write_text("ready", encoding="utf-8")
     owner = registry.session_owner(saved, tmp_path, _begun_in)
-    assert owner == driver.name and (await registry.choose("model", begun_in=owner))[1] is runtime
-    driver.wanted.assert_not_called()
+    assert owner == driver.name and (await registry.go("model", begun_in=owner))[1] is runtime
     manager = SimpleNamespace(_runtimes=registry, _ledger=SimpleNamespace(get_session=AsyncMock(return_value=saved)))
     with pytest.raises(ForkRefused, match="standin"):
         await ForksBesideMixin._fork(manager, "s", name=None, upto=None)
@@ -172,8 +184,7 @@ async def test_relocated_session_uses_its_owners_receipt_even_with_a_stale_other
     driver.capabilities = RuntimeCapabilities(
         owns_transcript=True, has_transcript=lambda folder: (folder / "standin.session").is_file(),
     )
-    driver.wanted.return_value = False
-    registry = _registry(driver)
+    registry = _registry(driver, default=lambda: pytest.fail("the default was asked for a session that has an owner"))
     manager = DelegationMixin()
     manager._runtimes = registry
     recorded, current = tmp_path / "old", tmp_path / "current"
@@ -192,8 +203,7 @@ async def test_relocated_session_uses_its_owners_receipt_even_with_a_stale_other
     assert directory == current
     assert registry.session_owner(saved, directory, _begun_in) == owner
     if owner == driver.name:
-        assert (await registry.choose("model", begun_in=owner))[1] is runtime
-        driver.wanted.assert_not_called()
+        assert (await registry.go("model", begun_in=owner))[1] is runtime
 
     (recorded / receipt).write_text("also ready", encoding="utf-8")
     assert manager._session_dir_of(saved) == recorded
@@ -251,7 +261,8 @@ async def test_transcript_receipt_controls_console_and_task_feedback(monkeypatch
     driver.bind_plugin_restart = Mock()
     driver.forget_session = Mock()
     driver.close_plugins = AsyncMock()
-    monkeypatch.setattr(runtime_drivers, "installation_driver", Mock(return_value=driver))
+    shipped = runtime_drivers.shipped_drivers
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **kwargs: (*shipped(*args, **kwargs), driver))
     host = make_host(tmp_path, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False)
     try:
         manager = host.task_agents
@@ -326,38 +337,187 @@ def test_transcript_and_preset_policy_are_independent_of_runtime_names():
     assert shipped.preset_in_message and shipped.transcript_reason == "dsh"
 
 
-def test_task_and_console_transcript_readers_do_not_branch_on_driver_names():
-    root = Path(__file__).resolve().parents[3] / "nekopower" / "host"
-    violations = []
-    for path in (root / "service.py", *(root / "task_agents").glob("*.py")):
-        tree = ast.parse(path.read_bytes())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and node.id == "DSH_SESSION_NAME" and path.name == "service.py":
-                violations.append((path.name, node.lineno))
-            if isinstance(node, ast.Compare):
-                operands = [node.left, *node.comparators]
-            elif isinstance(node, ast.Subscript):
-                operands = [node.slice]
-            else:
-                continue
-            if any(
-                (isinstance(value, ast.Constant) and value.value == RUNTIME_DSH)
-                or (isinstance(value, ast.Name) and value.id == "RUNTIME_DSH")
-                for value in operands
+# Where a file of ``nekopower/host/task_agents`` may name a runtime, by the function it does so in, and why.
+# None of these chooses what a session can do by its name. Entries are only ever taken away: a new one is a
+# branch on a name, which a third runtime would fall through. Say it with a capability instead
+# (``RuntimeCapabilities``).
+_MAY_NAME_A_RUNTIME = {
+    ("manager.py", "_builtin_runtime"): "the built-in runtime itself, where one is spoken to about no session yet",
+    ("manager.py", "runtime_refusal"): "the built-in runtime is always there: nothing about it has to be looked up",
+    ("manager.py", "dsh_error"): "the console's page about dsh",
+    ("manager.py", "dsh_runtime"): "the console's page about dsh",
+    ("manager.py", "stop_dsh"): "the console's page about dsh",
+    ("forks_beside.py", "_put_fork_on_record"): "a source with no runtime on record is the built-in one's",
+    ("scheduling.py", "_start"): "a session no one asked another runtime for, whose preset that one cannot hold to",
+    ("steering.py", "give_to_builtin"): "what the user presses is that runtime",
+}
+_RUNTIME_NAMES = {RUNTIME_BUILTIN, RUNTIME_DSH}
+_RUNTIME_CONSTANTS = {"RUNTIME_BUILTIN", "RUNTIME_DSH"}
+
+
+def _names_of_runtimes(source):
+    """Yield ``(function, line, compared)`` for every place a runtime is named: by a constant, or by a word it is compared with.
+
+    ``compared``: it is an operand of a comparison, a case of a match or the key something is looked up by, which is a
+    branch on the name wherever it stands. A plain word elsewhere ("builtin" is also where a template comes from) is not
+    told for a runtime's.
+    """
+    def visit(node, function):
+        for child in ast.iter_child_nodes(node):
+            inside = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else function
+            compared = []
+            if isinstance(child, ast.Compare):
+                compared = [child.left, *child.comparators]
+            elif isinstance(child, ast.Subscript):
+                compared = [child.slice]
+            elif isinstance(child, ast.MatchValue):
+                compared = [child.value]
+            for value in compared:
+                for part in value.elts if isinstance(value, (ast.Tuple, ast.List, ast.Set)) else [value]:
+                    if isinstance(part, ast.Constant) and part.value in _RUNTIME_NAMES:
+                        yield inside, child.lineno, True
+                    elif getattr(part, "id", getattr(part, "attr", None)) in _RUNTIME_CONSTANTS:
+                        yield inside, child.lineno, True
+            if isinstance(child, (ast.Name, ast.Attribute)) and getattr(child, "id", getattr(child, "attr", None)) in (
+                _RUNTIME_CONSTANTS
             ):
-                violations.append((path.name, node.lineno))
-    assert not violations
+                yield inside, child.lineno, False
+            yield from visit(child, inside)
+
+    yield from visit(ast.parse(source), "")
 
 
-async def test_a_replacement_driver_never_inherits_a_previous_providers_sessions():
+def test_the_host_goes_by_what_a_runtime_can_do_and_not_by_its_name():
+    host = Path(__file__).resolve().parents[3] / "nekopower" / "host"
+    seen, violations = set(), []
+    for path in sorted((host / "task_agents").glob("*.py")):
+        for function, line, compared in _names_of_runtimes(path.read_bytes()):
+            seen.add((path.name, function))
+            allowed = (path.name, function) in _MAY_NAME_A_RUNTIME
+            if not allowed or (compared and (path.name, function) != ("manager.py", "runtime_refusal")):
+                violations.append((path.name, line, function))
+    assert not violations, "branch on a capability instead of a runtime's name"
+    # What no longer names one is no longer excused.
+    assert seen == set(_MAY_NAME_A_RUNTIME)
+    # The service looks dsh up by its name once, for the console's page about it.
+    service = [function for function, _line, compared in _names_of_runtimes((host / "service.py").read_bytes()) if compared]
+    assert service == ["__init__"]
+    assert "DSH_SESSION_NAME" not in (host / "service.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("branch", [
+    "session.runtime_name == RUNTIME_BUILTIN",
+    "RUNTIME_DSH != session.runtime_name",
+    "session.runtime_name in (RUNTIME_BUILTIN, 'other')",
+    "session.runtime == 'dsh'",
+    "runtimes.RUNTIME_BUILTIN is name",
+    "{'dsh': 1}[name] if name else table['dsh']",
+])
+def test_the_guard_sees_a_branch_on_a_name_however_it_is_written(branch):
+    source = f"def decides(session, name, table):\n    return {branch}\n"
+    assert [(function, compared) for function, _line, compared in _names_of_runtimes(source) if compared] == [("decides", True)]
+
+
+def test_every_capability_is_filled_in_for_both_shipped_runtimes_and_none_for_an_unknown_one():
+    dsh = recorded_capabilities(RUNTIME_DSH)
+    assert recorded_capabilities(None) is recorded_capabilities("") is recorded_capabilities(RUNTIME_BUILTIN) is BUILTIN_CAPABILITIES
+    assert BUILTIN_CAPABILITIES.to_json() == RuntimeCapabilities().to_json()
+    assert dsh.to_json() == {
+        "owns_transcript": True, "counts_requests": False, "per_session_model": False, "compaction_is_activity": True,
+        "transcript_reason": "dsh", "preset_in_message": True, "native_tools": True, "redirect": False,
+        "ephemeral_ask": False, "steer_mid_turn": False, "host_compacts": False, "images": False, "resume": True,
+        "usage": "full", "asks_before": "every_tool", "model_route": "forwarded",
+    }
+    unknown = recorded_capabilities("codex")
+    assert unknown is UNKNOWN_CAPABILITIES and unknown.owns_transcript and unknown.native_actions is None
+    can = ("counts_requests", "per_session_model", "redirect", "ephemeral_ask", "steer_mid_turn", "host_compacts", "images", "resume")
+    assert not any(getattr(unknown, name) for name in can)
+    # A session that is open in none can be asked nothing, whatever its runtime could do.
+    registry = _registry(_driver()[0])
+    assert registry.live_capabilities(None) is UNKNOWN_CAPABILITIES
+    assert registry.live_capabilities(RUNTIME_BUILTIN).redirect
+
+
+async def test_two_optional_runtimes_do_not_hold_each_other_up():
+    first, first_runtime = _driver("first")
+    second, second_runtime = _driver("second")
+    registry = _registry(first, second)
+    assert [driver.name for driver in registry.optional_drivers()] == ["first", "second"]
+    assert registry.names() == (RUNTIME_BUILTIN, "first", "second")
+
+    # One fails: it is left alone for a while, and the other is not.
+    first.prepare.side_effect = ValueError("broken")
+    assert (await registry.go("model"))[2] == "broken"
+    assert "a moment ago" in (await registry.go("model"))[2]
+    assert (await registry.go("model", parent_runtime="second"))[1] is second_runtime
+    assert registry.last_error_of("first") == "broken" and registry.last_error_of("second") is None
+
+    # One takes its time to come up: the other is chosen, and ended, meanwhile.
+    first.prepare.side_effect = None
+    gate, waiting = asyncio.Event(), asyncio.Event()
+
+    async def slow(runtime, model):
+        waiting.set()
+        await gate.wait()
+
+    first.prepare.side_effect = slow
+    choosing = asyncio.ensure_future(registry.go("model", begun_in="first"))
+    await asyncio.wait_for(waiting.wait(), 1)
+    assert (await asyncio.wait_for(registry.go("model", begun_in="second"), 1))[1] is second_runtime
+    assert await asyncio.wait_for(registry.retire("second", lambda: False), 1)
+    second_runtime.shutdown.assert_awaited_once()
+    assert not choosing.done()
+    # Its own end waits until the commission has it.
+    ending = asyncio.ensure_future(registry.retire("first", lambda: choosing.done()))
+    await asyncio.sleep(0.02)
+    assert not ending.done()
+    gate.set()
+    assert (await choosing)[1] is first_runtime
+    assert await ending is False
+    first_runtime.shutdown.assert_not_awaited()
+
+
+@pytest.mark.parametrize("name", ["", RUNTIME_BUILTIN, "first"])
+def test_a_runtime_is_registered_once_under_a_name_of_its_own(name):
+    with pytest.raises(ValueError):
+        _registry(_driver("first")[0], _driver(name)[0])
+
+
+async def test_dsh_answers_what_it_cannot_do_with_an_error_and_takes_every_argument(tmp_path):
+    import inspect
+
+    from nekopower.dsh.driver import DshRuntime
+    from nekopower.runtime.core import AgentRuntime
+
+    events = []
+    runtime = DshRuntime(events.append, None, launch=lambda: pytest.fail("dsh was started"))
+    for name, method in inspect.getmembers(AgentRuntime, inspect.isfunction):
+        if name.startswith("_"):
+            continue
+        asked = inspect.signature(method).parameters
+        taken = inspect.signature(getattr(DshRuntime, name)).parameters
+        assert [(item.name, item.kind) for item in asked.values()] == [(item.name, item.kind) for item in taken.values()], name
+    await runtime.redirect("s", "the other way", serial=7)
+    await runtime.ask_ephemeral("s", "ask-1", "how far?")
+    await runtime.cancel_ephemeral("s", "ask-1")
+    await runtime.fork("s", session_dir="d", source_session_id="o", source_dir="e", pending_tool_call_id="t")
+    await runtime.compact("s", sidecar=True, expires_at=1.0)
+    assert [(event["type"], event["command"]) for event in events] == [
+        ("error", name) for name in ("redirect", "ask_ephemeral", "cancel_ephemeral", "fork", "compact")
+    ]
+    # Whoever waits for either is woken by it.
+    assert events[0]["serial"] == 7 and events[1]["ask_id"] == "ask-1"
+    await runtime.shutdown()
+
+
+async def test_another_driver_never_inherits_a_previous_providers_sessions():
     driver, _ = _driver()
-    registry = _registry(driver)
+    registry = _registry(driver, default=lambda: pytest.fail("the default was asked for a session that has an owner"))
     for owner in (RUNTIME_DSH, "retired"):
-        name, runtime, reason = await registry.choose("model", begun_in=owner, parent_runtime=driver.name)
+        name, runtime, reason = await registry.go("model", begun_in=owner, parent_runtime=driver.name)
         assert (name, runtime, reason) == (RUNTIME_BUILTIN, registry.builtin(), f"{owner} is no longer installed")
-        assert await registry.choose("model", parent_runtime=owner) == (RUNTIME_BUILTIN, runtime, None)
-    assert registry.last_error is None
-    driver.wanted.assert_not_called()
+        assert await registry.go("model", parent_runtime=owner) == (RUNTIME_BUILTIN, runtime, None)
+    assert registry.last_error_of("standin") is None
     driver.installed.assert_not_called()
     driver.create.assert_not_called()
 
@@ -381,7 +541,7 @@ def test_provider_resolves_model_tool_and_plugin_policy_at_call_time(monkeypatch
     from nekopower.host import reports
 
     installed = SimpleNamespace(plugin_manager=SimpleNamespace(approve=Mock()))
-    driver = installation_driver(installed)
+    driver = dsh_driver(installed)
     actions = recorded_capabilities(RUNTIME_DSH).native_actions
     assert actions is not None and (actions.audit_kind, actions.grant_scope) == ("dsh_native", "dsh-stock")
     monkeypatch.setattr(nekopower_settings, "DSH_RETRY_SECONDS", 7.5)
@@ -461,11 +621,10 @@ def test_recorded_provider_policy_is_lightweight_and_does_not_inspect_an_install
         guard.setattr(builtins, "__import__", inspect_import)
         assert recorded_capabilities(RUNTIME_DSH).owns_transcript
         assert not recorded_capabilities(RUNTIME_BUILTIN).owns_transcript
-        installation = SimpleNamespace(installed=Mock(), wanted=Mock())
-        driver = installation_driver(installation)
+        installation = SimpleNamespace(installed=Mock())
+        (driver,) = shipped_drivers(installation)
         assert _registry(driver).driver_for(RUNTIME_DSH) is driver
         installation.installed.assert_not_called()
-        installation.wanted.assert_not_called()
 
 
 async def test_provider_holds_install_changes_under_retirement_and_never_starts_a_runtime():
@@ -475,10 +634,10 @@ async def test_provider_holds_install_changes_under_retirement_and_never_starts_
     installation = SimpleNamespace(
         installed=Mock(return_value=False), install=AsyncMock(), uninstall=AsyncMock(),
         plugin_manager=plugins, status=Mock(return_value={"installed": False}),
-        set_preference=Mock(), forget_session=Mock(return_value=True),
+        forget_session=Mock(return_value=True),
     )
     factory = Mock()
-    provider = installation_driver(installation, factory)
+    provider = dsh_driver(installation, factory)
     events = []
 
     async def retire(work=None, *, clear=None):
@@ -506,8 +665,6 @@ async def test_provider_holds_install_changes_under_retirement_and_never_starts_
     await provider.install(retire, "ignored")
     await provider.uninstall(retire, purge=True)
     assert events == ["lock", ("install", "callback"), "release", "lock", ("uninstall", True), "release"]
-    await provider.set_preference("auto")
-    installation.set_preference.assert_called_once_with("auto")
     assert await provider.plugins(SimpleNamespace(running_plugins=["local"])) == {"plugins": []}
     plugins.look.assert_awaited_once()
     plugins.overview.assert_called_with(["local"])
@@ -528,14 +685,16 @@ async def test_service_uses_one_provider_for_the_console_and_commissions(monkeyp
     driver.status = AsyncMock(return_value={"installed": True})
     driver.plugins = AsyncMock(return_value={"plugins": []})
     driver.close_plugins = AsyncMock()
-    register = Mock(return_value=driver)
-    monkeypatch.setattr(runtime_drivers, "installation_driver", register)
+    register = Mock(return_value=(driver,))
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", register)
     host = make_host(tmp_path, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False)
     try:
         register.assert_called_once()
         assert host.dsh is driver.installation
-        assert host.task_agents._runtimes.installed_driver is driver
-        assert await host.dsh_status() == {"installed": True, "sessions": 0, "fallback_reason": None}
+        assert host.task_agents._runtimes.driver_for(RUNTIME_DSH) is driver
+        assert await host.dsh_status() == {
+            "installed": True, "sessions": 0, "fallback_reason": None, "preference": RUNTIME_BUILTIN, "in_use": False,
+        }
         assert await host.dsh_plugins() == {"plugins": []}
         driver.bind_plugin_restart.assert_called_once()
         driver.plugins.assert_awaited_once_with(None)
@@ -550,15 +709,15 @@ async def test_retirement_uses_the_registered_owner_and_cannot_replace_a_busy_ru
 
     driver, instance = _driver()
     registry = _registry(driver)
-    await registry.choose("model")
+    await registry.go("model")
     owner = SimpleNamespace(_runtimes=registry, sessions_in=Mock(return_value=["busy"]))
     work = AsyncMock()
-    assert not await TaskAgentManager.stop_dsh(owner, work)
+    assert not await TaskAgentManager.stop_runtime(owner, driver.name, work)
     owner.sessions_in.assert_called_once_with(driver.name)
     work.assert_not_awaited()
     instance.shutdown.assert_not_awaited()
     owner.sessions_in.return_value = []
-    assert await TaskAgentManager.stop_dsh(owner, work)
+    assert await TaskAgentManager.stop_runtime(owner, driver.name, work)
     instance.shutdown.assert_awaited_once()
     work.assert_awaited_once()
 

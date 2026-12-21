@@ -854,7 +854,7 @@ async def test_stopping_while_the_session_comes_up_gives_it_no_work(hosts, tmp_p
     may_start.set()
     await wait_until(lambda: not host.task_agents._starting, what="the start being over")
     await wait_until(lambda: host.task_agents.running == [], what="the place being freed")
-    await wait_until(lambda: not host.task_agents._runtime.inner.core._sessions, what="the session being closed")
+    await wait_until(lambda: not host.task_agents._builtin_runtime.inner.core._sessions, what="the session being closed")
     await host.task_agents.settle()
 
     assert llm.requests == []
@@ -966,7 +966,7 @@ async def _waiting_and_closed(host: Any, text: str) -> str:
     receipt = await _dispatch(host, text)
     await wait_status(host, receipt.commission_id, "waiting_user")
     await wait_until(lambda: _ended(host, receipt.commission_id), what="the asking run ending")
-    await host.task_agents._runtime.close(receipt.commission_id)
+    await host.task_agents._builtin_runtime.close(receipt.commission_id)
     await host.task_agents.settle()
     assert receipt.commission_id not in host.task_agents.running
     assert (await host.ledger.get(receipt.commission_id)).status == "waiting_user"
@@ -976,7 +976,7 @@ async def _waiting_and_closed(host: Any, text: str) -> str:
 async def _waiting_and_closed_after_dispatch(host: Any, commission_id: str) -> str:
     """Close the idle session of a commission already waiting, as an idle runtime does."""
     await wait_until(lambda: _ended(host, commission_id), what="the asking run ending")
-    await host.task_agents._runtime.close(commission_id)
+    await host.task_agents._builtin_runtime.close(commission_id)
     await host.task_agents.settle()
     assert commission_id not in host.task_agents.running
     assert (await host.ledger.get(commission_id)).status == "waiting_user"
@@ -1001,7 +1001,7 @@ async def test_an_answer_kept_for_a_wake_up_that_never_ran_survives_the_session_
     assert await host.answer(receipt.commission_id, "the photos are in D:/Camera") is True
     assert session.held_answer == "the photos are in D:/Camera"
 
-    await host.task_agents._runtime.close(receipt.commission_id)
+    await host.task_agents._builtin_runtime.close(receipt.commission_id)
 
     done = await wait_status(host, receipt.commission_id, "done")
     assert done.result_summary == "sorted D:/Camera"
@@ -1037,7 +1037,7 @@ async def test_an_answer_held_by_a_closing_session_survives_its_runtime_going_aw
     # sees PROCESS_EXITED_ERROR and cannot race with the resumed session
     # spawned to deliver held_answer.
     session.closing = True
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     runtime.core._sessions[receipt.commission_id]._emit_sink = lambda _event: None
     await runtime.close(receipt.commission_id)
     await host.task_agents.settle()
@@ -1064,7 +1064,7 @@ async def test_an_answer_sent_to_a_session_that_closes_before_taking_it_takes_it
     receipt = await _dispatch(host, "sort the photos")
     await wait_status(host, receipt.commission_id, "waiting_user")
     await wait_until(lambda: _ended(host, receipt.commission_id), what="the asking run ending")
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     prompt = runtime.prompt
     sent: list[str] = []
 
@@ -1099,7 +1099,7 @@ async def test_an_answer_whose_session_closes_while_its_status_is_written_takes_
     receipt = await _dispatch(host, "sort the photos")
     await wait_status(host, receipt.commission_id, "waiting_user")
     await wait_until(lambda: _ended(host, receipt.commission_id), what="the asking run ending")
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     transition = host.ledger.transition
 
     async def transition_while_closing(commission_id: str, status: str, **fields: Any) -> Any:
@@ -1168,7 +1168,7 @@ async def test_a_second_answer_while_the_asking_run_winds_down_does_not_replace_
 
     assert (first, second) == (True, False)
     assert session.held_answer == "the photos are in D:/Camera"
-    await host.task_agents._runtime.close(receipt.commission_id)
+    await host.task_agents._builtin_runtime.close(receipt.commission_id)
     done = await wait_status(host, receipt.commission_id, "done")
     assert done.result_summary == "sorted D:/Camera"
     sent = json.dumps(llm.requests[1], ensure_ascii=False)
@@ -1200,7 +1200,7 @@ async def test_an_answer_kept_when_its_session_closes_is_not_displaced_by_a_late
             later.append(await host.answer(receipt.commission_id, "or maybe in E:/Phone"))
 
     host.task_agents._handle = answer_right_after_closing
-    await host.task_agents._runtime.close(receipt.commission_id)
+    await host.task_agents._builtin_runtime.close(receipt.commission_id)
 
     done = await wait_status(host, receipt.commission_id, "done")
     assert later == [False]
@@ -1248,7 +1248,7 @@ async def test_what_is_passed_on_while_a_session_starts_follows_its_first_work(h
     # Its session closed and released before the close is replaced: done is
     # written before the close is asked for.
     await wait_until(lambda: warm.commission_id not in host.task_agents._sessions, what="the warm-up session leaving")
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     sent: list[tuple[str, str]] = []
     start, prompt, steer = runtime.start, runtime.prompt, runtime.steer
     release = asyncio.Event()
@@ -1371,7 +1371,7 @@ async def test_a_start_given_up_for_the_quota_keeps_its_place_until_its_session_
     # Its session closed and released before the close is replaced: done is
     # written before the close is asked for.
     await wait_until(lambda: warm.commission_id not in host.task_agents._sessions, what="the warm-up session leaving")
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     close = runtime.close
     release = asyncio.Event()
 
@@ -1407,7 +1407,7 @@ async def test_a_closing_session_whose_runtime_went_away_is_released(hosts, tmp_
     # Its session closed and released before the close is replaced: done is
     # written before the close is asked for.
     await wait_until(lambda: warm.commission_id not in host.task_agents._sessions, what="the warm-up session leaving")
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     close = runtime.close
     closes: list[str] = []
 
@@ -1453,7 +1453,7 @@ async def test_a_closing_session_that_ends_with_an_ordinary_error_waits_for_its_
     # Its session closed and released before the close is replaced: done is
     # written before the close is asked for.
     await wait_until(lambda: warm.commission_id not in host.task_agents._sessions, what="the warm-up session leaving")
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     close = runtime.close
 
     close_requested = asyncio.Event()
@@ -1496,7 +1496,7 @@ async def test_what_a_quota_failure_kept_survives_a_start_that_cannot_open_its_s
     assert await host.task_agents.tell(commission.id, "the photos are on drive E:") is False
     await wait_status(host, commission.id, "failed")
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     start = runtime.start
 
     async def broken_start(spec: Any) -> None:
@@ -1547,7 +1547,7 @@ async def test_kept_text_survives_a_start_the_runtime_gives_up_after_the_prompt_
 
     host.task_agents._meter = meter
     commission = await _kept_after_a_quota_failure(host)
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     prompt = runtime.prompt
 
     async def prompt_then_gone(session_id: str, text: str, **_options: Any) -> None:
@@ -1727,7 +1727,7 @@ async def test_what_was_passed_on_while_a_start_was_set_up_is_kept_when_its_prom
 
     host.task_agents._meter = meter
     commission = await _kept_after_a_quota_failure(host)
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     start, prompt, steer = runtime.start, runtime.prompt, runtime.steer
     steered: list[str] = []
     steered_event = asyncio.Event()
@@ -1798,7 +1798,7 @@ async def test_kept_text_survives_a_prompt_the_runtime_refuses(hosts, tmp_path):
 
     host.task_agents._meter = meter
     commission = await _kept_after_a_quota_failure(host)
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     prompt = runtime.prompt
 
     async def refused(session_id: str, text: str, **_options: Any) -> None:
@@ -1824,7 +1824,7 @@ async def test_a_start_that_fails_after_its_commission_was_stopped_keeps_nothing
 
     host.task_agents._meter = meter
     commission = await _kept_after_a_quota_failure(host)
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     start = runtime.start
 
     async def stopped_then_failed(spec: Any) -> None:
@@ -1900,7 +1900,7 @@ async def test_an_untaken_answer_ends_as_failed_when_shutting_down_begins_while_
     receipt = await _dispatch(host, "sort the photos")
     await wait_status(host, receipt.commission_id, "waiting_user")
     await wait_until(lambda: _ended(host, receipt.commission_id), what="the asking run ending")
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     prompt = runtime.prompt
 
     async def lost(session_id: str, text: str, **_options: Any) -> None:
@@ -2120,7 +2120,7 @@ async def test_answer_arriving_before_the_asking_run_has_ended_is_not_lost(hosts
         await handle_report(session, event)
         if event.get("status") == "waiting":
             # The report is being handled while its run is still winding down.
-            running = host.task_agents._runtime.core._sessions[session.commission_id].running
+            running = host.task_agents._builtin_runtime.core._sessions[session.commission_id].running
             early.append(running and await host.task_agents.answer(session.commission_id, "it is D:/Camera"))
 
     host.task_agents._on_report = answer_at_once
@@ -3180,7 +3180,7 @@ async def test_a_result_takes_up_again_a_parent_whose_idle_session_was_closed(ho
     await wait_until(lambda: _ended(host, receipt.commission_id), what="the parent's run ending")
     # Idle while its task agent works, the parent's session is closed as an
     # idle runtime closes idle sessions.
-    await host.task_agents._runtime.close(receipt.commission_id)
+    await host.task_agents._builtin_runtime.close(receipt.commission_id)
     await wait_until(lambda: receipt.commission_id not in host.task_agents.running, what="the parent released")
     assert (await host.ledger.get(receipt.commission_id)).status == "working"
 
@@ -3209,7 +3209,7 @@ async def test_shutting_down_ends_a_parent_whose_idle_session_was_closed(hosts, 
     receipt = await _dispatch(host, "tell me how many files are in the folder")
     await wait_until(lambda: _child_working(host, receipt.commission_id), what="the child task agent working")
     await wait_until(lambda: _ended(host, receipt.commission_id), what="the parent's run ending")
-    await host.task_agents._runtime.close(receipt.commission_id)
+    await host.task_agents._builtin_runtime.close(receipt.commission_id)
     await wait_until(lambda: receipt.commission_id not in host.task_agents.running, what="the parent released")
 
     await host.task_agents.shutdown()
@@ -3234,7 +3234,7 @@ async def test_a_result_for_a_parent_back_at_work_while_it_was_looked_up_is_stee
     receipt = await _dispatch(host, "tell me how many files are in the folder")
     await wait_until(lambda: _child_working(host, receipt.commission_id), what="the child task agent working")
     await wait_until(lambda: _ended(host, receipt.commission_id), what="the parent's run ending")
-    runtime = host.task_agents._runtime
+    runtime = host.task_agents._builtin_runtime
     steered: list[str] = []
     steer = runtime.steer
 
@@ -3770,7 +3770,7 @@ async def test_a_parent_woken_by_a_result_is_not_ended_by_its_earlier_run(hosts,
             if commission is not None and commission.parent_id is not None:
                 # The child's result is handled only once the parent's run
                 # has ended too, so that run's "ended" waits behind it.
-                lead = host.task_agents._runtime.core._sessions[commission.parent_id]
+                lead = host.task_agents._builtin_runtime.core._sessions[commission.parent_id]
                 release.set()
                 await wait_until(lambda: not lead.running, what="the parent's run ending")
         await handle(event)
