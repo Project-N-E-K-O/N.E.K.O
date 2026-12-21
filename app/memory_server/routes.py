@@ -2059,7 +2059,8 @@ async def get_recent_history(lanlan_name: str, language: str | None = None):
     deadline = time.monotonic() + _RECENT_HISTORY_LOCK_TIMEOUT_SECONDS
     try:
         async with asyncio.timeout(_RECENT_HISTORY_LOCK_TIMEOUT_SECONDS):
-            return await _render_recent_history(lanlan_name, _lang, deadline)
+            with prompt_character(lanlan_name):
+                return await _render_recent_history(lanlan_name, _lang, deadline)
     except RecentFileLockTimeout:
         # Already reported by the lock or the manager; one stuck wait counts once.
         return JSONResponse(

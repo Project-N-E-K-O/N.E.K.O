@@ -3969,6 +3969,7 @@
         "useRecommended": "使用推薦路徑"
     },
     "character": {
+        "pinnedRoleUnavailable": "無法確認這個視窗原本綁定的角色，請從角色卡重新選擇。",
         "openInNewWindow": "在新視窗開啟",
         "moliliMasterTitle":  "我的身分",
         "moliliMasterDetected": "Molili 中的你：{{fields}}",

@@ -42,6 +42,7 @@ from datetime import datetime
 import json
 import re
 import httpx2 as httpx
+from config.prompts._gender import prompt_character
 from config.ws_events import WsEventType
 from utils.frontend_utils import replace_blank, is_only_punctuation
 from utils.internal_http_client import get_internal_http_client
@@ -1411,7 +1412,8 @@ async def run_sync_connector(
             except Exception as exc:
                 logger.debug("[%s] local self_settings turn check failed: %s", character_name, type(exc).__name__)
 
-        task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{character_name}")
+        with prompt_character(character_name):
+            task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{character_name}")
         local_turn_check_task = task
         local_turn_check_is_settings = settings_candidate
 

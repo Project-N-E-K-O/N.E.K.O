@@ -87,6 +87,105 @@ async def propose(owner, text):
     return frame["question"]["question"], answer
 
 
+@pytest.mark.parametrize("staging, text", [
+    ("queue", "/neko bookmark clear"),
+    ("route", "/neko bookmark read"),
+    ("route", "删除思路书签"),
+])
+@pytest.mark.parametrize("successor", ["confirmation", "read"])
+async def test_retired_bookmark_does_not_interrupt_the_new_controller(desk, monkeypatch, staging, text, successor):
+    import asyncio
+    from main_logic.role_runtime import action_confirm, work_note
+
+    owner, _ = desk
+    manager = owner.manager
+    original = manager.websocket
+    original._neko_action_scope = "former"
+    try:
+        await send(owner, "/neko bookmark save First draft")
+        message = {
+            "input_type": "text", "source": "react-chat-window", "request_id": "old", "data": text,
+        }
+        if staging == "queue":
+            manager._pending_input_flush_active = True
+            try:
+                await manager.stream_data(message)
+            finally:
+                manager._pending_input_flush_active = False
+            assert len(manager.pending_input_data) == 1
+        else:
+            # The router captures this grant before awaiting external routing.
+            message["_local_controller"] = action_confirm.Controller(manager)
+
+        original._neko_action_scope = ""
+        manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")
+
+        expected_revision = owner.input_revision + 1
+
+        async def replay():
+            if staging == "queue":
+                await manager._flush_pending_input_data()
+            else:
+                await manager.stream_data(message)
+
+        if successor == "confirmation":
+            _, answer = await propose(owner, "帮我夹一下，Second draft")
+            await replay()
+            assert await answer() == "applied"
+            assert owner.component("work").timer.bookmark.body == "Second draft"
+        else:
+            original_thread = asyncio.to_thread
+
+            async def translate(fn, *args, **kwargs):
+                if fn is work_note._reply and args[1] == "savedText":
+                    await replay()
+                return await original_thread(fn, *args, **kwargs)
+
+            monkeypatch.setattr(asyncio, "to_thread", translate)
+            line = await send(owner, "/neko bookmark read")
+            assert line and "First draft" in line
+
+        assert owner.input_revision == expected_revision
+        assert not manager.pending_input_data
+        receipts = [call.args[0] for call in original.send_json.await_args_list]
+        assert [frame["data"] for frame in receipts if frame.get("request_id") == "old"] == ["turn abandoned"]
+        manager.session.stream_text.assert_not_awaited()
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("grant, text", [
+    ("current", "/neko bookmark read"),
+    ("unscoped", "请帮我看一下这段文字"),
+    ("retired", "请帮我看一下这段文字"),
+    ("retired", "我换任务了"),
+])
+async def test_live_bookmarks_and_ordinary_text_still_interrupt(desk, grant, text):
+    from main_logic.role_runtime import action_confirm
+
+    owner, _ = desk
+    manager = owner.manager
+    try:
+        message = {"input_type": "text", "source": "react-chat-window", "data": text}
+        if grant == "retired":
+            manager.websocket._neko_action_scope = "former"
+            message["_local_controller"] = action_confirm.Controller(manager)
+            manager.websocket._neko_action_scope = "controller"
+        await send(owner, "/neko bookmark save Next step: First draft")
+        await send(owner, "/neko bookmark on-stuck")
+        _, answer = await propose(owner, "删除思路书签")
+        revision = owner.input_revision
+        if grant == "unscoped":
+            manager.websocket._neko_action_scope = ""
+        await manager.stream_data(message)
+        assert owner.input_revision == revision + 1
+        assert await answer() == "not_taken"
+        assert manager.session.stream_text.await_count == int(grant != "current")
+        assert owner.component("work").timer.bookmark.body == "Next step: First draft"
+    finally:
+        await owner.aclose()
+
+
 async def test_cancelled_flush_keeps_only_the_suffix_after_bookmark_save(desk, monkeypatch):
     import asyncio
 
@@ -523,6 +622,53 @@ async def test_bookmark_confirmation_rechecks_control_after_focus_settings(desk,
             current = work.timer.bookmark
             assert (current.body if current else None) == after
         assert manager.session.stream_text.await_count == turns
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("text,line,body,focus", [
+    ("这轮专注结束提醒我看书签", "专注计时", "Next step: Compare drafts", False),
+    ("下次我说卡住就提醒我", "下一步", "Compare drafts", True),
+])
+async def test_impossible_reservation_explains_itself_without_a_card(desk, text, line, body, focus):
+    from main_logic.role_runtime import action_confirm
+
+    owner, _ = desk
+    work = owner.component("work")
+    try:
+        await send(owner, "/neko bookmark save " + body)
+        if focus:
+            await send(owner, "/neko focus")
+        item = work.timer.bookmark
+        turns = owner.manager.session.stream_text.await_count
+        assert line in (await send(owner, text) or "")
+        assert not action_confirm.pending(owner)
+        assert owner.manager.session.stream_text.await_count == turns
+        assert work.timer.bookmark is item and not item.has_reminders()
+        assert await send(owner, "/neko bookmark cancel")
+        # Once it can work the same request still needs a click.
+        if focus:
+            await send(owner, "/neko bookmark save Next step: Compare drafts")
+        else:
+            await send(owner, "/neko focus")
+        question, answer = await propose(owner, text)
+        assert question and not work.timer.bookmark.has_reminders()
+        assert await answer() == "applied"
+        assert work.timer.bookmark.has_reminders()
+    finally:
+        await owner.aclose()
+
+
+async def test_focus_ending_before_the_click_still_refuses_the_reservation(desk):
+    owner, now = desk
+    try:
+        await send(owner, "/neko bookmark save Next step: Compare drafts")
+        await send(owner, "/neko focus")
+        _, answer = await propose(owner, "这轮专注结束提醒我看书签")
+        now[0] += 1500
+        assert await answer() == "not_taken"
+        assert "专注计时" in owner.manager.render_chat_blocks.await_args.args[0][0]["text"]
+        assert not owner.component("work").timer.bookmark.has_reminders()
     finally:
         await owner.aclose()
 

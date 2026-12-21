@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from tests.static_app_parts import resolve_migrated_part_path
+from config.prompts._gender import gendered
 from config.prompts.prompts_toolkit import (
     TOOLKIT_COMPONENT_SECTIONS,
     TOOLKIT_PARAM_DESCRIPTIONS,
@@ -135,7 +136,7 @@ def test_only_registered_components_and_actions_reach_the_schema():
 @pytest.mark.parametrize("lang", LOCALES)
 def test_every_locale_has_the_description_and_notes(lang):
     description = registry.build_description(lang)
-    assert description.startswith(TOOLKIT_PREAMBLE[lang])
+    assert description.startswith(gendered(TOOLKIT_PREAMBLE[lang]))
     assert TOOLKIT_COMPONENT_SECTIONS["music"][lang] in description
     assert TOOLKIT_COMPONENT_SECTIONS["screen"][lang] in description
     for word in ("search", "meme", "game", "queue", "browse"):

@@ -3969,6 +3969,7 @@
         "useRecommended": "おすすめのパスを使う"
     },
     "character": {
+        "pinnedRoleUnavailable": "このウィンドウに設定されていたキャラクターを確認できません。キャラクターカードから選び直してください。",
         "openInNewWindow": "新しいウィンドウで開く",
         "moliliMasterTitle":  "あなたの情報",
         "moliliMasterDetected": "Molili でのあなた：{{fields}}",

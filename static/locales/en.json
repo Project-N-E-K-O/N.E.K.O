@@ -3969,6 +3969,7 @@
         "useRecommended": "Use recommended path"
     },
     "character": {
+        "pinnedRoleUnavailable": "This window’s original character could not be verified. Please choose a character again from the character cards.",
         "openInNewWindow": "Open in a new window",
         "moliliMasterTitle":  "Your identity",
         "moliliMasterDetected": "You in Molili: {{fields}}",

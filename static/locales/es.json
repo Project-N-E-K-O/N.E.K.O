@@ -3969,6 +3969,7 @@
         "useRecommended": "Usar ruta recomendada"
     },
     "character": {
+        "pinnedRoleUnavailable": "No se pudo verificar el personaje original de esta ventana. Vuelve a elegirlo en las fichas de personaje.",
         "openInNewWindow": "Abrir en una ventana nueva",
         "moliliMasterTitle":  "Tu identidad",
         "moliliMasterDetected": "Tú en Molili: {{fields}}",

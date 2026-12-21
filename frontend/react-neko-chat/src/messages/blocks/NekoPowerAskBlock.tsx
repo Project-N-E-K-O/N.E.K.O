@@ -104,7 +104,7 @@ export interface GovernanceApprovalView {
 
 const PRESET_ID_PATTERN = /^[a-z0-9_]+$/;
 
-function formatRawSettingValue(value: unknown, field?: string): string {
+function formatRawSettingValue(value: unknown, field?: string, gender?: string): string {
   if (value === null) {
     return i18n('agent.ask.settings.defaultValue', 'Default');
   }
@@ -118,7 +118,8 @@ function formatRawSettingValue(value: unknown, field?: string): string {
   }
   if (typeof value === 'string') {
     if ((field === 'character.persona_preset' || field === 'persona_preset') && PRESET_ID_PATTERN.test(value)) {
-      return i18n(`memory.characterSelection.${value}.name`, value);
+      // A preset has a second name for a male character (`name_male`).
+      return i18n(`memory.characterSelection.${value}.name`, value, gender === 'male' ? { context: 'male' } : undefined);
     }
     return value;
   }
@@ -126,15 +127,15 @@ function formatRawSettingValue(value: unknown, field?: string): string {
   try { return JSON.stringify(value); } catch { return String(value); }
 }
 
-function formatSettingValue(value: unknown, options?: { inherited?: boolean; field?: string }): string {
+function formatSettingValue(value: unknown, options?: { inherited?: boolean; field?: string; gender?: string }): string {
   if (options?.inherited) {
     const defaultLabel = i18n('agent.ask.settings.defaultValue', 'Default');
     if (value === null || value === undefined || value === '') {
       return defaultLabel;
     }
-    return `${defaultLabel} (${formatRawSettingValue(value, options.field)})`;
+    return `${defaultLabel} (${formatRawSettingValue(value, options.field, options.gender)})`;
   }
-  return formatRawSettingValue(value, options?.field);
+  return formatRawSettingValue(value, options?.field, options?.gender);
 }
 
 function settingFieldLabel(field: string): string {
@@ -225,6 +226,7 @@ function settingChangeOf(
   if (directWarning && !conflictWarnings.some(item => item.message === directWarning)) {
     conflictWarnings.push({ code: 'warning', uiLocationId: '', message: directWarning });
   }
+  const gender = text(raw.target_gender);
   const rawDiffs = Array.isArray(raw.diffs) ? raw.diffs : (Array.isArray(raw.diff_items) ? raw.diff_items : []);
   const diffs: SettingDiffItem[] = rawDiffs
     .flatMap(item => {
@@ -237,8 +239,8 @@ function settingChangeOf(
       const beforeInherited = obj.before_inherited === true;
       return [{
         field,
-        before: formatSettingValue(beforeVal, { inherited: beforeInherited, field }),
-        after: formatSettingValue(afterVal, { field }),
+        before: formatSettingValue(beforeVal, { inherited: beforeInherited, field, gender }),
+        after: formatSettingValue(afterVal, { field, gender }),
       }];
     });
   const hasLongDiff = diffs.some(

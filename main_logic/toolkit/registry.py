@@ -197,6 +197,8 @@ def build_parameters(language: Any, manager: Any = None, *, include_offline_only
 
 
 def build_description(language: Any, manager: Any = None, *, include_offline_only: bool = True) -> str:
+    from config.prompts._gender import prompt_character
+    from config.prompts.prompts_sys import _loc
     from config.prompts.prompts_toolkit import (
         TOOLKIT_COMPONENT_SECTIONS,
         TOOLKIT_PREAMBLE,
@@ -204,7 +206,8 @@ def build_description(language: Any, manager: Any = None, *, include_offline_onl
     )
 
     lang = toolkit_prompt_locale(language)
-    sections = [TOOLKIT_PREAMBLE[lang]]
+    with prompt_character(getattr(manager, "lanlan_name", None)):
+        sections = [_loc(TOOLKIT_PREAMBLE, lang)]
     for spec in components(manager, include_offline_only=include_offline_only):
         section = TOOLKIT_COMPONENT_SECTIONS.get(spec.name, {}).get(lang)
         if section:
