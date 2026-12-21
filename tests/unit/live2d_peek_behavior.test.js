@@ -553,7 +553,7 @@ function startPowerSavePeekDrag({ offsetX = 1467, offsetY = 113, originX = 1 } =
         enabled: true, source: 'power-save:peek-activate', offsetX, offsetY,
         virtualBounds: { x: originX, y: 1, width: 1706, height: 1066 }
     };
-    const { window, Live2DManager } = createHarness({
+    const { window, Live2DManager, bodyClasses } = createHarness({
         controls: { 'live2d-canvas': { style: {} } }, physicalCropState: crop
     });
     window.__nekoNiriPetPhysicalCrop.getEventCoordinates = event => ({
@@ -589,7 +589,7 @@ function startPowerSavePeekDrag({ offsetX = 1467, offsetY = 113, originX = 1 } =
     delete window.__nekoNiriPetPhysicalCrop;
     window.screenX = originX;
     window.screenY = 1;
-    return { window, model, send, settlements, bridge };
+    return { window, model, send, settlements, bridge, bodyClasses, down: handlers.get('pointerdown') };
 }
 
 test('peek release keeps the grab point through stale moves and immediate mouseup', async () => {
@@ -674,6 +674,62 @@ test('peek drag coalesces cursor reads and ignores an outstanding sample after c
     assert.deepEqual([model.x, model.y], [1587, 437]);
     assert.deepEqual(settlements, []);
 });
+
+for (const hideBeforeReply of [false, true]) {
+    test(`curtain blocks a pending peek move even if hidden before reply: ${hideBeforeReply}`, async () => {
+        const { window, model, send, settlements, bodyClasses } = startPowerSavePeekDrag();
+        let finish;
+        window.electronScreen = { getCursorPoint: () => new Promise(resolve => { finish = resolve; }) };
+        send('pointermove', 130, 350);
+        bodyClasses.add('neko-gal-curtain-on');
+        if (hideBeforeReply) {
+            send('pointermove', 125, 352);
+            bodyClasses.delete('neko-gal-curtain-on');
+        }
+        finish({ screenX: 1598, screenY: 464 });
+        await new Promise(resolve => setImmediate(resolve));
+        bodyClasses.delete('neko-gal-curtain-on');
+        window.electronScreen.getCursorPoint = async () => ({ screenX: 1598, screenY: 464 });
+        send('pointerup', 130, 350);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual([model.x, model.y], [1587, 437]);
+        assert.deepEqual(settlements, []);
+    });
+}
+
+for (const action of ['blur', 'pointercancel', 'click', 'drag']) {
+    test(`a pending peek release followed by ${action} retains only the correct drag`, async () => {
+        const { window, model, send, settlements, down } = startPowerSavePeekDrag();
+        let finish;
+        window.electronScreen = { getCursorPoint: () => new Promise(resolve => { finish = resolve; }) };
+        const hints = [];
+        window.NekoAvatarMultiScreenDragHint = {
+            recordPointerEdgeRelease: (_, p) => hints.push([p.startScreenX, p.startScreenY, p.screenX, p.screenY])
+        };
+        send('pointerup', 130, 350);
+        if (action === 'click' || action === 'drag') {
+            down({ data: { global: { x: 1630, y: 500 }, originalEvent: { screenX: 1631, screenY: 501 } } });
+            if (action === 'drag') {
+                send('pointermove', 1530, 550);
+            } else {
+                window.live2dManager._canTriggerTouchSetArea = () => false;
+                send('pointerup', 1630, 500);
+            }
+        } else {
+            send(action, 130, 350);
+        }
+        finish({ screenX: 1598, screenY: 464 });
+        await new Promise(resolve => setImmediate(resolve));
+        if (action === 'click') {
+            assert.deepEqual(settlements, [[1577, 443, 1598, 464]]);
+            assert.deepEqual(hints, [[1588, 334, 1598, 464]]);
+        } else {
+            assert.deepEqual([model.x, model.y], action === 'drag' ? [1487, 487] : [1587, 437]);
+            assert.deepEqual(settlements, []);
+            assert.deepEqual(hints, []);
+        }
+    });
+}
 
 test('pointerup snapshots settlement context before an asynchronous release hint', async () => {
     const canvas = { style: {} };

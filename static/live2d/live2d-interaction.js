@@ -2274,6 +2274,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     let edgePeekStartedDrag = false;
     let edgePeekDragCleared = false;
     let peekDragCrop = null;
+    let pendingPeekRelease = null;
     const CLICK_THRESHOLD_DISTANCE = 10; // 移动距离阈值（像素）
     const CLICK_THRESHOLD_TIME = 300; // 时间阈值（毫秒）
 
@@ -2284,16 +2285,16 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         return { screenX, screenY };
     };
 
-    const recordDragHintPointerEdgeRelease = async () => {
+    const recordDragHintPointerEdgeRelease = async (start, end) => {
         const helper = window.NekoAvatarMultiScreenDragHint;
         if (!helper || typeof helper.recordPointerEdgeRelease !== 'function') return false;
-        if (!dragHintStartPointer || !dragHintLastPointer) return false;
+        if (!start || !end) return false;
         return await helper.recordPointerEdgeRelease('live2d', {
-            startedAt: dragHintStartPointer.startedAt,
-            startScreenX: dragHintStartPointer.screenX,
-            startScreenY: dragHintStartPointer.screenY,
-            screenX: dragHintLastPointer.screenX,
-            screenY: dragHintLastPointer.screenY
+            startedAt: start.startedAt,
+            startScreenX: start.screenX,
+            startScreenY: start.screenY,
+            screenX: end.screenX,
+            screenY: end.screenY
         });
     };
 
@@ -2333,6 +2334,8 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     };
 
     const cancelLocalDragSession = () => {
+        // pointerup 已清理拖动 UI，但松手坐标可能仍在等主进程回包。
+        pendingPeekRelease = null;
         if (!this._isDraggingModel) return;
         releaseLocalDragUi();
         dragGrabLocalPoint = null;
@@ -2445,8 +2448,12 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         onDragStart(event);
     });
 
+    const isCurtainBlockingDrag = () =>
+        galDragBlocked || document.body?.classList.contains('neko-gal-curtain-on');
+
     const placePeekDragPoint = async (event, pointer, releasing) => {
-        const crop = peekDragCrop;
+        const crop = releasing ? pendingPeekRelease : peekDragCrop;
+        const grab = dragGrabLocalPoint;
         const sequence = ++crop.sequence;
         let point = pointer || crop.last;
         const cropped = !!getLive2DNiriPetPhysicalCropApi();
@@ -2456,31 +2463,38 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         if (pointer && (!cropped || restored)) {
             const local = cropped ? getLive2DNiriPetPointerCoordinates(event).local : pointer;
             point = await resolveLive2DPeekDragPoint(crop, local, releasing);
-            // 更晚的移动、松手、取消或下一次按下都能使这次回包失效。
-            if (peekDragCrop !== crop || crop.sequence !== sequence ||
+            const current = releasing ? pendingPeekRelease === crop : peekDragCrop === crop && this._isDraggingModel;
+            if (!current || crop.sequence !== sequence ||
                     this.currentModel !== model || model.destroyed || !this._isModelReadyForInteraction ||
-                    (!releasing && !this._isDraggingModel) || isLive2DHostModelDragActive()) return false;
+                    isLive2DHostModelDragActive()) return null;
+            if (isCurtainBlockingDrag()) {
+                if (!releasing) galDragBlocked = true;
+                return null;
+            }
             // 壳轮询合成的事件不能证明原生事件已切换到整屏坐标。
-            if (!cropped && event.isTrusted !== false && point === local) peekDragCrop = null;
+            if (!releasing && !cropped && event.isTrusted !== false && point === local) peekDragCrop = null;
         }
         crop.last = point;
-        dragHintLastPointer = { screenX: crop.origin.x + point.x, screenY: crop.origin.y + point.y };
-        placeLive2DGrabPointAtPointer(model, dragGrabLocalPoint, point);
-        if (!releasing) void recordDragHintPointerEdgeApproach();
-        return true;
+        const screenPoint = { screenX: crop.origin.x + point.x, screenY: crop.origin.y + point.y };
+        placeLive2DGrabPointAtPointer(model, grab, point);
+        if (!releasing) {
+            dragHintLastPointer = screenPoint;
+            void recordDragHintPointerEdgeApproach();
+        }
+        return screenPoint;
     };
 
     const onDragEnd = async (event) => {
         if (this._touchGestures?.active) return;
+        if (event && event.type === 'pointercancel') {
+            cancelLocalDragSession();
+            return;
+        }
         // A physical-crop host owns its drag from the primed pointerdown through
         // final snap/save settlement. The legacy client-coordinate writer must
         // not settle coordinates, but local pointer/UI state still needs its
         // ordinary pointerup cleanup.
         if (this._isDraggingModel) {
-            if (event && event.type === 'pointercancel') {
-                cancelLocalDragSession();
-                return;
-            }
             releaseLocalDragUi();
             dragHintLastPointer = captureDragHintPointer(event) || dragHintLastPointer;
             if (isLive2DHostModelDragActive()) return;
@@ -2528,22 +2542,28 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             // curtain came up and was never blocked settles and saves as usual.
             if (galDragBlocked) return;
 
+            // 下一次按下会替换抓取点和跨屏提示，但只有真正开始拖动才接管模型位置。
+            const start = dragHintStartPointer;
+            let end = dragHintLastPointer;
+            const startedFromPeek = edgePeekStartedDrag;
+            const dragGeneration = Number(this._live2DDragGeneration) || 0;
             if (peekDragCrop && edgePeekDragCleared) {
                 const pointer = getLive2DRendererPointer(event, this);
-                if (!await placePeekDragPoint(event, pointer, true)) return;
+                const release = peekDragCrop;
+                pendingPeekRelease = release;
                 peekDragCrop = null;
+                end = await placePeekDragPoint(event, pointer, true);
+                if (pendingPeekRelease !== release) return;
+                pendingPeekRelease = null;
+                if (!end) return;
             }
             const settlementOptions = {
-                startScreenPoint: dragHintStartPointer
-                    ? { x: dragHintStartPointer.screenX, y: dragHintStartPointer.screenY }
-                    : null,
-                releaseScreenPoint: dragHintLastPointer
-                    ? { x: dragHintLastPointer.screenX, y: dragHintLastPointer.screenY }
-                    : null,
-                startedFromPeek: edgePeekStartedDrag,
-                dragGeneration: Number(this._live2DDragGeneration) || 0
+                startScreenPoint: start ? { x: start.screenX, y: start.screenY } : null,
+                releaseScreenPoint: end ? { x: end.screenX, y: end.screenY } : null,
+                startedFromPeek,
+                dragGeneration
             };
-            await recordDragHintPointerEdgeRelease();
+            await recordDragHintPointerEdgeRelease(start, end);
             await this._settleLive2DDragTerminal(model, settlementOptions);
         }
     };
@@ -2581,6 +2601,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             );
             if (!hasMoved && moveDistance > CLICK_THRESHOLD_DISTANCE) {
                 hasMoved = true;
+                pendingPeekRelease = null;
                 this._live2DDragGeneration = (Number(this._live2DDragGeneration) || 0) + 1;
                 // A superseded snap would otherwise keep _isSnapping until its next RAF and
                 // could make this drag's terminal snap incorrectly short-circuit. Its own
@@ -2593,8 +2614,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             if (!hasMoved) return;
             // Theater curtain show: her position follows the staging; a tap still plays her touch motion.
             // Once blocked, the rest of this gesture stays blocked even if the show ends first.
-            if (galDragBlocked) return;
-            if (document.body && document.body.classList.contains('neko-gal-curtain-on')) { galDragBlocked = true; return; }
+            if (isCurtainBlockingDrag()) { galDragBlocked = true; return; }
             // The physical-crop host owns coordinate writes, but the local interaction still
             // commits the drag generation above when the shared pointer crosses the threshold.
             if (isLive2DHostModelDragActive()) return;
