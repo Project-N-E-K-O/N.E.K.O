@@ -2264,6 +2264,67 @@ async def test_controller_recorder_leaving_first_tears_down_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", ["none", "display", "new_lease", "during_revoke", "replacement", "same_uid"])
+async def test_expired_fixed_recorder_releases_only_its_own_voice(monkeypatch, handoff):
+    uid = "a" * 32
+    manager = _ProtocolManager()
+    manager.lanlan_name = "Lan"
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+    manager.cleanup = AsyncMock()
+    original = manager.session
+    recorder = _TwoPhaseWebSocket([_LEASE_SYNC_MESSAGE, _PCM_MESSAGE], [])
+    recorder.query_params = {"character_uid": uid, "tid": "fixed", "pid": "recording"}
+    recorder.close = AsyncMock()
+    ids, _ = _install_protocol_endpoint(monkeypatch, manager=manager, websocket=recorder)
+    sessions = {"Lan": manager}
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    task = asyncio.create_task(websocket_router.websocket_endpoint(recorder, "Lan"))
+    try:
+        await _drain_until(lambda: any(action == "stream_data" for action, _ in manager.calls))
+        connection = str(ids["Lan"])
+        assert manager._voice_lease_connection_id == connection
+        # A refresh with a missing or duplicate UID keeps the active manager
+        # but detaches its fixed page before the disconnect reaches the router.
+        manager._window_registry_uid = None
+        manager.websocket = None
+        terminal_control.expire_mismatched_windows("Lan", manager)
+        await _drain_until(lambda: recorder.close.await_count == 1)
+        successor = object()
+        if handoff == "display":
+            ids["Lan"] = "display"
+            manager.websocket = successor
+        elif handoff == "new_lease":
+            manager._begin_voice_input_connection("next")
+        elif handoff == "during_revoke":
+            revoke = manager._revoke_voice_input_connection
+
+            async def replace(connection_id):
+                released = await revoke(connection_id)
+                manager.session = successor
+                return released
+
+            manager._revoke_voice_input_connection = replace
+        elif handoff in {"replacement", "same_uid"}:
+            other = sessions["Lan"] = _ProtocolManager()
+            other.lanlan_name = "Lan"
+            other.character_basic_config = manager.character_basic_config if handoff == "same_uid" else {}
+            other._begin_voice_input_connection("another")
+            other._clear_voice_input_websocket = lambda: pytest.fail("cleared the successor's voice socket")
+        recorder.release.set()
+        await asyncio.wait_for(task, 2)
+        assert manager._voice_lease_connection_id == ("next" if handoff == "new_lease" else "")
+        if handoff in {"none", "replacement", "same_uid"}:
+            manager.cleanup.assert_awaited_once_with(expected_websocket=recorder, expected_session=original)
+        else:
+            manager.cleanup.assert_not_awaited()
+        if handoff in {"replacement", "same_uid"}:
+            assert other.cleanup_calls == 0 and other._voice_lease_connection_id == "another"
+    finally:
+        recorder.release.set()
+        await asyncio.wait_for(task, 2)
+
+
+@pytest.mark.asyncio
 async def test_chat_close_after_recorder_left_still_tears_down(
     monkeypatch,
 ) -> None:
