@@ -529,6 +529,12 @@ def _registration(entry, role):
     return scopes.get(role, scopes.get(None))
 
 
+def _uses_registration_ids(entry):
+    return tool_host_instance_id() is not None or (
+        bool(entry) and ("live_host" in entry or "scopes" in entry)
+    )
+
+
 def _track_registration(plugin_id, name, role, record, failed_roles=()):
     """Mirror main_server's global definition and per-role overrides."""
     owned = _plugin_tools[plugin_id]
@@ -540,7 +546,7 @@ def _track_registration(plugin_id, name, role, record, failed_roles=()):
             if isinstance(failed, dict) and failed.get("role")
             and failed.get("registration_id") != record.get("registration_id")
         }
-    elif tool_host_instance_id() is not None or (old and ("live_host" in old or "scopes" in old)):
+    elif _uses_registration_ids(old):
         # The same registered tool is available to text and voice sessions.
         # Keep per-role timeouts even if this SDK cannot confirm Live calls.
         scopes = old.get("scopes", {None: old}) if old else {}
@@ -746,6 +752,12 @@ async def _register_remote_tool_locked(
         if startup_channel is not None:
             live_binding["startup_channel"] = startup_channel
 
+    # Main can call the new definition while synchronizing its sessions,
+    # before the POST returns. Only stage a timeout for an existing name.
+    # The per-name lock serializes refreshes. This never registers a tool.
+    tracked = _plugin_tools.get(plugin_id, {}).get(name) if host is not None else None
+    if tracked:
+        tracked["pending_timeout"] = (registration_id, float(timeout_seconds))
     try:
         body = await _post_register(httpx, client, url, payload, plugin_id=plugin_id, name=name)
         async with _lock:
@@ -843,6 +855,9 @@ async def _register_remote_tool_locked(
                 )
             exc.add_note(note)
         raise
+    finally:
+        if tracked is not None:
+            tracked.pop("pending_timeout", None)
 
     if plugin_stopped:
         await _withdraw_after_stop(
@@ -1033,23 +1048,26 @@ async def _reconcile_unknown_register(
                 **live_binding,
             }
             old = _plugin_tools.get(plugin_id, {}).get(name)
-            if role is None and old:
-                # A role that refused the global update can still call its
-                # previous registration. Keep only one generation. A legacy
-                # update needs the timeout, never a Live handler binding.
+            if old and _uses_registration_ids(old):
+                # A role can keep its original registration through several
+                # unacknowledged refreshes. Keep only IDs and timeouts until
+                # the affected definitions are replaced or unregistered.
                 scopes = old.get("scopes", {None: old})
-                previous = {}
-                for key, value in scopes.items():
-                    if not value:
-                        previous[key] = None
-                    elif live_binding:
-                        previous[key] = {k: v for k, v in value.items() if k != "previous"}
-                    else:
-                        previous[key] = {
-                            "registration_id": value.get("registration_id"),
-                            "timeout_seconds": value.get("timeout_seconds"),
-                        }
-                record["previous"] = previous
+                affected = scopes.values() if role is None else [_registration(old, role)]
+                timeouts = {}
+                for entry in affected:
+                    if entry:
+                        timeouts.update(entry.get("unsettled_timeouts", {}))
+                        if entry.get("registration_id"):
+                            timeouts[entry["registration_id"]] = entry["timeout_seconds"]
+                record["unsettled_timeouts"] = timeouts
+                if role is None and live_binding:
+                    # Live identity still reaches back at most one generation.
+                    fields = ("registration_id", "timeout_seconds", "live_handler_id", "live_host", "startup_channel")
+                    record["previous"] = {
+                        key: {k: entry[k] for k in fields if k in entry} if entry else None
+                        for key, entry in scopes.items()
+                    }
             _track_registration(plugin_id, name, role, record)
     return False
 
@@ -1391,20 +1409,6 @@ def has_plugin_tool(plugin_id: str, name: str) -> bool:
     return name in _plugin_tools.get(plugin_id, {})
 
 
-def _callback_registration(tracked, registration_id):
-    # Older senders identify tools by name only. New senders identify a
-    # registration, but never get to supply an arbitrary timeout or a grant.
-    if not tracked or not registration_id:
-        return _registration(tracked, None)
-    for record in tracked.get("scopes", {None: tracked}).values():
-        if not record:
-            continue
-        # A lost global reply may leave some roles on the previous definition.
-        for candidate in (record, *record.get("previous", {}).values()):
-            if candidate and candidate.get("registration_id") == registration_id:
-                return candidate
-    return None
-
 
 def get_plugin_tool_timeout(
     plugin_id: str, name: str, registration_id: Optional[str] = None,
@@ -1416,8 +1420,28 @@ def get_plugin_tool_timeout(
     off at 30s on the plugin side while ``main_server`` was still
     waiting up to 90s for the HTTP response.
     """
-    entry = _callback_registration(_plugin_tools.get(plugin_id, {}).get(name), registration_id)
-    if entry is None:
+    tracked = _plugin_tools.get(plugin_id, {}).get(name)
+    if not tracked:
         return None
-    timeout = entry.get("timeout_seconds")
+    if not registration_id:
+        # Older senders identify the tool by name only.
+        entry = _registration(tracked, None)
+        timeout = entry.get("timeout_seconds") if entry else None
+    elif isinstance(registration_id, str):
+        # A callback can select a locally recorded timeout, never supply
+        # one. No handler identity or Live grant comes from this lookup.
+        pending = tracked.get("pending_timeout")
+        if pending and pending[0] == registration_id:
+            return pending[1]
+        timeout = None
+        for record in tracked.get("scopes", {None: tracked}).values():
+            if not record:
+                continue
+            if record.get("registration_id") == registration_id:
+                timeout = record.get("timeout_seconds")
+                break
+            if timeout is None:
+                timeout = record.get("unsettled_timeouts", {}).get(registration_id)
+    else:
+        return None
     return float(timeout) if isinstance(timeout, (int, float)) else None

@@ -407,3 +407,71 @@ async def test_ordinary_callback_uses_its_own_registration_timeout(monkeypatch, 
         )
         await ordinary_call("A", 90)
         assert tool_router.replay_remote_tools(_Session("B"), "B") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds", [90, 45])
+async def test_ordinary_timeout_during_registration_sync(monkeypatch, seconds):
+    manager = _Session("A")
+    async with _services(monkeypatch, {"A": manager}) as host:
+        await registry.register_remote_tool(
+            plugin_id="demo", name="save", description="test", parameters={},
+            timeout_seconds=90, registration_id="first",
+        )
+        observed = []
+
+        async def during_sync(**_):
+            # Main has published its definition. The registration HTTP response
+            # cannot reach the plugin until this sync returns.
+            result = await manager.tool_registry.execute(ToolCall(name="save", arguments={}, call_id="ordinary"))
+            observed.append((result.is_error, host.trigger.await_args.args[2]))
+
+        manager._sync_tools_to_active_session = during_sync
+        await registry.register_remote_tool(
+            plugin_id="demo", name="save", description="test", parameters={},
+            timeout_seconds=seconds, registration_id="second",
+        )
+        assert observed == [(False, seconds)]
+        assert registry.get_plugin_tool_timeout("demo", "save", "first") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler", [None, "same-handler"])
+async def test_ordinary_timeout_after_repeated_lost_replies(monkeypatch, handler):
+    managers = {role: _Session(role) for role in ("A", "B", "C")}
+    async with _services(monkeypatch, managers) as host:
+        async def register(number, timeout):
+            await registry.register_remote_tool(
+                plugin_id="demo", name="save", description="test", parameters={},
+                timeout_seconds=timeout, registration_id=number, live_handler_id=handler,
+            )
+
+        await register("first", 90)
+        post = registry._post_register
+
+        async def lose(*args, **kwargs):
+            await post(*args, **kwargs)
+            raise registry.RemoteToolError("reply lost", code="timeout")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(registry, "_post_register", lose)
+            patch.setattr(registry, "_remove_registration", AsyncMock(return_value=False))
+            for role, number, seconds in (("B", "second", 40), ("C", "third", 20)):
+                managers[role].session.supports_live_plugin_proposals = False
+                with pytest.raises(registry.RemoteToolError):
+                    await register(number, seconds)
+
+        # The ordinary timeout history must not extend Live confirmation.
+        assert registry.confirmed_tool_binding("demo", "save", "B", "first", host) is None
+        for role, expected in (("A", 20), ("C", 40), ("B", 90)):
+            rebuilt = _Session(role)
+            assert tool_router.replay_remote_tools(rebuilt, role) == ["save"]
+            result = await rebuilt.tool_registry.execute(ToolCall(name="save", arguments={}, call_id=role))
+            assert not result.is_error
+            assert host.trigger.await_args.args[2] == expected
+
+        for manager in managers.values():
+            manager.session.supports_live_plugin_proposals = True
+        await register("clean", 15)
+        for number in ("first", "second", "third"):
+            assert registry.get_plugin_tool_timeout("demo", "save", number) is None
