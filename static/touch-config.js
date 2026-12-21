@@ -322,7 +322,7 @@ async function InitializationTouchSet(characterJson, options = {}) {
 
     if (!characterJson){
         // // 获取角色名称
-        // const lanlanName = await getCharacterName();
+        // const characterName = await getCharacterName();
 
         // 解析优先级：显式指定（角色切换钩子传入新角色名）> 本页面当前角色
         // （lanlan_config 会随原地切角色更新；URL 在切角色后是旧值）> URL >
