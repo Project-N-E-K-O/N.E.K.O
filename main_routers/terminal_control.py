@@ -194,9 +194,9 @@ class Terminal:
     queue: asyncio.Queue | None = None
     pump: asyncio.Task | None = None
     kicked_logged: bool = False
-    # A read-only socket replaced by its own page's reconnect: it still leaves
-    # as a reader (no disconnect time recorded for it).
-    replaced_reader: bool = False
+    # Keep the departure role across same-page replacement and early expiry.
+    # Only a controller's disconnect affects the next greeting.
+    left_as_reader: bool = False
     # Closed here because its frames could not get through (queue full, send
     # timeout); the page reconnects as itself.
     closing: bool = False
@@ -811,7 +811,7 @@ def admit(
 
     if replaced_reader is not None:
         replaced_reader.role = ROLE_SUPERSEDED
-        replaced_reader.replaced_reader = True
+        replaced_reader.left_as_reader = True
         _stop_pump(replaced_reader)
         if replaced_reader in roster.terminals:
             roster.terminals.remove(replaced_reader)
@@ -898,17 +898,23 @@ def depart(terminal: Terminal | None) -> Departure | None:
     """Remove a closing connection. Synchronous: call before any ``await``."""
     if terminal is None:
         return None
-    roster = _rosters.get(terminal.lanlan_name)
     was_role = terminal.role
+    if was_role in (ROLE_READONLY, ROLE_CLOSING):
+        terminal.left_as_reader = True
+    departure = Departure(terminal, was_readonly=terminal.left_as_reader)
+    if was_role == ROLE_GONE:
+        # Expiry already detached this socket. The endpoint still needs its
+        # original role in finally, without replaying cleanup or a grant.
+        return departure
+    roster = _rosters.get(terminal.lanlan_name)
     _end_action_scope(terminal)
     if roster is None:
         terminal.role = ROLE_GONE
-        return Departure(terminal, was_readonly=(was_role in (ROLE_READONLY, ROLE_CLOSING, ROLE_GONE)
-                                                 or terminal.replaced_reader))
+        return departure
     if was_role in (ROLE_READONLY, ROLE_CLOSING):
         _remove_reader(roster, terminal)
         _maybe_forget(roster)
-        return Departure(terminal, was_readonly=True)
+        return departure
     terminal.role = ROLE_GONE
     _stop_pump(terminal)
     if terminal in roster.terminals:
@@ -916,7 +922,6 @@ def depart(terminal: Terminal | None) -> Departure | None:
     for pid, displacer in list(roster.displaced.items()):
         if displacer is terminal:
             del roster.displaced[pid]
-    departure = Departure(terminal, was_readonly=terminal.replaced_reader)
     if was_role == ROLE_CONTROLLER and roster.holder is terminal:
         roster.holder = None
         _stop_cycle_timers(roster)

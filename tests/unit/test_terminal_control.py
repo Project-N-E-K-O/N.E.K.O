@@ -1935,6 +1935,67 @@ async def test_copy_of_a_readonly_tab_gets_its_own_identity(monkeypatch) -> None
 
 
 @pytest.mark.asyncio
+async def test_expiring_fixed_reader_does_not_suppress_the_controllers_greeting(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    old_uid = "a" * 32
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": old_uid}}}
+    manager.trigger_greeting = AsyncMock()
+    ids = _install(monkeypatch, manager)
+    last_disconnect = time.time() - 60
+    monkeypatch.setitem(websocket_router._ws_disconnect_time, "Lan", last_disconnect)
+    monkeypatch.setattr(websocket_router, "_publish_agent_intent_restore_signal", AsyncMock())
+    monkeypatch.setattr(websocket_router, "has_new_character_greeting_pending", AsyncMock(return_value=False))
+    controller = _LiveSocket("controller", "controller")
+    first = _connect(controller)
+    await _until(lambda: manager.websocket is controller)
+    owner = ids["Lan"]
+    reader = _LiveSocket("reader", "reader")
+    reader.query_params["character_uid"] = old_uid
+    second = _connect(reader)
+    try:
+        await _until(lambda: reader.control("role"))
+        assert reader.control("role")[-1]["role"] == "readonly"
+        manager._window_registry_uid = "b" * 32
+        terminal_control.expire_mismatched_windows("Lan", manager)
+        await asyncio.wait_for(second, 2)
+        assert reader.close_code == 4409 and manager.cleanup_calls == 0
+        assert manager.websocket is controller and ids["Lan"] == owner
+        controller.push({"action": "greeting_check"})
+        controller.push({"action": "ping"})
+        await _until(lambda: {"type": "pong"} in controller.frames())
+        await _settle()
+        assert websocket_router._ws_disconnect_time["Lan"] == last_disconnect
+        manager.trigger_greeting.assert_awaited_once()
+    finally:
+        await _close((reader, second), (controller, first))
+    assert websocket_router._ws_disconnect_time["Lan"] > last_disconnect
+    assert manager.cleanup_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_repeated_depart_preserves_role_and_hands_over_only_once(monkeypatch) -> None:
+    manager, _ids, controller, first, reader, second = await _two_terminals(monkeypatch)
+    try:
+        roster = terminal_control._rosters["Lan"]
+        holder, waiting = roster.holder, roster.readers()[0]
+        _request(reader)
+        await _until(lambda: controller.control("check"))
+        departure = terminal_control.depart(holder)
+        assert not departure.was_readonly and departure.grant_to is waiting
+        reservation = roster.reservation
+        repeated = terminal_control.depart(holder)
+        assert not repeated.was_readonly and repeated.grant_to is None
+        assert roster.reservation is reservation
+        assert terminal_control.depart(waiting).was_readonly
+        assert terminal_control.depart(waiting).was_readonly
+    finally:
+        await _close((reader, second), (controller, first))
+
+
+@pytest.mark.asyncio
 async def test_kicked_readonly_terminal_still_leaves_as_readonly(monkeypatch) -> None:
     # A read-only page disconnected for falling behind must not count as a
     # controller leaving: the disconnect time decides whether the next new
