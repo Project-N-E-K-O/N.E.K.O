@@ -304,11 +304,6 @@ def test_phase2_replays_model_parenthesized_source_label():
         ("source: screen/plugin", ""),
         ("要不我们先，", ""),
         ("先说一句。\n[屏幕/插件", ""),
-        # a tool call written out as text, in the formats seen from the free model
-        ('照片呢？\n\n{"tool": "recall_memory", "parameters": {"query": "照片"}}', ""),
-        ("tool_code\nprint(recall_memory(query='cita'))\n======\n¿Qué tal la cita?", ""),
-        ('{"text":"recall\\u005fmemory(query=\\"x\\")"}', ""),
-        ('{"text":"照片呢？","tool":"recall_memory"}', "照片呢？"),
     ],
 )
 def test_phase2_cleans_and_validates_every_reply_line(raw, expected):
@@ -402,6 +397,23 @@ async def test_phase2_pipe_fence_applies_after_envelope_decoding(monkeypatch):
     _patch_runtime_guards(monkeypatch)
     generated = await _generate(_FakeManager(), ['[CHAT]{"text":"a\\uff5cb\\uff5cc"}'])
     assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
+    assert not generated.response_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reply", "reason"), [
+    ("[CHAT]tool_code\nprint(recall_memory(query='照片'))\n照片呢？", contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY),
+    ('[CHAT]{"text":"Recall\\u005fMemory(query=1)"}', contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY),
+    # the model's own opt-out stays an opt-out
+    ('[CHAT]{"text":"\\u005bPASS] recall_memory"}', contracts.PROACTIVE_REASON_PASS_MODEL_PASS),
+])
+async def test_phase2_drops_a_tool_call_written_as_text_without_a_rewrite(monkeypatch, reply, reason):
+    _patch_runtime_guards(monkeypatch)
+    retry = AsyncMock()
+    monkeypatch.setattr(_FakeStreamingLLM, "ainvoke", retry, raising=False)
+    generated = await _generate(_FakeManager(), [reply])
+    retry.assert_not_awaited()
+    assert generated.result.body["reason_code"] == reason
     assert not generated.response_text
 
 

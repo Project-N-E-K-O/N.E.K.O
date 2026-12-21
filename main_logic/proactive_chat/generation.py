@@ -854,7 +854,7 @@ async def _finalize_messenger_phase2_output(
             )
         )
 
-    response_text = _clean_proactive_reply(cleaned, had_tools=True)
+    response_text = _clean_proactive_reply(cleaned)
     if "[PASS]" in response_text.upper() or _text_is_pass_sentinel(response_text):
         await _release_draft(mgr, proactive_sid, current)
         return Phase2Generation(
@@ -1832,8 +1832,9 @@ async def _generate_phase2_stream(
     if response_text and (
         sum(response_text.count(mark) for mark in ("|", "｜")) >= 2
         or count_tokens(response_text) > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS
+        or _writes_out_tool_call(response_text)
     ):
-        print(f"[{character_name}] Phase 2 清理后正文未通过竖线/长度检查，drop")
+        print(f"[{character_name}] Phase 2 清理后正文未通过竖线/长度/工具调用检查，drop")
         response_text = ""
     if not response_text:
         if not await _release_draft(mgr, proactive_sid, current):
@@ -2345,6 +2346,7 @@ async def _guard_phase2_output(
             # surface pipes the raw text only held as escapes.
             or sum(cleaned.count(mark) for mark in ("|", "｜")) >= 2
             or count_tokens(cleaned) > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS
+            or _writes_out_tool_call(cleaned)
         ):
             record_regen_effect("regen_failed")
             active_logger.info(
@@ -3520,11 +3522,16 @@ def _strip_proactive_annotation(line: str) -> str | None:
     return None
 
 
-def _clean_proactive_reply(text: str, *, had_tools: bool = False) -> str:
-    """Return a speakable reply, or an empty string when its framing is unsafe.
+def _writes_out_tool_call(text: str) -> bool:
+    """Whether the reply to a request without tools has a tool call in its text.
 
-    ``had_tools``: the request carried tools (the messenger's), so a tool name is no sign of a call written out as text.
+    The persona names the tool, so the model may write the call out, in any format and often with a made-up result.
     """
+    return "recall_memory" in text.casefold()
+
+
+def _clean_proactive_reply(text: str) -> str:
+    """Return a speakable reply, or an empty string when its framing is unsafe."""
     text = _unwrap_proactive_reply(text.strip())
     lines = []
     for line in text.splitlines():
@@ -3541,10 +3548,6 @@ def _clean_proactive_reply(text: str, *, had_tools: bool = False) -> str:
         if line.strip():
             lines.append(line)
     response = _strip_proactive_intent_label_leak("\n".join(lines).strip())
-    # A call to the tool the persona names, written out as text in whatever
-    # format, often with a made-up result.
-    if not had_tools and "recall_memory" in response:
-        return ""
     # A trailing colon / semicolon is a normal lead-in to an attached song or
     # link card; only comma-like endings still read as a cut-off half sentence.
     if response.endswith((",", "，", "、")):
