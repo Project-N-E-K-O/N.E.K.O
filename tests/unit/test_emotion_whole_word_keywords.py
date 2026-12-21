@@ -27,7 +27,7 @@ def test_glad_is_happy_in_both_genders(text):
 
 
 @pytest.mark.parametrize("text", [
-    "Я не рад", "Я совсем не рада",
+    "Я не рад", "Я совсем не рада", "радаじゃない",
     "На улице тридцать градусов", "Парад начнётся в полдень", "Включи радио", "Я страдаю", "Вот твоя награда",
 ])
 def test_negated_or_part_of_another_word_is_not(text):

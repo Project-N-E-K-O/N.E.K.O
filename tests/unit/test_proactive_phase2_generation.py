@@ -307,6 +307,8 @@ def test_phase2_replays_model_parenthesized_source_label():
         # a tool call written out as text, in the formats seen from the free model
         ('照片呢？\n\n{"tool": "recall_memory", "parameters": {"query": "照片"}}', ""),
         ("tool_code\nprint(recall_memory(query='cita'))\n======\n¿Qué tal la cita?", ""),
+        ('{"text":"recall\\u005fmemory(query=\\"x\\")"}', ""),
+        ('{"text":"照片呢？","tool":"recall_memory"}', "照片呢？"),
     ],
 )
 def test_phase2_cleans_and_validates_every_reply_line(raw, expected):

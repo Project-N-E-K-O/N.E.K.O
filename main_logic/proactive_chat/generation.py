@@ -48,6 +48,7 @@ from config.prompts.prompts_directives import (
 from config.prompts.prompts_proactive import (
     BEGIN_GENERATE,
     PROACTIVE_PHASE2_BEGIN_REMINDER,
+    PROACTIVE_PHASE2_NO_TOOLS_REMINDER,
     build_unified_phase1_prompt,
     get_proactive_generate_prompt,
 )
@@ -1009,13 +1010,12 @@ async def _run_phase2_generation(
     reminder = _loc(PROACTIVE_PHASE2_BEGIN_REMINDER, proactive_lang).replace(
         "{master}", master_name
     )
-    begin_block = f"{reminder}\n\n{begin_text}"
-    base_human_text = (
-        f"{dynamic_context}\n\n{begin_block}" if dynamic_context else begin_block
-    )
+    no_tools = _loc(PROACTIVE_PHASE2_NO_TOOLS_REMINDER, proactive_lang)
     clean_for_owner = str(for_owner_block or "").strip()
-    human_text = (
-        f"{clean_for_owner}\n\n{base_human_text}" if clean_for_owner else base_human_text
+    # The messenger has tools and takes the owner block separately.
+    messenger_human_text = "\n\n".join(filter(None, (dynamic_context, reminder, begin_text)))
+    human_text = "\n\n".join(
+        filter(None, (clean_for_owner, dynamic_context, f"{reminder}\n{no_tools}", begin_text))
     )
     if use_vision:
         human_content: Any = [
@@ -1244,7 +1244,7 @@ async def _run_phase2_generation(
             full_locale=full_locale,
             prompt_context=prompt_context,
             fallback_system_prompt=str(messages[0].content),
-            human_text=base_human_text,
+            human_text=messenger_human_text,
             screenshot_b64=screenshot_b64,
             privacy_mode=privacy_active,
             vision_allowed=vision_allowed,
@@ -3522,10 +3522,6 @@ def _strip_proactive_annotation(line: str) -> str | None:
 
 def _clean_proactive_reply(text: str) -> str:
     """Return a speakable reply, or an empty string when its framing is unsafe."""
-    # The persona names this tool but the request carries none, so a call can only
-    # be written out as text, in whatever format, often with a made-up result.
-    if "recall_memory" in text:
-        return ""
     text = _unwrap_proactive_reply(text.strip())
     lines = []
     for line in text.splitlines():
@@ -3542,6 +3538,10 @@ def _clean_proactive_reply(text: str) -> str:
         if line.strip():
             lines.append(line)
     response = _strip_proactive_intent_label_leak("\n".join(lines).strip())
+    # A call to the tool the persona names, written out as text in whatever
+    # format, often with a made-up result.
+    if "recall_memory" in response:
+        return ""
     # A trailing colon / semicolon is a normal lead-in to an attached song or
     # link card; only comma-like endings still read as a cut-off half sentence.
     if response.endswith((",", "，", "、")):

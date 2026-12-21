@@ -131,7 +131,7 @@ from .emotion import (  # noqa: F401
     _HEURISTIC_TIGHT_NEGATION_LOOKBACK,
     _HEURISTIC_CLAUSE_DELIMITERS,
     _has_heuristic_negation_before,
-    _WORD_KEYWORD_RE_CACHE,
+    _ASCII_WORD_KEYWORD_RE_CACHE,
     _is_ascii_word_keyword,
     _count_keyword_hits,
     _infer_emotion_from_text,

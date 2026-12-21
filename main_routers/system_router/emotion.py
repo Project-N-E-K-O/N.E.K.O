@@ -801,7 +801,7 @@ def _has_heuristic_negation_before(text_value, position):
 # text such as 好happy啊 / 超annoyed欸 has no word boundary between 好 and h,
 # making English keywords miss entirely. Use ASCII-letter lookarounds instead:
 # (?<![a-zA-Z])keyword(?![a-zA-Z]), allowing CJK / punctuation / whitespace as boundaries.
-_WORD_KEYWORD_RE_CACHE = {}
+_ASCII_WORD_KEYWORD_RE_CACHE = {}
 
 
 def _is_ascii_word_keyword(keyword):
@@ -823,16 +823,22 @@ def _has_heuristic_negation_after(text_value, position):
     )
 
 
+_CYRILLIC_LETTER_RE = re.compile("[а-яё]")
+
+
+def _is_part_of_cyrillic_word(text_value, start, end):
+    return bool(_CYRILLIC_LETTER_RE.match(text_value[max(0, start - 1):start])
+                or _CYRILLIC_LETTER_RE.match(text_value[end:end + 1]))
+
+
 def _count_keyword_hits(text_value, keyword):
     if not keyword or not text_value:
         return 0
-    if _is_ascii_word_keyword(keyword) or keyword in EMOTION_WHOLE_WORD_KEYWORDS:
-        pattern = _WORD_KEYWORD_RE_CACHE.get(keyword)
+    if _is_ascii_word_keyword(keyword):
+        pattern = _ASCII_WORD_KEYWORD_RE_CACHE.get(keyword)
         if pattern is None:
-            # Lowercased text; a letter of the keyword's own script on either side makes it part of another word.
-            letters = 'a-zA-Z' if keyword.isascii() else 'а-яё'
-            pattern = re.compile(rf'(?<![{letters}]){re.escape(keyword)}(?![{letters}])')
-            _WORD_KEYWORD_RE_CACHE[keyword] = pattern
+            pattern = re.compile(r'(?<![a-zA-Z])' + re.escape(keyword) + r'(?![a-zA-Z])')
+            _ASCII_WORD_KEYWORD_RE_CACHE[keyword] = pattern
         hits = 0
         for match in pattern.finditer(text_value):
             if not _has_heuristic_negation_before(text_value, match.start()):
@@ -844,11 +850,14 @@ def _count_keyword_hits(text_value, keyword):
         pos = text_value.find(keyword, search_start)
         if pos < 0:
             break
-        if not _has_heuristic_negation_before(text_value, pos) and not (
-            _has_heuristic_negation_after(text_value, pos + len(keyword))
+        end = pos + len(keyword)
+        if not (
+            (keyword in EMOTION_WHOLE_WORD_KEYWORDS and _is_part_of_cyrillic_word(text_value, pos, end))
+            or _has_heuristic_negation_before(text_value, pos)
+            or _has_heuristic_negation_after(text_value, end)
         ):
             hits += 1
-        search_start = pos + len(keyword)
+        search_start = end
     return hits
 
 
