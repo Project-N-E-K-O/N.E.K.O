@@ -16,7 +16,7 @@
             {{ choice.label }}
           </el-radio-button>
         </el-radio-group>
-        <!-- Together: with no room beside the categories, both go to the next line. -->
+        <!-- Together: with no room beside the categories, both go to the next line; a very narrow window stacks them. -->
         <div class="market-panel__end">
           <span class="market-panel__count" data-testid="market-count">{{ w('market.count', { count: totalCount }, totalCount) }}</span>
           <el-select v-model="sortBy" class="market-panel__sort select-fit" :style="sortFit" :aria-label="w('market.sort')" data-testid="market-sort" @change="onSortChange">
@@ -1090,7 +1090,7 @@ watch(
 <style scoped>
 .market-panel { display: flex; flex-direction: column; min-width: 0; }
 .market-panel__toolrow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-3) var(--nk-s-4); margin-bottom: var(--nk-s-5); }
-.market-panel__end { display: flex; align-items: center; gap: var(--nk-s-4); margin-inline-start: auto; }
+.market-panel__end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--nk-s-2) var(--nk-s-4); min-width: 0; margin-inline-start: auto; }
 .market-panel__count { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
 /* A quiet select, like the head's filters. */
 .market-panel__sort { min-width: 156px; flex: none; }
