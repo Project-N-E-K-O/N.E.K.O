@@ -487,6 +487,8 @@ class LLMSessionManager(
         # (request_id, staged image) pairs for offline attachments still queued in
         # the session's _pending_images; pruned whenever a new image is recorded.
         self._request_staged_images: deque[tuple[str, object]] = deque()
+        # Direct stream_data callers have no per-WebSocket pairing table.
+        self._awaiting_caption: dict[str, object] = {}
         
         # Input buffering prevents loss during session initialization.
         self.session_ready = False  # Whether session is fully ready.

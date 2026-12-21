@@ -62,6 +62,10 @@ _MEMORY_FLUSH_WAIT_S = 1.5
 _MAX_CLIENT_STICKER_ITEMS = 16
 _MAX_QUEUED_STICKER_ITEMS = 24
 _INTERNAL_STICKER_BATCH_TOKEN = object()
+# Only the local dispatcher may set input order and the socket for notices.
+_RESERVED_TEXT_ORDER = object()
+_TEXT_SOURCE_SOCKET = object()
+_MAX_UNCAPTIONED_REQUESTS = 64
 # How long after the last accepted live frame a user line still counts as said
 # while sharing (memory marks such a line; see StreamingMixin._live_vision_recent).
 # Frames arrive every second or two during a share, so this only bridges a
