@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from openai import AsyncOpenAI, OpenAI
 
 _active_character: "contextvars.ContextVar[tuple[str, str] | None]" = contextvars.ContextVar(
-    "_neko_active_character_master_lanlan", default=None
+    "_neko_active_character_master_character", default=None
 )
 
 _dialog_slop_lang: "contextvars.ContextVar[str | None]" = contextvars.ContextVar(
@@ -138,7 +138,7 @@ def _close_chat_clients_best_effort(
             # Finalizer release of a borrowed shared client must never raise.
             pass
 
-def set_active_character(master_name: str, lanlan_name: str) -> "contextvars.Token":
+def set_active_character(master_name: str, character_name: str) -> "contextvars.Token":
     """Set ``(master_name, lanlan_name)`` on the active async context so
     subsequent ``ChatOpenAI._params`` invocations on this task substitute
     ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders in messages before
@@ -148,7 +148,7 @@ def set_active_character(master_name: str, lanlan_name: str) -> "contextvars.Tok
     Empty strings are tolerated (skipped at substitution time) so callers
     that only know one of the two can still set partial context.
     """
-    return _active_character.set((master_name or "", lanlan_name or ""))
+    return _active_character.set((master_name or "", character_name or ""))
 
 def reset_active_character(token: "contextvars.Token") -> None:
     _active_character.reset(token)
@@ -164,20 +164,20 @@ def peek_dialog_slop_lang() -> "str | None":
     """Return the slop-reduction language armed for this async context."""
     return _dialog_slop_lang.get()
 
-def _substitute_character_placeholders(messages: list, master: str, lanlan: str) -> list:
+def _substitute_character_placeholders(messages: list, master: str, character: str) -> list:
     """Return a NEW messages list with ``{MASTER_NAME}`` / ``{LANLAN_NAME}``
     replaced in every text-bearing field. Defensive copy — does not
     mutate the input. ``str.replace`` (not ``.format``) so JSON fragments
     or other braces in user content don't trigger KeyError.
     """
-    if not master and not lanlan:
+    if not master and not character:
         return messages
 
     def _swap(text: str) -> str:
         if master:
             text = text.replace("{MASTER_NAME}", master)
-        if lanlan:
-            text = text.replace("{LANLAN_NAME}", lanlan)
+        if character:
+            text = text.replace("{LANLAN_NAME}", character)
         return text
 
     out = []

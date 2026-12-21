@@ -428,7 +428,7 @@ function getDesktopCompactLayout(): DesktopCompactLayoutForAvatarToolManager {
 
 function isElectronDesktopEnvironment(): boolean {
   return typeof window !== 'undefined' && !!(
-    (window as any).__LANLAN_IS_ELECTRON_PET__
+    (window as any).__NEKO_IS_ELECTRON_PET__
     || (typeof document !== 'undefined'
       && document.body?.classList.contains('neko-electron-runtime'))
   );

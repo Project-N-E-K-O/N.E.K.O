@@ -259,7 +259,7 @@ function createChatHostSandbox(options?: {
     },
   });
   if (options?.isElectronPet) {
-    winObj.__LANLAN_IS_ELECTRON_PET__ = true;
+    winObj.__NEKO_IS_ELECTRON_PET__ = true;
   }
   winObj.window = winObj;
   winObj.self = winObj;

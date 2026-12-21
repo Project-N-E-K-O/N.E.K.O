@@ -223,12 +223,12 @@ class ScopedMemoryClient:
             return self._http
         return get_internal_http_client()
 
-    def _url(self, lanlan: str, endpoint: str) -> str:
+    def _url(self, character: str, endpoint: str) -> str:
         # The character name is a path segment: quote(safe="") prevents "/", "?", "#", and similar characters from rewriting the route or
         # forming a query string; non-ASCII names are percent-encoded as UTF-8 (same method as cross_server).
         return (
             f"{self._base_url}/internal/memory/"
-            f"{quote(str(lanlan), safe='')}/{endpoint}"
+            f"{quote(str(character), safe='')}/{endpoint}"
         )
 
     async def _send(
@@ -289,7 +289,7 @@ class ScopedMemoryClient:
 
     async def fetch_bootstrap(
         self,
-        lanlan: str,
+        character: str,
         *,
         subjects: list[dict],
         lang: str | None,
@@ -320,7 +320,7 @@ class ScopedMemoryClient:
         body: dict[str, Any] = {"subjects": list(subjects)}
         if is_supported_language_code(lang):
             body["language"] = lang
-        url = self._url(lanlan, "scoped_context")
+        url = self._url(character, "scoped_context")
         try:
             response = await self._send(
                 "POST", url, body=body, timeout=_READ_TIMEOUT_S, retry=False,
@@ -337,7 +337,7 @@ class ScopedMemoryClient:
         return await atruncate_to_tokens(response.text.strip(), max_tokens)
 
     async def list_scoped_subjects(
-        self, lanlan: str, *, platform: str,
+        self, character: str, *, platform: str,
     ) -> list[dict]:
         """List the stored scoped subjects of one platform.
 
@@ -345,7 +345,7 @@ class ScopedMemoryClient:
         ``{"subjects": [...]}``. Non-dict rows are dropped; anything else
         malformed raises ``ScopedMemoryError``.
         """
-        url = self._url(lanlan, "scoped_subjects")
+        url = self._url(character, "scoped_subjects")
         try:
             response = await self._send(
                 "GET", url, params={"platform": platform},
@@ -367,7 +367,7 @@ class ScopedMemoryClient:
         return [row for row in subjects if isinstance(row, dict)]
 
     async def get_forget_epochs(
-        self, lanlan: str, subject_keys: Iterable[str],
+        self, character: str, subject_keys: Iterable[str],
     ) -> dict[str, int]:
         """Current server-side forget fence of each subject key.
 
@@ -377,7 +377,7 @@ class ScopedMemoryClient:
         ``ScopedMemoryError``: an unknown fence must not read as none.
         """
         keys = list(dict.fromkeys(subject_keys))
-        url = self._url(lanlan, "forget_epochs")
+        url = self._url(character, "forget_epochs")
         merged: dict[str, int] = {}
         # The server accepts at most _FORGET_EPOCHS_BATCH keys per request: query in batches and merge the results
         for start in range(0, len(keys), _FORGET_EPOCHS_BATCH):
@@ -408,7 +408,7 @@ class ScopedMemoryClient:
 
     async def post_mentions(
         self,
-        lanlan: str,
+        character: str,
         *,
         subjects: list[dict],
         response_text: str,
@@ -424,7 +424,7 @@ class ScopedMemoryClient:
             return True
         body = {"response_text": response_text, "subjects": list(subjects)}
         response = await self._post_write(
-            self._url(lanlan, "scoped_mentions"), body,
+            self._url(character, "scoped_mentions"), body,
             timeout=_MENTIONS_TIMEOUT_S, what="scoped_mentions",
         )
         if response is None:
@@ -441,7 +441,7 @@ class ScopedMemoryClient:
 
     async def post_forget(
         self,
-        lanlan: str,
+        character: str,
         *,
         subject: dict,
         forget_epoch: int | None = None,
@@ -478,7 +478,7 @@ class ScopedMemoryClient:
         body: dict[str, Any] = {"subject": subject}
         if forget_epoch is not None:
             body["forget_epoch"] = forget_epoch
-        url = self._url(lanlan, "scoped_forget")
+        url = self._url(character, "scoped_forget")
         if target_epochs is None:
             response = await self._post_write(
                 url, body, timeout=_FORGET_TIMEOUT_S, what="scoped_forget",
@@ -522,7 +522,7 @@ class ScopedMemoryClient:
 
     async def post_history(
         self,
-        lanlan: str,
+        character: str,
         *,
         subject: dict,
         messages: list[dict],
@@ -567,7 +567,7 @@ class ScopedMemoryClient:
             body["language"] = language
         _put_retry_identity(body, idempotency_key, client_requested_at, subject_epochs)
         response = await self._post_write(
-            self._url(lanlan, "scoped_history"), body,
+            self._url(character, "scoped_history"), body,
             timeout=_HISTORY_TIMEOUT_S, what="scoped_history",
         )
         if response is None:
@@ -589,7 +589,7 @@ class ScopedMemoryClient:
 
     async def post_history_batch(
         self,
-        lanlan: str,
+        character: str,
         *,
         segments: list[dict],
         idempotency_key: str | None = None,
@@ -624,7 +624,7 @@ class ScopedMemoryClient:
             body["language"] = language
         _put_retry_identity(body, idempotency_key, client_requested_at, subject_epochs)
         response = await self._post_write(
-            self._url(lanlan, "scoped_history"), body,
+            self._url(character, "scoped_history"), body,
             timeout=_HISTORY_TIMEOUT_S, what="scoped_history segments",
         )
         none_ok = ScopedBatchResult(tuple(False for _ in wire_segments))

@@ -848,7 +848,7 @@ def _not_committing(state: Mapping[str, Any]) -> tuple[int, dict]:
 # ── POST /api/visit/debrief/choice ───────────────────────────────────────
 
 
-async def _choose(visit_id: str, choice: str, seq: Optional[int], lanlan_name: str) -> tuple[int, dict]:
+async def _choose(visit_id: str, choice: str, seq: Optional[int], character_name: str) -> tuple[int, dict]:
     spool = ports().spool(visit_id)
     lock = _visit_lock(visit_id)
     async with lock:
@@ -860,7 +860,7 @@ async def _choose(visit_id: str, choice: str, seq: Optional[int], lanlan_name: s
                 or state["finalized"] is None):
             return 404, {"error": "unknown_or_expired"}
         own_char = await ports().own_char(state)
-        if not own_char or own_char != lanlan_name:
+        if not own_char or own_char != character_name:
             # Origin no longer belongs to this neko, possibly after old-name reuse: clicking stale blocks must neither
             # return this preview there nor change its choice.
             return 404, {"error": "unknown_or_expired"}

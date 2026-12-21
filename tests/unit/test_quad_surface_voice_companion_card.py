@@ -641,7 +641,7 @@ async def test_proactive_delivery_manager_ttl_drop_emits_standalone_commit(
 
     ws = _ConnectedWS()
     mgr = _OutcomeManager(None if offline else ws)
-    mgr.lanlan_basic_config = {"Neko": {"_reserved": {"character_uid": "a" * 32}}}
+    mgr.character_basic_config = {"Neko": {"_reserved": {"character_uid": "a" * 32}}}
     mgr.session = _Session()
     # Use a short TTL with the release gate closed.
     mgr.proactive_manager = ProactiveDeliveryManager(
@@ -2622,7 +2622,7 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
             self._session_turn_count = 0
             self.is_preparing_new_session = False
 
-        async def send_lanlan_response(self, *_a: Any, **_kw: Any) -> bool:
+        async def send_character_response(self, *_a: Any, **_kw: Any) -> bool:
             return True
 
         async def _emit_turn_end(self, *_a: Any, **_kw: Any) -> None:

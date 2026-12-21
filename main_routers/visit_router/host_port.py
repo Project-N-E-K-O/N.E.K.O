@@ -66,18 +66,18 @@ def abandoned_interrupts() -> list[asyncio.Future]:
 class ManagerHost:
     """:class:`VisitHost` over the character's ``LLMSessionManager``."""
 
-    def __init__(self, lanlan_name: str, mgr: Any) -> None:
-        self.lanlan_name = lanlan_name
+    def __init__(self, character_name: str, mgr: Any) -> None:
+        self.lanlan_name = character_name
         self._mgr = mgr
         self._wrap_up_held = False
 
     @classmethod
-    def for_character(cls, lanlan_name: str) -> Optional["ManagerHost"]:
+    def for_character(cls, character_name: str) -> Optional["ManagerHost"]:
         """The host of ``lanlan_name``'s current manager, or None when it has none."""
         from main_routers.shared_state import get_session_manager
 
-        mgr = get_session_manager().get(lanlan_name)
-        return cls(lanlan_name, mgr) if mgr is not None else None
+        mgr = get_session_manager().get(character_name)
+        return cls(character_name, mgr) if mgr is not None else None
 
     def is_current(self) -> bool:
         from main_routers.shared_state import get_session_manager

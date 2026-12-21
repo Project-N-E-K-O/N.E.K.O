@@ -75,7 +75,7 @@ class _PromptOwner(NotifyMixin):
     def __init__(self, user_language, *, agent_enabled):
         self.user_language = user_language
         self.lanlan_name = NAME
-        self.lanlan_prompt = PERSONA
+        self.character_prompt = PERSONA
         self._agent_enabled = agent_enabled
 
     def _is_agent_enabled(self):

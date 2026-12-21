@@ -16,7 +16,7 @@ description: Live2D / VRM / MMD 形象渲染这一层的不变式和踩过的坑
 ## 先分清代码跑在哪个页面
 
 - 陪伴用的形象只在 `templates/index.html` 里渲染，`/chat`、`/subtitle` 等独立窗口不渲染第二个。开发时 `index.html` 是浏览器单窗口；分发版里它是 Electron 的 Pet 窗口（没有单独的 `/pet` 路由），一个盖住桌面的透明窗口，不受后台节流影响。
-- `index.html` 头部的同步脚本设置 `window.__LANLAN_IS_ELECTRON_PET__`。判据里包含 UA 里有 `Electron`，所以**任何 Electron 内嵌的浏览器打开开发页都会被当成 Pet 窗口**：`isMobileWidth()` 恒为 false、帧率总闸生效、Cubism 的 profile 保存被跳过。要测手机布局分支，得在页面加载后把这个标记改回 false。
+- `index.html` 头部的同步脚本设置 `window.__NEKO_IS_ELECTRON_PET__`。判据里包含 UA 里有 `Electron`，所以**任何 Electron 内嵌的浏览器打开开发页都会被当成 Pet 窗口**：`isMobileWidth()` 恒为 false、帧率总闸生效、Cubism 的 profile 保存被跳过。要测手机布局分支，得在页面加载后把这个标记改回 false。
 - ⚠️ `window.__NEKO_MULTI_WINDOW__` 只表示「在 Electron 里」，Pet 窗口也带。要判断「是不是聊天窗口」必须再按路径 `/^\/chat(?:_full)?(?:\/|$)/` 区分（#3125）。
 - 模型管理、角色卡、卡面制作、小游戏等预览页设了 `window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ = true`：满帧，不启动空闲治理。
 - 一个页面里可能有多个 `Live2DManager`（`live2d-init.js`、`card_maker.js`、`character_card_manager/model-previews.js` 各建一个）。只有 Pet 窗口保证只有一个，所以只有那里才接管全局的 `PIXI.Ticker.shared/system`。

@@ -36,7 +36,7 @@ def _identity(manager) -> str | None:
         return None
     from .window import unique_uid
 
-    return unique_uid(getattr(manager, "lanlan_basic_config", None), getattr(manager, "lanlan_name", None))
+    return unique_uid(getattr(manager, "character_basic_config", None), getattr(manager, "lanlan_name", None))
 
 
 class SessionScope:

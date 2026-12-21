@@ -61,7 +61,7 @@ if not _in_venv:
 
 # ── project imports ──────────────────────────────────────────────────
 from utils.config_manager import get_config_manager
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
+from config.prompts.prompts_chara import get_character_prompt, is_default_prompt
 from config.prompts.prompts_sys import _loc
 from config.prompts.prompts_sys import SESSION_INIT_PROMPT, CONTEXT_SUMMARY_READY
 from config.prompts.prompts_memory import (
@@ -90,10 +90,10 @@ from utils.tokenize import tokenizer_identity as _dump_tokenizer_identity
 
 # ── helpers ──────────────────────────────────────────────────────────
 
-def _format_legacy_settings_as_text(settings: dict, lanlan_name: str) -> str:
+def _format_legacy_settings_as_text(settings: dict, character_name: str) -> str:
     """Mirror of the same function in memory_server.py."""
     if not settings:
-        return f"{lanlan_name}记得：（暂无记录）"
+        return f"{character_name}记得：（暂无记录）"
     sections = []
     for name, data in settings.items():
         if not isinstance(data, dict) or not data:
@@ -113,12 +113,12 @@ def _format_legacy_settings_as_text(settings: dict, lanlan_name: str) -> str:
         if lines:
             sections.append(f"关于{name}：\n" + "\n".join(lines))
     if not sections:
-        return f"{lanlan_name}记得：（暂无记录）"
-    return f"{lanlan_name}记得：\n" + "\n".join(sections)
+        return f"{character_name}记得：（暂无记录）"
+    return f"{character_name}记得：\n" + "\n".join(sections)
 
 
 def build_memory_context_structured(
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
     name_mapping: dict,
     lang: str,
@@ -133,31 +133,31 @@ def build_memory_context_structured(
 
     brackets_pattern = re.compile(r'(\[.*?\]|\(.*?\)|（.*?）|【.*?】|\{.*?\}|<.*?>)')
     local_name_mapping = dict(name_mapping)
-    local_name_mapping['ai'] = lanlan_name
+    local_name_mapping['ai'] = character_name
 
     # ── Persona (long-term memory) ──
-    pending_reflections = reflection_engine.get_pending_reflections(lanlan_name)
-    confirmed_reflections = reflection_engine.get_confirmed_reflections(lanlan_name)
+    pending_reflections = reflection_engine.get_pending_reflections(character_name)
+    confirmed_reflections = reflection_engine.get_confirmed_reflections(character_name)
 
-    persona_header = _loc(PERSONA_HEADER, lang).format(name=lanlan_name)
+    persona_header = _loc(PERSONA_HEADER, lang).format(name=character_name)
     persona_md = persona_manager.render_persona_markdown(
-        lanlan_name, pending_reflections, confirmed_reflections,
+        character_name, pending_reflections, confirmed_reflections,
     )
     if not persona_md:
         persona_md = _format_legacy_settings_as_text(
-            settings_manager.get_settings(lanlan_name), lanlan_name
+            settings_manager.get_settings(character_name), character_name
         ) + "\n"
 
     # ── Inner thoughts header ──
-    inner_thoughts_header = _loc(INNER_THOUGHTS_HEADER, lang).format(name=lanlan_name)
+    inner_thoughts_header = _loc(INNER_THOUGHTS_HEADER, lang).format(name=character_name)
     inner_thoughts_dynamic = _loc(INNER_THOUGHTS_DYNAMIC, lang).format(
-        name=lanlan_name,
+        name=character_name,
         time=get_timestamp(),
     )
 
     # ── Recent history ──
     recent_history_entries: list[dict] = []
-    for item in recent_history_manager.get_recent_history(lanlan_name):
+    for item in recent_history_manager.get_recent_history(character_name):
         speaker = local_name_mapping[item.type]
         if isinstance(item.content, str):
             cleaned = brackets_pattern.sub('', item.content).strip()
@@ -170,7 +170,7 @@ def build_memory_context_structured(
     # ── Chat gap hint ──
     time_context = ""
     try:
-        last_time = time_manager.get_last_conversation_time(lanlan_name)
+        last_time = time_manager.get_last_conversation_time(character_name)
         if last_time:
             gap = datetime.now() - last_time
             gap_seconds = gap.total_seconds()
@@ -180,7 +180,7 @@ def build_memory_context_structured(
                     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
                     time_context += _loc(CHAT_GAP_CURRENT_TIME, lang).format(now=now_str)
                     time_context += _loc(CHAT_GAP_NOTICE, lang).format(master=master_name, elapsed=elapsed)
-                    time_context += _loc(CHAT_GAP_LONG_HINT, lang).format(name=lanlan_name, master=master_name) + "\n"
+                    time_context += _loc(CHAT_GAP_LONG_HINT, lang).format(name=character_name, master=master_name) + "\n"
                 else:
                     time_context += _loc(CHAT_GAP_NOTICE, lang).format(master=master_name, elapsed=elapsed) + "\n"
     except Exception as e:
@@ -221,7 +221,7 @@ def _flatten_memory_components(components: dict) -> str:
 
 
 def build_memory_context(
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
     name_mapping: dict,
     lang: str,
@@ -234,21 +234,21 @@ def build_memory_context(
 ) -> str:
     """Reproduce the logic of ``GET /new_dialog/{lanlan_name}`` in memory_server.py."""
     components = build_memory_context_structured(
-        lanlan_name, master_name, name_mapping, lang, config_manager,
+        character_name, master_name, name_mapping, lang, config_manager,
         recent_history_manager, settings_manager, time_manager,
         persona_manager, reflection_engine,
     )
     return _flatten_memory_components(components)
 
 
-def build_initial_prompt(lanlan_name: str, lanlan_prompt: str, lang: str) -> str:
+def build_initial_prompt(character_name: str, character_prompt: str, lang: str) -> str:
     """Reproduce ``LLMSessionManager._build_initial_prompt`` (non-agent path)."""
-    prompt = _loc(SESSION_INIT_PROMPT, lang).format(name=lanlan_name) + lanlan_prompt
+    prompt = _loc(SESSION_INIT_PROMPT, lang).format(name=character_name) + character_prompt
     return prompt
 
 
 def build_full_system_message(
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
     lang: str,
     config_manager,
@@ -258,14 +258,14 @@ def build_full_system_message(
     persona_manager,
     reflection_engine,
     name_mapping: dict,
-    lanlan_prompt: str,
+    character_prompt: str,
 ) -> str:
     """Combine initial prompt + memory context + closing marker."""
 
-    initial = build_initial_prompt(lanlan_name, lanlan_prompt, lang)
+    initial = build_initial_prompt(character_name, character_prompt, lang)
 
     memory_ctx = build_memory_context(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
         name_mapping=name_mapping,
         lang=lang,
@@ -278,7 +278,7 @@ def build_full_system_message(
     )
 
     closing = _loc(CONTEXT_SUMMARY_READY, lang).format(
-        name=lanlan_name, master=master_name,
+        name=character_name, master=master_name,
     )
 
     return initial + memory_ctx + closing
@@ -337,7 +337,7 @@ def main():
         master_basic_config,
         catgirl_data,
         name_mapping,
-        lanlan_prompt_map,
+        character_prompt_map,
         time_store,
         setting_store,
         recent_log,
@@ -367,11 +367,11 @@ def main():
         default=None, legacy_keys=('system_prompt',),
     )
     if stored_prompt is None or is_default_prompt(stored_prompt):
-        prompt_template = get_lanlan_prompt(lang)
+        prompt_template = get_character_prompt(lang)
     else:
         prompt_template = stored_prompt
 
-    lanlan_prompt = (
+    character_prompt = (
         prompt_template
         .replace('{LANLAN_NAME}', target)
         .replace('{MASTER_NAME}', master_name)
@@ -389,7 +389,7 @@ def main():
     session_init = _loc(SESSION_INIT_PROMPT, lang).format(name=target)
 
     memory_components = build_memory_context_structured(
-        lanlan_name=target,
+        character_name=target,
         master_name=master_name,
         name_mapping=name_mapping,
         lang=lang,
@@ -406,7 +406,7 @@ def main():
     )
 
     memory_flat = _flatten_memory_components(memory_components)
-    system_content = session_init + lanlan_prompt + memory_flat + closing
+    system_content = session_init + character_prompt + memory_flat + closing
 
     # ── Format output ──
     if args.raw:
@@ -428,7 +428,7 @@ def main():
             },
             "background": {
                 "session_init": session_init,
-                "character_prompt": lanlan_prompt,
+                "character_prompt": character_prompt,
                 "persona_header": memory_components["persona_header"],
                 "persona_content": memory_components["persona_content"],
             },

@@ -1352,18 +1352,18 @@
 
     applyRouteState(state = {}) {
       const sessionId = String(state?.session_id || state?.sessionId || '').trim();
-      const lanlanName = String(state?.lanlan_name || '').trim();
+      const characterName = String(state?.lanlan_name || '').trim();
       if (
         this._activeCommandRouteIdentity
         && (
           (sessionId && sessionId !== this._activeCommandRouteIdentity.sessionId)
-          || (lanlanName && lanlanName !== this._activeCommandRouteIdentity.lanlanName)
+          || (characterName && characterName !== this._activeCommandRouteIdentity.lanlanName)
         )
       ) {
         this._activeCommandRouteIdentity = null;
       }
       if (sessionId) this._session.id = sessionId;
-      if (lanlanName) this._session.lanlanName = lanlanName;
+      if (characterName) this._session.lanlanName = characterName;
       return { sessionId: this.sessionId, lanlanName: this.routeLanlanName };
     }
 
@@ -1647,10 +1647,10 @@
       });
     }
 
-    async _readCharacter(lanlanName = '') {
+    async _readCharacter(characterName = '') {
       const url = new URL(this._gameEndpoint('character'), this._window.location.origin);
-      if (lanlanName && lanlanName !== this.source) {
-        url.searchParams.set('lanlan_name', lanlanName);
+      if (characterName && characterName !== this.source) {
+        url.searchParams.set('lanlan_name', characterName);
       }
       const response = await this._request(url.toString(), {}, {
         operation: 'character',
@@ -2177,8 +2177,8 @@
       });
     }
 
-    getPageConfig(lanlanName = '') {
-      const suffix = lanlanName ? `?lanlan_name=${encodeURIComponent(lanlanName)}` : '';
+    getPageConfig(characterName = '') {
+      const suffix = characterName ? `?lanlan_name=${encodeURIComponent(characterName)}` : '';
       return this._request(`/api/config/page_config${suffix}`, {
         credentials: 'same-origin',
         cache: 'no-store',
@@ -2218,8 +2218,8 @@
         if (!forceRefresh && this._csrfFetchPromise) {
           return this._csrfFetchPromise.then((cached) => ({ ...cached }));
         }
-        const lanlanName = this._window.lanlan_config?.lanlan_name || '';
-        const pending = this.getPageConfig(lanlanName)
+        const characterName = this._window.lanlan_config?.lanlan_name || '';
+        const pending = this.getPageConfig(characterName)
           .then((response) => (response.ok ? response.json() : null))
           .then((config) => {
             if (requestSeq !== this._csrfRefreshSeq) {

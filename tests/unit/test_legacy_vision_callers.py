@@ -264,7 +264,7 @@ async def test_proactive_phase2_refusal_marks_the_chat_model(monkeypatch):
 
     async def run(model_config, use_vision):
         await generation._generate_phase2_stream(
-            mgr=_FakeManager(), proactive_sid="proactive-sid", lanlan_name="兰兰",
+            mgr=_FakeManager(), proactive_sid="proactive-sid", character_name="兰兰",
             messages=[object(), object()], make_llm=make_llm,
             phase2_use_vision=use_vision, phase2_disable_thinking=True,
             conversation_model="chat-x", expects_source_tag=True, proactive_lang="zh",

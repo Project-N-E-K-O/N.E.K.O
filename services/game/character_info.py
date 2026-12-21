@@ -85,7 +85,7 @@ def _apply_request_render_language(data: Any, manager: Any, *, log: Any = None) 
 
 def _absorb_request_language(
     data: Any,
-    lanlan_name: str | None,
+    character_name: str | None,
     *,
     session_manager_getter: Callable[[], Any] | None = None,
     log: Any = None,
@@ -110,7 +110,7 @@ def _absorb_request_language(
     if not normalized_short:
         return None
     try:
-        name = str(lanlan_name or "").strip()
+        name = str(character_name or "").strip()
         if name and session_manager_getter is not None:
             session_manager = session_manager_getter()
             manager = session_manager.get(name) if hasattr(session_manager, "get") else None
@@ -125,12 +125,12 @@ def _absorb_request_language(
                     if callable(setter):
                         setter(str(raw))
     except Exception:
-        active_logger.debug("🎮 absorb request language 失败 lanlan=%s", lanlan_name, exc_info=True)
+        active_logger.debug("🎮 absorb request language 失败 lanlan=%s", character_name, exc_info=True)
     return normalized_short
 
 
 def _resolve_game_prompt_locale(
-    lanlan_name: str | None = None,
+    character_name: str | None = None,
     data: Any = None,
     *,
     absorb_request_language: bool = True,
@@ -150,11 +150,11 @@ def _resolve_game_prompt_locale(
     if request_locale:
         if absorb_request_language:
             if absorb_fn is not None:
-                absorb_fn(data, lanlan_name)
+                absorb_fn(data, character_name)
             else:
                 _absorb_request_language(
                     data,
-                    lanlan_name,
+                    character_name,
                     session_manager_getter=session_manager_getter,
                     log=active_logger,
                 )
@@ -163,7 +163,7 @@ def _resolve_game_prompt_locale(
     manager_locale = None
     manager_language_is_explicit = False
     try:
-        name = str(lanlan_name or "").strip()
+        name = str(character_name or "").strip()
         if name and session_manager_getter is not None:
             session_manager = session_manager_getter()
             manager = session_manager.get(name) if hasattr(session_manager, "get") else None
@@ -176,7 +176,7 @@ def _resolve_game_prompt_locale(
     except Exception:
         active_logger.debug(
             "🎮 赛后归档语言解析失败，使用默认 prompt 语言: lanlan=%s",
-            lanlan_name,
+            character_name,
             exc_info=True,
         )
 
@@ -201,7 +201,7 @@ def _resolve_game_prompt_locale(
 
 
 def _resolve_game_prompt_language(
-    lanlan_name: str | None = None,
+    character_name: str | None = None,
     data: Any = None,
     *,
     locale_resolver: Callable[[str | None, Any], str] | None = None,
@@ -210,7 +210,7 @@ def _resolve_game_prompt_language(
     resolver = _resolve_game_prompt_locale if locale_resolver is None else locale_resolver
     return (
         normalize_language_code(
-            resolver(lanlan_name, data),
+            resolver(character_name, data),
             format="short",
         )
         or "en"
@@ -240,14 +240,14 @@ def _normalize_game_character_profile_value(value: Any) -> str:
 def _replace_game_character_profile_placeholders(
     text: str,
     *,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
 ) -> str:
     """Substitute standard character/master placeholders in a profile string."""
     return (
-        text.replace("{LANLAN_NAME}", lanlan_name)
+        text.replace("{LANLAN_NAME}", character_name)
         .replace("{MASTER_NAME}", master_name)
-        .replace("{{char}}", lanlan_name)
+        .replace("{{char}}", character_name)
         .replace("{{user}}", master_name)
     )
 
@@ -273,7 +273,7 @@ def _ordered_game_character_profile_keys(character_payload: dict[str, Any]) -> l
 def _format_game_character_profile_prompt(
     character_payload: Any,
     *,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
 ) -> str:
     """Render bounded markdown bullet lines from custom character card fields."""
@@ -291,7 +291,7 @@ def _format_game_character_profile_prompt(
             continue
         value = _replace_game_character_profile_placeholders(
             value,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             master_name=master_name,
         )
         value = re.sub(r"\s+", " ", value).strip()
@@ -306,7 +306,7 @@ def _format_game_character_profile_prompt(
 
 
 def _get_character_info(
-    lanlan_name: str | None = None,
+    character_name: str | None = None,
     *,
     config_manager_getter: Callable[[], Any] | None = None,
     locale_resolver: Callable[[str | None], str] | None = None,
@@ -326,8 +326,8 @@ def _get_character_info(
     except RuntimeError:
         if legacy_current_getter is not None:
             info = dict(legacy_current_getter())
-            if lanlan_name:
-                info.setdefault("lanlan_name", str(lanlan_name or "").strip())
+            if character_name:
+                info.setdefault("lanlan_name", str(character_name or "").strip())
             info.setdefault("user_language", resolve_language(info.get("lanlan_name")))
             info.setdefault("character_profile_prompt", "")
             info.setdefault(
@@ -346,16 +346,16 @@ def _get_character_info(
         resolved_master_name,
         resolved_current_name,
         _master_basic_config,
-        lanlan_basic_config,
+        character_basic_config,
         _name_mapping,
-        lanlan_prompt_map,
+        character_prompt_map,
         _time_store,
         _setting_store,
         _recent_log,
     ) = config_manager.get_character_data()
-    requested_name = str(lanlan_name or "").strip()
+    requested_name = str(character_name or "").strip()
     configured_name = str(characters.get("当前猫娘") or resolved_current_name or "").strip()
-    known_names = set(lanlan_prompt_map.keys()) if isinstance(lanlan_prompt_map, dict) else set()
+    known_names = set(character_prompt_map.keys()) if isinstance(character_prompt_map, dict) else set()
     if requested_name and (not known_names or requested_name in known_names):
         current_name = requested_name
     elif configured_name and (not known_names or configured_name in known_names):
@@ -370,19 +370,19 @@ def _get_character_info(
         master_data = {}
     master_name = str(resolved_master_name or master_data.get("档案名", "玩家") or "玩家")
 
-    lanlan_prompt = (
-        str(lanlan_prompt_map.get(current_name, "") or "")
+    character_prompt = (
+        str(character_prompt_map.get(current_name, "") or "")
         .replace("{LANLAN_NAME}", current_name)
         .replace("{MASTER_NAME}", master_name)
     )
     character_payload = (
-        lanlan_basic_config.get(current_name, {})
-        if isinstance(lanlan_basic_config, dict)
+        character_basic_config.get(current_name, {})
+        if isinstance(character_basic_config, dict)
         else {}
     )
     character_profile_prompt = _format_game_character_profile_prompt(
         character_payload,
-        lanlan_name=current_name,
+        character_name=current_name,
         master_name=master_name,
     )
 
@@ -391,7 +391,7 @@ def _get_character_info(
     return {
         "lanlan_name": current_name,
         "master_name": master_name,
-        "lanlan_prompt": lanlan_prompt,
+        "character_prompt": character_prompt,
         "character_profile_prompt": character_profile_prompt,
         "model": conversation_config.get("model", ""),
         "base_url": conversation_config.get("base_url", ""),
@@ -405,7 +405,7 @@ def _get_character_info(
 
 
 def _get_game_route_tier_llm_info(
-    lanlan_name: str | None,
+    character_name: str | None,
     model_type: str,
     *,
     character_info_getter: Callable[[str | None], Dict[str, Any]] | None = None,
@@ -414,7 +414,7 @@ def _get_game_route_tier_llm_info(
     """Resolve character metadata overridden with the given minigame model tier."""
     char_getter = _get_character_info if character_info_getter is None else character_info_getter
     cm_getter = _default_config_manager if config_manager_getter is None else config_manager_getter
-    info = dict(char_getter(lanlan_name))
+    info = dict(char_getter(character_name))
     try:
         tier_config = cm_getter().get_model_api_config(model_type) or {}
     except RuntimeError:
@@ -437,14 +437,14 @@ def _get_game_route_tier_llm_info(
 
 
 def _get_game_route_summary_llm_info(
-    lanlan_name: str | None = None,
+    character_name: str | None = None,
     *,
     character_info_getter: Callable[[str | None], Dict[str, Any]] | None = None,
     config_manager_getter: Callable[[], Any] | None = None,
 ) -> Dict[str, Any]:
     """Resolve character metadata using the ``game_summary`` model tier."""
     return _get_game_route_tier_llm_info(
-        lanlan_name,
+        character_name,
         "game_summary",
         character_info_getter=character_info_getter,
         config_manager_getter=config_manager_getter,
@@ -452,14 +452,14 @@ def _get_game_route_summary_llm_info(
 
 
 def _get_game_route_recognition_llm_info(
-    lanlan_name: str | None = None,
+    character_name: str | None = None,
     *,
     character_info_getter: Callable[[str | None], Dict[str, Any]] | None = None,
     config_manager_getter: Callable[[], Any] | None = None,
 ) -> Dict[str, Any]:
     """Resolve character metadata using the ``game_recognition`` model tier."""
     return _get_game_route_tier_llm_info(
-        lanlan_name,
+        character_name,
         "game_recognition",
         character_info_getter=character_info_getter,
         config_manager_getter=config_manager_getter,

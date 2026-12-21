@@ -78,7 +78,7 @@ test('during a visit the transcript goes out as a visit line, not ordinary chat 
   const { api, calls } = glueHarness();
   assert.equal(await api.sendAudioMessagePayload(payload), true);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.visit)),
-    [{ text: '你好', requestId: '1764-abc', expectedLanlanName: 'Neko' }]);
+    [{ text: '你好', requestId: '1764-abc', expectedCharacterName: 'Neko' }]);
   assert.equal(calls.sent.length, 0);
 });
 
@@ -261,7 +261,7 @@ test('the ordinary send path checks for a visit before the bubble and right befo
   const textSend = body.indexOf('sendSocket.send(JSON.stringify(textMessage));');
   const recheck = body.slice(nameWait, textSend);
   assert.ok(nameWait > send && textSend > nameWait);
-  assert.match(recheck, /window\.lanlan_config\.lanlan_name === options\.expectedLanlanName\)\)\s*\{\s*updateReactOptimisticMessageStatus\('failed'\);\s*return false;/);
+  assert.match(recheck, /window\.lanlan_config\.lanlan_name === options\.expectedCharacterName\)\)\s*\{\s*updateReactOptimisticMessageStatus\('failed'\);\s*return false;/);
   // The deferred queue settles awaiting callers with the send result itself.
   const flush = buttonsSource.slice(buttonsSource.indexOf('    function flushDeferredTextSubmissions() {'));
   assert.match(flush.slice(0, flush.indexOf('\n    }\n')), /settleDeferredSubmission\(submission, sent\)/);
@@ -550,12 +550,12 @@ test('visit: the visit ending while waiting counts as sent (the line may have ar
 test('visit: a recording made for another character is not sent into this visit', async () => {
   const h = visitHarness();
   h.state('started');
-  assert.equal(await h.chat.submitAudioTranscript({ text: '你好', requestId: 'rec-1', expectedLanlanName: '别人' }), 'refused');
+  assert.equal(await h.chat.submitAudioTranscript({ text: '你好', requestId: 'rec-1', expectedCharacterName: '别人' }), 'refused');
   assert.equal(h.sendCalls.length, 0);
   // The matching character is forwarded so the send path re-checks it after any wait.
-  h.track(h.chat.submitAudioTranscript({ text: '你好', requestId: 'rec-2', expectedLanlanName: '咪咪' }));
+  h.track(h.chat.submitAudioTranscript({ text: '你好', requestId: 'rec-2', expectedCharacterName: '咪咪' }));
   await settle();
-  assert.equal(h.sendCalls[0].options.expectedLanlanName, '咪咪');
+  assert.equal(h.sendCalls[0].options.expectedCharacterName, '咪咪');
   assert.equal(h.sendCalls[0].options.visitLine, true);
 });
 

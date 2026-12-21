@@ -129,7 +129,7 @@ def _prune_game_route_end_tombstones(now: float | None = None) -> None:
 
 
 def _remember_game_route_end_before_start(
-    lanlan_name: str,
+    character_name: str,
     game_type: str,
     session_id: str,
     route_instance_id: str = "",
@@ -137,7 +137,7 @@ def _remember_game_route_end_before_start(
     from . import runtime as _rt
 
     _protocol._remember_game_route_end_before_start(
-        lanlan_name,
+        character_name,
         game_type,
         session_id,
         route_instance_id,
@@ -149,7 +149,7 @@ def _remember_game_route_end_before_start(
 
 
 def _consume_game_route_end_before_start(
-    lanlan_name: str,
+    character_name: str,
     game_type: str,
     session_id: str,
     route_instance_id: str = "",
@@ -157,7 +157,7 @@ def _consume_game_route_end_before_start(
     from . import runtime as _rt
 
     return _protocol._consume_game_route_end_before_start(
-        lanlan_name,
+        character_name,
         game_type,
         session_id,
         route_instance_id,
@@ -194,23 +194,23 @@ def _sdk_active_route_from_payload(
         data,
         allow_pre_route=allow_pre_route,
         active_state_fn=_rt._get_active_game_route_state,
-        resolve_name_fn=_rt._resolve_lanlan_name,
+        resolve_name_fn=_rt._resolve_character_name,
         instance_error_fn=_rt._sdk_route_instance_error,
     )
 
 
-def _character_route_owned_by_another_game(lanlan_name: str, game_type: str) -> bool:
+def _character_route_owned_by_another_game(character_name: str, game_type: str) -> bool:
     from . import runtime as _rt
 
     return _protocol._character_route_owned_by_another_game(
-        lanlan_name, game_type, active_state_fn=_rt._get_active_game_route_state
+        character_name, game_type, active_state_fn=_rt._get_active_game_route_state
     )
 
 
-def _resolve_lanlan_name(raw: Any = None) -> str:
+def _resolve_character_name(raw: Any = None) -> str:
     from . import runtime as _rt
 
-    return _protocol._resolve_lanlan_name(raw, character_info_fn=_rt._get_current_character_info)
+    return _protocol._resolve_character_name(raw, character_info_fn=_rt._get_current_character_info)
 
 
 def _parse_control_instructions(reply: str, game_type: str = "soccer") -> Dict[str, Any]:
@@ -221,11 +221,11 @@ def _parse_control_instructions(reply: str, game_type: str = "soccer") -> Dict[s
     )
 
 
-def _check_badminton_chat_rate(lanlan_name: str, session_id: str) -> bool:
+def _check_badminton_chat_rate(character_name: str, session_id: str) -> bool:
     from . import runtime as _rt
 
     return _protocol._check_badminton_chat_rate(
-        lanlan_name,
+        character_name,
         session_id,
         monotonic=_rt.time.monotonic,
         windows=_rt._badminton_chat_rate_windows,
@@ -234,7 +234,7 @@ def _check_badminton_chat_rate(lanlan_name: str, session_id: str) -> bool:
     )
 
 
-async def _aim_options(game_type: str, session_id: str, lanlan_name: str, event: dict):
+async def _aim_options(game_type: str, session_id: str, character_name: str, event: dict):
     """Resolve the optional role-runtime hook only for a live aiming event."""
     from main_logic.role_runtime import settings
 
@@ -244,8 +244,8 @@ async def _aim_options(game_type: str, session_id: str, lanlan_name: str, event:
 
     from . import runtime as _rt
 
-    match = _rt._find_game_route_state_for_session(game_type, session_id, lanlan_name)
-    return await aim_options(_rt.get_session_manager().get(lanlan_name), match, event)
+    match = _rt._find_game_route_state_for_session(game_type, session_id, character_name)
+    return await aim_options(_rt.get_session_manager().get(character_name), match, event)
 
 
 async def _run_game_chat(
@@ -253,7 +253,7 @@ async def _run_game_chat(
     session_id: str,
     event: Any,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
     allow_postgame: bool = False,
     postgame_snapshot: Optional[dict] = None,
     postgame_meta_out: Optional[Dict[str, Any]] = None,
@@ -268,7 +268,7 @@ async def _run_game_chat(
         game_type,
         session_id,
         event,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         allow_postgame=allow_postgame,
         postgame_snapshot=postgame_snapshot,
         postgame_meta_out=postgame_meta_out,
@@ -297,19 +297,19 @@ async def _run_game_chat(
     )
 
 
-async def _run_soccer_passive_guard_ai(data: Dict[str, Any], lanlan_name: str) -> Dict[str, Any]:
+async def _run_soccer_passive_guard_ai(data: Dict[str, Any], character_name: str) -> Dict[str, Any]:
     from . import runtime as _rt
 
     route_state = _rt._find_game_route_state_for_session(
-        "soccer", str(data.get("session_id") or ""), lanlan_name
+        "soccer", str(data.get("session_id") or ""), character_name
     )
-    char_info = _rt._get_game_route_recognition_llm_info(lanlan_name)
+    char_info = _rt._get_game_route_recognition_llm_info(character_name)
     # Full locale code: short codes collapse zh-TW to zh, making the soccer Traditional Chinese template unreachable
     # (#2500 step 2). _resolve_game_prompt_locale is the full-code twin of
     # _absorb_request_language's priority chain: explicit request > explicit manager preference > render-only
     # request language > nonexplicit mgr.user_language > global cache. Only explicit request language
     # is written back to mgr.user_language.
-    language = _rt._resolve_game_prompt_locale(lanlan_name, data) or char_info.get("user_language_full")
+    language = _rt._resolve_game_prompt_locale(character_name, data) or char_info.get("user_language_full")
     from .passive_guard_decision import decide_passive_guard
 
     return await _passive_guard._run_soccer_passive_guard_ai(

@@ -79,7 +79,7 @@ from config import (  # noqa: F401
     GEOIP_FORCE_NON_MAINLAND,
     RESERVED_FIELD_SCHEMA,
 )
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt  # noqa: F401
+from config.prompts.prompts_chara import get_character_prompt, is_default_prompt  # noqa: F401
 from utils.api_config_loader import (  # noqa: F401
     get_core_api_profiles,
     get_assist_api_profiles,

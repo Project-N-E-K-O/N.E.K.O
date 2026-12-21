@@ -7,14 +7,14 @@
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search || '');
-      var queryLanlan = params.get('lanlan_name') || '';
+      var queryCharacterName = params.get('lanlan_name') || '';
       var querySession = params.get('session_id') || '';
-      window.lanlan_config = window.lanlan_config || { lanlan_name: queryLanlan || '' };
-      if (queryLanlan && !window.lanlan_config.lanlan_name) {
-        window.lanlan_config.lanlan_name = queryLanlan;
+      window.lanlan_config = window.lanlan_config || { lanlan_name: queryCharacterName || '' };
+      if (queryCharacterName && !window.lanlan_config.lanlan_name) {
+        window.lanlan_config.lanlan_name = queryCharacterName;
       }
       window.__DRAWING_GUESS_BOOT__ = {
-        lanlanName: queryLanlan,
+        lanlanName: queryCharacterName,
         sessionId: querySession
       };
       window._cardExportPage = true;

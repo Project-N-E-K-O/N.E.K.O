@@ -485,8 +485,8 @@ async def test_character_rebuild_replays_remote_tools(monkeypatch):
             return None
 
     class _NewManager(_Mgr):
-        def __init__(self, queue, lanlan_name, prompt):
-            super().__init__(lanlan_name)
+        def __init__(self, queue, character_name, prompt):
+            super().__init__(character_name)
             self.websocket_lock = None
 
     old_mgr = _OldManager(name)
@@ -510,7 +510,7 @@ async def test_character_rebuild_replays_remote_tools(monkeypatch):
         sync_message_queue=SimpleNamespace(empty=lambda: True),
     )
     monkeypatch.setitem(character_runtime.role_state, name, role)
-    monkeypatch.setattr(character_runtime, "lanlan_prompt", {name: "prompt"})
+    monkeypatch.setattr(character_runtime, "character_prompt", {name: "prompt"})
     monkeypatch.setattr(character_runtime, "master_name", "Master")
     monkeypatch.setattr(character_runtime.core, "LLMSessionManager", _NewManager)
     monkeypatch.setattr(character_runtime.cross_server, "run_sync_connector", _run_connector)

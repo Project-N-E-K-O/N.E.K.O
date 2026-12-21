@@ -12,7 +12,7 @@
         const getVrmManager = deps.getVrmManager || (() => null);
         const getCurrentModelType = deps.getCurrentModelType || (() => '');
         const getCurrentLive3dSubType = deps.getCurrentLive3dSubType || (() => '');
-        const getLanlanName = deps.getLanlanName || (async () => '');
+        const getCharacterName = deps.getCharacterName || (async () => '');
         const updateMmdOutlineStatusText = deps.updateMmdOutlineStatusText || (() => {});
 
         let internalMmdSettingsLoadPromise = null;
@@ -387,20 +387,20 @@
             }
             const nextPromise = (async () => {
                 try {
-                    // 优先使用 getLanlanName() 获取角色名，fallback 到 DOM
-                    let lanlanName = await getLanlanName();
-                    if (!lanlanName) {
-                        lanlanName = doc.getElementById('lanlan-name')?.textContent?.trim();
+                    // 优先使用 getCharacterName() 获取角色名，fallback 到 DOM
+                    let characterName = await getCharacterName();
+                    if (!characterName) {
+                        characterName = doc.getElementById('lanlan-name')?.textContent?.trim();
                     }
                     // 角色名仍然缺失时，应用本地缓存的设置而非静默返回
-                    if (!lanlanName) {
+                    if (!characterName) {
                         console.warn('[MMD Settings] 角色名缺失，应用本地缓存设置');
                         loadMmdSettingsToUI();
                         setTimer(() => applyMmdSettings(), 100);
                         return;
                     }
                     const result = await requestHelper.fetchJson(
-                        `/api/characters/catgirl/${encodeURIComponent(lanlanName)}/mmd_settings`
+                        `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`
                     );
                     if (result.success && result.settings) {
                         // 写入 localStorage 并应用到UI

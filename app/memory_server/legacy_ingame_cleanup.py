@@ -454,13 +454,13 @@ def _detect_merge_lang_sync(rows: list[dict], existing_card: dict | None) -> str
     return _detect_prompt_lang("\n".join(sample_parts))
 
 
-def _resolve_merge_actor(entity: object, *, master_name: str, lanlan_name: str) -> str:
+def _resolve_merge_actor(entity: object, *, master_name: str, character_name: str) -> str:
     raw = " ".join(str(entity or "").split()).strip()
     lowered = raw.lower()
     if lowered in ("", "master", "user"):
         return master_name
-    if lowered in ("neko", "lanlan", "assistant", lanlan_name.lower()):
-        return lanlan_name
+    if lowered in ("neko", "lanlan", "assistant", character_name.lower()):
+        return character_name
     return raw
 
 
@@ -469,7 +469,7 @@ def _build_merge_lines_sync(
     existing_card: dict | None,
     *,
     master_name: str,
-    lanlan_name: str,
+    character_name: str,
 ) -> list[str]:
     from utils.tokenize import truncate_to_tokens
 
@@ -491,7 +491,7 @@ def _build_merge_lines_sync(
     for row in ordered:
         day = legacy_ingame_cleanup.row_local_day(row) or "unknown"
         actor = _resolve_merge_actor(
-            row.get("entity"), master_name=master_name, lanlan_name=lanlan_name,
+            row.get("entity"), master_name=master_name, character_name=character_name,
         )
         raw_text = " ".join(str(row.get("text") or "").split()).strip()
         if not raw_text:
@@ -556,7 +556,7 @@ async def _call_card_merge_once(
         title=canon_title,
         facts_text=facts_text,
         master_name=master_name,
-        lanlan_name=name,
+        character_name=name,
     )
     raw = await runtime.fact_store._allm_call_with_retries(
         prompt,
@@ -586,7 +586,7 @@ async def _synthesize_game_card(
         rows,
         existing_card,
         master_name=master_name,
-        lanlan_name=name,
+        character_name=name,
     )
     if not lines:
         return None

@@ -102,7 +102,7 @@ class WritePipelineMixin:
         entry['absorbed'] = True
 
     async def _apersist_new_facts(
-        self, lanlan_name: str, extracted: list[dict],
+        self, character_name: str, extracted: list[dict],
         *,
         default_source: str = 'user_observation',
         semantic_dedup: bool = True,
@@ -128,16 +128,16 @@ class WritePipelineMixin:
         from utils.asyncio_retirement import await_retirement
         if handoff is not None:
             # Even draining an earlier dedup queue can write back to this character.
-            async with handoff.committing(self, lanlan_name):
-                await await_retirement(self.aretry_pending_near_dups(lanlan_name))
+            async with handoff.committing(self, character_name):
+                await await_retirement(self.aretry_pending_near_dups(character_name))
         else:
-            await self.aretry_pending_near_dups(lanlan_name)
+            await self.aretry_pending_near_dups(character_name)
         memory_subject = coerce_subject(subject)
         from memory.long_term_sync import (
             RETIRED_ASSERTION_REVIEW_MAX_PAIRS, retirement_evidence, retirement_review_pairs, verify_retired_assertions,
             resolve_retirement_cutoffs, trusted_message_source,
         )
-        directory = os.path.join(self._config_manager.memory_dir, lanlan_name)
+        directory = os.path.join(self._config_manager.memory_dir, character_name)
         retirements = await _facts_facade.asyncio.to_thread(retirement_evidence, directory) if memory_subject is None else []
         expected_retirements = retirements
         if default_source not in self._SOURCE_VALUES:
@@ -166,7 +166,7 @@ class WritePipelineMixin:
             extracted = brought_back + list(extracted)
         matches = {}
         held_back: list = []
-        lookup = ((lambda ids: self._time_indexed.aget_original_source_evidence(lanlan_name, ids))
+        lookup = ((lambda ids: self._time_indexed.aget_original_source_evidence(character_name, ids))
                   if getattr(self._time_indexed, 'aget_original_source_evidence', None) is not None else None)
         if retirements:
             if review_queue is not None and sum(len(pairs) for _, pairs in retirement_review_pairs(
@@ -177,9 +177,9 @@ class WritePipelineMixin:
                 try:
                     retirements = await resolve_retirement_cutoffs(retirements, source_messages, lookup=lookup)
                 except Exception as error:  # noqa: BLE001 - the strict resolution below still runs
-                    _facts_facade.logger.info(f"[FactStore] {lanlan_name}: 预先解析纠正时间失败，按原样配对: {error}")
+                    _facts_facade.logger.info(f"[FactStore] {character_name}: 预先解析纠正时间失败，按原样配对: {error}")
             matches = await verify_retired_assertions(retirements, extracted, source_messages,
-                lambda prompt, **kwargs: self._allm_call_with_retries(prompt, lanlan_name, **kwargs), default_source=default_source,
+                lambda prompt, **kwargs: self._allm_call_with_retries(prompt, character_name, **kwargs), default_source=default_source,
                 deferred=held_back if review_queue is not None else None)
             reviewed = [candidate for candidate in extracted if id(candidate) not in {id(item) for item in held_back}]
             relevant = [row for row in retirements if any(isinstance(candidate, dict)
@@ -190,36 +190,36 @@ class WritePipelineMixin:
             repaired = {(row['subject'], row['id']): row for row in resolved}
             retirements = [repaired.get((row['subject'], row['id']), row) for row in retirements]
         if held_back:
-            _facts_facade.logger.info(f"[FactStore] {lanlan_name}: 退役断言审查本轮已达上限，{len(held_back)} 条候选留到下一轮")
+            _facts_facade.logger.info(f"[FactStore] {character_name}: 退役断言审查本轮已达上限，{len(held_back)} 条候选留到下一轮")
             held = {id(candidate) for candidate in held_back}
             extracted = [candidate for candidate in extracted if id(candidate) not in held]
         retirement_review = (expected_retirements, retirements, matches)
         try:
-            admission = handoff.committing(self, lanlan_name) if handoff else nullcontext()
-            async with self._get_persist_alock(lanlan_name), admission:
+            admission = handoff.committing(self, character_name) if handoff else nullcontext()
+            async with self._get_persist_alock(character_name), admission:
                 memory_subject = coerce_subject(subject)
                 if (
                     memory_subject is not None
                     and (
                         self._subject_forget_is_active(
-                            lanlan_name, memory_subject,
+                            character_name, memory_subject,
                         )
                         or (
                             expected_subject_generation is not None
                             and self._subject_forget_generation(
-                                lanlan_name, memory_subject,
+                                character_name, memory_subject,
                             ) != expected_subject_generation
                         )
                     )
                 ):
                     _facts_facade.logger.info(
-                        f"[FactStore] {lanlan_name}: 丢弃撤回期间完成的 scoped "
+                        f"[FactStore] {character_name}: 丢弃撤回期间完成的 scoped "
                         f"fact extraction ({memory_subject.key}/"
                         f"{memory_subject.scope})"
                     )
                     return []
                 commit = self._apersist_new_facts_locked(
-                    lanlan_name,
+                    character_name,
                     extracted,
                     default_source=default_source,
                     semantic_dedup=semantic_dedup,
@@ -252,41 +252,41 @@ class WritePipelineMixin:
                 progressed = source_messages
                 if review_queue is not None:
                     kept, settled = await self._asave_retirement_review_queue_locked(
-                        lanlan_name, queue_key, [candidate[retirement_review_queue.QUEUE_ID] for candidate in brought_back],
+                        character_name, queue_key, [candidate[retirement_review_queue.QUEUE_ID] for candidate in brought_back],
                         held_back, source_messages, handoff=handoff, passage=progress_pass)
                     # A message whose fact still waits is not read yet, on any device.
                     progressed = [message for message in source_messages or []
                                   if trusted_message_source(message)[0] not in kept]
                     if handoff is None and progress_pass is not None and settled:
                         await self._arecord_extraction_progress_locked(
-                            lanlan_name, progress_pass, None, identities=settled)
+                            character_name, progress_pass, None, identities=settled)
                 if progress_pass is not None and memory_subject is None:
                     # Same lock as the facts above: a snapshot never carries this
                     # progress without the facts extracted from those messages.
-                    await self._arecord_extraction_progress_locked(lanlan_name, progress_pass, progressed, handoff=handoff)
+                    await self._arecord_extraction_progress_locked(character_name, progress_pass, progressed, handoff=handoff)
         finally:
             if near_dup_pairs:
                 # Only committed pairs reach this basket. Release persist before
                 # taking the resolver lock, including when cancellation is pending.
-                admission = handoff.committing(self, lanlan_name) if handoff else nullcontext()
+                admission = handoff.committing(self, character_name) if handoff else nullcontext()
                 async with admission:
-                    await await_retirement(self._aenqueue_near_dup_pairs(lanlan_name, near_dup_pairs, durable=True))
+                    await await_retirement(self._aenqueue_near_dup_pairs(character_name, near_dup_pairs, durable=True))
         return created
 
-    async def aextraction_progress(self, lanlan_name: str) -> dict:
+    async def aextraction_progress(self, character_name: str) -> dict:
         """Message identities each extraction pass has already read, on any device."""
         from memory import extraction_progress
-        directory = os.path.join(self._config_manager.memory_dir, lanlan_name)
+        directory = os.path.join(self._config_manager.memory_dir, character_name)
         return await _facts_facade.asyncio.to_thread(extraction_progress.read, directory)
 
-    async def arecord_extraction_progress(self, lanlan_name: str, passage: str, messages: list | None, *, handoff=None) -> None:
+    async def arecord_extraction_progress(self, character_name: str, passage: str, messages: list | None, *, handoff=None) -> None:
         """Record a pass over messages that produced no fact to persist."""
-        admission = handoff.committing(self, lanlan_name) if handoff else nullcontext()
-        async with self._get_persist_alock(lanlan_name), admission:
-            await self._arecord_extraction_progress_locked(lanlan_name, passage, messages, handoff=handoff)
+        admission = handoff.committing(self, character_name) if handoff else nullcontext()
+        async with self._get_persist_alock(character_name), admission:
+            await self._arecord_extraction_progress_locked(character_name, passage, messages, handoff=handoff)
 
     async def _asave_retirement_review_queue_locked(
-        self, lanlan_name, queue_key, brought_ids, held_back, source_messages, *, handoff=None, passage=None,
+        self, character_name, queue_key, brought_ids, held_back, source_messages, *, handoff=None, passage=None,
     ):
         """Keep candidates still waiting for review; returns (identities waiting, identities now settled)."""
         from memory import retirement_review_queue
@@ -307,7 +307,7 @@ class WritePipelineMixin:
                               STORED_PROOF: proof, retirement_review_queue.ANCHOR: anchor_at})
         if not brought_ids and not added:
             return set(), []
-        directory = os.path.join(self._config_manager.memory_dir, lanlan_name)
+        directory = os.path.join(self._config_manager.memory_dir, character_name)
 
         def save():
             from utils.cloudsave_runtime import cloudsave_writable_transaction
@@ -324,7 +324,7 @@ class WritePipelineMixin:
         from memory.recent import _await_recent_mutation_to_completion
         return await _await_recent_mutation_to_completion(save)
 
-    async def _arecord_extraction_progress_locked(self, lanlan_name: str, passage: str, messages: list | None,
+    async def _arecord_extraction_progress_locked(self, character_name: str, passage: str, messages: list | None,
                                                   *, identities: list | None = None, handoff=None) -> None:
         from memory import extraction_progress
         if identities is None and messages:
@@ -333,13 +333,13 @@ class WritePipelineMixin:
             from memory.long_term_sync import STORED_PROOF, trusted_message_source
             waiting = await _facts_facade.asyncio.to_thread(
                 retirement_review_queue.waiting_identities,
-                os.path.join(self._config_manager.memory_dir, lanlan_name), STORED_PROOF)
+                os.path.join(self._config_manager.memory_dir, character_name), STORED_PROOF)
             if waiting:
                 messages = [message for message in messages if trusted_message_source(message)[0] not in waiting]
         processed = extraction_progress.identities(messages) if identities is None else identities
         if not processed:
             return
-        directory = os.path.join(self._config_manager.memory_dir, lanlan_name)
+        directory = os.path.join(self._config_manager.memory_dir, character_name)
 
         def save():
             from utils.cloudsave_runtime import cloudsave_writable_transaction
@@ -355,7 +355,7 @@ class WritePipelineMixin:
 
     async def apersist_scoped_facts(
         self,
-        lanlan_name: str,
+        character_name: str,
         extracted: list[dict],
         *,
         subject: MemorySubject | dict,
@@ -370,10 +370,10 @@ class WritePipelineMixin:
         # must still invalidate this request even though the active marker is
         # gone by the time persistence enters its critical section.
         expected_subject_generation = self._subject_forget_generation(
-            lanlan_name, memory_subject,
+            character_name, memory_subject,
         )
         return await self._apersist_new_facts(
-            lanlan_name,
+            character_name,
             extracted,
             subject=memory_subject,
             expected_subject_generation=expected_subject_generation,
@@ -381,7 +381,7 @@ class WritePipelineMixin:
         )
 
     async def _apersist_new_facts_locked(
-        self, lanlan_name: str, extracted: list[dict],
+        self, character_name: str, extracted: list[dict],
         *,
         default_source: str = 'user_observation',
         semantic_dedup: bool = True,
@@ -459,7 +459,7 @@ class WritePipelineMixin:
         from memory.retirement_review_queue import RETRY_LATER
         expected, retirements, matches = retirement_review
         if memory_subject is None:
-            directory = os.path.join(self._config_manager.memory_dir, lanlan_name)
+            directory = os.path.join(self._config_manager.memory_dir, character_name)
             if await _facts_facade.asyncio.to_thread(retirement_evidence, directory) != expected:
                 raise FactEvidenceUnavailable('retirement_evidence_changed')
             if retirements != expected:
@@ -521,7 +521,7 @@ class WritePipelineMixin:
             if rejected or unproven:
                 # Counts only: fact texts never go to the logger.
                 _facts_facade.logger.info(
-                    f"[FactStore] {lanlan_name}: 来源校验拒绝 {rejected} 条候选，"
+                    f"[FactStore] {character_name}: 来源校验拒绝 {rejected} 条候选，"
                     f"{unproven} 条没有可用来源编号、按无来源保存"
                 )
             extracted = accepted
@@ -630,7 +630,7 @@ class WritePipelineMixin:
                             and source == existing.get('source') == 'user_observation'):
                         from memory.pinned_observations import link_reassertion
                         pin_candidates[fact_index] = link_reassertion(
-                            lanlan_name, fact, existing, previous, proof,
+                            character_name, fact, existing, previous, proof,
                         )
             if (
                 existing is None
@@ -686,7 +686,7 @@ class WritePipelineMixin:
                     }
                     if verdict is None:
                         _facts_facade.logger.info(
-                            f"[FactStore] {lanlan_name}: {dedup_stage} "
+                            f"[FactStore] {character_name}: {dedup_stage} "
                             f"provenance_deferred fact_id={existing.get('id')} "
                             f"(身份未知，保留原样、不写 mixed)"
                         )
@@ -702,7 +702,7 @@ class WritePipelineMixin:
             existing.update(desired_provenance)
             provenance_updated_count += 1
             _facts_facade.logger.info(
-                f"[FactStore] {lanlan_name}: {dedup_stage} fact provenance "
+                f"[FactStore] {character_name}: {dedup_stage} fact provenance "
                 f"reconciled fact_id={existing.get('id')} "
                 f"existing_speaker={existing_speaker_id or '-'} "
                 f"incoming_speaker={request_provenance['speaker_id']}"
@@ -710,10 +710,10 @@ class WritePipelineMixin:
         if effect_keys is not None:
             # Keyed writes strictly verify disk first, then start from disk. Permissive loaders once cached unreadable files
             # as empty lists; after repair cache remained empty, overwriting all repaired facts on save.
-            on_disk = await _facts_facade.asyncio.to_thread(self._assert_active_facts_readable, lanlan_name)
-            if on_disk and not self._facts.get(lanlan_name):
-                self._facts.pop(lanlan_name, None)
-        existing_facts = await self.aload_facts(lanlan_name)
+            on_disk = await _facts_facade.asyncio.to_thread(self._assert_active_facts_readable, character_name)
+            if on_disk and not self._facts.get(character_name):
+                self._facts.pop(character_name, None)
+        existing_facts = await self.aload_facts(character_name)
         existing_hashes = {
             h for f in existing_facts
             if isinstance(f, dict) and isinstance(h := f.get('hash'), str) and h
@@ -734,7 +734,7 @@ class WritePipelineMixin:
         if semantic_dedup and self._time_indexed is not None:
             # Check once per batch, not per fact; no process cache needed outside loop.
             await self._aensure_fact_index_backfilled(
-                lanlan_name, existing_facts,
+                character_name, existing_facts,
             )
 
         # Lazily read facts_archive.json at most once per batch when an FTS hit
@@ -751,11 +751,11 @@ class WritePipelineMixin:
                         read_fact_archive_sync,
                     )
 
-                    path = self._facts_archive_path(lanlan_name)
-                    char_dir = self._character_dir(lanlan_name)
+                    path = self._facts_archive_path(character_name)
+                    char_dir = self._character_dir(character_name)
                     if fact_archive_file_paths(char_dir, legacy_path=path):
                         try:
-                            cold = self._cold_identities(lanlan_name)
+                            cold = self._cold_identities(character_name)
                         except cold_store.ColdStoreUnreadable:
                             cold = set()
                         data = read_fact_archive_sync(
@@ -789,7 +789,7 @@ class WritePipelineMixin:
             }
             existing_effect_keys = set(active_effect_rows)
             existing_effect_keys |= await _facts_facade.asyncio.to_thread(
-                self._read_archived_effect_keys, lanlan_name,
+                self._read_archived_effect_keys, character_name,
             )
 
         committed = False
@@ -836,7 +836,7 @@ class WritePipelineMixin:
                         entity = raw_entity
                     else:
                         _facts_facade.logger.debug(
-                            f"[FactStore] {lanlan_name}: LLM 返回非法 entity={raw_entity!r}，回退到 master"
+                            f"[FactStore] {character_name}: LLM 返回非法 entity={raw_entity!r}，回退到 master"
                         )
                         entity = 'master'
 
@@ -989,7 +989,7 @@ class WritePipelineMixin:
 
                     while True:
                         similar = await self._time_indexed.asearch_similar_facts(
-                            lanlan_name, text, raw_limit,
+                            character_name, text, raw_limit,
                         )
                         # Rescan and select across the full window each pass: similarity is calculated after SQL LIMIT,
                         # so highest-BM25 first-window rows need not have highest overlap;
@@ -1135,7 +1135,7 @@ class WritePipelineMixin:
                     known = sorted(k for k in raw_when if k in _EVENT_WHEN_KEYS) if isinstance(raw_when, dict) else []
                     other = len(raw_when) - len(known) if isinstance(raw_when, dict) else 0
                     _facts_facade.logger.warning(
-                        f"[FactStore] {lanlan_name}: event_when 无法解析，按没有事件时间写入"
+                        f"[FactStore] {character_name}: event_when 无法解析，按没有事件时间写入"
                         f"（{type(raw_when).__name__}，键 {known}，另有 {other} 个其他键）"
                     )
                 # A candidate that waited for retired-assertion review keeps the time it was extracted.
@@ -1267,12 +1267,12 @@ class WritePipelineMixin:
 
                 if self._time_indexed is not None:
                     indexed = await self._time_indexed.aindex_fact(
-                        lanlan_name, fact_entry['id'], text,
+                        character_name, fact_entry['id'], text,
                     )
                     if indexed is False:
                         _facts_facade.logger.warning(
                             "[FactStore] %s: FTS 索引事实失败 (fact_id=%s entity=%s)",
-                            lanlan_name,
+                            character_name,
                             fact_entry['id'],
                             fact_entry.get('entity', '?'),
                         )
@@ -1289,7 +1289,7 @@ class WritePipelineMixin:
                             and row['source'] == candidate.get('source', default_source)
                             and row.get('source_message_ids') == proof['source_message_ids']
                             and row.get('source_created_at') == proof.get('source_created_at')):
-                        pin_candidates[index] = link_observation(lanlan_name, candidate, row)
+                        pin_candidates[index] = link_observation(character_name, candidate, row)
 
             # Save additions, source upgrades and reconciled evidence. Without
             # upgrade persistence, B after A hits hash but
@@ -1297,7 +1297,7 @@ class WritePipelineMixin:
             # wipes the upgrade.
             if new_facts or upgraded_count or preserved_note_count or provenance_updated_count:
                 save_task = _facts_facade.asyncio.create_task(self.asave_facts(
-                    lanlan_name, **({'handoff': handoff} if handoff else {}),
+                    character_name, **({'handoff': handoff} if handoff else {}),
                 ))
                 try:
                     await _facts_facade.asyncio.shield(save_task)
@@ -1317,7 +1317,7 @@ class WritePipelineMixin:
             if not committed:
                 from utils.asyncio_retirement import await_retirement
                 await await_retirement(self._rollback_uncommitted_facts(
-                    lanlan_name, new_facts, existing_hashes,
+                    character_name, new_facts, existing_hashes,
                     upgraded_snapshots, provenance_snapshots, source_snapshots,
                 ))
             raise
@@ -1328,7 +1328,7 @@ class WritePipelineMixin:
             source_accepted.extend(pin_candidates.values())
         if new_facts:
             _facts_facade.logger.info(
-                f"[FactStore] {lanlan_name}: 提取了 {len(new_facts)} 条新事实"
+                f"[FactStore] {character_name}: 提取了 {len(new_facts)} 条新事实"
             )
             for nf in new_facts:
                 if nf.get('subject_kind') or nf.get('subject_id') or nf.get('scope'):
@@ -1347,12 +1347,12 @@ class WritePipelineMixin:
                     )
         if upgraded_count:
             _facts_facade.logger.info(
-                f"[FactStore] {lanlan_name}: 升级 {upgraded_count} 条 ai_disclosure → user_observation "
+                f"[FactStore] {character_name}: 升级 {upgraded_count} 条 ai_disclosure → user_observation "
                 f"(user 印证后重入 Stage-2 evidence loop)"
             )
         if provenance_updated_count:
             _facts_facade.logger.info(
-                f"[FactStore] {lanlan_name}: reconciled provenance for "
+                f"[FactStore] {character_name}: reconciled provenance for "
                 f"{provenance_updated_count} exact facts"
             )
             if reconciled_facts is not None:
@@ -1366,7 +1366,7 @@ class WritePipelineMixin:
         return new_facts + replayed_effect_rows
 
     async def _aensure_fact_index_backfilled(
-        self, lanlan_name: str, active_facts: list[dict],
+        self, character_name: str, active_facts: list[dict],
     ) -> None:
         """Populate the near-dup index once per character per process.
 
@@ -1396,7 +1396,7 @@ class WritePipelineMixin:
             return
         try:
             needs = await _facts_facade.asyncio.to_thread(
-                self._time_indexed.fts_index_needs_backfill, lanlan_name,
+                self._time_indexed.fts_index_needs_backfill, character_name,
             )
             if needs:
                 # Carry IDs unchanged, never force str(): legacy rows permit
@@ -1422,8 +1422,8 @@ class WritePipelineMixin:
                 def _read_archive() -> list[tuple[object, str]] | None:
                     from memory.archive_shards import read_fact_archive_sync
 
-                    path = self._facts_archive_path(lanlan_name)
-                    char_dir = self._character_dir(lanlan_name)
+                    path = self._facts_archive_path(character_name)
+                    char_dir = self._character_dir(character_name)
                     try:
                         data = read_fact_archive_sync(
                             char_dir,
@@ -1443,22 +1443,22 @@ class WritePipelineMixin:
                 archived_rows = await _facts_facade.asyncio.to_thread(_read_archive)
                 if archived_rows is None:
                     _facts_facade.logger.warning(
-                        f"[FactStore] {lanlan_name}: 归档不可读，跳过本轮近重复索引回填"
+                        f"[FactStore] {character_name}: 归档不可读，跳过本轮近重复索引回填"
                     )
                     return
                 rows.extend(archived_rows)
                 indexed = await self._time_indexed.abackfill_fact_index(
-                    lanlan_name, rows,
+                    character_name, rows,
                 )
                 # Failed backfill (indexed is None) needs no extra handling: only successful
                 # backfill_fact_index persists its marker, naturally retrying next write.
                 if indexed:
                     _facts_facade.logger.info(
-                        f"[FactStore] {lanlan_name}: 回填 {indexed} 条 fact 到近重复索引"
+                        f"[FactStore] {character_name}: 回填 {indexed} 条 fact 到近重复索引"
                     )
         except Exception as e:
             _facts_facade.logger.debug(
-                f"[FactStore] {lanlan_name}: 近重复索引回填跳过: {e}"
+                f"[FactStore] {character_name}: 近重复索引回填跳过: {e}"
             )
 
     @staticmethod
@@ -1555,7 +1555,7 @@ class WritePipelineMixin:
         return enqueued_ok and malformed_ok
 
     async def _aenqueue_near_dup_pairs(
-        self, lanlan_name: str,
+        self, character_name: str,
         pairs: list[tuple[dict, dict, float]], *, durable=False,
     ) -> bool:
         """Hand Stage-2's near-dup hits to the LLM arbitration queue.
@@ -1578,7 +1578,7 @@ class WritePipelineMixin:
         resolver = self._dedup_resolver
         if resolver is None:
             _facts_facade.logger.debug(
-                f"[FactStore] {lanlan_name}: {len(pairs)} 对近重复命中无仲裁队列可投递"
+                f"[FactStore] {character_name}: {len(pairs)} 对近重复命中无仲裁队列可投递"
             )
             return False
         payload: list[dict] = []
@@ -1611,10 +1611,10 @@ class WritePipelineMixin:
         if not payload:
             if durable and acknowledgements:
                 try:
-                    await self._aack_near_dup_pairs(lanlan_name, acknowledgements)
+                    await self._aack_near_dup_pairs(character_name, acknowledgements)
                 except Exception as e:
                     _facts_facade.logger.warning(
-                        f"[FactStore] {lanlan_name}: 清理无效近重复标记失败: {e}"
+                        f"[FactStore] {character_name}: 清理无效近重复标记失败: {e}"
                     )
                     return False
             return True
@@ -1622,7 +1622,7 @@ class WritePipelineMixin:
 
         async def acknowledge():
             nonlocal acknowledged
-            await self._aack_near_dup_pairs(lanlan_name, acknowledgements)
+            await self._aack_near_dup_pairs(character_name, acknowledgements)
             acknowledged = True
         try:
             # Bound waiting: aresolve holds resolver's per-character lock
@@ -1636,7 +1636,7 @@ class WritePipelineMixin:
             # whichever atomic replacement finishes last overwrites the other's entire update. With shield,
             # stop waiting only; queue completes its write normally.
             enqueue = _facts_facade.asyncio.ensure_future(
-                resolver.aenqueue_candidates(lanlan_name, payload, **({'on_persisted': acknowledge} if durable else {}))
+                resolver.aenqueue_candidates(character_name, payload, **({'on_persisted': acknowledge} if durable else {}))
             )
             appended = await _facts_facade.asyncio.wait_for(
                 _facts_facade.asyncio.shield(enqueue),
@@ -1644,14 +1644,14 @@ class WritePipelineMixin:
             )
         except _facts_facade.asyncio.TimeoutError:
             _facts_facade.logger.info(
-                f"[FactStore] {lanlan_name}: 仲裁队列忙，{len(payload)} 对近重复"
+                f"[FactStore] {character_name}: 仲裁队列忙，{len(payload)} 对近重复"
                 f"候选改在后台投递"
             )
             enqueue.add_done_callback(self._log_background_enqueue_result)
             return False
         except Exception as e:
             _facts_facade.logger.warning(
-                f"[FactStore] {lanlan_name}: 近重复候选入队失败: {e}"
+                f"[FactStore] {character_name}: 近重复候选入队失败: {e}"
             )
             return False
         if not appended:
@@ -1660,7 +1660,7 @@ class WritePipelineMixin:
             # never rerunning Stage-2). Indistinguishable here, but leave evidence rather than
             # appearing successfully delivered.
             _facts_facade.logger.debug(
-                f"[FactStore] {lanlan_name}: {len(payload)} 对近重复候选未入队"
+                f"[FactStore] {character_name}: {len(payload)} 对近重复候选未入队"
                 f"（重复配对或队列不可写）"
             )
         return acknowledged if durable else True

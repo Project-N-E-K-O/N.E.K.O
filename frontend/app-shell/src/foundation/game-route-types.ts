@@ -74,18 +74,18 @@ interface GameRouteSync {
         authoritativeUploader: boolean;
         started: boolean;
         destroyed: boolean;
-        waitingForLanlan: boolean;
+        waitingForCharacter: boolean;
         bootstrapCompleted: boolean;
         upstreamSendCount: number;
         lastReconciled: LastReconciliation | null;
     };
 }
 export interface GameGlobals {
-    __LANLAN_IS_ELECTRON_PET__?: boolean;
+    __NEKO_IS_ELECTRON_PET__?: boolean;
     nekoChatSurfaceProtocol?: Pick<ChatSurfaceProtocolApi, 'getDesktopChatSurface' | 'dispatchCommand' | 'isSnapshotDriven'>;
     nekoChatWindow?: SnapshotSupport & { chatSurface?: DesktopSurface };
     nekoDesktopHost?: { chatSurface?: DesktopSurface };
-    nekoRepairGameRouteAppStateFromSnapshot?(snapshot: RouteSnapshot, lanlan: string,
+    nekoRepairGameRouteAppStateFromSnapshot?(snapshot: RouteSnapshot, characterName: string,
         options: { skipRevisionAdvance: boolean }): void;
     createNekoGameRouteSync?(options?: RouteOptions): GameRouteSync;
     nekoGameRouteSync?: GameRouteSync;

@@ -670,7 +670,7 @@ def _sanitized_display_name(raw: str | None, *, context: str) -> str | None:
 
 
 async def _stamp_subject_display_name(
-    lanlan_name: str, subject, display_name: str | None, *, strict: bool = False,
+    character_name: str, subject, display_name: str | None, *, strict: bool = False,
 ) -> None:
     """Best-effort display-name refresh after a successful scoped write.
 
@@ -684,7 +684,7 @@ async def _stamp_subject_display_name(
     try:
         # strict raises on unreadable persona files (False means normal no-op, such as missing section / no change).
         await _routes.runtime.persona_manager.aupdate_subject_display_name(
-            lanlan_name, subject, display_name, **({"strict": True} if strict else {}),
+            character_name, subject, display_name, **({"strict": True} if strict else {}),
         )
     except Exception as exc:
         if strict:

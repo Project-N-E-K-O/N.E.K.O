@@ -274,23 +274,23 @@ class _Unconfirmed:
 _unconfirmed = _Unconfirmed()
 
 
-def _supersede_enable_cards(managers, lanlan_name: str | None = None) -> None:
+def _supersede_enable_cards(managers, character_name: str | None = None) -> None:
     """Never delay an explicit switch (in particular OFF) on a page or old request."""
-    for name, question_id in nekopower_enable.supersede(lanlan_name):
+    for name, question_id in nekopower_enable.supersede(character_name):
         manager = managers.get(name)
         if manager is not None:
             manager._fire_task(manager._close_enable_nekopower_card(question_id))
 
 
-async def force_disable_agent_for_character_switch(current_lanlan: str, previous_lanlan: str | None = None) -> bool:
+async def force_disable_agent_for_character_switch(current_character: str, previous_character: str | None = None) -> bool:
     """Force-disable the agent (cat paw) after a character switch so stale global tool-service state cannot leak into the new character."""
     names = {
         str(name or "").strip()
-        for name in (current_lanlan, previous_lanlan)
+        for name in (current_character, previous_character)
         if str(name or "").strip()
     }
     session_manager = get_session_manager()
-    if current_lanlan:
+    if current_character:
         _supersede_enable_cards(session_manager)
     for name in names:
         mgr = session_manager.get(name)
@@ -298,7 +298,7 @@ async def force_disable_agent_for_character_switch(current_lanlan: str, previous
             mgr.update_agent_flags(dict(_AGENT_OFF_FLAGS))
             _unconfirmed.written_elsewhere(mgr, _AGENT_OFF_FLAGS)
 
-    if not current_lanlan:
+    if not current_character:
         return False
 
     try:
@@ -307,7 +307,7 @@ async def force_disable_agent_for_character_switch(current_lanlan: str, previous
             "request_id": f"character-switch-agent-off-{uuid.uuid4().hex[:8]}",
             "command": "set_agent_enabled",
             "enabled": False,
-            "lanlan_name": current_lanlan,
+            "lanlan_name": current_character,
         }
         # Tool services mark themselves closed before finalizing tasks; a short timeout keeps long-task cleanup from delaying character switching.
         response = await client.post(f"{TOOL_SERVER_BASE}/agent/command", json=payload, timeout=1.2)
@@ -315,11 +315,11 @@ async def force_disable_agent_for_character_switch(current_lanlan: str, previous
             return True
         logger.warning(
             "角色切换关闭喵能力失败: lanlan=%s status=%s",
-            current_lanlan,
+            current_character,
             response.status_code,
         )
     except Exception as exc:
-        logger.warning("角色切换关闭喵能力异常: lanlan=%s err=%s", current_lanlan, exc)
+        logger.warning("角色切换关闭喵能力异常: lanlan=%s err=%s", current_character, exc)
     return False
 
 
@@ -408,21 +408,21 @@ async def update_agent_flags(request: Request):
         _config_manager = get_config_manager()
         session_manager = get_session_manager()
         _, her_name_current, _, _, _, _, _, _, _ = await _config_manager.aget_character_data()
-        lanlan = data.get('lanlan_name') or her_name_current
+        character = data.get('lanlan_name') or her_name_current
         flags = data.get('flags') or {}
-        mgr = session_manager.get(lanlan)
+        mgr = session_manager.get(character)
         if not mgr:
             return JSONResponse({"success": False, "error": "lanlan not found"}, status_code=404)
         # This route writes the manager's copy of the master flag only.
         if isinstance(flags.get("agent_enabled"), bool):
-            _supersede_enable_cards(session_manager, lanlan)
+            _supersede_enable_cards(session_manager, character)
         mgr.update_agent_flags(flags)
         _unconfirmed.written_elsewhere(mgr, flags)
         # Forward to tool server for Computer-Use/Browser-Use/Plugin flags
         try:
             forward_payload = {}
-            if lanlan:
-                forward_payload['lanlan_name'] = lanlan
+            if character:
+                forward_payload['lanlan_name'] = character
             if 'computer_use_enabled' in flags:
                 forward_payload['computer_use_enabled'] = bool(flags['computer_use_enabled'])
             if 'browser_use_enabled' in flags:
@@ -504,17 +504,17 @@ async def post_agent_command(request: Request):
         data = await request.json()
         request_id = data.get("request_id")
         command = data.get("command")
-        lanlan = data.get("lanlan_name")
+        character = data.get("lanlan_name")
         session_manager = get_session_manager()
         cfg = get_config_manager()
-        if not lanlan:
+        if not character:
             try:
                 _, her_name_current, _, _, _, _, _, _, _ = cfg.get_character_data()
-                lanlan = her_name_current
-                data["lanlan_name"] = lanlan
+                character = her_name_current
+                data["lanlan_name"] = character
             except Exception:
-                lanlan = None
-        mgr = session_manager.get(lanlan) if lanlan else None
+                character = None
+        mgr = session_manager.get(character) if character else None
 
         def write(flags: dict) -> None:
             _unconfirmed.write(mgr, mine, flags)
@@ -720,7 +720,7 @@ def _manager_has_nekopower_enabled(mgr: object) -> bool:
     return False
 
 
-async def _is_nekopower_enabled_for_toolbar(lanlan_name: str | None = None) -> bool:
+async def _is_nekopower_enabled_for_toolbar(character_name: str | None = None) -> bool:
     """Return whether NekoPower master switch is enabled for the active/target character.
 
     Unlike ``_is_any_agent_enabled`` (which fails open for ``/questions``), toolbar
@@ -733,7 +733,7 @@ async def _is_nekopower_enabled_for_toolbar(lanlan_name: str | None = None) -> b
     if not isinstance(sm, Mapping) or not sm:
         return False
 
-    target_name = str(lanlan_name or "").strip()
+    target_name = str(character_name or "").strip()
     if target_name:
         mgr = sm.get(target_name)
         return _manager_has_nekopower_enabled(mgr) if mgr is not None else False
@@ -835,7 +835,7 @@ async def run_toolbar_plugin_entry(
             status_code=400,
         )
 
-    lanlan_name = (request.query_params.get("lanlan_name") or "").strip() or None
+    character_name = (request.query_params.get("lanlan_name") or "").strip() or None
     raw_body = await request.body()
     if raw_body:
         try:
@@ -843,11 +843,11 @@ async def run_toolbar_plugin_entry(
         except (UnicodeDecodeError, ValueError):
             decoded = None
         if isinstance(decoded, Mapping):
-            raw_lanlan = decoded.get("lanlan_name")
-            if isinstance(raw_lanlan, str) and raw_lanlan.strip():
-                lanlan_name = raw_lanlan.strip()
+            raw_character = decoded.get("lanlan_name")
+            if isinstance(raw_character, str) and raw_character.strip():
+                character_name = raw_character.strip()
 
-    if not await _is_nekopower_enabled_for_toolbar(lanlan_name):
+    if not await _is_nekopower_enabled_for_toolbar(character_name):
         return JSONResponse(
             {"success": False, "code": "nekopower_disabled", "error": "NekoPower is currently disabled"},
             status_code=409,
@@ -1111,13 +1111,13 @@ async def toggle_toolbar_plugin(
             status_code=400,
         )
 
-    raw_lanlan = payload.get("lanlan_name")
-    lanlan_name = (
-        raw_lanlan.strip()
-        if isinstance(raw_lanlan, str) and raw_lanlan.strip()
+    raw_character = payload.get("lanlan_name")
+    character_name = (
+        raw_character.strip()
+        if isinstance(raw_character, str) and raw_character.strip()
         else (request.query_params.get("lanlan_name") or "").strip() or None
     )
-    if not await _is_nekopower_enabled_for_toolbar(lanlan_name):
+    if not await _is_nekopower_enabled_for_toolbar(character_name):
         return JSONResponse(
             {"success": False, "code": "nekopower_disabled", "error": "NekoPower is currently disabled"},
             status_code=409,
@@ -1418,7 +1418,7 @@ async def proxy_familiar_counts():
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
 
 
-async def _switch_nekopower_on(mgr, lanlan: str) -> str:
+async def _switch_nekopower_on(mgr, character: str) -> str:
     """Switch NekoPower on as the panel switch does (``post_agent_command``, ``set_agent_enabled``).
 
     The session's switches are written first and taken back if the command never
@@ -1438,7 +1438,7 @@ async def _switch_nekopower_on(mgr, lanlan: str) -> str:
                 "request_id": f"enable-card-{uuid.uuid4().hex[:12]}",
                 "command": "set_agent_enabled",
                 "enabled": True,
-                "lanlan_name": lanlan,
+                "lanlan_name": character,
             },
             timeout=8.0,
         )
@@ -1453,7 +1453,7 @@ async def _switch_nekopower_on(mgr, lanlan: str) -> str:
         taken = False
         return "unreachable"
     except Exception as e:
-        logger.warning("[%s] enable_nekopower: switching on not known to be taken: %s", lanlan, type(e).__name__)
+        logger.warning("[%s] enable_nekopower: switching on not known to be taken: %s", character, type(e).__name__)
         return "unknown"
     finally:
         _unconfirmed.settle(mgr, mine, taken=taken)
@@ -1461,15 +1461,15 @@ async def _switch_nekopower_on(mgr, lanlan: str) -> str:
 
 async def _answer_enable_nekopower_card(task_id: str, payload: dict):
     """The user answered the card of ``enable_nekopower``; on "yes", NekoPower is switched on here."""
-    lanlan = nekopower_enable.lanlan_of(task_id)
-    mgr = get_session_manager().get(lanlan) if lanlan else None
+    character = nekopower_enable.character_of(task_id)
+    mgr = get_session_manager().get(character) if character else None
     not_taken = JSONResponse({"success": False, "detail": {"code": "not_taken"}}, status_code=409)
     if mgr is None or not isinstance(payload, dict):
         return not_taken
     text = str(payload.get("text") or payload.get("note") or "")
     question_id = str(payload.get("question_id") or "")
-    ticket = nekopower_enable.confirmation_ticket(lanlan, question_id)
-    revision = nekopower_enable.revision(lanlan)
+    ticket = nekopower_enable.confirmation_ticket(character, question_id)
+    revision = nekopower_enable.revision(character)
     outcome = await mgr.answer_enable_nekopower_card(
         question_id,
         choice=str(payload.get("choice") or ""),
@@ -1480,25 +1480,25 @@ async def _answer_enable_nekopower_card(task_id: str, payload: dict):
     if outcome == nekopower_enable.ACCEPTED:
         # Closing the question yields to other windows, commands and reloads.
         # No await separates the final check from writing the switches.
-        if (get_session_manager().get(lanlan) is not mgr
-                or revision != nekopower_enable.revision(lanlan)
+        if (get_session_manager().get(character) is not mgr
+                or revision != nekopower_enable.revision(character)
                 or (ticket is not None and not ticket.claim(question_id))):
             return not_taken
         failure = "unknown"
         try:
             _supersede_enable_cards(get_session_manager())
-            applied = nekopower_enable.revision(lanlan)
+            applied = nekopower_enable.revision(character)
             # Enabling renews the provider session. Its receipt belongs to
             # this role and decision, not to that old provider connection.
             receipt = actions.capture(mgr, "enable_nekopower", scope="role", source="result")
-            failure = await _switch_nekopower_on(mgr, lanlan)
+            failure = await _switch_nekopower_on(mgr, character)
         finally:
             if ticket is not None:
                 ticket.finish("failed" if failure else "done")
 
         def still_current():
-            return (receipt.current() and get_session_manager().get(lanlan) is mgr
-                    and applied == nekopower_enable.revision(lanlan))
+            return (receipt.current() and get_session_manager().get(character) is mgr
+                    and applied == nekopower_enable.revision(character))
 
         if still_current():
             # Managers offering an unbound legacy card have the original callback.
@@ -1892,17 +1892,17 @@ async def internal_agent_side_answer(request: Request):
     if not isinstance(payload, dict):
         return JSONResponse({"ok": False, "reason": "invalid_payload"}, status_code=422)
 
-    lanlan_name = str(payload.get("lanlan_name") or "").strip()
+    character_name = str(payload.get("lanlan_name") or "").strip()
     question = str(payload.get("question") or "").strip()
     caller_label = str(payload.get("caller_label") or "").strip()
     language = payload.get("language")
-    if not lanlan_name or not question:
+    if not character_name or not question:
         return JSONResponse({"ok": False, "reason": "missing_required_fields"}, status_code=422)
 
     from main_logic.proactive_chat.side_answer import run_main_side_answer
 
     result = await run_main_side_answer(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         question=question,
         caller_label=caller_label,
         language=str(language) if isinstance(language, str) and language.strip() else None,

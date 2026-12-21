@@ -105,7 +105,7 @@ async def create_visit_session(
         api_protocol=api_config.get("api_protocol"),
         on_text_delta=forward,
         max_response_length=VISIT_RESPONSE_MAX_TOKENS,
-        lanlan_name=name,
+        character_name=name,
         master_name=get_family_neutral_term(lang),
         tool_definitions=[],
     )

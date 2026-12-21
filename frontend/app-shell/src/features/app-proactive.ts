@@ -562,19 +562,19 @@ export function init(): void {
         }
     }
 
-    function _applyProactiveLanguagePayload(payload: LanguagePayload, lanlanName: string) {
+    function _applyProactiveLanguagePayload(payload: LanguagePayload, characterName: string) {
         // Durable preference and request-only rendering fallback are deliberately
         // separate. In particular, never promote the latter to i18n_language.
         var explicitConversationLanguage = '';
         var renderConversationLanguage = '';
         try {
             if (typeof window.getExplicitConversationLanguagePreference === 'function') {
-                explicitConversationLanguage = window.getExplicitConversationLanguagePreference(lanlanName);
+                explicitConversationLanguage = window.getExplicitConversationLanguagePreference(characterName);
             }
         } catch (_) { explicitConversationLanguage = ''; }
         try {
             if (typeof window.getConversationLanguagePreference === 'function') {
-                renderConversationLanguage = window.getConversationLanguagePreference(lanlanName);
+                renderConversationLanguage = window.getConversationLanguagePreference(characterName);
             }
         } catch (_) { renderConversationLanguage = ''; }
         if (explicitConversationLanguage) {
@@ -1625,7 +1625,7 @@ export function init(): void {
             }
             // ── 语音模式快速路径：直接发 voice_mode 请求，后端注入文本触发 ──
             if (S.isRecording) {
-                var lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                var characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
                 var voiceModes: ProactiveMode[] = [];
                 if (canProactiveVisionRunDuringSpeech()) {
                     voiceModes.push('vision');
@@ -1639,13 +1639,13 @@ export function init(): void {
                 // 既然两边都不读，发了也是冗余字段。
                 var voiceProactiveSec = window.nekoLocalMutationSecurity;
                 var voiceProactivePayload: VoicePayload = {
-                    lanlan_name: lanlanName,
+                    lanlan_name: characterName,
                     enabled_modes: voiceModes,
                     voice_mode: true,
                     // 小剧场邀请的用户级 toggle；后端与 source-driven sources 解耦，不进 enabled_modes 数组。
                     theater_invite_enabled: !!S.proactiveTheaterInviteEnabled
                 };
-                _applyProactiveLanguagePayload(voiceProactivePayload, lanlanName);
+                _applyProactiveLanguagePayload(voiceProactivePayload, characterName);
                 async function _sendVoiceProactive() {
                     var hdrs = { 'Content-Type': 'application/json' };
                     if (voiceProactiveSec && typeof voiceProactiveSec.getMutationHeaders === 'function') {
@@ -1810,9 +1810,9 @@ export function init(): void {
 
             console.log('主动搭话：启用模式 [' + availableModes.join(', ') + ']，将并行获取所有信息源');
 
-            var lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+            var characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
             var requestBody: TextPayload = {
-                lanlan_name: lanlanName,
+                lanlan_name: characterName,
                 enabled_modes: availableModes,
                 is_playing_music: (typeof window.isMusicPlaying === 'function') ? window.isMusicPlaying() : false,
                 is_music_occupied: isMusicOccupiedNow(),
@@ -1825,7 +1825,7 @@ export function init(): void {
                 // 时忽略此字段。
                 base_interval_seconds: S.proactiveChatInterval
             };
-            _applyProactiveLanguagePayload(requestBody, lanlanName);
+            _applyProactiveLanguagePayload(requestBody, characterName);
 
             // 独立计时器：确保 vision/window 模式的屏幕感知间隔不低于 proactiveVisionInterval
             if (availableModes.includes('vision') || availableModes.includes('window')) {

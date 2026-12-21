@@ -56,7 +56,7 @@ function createSandbox({ pet, targetFrameRate }) {
     const window = {
         PIXI,
         targetFrameRate,
-        __LANLAN_IS_ELECTRON_PET__: pet === true,
+        __NEKO_IS_ELECTRON_PET__: pet === true,
         innerWidth: 1920,
         innerHeight: 1080,
         screen: { width: 1920, height: 1080 },

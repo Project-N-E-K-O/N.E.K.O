@@ -28,7 +28,7 @@
         narrationResumeOffsetMs,
         PLUGIN_DASHBOARD_WINDOW_NAME,
         DESKTOP_PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT,
-        DEFAULT_TUTORIAL_MODEL_MANAGER_LANLAN_NAME,
+        DEFAULT_TUTORIAL_MODEL_MANAGER_CHARACTER_NAME,
         RETURN_PETAL_SEQUENCE_URL,
         wait,
         clamp,
@@ -1454,21 +1454,21 @@
             return 'live2d-manage';
         }
 
-        getTutorialModelManagerLanlanName() {
-            const explicitName = typeof window.NEKO_YUI_GUIDE_MODEL_MANAGER_LANLAN_NAME === 'string'
-                ? window.NEKO_YUI_GUIDE_MODEL_MANAGER_LANLAN_NAME.trim()
+        getTutorialModelManagerCharacterName() {
+            const explicitName = typeof window.NEKO_YUI_GUIDE_MODEL_MANAGER_CHARACTER_NAME === 'string'
+                ? window.NEKO_YUI_GUIDE_MODEL_MANAGER_CHARACTER_NAME.trim()
                 : '';
             if (explicitName) {
                 return explicitName;
             }
 
-            return DEFAULT_TUTORIAL_MODEL_MANAGER_LANLAN_NAME;
+            return DEFAULT_TUTORIAL_MODEL_MANAGER_CHARACTER_NAME;
         }
 
-        getModelManagerWindowName(lanlanName, appearanceMenuId) {
-            const name = typeof lanlanName === 'string' && lanlanName.trim()
-                ? lanlanName.trim()
-                : this.getTutorialModelManagerLanlanName();
+        getModelManagerWindowName(characterName, appearanceMenuId) {
+            const name = typeof characterName === 'string' && characterName.trim()
+                ? characterName.trim()
+                : this.getTutorialModelManagerCharacterName();
             const menuId = appearanceMenuId || this.getCharacterAppearanceMenuId();
             if (menuId === 'vrm-manage') {
                 return 'vrm-manage_' + encodeURIComponent(name);
@@ -2569,7 +2569,7 @@
                     source: 'home-director-handoff',
                     tutorialRunId: this.interactionTakeover?.getExternalizedChatTutorialRunId?.()
                         || window.localStorage.getItem('yuiGuidePcOverlayRunId') || '',
-                    lanlan_name: this.interactionTakeover?.resolveLanlanName?.() || '',
+                    lanlan_name: this.interactionTakeover?.resolveCharacterName?.() || '',
                     at: Date.now()
                 };
                 window.nekoTerminalControl?.stampPage?.(handoff);

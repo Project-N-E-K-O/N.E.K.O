@@ -443,7 +443,7 @@ def test_facts_context_uses_only_validated_active_character(tmp_path):
 
     assert context.lanlan_name == "Active"
     assert context.facts_path == tmp_path / "Active" / "facts.json"
-    assert context.lanlan_prompt == "active prompt"
+    assert context.character_prompt == "active prompt"
     assert context.source == "neko-config"
 
 
@@ -458,7 +458,7 @@ def test_facts_context_honors_validated_character_override(tmp_path):
 
     assert context.lanlan_name == "Other"
     assert context.facts_path == tmp_path / "Other" / "facts.json"
-    assert context.lanlan_prompt == "other prompt"
+    assert context.character_prompt == "other prompt"
     assert context.source == "character-override"
 
 
@@ -470,7 +470,7 @@ def test_facts_context_fails_closed_without_valid_active_character(tmp_path, mon
 
     assert context.lanlan_name == ""
     assert context.facts_path is None
-    assert context.lanlan_prompt == ""
+    assert context.character_prompt == ""
     assert context.source == "unresolved"
 
 

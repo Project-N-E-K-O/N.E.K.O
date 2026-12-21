@@ -225,8 +225,8 @@ async def run_variant(emotion, sample, model_config, prompt, budget):
 
     from main_routers import terminal_control
 
-    def capture_mirror_emotion(lanlan_name, emo, conf):
-        if lanlan_name == "evaluation":
+    def capture_mirror_emotion(character_name, emo, conf):
+        if character_name == "evaluation":
             avatar_queue.put({"data": {"type": "emotion", "emotion": emo, "confidence": conf}})
 
     start = time.perf_counter()

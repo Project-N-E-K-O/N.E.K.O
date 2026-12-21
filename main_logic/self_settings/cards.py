@@ -116,9 +116,9 @@ def _is_expired(card: PendingSettingCard, current_time: float) -> bool:
     return card.expires_at <= current_time or (card.approval is not None and not card.approval.current())
 
 
-def make_task_id(lanlan_name: str, question_id: str) -> str:
+def make_task_id(character_name: str, question_id: str) -> str:
     """Build the canonical ``self-settings:<lanlan_name>:<question_id>`` identifier."""
-    return f"{TASK_ID_PREFIX}{lanlan_name or ''}:{question_id}"
+    return f"{TASK_ID_PREFIX}{character_name or ''}:{question_id}"
 
 
 def is_task_id(task_id: Any) -> bool:
@@ -133,11 +133,11 @@ def parse_task_id(task_id: str) -> tuple[str, str]:
     rest = task_id[len(TASK_ID_PREFIX):]
     if ":" not in rest:
         return rest, ""
-    lanlan_name, question_id = rest.rsplit(":", 1)
-    return lanlan_name, question_id
+    character_name, question_id = rest.rsplit(":", 1)
+    return character_name, question_id
 
 
-def lanlan_of(task_id: str) -> str:
+def character_of(task_id: str) -> str:
     """Extract the character name from a self-settings task id."""
     return parse_task_id(task_id)[0]
 
@@ -183,7 +183,7 @@ def _build_question_payload(
 
 def create_card(
     *,
-    lanlan_name: str,
+    character_name: str,
     lang: str,
     setting_key: str,
     risk: str,
@@ -213,7 +213,7 @@ def create_card(
 
     superseded_qids: list[str] = []
     for existing_task_id, existing in list(_cards.items()):
-        if existing.lanlan_name == (lanlan_name or "") and existing.setting_key == setting_key:
+        if existing.lanlan_name == (character_name or "") and existing.setting_key == setting_key:
             if _is_expired(existing, current_time):
                 continue
             if (
@@ -231,7 +231,7 @@ def create_card(
                 superseded_qids.append(removed.question_id)
 
     question_id = "ss-" + uuid.uuid4().hex[:12]
-    task_id = make_task_id(lanlan_name or "", question_id)
+    task_id = make_task_id(character_name or "", question_id)
     question = _build_question_payload(
         question_id=question_id,
         setting_key=setting_key,
@@ -247,7 +247,7 @@ def create_card(
     card = PendingSettingCard(
         task_id=task_id,
         question_id=question_id,
-        lanlan_name=lanlan_name or "",
+        lanlan_name=character_name or "",
         lang=lang or "zh",
         setting_key=setting_key,
         risk=risk,
@@ -293,11 +293,11 @@ def card_frame(card: PendingSettingCard) -> dict[str, Any]:
     )
 
 
-def card_frames_for(lanlan_name: str, *, now: float | None = None) -> list[dict[str, Any]]:
+def card_frames_for(character_name: str, *, now: float | None = None) -> list[dict[str, Any]]:
     """Return WebSocket frames for every waiting card belonging to ``lanlan_name``."""
     current_time = _now(now)
     withdraw_expired(now=now)
-    target = lanlan_name or ""
+    target = character_name or ""
     return [
         card_frame(card)
         for card in _cards.values()
@@ -305,13 +305,13 @@ def card_frames_for(lanlan_name: str, *, now: float | None = None) -> list[dict[
     ]
 
 
-def closed_frame(lanlan_name: str, question_id: str) -> dict[str, Any]:
+def closed_frame(character_name: str, question_id: str) -> dict[str, Any]:
     """Build the WebSocket frame that withdraws a card from every open page."""
     return WsEventType.NEKOPOWER_QUESTION.frame(
-        task_id=make_task_id(lanlan_name or "", question_id),
+        task_id=make_task_id(character_name or "", question_id),
         title="",
         route=None,
-        lanlan_name=lanlan_name or "",
+        lanlan_name=character_name or "",
         question=None,
         question_id=question_id,
     )
@@ -347,18 +347,18 @@ def _cancel_expiry_task(card: PendingSettingCard) -> None:
             task.cancel()
 
 
-def withdraw(lanlan_name: str, question_id: str) -> PendingSettingCard | None:
+def withdraw(character_name: str, question_id: str) -> PendingSettingCard | None:
     """Remove a specific waiting card and cancel its expiry timer."""
-    task_id = make_task_id(lanlan_name or "", question_id)
+    task_id = make_task_id(character_name or "", question_id)
     card = _cards.pop(task_id, None)
     if card is not None:
         _cancel_expiry_task(card)
     return card
 
 
-def withdraw_for_setting(lanlan_name: str, setting_key: str) -> list[PendingSettingCard]:
+def withdraw_for_setting(character_name: str, setting_key: str) -> list[PendingSettingCard]:
     """Remove all waiting cards for ``(lanlan_name, setting_key)`` and cancel their expiry timers."""
-    target_char = lanlan_name or ""
+    target_char = character_name or ""
     removed: list[PendingSettingCard] = []
     for task_id, existing in list(_cards.items()):
         if existing.lanlan_name == target_char and existing.setting_key == setting_key:
@@ -387,9 +387,9 @@ def withdraw_expired(*, now: float | None = None) -> list[PendingSettingCard]:
     return removed
 
 
-def report(lanlan_name: str, text: str, *, lang: str, task_id: str = "") -> dict[str, Any]:
+def report(character_name: str, text: str, *, lang: str, task_id: str = "") -> dict[str, Any]:
     """Build a proactive callback payload for ``submit_proactive_callback``."""
-    resolved_task_id = task_id or f"{TASK_ID_PREFIX}{lanlan_name or ''}"
+    resolved_task_id = task_id or f"{TASK_ID_PREFIX}{character_name or ''}"
     return {
         "event": "agent_task_callback",
         "origin": "event",
@@ -409,16 +409,16 @@ def report(lanlan_name: str, text: str, *, lang: str, task_id: str = "") -> dict
     }
 
 
-def _resolve_manager(lanlan_name: str, session_manager: Mapping[str, Any] | None) -> Any:
+def _resolve_manager(character_name: str, session_manager: Mapping[str, Any] | None) -> Any:
     if isinstance(session_manager, Mapping):
-        mgr = session_manager.get(lanlan_name)
+        mgr = session_manager.get(character_name)
         if mgr is not None:
             return mgr
     from main_logic.self_settings import service as _service
 
     host_sm = _service.resolve_session_manager(session_manager)
     if isinstance(host_sm, Mapping):
-        return host_sm.get(lanlan_name)
+        return host_sm.get(character_name)
     return None
 
 
@@ -437,7 +437,7 @@ async def _send_ws_frame(websocket: Any, frame: dict[str, Any]) -> bool:
 
 
 def _deliver_callback(
-    lanlan_name: str,
+    character_name: str,
     text: str,
     *,
     lang: str,
@@ -445,7 +445,7 @@ def _deliver_callback(
     session_manager: dict | None,
     note: str = "",
 ) -> None:
-    mgr = _resolve_manager(lanlan_name, session_manager)
+    mgr = _resolve_manager(character_name, session_manager)
     submit = getattr(mgr, "submit_proactive_callback", None) if mgr is not None else None
     if not callable(submit):
         return
@@ -454,9 +454,9 @@ def _deliver_callback(
     if clean_note:
         final_text = final_text + " " + loc_self_settings(CARD_REPORT_NOTE, lang).format(text=clean_note)
     try:
-        submit(report(lanlan_name, final_text, lang=lang, task_id=task_id))
+        submit(report(character_name, final_text, lang=lang, task_id=task_id))
     except Exception as exc:
-        logger.debug("[%s] self_settings proactive callback failed: %s", lanlan_name, type(exc).__name__)
+        logger.debug("[%s] self_settings proactive callback failed: %s", character_name, type(exc).__name__)
 
 
 def schedule_expiry(
@@ -534,10 +534,10 @@ async def _send_closed_frame_bounded(websocket: Any, payload: dict[str, Any]) ->
         logger.debug("self_settings bounded closed-frame send failed: %s", type(exc).__name__)
 
 
-def _schedule_closed_frame(websocket: Any, lanlan_name: str, question_id: str) -> asyncio.Task[Any]:
+def _schedule_closed_frame(websocket: Any, character_name: str, question_id: str) -> asyncio.Task[Any]:
     """Start a tracked bounded background task sending a card closed frame."""
     close_task = asyncio.create_task(
-        _send_closed_frame_bounded(websocket, closed_frame(lanlan_name, question_id))
+        _send_closed_frame_bounded(websocket, closed_frame(character_name, question_id))
     )
     _bg_close_tasks.add(close_task)
     close_task.add_done_callback(_consume_bg_task_exception)

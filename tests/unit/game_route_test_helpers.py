@@ -97,8 +97,8 @@ class TakeoverManagerDouble(TakeoverMixin):
     attribute a test needs is passed as a keyword.
     """
 
-    def __init__(self, *, lanlan_name="Lan", **attrs):
-        self.lanlan_name = lanlan_name
+    def __init__(self, *, character_name="Lan", **attrs):
+        self.lanlan_name = character_name
         self._takeover_token = None
         self._takeover_active = False
         self._takeover_input_dispatcher = None

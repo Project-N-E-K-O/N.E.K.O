@@ -145,8 +145,8 @@ class FakeStream:
 class FakeHost:
     """``VisitHost`` double recording everything the runtime asks of the session manager."""
 
-    def __init__(self, lanlan_name: str) -> None:
-        self.lanlan_name = lanlan_name
+    def __init__(self, character_name: str) -> None:
+        self.lanlan_name = character_name
         self.current = True
         self.precondition: Optional[str] = None
         self.precondition_allow_goodbye_silent: list[bool] = []

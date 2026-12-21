@@ -184,10 +184,10 @@ class _DummyWebSocket:
         self.sent.append(payload)
 
 
-def _register_dummy_renderer(lanlan_name: str = "neko") -> _DummyWebSocket:
+def _register_dummy_renderer(character_name: str = "neko") -> _DummyWebSocket:
     ws = _DummyWebSocket()
     capture_bridge.mark_capture_client(
-        lanlan_name,
+        character_name,
         ws,
         {
             "available": True,

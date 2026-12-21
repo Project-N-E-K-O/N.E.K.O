@@ -86,9 +86,9 @@ def _assemble_stop_names(
     her_name: str | None,
     master_basic: dict | None,
     catgirl_data: dict | None,
-    lanlan_name: str | None,
+    character_name: str | None,
 ) -> list[str]:
-    target = lanlan_name or her_name
+    target = character_name or her_name
     names: list[str] = []
     if master_name:
         names.append(str(master_name))
@@ -111,8 +111,8 @@ def _assemble_stop_names(
     return unique
 
 
-def collect_stop_names(config_manager, lanlan_name: str | None = None) -> list[str]:
-    """Sync: master + master_nicknames + lanlan + lanlan_nicknames.
+def collect_stop_names(config_manager, character_name: str | None = None) -> list[str]:
+    """Sync: master + master_nicknames + character + character_nicknames.
 
     ``lanlan_name`` defaults to the current neko when ``None``.
     Failures (config corruption, etc.) degrade silently to ``[]`` so the
@@ -126,12 +126,12 @@ def collect_stop_names(config_manager, lanlan_name: str | None = None) -> list[s
     except Exception:
         return []
     return _assemble_stop_names(
-        master_name, her_name, master_basic, catgirl_data, lanlan_name,
+        master_name, her_name, master_basic, catgirl_data, character_name,
     )
 
 
 async def acollect_stop_names(
-    config_manager, lanlan_name: str | None = None,
+    config_manager, character_name: str | None = None,
 ) -> list[str]:
     """Async twin of :func:`collect_stop_names`."""
     try:
@@ -141,7 +141,7 @@ async def acollect_stop_names(
     except Exception:
         return []
     return _assemble_stop_names(
-        master_name, her_name, master_basic, catgirl_data, lanlan_name,
+        master_name, her_name, master_basic, catgirl_data, character_name,
     )
 
 

@@ -401,7 +401,7 @@ class VoiceCallbackAttempt:
                     host.proactive_manager.release_inflight_noop()
                 return False
             instruction = bridge._build_callback_instruction(
-                callbacks, lang=self._language, lanlan_name=host.lanlan_name,
+                callbacks, lang=self._language, character_name=host.lanlan_name,
                 master_name=host.master_name, passive=False, spoken=True,
             )
             delivered_ids = self._delivery._delivery_ids(callbacks)

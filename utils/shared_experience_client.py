@@ -52,19 +52,19 @@ class ExperienceWriteOrder:
     sequence: int = field(init=False, default_factory=lambda: next(_sequence))
 
 
-def _url(lanlan_name: str, action: str) -> str:
+def _url(character_name: str, action: str) -> str:
     from config import MEMORY_SERVER_PORT
 
-    name = quote(str(lanlan_name or ""), safe="")
+    name = quote(str(character_name or ""), safe="")
     return f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/{name}/experiences/{action}"
 
 
-async def _post(lanlan_name: str, action: str, body: dict) -> dict | None:
+async def _post(character_name: str, action: str, body: dict) -> dict | None:
     from utils.internal_http_client import get_internal_http_client
 
     try:
         response = await get_internal_http_client().post(
-            _url(lanlan_name, action), json=body, timeout=_TIMEOUT_SECONDS,
+            _url(character_name, action), json=body, timeout=_TIMEOUT_SECONDS,
         )
         data = response.json() if response.content else {}
     except Exception as exc:  # noqa: BLE001
@@ -77,7 +77,7 @@ async def _post(lanlan_name: str, action: str, body: dict) -> dict | None:
 
 
 async def upsert_shared_experience(
-    lanlan_name: str, *, _order: ExperienceWriteOrder | None = None, **card: Any,
+    character_name: str, *, _order: ExperienceWriteOrder | None = None, **card: Any,
 ) -> dict | None:
     """Write (or update) the card of one keyed event; the answer body, or None when it was not written.
 
@@ -85,11 +85,11 @@ async def upsert_shared_experience(
     ``status``, ``progress``, ``summary``, ``outcome``, ``event_start_at``,
     ``event_end_at`` (see ``ExperienceUpsertRequest``).
     """
-    if not str(lanlan_name or "").strip():
+    if not str(character_name or "").strip():
         return None
     body = {key: value for key, value in card.items() if value is not None}
     # Only an internal reservation can move numbering before source I/O.
     sequence = _order.sequence if type(_order) is ExperienceWriteOrder else next(_sequence)
     body.update(writer=_WRITER, sequence=sequence)
-    return await _post(lanlan_name, "upsert", body)
+    return await _post(character_name, "upsert", body)
 

@@ -128,7 +128,7 @@ class _PureStartGuardHost:
         self.checked_ops = 0
         self.on_reroute: Any = None
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         return self.lanlan_name
 
     def get_websocket(self) -> Any:
@@ -352,7 +352,7 @@ class _PureRenewalHost:
         if item.get("data") == "memory flush" and self.auto_ack_flush is not None:
             item["_memory_flush_done"].set_result(self.auto_ack_flush)
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         return self.lanlan_name
 
     def get_session(self) -> Any:

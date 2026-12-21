@@ -969,7 +969,7 @@ async def fetch_visit_credentials(
 
 
 async def resolve_char_tag(
-    lanlan_name: str,
+    character_name: str,
     *,
     config_manager_getter: Callable[[], Any] | None = None,
 ) -> str:
@@ -991,7 +991,7 @@ async def resolve_char_tag(
     for attempt in range(2):
         data = await cm.aload_characters()
         catgirls = data.get("猫娘") if isinstance(data, Mapping) else None
-        entry = catgirls.get(lanlan_name) if isinstance(catgirls, Mapping) else None
+        entry = catgirls.get(character_name) if isinstance(catgirls, Mapping) else None
         if not isinstance(entry, Mapping):
             raise LookupError("unknown character")
         uid = get_character_uid(dict(entry))

@@ -47,7 +47,7 @@ def _load_rules() -> dict[str, Any]:
         return {}
 
 
-def on_text_message(lanlan_name: str, text: str) -> None:
+def on_text_message(character_name: str, text: str) -> None:
     """Entry point for ``register_text_user_message_hook``; always return None.
 
     The conversation drop decision and credit grant path lives in the private

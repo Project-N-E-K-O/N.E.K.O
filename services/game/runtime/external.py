@@ -70,8 +70,8 @@ def _update_game_route_language_from_payload(
     manager_render_language_full = None
     manager_language_is_explicit = False
     try:
-        lanlan_name = str(state.get("lanlan_name") or "").strip()
-        manager = session_manager_fn().get(lanlan_name) if lanlan_name else None
+        character_name = str(state.get("lanlan_name") or "").strip()
+        manager = session_manager_fn().get(character_name) if character_name else None
         if manager is not None:
             manager_language_is_explicit = bool(getattr(manager, "_user_language_explicit", False))
             manager_language_full = _extract_request_language_full(
@@ -329,7 +329,7 @@ def _voice_already_seen(
     text: str,
     request_id: str | None,
     *,
-    lanlan_name: str,
+    character_name: str,
     now: float,
     dedup_ttl_seconds: float,
     max_seen_ids: int,
@@ -375,7 +375,7 @@ def _voice_already_seen(
     if is_duplicate:
         log.info(
             "🎮 游戏语音转写去重: lanlan=%s request_id_present=%s text_length=%s",
-            lanlan_name,
+            character_name,
             bool(current_request_id),
             len(text),
         )
@@ -390,7 +390,7 @@ def _voice_already_seen(
 
 
 async def _route_external_transcript_to_game(
-    lanlan_name: str,
+    character_name: str,
     state: dict,
     text: str,
     *,
@@ -422,7 +422,7 @@ async def _route_external_transcript_to_game(
     if state.get("_exit_flow_started") or state.get("game_route_active") is False:
         log.info(
             "🎮 transcript short-circuit: route exiting/inactive lanlan=%s mode=%s kind=%s",
-            lanlan_name,
+            character_name,
             mode,
             kind,
         )
@@ -434,7 +434,7 @@ async def _route_external_transcript_to_game(
             state,
             text,
             request_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             now=now,
             dedup_ttl_seconds=dedup_ttl_seconds,
             max_seen_ids=max_seen_ids,
@@ -442,7 +442,7 @@ async def _route_external_transcript_to_game(
         ):
             return True
 
-    mgr = session_manager_fn().get(lanlan_name)
+    mgr = session_manager_fn().get(character_name)
     game_type = str(state.get("game_type") or "soccer")
     if kind == "user-voice" and game_type in {"badminton", "soccer"} and mgr is not None:
         # An accepted transcript intervenes between showing and saving a guide.
@@ -452,7 +452,7 @@ async def _route_external_transcript_to_game(
     delivery.debug_event(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="external_input",
         event="external_input_routed",
         message="外部输入已转入小游戏路由",
@@ -506,12 +506,12 @@ async def _route_external_transcript_to_game(
     # for its own call, but that check cannot undo any of these.
     # Returning True (not False) matches how supersession is already reported
     # here: the transcript was consumed and must not be retried elsewhere.
-    if active_state_fn(lanlan_name, game_type) is not state:
+    if active_state_fn(character_name, game_type) is not state:
         log.info(
             "🎮 外部输入镜像期间路由已被替换，跳过后续副作用: game=%s session=%s lanlan=%s",
             game_type,
             session_id,
-            lanlan_name,
+            character_name,
         )
         return True
 
@@ -542,7 +542,7 @@ async def _route_external_transcript_to_game(
         # (notably ``user_draw_answer``) to the generic game LLM.
         try:
             await delivery.submit_drawing_text(
-                lanlan_name,
+                character_name,
                 session_id,
                 text,
                 route_state=state,
@@ -669,7 +669,7 @@ async def _route_external_transcript_to_game(
 
 
 async def route_external_voice_transcript(
-    lanlan_name: str,
+    character_name: str,
     transcript: str,
     *,
     request_id: str | None = None,
@@ -686,7 +686,7 @@ async def route_external_voice_transcript(
     ``utils.external_route_registry`` so ``main_logic`` can dispatch
     transcripts without taking a ``main_logic → main_routers`` import.
     """
-    state = active_state_fn(lanlan_name, game_type)
+    state = active_state_fn(character_name, game_type)
     if not state or (expected_state is not None and state is not expected_state):
         return False
     if session_id and str(state.get("session_id") or "") != str(session_id):
@@ -696,7 +696,7 @@ async def route_external_voice_transcript(
     ):
         return False
     return await route_transcript_fn(
-        lanlan_name,
+        character_name,
         state,
         transcript,
         source="external_voice_route",
@@ -707,7 +707,7 @@ async def route_external_voice_transcript(
 
 
 async def route_external_stream_message(
-    lanlan_name: str,
+    character_name: str,
     message: dict,
     *,
     expected_state: dict | None = None,
@@ -719,11 +719,11 @@ async def route_external_stream_message(
     route_voice_fn: Callable[..., Awaitable[bool]],
 ) -> bool:
     """Return True when a main WebSocket stream_data message was consumed by game routing."""
-    state = active_state_fn(lanlan_name)
+    state = active_state_fn(character_name)
     if not state or (expected_state is not None and state is not expected_state):
         return False
 
-    mgr = session_manager_fn().get(lanlan_name)
+    mgr = session_manager_fn().get(character_name)
     input_type = message.get("input_type")
     game_type = str(state.get("game_type") or "soccer")
     request_id = str(message.get("request_id") or "") or None
@@ -735,7 +735,7 @@ async def route_external_stream_message(
             if await try_routed_text_fn(owner, state, message):
                 return True
         return await route_transcript_fn(
-            lanlan_name,
+            character_name,
             state,
             text,
             source="external_text_route",
@@ -748,7 +748,7 @@ async def route_external_stream_message(
         transcript = str(message.get("transcript") or message.get("text") or "").strip()
         if transcript:
             return await route_voice_fn(
-                lanlan_name,
+                character_name,
                 transcript,
                 request_id=request_id,
                 game_type=game_type,
@@ -763,7 +763,7 @@ async def route_external_stream_message(
                 "details": {
                     "game_type": game_type,
                     "session_id": str(state.get("session_id") or ""),
-                    "lanlan_name": lanlan_name,
+                    "lanlan_name": character_name,
                     **(
                         {
                             "sdk_route_instance_id": str(state.get("_sdk_route_instance_id")),
@@ -850,9 +850,9 @@ def _compact_realtime_context_text(
     return f"{texts['header']}\n" + json.dumps(context, ensure_ascii=False)
 
 
-async def _load_game_character_prompt_locale(lanlan_name: str, *, log: logging.Logger) -> tuple[str, bool]:
+async def _load_game_character_prompt_locale(character_name: str, *, log: logging.Logger) -> tuple[str, bool]:
     """Read the durable template locale and report whether the read was authoritative."""
-    if not lanlan_name:
+    if not character_name:
         return "", False
     try:
         from urllib.parse import quote
@@ -865,7 +865,7 @@ async def _load_game_character_prompt_locale(lanlan_name: str, *, log: logging.L
         )
 
         response = await get_internal_http_client().get(
-            f"http://127.0.0.1:{MEMORY_SERVER_PORT}/prompt-locale/{quote(lanlan_name, safe='')}",
+            f"http://127.0.0.1:{MEMORY_SERVER_PORT}/prompt-locale/{quote(character_name, safe='')}",
             timeout=2.5,
         )
         response.raise_for_status()

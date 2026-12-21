@@ -50,7 +50,7 @@ def matches(socket, name: str, manager) -> bool:
     owner = getattr(manager, "_role_runtime", None)
     if owner is not None and owner.kernel.role_id != uid:
         return False
-    return unique_uid(getattr(manager, "lanlan_basic_config", None), name) == uid
+    return unique_uid(getattr(manager, "character_basic_config", None), name) == uid
 
 
 def same_character(manager, uid: str | None) -> bool:
@@ -65,7 +65,7 @@ async def refresh_profiles(manager, profiles, socket) -> None:
     uid = unique_uid(profiles, name)
     expected = pin(socket)
     if expected is None or (expected == uid and matches(socket, name, manager)):
-        manager.lanlan_basic_config = profiles
+        manager.character_basic_config = profiles
         return
 
     # Do not detach a newer controller if the initiating socket was superseded.

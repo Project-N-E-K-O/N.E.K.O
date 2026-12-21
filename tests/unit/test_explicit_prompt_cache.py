@@ -868,7 +868,7 @@ async def test_game_session_disables_bp2_on_events_and_skips_explicit_cache_on_p
     dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     char_info = {
         "lanlan_name": "XiaoLan",
-        "lanlan_prompt": "Cheerful catgirl.",
+        "character_prompt": "Cheerful catgirl.",
         "master_name": "Master",
         "model": "qwen3.8-flash",
         "base_url": dashscope_url,

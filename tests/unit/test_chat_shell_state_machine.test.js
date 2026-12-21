@@ -831,7 +831,7 @@ test('audio callbacks do not follow navigation or dispatch to a replacement desk
     if (change === 'navigation') page.w.dispatchEvent(new page.w.Event('pagehide'));
     if (change === 'desktop') page.w.nekoDesktopHost = replacement.desktopHost;
     if (change === 'pet') {
-      page.w.__LANLAN_IS_ELECTRON_PET__ = true;
+      page.w.__NEKO_IS_ELECTRON_PET__ = true;
       page.w.document.body.classList.remove('electron-chat-window');
     }
     await page.clock.advance(140000);

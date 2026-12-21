@@ -75,7 +75,7 @@ async def _hybrid(tmp_path, query, facts, *, time_window=WINDOW, list_window=Tru
     with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])), \
          patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
         return await hr.hybrid_recall(
-            lanlan_name="testcat",
+            character_name="testcat",
             query=query,
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -88,7 +88,7 @@ async def _hybrid(tmp_path, query, facts, *, time_window=WINDOW, list_window=Tru
 async def _by_time(tmp_path, facts, *, time_spec="2026-05-02", list_window=True):
     fact_store, reflection_engine = _stores(tmp_path, facts)
     return await hr.recall_by_time(
-        lanlan_name="testcat",
+        character_name="testcat",
         time_spec=time_spec,
         fact_store=fact_store,
         reflection_engine=reflection_engine,

@@ -194,12 +194,12 @@ def _archive_prompt_language(
     language = str(archive.get("user_language") or "").strip()
     if language:
         return normalize_language_code(language, format="full") or language
-    lanlan_name = str(archive.get("lanlan_name") or "").strip()
-    if not lanlan_name:
+    character_name = str(archive.get("lanlan_name") or "").strip()
+    if not character_name:
         return get_global_language_full()
     try:
         session_manager = session_manager_fn()
-        manager = session_manager.get(lanlan_name) if hasattr(session_manager, "get") else None
+        manager = session_manager.get(character_name) if hasattr(session_manager, "get") else None
         language = str(getattr(manager, "user_language", "") or "").strip()
         if language:
             return normalize_language_code(language, format="full") or language
@@ -211,11 +211,11 @@ def _archive_prompt_language(
 def _current_route_prompt_language_with_source(
     state: dict, *, log: logging.Logger, session_manager_fn: Callable[[], Any]
 ) -> tuple[str, str]:
-    lanlan_name = str(state.get("lanlan_name") or "").strip()
-    if lanlan_name:
+    character_name = str(state.get("lanlan_name") or "").strip()
+    if character_name:
         try:
             session_manager = session_manager_fn()
-            manager = session_manager.get(lanlan_name) if hasattr(session_manager, "get") else None
+            manager = session_manager.get(character_name) if hasattr(session_manager, "get") else None
             language = str(getattr(manager, "user_language", "") or "").strip()
             if getattr(manager, "_user_language_explicit", False) and language:
                 return normalize_language_code(language, format="full") or language, "session"
@@ -236,12 +236,12 @@ def _archive_memory_language(
     language = str(archive.get("user_language") or "").strip()
     if language:
         return normalize_language_code(language, format="full") or language
-    lanlan_name = str(archive.get("lanlan_name") or "").strip()
-    if not lanlan_name:
+    character_name = str(archive.get("lanlan_name") or "").strip()
+    if not character_name:
         return None
     try:
         session_manager = session_manager_fn()
-        manager = session_manager.get(lanlan_name) if hasattr(session_manager, "get") else None
+        manager = session_manager.get(character_name) if hasattr(session_manager, "get") else None
         language = str(getattr(manager, "user_language", "") or "").strip()
         if getattr(manager, "_user_language_explicit", False) and language:
             return normalize_language_code(language, format="full") or language
@@ -831,8 +831,8 @@ async def _submit_game_archive_to_memory(
         == _GAME_MEMORY_ARCHIVE_OWNER_FEATURE
     ):
         return _build_game_archive_memory_skipped_result("game_memory_archive_owned_by_feature")
-    lanlan_name = str(archive.get("lanlan_name") or "").strip()
-    if not lanlan_name:
+    character_name = str(archive.get("lanlan_name") or "").strip()
+    if not character_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
     if archive.get("memory_cached"):
         return dict(archive.get("memory_result") or {"ok": True, "status": "already_cached"})
@@ -847,7 +847,7 @@ async def _submit_game_archive_to_memory(
             highlights,
             game_type=str(archive.get("game_type") or ""),
             session_id=str(archive.get("session_id") or ""),
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             source="game_memory_archive",
         )
         messages = build_messages_fn(archive)
@@ -856,7 +856,7 @@ async def _submit_game_archive_to_memory(
             messages,
             game_type=str(archive.get("game_type") or ""),
             session_id=str(archive.get("session_id") or ""),
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             source="memory_server_cache",
         )
         client = get_internal_http_client()
@@ -872,7 +872,7 @@ async def _submit_game_archive_to_memory(
                     format="full",
                 )
         response = await client.post(
-            f"http://127.0.0.1:{MEMORY_SERVER_PORT}/cache/{quote(str(lanlan_name or ''), safe='')}",
+            f"http://127.0.0.1:{MEMORY_SERVER_PORT}/cache/{quote(str(character_name or ''), safe='')}",
             json=payload,
             timeout=8.0,
         )
@@ -894,7 +894,7 @@ async def _submit_game_archive_to_memory(
             "🎮 游戏归档写入 memory_server 失败: game=%s session=%s lanlan=%s err=%s",
             archive.get("game_type"),
             archive.get("session_id"),
-            lanlan_name,
+            character_name,
             type(e).__name__,
         )
         result = {"ok": False, "reason": type(e).__name__, "message": str(e)}

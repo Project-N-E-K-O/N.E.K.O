@@ -25,7 +25,7 @@ import re
 from copy import deepcopy
 
 from config import get_character_nickname
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
+from config.prompts.prompts_chara import get_character_prompt, is_default_prompt
 from config.prompts.prompts_persona_v2 import (
     DEFAULT_PROMPT_VERSION,
     PROMPT_VERSION_V2,
@@ -387,7 +387,7 @@ def _append_persona_guidance_to_prompt(prompt_text: str, character_payload: dict
 
     # A preset's guidance is a **complete standalone** persona prompt whose skeleton (fictional-character
     # introduction + <Context Awareness> + <WARNING> + <IMPORTANT>) exactly matches the default base.
-    # Appending directly repeats the whole skeleton (~1500 characters), and lanlan_prompt_map sends it to
+    # Appending directly repeats the whole skeleton (~1500 characters), and character_prompt_map sends it to
     # **every** consumer: main-chat system prompt, proactive messages, break reminders, plugins, etc.
     # If base is still the default prompt, the preset already supplies the complete persona: replace base to avoid duplication.
     # Append only when the user wrote a nondefault custom system_prompt, preserving their content.
@@ -637,8 +637,8 @@ def _resolve_effective_character_prompt(character_payload: dict) -> str:
 
     def _default_base_prompt() -> str:
         if prompt_version == DEFAULT_PROMPT_VERSION:
-            return get_lanlan_prompt()
-        return get_lanlan_prompt(None, prompt_version)
+            return get_character_prompt()
+        return get_character_prompt(None, prompt_version)
 
     if stored_prompt is None or is_default_prompt(stored_prompt):
         return _default_base_prompt()

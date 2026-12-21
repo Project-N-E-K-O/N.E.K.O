@@ -121,7 +121,7 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         on_status_message: Optional[Callable[[str], Awaitable[None]]] = None,
         extra_event_handlers: Optional[Dict[str, Callable[[Dict[str, Any]], Awaitable[None]]]] = None,
         max_response_length: Optional[int] = None,
-        lanlan_name: str = "",
+        character_name: str = "",
         master_name: str = "",
         on_tool_call: Optional[OnToolCallCallback] = None,
         tool_definitions: Optional[List[ToolDefinition]] = None,
@@ -361,6 +361,6 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         self._max_recent_responses = OMNI_RECENT_RESPONSES_MAX  # Maximum stored replies.
 
         # ========== Output-prefix detection ==========
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.master_name = master_name
-        self._prefix_buffer_size = max(len(lanlan_name), len(master_name)) + 3 if (lanlan_name or master_name) else 0
+        self._prefix_buffer_size = max(len(character_name), len(master_name)) + 3 if (character_name or master_name) else 0

@@ -57,7 +57,7 @@ async def get_import_progress(character_name: str):
     """External import progress for the Molili import progress bar.
 
     Pure in-memory counter read: no IO."""
-    name = _routes.validate_lanlan_name(character_name)
+    name = _routes.validate_character_name_param(character_name)
     entry = _IMPORT_PROGRESS.get(name)
     if entry is None:
         return {'success': True, 'active': False}
@@ -75,7 +75,7 @@ async def import_external_markdown(request: ExternalMemoryImportRequest):
     persona fusion can run for minutes, so it has to register here explicitly —
     otherwise release sees no active request and can dispose underneath it.
     """
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
         if not admitted:
             return JSONResponse(
@@ -117,7 +117,7 @@ async def _import_external_markdown(
     frontend can retry; retries are idempotent (same fingerprint -> skip the whole
     batch / changed -> replace-then-fuse).
     """
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if request.source_format not in {"openclaw", "hermes", "molili"}:
         raise HTTPException(status_code=400, detail="Invalid source_format")
     if not request.candidates or len(request.candidates) > MAX_ENTRIES:
