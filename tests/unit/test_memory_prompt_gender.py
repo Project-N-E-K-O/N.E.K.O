@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -170,14 +171,25 @@ async def test_background_summary_words_its_character(_selected, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_phrase_review_and_imprint_note_word_their_character(_selected, monkeypatch):
-    # Both take their language as an argument, so no language pin leads to them.
+async def test_phrase_review_words_its_character(_selected, monkeypatch):
+    # It takes its language as an argument, so no language pin leads to it.
     monkeypatch.setattr(habitual_phrase_loop, "_arefresh_claimed", _hint)
-    monkeypatch.setattr("memory.analytics.agenerate_imprint_note", _hint)
-    request = browser_routes._BrowserImprintNoteRequest(language="ru")
     assert await asyncio.gather(*(
         habitual_phrase_loop._arefresh_habitual_phrases_one(name, now=0.0) for name in ("Ren", "Yui")
     )) == ["male", "female"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", [{}, {"Ren": "female", "Yui": "male"}])
+async def test_imprint_note_words_its_character_from_the_current_card(monkeypatch, known):
+    """Also in a memory process that has read no card yet, or read it before the gender was changed."""
+    async def read_cards():
+        record_character_genders({"Ren": "male", "Yui": "female"}, "Yui")
+
+    record_character_genders(known, "Yui")
+    monkeypatch.setattr(routes.runtime, "_config_manager", SimpleNamespace(aget_character_data=read_cards))
+    monkeypatch.setattr("memory.analytics.agenerate_imprint_note", _hint)
+    request = browser_routes._BrowserImprintNoteRequest(language="ru")
     notes = await asyncio.gather(*(
         browser_routes.browser_generate_imprint_note(name, request) for name in ("Ren", "Yui")
     ))

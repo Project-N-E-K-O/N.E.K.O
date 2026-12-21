@@ -148,6 +148,8 @@ async def browser_generate_imprint_note(
     name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import agenerate_imprint_note
     try:
+        # Reading the cards is what records their gender, and nothing further down reads them.
+        await _routes.runtime._config_manager.aget_character_data()
         with prompt_character(name):
             note = await agenerate_imprint_note(
                 name,
