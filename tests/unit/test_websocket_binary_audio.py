@@ -3726,3 +3726,109 @@ async def test_duplicate_voice_start_settled_during_admission(monkeypatch, bound
     finally:
         socket.release.set()
         await endpoint
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selecting", [False, True])
+@pytest.mark.parametrize(("handshake", "persisted", "slot", "reject"), [
+    (None, True, False, True),
+    ("invalid", True, False, True),
+    (False, True, True, True),
+    (False, True, False, False),
+    (None, False, False, False),
+    (None, "unreadable", False, True),
+    (None, "cancel", False, False),
+    (None, "superseded", False, False),
+])
+async def test_duplex_duplicate_resolves_asr_before_moving_microphone(
+    monkeypatch, selecting, handshake, persisted, slot, reject,
+):
+    from types import SimpleNamespace
+
+    from main_logic import core
+    from main_logic.core.session_records import StartOperation
+
+    manager = _ProtocolManager()
+    manager.websocket_lock = asyncio.Lock()
+    manager.core_api_type = "gemini"
+    manager._starting_session_count = 1
+    manager._starting_input_mode = "audio"
+    manager.session = None
+    manager._voice_lease_connection_id = "recorder"
+    manager._asr_route_mode = "blocked"
+    manager._read_asr_config = lambda: SimpleNamespace(slot_may_override=slot)
+    reading, proceed = asyncio.Event(), asyncio.Event()
+    reader = None
+
+    async def read_settings(*, strict):
+        nonlocal reader
+        assert strict
+        reader = asyncio.current_task()
+        reading.set()
+        if persisted == "unreadable":
+            raise OSError("settings unavailable")
+        if persisted in ("cancel", "superseded"):
+            await proceed.wait()
+        return {"independentAsrEnabled": persisted}
+
+    settings = AsyncMock(side_effect=read_settings)
+    monkeypatch.setattr(core, "aload_global_conversation_settings", settings)
+    operation = manager._start_operation = StartOperation(
+        manager, 1, object(), "first", "audio", asyncio.get_running_loop().time() + 5,
+        asyncio.current_task(),
+    )
+    target = SimpleNamespace(_is_gemini_duplex=True)
+    if not selecting:
+        operation.select_voice_target(target)
+    request = {"action": "start_session", "input_type": "audio", "request_id": "other"}
+    if handshake is not None:
+        request["independent_asr_enabled"] = handshake
+    cleanup = [{"action": "end_session", "failed_start_request_id": "other"}] if persisted == "cancel" else []
+    socket = _TwoPhaseWebSocket([request], cleanup)
+    session_ids, _ = _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
+    ack = AsyncMock()
+    manager.session_start_guard_coordinator = SimpleNamespace(acknowledge_duplicate=ack)
+    endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    try:
+        if selecting:
+            await _drain_until(lambda: socket._delivered == 1)
+            assert manager._voice_lease_connection_id == "recorder"
+            operation.select_voice_target(target)
+        if persisted in ("cancel", "superseded"):
+            async with asyncio.timeout(2):
+                await reading.wait()
+                if persisted == "cancel":
+                    socket.release.set()
+                    await asyncio.shield(endpoint)
+                    assert reader.cancelled()
+                else:
+                    session_ids["Lan"] = object()
+                    proceed.set()
+                    await asyncio.shield(reader)
+            assert manager._voice_lease_connection_id == "recorder"
+            assert not socket.sent_text
+            ack.assert_not_awaited()
+            return
+        async with asyncio.timeout(2):
+            while not (socket.sent_text or ack.await_count or any(k == "start_session" for k, _ in manager.calls)):
+                await asyncio.sleep(0.001)
+        assert not any(k == "start_session" for k, _ in manager.calls)
+        if reject:
+            assert manager._voice_lease_connection_id == "recorder"
+            assert not any(k in ("begin", "authorize", "asr_handshake") for k, _ in manager.calls)
+            frames = [json.loads(raw) for raw in socket.sent_text]
+            assert frames[0]["type"] == "session_failed" and frames[0]["request_id"] == "other"
+            assert "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED" in frames[1]["message"]
+            ack.assert_not_awaited()
+        else:
+            assert manager._voice_lease_connection_id != "recorder"
+            ack.assert_awaited_once()
+            assert ack.await_args.kwargs["inflight_operation"] is operation
+        if isinstance(handshake, bool):
+            settings.assert_not_awaited()
+        else:
+            settings.assert_awaited_once_with(strict=True)
+    finally:
+        proceed.set()
+        socket.release.set()
+        await endpoint

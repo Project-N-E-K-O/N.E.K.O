@@ -83,8 +83,8 @@ async def notify_duplex_asr_conflict(host, *, still_current):
         )
 
 
-async def duplex_asr_conflict(host, handshake, settings):
-    """Check before a billable connect. Activation rechecks for late changes."""
+async def duplex_asr_conflict(host, handshake, settings=None):
+    """Use the same slot, handshake and persisted choice before connect or handoff."""
     from . import asr_runtime as bridge
 
     try:
@@ -93,10 +93,15 @@ async def duplex_asr_conflict(host, handshake, settings):
         config = bridge.AsrConfigRead(config=None)
     core = str(getattr(host, "core_api_type", "") or "").strip().lower()
     capabilities = bridge.get_asr_core_capabilities(core)
-    return _independent_asr_required(
-        config.slot_may_override, capabilities is None or capabilities.supports_independent_asr,
-        handshake, settings,
-    )
+    supported = capabilities is None or capabilities.supports_independent_asr
+    if settings is None and not config.slot_may_override and supported and handshake is None:
+        # Older windows need the persisted choice. An unreadable choice must
+        # not displace a working recorder by assuming native audio.
+        try:
+            settings = await _core_facade.aload_global_conversation_settings(strict=True)
+        except Exception:
+            return True
+    return _independent_asr_required(config.slot_may_override, supported, handshake, settings or {})
 
 
 class AsrPipelineCoordinator(SessionCollaborator):

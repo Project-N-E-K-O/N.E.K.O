@@ -906,7 +906,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         if not _waiting_socket_current(manager):
             return False
         same_start = manager._start_operation is operation and operation.valid
-        if same_start and operation.native_audio_only is False:
+        if same_start and operation.native_audio_only is not None:
             if not operation.finished.is_set() and manager._starting_session_count > 0:
                 return True
             # A successful start remains joinable. A renewal can replace its
@@ -918,23 +918,29 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
         from main_logic.core.asr_pipeline import reject_duplicate_voice_start
 
-        await reject_duplicate_voice_start(
-            websocket, request_id, incompatible=same_start and operation.native_audio_only is True,
-        )
+        await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
         return False
 
     async def _resume_voice_start(message, manager, operation, request_id):
-        from main_logic.core.asr_pipeline import reject_duplicate_voice_start
+        from main_logic.core.asr_pipeline import duplex_asr_conflict, reject_duplicate_voice_start
 
+        conflict = False
         try:
             async with asyncio.timeout_at(operation.deadline):
                 await operation.voice_target_ready.wait()
+                if operation.native_audio_only is True and _waiting_socket_current(manager):
+                    raw = message.get("independent_asr_enabled")
+                    conflict = await duplex_asr_conflict(manager, raw if isinstance(raw, bool) else None)
         except TimeoutError:
             if _waiting_socket_current(manager):
                 await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
             return
-        if await _can_join_voice_start(manager, operation, request_id):
-            await _dispatch_start(message, manager, request_id, pending=operation)
+        if not await _can_join_voice_start(manager, operation, request_id):
+            return
+        if conflict:
+            await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
+            return
+        await _dispatch_start(message, manager, request_id, pending=operation)
 
     def _waiting_start_done(task):
         nonlocal waiting_start, waiting_request_id
@@ -1381,6 +1387,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 await current_mgr.session_start_guard_coordinator.acknowledge_duplicate(
                     websocket, mode, inflight_operation=pending, deadline=pending.deadline,
                     check_request=lambda: _can_join_voice_start(current_mgr, pending, request_id),
+                    duplex_prechecked=pending.native_audio_only is True,
                     **options,
                 )
                 return
@@ -1827,7 +1834,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     request_id = None
                 raw_handshake_override = message.get("independent_asr_enabled")
                 if (
-                    input_type == "audio" and raw_handshake_override is True
+                    input_type == "audio"
                     and getattr(current_mgr, "_starting_session_count", 0) > 0
                     and (getattr(current_mgr, "_starting_input_mode", None) or "audio") == "audio"
                 ):
@@ -1838,7 +1845,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     operation = getattr(current_mgr, "_start_operation", None)
                     ready = getattr(operation, "voice_target_ready", None)
                     if ready is not None and (
-                        not ready.is_set() or operation.native_audio_only is False
+                        not ready.is_set() or operation.native_audio_only is True
+                        or raw_handshake_override is True
                     ):
                         # Pin the duplicate before route and mic admission, even
                         # when selection already finished. Neither an await here
@@ -1853,7 +1861,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     native_only = getattr(operation, "native_audio_only", None)
                     if native_only is None:
                         native_only = getattr(getattr(current_mgr, "session", None), "_is_gemini_duplex", False)
-                    if native_only is True:
+                    if native_only is True and raw_handshake_override is True:
                         await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
                         continue
                 await _dispatch_start(message, current_mgr, request_id)

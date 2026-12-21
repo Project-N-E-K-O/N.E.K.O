@@ -1856,13 +1856,27 @@ async def test_duplex_rechecks_microphone_after_waiting_for_reattach(monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("requested", [True, False, None])
-async def test_duplex_duplicate_checks_own_asr_choice_without_restarting(requested):
+@pytest.mark.parametrize(("requested", "persisted", "slot", "conflict"), [
+    (True, False, False, True),
+    (False, True, False, False),
+    (None, False, False, False),
+    (None, True, False, True),
+    (False, False, True, True),
+])
+async def test_duplex_duplicate_checks_own_asr_choice_without_restarting(
+    monkeypatch, requested, persisted, slot, conflict,
+):
     import json
 
+    from main_logic import core
     from tests.unit.test_session_start_guard import _make_deduping_manager, _run_dedupe_start
 
     manager = _make_deduping_manager(route_mode="native")
+    manager.core_api_type = "gemini"
+    manager._read_asr_config = lambda: SimpleNamespace(slot_may_override=slot)
+    monkeypatch.setattr(core, "aload_global_conversation_settings", AsyncMock(
+        return_value={"independentAsrEnabled": persisted},
+    ))
     session = manager.session = SimpleNamespace(_is_gemini_duplex=True)
     manager._voice_lease_generation = 5
     manager._start_independent_asr_if_enabled = AsyncMock()
@@ -1871,7 +1885,7 @@ async def test_duplex_duplicate_checks_own_asr_choice_without_restarting(request
     manager.send_session_started = AsyncMock()
     manager.send_session_failed = AsyncMock()
     await _run_dedupe_start(manager, request_id="other", handshake_override=requested)
-    if requested:
+    if conflict:
         manager.send_session_started.assert_not_awaited()
         frames = [json.loads(call.args[0]) for call in manager.websocket.send_text.await_args_list]
         assert frames[0]["type"] == "session_failed" and frames[0]["request_id"] == "other"

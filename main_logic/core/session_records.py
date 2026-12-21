@@ -28,8 +28,8 @@ class StartOperation:
     children: set = field(default_factory=set)
     pending_inputs: tuple = ()
     previous_session: object = None
-    # Only an overlapping request for independent ASR waits for this choice.
-    # It must not take the active recorder's lease just to discover the model.
+    # Overlapping voice requests must know the model before taking the mic.
+    # A slot or a saved preference can require independent ASR even on old clients.
     native_audio_only: bool | None = None
     voice_target_ready: asyncio.Event = field(default_factory=asyncio.Event)
 

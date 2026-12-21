@@ -104,6 +104,9 @@ class SessionStartGuardHost(Protocol):
     def is_reload_pending(self) -> bool:
         """Return True when a page reload is currently pending."""
 
+    async def duplex_asr_conflict(self, handshake: bool | None) -> bool:
+        """Check a duplicate that did not pass through socket admission."""
+
     def get_voice_lease_connection_id(self) -> str:
         """Return the active microphone lease connection identifier."""
 
@@ -320,6 +323,11 @@ class ManagerSessionStartGuardHost:
     def is_reload_pending(self) -> bool:
         """Return whether a page reload is pending on the manager."""
         return bool(getattr(self._manager, "_reload_pending", False))
+
+    async def duplex_asr_conflict(self, handshake: bool | None) -> bool:
+        from .asr_pipeline import duplex_asr_conflict
+
+        return await duplex_asr_conflict(self._manager, handshake)
 
     def get_voice_lease_connection_id(self) -> str:
         """Return the manager's current voice lease connection id."""
@@ -671,6 +679,7 @@ class SessionStartGuardCoordinator:
         provider_preference_override: Any,
         deadline: float,
         check_request: Callable[[], Awaitable[bool]] | None = None,
+        duplex_prechecked: bool = False,
     ) -> None:
         """Reply for the pinned start, even if it settled during admission.
 
@@ -732,16 +741,27 @@ class SessionStartGuardCoordinator:
             and self._host.get_session()
             and self._host.is_session_active()
         ):
-            # The client may have been selected while this duplicate
-            # waited. Reject only its requester, never the active recorder.
+            # Socket admission resolves this before handing over the mic.
+            # Direct callers also need the slot and persisted setting, not
+            # just the explicit handshake. Never apply the read to a successor.
+            session = self._host.get_session()
             if (
-                input_mode == "audio" and handshake_override is True
-                and getattr(self._host.get_session(), "_is_gemini_duplex", False) is True
+                input_mode == "audio" and not duplex_prechecked
+                and getattr(session, "_is_gemini_duplex", False) is True
             ):
                 from .asr_pipeline import reject_duplicate_voice_start
 
-                await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
-                return
+                conflict = await self._host.duplex_asr_conflict(handshake_override)
+                if (
+                    not inflight_is_current()
+                    or self._host.get_session() is not session
+                    or not self._host.is_session_active()
+                ):
+                    await fail_deduped_request()
+                    return
+                if conflict:
+                    await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
+                    return
             routed = await self._host.rerun_route_for_deduped_start(
                 input_mode,
                 lease_connection_id=_lease_at_request,
