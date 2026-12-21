@@ -176,12 +176,32 @@ test('改完性别马上点「选择风格」：等保存有了结果再打开�
     assert.equal(button.disabled, false);
 });
 
-test('保存重建了表单、又在新表单上点了一次：只打开一次', async () => {
-    const { log, button, track } = styleButton();
-    track('Ren', later(20, () => log.push('saved')));
-    const [handler] = button.listeners.click;
-    await Promise.all([handler(), later(5, () => {}).then(handler)]);
-    assert.deepEqual(log, ['saved', 'open Ren']);
+test('打开途中又点了一次：先点的晚到也不会把选到一半的重置', async () => {
+    const source = read('static', 'js', 'character_personality_onboarding.js');
+    const start = source.indexOf('async openFromSettings(');
+    const picker = vm.runInNewContext('({' + source.slice(start, source.indexOf('async waitForStartupBarrier(', start)) + '})', {
+        resolveCurrentLanguage: async () => 'zh-CN',
+    });
+    const answers = [];
+    Object.assign(picker, {
+        openRunId: 0,
+        rendered: [],
+        isHomeTutorialInteractionLocked: () => false,
+        waitForTutorialFlowToSettle: async () => {},
+        fetchPresets: () => new Promise(resolve => answers.push(resolve)),
+        ensureOverlay() {},
+        renderStageOne() { this.rendered.push(this.presets); },
+        showOverlay() {},
+    });
+    const first = picker.openFromSettings('Ren');
+    const second = picker.openFromSettings('Ren');
+    await later(0, () => {});
+    answers[1](['second']);
+    await second;
+    answers[0](['first']);
+    await first;
+    assert.deepEqual(picker.rendered, [['second']]);
+    assert.deepEqual(picker.presets, ['second']);
 });
 
 test('保存失败也打开；等的时候面板关了、换了卡就不打开', async () => {

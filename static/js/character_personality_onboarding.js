@@ -228,6 +228,7 @@
             this.openReason = 'onboarding';
             this.currentLanguage = '';
             this.localeRefreshRunId = 0;
+            this.openRunId = 0;
             this.typewriterRunId = 0;
             this.typewriterTimer = null;
             this.homeTutorialCompletedInSession = false;
@@ -306,11 +307,15 @@
             if (this.isHomeTutorialInteractionLocked()) {
                 this._tutorialFlowAborted = false;
             }
+            const runId = ++this.openRunId;
             await this.waitForTutorialFlowToSettle();
             this.openReason = 'settings';
             this.currentCharacterName = String(characterName || '').trim() || await this.fetchCurrentCharacterName();
             this.currentLanguage = await resolveCurrentLanguage(this.currentCharacterName);
-            this.presets = await this.fetchPresets(this.currentLanguage, true);
+            const presets = await this.fetchPresets(this.currentLanguage, true);
+            // 打开途中又点了一次：只认后点的那次，免得先点的晚到，把已经选到第二步的重置回去
+            if (runId !== this.openRunId) return;
+            this.presets = presets;
             this.morePresetsExpanded = false;
             this.ensureOverlay();
             this.renderStageOne();

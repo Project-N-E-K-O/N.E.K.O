@@ -1621,6 +1621,31 @@ async def test_reselecting_the_preset_after_the_gender_changed(outcome):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_an_older_refresh_does_not_hide_that_a_newer_one_failed():
+    crud_module, _cards, _notify, router_module = _reload_persona_modules()
+    managers = {"Ren": object()}
+    replaced, release = asyncio.Event(), asyncio.Event()
+
+    async def init(name, *, is_new):
+        managers[name] = object()
+        replaced.set()
+        await release.wait()
+
+    clear = AsyncMock(side_effect=[None, OSError("locked")])
+    with patch.object(crud_module, "_clear_character_recent_history", clear), \
+            patch.object(crud_module, "get_session_manager", lambda: managers), \
+            patch.object(crud_module, "get_init_one_catgirl", lambda: init):
+        older = asyncio.create_task(crud_module._refresh_catgirl_context_after_profile_change(None, "Ren", {}))
+        await replaced.wait()
+        newer = await crud_module._refresh_catgirl_context_after_profile_change(None, "Ren", {})
+        release.set()
+        await older
+    assert newer["context_refreshed"] is False
+    assert "Ren" in router_module._PERSONA_RUNTIME_UNSYNCED
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stored_source", ["chat_sync", "self_settings"])
 async def test_reselecting_same_preset_over_synced_override_still_clears_recent(stored_source):
     with TemporaryDirectory() as td:

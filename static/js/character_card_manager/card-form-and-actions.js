@@ -1137,15 +1137,12 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         }
         // 预设按卡上存着的性别给名字。刚改完性别就点过来时，那次保存可能还没发出去（失焦后隔一拍才发）
         personalitySelectBtn.disabled = true;
-        const turn = ++_personalityOpenTurn;
         try {
             await new Promise(resolve => setTimeout(resolve, 0));
             await catgirlSavesSettled(name);
         } finally {
             personalitySelectBtn.disabled = false;
         }
-        // 重建出来的表单上又点了一次，就只开后点的那次
-        if (turn !== _personalityOpenTurn) return;
         // 等的时候那次保存可能重建了表单，仍是这张卡就照开；面板关了或换了卡才算了
         const overlay = container.closest('.catgirl-panel-overlay');
         if (!container.isConnected || overlay?.dataset.closing === 'true'
@@ -2850,8 +2847,6 @@ async function catgirlSavesSettled(name) {
         await waited;
     }
 }
-
-let _personalityOpenTurn = 0;
 
 /** 重读这张卡在后端存着的内容 */
 async function loadStoredCatgirl(name) {
