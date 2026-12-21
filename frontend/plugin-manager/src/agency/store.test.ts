@@ -99,6 +99,20 @@ describe('the list', () => {
     expect(store.sessions.map((each) => each.id)).toEqual(['c'])
   })
 
+  it('takes nobody for gone who may have moved from one page to another while they were read', async () => {
+    await store.start()
+    // `b` became active between the two pages: it stands on the first by now, which was read already.
+    const pages = (last: number) => vi.mocked(getSessions).mockImplementation(async ({ before } = {}) => (before === undefined
+      ? { sessions: [row('a')], next: 50, cursor: 20 }
+      : { sessions: [row('c')], next: null, cursor: last }))
+    pages(21)
+    await store.loadSessions()
+    expect(store.sessions.map((each) => each.id).sort()).toEqual(['a', 'b', 'c'])
+    pages(20)
+    await store.loadSessions()
+    expect(store.sessions.map((each) => each.id).sort()).toEqual(['a', 'c'])
+  })
+
   it('reads those put away to the last page', async () => {
     vi.mocked(getSessions).mockImplementation(async ({ archived, before = 90 } = {}) => {
       expect(archived).toBe(true)
@@ -312,6 +326,17 @@ describe('what the user said', () => {
     await store.say('a', '还剩几箱', 'aside')
     first.give(Promise.reject(new Error('late')) as never)
     await lost
+    expect(store.aside).toMatchObject({ state: 'answered', answer: '还剩 12 箱' })
+  })
+  it('asked beside the work, no answer is not shown as an empty one', async () => {
+    const late = { success: true, ask_id: 'x', answer: '', text: '', cancelled: true, error: 'ephemeral side-question timed out' }
+    for (const answer of [late, { success: true, answer: '  ' }, { success: true, answer: '写了一半', error: 'gone' }, { success: false, answer: '不行' }]) {
+      vi.mocked(askEphemeralCommission).mockResolvedValueOnce(answer as never)
+      await store.say('a', '还剩几箱', 'aside')
+      expect(store.aside).toMatchObject({ state: 'failed' })
+    }
+    vi.mocked(askEphemeralCommission).mockResolvedValueOnce({ success: true, text: ' 还剩 12 箱\n', error: null } as never)
+    await store.say('a', '还剩几箱', 'aside')
     expect(store.aside).toMatchObject({ state: 'answered', answer: '还剩 12 箱' })
   })
   it('is said not to have arrived where the host wrote it down and could not pass it on', async () => {

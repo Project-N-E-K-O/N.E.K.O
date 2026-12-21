@@ -110,6 +110,42 @@ test('a question that comes while the user types takes no key meant for the inpu
   await expect(field(page)).toHaveValue('顺便把箱子')
 })
 
+test('a question that comes takes the keys only from whoever does not use them elsewhere', async ({ page }) => {
+  mock.set('asking')
+  const row = structuredClone(mock.state.sessions[0])
+  const at = (changes: Record<string, unknown>) => {
+    mock.state.sessions[0] = { ...row, ...changes, rev: mock.state.cursor += 1 }
+    mock.push('sessions', { sessions: [mock.state.sessions[0]] })
+  }
+  const working = { state: 'working', ask: null, commission: { ...row.commission, status: 'working' } }
+  mock.state.sessions[0] = { ...row, ...working }
+  await open(page)
+  // Looking for another familiar meanwhile.
+  await page.getByTestId('agency-find').click()
+  const find = page.getByRole('searchbox')
+  await find.pressSequentially('侦')
+  at({})
+  await expect(card(page)).toBeVisible()
+  await expect(find).toBeFocused()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('1')
+  await page.waitForTimeout(200)
+  expect(answers()).toEqual([])
+  // Another one in its place does not take them either.
+  at({ ask: { ...row.ask, id: 'q-next' } })
+  await page.waitForTimeout(300)
+  await expect(find).toBeFocused()
+
+  // Pressed with the mouse, a line of the list uses no keys: the question has them.
+  at(working)
+  await expect(card(page)).toHaveCount(0)
+  await find.fill('')
+  await page.locator('[data-session="s-xiaodi"]').click()
+  await page.waitForTimeout(2_200)
+  at({ ask: { ...row.ask, id: 'q-last' } })
+  await expect(card(page)).toBeFocused()
+})
+
 test('a question answered in another window folds up here and says how', async ({ page, context }) => {
   mock.set('asking')
   await open(page)
@@ -261,7 +297,8 @@ test('scrolling in the output of a step is not leaving the end of the conversati
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.wheel(0, -100)
   await expect.poll(() => output.evaluate((el) => el.scrollTop)).toBe(200)
-  await output.focus()
+  // To have the keys alone: to get it into view whole, the browser would scroll the conversation.
+  await output.evaluate((el: HTMLElement) => el.focus({ preventScroll: true }))
   await page.keyboard.press('ArrowUp')
   await expect.poll(() => output.evaluate((el) => el.scrollTop)).toBeLessThan(170)
   write()
@@ -747,6 +784,17 @@ test('refused and to be stopped: it says so when it could not be stopped, and ca
   await page.getByTestId('composer-stop').click()
   await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
   await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/stop')).length).toBe(1)
+})
+
+test('that it could not be stopped is said until something else is sent', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  await page.route('**/stop', (route) => route.abort())
+  await page.getByTestId('composer-stop').click()
+  await expect(page.locator('.session__draft.is-bad')).toBeVisible()
+  await field(page).fill('先别碰书')
+  await field(page).press('Enter')
+  await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
 })
 
 test('narrow, the list is its heads alone and nothing scrolls sideways', async ({ page }) => {

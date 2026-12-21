@@ -235,6 +235,29 @@ describe('a question in the place of the input', () => {
     await settle()
     expect(answerCommission).toHaveBeenCalledWith('c-2', { text: '3. 发给全公司', choice: undefined, note: undefined, selected: { 0: ['周日'], 1: ['进度', '下周'] }, question_id: 'q2' })
   })
+  it('sends nothing by letting go of the Enter that opened the field for own words', async () => {
+    const given = vi.fn(async () => {})
+    const { host } = card({ id: 'q5', kind: 'questions', questions: [{ question: '哪天', options: [{ value: '周六' }, { value: '周日' }] }] }, { answer: given })
+    const own = () => host.querySelector<HTMLElement>('[data-option="own"]')!
+    own().click()
+    await settle()
+    const words = get(host, 'ask-words') as HTMLTextAreaElement
+    words.value = '下周再说'
+    words.dispatchEvent(new Event('input'))
+    host.querySelector<HTMLElement>('[data-option="周六"]')!.click()
+    await settle()
+    // By the keys: Enter goes down on the line, and is let go in the field that has the keys by then.
+    own().click()
+    await settle()
+    const field = get(host, 'ask-words') as HTMLTextAreaElement
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    await settle()
+    expect(given).not.toHaveBeenCalled()
+    key(field, 'Enter')
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    await settle()
+    expect(given).toHaveBeenCalledTimes(1)
+  })
   it('agrees to a plan only while it is unfolded', async () => {
     const { host } = card({
       id: 'q3', kind: 'questions', plan_approval: true, plan_text: '# 计划\n\n1. 先量\n2. 再搬', plan_title: '搬家',
@@ -537,6 +560,18 @@ describe('what a familiar writes', () => {
     const { host } = show(ProseText, { text: '写 `&amp;` 得到 & 和 `a < b`' })
     expect([...host.querySelectorAll('code')].map((code) => code.textContent)).toEqual(['&amp;', 'a < b'])
     expect(host.textContent).toContain('得到 & 和')
+  })
+  it('has a list of things to do with its boxes, and nothing of how they were written', () => {
+    for (const text of ['- [x] 量好\n- [ ] 再**搬**', '- [x] 量好\n\n- [ ] 再**搬**']) {
+      const { host } = show(ProseText, { text })
+      const items = [...host.querySelectorAll('li')]
+      expect(items.map((item) => item.textContent)).toEqual(['量好', '再搬'])
+      expect(items.map((item) => [...item.querySelectorAll('.prose-box')].map((box) => box.classList.contains('is-done')))).toEqual([[true], [false]])
+      // In one line with the words, also where those are a paragraph.
+      expect(items.every((item) => item.querySelector('.prose-box')!.nextSibling || item.querySelector('.prose-box')!.nextElementSibling)).toBe(true)
+      expect(host.querySelector('strong')!.textContent).toBe('搬')
+      unmount!()
+    }
   })
   it('keeps the nodes of what stands while more is written', async () => {
     const { host, set } = show(ProseText, { text: '第一段\n\n第二' })

@@ -53,7 +53,7 @@
       <!-- The answer itself, where it is given in words. -->
       <textarea
         v-if="writes" ref="field" v-model="typed" class="ask__field" rows="2" :placeholder="t('ask.wordsPlaceholder')" :aria-label="t('ask.words')" data-testid="ask-words"
-        @keydown="enterKey.down" @keyup.enter.exact="enterKey.up(main)"
+        @keydown="fieldDown" @keyup.enter.exact="fieldUp"
       />
     </div>
 
@@ -63,7 +63,7 @@
         <button v-for="item in others" :key="item.id" type="button" class="opt" :disabled="held" :data-answer="item.id" @click="item.run()">
           <span class="opt__text"><span class="opt__name">{{ item.name }}</span><span v-if="item.about" class="opt__about">{{ item.about }}</span></span>
         </button>
-        <textarea v-model="reply" class="ask__field" rows="1" :placeholder="t('ask.notePlaceholder')" :aria-label="t('ask.note')" data-testid="ask-note" @keydown="enterKey.down" @keyup.enter.exact="enterKey.up(main)" />
+        <textarea v-model="reply" class="ask__field" rows="1" :placeholder="t('ask.notePlaceholder')" :aria-label="t('ask.note')" data-testid="ask-note" @keydown="fieldDown" @keyup.enter.exact="fieldUp" />
       </div>
     </FoldBox>
 
@@ -254,6 +254,16 @@ async function give(given: GivenAnswer, andStop = false) {
 // -- the keyboard ----------------------------------------------------------------------------------
 const card = ref<HTMLElement | null>(null)
 const enterKey = useEnterKey()
+/** Enter went down in the field: one that opened it is let go there as well, and sends nothing. */
+let begun = false
+function fieldDown(event: KeyboardEvent) {
+  if (event.key === 'Enter') begun = true
+  enterKey.down(event)
+}
+function fieldUp() {
+  if (begun) enterKey.up(main)
+  begun = false
+}
 let deafUntil = 0
 function onKey(event: KeyboardEvent) {
   // Typed on from the input that was here a moment ago: not meant for what took its place.
@@ -281,9 +291,18 @@ function onKey(event: KeyboardEvent) {
     choose(option.value || option.label)
   }
 }
+/**
+ * Somebody uses the keys somewhere else: types there, or goes through the page by them. They stay there: the next Enter
+ * is not meant for a question that was not looked at yet. What was pressed with the mouse has them for nothing.
+ */
+function keysTaken() {
+  const at = document.activeElement
+  return Boolean(at?.matches(':focus-visible')) && !card.value?.parentElement?.contains(at)
+}
+const focusCard = () => { if (!keysTaken()) card.value?.focus({ preventScroll: true }) }
 function take() {
   deafUntil = Date.now() + props.quiet
-  card.value?.focus({ preventScroll: true })
+  focusCard()
 }
 onMounted(take)
 watch(() => props.ask.id, () => {
@@ -294,7 +313,7 @@ watch(() => props.ask.id, () => {
   for (const key of Object.keys(words)) delete words[key]
   void nextTick(take)
 })
-watch(page, () => void nextTick(() => card.value?.focus({ preventScroll: true })))
+watch(page, () => void nextTick(focusCard))
 defineExpose({ focus: () => card.value?.focus({ preventScroll: true }) })
 </script>
 

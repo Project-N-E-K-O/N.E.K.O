@@ -16,6 +16,9 @@ export const isLink = (href: string) => LINK.test(href)
 const ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" }
 const plain = (text: string) => text.replace(/&(?:amp|lt|gt|quot|#39);/g, (found) => ENTITIES[found] ?? found)
 
+/** Of something to do, where it stands in the text: in a list with room between its lines that is in a paragraph. */
+const checkbox = ({ checked }: Tokens.Checkbox) => h('i', { class: ['prose-box', { 'is-done': checked }], role: 'img', 'aria-label': checked ? '✓' : '–' })
+
 function inline(tokens: readonly Token[] | undefined): VNodeChild[] {
   return (tokens ?? []).map((token): VNodeChild => {
     switch (token.type) {
@@ -28,6 +31,7 @@ function inline(tokens: readonly Token[] | undefined): VNodeChild[] {
       case 'del': return h('del', inline((token as Tokens.Del).tokens))
       case 'codespan': return h('code', (token as Tokens.Codespan).text)
       case 'br': return h('br')
+      case 'checkbox': return checkbox(token as Tokens.Checkbox)
       case 'link': return link((token as Tokens.Link).href, inline((token as Tokens.Link).tokens))
       case 'image': return link((token as Tokens.Image).href, [(token as Tokens.Image).text || (token as Tokens.Image).href])
       default: return token.raw
@@ -43,6 +47,7 @@ function block(token: Token, index: number): VNodeChild {
   const key = `${index}:${token.type}`
   switch (token.type) {
     case 'space': case 'def': return null
+    case 'checkbox': return checkbox(token as Tokens.Checkbox)
     case 'heading': {
       // Inside a conversation under the page's own headings: never larger than those.
       const { depth, tokens } = token as Tokens.Heading
@@ -59,7 +64,6 @@ function block(token: Token, index: number): VNodeChild {
     case 'list': {
       const { ordered, start, items } = token as Tokens.List
       return h(ordered ? 'ol' : 'ul', { key, start: ordered && start !== 1 ? start || undefined : undefined }, items.map((item, at) => h('li', { key: at, class: item.task && 'prose-task' }, [
-        item.task && h('i', { class: ['prose-box', { 'is-done': item.checked }], role: 'img', 'aria-label': item.checked ? '✓' : '–' }),
         // A tight list has no paragraphs in it: its words stand in the line.
         ...item.tokens.map((each, place) => (each.type === 'text' ? h('span', { key: place }, inline((each as Tokens.Text).tokens ?? [each])) : block(each, place))),
       ])))

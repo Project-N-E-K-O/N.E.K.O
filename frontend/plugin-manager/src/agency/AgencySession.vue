@@ -25,7 +25,7 @@
             <!-- Kept while a question stands in its place: what was typed stays typed. -->
             <ComposerBox
               v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="stopping.has(commission)"
-              @send="(text, how) => store.say(session, text, how)" @stop="onStop" @typed="typedAt = Date.now()"
+              @send="send" @stop="onStop" @typed="typedAt = Date.now()"
             />
           </div>
           <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
@@ -59,6 +59,7 @@ import { glideOf } from './glide'
 import type { Glide } from './glide'
 import { SESSION } from './here'
 import { useAgencyStore } from './store'
+import type { Say } from './store'
 import { useWords } from './words'
 
 /** One familiar's conversation, and below it the place where the user talks to it, or answers it. */
@@ -164,6 +165,11 @@ async function grow(glide: Glide | null) {
 }
 onBeforeUnmount(() => { if (clearing) clearTimeout(clearing) })
 
+function send(text: string, how: Say | 'start') {
+  // What went wrong before that is over.
+  said.value = ''
+  void store.say(session, text, how)
+}
 async function back(id: number) {
   store.takeBack(id)
   await nextTick()

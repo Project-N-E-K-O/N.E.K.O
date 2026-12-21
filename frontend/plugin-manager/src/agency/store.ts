@@ -77,7 +77,7 @@ export const useAgencyStore = defineStore('agency', () => {
     holding.delete(id)
     held.delete(id)
   }
-  /** To its last page: every project has its familiars. `upTo`: how new it is. */
+  /** To its last page: every project has its familiars. `upTo`: how new it is. `still`: nothing happened meanwhile, so that nobody moved from one page to another. */
   async function readSessions(params: { archived?: boolean }) {
     const read = new Map<string, SessionRow>()
     let upTo = 0
@@ -86,7 +86,7 @@ export const useAgencyStore = defineStore('agency', () => {
       const answer = await getSessions(before === undefined ? params : { ...params, before })
       if (before === undefined) upTo = answer.cursor
       for (const row of answer.sessions) read.set(row.id, row)
-      if (answer.next === null || (before !== undefined && answer.next >= before)) return { read, upTo }
+      if (answer.next === null || (before !== undefined && answer.next >= before)) return { read, upTo, still: answer.cursor === upTo }
       before = answer.next
     }
   }
@@ -107,12 +107,12 @@ export const useAgencyStore = defineStore('agency', () => {
   let listedTo = 0
   async function loadSessions(): Promise<boolean> {
     try {
-      const { read, upTo } = await readSessions({})
+      const { read, upTo, still } = await readSessions({})
       // Made before that, it would bring back who is gone since. It is asked for anew: something else in it may be new.
       if (upTo < listedTo) return false
       listedTo = upTo
       // Not in the list: gone, unless it came after the list was made.
-      for (const row of [...rows.values()]) if (!read.has(row.id) && row.rev <= upTo) rows.delete(row.id)
+      if (still) for (const row of [...rows.values()]) if (!read.has(row.id) && row.rev <= upTo) rows.delete(row.id)
       for (const row of read.values()) putRow(row)
       failure.value = null
       return true
@@ -269,7 +269,10 @@ export const useAgencyStore = defineStore('agency', () => {
       try {
         const answer = await askEphemeralCommission(commission, text)
         const shown = now()
-        if (shown) Object.assign(shown, { answer: answer.answer ?? answer.text ?? '', state: answer.success === false ? 'failed' : 'answered' })
+        // The host says "success" also where nothing came of it in time.
+        const words = (answer.answer || answer.text || '').trim()
+        const failed = answer.success === false || Boolean(answer.error) || Boolean(answer.cancelled) || !words
+        if (shown) Object.assign(shown, { answer: words, state: failed ? 'failed' : 'answered' })
       } catch (reason) {
         const shown = now()
         if (shown) Object.assign(shown, { state: 'failed', failure: reason })
