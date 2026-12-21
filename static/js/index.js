@@ -78,6 +78,8 @@ function pageRoleBinding() {
         }
         // Name-only bookmarks, missing roles and ambiguous IDs require a new choice.
         leaving = true;
+        // The alert may stay open. Stop a pending socket wait before showing it.
+        lanlan_config.lanlan_name ??= '';
         const key = 'character.pinnedRoleUnavailable';
         const fallback = '无法确认这个窗口原来绑定的角色，请从角色卡重新选择。';
         const message = window.t?.(key, { defaultValue: fallback });
@@ -450,7 +452,11 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
         if (modelBoot && window.__nekoPageModelConfigPending !== modelBoot) return false;
 
         if (role.pinnedName && (!data.success || data.character_uid !== role.pinnedUid)) {
-            if (role.pinnedName === lanlanNameFromUrl) await role.recover();
+            if (role.pinnedName === lanlanNameFromUrl) {
+                const handled = await role.recover(() => !modelBoot || window.__nekoPageModelConfigPending === modelBoot);
+                // No redirect: the same role is still listed, or the registry read was transient.
+                if (!handled && modelBoot) modelBoot.retryable = true;
+            }
             return false;
         }
         if (data.success) {
@@ -904,6 +910,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             modelBoot.retryable = !status || status === 408 || status === 429 || status >= 500;
         }
         console.error('加载页面配置时出错:', error);
+        if (modelBoot && window.nekoWindowRole.pinnedUid) return false;
     }
     // A failed read cannot invalidate a switch or a prior successful bootstrap.
     if (!lanlan_config.lanlan_name && !latestPageSwitchRevision()) {
@@ -1001,8 +1008,8 @@ function startMultiWindowPageConfigLoad() {
             // Identity is useful to the chat/socket layer, but is not model readiness.
             // Leave the existing full fetch in charge of boot; app.js already
             // bounds how long the rest of the UI waits for pageConfigReady.
-            if (!window.lanlan_config?.lanlan_name && !window.appState?.isSwitchingCatgirl
-                && (!priorHighWater || revision >= priorHighWater)) {
+            if (!window.nekoWindowRole.pinnedUid && !window.lanlan_config?.lanlan_name
+                && !window.appState?.isSwitchingCatgirl && (!priorHighWater || revision >= priorHighWater)) {
                 lanlan_config.lanlan_name = name;
                 lanlan_config.switch_revision = revision;
                 reconcilePendingIpcAvatar(name, revision);
@@ -1120,7 +1127,8 @@ function startMultiWindowPageConfigLoad() {
         const cached = window.__nekoInjectedConfig;
         const hasCachedConfig = cached && Object.prototype.hasOwnProperty.call(cached, 'lanlan_name');
         const explicitName = explicitPageCharacterName();
-        if (explicitName && !hasCachedConfig && typeof window.__nekoRequestConfigInjection !== 'function') {
+        if (window.nekoWindowRole.pinnedUid
+            || (explicitName && !hasCachedConfig && typeof window.__nekoRequestConfigInjection !== 'function')) {
             // A named preview can start its validated HTTP read immediately;
             // the desktop multi-window flag alone does not advertise IPC.
             loadMatchingPageConfig(explicitName, 0, true).then(resolve, reject);
@@ -1155,6 +1163,9 @@ window.startPageConfigLoad = function startPageConfigLoad() {
     }
 
     pageConfigLoadStarted = true;
+    const role = window.nekoWindowRole;
+    // Missing name means "still loading" to the socket if the UI starts before the pin is verified.
+    if (role.pinnedUid && !lanlan_config.lanlan_name) delete lanlan_config.lanlan_name;
     pageConfigLoadPromise = (async function () {
         try {
             // 存储位置首屏哨兵要先放行，再开始页面配置与主业务加载；
@@ -1169,9 +1180,10 @@ window.startPageConfigLoad = function startPageConfigLoad() {
             }
             await window.NekoAvatarFloatingBoot?.waitForAuthoritativeState?.();
 
-            // Desktop IPC carries the default name and no proof of the pinned identity.
-            if (!window.nekoWindowRole.pinnedName && window.__NEKO_MULTI_WINDOW__
-                && (isReservedPagePath(window.location.pathname) || !!explicitPageCharacterName())) {
+            // A pinned window uses the bounded HTTP bootstrap, never the default IPC identity.
+            const useDesktopConfig = !role.pinnedName && window.__NEKO_MULTI_WINDOW__
+                && (isReservedPagePath(window.location.pathname) || !!explicitPageCharacterName());
+            if (role.pinnedUid || useDesktopConfig) {
                 return resolvePageConfig(await startMultiWindowPageConfigLoad());
             }
 
@@ -1179,6 +1191,9 @@ window.startPageConfigLoad = function startPageConfigLoad() {
         } catch (error) {
             console.warn('[主页] 页面配置加载失败，继续使用回退配置:', error);
             return resolvePageConfig(false);
+        } finally {
+            // An empty name stops socket retries on an exhausted or failed bootstrap.
+            if (role.pinnedUid) lanlan_config.lanlan_name ??= '';
         }
     })();
 
