@@ -496,9 +496,7 @@ def _witty_snapshot() -> ActivitySnapshot:
 
 
 @pytest.mark.unit
-# zh/ja/ko/ru/en are all languages that _normalize_lang can distinguish; es/pt fall back to en through _normalize_lang
-# so assert here that they at least receive the en quality bar (rather than none).
-@pytest.mark.parametrize('lang', ['zh', 'en', 'ja', 'ko', 'ru', 'es', 'pt'])
+@pytest.mark.parametrize('lang', ['zh', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'])
 def test_witty_quality_bar_renders(lang):
     """``witty`` output must include the \"if there's no joke, use [PASS]\" quality bar (unlike other tones).
 
