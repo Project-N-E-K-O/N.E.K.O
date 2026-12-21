@@ -276,6 +276,28 @@ async def test_a_button_that_is_pressed_twice_gives_the_commission_once(hosts, t
     assert len(await _events(host, commission_id, "runtime_changed")) == 1
 
 
+async def test_a_commission_can_be_given_away_from_the_moment_it_is_said_to_be_stuck(hosts, tmp_path, monkeypatch):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "header fixed")]), installation)
+    made = await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    installation.is_installed = False
+    settle, go_on = host.task_agents._settle_hold, asyncio.Event()
+
+    async def later(session_id: str) -> None:
+        await go_on.wait()
+        await settle(session_id)
+
+    monkeypatch.setattr(host.task_agents, "_settle_hold", later)
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, commission_id, "blocked")
+    # It is on record and told, and its own hold on the session is not looked at yet.
+    assert host.task_agents._held_by[made["session_id"]] == commission_id
+    assert (await host.commission_detail(commission_id))["stuck_on_runtime"]["wanted"] == RUNTIME_DSH
+    assert await host.give_to_builtin(commission_id)
+    go_on.set()
+    assert (await wait_status(host, commission_id, "done")).runtime == RUNTIME_BUILTIN
+
+
 async def test_a_session_another_commission_is_being_started_in_is_not_given_away(hosts, tmp_path, monkeypatch):
     llm = ScriptedLLM([_report("ready", "page written")])
     installation = Installation()

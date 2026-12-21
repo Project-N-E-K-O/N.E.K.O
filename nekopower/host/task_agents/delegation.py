@@ -1624,10 +1624,14 @@ class DelegationMixin:
             self._drop_idle_timer(session_id)
         return True
 
-    def _in_use_excluding_clearing(self, session_id: str) -> bool:
-        """Whether anything other than a ``hold_files`` clearing lock currently uses ``session_id``."""
+    def _in_use_excluding_clearing(self, session_id: str, *, except_hold_of: str | None = None) -> bool:
+        """Whether anything other than a ``hold_files`` clearing lock currently uses ``session_id``.
+
+        ``except_hold_of``: see ``_in_use``.
+        """
+        holder = self._held_by.get(session_id)
         if (
-            session_id in self._held_by
+            (holder is not None and holder != except_hold_of)
             or session_id in self._compacting
             or session_id in self._copying_from
             or session_id in self._dialogue_listeners
@@ -1637,15 +1641,19 @@ class DelegationMixin:
         in_hand = (*self._sessions, *self._queue, *self._taking_up, *self._requeueing)
         return any(self._session_of.get(commission_id) == session_id for commission_id in in_hand)
 
-    def _in_use(self, session_id: str) -> bool:
+    def _in_use(self, session_id: str, *, except_hold_of: str | None = None) -> bool:
         """Whether something is at work in a session or on its way into it, or the host has claimed it for itself.
 
         A commission holds it; its files are being removed; it is being
         summed up; a copy of it is being made (looked at again later);
         or a commission that is worked on in it has a place, waits for
         one, or is being taken up again.
+
+        ``except_hold_of`` is a commission whose hold alone does not count:
+        one that is over goes on holding its session until that is looked
+        at (``_settle_hold``), a moment later, and is not at work in it.
         """
-        return session_id in self._clearing or self._in_use_excluding_clearing(session_id)
+        return session_id in self._clearing or self._in_use_excluding_clearing(session_id, except_hold_of=except_hold_of)
 
     def _in_use_session_ids(self) -> set[str]:
         """Return every session id currently considered in use in memory."""

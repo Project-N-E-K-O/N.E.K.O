@@ -382,7 +382,7 @@ class SteeringMixin:
         Once another commission is or was at work there, the session stays
         where that is: said more to, this one goes on there as well.
         """
-        if self._in_use(str(commission.session_id)):
+        if self._in_use(str(commission.session_id), except_hold_of=commission.id):
             return None
         stuck = await self._ledger.stuck_on_runtime(commission.id)
         kept = await self._ledger.get_session(commission.session_id) if stuck is not None else None
@@ -418,7 +418,9 @@ class SteeringMixin:
             or await self._ledger.awaits_project_pr(commission_id)
         ):
             return False
-        if self._in_use(str(commission.session_id)) or not await self._ledger.give_to_runtime(commission_id, RUNTIME_BUILTIN):
+        if self._in_use(str(commission.session_id), except_hold_of=commission_id) or not (
+            await self._ledger.give_to_runtime(commission_id, RUNTIME_BUILTIN)
+        ):
             # Taken up meanwhile, or given to it by another press of the same button.
             return False
         await self._take_up_again(
