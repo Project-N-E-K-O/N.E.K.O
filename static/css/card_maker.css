@@ -702,7 +702,9 @@ html.card-maker-embed #model-viewport #pngtuber-container {
 
 /* 卡面存下来了但附带信息没写进去：说明放在按钮上方，可以折行，按钮上只留短文字 */
 .card-save-status {
+  max-height: 96px;   /* 原因里可能有很长的路径：在里面滚，不把保存按钮顶出面板 */
   margin: 0 0 var(--nk-s-2);
+  overflow-y: auto;
   color: var(--nk-warn);
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
