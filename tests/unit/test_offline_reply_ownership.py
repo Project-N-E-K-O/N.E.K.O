@@ -651,7 +651,8 @@ async def test_a_mini_game_command_seals_its_own_turn_before_paying_the_owed_wra
     t1 = asyncio.ensure_future(client.stream_text("Q1"))
     await asyncio.wait_for(entered.wait(), 1)
 
-    async def clear_tts_while_t1_ends():
+    async def clear_tts_while_t1_ends(*, still_owned):
+        assert still_owned()
         release.set()
         await t1
         await _drain()
