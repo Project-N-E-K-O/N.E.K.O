@@ -53,7 +53,7 @@
   --nk-track: calc(var(--nk-ls) * .08em);        /* 正文字距 */
   --nk-track-wide: calc(var(--nk-ls) * .18em);   /* 标题、标签字距 */
   --nk-font-num: "Rajdhani", "Bahnschrift", "DIN Alternate", "Barlow", var(--nk-font);   /* Rajdhani 要打包；没有时回退到系统自带的 DIN 类字体 */
-  --nk-font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, Menlo, "Noto Sans SC", "Microsoft YaHei UI", monospace;   /* 后两款给路径、命令里的中文：不写的话会掉到宋体 */
+  --nk-font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Noto Sans SC", "Microsoft YaHei UI", monospace;   /* 最后两款给路径、命令里的中文：不写的话会掉到宋体。前面要把各系统的等宽字列全，不然西文会用上它们，对不齐 */
 
   /* 字号 */
   /* 字的角色。同一种角色的字，在哪个面板里都是同一套字体、字号、字重、字距。

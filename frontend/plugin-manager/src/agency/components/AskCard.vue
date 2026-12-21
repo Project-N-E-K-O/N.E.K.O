@@ -83,11 +83,9 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { iconArrowRight, iconChevDown, iconChevRight, iconEdit, iconWarning } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { stopCommission } from '@/api/console'
 import type { BoardAsk } from '@/api/console'
 import { choiceLabel, describeAnswerError, formatSettingValue, settingConflictText, settingFieldLabel } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
-import { sendAnswer } from '@/components/power/useAskAnswers'
 import { useAskForm } from '@/components/power/useAskForm'
 import { useEnterKey } from '@/utils/enterKey'
 import FamiliarBadge from './FamiliarBadge.vue'
@@ -97,9 +95,13 @@ import { askTitle } from '../asks'
 import type { SessionRow } from '../journal/types'
 import { useWords } from '../words'
 
-/** `quiet`: how long the keys are let go by at first, in milliseconds: the user was typing when it came. */
-const props = defineProps<{ row: SessionRow; ask: BoardAsk; commission: string; quiet: number }>()
-const emit = defineEmits<{ answered: [question: string, said: string] }>()
+/**
+ * `quiet`: how long the keys are let go by at first, in milliseconds: the user was typing when it came.
+ * `answer`: gives the answer, and stops the work after it where that was asked for as well; fails when the
+ * answer was not taken. It is the page's to do: that it is answered may be pushed before the host's own reply
+ * is here, and then this card is gone already.
+ */
+const props = defineProps<{ row: SessionRow; ask: BoardAsk; commission: string; quiet: number; answer: (given: GivenAnswer, andStop: boolean) => Promise<void> }>()
 const { t, n, has } = useWords()
 const { t: tt, te } = useI18n()
 
@@ -107,7 +109,7 @@ const busy = ref('')
 const error = ref('')
 const form = useAskForm({ ask: () => props.ask, busy: () => busy.value, place: () => props.commission, answer: (given) => void give(given), atOnce: false })
 const {
-  reply, held, planOpen, planText, isPlanOptionBlocked, questionText, lines, whole, settingChange, isSelfSetting, permissionOptions,
+  reply, held, planOpen, planText, planBlocked, isPlanOptionBlocked, questionText, lines, whole, settingChange, isSelfSetting, permissionOptions,
   facts, warning, fromHost, topic, hint, shape, questions, isPicked, pick, mayChoose, confirm,
 } = form
 
@@ -181,9 +183,10 @@ const mainReady = computed(() => {
   const item = question.value
   if (!item) return Boolean(reply.value.trim())
   if (!answered(item.id)) return false
-  // A plan that is folded away is not agreed to; sent back it may be.
+  // A plan that is folded away is not agreed to; sent back it may be. Own words may agree to it as well.
+  if (own[item.id]) return !planBlocked.value
   const at = item.options.findIndex((option) => isPicked(item, option.value || option.label))
-  return own[item.id] || at < 0 || !isPlanOptionBlocked(item.options[at]!, at, item.options.length)
+  return at < 0 || !isPlanOptionBlocked(item.options[at]!, at, item.options.length)
 })
 const mainWord = computed(() => {
   if (look.value === 'permit') return isSelfSetting.value ? t('ask.apply') : choiceLabel(props.ask, allow.value, tt, te)
@@ -202,7 +205,7 @@ const others = computed(() => {
     .filter((each) => each !== allow.value && each !== 'deny' && !isSelfSetting.value && !grave.value)
     .sort((a, b) => order.indexOf(a) - order.indexOf(b))
     .map((each) => ({ id: each, name: choiceLabel(props.ask, each, tt, te), about: has(`ask.about.${each}`) && !fromHost.value ? t(`ask.about.${each}`) : '', run: () => form.choose(each) }))
-  if (!fromHost.value) list.push({ id: 'stop', name: t('ask.denyAndStop'), about: '', run: () => void denyAndStop() })
+  if (!fromHost.value) list.push({ id: 'stop', name: t('ask.denyAndStop'), about: '', run: () => void give({ choice: 'deny', note: reply.value.trim() || undefined }, true) })
   return list
 })
 function main() {
@@ -228,28 +231,16 @@ function everything(): GivenAnswer {
   return { selected, text: said.join('\n') }
 }
 
-async function give(given: GivenAnswer): Promise<boolean> {
-  if (busy.value) return false
+async function give(given: GivenAnswer, andStop = false) {
+  if (busy.value) return
   busy.value = 'answer'
   error.value = ''
-  const asked = props.ask.id ?? ''
   try {
-    const lost = await sendAnswer(props.commission, given, props.ask, tt)
-    emit('answered', asked, lost)
-    return true
+    await props.answer(given, andStop)
   } catch (failure) {
     error.value = describeAnswerError(failure, tt, te)
-    return false
   } finally {
     busy.value = ''
-  }
-}
-async function denyAndStop() {
-  if (!await give({ choice: 'deny', note: reply.value.trim() || undefined })) return
-  try {
-    await stopCommission(props.commission)
-  } catch {
-    // It ended by itself meanwhile: there is nothing left to stop.
   }
 }
 

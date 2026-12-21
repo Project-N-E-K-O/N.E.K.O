@@ -17,7 +17,7 @@
           <BriefBubble v-for="item in waiting" :key="item.id" :from="t('turn.you')" time="" :text="item.text" :state="item.state === 'failed' ? 'failed' : null" fresh>
             <span v-if="item.state === 'failed'" class="stream__lost">
               {{ describe(item.failure) }}
-              <button type="button" class="textlink" @click="again(item)">{{ t('composer.sendAgain') }}</button>
+              <button type="button" class="textlink" @click="store.sayAgain(item.id)">{{ t('composer.sendAgain') }}</button>
               <button type="button" class="textlink" @click="store.forget(item.id)">{{ t('composer.letGo') }}</button>
             </span>
           </BriefBubble>
@@ -48,10 +48,10 @@ import NekoIcon from '@/components/common/NekoIcon.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import BriefBubble from './BriefBubble.vue'
 import TurnBlock from './TurnBlock.vue'
+import { isBetween } from '../journal/journal'
 import type { Journal } from '../journal/journal'
 import type { SessionRow } from '../journal/types'
 import { useAgencyStore } from '../store'
-import type { Sent } from '../store'
 import { provideChosen } from '../useChosen'
 import { useWords } from '../words'
 
@@ -71,7 +71,6 @@ const inner = ref<HTMLElement | null>(null)
 const turns = computed(() => props.journal.turns.value)
 const ready = computed(() => props.journal.ready.value)
 const waiting = computed(() => store.sent.filter((item) => item.session === props.journal.session))
-const again = (item: Sent) => { store.forget(item.id); void store.say(item.session, item.text, item.how) }
 
 // Those there when the conversation was opened did not just come in.
 let known = new Set<string>()
@@ -81,6 +80,7 @@ watch(ready, (now) => { if (now) known = new Set(turns.value.map((turn) => turn.
 // -- which turns are drawn ------------------------------------------------------------------------
 const NEAR = 4
 const guess = (index: number) => {
+  if (isBetween(turns.value[index]?.id ?? '')) return 46
   const outline = turns.value[index]?.outline.value
   return 150 + (outline?.steps ? 38 : 0) + (outline?.has_reply ? 120 : 0) + Math.min(120, (outline?.files_changed ?? 0) * 28)
 }
@@ -121,6 +121,28 @@ watch(unread, (now) => {
   }
 })
 
+/**
+ * What stands between two turns is in no table of contents: it comes with the entries, above what is
+ * on the screen. Its place is made without moving anything: what was at the top stays there.
+ */
+let anchor: { key: string; index: number; start: number } | null = null
+function hold() {
+  const el = scroller.value
+  if (!el || follow.value) { anchor = null; return }
+  const at = anchor ? turns.value.findIndex((turn) => turn.id === anchor!.key) : -1
+  if (anchor && at >= 0 && at !== anchor.index) {
+    const moved = (virtual.value.measurementsCache[at]?.start ?? anchor.start) - anchor.start
+    if (moved) {
+      el.scrollTop += moved
+      lastTop = el.scrollTop
+    }
+  }
+  const top = el.scrollTop
+  const first = items.value.find((item) => item.end > top)
+  anchor = first ? { key: String(first.key), index: first.index, start: first.start } : null
+}
+watch([items, turns], hold, { flush: 'post' })
+
 // -- going along with the end ---------------------------------------------------------------------
 const follow = ref(true)
 /** Scrolled up from the end: the way back stands over the last lines, which fade out under it. */
@@ -128,16 +150,33 @@ const behind = computed(() => ready.value && !follow.value)
 const drawn = ref(false)
 const END = 32
 let lastTop = 0
+let lastHeight = 0
+/** When the user last did something that scrolls: a wheel, a finger, a key, something dragged. */
+let handAt = -Infinity
+const HAND_MS = 400
+const KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Tab', ' '])
+function hand(event: Event) {
+  if (event.type === 'pointermove' ? (event as PointerEvent).buttons : event.type !== 'keydown' || KEYS.has((event as KeyboardEvent).key)) handAt = performance.now()
+}
+const HANDS = ['wheel', 'touchmove', 'keydown', 'pointermove'] as const
 function atEnd() {
   const el = scroller.value
-  return !el || el.scrollHeight - el.scrollTop - el.clientHeight <= END
+  // Taken down, it shows nothing: neither its end.
+  return Boolean(el) && el!.scrollHeight - el!.scrollTop - el!.clientHeight <= END
 }
 function onScroll() {
   const el = scroller.value
   if (!el) return
+  // What is drawn got lower and at once higher again: the browser moved it up by itself, and nobody left the end.
+  const moved = el.scrollHeight !== lastHeight && performance.now() - handAt > HAND_MS
+  lastHeight = el.scrollHeight
   if (atEnd()) follow.value = true
-  else if (el.scrollTop < lastTop - 1) follow.value = false
+  else if (el.scrollTop < lastTop - 1) {
+    if (follow.value && moved) stick()
+    else follow.value = false
+  }
   lastTop = el.scrollTop
+  hold()
   look()
 }
 function stick() {
@@ -145,6 +184,7 @@ function stick() {
   if (!el || !follow.value) return
   el.scrollTop = el.scrollHeight
   lastTop = el.scrollTop
+  lastHeight = el.scrollHeight
 }
 async function toLatest() {
   follow.value = true
@@ -162,17 +202,22 @@ onMounted(() => {
     if (scroller.value) growing.observe(scroller.value)
   }
   document.addEventListener('visibilitychange', look)
+  for (const name of HANDS) window.addEventListener(name, hand, { capture: true, passive: true })
 })
+let frame = 0
 onBeforeUnmount(() => {
+  cancelAnimationFrame(frame)
   growing?.disconnect()
   document.removeEventListener('visibilitychange', look)
+  for (const name of HANDS) window.removeEventListener(name, hand, { capture: true })
 })
 // Shown once it stands at its end: not at the top first and jumping down.
 watch(ready, async (now) => {
   if (!now) return
   await nextTick()
   stick()
-  requestAnimationFrame(() => { stick(); drawn.value = true; look() })
+  if (!scroller.value) return
+  frame = requestAnimationFrame(() => { stick(); drawn.value = true; look() })
 }, { immediate: true })
 watch(() => waiting.value.length, (now, before) => {
   if (now <= (before ?? 0)) return
@@ -181,15 +226,18 @@ watch(() => waiting.value.length, (now, before) => {
   void nextTick(stick)
 })
 
+const whole = computed(() => turns.value[turns.value.length - 1]?.loaded.value ?? true)
 /** The end was on the screen while the window was looked at: it is read. */
 function look() {
   if (!drawn.value || document.hidden || !atEnd()) return
+  // The last turn may be an outline still, its reply on the way: that was not seen.
+  if (!whole.value) return
   // How a turn ended is a row of its own, later than any entry that is drawn: the session's end counts as well, once what the list says is here too.
   const last = Math.max(props.journal.last(), props.journal.reached.value)
   if (last) store.seen(props.journal.session, last)
 }
 watch(() => props.journal.turns.value[props.journal.turns.value.length - 1]?.entries.value, () => void nextTick(look))
-watch(() => [props.row.cursor, props.row.unread, props.journal.reached.value], () => void nextTick(look))
+watch(() => [props.row.cursor, props.row.unread, props.journal.reached.value, whole.value], () => void nextTick(look))
 
 const aloud = ref('')
 watch(() => {

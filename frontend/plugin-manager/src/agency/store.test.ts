@@ -4,7 +4,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from './fixtures/sessions.json'
-import { getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
+import { askEphemeralCommission, tellCommission } from '@/api/console'
+import { getJournal, getKinds, getOutline, getSessions, markRead, openStream, startCommission } from './journal/client'
 import type { StreamHandlers } from './journal/client'
 import type { BriefEntry, SessionList, SessionRow } from './journal/types'
 import { useAgencyStore } from './store'
@@ -75,6 +76,39 @@ describe('the list', () => {
     })
     await store.loadArchived()
     expect(store.archived.map((each) => each.id)).toEqual(['old-90', 'old-80', 'old-70', 'old-60', 'old-50', 'old-40', 'old-30', 'old-20', 'old-10'])
+  })
+
+  it('asks again for those put away when they could not be read, and says so until then', async () => {
+    await store.start()
+    pushed.open()
+    vi.mocked(getSessions).mockRejectedValueOnce(new Error('busy'))
+    await store.loadArchived()
+    await store.loadSessions()
+    // The list of the others is there: that says nothing of these.
+    expect(store.failure).toBeNull()
+    expect(store.shelfFailure).not.toBeNull()
+    vi.mocked(getSessions).mockImplementation(async ({ archived } = {}) => list(row(archived ? 'old' : 'a')))
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.shelfFailure).toBeNull()
+    expect(store.archived.map((each) => each.id)).toEqual(['old'])
+  })
+
+  it('tells the host again how far was read when that did not arrive, but not one that takes nothing', async () => {
+    vi.mocked(getSessions).mockResolvedValue(list(row('a', { cursor: 20, read_cursor: 5 })))
+    await store.start()
+    pushed.open()
+    vi.mocked(markRead).mockRejectedValueOnce(new Error('gone'))
+    store.seen('a', 20)
+    await vi.advanceTimersByTimeAsync(1_300)
+    expect(markRead).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(vi.mocked(markRead).mock.calls).toEqual([['a', 20], ['a', 20]])
+    vi.mocked(markRead).mockClear().mockRejectedValue({ response: { status: 501 } })
+    vi.mocked(getSessions).mockResolvedValue(list(row('a', { cursor: 30, read_cursor: 20 })))
+    await store.loadSessions()
+    store.seen('a', 30)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(markRead).toHaveBeenCalledTimes(1)
   })
 
   it('has the connection go on from what the list says', async () => {
@@ -198,9 +232,63 @@ describe('what the user said', () => {
     await settle()
     expect(shown()).toEqual([])
   })
+  it('is not taken for what was said before, also while the journal is still on its way', async () => {
+    pushed.open()
+    const slow = later<{ entries: BriefEntry[]; before: null }>()
+    vi.mocked(getJournal).mockReturnValueOnce(slow.answer)
+    store.show('b')
+    const refused = later<{ commission_id: string }>()
+    vi.mocked(startCommission).mockReturnValueOnce(refused.answer)
+    const saying = store.say('b', '早先的', 'start')
+    slow.give({ entries: [brief(1, '早先的')], before: null })
+    await settle()
+    expect(shown()).toEqual(['早先的'])
+    refused.give({ commission_id: 'c' })
+    await saying
+  })
+  it('counts as said when only the answer to it was lost, and not when it was refused', async () => {
+    pushed.open()
+    vi.mocked(startCommission).mockRejectedValueOnce(new Error('timeout'))
+    vi.mocked(getJournal).mockResolvedValue({ entries: [brief(1, '早先的'), brief(8, '排一下')], before: null })
+    await store.say('a', '排一下', 'start')
+    await settle()
+    expect(shown()).toEqual([])
+    vi.mocked(startCommission).mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: 'session_busy' } } } })
+    await store.say('a', '再称一下', 'start')
+    pushed.item({ session: 'a', entry: brief(9, '再称一下') })
+    expect(store.sent.map((each) => [each.text, each.state])).toEqual([['再称一下', 'failed']])
+  })
+  it('goes once more to whom it was meant for, and back to the input when something else is in hand', async () => {
+    pushed.open()
+    const hand = (id: string) => pushed.sessions({ sessions: [row('a', { commission: { ...row('a').commission!, id, status: 'working' } })] })
+    const refuse = { response: { status: 409 } }
+    hand('c-1')
+    vi.mocked(tellCommission).mockRejectedValueOnce(refuse)
+    await store.say('a', '先搬重的', 'tell')
+    store.sayAgain(store.sent[0]!.id)
+    await settle()
+    expect(vi.mocked(tellCommission).mock.calls).toEqual([['c-1', '先搬重的'], ['c-1', '先搬重的']])
+    vi.mocked(tellCommission).mockRejectedValueOnce(refuse)
+    await store.say('a', '别碰书', 'tell')
+    hand('c-2')
+    store.drafts.a = '写了一半'
+    store.sayAgain(store.sent.find((each) => each.text === '别碰书')!.id)
+    expect(tellCommission).toHaveBeenCalledTimes(3)
+    expect(store.drafts.a).toBe('写了一半\n别碰书')
+  })
+  it('asked beside the work twice in the same words, each answer goes to its own question', async () => {
+    const first = later<never>()
+    vi.mocked(askEphemeralCommission).mockReturnValueOnce(first.answer as never).mockResolvedValueOnce({ success: true, answer: '还剩 12 箱' } as never)
+    const lost = store.say('a', '还剩几箱', 'aside')
+    store.aside = null
+    await store.say('a', '还剩几箱', 'aside')
+    first.give(Promise.reject(new Error('late')) as never)
+    await lost
+    expect(store.aside).toMatchObject({ state: 'answered', answer: '还剩 12 箱' })
+  })
   it('stays where it could not be sent', async () => {
     pushed.open()
-    vi.mocked(startCommission).mockRejectedValueOnce(new Error('gone'))
+    vi.mocked(startCommission).mockRejectedValueOnce({ response: { status: 409 } })
     await store.say('a', '排一下', 'start')
     vi.mocked(getJournal).mockResolvedValue({ entries: [brief(30, '别的')], before: 30 })
     pushed.gap({})

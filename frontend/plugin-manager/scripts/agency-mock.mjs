@@ -6,8 +6,8 @@
  * It answers the routes of docs/design/nekopower-agency/03-session-journal-and-stream.md out of the
  * fixtures in `src/agency/fixtures/`, and serves the built application beside them:
  *
- *   node scripts/agency-mock.mjs [--port 4190] [--scene working]     then open http://127.0.0.1:4190/ui/agency
- *   VITE_BACKEND_URL=http://127.0.0.1:4190 npm run dev                the same as the backend of the dev server
+ *   node scripts/agency-mock.mjs [--port 4191] [--scene working]     then open http://127.0.0.1:4191/ui/agency
+ *   VITE_BACKEND_URL=http://127.0.0.1:4191 npm run dev                the same as the backend of the dev server
  *
  * Scenes: home, working, asking, idle, stuck, long, empty. While it runs, another is chosen with
  * `POST /__mock/scene {"name": "asking"}`, and anything can be pushed with
@@ -35,6 +35,9 @@ function moved(value, by) {
   return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, TIMES.has(key) && typeof each === 'number' ? each + by : moved(each, by)]))
 }
 const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.state === 'open').data.ask
+
+/** Ports from 1024 up that a browser opens no page on (https://fetch.spec.whatwg.org/#port-blocking). */
+const REFUSED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
 
 export function createMock({ scene = 'working', pace = 260 } = {}) {
   const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], timers: new Set(), waiting: new Map() }
@@ -143,16 +146,18 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       () => put(session, { ...said, text: words.join('') }),
       () => over('done'),
     ]
+    let timer = null
+    const cancel = () => { clearTimeout(timer); state.timers.delete(timer) }
     const go = (at) => {
       if (at >= steps.length) return
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         state.timers.delete(timer)
-        if (steps[at]() === 'wait') state.waiting.set(commission, { session, turnId, over, next: () => go(at + 1) })
+        if (steps[at]() === 'wait') state.waiting.set(commission, { session, turnId, over, cancel, next: () => go(at + 1) })
         else go(at + 1)
       }, pace)
       state.timers.add(timer)
     }
-    state.waiting.set(commission, { session, turnId, over, next: () => {} })
+    state.waiting.set(commission, { session, turnId, over, cancel, next: () => {} })
     go(0)
     return commission
   }
@@ -237,7 +242,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       if (what === 'journal') {
         const before = Number(url.searchParams.get('before') ?? Infinity)
         const limit = Number(url.searchParams.get('limit') ?? 80)
-        const older = entries.filter((each) => each.cursor < before)
+        const older = entries.filter((each) => each.cursor < before).sort((a, b) => a.cursor - b.cursor)
         const page = older.slice(-limit)
         return json({ entries: page, before: older.length > page.length ? page[0].cursor : null })
       }
@@ -275,7 +280,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         return json({ success: true, note_taken: body.note ? true : null })
       }
       if (what === 'stop') {
-        if (acting) { for (const timer of state.timers) clearTimeout(timer); state.timers.clear(); acting.over('stopped') } else {
+        if (acting) { acting.cancel(); acting.over('stopped') } else {
           const head = state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()
           if (head) put(row.id, { ...head, ended_at: nowSeconds(), end: 'stopped' })
           change(row.id, { state: 'idle', ask: null, commission: { ...row.commission, status: 'cancelled' } })
@@ -325,7 +330,15 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
   set(scene)
   return {
     state, server, set, push,
-    listen: (port) => new Promise((done) => { server.listen(port, '127.0.0.1', () => done(server.address().port)) }),
+    async listen(port) {
+      for (;;) {
+        await new Promise((done) => { server.listen(port, '127.0.0.1', done) })
+        const got = server.address().port
+        // Of the ports there are to pick from, browsers refuse a few.
+        if (port || !REFUSED.has(got)) return got
+        await new Promise((done) => { server.close(done) })
+      }
+    },
     close: () => new Promise((done) => {
       for (const timer of state.timers) clearTimeout(timer)
       for (const each of state.listeners) each.response.destroy()
@@ -350,6 +363,8 @@ function longJournal(now) {
       entries.push(base('tool', { call_id: `${at}-${step}`, tool: 'read', tool_kind: 'read', state: 'ok', ended_at: when + 5, subject: `docs/${at}-${step}.md`, args: '{}', args_full: null, result: '内容', result_full: null, count: 12 }))
     }
     entries.push(base('reply', { text: `第 ${at + 1} 件办好了。${'这一段有长有短，好让每一轮的高度都不一样。'.repeat(at % 5)}` }))
+    // Between two turns, and in none of them.
+    if (at % 7 === 3) entries.push({ ...base('compacted', { tokens_before: 90000, summary: `前 ${at} 件的摘要` }), turn: null, commission: null })
   }
   return entries
 }
@@ -360,6 +375,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     return at > 0 ? process.argv[at + 1] : fallback
   }
   const mock = createMock({ scene: option('scene', 'working') })
-  const port = await mock.listen(Number(option('port', 4190)))
+  const port = await mock.listen(Number(option('port', 4191)))
   console.log(`agency mock (${mock.state.scene}): http://127.0.0.1:${port}/ui/agency`)
 }

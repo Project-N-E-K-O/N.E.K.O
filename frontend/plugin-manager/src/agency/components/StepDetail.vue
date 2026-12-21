@@ -13,7 +13,7 @@
       </div>
     </template>
     <ul v-else-if="entry.links?.length" class="links">
-      <li v-for="link in entry.links" :key="link.url"><a :href="link.url" target="_blank" rel="noopener noreferrer" @click="handleExternalLinkClick($event, link.url)">{{ link.title || link.url }}</a><span class="note">{{ hostOf(link.url) }}</span></li>
+      <li v-for="link in entry.links" :key="link.url"><a v-if="isLink(link.url)" :href="link.url" target="_blank" rel="noopener noreferrer" @click="handleExternalLinkClick($event, link.url)">{{ link.title || link.url }}</a><span v-else>{{ link.title || link.url }}</span><span class="note">{{ hostOf(link.url) }}</span></li>
     </ul>
     <template v-else>
       <OutputBlock v-if="showsArgs" :text="entry.args" :full="entry.args_full" :lang="argsLang" wrap />
@@ -27,6 +27,7 @@ import { computed } from 'vue'
 import { handleExternalLinkClick } from '@/utils/openExternal'
 import DiffBlock from './DiffBlock.vue'
 import OutputBlock from './OutputBlock.vue'
+import { isLink } from '../journal/prose'
 import type { StepEntry } from '../journal/turns'
 
 /** What a step shows once it is opened: a preview of what went in and what came out. */

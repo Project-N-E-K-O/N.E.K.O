@@ -243,6 +243,7 @@ const messages: AgencyMessages = {
       manyWait: '{count} estão esperando você. Comece por quem espera há mais tempo',
       failed: '{name} travou. Quer dar uma olhada?',
       busy: 'Todos ocupados. Pode deixar com eles',
+      someBusy: 'Um está trabalhando e os outros estão livres. Chame um se precisar | {count} estão trabalhando e os outros estão livres. Chame um se precisar',
       idle: 'Todos livres. Se tiver algo para fazer, é só chamar',
       nobody: 'Ainda não há familiares aqui. Vamos chamar o primeiro',
     },

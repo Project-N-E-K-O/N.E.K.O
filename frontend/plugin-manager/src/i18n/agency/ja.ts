@@ -241,6 +241,7 @@ const messages: AgencyMessages = {
       manyWait: '{count} 匹が返事を待ってるよ。いちばん待ってる子から見てみよう',
       failed: '{name}が止まっちゃった。見てみる？',
       busy: 'みんな作業中。そのままで大丈夫だよ',
+      someBusy: '{count} 匹が作業中。ほかの子は空いてるから、用があれば呼んでね',
       idle: 'みんなひまそう。用事があったら呼んでね',
       nobody: 'まだ誰もいないね。まず一匹呼んでみよう',
     },

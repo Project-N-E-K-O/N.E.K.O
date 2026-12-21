@@ -16,6 +16,11 @@ import { askEphemeralCommission, redirectCommission, tellCommission } from '@/ap
 
 const POLL_MS = 3000
 const DRAFTS_KEY = 'neko-agency-drafts'
+/** No answer came, or none from the host itself: whether it was done is not known. */
+function unanswered(failure: unknown): boolean {
+  const status = (failure as { response?: { status?: number } } | null)?.response?.status
+  return status === undefined || (status >= 500 && status !== 501)
+}
 function draftsKept(): Record<string, string> {
   try {
     const kept: unknown = JSON.parse(sessionStorage.getItem(DRAFTS_KEY) ?? '{}')
@@ -33,10 +38,15 @@ const HOUSE: KindAbilities = {
 }
 
 export type Say = 'tell' | 'redirect' | 'aside'
-/** Something the user said that is not among the entries yet. */
-export interface Sent { id: number; session: string; text: string; how: Say | 'start'; state: 'going' | 'there' | 'failed'; after: number; failure?: unknown }
+/** Something the user said that is not among the entries yet. `unsure`: no answer came, so it may have been taken all the same. */
+export interface Sent {
+  id: number; session: string; text: string; how: Say | 'start'
+  /** Whom it was meant for: what was in hand then. */
+  commission: string | null
+  state: 'going' | 'there' | 'failed'; after: number; failure?: unknown; unsure?: boolean
+}
 /** A question asked beside the work: it and its answer are not kept. */
-export interface Aside { session: string; question: string; answer: string; state: 'asking' | 'answered' | 'failed'; failure?: unknown }
+export interface Aside { id: number; session: string; question: string; answer: string; state: 'asking' | 'answered' | 'failed'; failure?: unknown }
 
 export const useAgencyStore = defineStore('agency', () => {
   const rows = shallowReactive(new Map<string, SessionRow>())
@@ -65,6 +75,7 @@ export const useAgencyStore = defineStore('agency', () => {
   const sessions = computed(() => [...rows.values()])
   /** Those put away: not kept up to date, read when they are looked at. */
   const archived = ref<SessionRow[]>([])
+  const shelfFailure = shallowRef<unknown>(null)
   const rowOf = (id: string) => rows.get(id) ?? archived.value.find((row) => row.id === id) ?? null
   const abilitiesOf = (kind: string) => abilities.get(kind) ?? HOUSE
 
@@ -128,8 +139,9 @@ export const useAgencyStore = defineStore('agency', () => {
   async function loadArchived() {
     try {
       archived.value = [...(await readSessions({ archived: true })).values()]
+      shelfFailure.value = null
     } catch (reason) {
-      failure.value = reason
+      shelfFailure.value = reason
       retry()
     }
   }
@@ -158,6 +170,8 @@ export const useAgencyStore = defineStore('agency', () => {
     if (asking) return
     asking = true
     if (!abilities.size) void loadKinds()
+    if (shelfFailure.value) void loadArchived()
+    for (const session of owed) tell(session)
     while (once) {
       once = false
       await loadSessions()
@@ -257,7 +271,7 @@ export const useAgencyStore = defineStore('agency', () => {
   /** What the user said is written down now, however that came to be known: the copy shown meanwhile goes. */
   function reconcile() {
     const at = journal.value
-    const open = sent.value.filter((each) => each.session === at?.session && each.state !== 'failed')
+    const open = sent.value.filter((each) => each.session === at?.session && (each.state !== 'failed' || each.unsure))
     if (!at || !open.length) return
     const said = at.said()
     const known = new Set<number>()
@@ -277,9 +291,9 @@ export const useAgencyStore = defineStore('agency', () => {
     const commission = row?.commission?.id
     if (how === 'aside') {
       if (!commission) return
-      const mine: Aside = { session, question: text, answer: '', state: 'asking' }
+      const mine: Aside = { id: ++count, session, question: text, answer: '', state: 'asking' }
       aside.value = mine
-      const now = () => (aside.value?.question === text && aside.value.session === session ? aside.value : null)
+      const now = () => (aside.value?.id === mine.id ? aside.value : null)
       try {
         const answer = await askEphemeralCommission(commission, text)
         const shown = now()
@@ -290,7 +304,8 @@ export const useAgencyStore = defineStore('agency', () => {
       }
       return
     }
-    const mine: Sent = { id: ++count, session, text, how, state: 'going', after: journal.value?.last() ?? 0 }
+    // The journal may not be read yet: then the list knows how far the session has come.
+    const mine: Sent = { id: ++count, session, text, how, commission: commission ?? null, state: 'going', after: Math.max(journal.value?.last() ?? 0, row?.cursor ?? 0) }
     sent.value.push(mine)
     const now = () => sent.value.find((each) => each.id === mine.id)
     try {
@@ -304,8 +319,20 @@ export const useAgencyStore = defineStore('agency', () => {
       if (!live.value) void catchUp()
     } catch (reason) {
       const shown = now()
-      if (shown) Object.assign(shown, { state: 'failed', failure: reason })
+      if (!shown) return
+      const unsure = unanswered(reason)
+      Object.assign(shown, { state: 'failed', failure: reason, unsure })
+      // Perhaps only the answer was lost: then it is in the journal.
+      if (unsure) void catchUp()
     }
+  }
+  /** Once more, to whom it was meant for. Something else in hand by now, that is the user's to say: the words go back to the input. */
+  function sayAgain(id: number) {
+    const mine = sent.value.find((each) => each.id === id)
+    if (!mine) return
+    forget(id)
+    if (mine.how === 'start' || (mine.commission && mine.commission === rows.get(mine.session)?.commission?.id)) void say(mine.session, mine.text, mine.how)
+    else drafts[mine.session] = [drafts[mine.session], mine.text].filter(Boolean).join('\n')
   }
   const forget = (id: number) => { sent.value = sent.value.filter((each) => each.id !== id) }
 
@@ -322,12 +349,25 @@ export const useAgencyStore = defineStore('agency', () => {
     if (telling.has(session)) return
     telling.set(session, setTimeout(() => {
       telling.delete(session)
-      void markRead(session, rows.get(session)?.read_cursor ?? cursor).catch(() => {})
+      tell(session)
     }, TELL_MS))
+  }
+  /** Those of which the host has not heard how far they were read. */
+  const owed = new Set<string>()
+  function tell(session: string) {
+    const cursor = rows.get(session)?.read_cursor
+    owed.delete(session)
+    if (cursor === undefined) return
+    void markRead(session, cursor).catch((reason: unknown) => {
+      // A host that takes nothing from here (it is not on this machine) will not take it later either.
+      if (!unanswered(reason)) return
+      owed.add(session)
+      retry()
+    })
   }
 
   return {
-    rows, sessions, archived, rowOf, loadArchived, loaded, failure, live, journal, held, drafts, sent, aside, settled, abilitiesOf,
-    start, stop, show, loadSessions, say, forget, seen,
+    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf,
+    start, stop, show, loadSessions, say, sayAgain, forget, seen,
   }
 })

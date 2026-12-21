@@ -56,6 +56,9 @@ describe('the groups', () => {
     const [group] = groupSessions(many)
     expect(group!.rows).toHaveLength(SHOWN_PRESSING)
     expect(group!.rows.every((each) => each.state === 'working')).toBe(true)
+    // The one that is looked at comes on top of those, wherever it stands.
+    expect(groupSessions(many, { current: 'r19' })[0]!.rows.map((each) => each.id).slice(-2)).toEqual(['r17', 'r19'])
+    expect(groupSessions(many, { current: 'r19' })[0]!.rows).toHaveLength(SHOWN_PRESSING + 1)
     const quiet = Array.from({ length: 9 }, (_, at) => row(`r${at}`, { last_active_at: 100 - at }))
     expect(groupSessions(quiet, { current: 'r8' })[0]!.rows.map((each) => each.id)).toEqual(['r0', 'r1', 'r2', 'r3', 'r8'])
   })

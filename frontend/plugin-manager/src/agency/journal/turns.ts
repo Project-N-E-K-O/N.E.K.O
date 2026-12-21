@@ -55,16 +55,22 @@ const isStep = (entry: JournalEntry): boolean =>
 /** What was changed in one turn: each file once, with everything that was added and taken away. */
 export function filesOf(entries: readonly JournalEntry[]): FileChange[] {
   const byPath = new Map<string, FileChange>()
+  /** Whether each was there before the turn. */
+  const before = new Map<string, boolean>()
   for (const entry of entries) {
     if (entry.type !== 'tool' || entry.state !== 'ok') continue
     for (const file of entry.files ?? []) {
       const had = byPath.get(file.path)
-      if (!had) byPath.set(file.path, { ...file, patch: null })
+      if (!had) {
+        byPath.set(file.path, { ...file, patch: null })
+        before.set(file.path, file.status !== 'added')
+      }
       else {
         had.added = had.added === null && file.added === null ? null : (had.added ?? 0) + (file.added ?? 0)
         had.deleted = had.deleted === null && file.deleted === null ? null : (had.deleted ?? 0) + (file.deleted ?? 0)
-        // New in this turn stays new, whatever was changed in it afterwards; gone is gone.
+        // New in this turn stays new, whatever was changed in it afterwards. Gone is gone, unless it was made again.
         if (file.status === 'deleted') had.status = 'deleted'
+        else if (had.status === 'deleted') had.status = before.get(file.path) ? 'modified' : 'added'
       }
     }
   }

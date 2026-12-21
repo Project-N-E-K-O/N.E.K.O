@@ -92,7 +92,9 @@ const word = computed<{ say: string; action: string; to: string | null }>(() => 
   const failed = live.value.filter((row) => statusOf(row) === 'failed')
   if (failed.length) return { say: t('home.her.failed', { name: first(failed).name }), action: look, to: first(failed).id }
   if (!live.value.length) return { say: t('home.her.nobody'), action: t('shell.summon'), to: null }
-  if (live.value.some((row) => ['working', 'helpers'].includes(statusOf(row)))) return { say: t('home.her.busy'), action: '', to: null }
+  const busy = live.value.filter((row) => ['working', 'helpers'].includes(statusOf(row))).length
+  if (busy === live.value.length) return { say: t('home.her.busy'), action: '', to: null }
+  if (busy) return { say: n('home.her.someBusy', busy), action: t('shell.summon'), to: null }
   return { say: t('home.her.idle'), action: t('shell.summon'), to: null }
 })
 function act() {

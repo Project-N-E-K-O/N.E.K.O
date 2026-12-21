@@ -67,8 +67,8 @@ const allChosen = useChosen(() => `${props.block?.id ?? ''}:all`)
 const all = computed({ get: () => allChosen.value ?? false, set: (value) => { allChosen.value = value } })
 const box = ref<HTMLElement | null>(null)
 const open = computed(() => Boolean(props.block) && (chosen.value ?? (detail.value === 'full' || !settled.value)))
-watch(() => props.end, (end) => {
-  if (end === 'done' && chosen.value === null && box.value?.querySelector('.process__steps')?.contains(document.activeElement)) chosen.value = true
+watch(settled, (now) => {
+  if (now && chosen.value === null && box.value?.querySelector('.process__steps')?.contains(document.activeElement)) chosen.value = true
 }, { flush: 'pre' })
 function toggle() {
   chosen.value = !open.value

@@ -17,8 +17,8 @@
     </div>
 
     <div ref="list" class="rail__list" @keydown="onArrow">
-      <p v-if="store.failure && !rows" class="rail__said" role="status">{{ describe(store.failure) }}</p>
-      <p v-else-if="find.trim() && !rows" class="rail__said">{{ t('shell.findNone') }}</p>
+      <p v-if="unread && !rows" class="rail__said" role="status">{{ describe(unread) }}</p>
+      <p v-else-if="find.trim() && !strip && !rows" class="rail__said">{{ t('shell.findNone') }}</p>
       <!-- One list for all groups, so that a familiar that changes groups is seen to go there. -->
       <TransitionGroup name="rail" tag="ul" class="rail__rows">
         <li v-for="item in items" :key="item.key" :class="`rail__item rail__item--${item.type}`">
@@ -57,7 +57,7 @@ import { useAgencyStore } from '../store'
 import { useWords } from '../words'
 
 /** The familiars, down the left side: those that wait for the user on top, then project by project. */
-defineProps<{ current: string | null; strip: boolean }>()
+const props = defineProps<{ current: string | null; strip: boolean }>()
 const emit = defineEmits<{ open: [session: string]; summon: []; console: [] }>()
 const { t, n } = useWords()
 const { t: tt, te } = useI18n()
@@ -88,7 +88,12 @@ const shelved = computed<SessionGroup[]>(() => {
   const rows = store.archived.filter((row) => !words || row.name.toLocaleLowerCase().includes(words) || (row.project ?? '').toLocaleLowerCase().includes(words))
   return [{ key: 'archived', kind: 'archived', name: '', rows, hidden: 0, total: rows.length }]
 })
-const groups = computed<SessionGroup[]>(() => shelf.value ? shelved.value : groupSessions(store.sessions, { held: store.held, open: opened, folded, current: store.journal?.session ?? null, find: find.value }))
+// A strip of heads has no way out of any of these: it shows everybody, and they are as they were once there is room again.
+const away = computed(() => shelf.value && !props.strip)
+const unread = computed(() => (away.value ? store.shelfFailure : store.failure))
+const groups = computed<SessionGroup[]>(() => away.value ? shelved.value : groupSessions(store.sessions, {
+  held: store.held, open: opened, folded: props.strip ? undefined : folded, current: store.journal?.session ?? null, find: props.strip ? '' : find.value,
+}))
 const rows = computed(() => groups.value.reduce((sum, group) => sum + group.total, 0))
 type Item = { type: 'head' | 'more'; key: string; group: SessionGroup } | { type: 'row'; key: string; row: SessionRow }
 const items = computed<Item[]>(() => groups.value.flatMap((group): Item[] => [

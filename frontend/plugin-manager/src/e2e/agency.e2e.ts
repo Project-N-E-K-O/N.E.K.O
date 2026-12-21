@@ -208,6 +208,9 @@ test('a conversation that was put away opens at its address, and one that is now
 
 test('a connection that breaks for a moment misses nothing and shows nothing twice', async ({ page }) => {
   await open(page)
+  // What a window reads once more when it opens is over.
+  await page.waitForLoadState('load')
+  await page.waitForTimeout(400)
   const asked: string[] = []
   page.on('request', (request) => { if (request.url().includes('/console/sessions')) asked.push(request.url()) })
   const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
@@ -265,6 +268,101 @@ test('the list is as wide as it was dragged, within its bounds, also after openi
   expect(await width()).toBe(360)
   await drag(-300)
   expect(await width()).toBe(264)
+})
+
+test('made narrow, the list shows everybody, whatever it was asked to leave out before', async ({ page }) => {
+  await open(page)
+  const heads = page.locator('.rail [data-session]')
+  const all = await heads.count()
+  await page.locator('.rail__head[data-group="project:周报"]').click()
+  await page.getByTestId('agency-find').click()
+  await page.locator('.rail__field input').fill('猫小弟')
+  await expect(heads).toHaveCount(1)
+  await page.setViewportSize({ width: 1000, height: 720 })
+  await expect(heads).toHaveCount(all)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(heads).toHaveCount(1)
+  await page.locator('.rail__field input').fill('')
+  await page.getByTestId('agency-archived').click()
+  await expect(page.locator(`.rail [data-session="${mock.state.archived[0]!.id}"]`)).toBeVisible()
+  await page.setViewportSize({ width: 1000, height: 720 })
+  await expect(heads).toHaveCount(all)
+})
+
+test('a reply that is still on its way is not taken for read', async ({ page }) => {
+  // One turn longer than a page, its beginning not to be had yet.
+  const list = mock.state.journals.get('s-xiaodi')!
+  const last = list.filter((entry) => entry.type === 'turn').pop()!
+  const turn = { ...last, id: 'c-long/1', turn: 'c-long/1', commission: 'c-long', cursor: 4000 }
+  list.push(turn, ...Array.from({ length: 120 }, (_, at) => ({ type: 'reply', id: `c-long:${at}`, cursor: 4001 + at, at: last.at, turn: turn.id, commission: 'c-long', text: `第 ${at} 段` })))
+  Object.assign(mock.state.sessions.find((each) => each.id === 's-xiaodi')!, { unread: true, cursor: 4121 })
+  await page.route('**/journal?*before=*', (route) => route.abort())
+  await open(page)
+  await page.waitForTimeout(2_000)
+  const reads = () => mock.state.calls.filter((call) => call.path.endsWith('/s-xiaodi/read')).map((call) => call.body.cursor)
+  expect(reads()).toEqual([])
+  await page.unroute('**/journal?*before=*')
+  await page.getByText('再读一次').last().click()
+  await expect.poll(reads).toEqual([4121])
+})
+
+test('answered here, it never says that it was answered elsewhere, whichever comes first: the push or the reply', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  await page.route('**/answer', async (route) => {
+    const reply = await route.fetch()
+    // Pushed long since.
+    await page.waitForTimeout(500)
+    await route.fulfill({ response: reply })
+  })
+  const seen: string[] = []
+  await page.exposeFunction('sawElsewhere', () => seen.push('elsewhere'))
+  await page.evaluate(() => new MutationObserver(() => {
+    if (document.querySelector('[data-testid="ask-elsewhere"]')) (window as unknown as { sawElsewhere: () => void }).sawElsewhere()
+  }).observe(document.body, { subtree: true, childList: true }))
+  await page.getByTestId('ask-main').click()
+  await expect(card(page)).toHaveCount(0)
+  await page.waitForTimeout(900)
+  expect(seen).toEqual([])
+  await expect(field(page)).toBeVisible()
+})
+
+test('left before its end was on the screen, a conversation is not taken for read', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  mock.set('long')
+  Object.assign(mock.state.sessions.find((each) => each.id === 's-xiaodi')!, { unread: true, read_cursor: 1, cursor: 5000 })
+  await open(page, 's-zhencha')
+  const reads = () => mock.state.calls.filter((call) => call.path.endsWith('/s-xiaodi/read'))
+  // There and away again within a frame of its being ready.
+  await page.evaluate(async () => {
+    const line = (id: string) => document.querySelector<HTMLElement>(`[data-session="${id}"]`)!
+    line('s-xiaodi').click()
+    await new Promise<void>((done) => {
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector('.stream__inner:not(.is-drawn) .turn')) return
+        watch.disconnect()
+        line('s-zhencha').click()
+        done()
+      })
+      watch.observe(document.body, { subtree: true, childList: true, attributes: true })
+    })
+  })
+  await page.waitForTimeout(1_800)
+  expect(reads()).toEqual([])
+})
+
+test('refused and to be stopped: it says so when it could not be stopped, and can be stopped still', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  await page.route('**/stop', (route) => route.abort())
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('.session__draft.is-bad')).toBeVisible()
+  await page.unroute('**/stop')
+  await page.getByTestId('composer-stop').click()
+  await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
+  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/stop')).length).toBe(1)
 })
 
 test('narrow, the list is its heads alone and nothing scrolls sideways', async ({ page }) => {

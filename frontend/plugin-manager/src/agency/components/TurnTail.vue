@@ -11,8 +11,8 @@
       </li>
       <li v-if="view.files.length > SHOWN && !all"><button type="button" class="textlink" @click="all = true">{{ n('tail.moreFiles', view.files.length - SHOWN) }}</button></li>
       <li v-for="item in view.artifacts" :key="item.id" class="tail__made">
-        <a v-if="item.mime.startsWith('image/') && !unseen.has(item.id)" class="tail__picture" :href="urlOf(item.id)" target="_blank" rel="noopener"><img :src="urlOf(item.id)" :alt="item.name" loading="lazy" @error="unseen.add(item.id)"></a>
-        <template v-else><NekoIcon :icon="iconGift" class="tail__icon" /><a class="tail__path" :href="urlOf(item.id)" target="_blank" rel="noopener">{{ item.name }}</a></template>
+        <a v-if="isPicture(item.mime) && !unseen.has(item.id)" class="tail__picture" :href="urlOf(item.id)" target="_blank" rel="noopener noreferrer" @click="handleExternalLinkClick($event, urlOf(item.id))"><img :src="urlOf(item.id)" :alt="item.name" loading="lazy" @error="unseen.add(item.id)"></a>
+        <template v-else><NekoIcon :icon="iconGift" class="tail__icon" /><span class="tail__path">{{ item.name }}</span></template>
         <span class="tail__count">{{ formatBytes(item.bytes) }}</span>
       </li>
     </ul>
@@ -21,7 +21,7 @@
       <strong>{{ trouble.what }}</strong>
       <p v-if="trouble.why">{{ trouble.why }}</p>
       <p v-if="trouble.how">{{ trouble.how }}</p>
-      <div v-if="latest && trouble.act" class="trouble__acts">
+      <div v-if="latest && !row.archived && trouble.act" class="trouble__acts">
         <button type="button" class="nk-btn nk-btn--sm" :class="trouble.kind === 'stuck' ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy" data-testid="trouble-act" @click="act">
           <span>{{ trouble.act }}</span>
         </button>
@@ -36,8 +36,9 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { iconFile, iconGift } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
+import { getCommissionArtifactContentUrl } from '@/api/console'
 import { describeConsoleError, formatBytes } from '@/components/power/powerFormat'
-import { API_BASE_URL } from '@/utils/constants'
+import { handleExternalLinkClick } from '@/utils/openExternal'
 import { useBuiltin } from '../journal/client'
 import type { TurnView } from '../journal/turns'
 import type { SessionRow } from '../journal/types'
@@ -55,7 +56,10 @@ const all = ref(false)
 /** Pictures that cannot be fetched any more: a line like any other file. */
 const unseen = reactive(new Set<string>())
 const files = computed(() => (all.value ? props.view.files : props.view.files.slice(0, SHOWN)))
-const urlOf = (id: string) => `${API_BASE_URL}/console/commissions/${encodeURIComponent(props.view.commission ?? '')}/artifacts/${encodeURIComponent(id)}/content`
+const urlOf = (id: string) => getCommissionArtifactContentUrl(props.view.commission ?? '', id)
+/** What the host gives out of what was handed over: these four, and nothing else. */
+const PICTURES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const isPicture = (mime: string) => PICTURES.has(mime.split(';', 1)[0]!.trim().toLowerCase())
 
 const stuck = computed(() => {
   const commission = props.row.commission
@@ -63,6 +67,7 @@ const stuck = computed(() => {
 })
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
 const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : reason)
+const words = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
 const trouble = computed(() => {
   if (stuck.value) {
     const kind = kindOf(stuck.value.wanted).full ?? t('kind.house')
@@ -70,8 +75,10 @@ const trouble = computed(() => {
   }
   const { end } = props.view
   const why = whyOf(props.view.code, props.view.reason)
-  if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why, how: '', act: t('trouble.again') }
-  if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why, how: '', act: t('trouble.again') }
+  // Without words it was told there is nothing to try again with.
+  const again = words.value ? t('trouble.again') : ''
+  if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why, how: '', act: again }
+  if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why, how: '', act: again }
   if (end === 'stopped') return { kind: 'stopped', what: t('trouble.stopped'), why: '', how: '', act: '' }
   return null
 })
@@ -86,8 +93,7 @@ async function act() {
       await useBuiltin(props.view.commission ?? '')
       if (!store.live) await store.loadSessions()
     } else {
-      const words = props.view.briefs[props.view.briefs.length - 1]?.text
-      if (words) await store.say(props.row.id, words, 'start')
+      await store.say(props.row.id, words.value, 'start')
     }
   } catch (failure) {
     said.value = describeConsoleError(failure, tt, te)
@@ -103,7 +109,6 @@ async function act() {
 .tail__files li { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px; }
 .tail__icon { width: 14px; height: 14px; color: var(--nk-ink-3); }
 .tail__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font: 400 12.5px/1.5 var(--nk-font-mono); letter-spacing: 0; }
-a.tail__path { color: var(--nk-primary-ink); }
 .tail__count { display: inline-flex; flex: none; gap: 6px; font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; color: var(--nk-ink-3); }
 .tail__made img { display: block; max-width: 240px; max-height: 160px; border-radius: var(--nk-r-ctl); box-shadow: 0 0 0 .75px var(--nk-card-edge); }
 .plus { color: var(--nk-ok); }

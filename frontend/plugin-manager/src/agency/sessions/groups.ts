@@ -22,9 +22,13 @@ const byRecent = (a: SessionRow, b: SessionRow) => b.last_active_at - a.last_act
 
 /** The few of a group: what is going on (up to twelve), and the rest of five filled with the latest. In the group's own order. */
 export function shownOf(rows: readonly SessionRow[], current: string | null): SessionRow[] {
-  const pressing = rows.filter((row) => isPressing(statusOf(row)) || row.id === current).slice(0, SHOWN_PRESSING)
-  const rest = rows.filter((row) => !pressing.includes(row)).slice(0, Math.max(0, SHOWN - pressing.length))
-  const chosen = new Set([...pressing, ...rest])
+  const pressing = rows.filter((row) => isPressing(statusOf(row))).slice(0, SHOWN_PRESSING)
+  // The one that is looked at is always there, however many are pressing.
+  const chosen = new Set([...pressing, ...rows.filter((row) => row.id === current)])
+  for (const row of rows) {
+    if (chosen.size >= SHOWN) break
+    chosen.add(row)
+  }
   return rows.filter((row) => chosen.has(row))
 }
 

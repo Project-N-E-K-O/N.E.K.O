@@ -14,36 +14,61 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import CodeBlock from './CodeBlock.vue'
 import { getWhole } from '../journal/client'
 import type { FullRef } from '../journal/types'
-import { useAgencyStore } from '../store'
+import { SESSION } from '../here'
 import { useWords } from '../words'
 
 /** A preview of something long, and the rest of it where it is asked for: read a stretch at a time. `plain`: words, not code. */
 const props = withDefaults(defineProps<{ text: string; full?: FullRef | null; lang?: string; wrap?: boolean; plain?: boolean }>(), { full: null, lang: '', wrap: false, plain: false })
 const { t } = useWords()
-const store = useAgencyStore()
+const session = inject(SESSION, '')
 const whole = ref<string | null>(null)
 const next = ref<number | null>(null)
 const reading = ref(false)
 const failed = ref(false)
 const shown = computed(() => whole.value ?? props.text)
 
+let turn = 0
+function letGo() {
+  turn += 1
+  whole.value = null
+  next.value = null
+  failed.value = false
+  reading.value = false
+}
+watch(() => props.full && `${props.full.commission}:${props.full.seq}:${props.full.field}`, letGo)
+/** It goes on while it is looked at: what was read to its end goes on with it. Null where the two do not meet. */
+function joined(read: string, now: string): string | null {
+  if (read.includes(now)) return read
+  for (let at = Math.max(0, read.length - now.length); at < read.length; at += 1) if (now.startsWith(read.slice(at))) return read.slice(0, at) + now
+  return null
+}
+const more = () => (whole.value === null || next.value !== null ? whole.value : joined(whole.value, props.text))
+watch(() => props.text, () => {
+  if (whole.value === null) return
+  const now = more()
+  if (now === null) letGo()
+  else whole.value = now
+})
 async function read() {
-  const session = store.journal?.session
   if (!session || !props.full || reading.value) return
+  const mine = turn
   reading.value = true
   failed.value = false
   try {
     const answer = await getWhole(session, props.full, whole.value === null ? 0 : next.value ?? 0)
+    if (mine !== turn) return
     whole.value = (whole.value ?? '') + answer.text
     next.value = answer.next
+    // With what was written while it was on its way. A preview may be worded otherwise: what was asked for is shown all the same.
+    whole.value = more() ?? whole.value
   } catch {
-    failed.value = true
+    if (mine === turn) failed.value = true
   } finally {
-    reading.value = false
+    if (mine === turn) reading.value = false
   }
 }
 </script>

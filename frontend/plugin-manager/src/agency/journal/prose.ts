@@ -10,7 +10,9 @@ import CodeBlock from '../components/CodeBlock.vue'
 import { handleExternalLinkClick } from '@/utils/openExternal'
 
 const LINK = /^(?:https?:|mailto:)/i
-/** `marked` hands back the text with the five entities written out. */
+/** Whether an address that came with a text or a result may be gone to. */
+export const isLink = (href: string) => LINK.test(href)
+/** `marked` hands back what was escaped with the five entities written out; code it leaves as it stands. */
 const ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" }
 const plain = (text: string) => text.replace(/&(?:amp|lt|gt|quot|#39);/g, (found) => ENTITIES[found] ?? found)
 
@@ -24,7 +26,7 @@ function inline(tokens: readonly Token[] | undefined): VNodeChild[] {
       case 'strong': return h('strong', inline((token as Tokens.Strong).tokens))
       case 'em': return h('em', inline((token as Tokens.Em).tokens))
       case 'del': return h('del', inline((token as Tokens.Del).tokens))
-      case 'codespan': return h('code', plain((token as Tokens.Codespan).text))
+      case 'codespan': return h('code', (token as Tokens.Codespan).text)
       case 'br': return h('br')
       case 'link': return link((token as Tokens.Link).href, inline((token as Tokens.Link).tokens))
       case 'image': return link((token as Tokens.Image).href, [(token as Tokens.Image).text || (token as Tokens.Image).href])
@@ -33,7 +35,7 @@ function inline(tokens: readonly Token[] | undefined): VNodeChild[] {
   })
 }
 function link(href: string, inner: VNodeChild[]): VNodeChild {
-  if (!LINK.test(href)) return h(Fragment, inner)
+  if (!isLink(href)) return h(Fragment, inner)
   return h('a', { href, target: '_blank', rel: 'noopener noreferrer', onClick: (event: MouseEvent) => handleExternalLinkClick(event, href) }, inner)
 }
 

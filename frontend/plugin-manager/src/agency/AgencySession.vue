@@ -16,7 +16,7 @@
             <button type="button" class="nk-winbtn aside__x" :aria-label="t('composer.letGo')" @click="store.aside = null"><NekoIcon :icon="iconX" :size="14" /></button>
           </div>
           <div ref="shell" class="session__shell">
-            <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" @answered="onAnswered" />
+            <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :answer="answer" />
             <p v-else-if="elsewhere" class="session__elsewhere" role="status" data-testid="ask-elsewhere">{{ elsewhere }}</p>
             <div v-else-if="row.archived" class="session__elsewhere" data-testid="archived-note">
               <span>{{ t('composer.archived') }}</span>
@@ -25,7 +25,7 @@
             <!-- Kept while a question stands in its place: what was typed stays typed. -->
             <ComposerBox
               v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="stopping"
-              @send="(text, how) => store.say(session, text, how)" @stop="stop" @typed="typedAt = Date.now()"
+              @send="(text, how) => store.say(session, text, how)" @stop="stop()" @typed="typedAt = Date.now()"
             />
           </div>
           <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
@@ -39,13 +39,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { recallFamiliar, stopCommission } from '@/api/console'
 import type { BoardAsk } from '@/api/console'
+import { describeAnswerError } from '@/components/power/ask'
+import type { GivenAnswer } from '@/components/power/ask'
+import { sendAnswer } from '@/components/power/useAskAnswers'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import { motionSuppressed } from '@/motion/runtime'
 import AskCard from './components/AskCard.vue'
@@ -53,6 +56,7 @@ import ComposerBox from './components/ComposerBox.vue'
 import ProseText from './components/ProseText'
 import TalkStream from './components/TalkStream.vue'
 import UnderBar from './components/UnderBar.vue'
+import { SESSION } from './here'
 import { useAgencyStore } from './store'
 import { useWords } from './words'
 
@@ -64,6 +68,7 @@ const router = useRouter()
 // The one it was opened with: while it fades out, the next one's is in the store already.
 const journal = store.journal
 const session = journal?.session ?? ''
+provide(SESSION, session)
 const row = computed(() => store.rowOf(session))
 const describe = (failure: unknown) => describeConsoleError(failure, tt, te)
 // Not among those at work: it may have been put away. Only when it is not there either is it gone.
@@ -75,7 +80,8 @@ watch(missing, async (now) => {
   await store.loadArchived()
   sought.value = true
 }, { immediate: true })
-const absent = computed(() => (row.value ? '' : store.failure ? describe(store.failure) : missing.value && sought.value ? t('turn.gone') : ''))
+const unread = computed(() => store.failure ?? store.shelfFailure)
+const absent = computed(() => (row.value ? '' : unread.value ? describe(unread.value) : missing.value && sought.value ? t('turn.gone') : ''))
 const abilities = computed(() => store.abilitiesOf(row.value?.runtime ?? 'builtin'))
 const IN_HAND = new Set(['queued', 'working', 'waiting_user', 'resting'])
 const busy = computed(() => IN_HAND.has(row.value?.commission?.status ?? ''))
@@ -94,21 +100,36 @@ const typedAt = ref(0)
 const quiet = ref(0)
 /** Answered in this window: its card does not come back while the list still has it. */
 const given = ref('')
+/** On its way from here: gone meanwhile, it was not answered elsewhere. */
+const answering = ref('')
 const asked = computed<BoardAsk | null>(() => (row.value?.state === 'waiting_user' ? row.value.ask : null))
 const question = computed(() => (asked.value && (!asked.value.id || asked.value.id !== given.value) ? asked.value : null))
 const elsewhere = ref('')
 let clearing: ReturnType<typeof setTimeout> | null = null
 
-function onAnswered(id: string, lost: string) {
-  given.value = id
-  said.value = lost
+async function answer(what: GivenAnswer, andStop: boolean) {
+  const ask = question.value
+  const of = commission.value
+  if (!ask) return
+  answering.value = ask.id ?? ''
+  try {
+    said.value = await sendAnswer(of, what, ask, tt)
+  } catch (failure) {
+    answering.value = ''
+    // The card says it, where it still stands: answered elsewhere meanwhile, it is gone.
+    if (question.value?.id === ask.id) throw failure
+    said.value = describeAnswerError(failure, tt, te)
+    return
+  }
+  given.value = ask.id ?? ''
   if (!store.live) void store.loadSessions()
+  if (andStop) await stop(of)
 }
 watch(question, (now, before) => {
   const from = shell.value?.offsetHeight ?? 0
   if (now && !before) quiet.value = Date.now() - typedAt.value < TYPED_LATELY_MS ? DEAF_MS : 0
   // Gone without an answer from here: from another window, from the small window on the main page, or by her.
-  if (!now && before && before.id !== given.value) {
+  if (!now && before && before.id !== given.value && before.id !== answering.value) {
     const settled = store.settled.get(session)
     const same = settled?.question_id === before.id ? settled : null
     const choice = same?.choice ?? ''
@@ -141,12 +162,12 @@ onBeforeUnmount(() => { if (clearing) clearTimeout(clearing) })
 
 // -- stop, and call back ---------------------------------------------------------------------------
 const stopping = ref(false)
-async function stop() {
-  if (!commission.value || stopping.value) return
+async function stop(of: string = commission.value) {
+  if (!of || stopping.value) return
   stopping.value = true
   said.value = ''
   try {
-    await stopCommission(commission.value)
+    await stopCommission(of)
     if (!store.live) await store.loadSessions()
   } catch (failure) {
     said.value = describe(failure)
@@ -157,10 +178,13 @@ async function stop() {
 const recalling = ref(false)
 async function recall() {
   recalling.value = true
+  said.value = ''
   try {
     const back = await recallFamiliar(session)
     await Promise.all([store.loadSessions(), store.loadArchived()])
-    if (back.session_id !== session) void router.replace({ name: 'AgencySession', params: { session: back.session_id } })
+    // Not away from another one that was opened meanwhile.
+    const here = router.currentRoute.value.params.session === session
+    if (here && back.session_id !== session) void router.replace({ name: 'AgencySession', params: { session: back.session_id } })
   } catch (failure) {
     said.value = describe(failure)
   } finally {

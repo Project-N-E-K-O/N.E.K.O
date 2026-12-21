@@ -1,7 +1,7 @@
 <template>
   <section class="turn" :data-turn="view.id" :data-end="view.end ?? 'open'">
     <template v-if="between">
-      <LineNote v-for="piece in lines" :key="piece.id" :entry="piece.entry" />
+      <LineNote v-for="entry in lines" :key="entry.id" :entry="entry" />
     </template>
     <template v-else>
       <BriefBubble v-for="brief in view.briefs" :key="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh" />
@@ -42,8 +42,7 @@ import { momentWords } from '../format'
 import { isBetween } from '../journal/journal'
 import type { TurnHold } from '../journal/journal'
 import { countedOfOutline } from '../journal/turns'
-import type { LineBlock } from '../journal/turns'
-import type { BriefEntry, SessionRow } from '../journal/types'
+import type { BriefEntry, CompactedEntry, NoticeEntry, SessionRow } from '../journal/types'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
@@ -56,7 +55,8 @@ const now = useNow()
 const view = computed(() => props.hold.view.value)
 const failed = computed(() => props.hold.failed.value)
 const between = computed(() => isBetween(props.hold.id))
-const lines = computed(() => view.value.pieces.filter((piece): piece is LineBlock => piece.kind === 'line'))
+/** Between turns there is no process an error could be a step of: whatever it is, it is a line. */
+const lines = computed(() => props.hold.entries.value.filter((entry): entry is NoticeEntry | CompactedEntry => entry.type === 'notice' || entry.type === 'compacted'))
 const waiting = computed(() => view.value.end === null && props.row.state === 'waiting_user')
 /** Of several lines with its name in one turn, the last is where it is now. */
 const lastWho = computed(() => view.value.pieces.map((piece) => piece.kind).lastIndexOf('who'))

@@ -241,6 +241,7 @@ const messages: AgencyMessages = {
       manyWait: '有 {count} 隻在等你，從最早的那隻開始吧',
       failed: '{name}卡住了，要不要看一眼',
       busy: '都在忙，不用管它們',
+      someBusy: '有 {count} 隻在忙，別的都閒著，有事就叫一隻來',
       idle: '大家都閒著，有事就叫一隻來',
       nobody: '這裡還沒有使魔，先叫一隻來吧',
     },

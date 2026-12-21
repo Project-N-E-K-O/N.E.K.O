@@ -63,6 +63,18 @@ describe('a turn', () => {
     expect(files.map((file) => [file.path, file.added, file.deleted])).toEqual([['清单/总表.csv', 6, 2], ['搬家清单.xlsx', null, null]])
   })
 
+  it('says of a file made again after it was deleted that it is there', () => {
+    const { id, mine } = turnOf(entriesOf(dsh), 'c-2')
+    const edit = mine.find((entry): entry is ToolEntry => entry.type === 'tool' && entry.tool_kind === 'edit')!
+    const did = (...steps: [path: string, status: 'added' | 'modified' | 'deleted'][]) => {
+      const entries = steps.map(([path, status], at): ToolEntry => ({ ...edit, id: `e${at}`, cursor: at, files: [{ path, status, added: 1, deleted: 0 }] }))
+      return turnView(id, entries, [], null, true).files.map((file) => file.status)
+    }
+    expect(did(['a', 'deleted'], ['a', 'added'])).toEqual(['modified'])
+    expect(did(['a', 'added'], ['a', 'deleted'], ['a', 'added'], ['a', 'modified'])).toEqual(['added'])
+    expect(did(['a', 'modified'], ['a', 'deleted'])).toEqual(['deleted'])
+  })
+
   it('says a report where nothing else was said', () => {
     const { id, mine } = turnOf(entriesOf(builtin), 'c-5')
     const quiet = mine.filter((entry) => entry.type !== 'reply')
@@ -129,7 +141,7 @@ describe('an open journal', () => {
     await journal.load()
     vi.mocked(getJournal).mockClear()
     await journal.ensure('t1')
-    expect(vi.mocked(getJournal).mock.calls).toEqual([['s', 13]])
+    expect(vi.mocked(getJournal).mock.calls).toEqual([['s', 20]])
     const [first, second] = journal.turns.value
     expect(first!.loaded.value).toBe(true)
     expect(second!.loaded.value).toBe(false)
@@ -325,6 +337,41 @@ describe('an open journal', () => {
     expect(journal.reached.value).toBe(9)
     journal.reach(12)
     expect(journal.reached.value).toBe(12)
+  })
+
+  it('reads what stands between two turns with the one before it, and what stands before the first', async () => {
+    const line = (cursor: number): JournalEntry => ({ type: 'compacted', id: `x${cursor}`, cursor, at: 1, turn: null, commission: null, tokens_before: 9, summary: 's' })
+    // The second one fills its pages exactly: nothing before it comes along by chance.
+    host([[1, 5, 8], [2, 10, 15], [3, 16, 18]])
+    const answer = vi.mocked(getJournal).getMockImplementation()!
+    const lines = [line(1), line(9)]
+    vi.mocked(getJournal).mockImplementation(async (session, before = Infinity) => {
+      const page = await answer(session, before)
+      const from = page.before ?? 0
+      const more = lines.filter((entry) => entry.cursor < before && entry.cursor >= from)
+      return { entries: [...page.entries, ...more].sort((a, b) => a.cursor - b.cursor), before: page.before }
+    })
+    const journal = openJournal('s')
+    await journal.load()
+    expect(journal.turns.value.map((turn) => turn.id)).toEqual(['t1', 't2', 't3'])
+    for (const turn of ['t2', 't1']) await journal.ensure(turn)
+    expect(journal.turns.value.map((turn) => turn.id)).toEqual(['between:x1', 't1', 'between:x9', 't2', 't3'])
+    // Once is enough: nothing of it is asked for again.
+    vi.mocked(getJournal).mockClear()
+    for (const turn of ['t1', 't2', 't3']) await journal.ensure(turn)
+    expect(getJournal).not.toHaveBeenCalled()
+  })
+
+  it('sees that the page at the end is older than the table of contents, and reads the rest', async () => {
+    host([[1, 1, 3, null]])
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 4), ended_at: null, end: null }] })
+    const journal = openJournal('s')
+    await journal.load()
+    expect(holdOf(journal, 't1').loaded.value).toBe(false)
+    host([[1, 1, 4, null]])
+    await journal.ensure('t1')
+    expect(rowsOf(journal, 't1')).toEqual(range(1, 4))
+    expect(holdOf(journal, 't1').loaded.value).toBe(true)
   })
 
   it('ends where the host has no more to give, and does not ask forever', async () => {

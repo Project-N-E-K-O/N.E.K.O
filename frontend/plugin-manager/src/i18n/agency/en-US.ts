@@ -249,6 +249,7 @@ const messages = {
       manyWait: '{count} are waiting for you. Begin with the one that has waited longest',
       failed: '{name} is stuck. Want to have a look?',
       busy: 'All of them are busy. Leave them to it',
+      someBusy: 'One is at work and the rest are free. Call one if there is something to do | {count} are at work and the rest are free. Call one if there is something to do',
       idle: 'Everyone is free. Call one if there is something to do',
       nobody: 'No familiars here yet. Let us call the first one',
     },

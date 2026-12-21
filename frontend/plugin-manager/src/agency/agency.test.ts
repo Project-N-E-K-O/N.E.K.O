@@ -1,16 +1,21 @@
 // @vitest-environment happy-dom
 import { createPinia } from 'pinia'
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { createApp, defineComponent, h, markRaw, nextTick, ref } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { answerCommission, stopCommission } from '@/api/console'
+import { answerCommission } from '@/api/console'
 import type { BoardAsk } from '@/api/console'
+import type { GivenAnswer } from '@/components/power/ask'
+import { sendAnswer } from '@/components/power/useAskAnswers'
 import { i18n } from '@/i18n'
 import { AGENCY_SIZE, AGENCY_WINDOW, openAgency } from '@/utils/openAgency'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProcessGroup from './components/ProcessGroup.vue'
+import OutputBlock from './components/OutputBlock.vue'
 import ProseText from './components/ProseText'
+import StepDetail from './components/StepDetail.vue'
+import TurnBlock from './components/TurnBlock.vue'
 import TurnTail from './components/TurnTail.vue'
 import { DETAIL } from './detail'
 import fixture from './fixtures/sessions.json'
@@ -18,16 +23,18 @@ import dsh from './fixtures/journal-dsh.json'
 import asking from './fixtures/journal-dsh-asking.json'
 import stuck from './fixtures/journal-dsh-stuck.json'
 import runtimes from './fixtures/runtimes.json'
-import { openStream } from './journal/client'
+import { SESSION } from './here'
+import { getWhole, openStream } from './journal/client'
+import { openJournal } from './journal/journal'
 import { turnView } from './journal/turns'
-import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
+import type { AskEntry, JournalEntry, JournalText, KindAbilities, SessionRow, ToolEntry } from './journal/types'
 import { AGENCY_WORDS, provideWords, russianForm } from './words'
 
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
   answerCommission: vi.fn(async () => ({ success: true })),
-  stopCommission: vi.fn(async () => ({ status: 'cancelled' })),
 }))
+vi.mock('./journal/client', async (load) => ({ ...(await load<typeof import('./journal/client')>()), getWhole: vi.fn() }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 const row = fixture.sessions[0] as unknown as SessionRow
@@ -85,7 +92,12 @@ describe('a question in the place of the input', () => {
     id: 'q1', kind: 'permission', category: 'run_command', options: ['once', 'session', 'always', 'deny'],
     detail: { command: `rm -r ${'very/long/'.repeat(60)}`, cwd: 'D:\\搬家', reason: '里面是上周的草稿' },
   }
-  const card = (ask: BoardAsk, more: Record<string, unknown> = {}) => show(AskCard, { row, ask, commission: 'c-2', quiet: 0, ...more })
+  const stopped = vi.fn()
+  const answer = (ask: BoardAsk) => async (given: GivenAnswer, andStop: boolean) => {
+    await sendAnswer('c-2', given, ask, (key_) => key_)
+    if (andStop) stopped()
+  }
+  const card = (ask: BoardAsk, more: Record<string, unknown> = {}) => show(AskCard, { row, ask, commission: 'c-2', quiet: 0, answer: answer(ask), ...more })
 
   it('shows a command whole, one lit answer, and the rest behind a word', async () => {
     const { host } = card(permission)
@@ -124,8 +136,7 @@ describe('a question in the place of the input', () => {
     host.querySelector<HTMLElement>('[data-answer="stop"]')!.click()
     await settle()
     expect(answerCommission).toHaveBeenCalledWith('c-2', expect.objectContaining({ choice: 'deny' }))
-    expect(stopCommission).toHaveBeenCalledWith('c-2')
-    expect(vi.mocked(answerCommission).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(stopCommission).mock.invocationCallOrder[0]!)
+    expect(stopped).toHaveBeenCalledTimes(1)
   })
   it('does not stop it when the refusal was not taken', async () => {
     vi.mocked(answerCommission).mockRejectedValueOnce({ response: { data: { detail: { code: 'not_taken' } } } })
@@ -134,7 +145,7 @@ describe('a question in the place of the input', () => {
     await nextTick()
     host.querySelector<HTMLElement>('[data-answer="stop"]')!.click()
     await settle()
-    expect(stopCommission).not.toHaveBeenCalled()
+    expect(stopped).not.toHaveBeenCalled()
     expect(host.querySelector('[role="alert"]')!.textContent).not.toBe('')
   })
   it('never offers for good what cannot be taken back', async () => {
@@ -189,6 +200,17 @@ describe('a question in the place of the input', () => {
     await nextTick()
     expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(true)
     host.querySelector<HTMLElement>('[data-option="revise"]')!.click()
+    await nextTick()
+    expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(false)
+    // Own words may agree to it as well: the host takes "approve_keep" for what it says, typed or pressed.
+    host.querySelector<HTMLElement>('[data-option="own"]')!.click()
+    await nextTick()
+    const field = get(host, 'ask-words') as HTMLTextAreaElement
+    field.value = 'approve_keep'
+    field.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(true)
+    host.querySelector<HTMLElement>('.ask__fold')!.click()
     await nextTick()
     expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(false)
   })
@@ -253,6 +275,12 @@ describe('a process', () => {
     await set({ end: 'done' })
     expect(get(host, 'process')!.dataset.open).toBe('true')
   })
+  it.each(['done', 'closed'])('does not fold away what the keyboard is in: %s', async (end) => {
+    const { host, set } = show(ProcessGroup, { block, end: null })
+    host.querySelector<HTMLElement>('.step button')!.focus()
+    await set({ end })
+    expect(get(host, 'process')!.dataset.open).toBe('true')
+  })
   it('has the other two amounts of detail ready: no thoughts and nothing to open, or everything open', () => {
     const thought = { type: 'thinking', id: 't', at: 0, ended_at: 2, text: '先想想', full: null }
     const mixed = { ...block, steps: [thought, ...steps.slice(0, 2)] }
@@ -285,6 +313,69 @@ describe('what is asked for', () => {
   })
 })
 
+describe('what came of a step', () => {
+  const base = (dsh.entries as unknown as ToolEntry[]).find((entry) => entry.type === 'tool')!
+  it('leads nowhere but to the web', () => {
+    const links = ['https://e.test/a', 'javascript:alert(1)', 'data:text/html,x', '/ui/'].map((url) => ({ title: url, url }))
+    const { host } = show(StepDetail, { entry: { ...base, files: [], links } })
+    expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['https://e.test/a'])
+    expect(host.querySelectorAll('li')).toHaveLength(4)
+  })
+  it('is read whole of the session the page is of, and anew once there is more of it', async () => {
+    const full = { commission: 'c-1', seq: 7, field: 'result', size: 900 }
+    vi.mocked(getWhole).mockResolvedValue({ text: '全文', next: null, size: 900 })
+    const { host, set } = show(OutputBlock, { text: '开头', full }, [[SESSION as symbol, 's-mine']])
+    get(host, 'read-whole')!.click()
+    await settle()
+    expect(getWhole).toHaveBeenCalledWith('s-mine', full, 0)
+    expect(host.textContent).toContain('全文')
+    // Of something else: from its beginning again.
+    await set({ text: '另一段', full: { ...full, seq: 8 } })
+    expect(host.textContent).toContain('另一段')
+    expect(get(host, 'read-whole')).not.toBeNull()
+  })
+  it('goes on when it was read whole while it is still being written, and lets go where the two do not meet', async () => {
+    const full = { commission: 'c-1', seq: 7, field: 'result', size: 900 }
+    let give!: (answer: JournalText) => void
+    vi.mocked(getWhole).mockReturnValueOnce(new Promise((done) => { give = done }))
+    const { host, set } = show(OutputBlock, { text: '3\n4\n', full }, [[SESSION as symbol, 's-mine']])
+    const text = () => host.querySelector('pre')!.textContent
+    get(host, 'read-whole')!.click()
+    await set({ text: '3\n4\n5\n' })
+    give({ text: '1\n2\n3\n4\n', next: null, size: 8 })
+    await settle()
+    expect(text()).toBe('1\n2\n3\n4\n5\n')
+    await set({ text: '3\n4\n5\n6\n', full: { ...full, size: 1200 } })
+    expect(text()).toBe('1\n2\n3\n4\n5\n6\n')
+    // Only the last lines are given from now on: as long as they join on.
+    await set({ text: '6\n7\n' })
+    expect(text()).toBe('1\n2\n3\n4\n5\n6\n7\n')
+    expect(get(host, 'read-whole')).toBeNull()
+    await set({ text: '90\n91\n' })
+    expect(text()).toBe('90\n91\n')
+    expect(get(host, 'read-whole')).not.toBeNull()
+  })
+})
+
+describe('between two turns', () => {
+  it('nothing goes unsaid, an error least of all', () => {
+    const base = { cursor: 9, at: 1, turn: null, commission: null }
+    for (const entry of [
+      { ...base, type: 'notice', id: 'n1', code: 'something_new', level: 'error', detail: '磁盘满了' },
+      { ...base, type: 'notice', id: 'n2', code: 'woken', level: 'info' },
+      { ...base, type: 'compacted', id: 'n3', tokens_before: 9, summary: 's' },
+    ] as unknown as JournalEntry[]) {
+      const journal = openJournal('s')
+      journal.put(entry)
+      const { host } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: false, fresh: false })
+      expect(host.querySelectorAll('.note'), entry.id).toHaveLength(1)
+      if (entry.id === 'n1') expect(host.textContent).toContain('磁盘满了')
+      unmount?.()
+      journal.close()
+    }
+  })
+})
+
 describe('why one is stuck', () => {
   const entries = stuck.entries as unknown as JournalEntry[]
   const head = entries.filter((entry) => entry.type === 'turn').pop()!
@@ -301,6 +392,44 @@ describe('why one is stuck', () => {
     expect(why('runtime_not_installed', false)).toBe('它的程序没装，或者被移走了')
     expect(why('something_new', true)).toBe('as the host wrote it')
     expect(why(null, true)).toBe('as the host wrote it')
+  })
+})
+
+describe('what a turn handed over', () => {
+  it('can be opened where the host gives it out: pictures of four kinds', () => {
+    const base = { turn: 't', commission: 'c 1', at: 1 }
+    const artifacts = ['image/webp', 'IMAGE/PNG; q=1', 'image/svg+xml', 'text/markdown'].map((mime, at) => ({ id: `a${at}`, name: `n${at}`, mime, bytes: 9 }))
+    const entries = [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'done' }, { ...base, type: 'report', id: 'r', cursor: 2, status: 'done', text: 'x', artifacts }]
+    const { host } = show(TurnTail, { view: turnView('t', entries as unknown as JournalEntry[], [], null, true), row, latest: true })
+    expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['a0', 'a1'].map((id) => expect.stringMatching(new RegExp(`/console/commissions/c%201/artifacts/${id}/content$`))))
+    expect(host.textContent).toContain('n2')
+    expect(host.textContent).toContain('n3')
+    // In the desktop's own window there would be no way back from it: it goes to the system's browser.
+    const openExternal = vi.fn()
+    Object.assign(window, { electronShell: { openExternal } })
+    host.querySelector('a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    expect(openExternal).toHaveBeenCalledWith(expect.stringContaining('/artifacts/a0/content'))
+    Reflect.deleteProperty(window, 'electronShell')
+  })
+})
+
+describe('what can be done about a turn that went wrong', () => {
+  const failed = (briefs: string[]) => {
+    const base = { turn: 't', commission: 'c', at: 1 }
+    const entries = [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'failed' }, ...briefs.map((text, at) => ({ ...base, type: 'brief', id: `b${at}`, cursor: 2 + at, from: 'user', human: true, text }))]
+    return turnView('t', entries as unknown as JournalEntry[], [], null, true)
+  }
+  const acts = (briefs: string[], more: Partial<SessionRow> = {}) => {
+    const { host } = show(TurnTail, { view: failed(briefs), row: { ...row, ...more }, latest: true })
+    const there = get(host, 'trouble-act') !== null
+    unmount?.()
+    return there
+  }
+  it('is offered where it can be done: not of one that was put away, nor where it was told nothing', () => {
+    expect(acts(['排一下'])).toBe(true)
+    expect(acts(['排一下'], { archived: true })).toBe(false)
+    expect(acts([])).toBe(false)
+    expect(acts([' '])).toBe(false)
   })
 })
 
@@ -345,6 +474,11 @@ describe('what a familiar writes', () => {
     expect(host.querySelector('strong')!.textContent).toBe('粗')
     expect(host.textContent).toContain('<script>alert(1)</script>')
     expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['https://e.test/a.png', 'https://e.test/'])
+  })
+  it('shows code letter by letter, and words as they were meant', () => {
+    const { host } = show(ProseText, { text: '写 `&amp;` 得到 & 和 `a < b`' })
+    expect([...host.querySelectorAll('code')].map((code) => code.textContent)).toEqual(['&amp;', 'a < b'])
+    expect(host.textContent).toContain('得到 & 和')
   })
   it('keeps the nodes of what stands while more is written', async () => {
     const { host, set } = show(ProseText, { text: '第一段\n\n第二' })
