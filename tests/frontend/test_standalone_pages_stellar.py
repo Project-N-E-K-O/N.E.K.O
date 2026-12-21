@@ -5684,6 +5684,23 @@ def test_api_key_plans_screen_dresses_the_generated_controls_in_library_style(pa
 
 
 @pytest.mark.frontend
+def test_api_key_plan_selects_stay_inside_their_card_in_a_narrow_window(page: Page) -> None:
+    """A long model name makes the select shrink instead of pushing it out of the card."""
+    _mount_page(page, "api_key", viewport=(390, 800), api_key_api=_api_key_page_api(own_key=True, subscriptions=True))
+    _open_api_key_screen(page, "plans")
+    page.wait_for_selector("#subscription-cards select.subscription-model", timeout=5000)
+    outside = page.evaluate(
+        """() => [...document.querySelectorAll("#subscription-cards select")].filter((select) => {
+            select.add(new Option("kimi-for-coding-highspeed-with-a-long-name", "long", true, true));
+            const card = select.closest(".subscription-card");
+            const inner = card.getBoundingClientRect().right - parseFloat(getComputedStyle(card).paddingRight);
+            return select.getBoundingClientRect().right > inner + 1;
+        }).map((select) => select.className + " " + Math.round(select.getBoundingClientRect().right))"""
+    )
+    assert outside == [], outside
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("viewport", [(1240, 940), (720, 560)])
 def test_api_key_fill_key_lands_on_the_field_the_general_provider_really_uses(page: Page, viewport: tuple[int, int]) -> None:
     """With the MiMo Token Plan on, the ordinary key field is locked: the missing key goes into the plan's own field."""
