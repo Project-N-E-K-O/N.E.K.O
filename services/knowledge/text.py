@@ -141,6 +141,7 @@ def is_cjk_token(token: str) -> bool:
     return bool(_CJK_RUN_RE.match(token))
 
 
+_LEADING_PUNCT = frozenset("¿¡")
 _TRAILING_PUNCT = frozenset("?!.。？！,，、;；:：…")
 # Straight quotes and backticks have no open/close category; they wrap names too.
 _EDGE_QUOTES = frozenset("\"'`")
@@ -155,7 +156,7 @@ def _quote_pair(first: str, last: str) -> bool:
 def loose_surface(value: object) -> str:
     """Fallback exact-match form: only letters and digits, or "" if unsafe.
 
-    Surrounding brackets/quotes and trailing sentence punctuation are ignored
+    Surrounding brackets/quotes, inverted Spanish marks and trailing punctuation are ignored
     (corner brackets around a CJK name, "Python?"), and separators inside a name may differ ("Re:Zero",
     "re zero"). A name that still begins or ends with a symbol ("C++", "C#",
     ".NET") gets no loose form, and neither does one with a symbol inside
@@ -165,7 +166,11 @@ def loose_surface(value: object) -> str:
     start, end = 0, len(text)
     while True:
         before = (start, end)
-        while start < end and (text[start] == " " or unicodedata.category(text[start]) == "Ps"):
+        while start < end and (
+            text[start] == " "
+            or text[start] in _LEADING_PUNCT
+            or unicodedata.category(text[start]) == "Ps"
+        ):
             start += 1
         while end > start and (
             text[end - 1] == " "
@@ -207,7 +212,7 @@ def split_cjk(value: str) -> list[tuple[str, bool]]:
 
 
 def _opens(ch: str) -> bool:
-    return ch in _EDGE_QUOTES or unicodedata.category(ch) in ("Ps", "Pi")
+    return ch in _EDGE_QUOTES or ch in _LEADING_PUNCT or unicodedata.category(ch) in ("Ps", "Pi")
 
 
 def _closes(ch: str) -> bool:

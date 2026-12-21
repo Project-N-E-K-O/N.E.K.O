@@ -141,6 +141,12 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
             ("es", "No quiero que vea mi pantalla", "Privacidad de la pantalla"),
             ("pt", "Não quero que ela veja minha tela", "Privacidade da tela"),
             ("es", "¿Cómo creo stickers?", "Crear stickers del personaje"),
+            ("es", "Como creo stickers?", "Crear stickers del personaje"),
+            ("es", "Quiero crear stickers", "Crear stickers del personaje"),
+            ("es", "Cómo creo stickers", "Crear stickers del personaje"),
+            ("es", "¿Creador de stickers cómo funciona?", "Crear stickers del personaje"),
+            ("es", "¡Creador de stickers! ¿Dónde está?", "Crear stickers del personaje"),
+            ("es", "Que hace el modo de privacidad?", "Privacidad de la pantalla"),
             ("pt", "Como criar figurinhas?", "Criar figurinhas da personagem"),
             ("zh-CN", "怎么制作表情包", "制作角色表情包"),
             ("zh-CN", "怎么导出日志", "查看版本和反馈问题"),
@@ -543,7 +549,8 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
     root = tmp_path / "library"
     service = await _started(root)
     try:
-        await _import(service, old)
+        job = await _import(service, old, timeout=30)
+        assert job["state"] == "active", job
         await service.set_entry_disabled(PACK_ID, "隐私模式的作用", True)
         await service.set_pack_auto_context(PACK_ID, False)
     finally:
