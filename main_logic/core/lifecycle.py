@@ -1930,24 +1930,30 @@ class LifecycleMixin:
         live_session = self.session
         live_socket = getattr(self, "websocket", None)
         pinned_uid = window.pin(live_socket)
+        role_name = getattr(self, "lanlan_name", None)
+        role_uid = getattr(self, "_window_initial_uid", None)
         reload_generation = getattr(self, "_reload_generation", 0)
         if getattr(live_session, "waiting_for_voice_activation", False) is True:
             return
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
 
         def still_current():
-            # A fixed window can reconnect without a reload, or reload without
-            # replacing the socket. Validate its generation at each publication.
-            if pinned_uid is not None and (
-                getattr(self, "_reload_pending", False)
-                or getattr(self, "_reload_generation", 0) != reload_generation
-            ):
+            if (self.session is not live_session
+                    or getattr(self, "_memory_summary_boundary_id", None) != boundary_id
+                    or self.background_preparation_task not in (None, asyncio.current_task())):
                 return False
+            # A fixed page and an ordinary page can share the same character.
+            # Check both pins against the manager's original identity.
+            controller = getattr(self, "websocket", None)
+            current_pin = window.pin(controller)
+            if role_uid is None:
+                return pinned_uid is None and current_pin is None  # legacy unpinned call
             return (
-                self.session is live_session
-                and getattr(self, "_memory_summary_boundary_id", None) == boundary_id
-                and self.background_preparation_task in (None, asyncio.current_task())
-                and window.pin(getattr(self, "websocket", None)) == pinned_uid
+                (controller is not None or pinned_uid is None)
+                and pinned_uid in (None, role_uid) and current_pin in (None, role_uid)
+                and not getattr(self, "_reload_pending", False)
+                and getattr(self, "_reload_generation", 0) == reload_generation
+                and window.owns_uid(self, role_name, role_uid)
             )
 
         # Release previous pending sessions to prevent a third-instance leak.
@@ -2002,7 +2008,9 @@ class LifecycleMixin:
                 return
             # The original socket owns this read. A matching reconnect can
             # reuse it, but a stale profile can never evict the new socket.
-            await window.refresh_profiles(self, profiles, live_socket, prewarming_session=live_session)
+            await window.refresh_profiles(
+                self, profiles, live_socket, prewarming_session=live_session, prewarming_uid=role_uid,
+            )
             settings_voice_id = await self.asettings_voice_over_default(
                 self._get_voice_id(), core_config_snapshot,
             )
