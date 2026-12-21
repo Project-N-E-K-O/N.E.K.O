@@ -214,3 +214,110 @@ async def test_read_without_delegation_keeps_result_through_inflight_pcm(monkeyp
     finally:
         finish.set()
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("case", ["several", "one_long"])
+async def test_knowledge_hits_reach_live_within_its_update_limit(monkeypatch, live, case):
+    """Three full cards pass the update limit; Live gets the ones that fit, others all of them."""
+    from types import SimpleNamespace
+
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.omni_realtime_client._live_updates import MAX_UPDATE_TOKENS
+    from services.knowledge.models import title_key
+    from services.knowledge.querying import QueryEngine
+    from services.knowledge.render import RenderCard
+    from utils import internal_http_client
+    from utils.tokenize import count_tokens
+
+    sizes = [6, 6, 60] if case == "several" else [60, 60, 60]
+    cards = [
+        RenderCard(
+            title=f"条目{i}", material_type="knowledge", summary="",
+            content="她说：\"风筝是蓝色的。\"" * size + f"结尾{i}", source_name="demo", source_license="CC0",
+        )
+        for i, size in enumerate(sizes)
+    ]
+    entries = {
+        i: SimpleNamespace(
+            pack_id="p", title=card.title, summary=card.summary, content=card.content, disabled=False,
+        )
+        for i, card in enumerate(cards)
+    }
+    record = SimpleNamespace(
+        effective_material_type="knowledge", source=SimpleNamespace(name="demo", license="CC0"),
+        disabled_titles=(),
+    )
+    runtime = SimpleNamespace(
+        _store=SimpleNamespace(fetch_entries=lambda ids: entries),
+        _current_packs=lambda ids, registry: {"p"},
+    )
+    engine = QueryEngine(runtime)
+    monkeypatch.setattr(engine, "_excerpt_bodies", lambda entry, chunk: [entry.content])
+    ranked = [SimpleNamespace(entry_id=i, semantic_chunk=None) for i in entries]
+    registry = SimpleNamespace(packs={"p": record})
+    shown = []
+
+    async def post(url, *, json, timeout):
+        # The production route passes this body field straight to the renderer.
+        budget = {"max_tokens": json["max_tokens"]} if "max_tokens" in json else {}
+        hits, context = engine._render(ranked, "", json["language"], registry, **budget)
+        shown.append([title_key(hit["title"]) for hit in hits])
+        payload = {"ok": True, "result": "matched", "context": context, "hits": hits}
+        return SimpleNamespace(is_success=True, json=lambda: payload)
+
+    monkeypatch.setattr(internal_http_client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+
+    async def lookup(args):
+        return await ToolCallingMixin._handle_public_knowledge_call(host, args)
+
+    host, client, sock = await _ready(monkeypatch, "knowledge", "query_public_knowledge", lookup)
+    host.user_language = "zh-CN"
+    host.memory_server_port = 25001
+    try:
+        if not live:
+            host.session = SimpleNamespace(_is_openai_live=False)
+            block = await lookup({"query": "风筝"})
+            assert len(shown[0]) == 3
+            assert all(f"[条目{i}]" in block for i in range(3))
+            return
+        await client.ws.handle(caption("风筝是什么颜色？"))
+        await client.ws.dialogue.commit_input()
+        await asyncio.gather(*client.ws.pending)
+        sent = [item for item in sock.sent if item["type"] == "session.commentary.append"]
+        assert len(sent) == 1
+        assert count_tokens(sent[0]["content"]) <= MAX_UPDATE_TOKENS
+        block = json.loads(sent[0]["content"])["result"]
+        assert "蓝色" in block and block.split("\n")[-1].startswith("======")
+        if case == "several":
+            # Two whole cards; the third is left out instead of cut in half.
+            assert "结尾0" in block and "结尾1" in block and "条目2" not in block
+            assert len(shown[0]) == 2
+        else:
+            # The best match is shortened, the others are left out.
+            assert "条目0" in block and "结尾0" not in block and "条目1" not in block
+            assert len(shown[0]) == 1
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_result_is_logged_without_its_content(monkeypatch):
+    from main_logic import live_lookup
+
+    lines = []
+    monkeypatch.setattr(live_lookup.logger, "info", lambda message, *args: lines.append(message % args))
+    for text in ("private " * 700, "private " * 499):
+        host, client, sock = await _ready(
+            monkeypatch, "memory", "recall_memory", AsyncMock(return_value=text),
+        )
+        try:
+            await client.ws.handle(caption("question"))
+            await client.ws.dialogue.commit_input()
+            await asyncio.gather(*client.ws.pending)
+            assert len(sock.sent) == 1
+        finally:
+            await client.close()
+    assert len(lines) == 2
+    assert all("recall_memory" in line and "private" not in line for line in lines)

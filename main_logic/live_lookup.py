@@ -7,6 +7,9 @@ import json
 from uuid import uuid4
 
 from main_logic.tool_calling import ToolCall
+from utils.logger_config import get_module_logger
+
+logger = get_module_logger(__name__, "Main")
 
 _READS = {
     "memory": ("recall_memory", "query"),
@@ -24,12 +27,19 @@ def _project(name, value):
     # The shared memory renderer selects whole entries and their prior
     # wordings. Do not cut a long result in half at the transport boundary.
     if len(value) > 4096:
+        logger.info("[live-lookup] %s result dropped: %d chars", name, len(value))
         return None
     body = json.dumps(
         {"tool": name, "result": value.strip(), "action_confirmed": False},
         ensure_ascii=False, separators=(",", ":"),
     )
-    return body if count_tokens(body) <= MAX_UPDATE_TOKENS else None
+    tokens = count_tokens(body)
+    if tokens > MAX_UPDATE_TOKENS:
+        logger.info(
+            "[live-lookup] %s result dropped: %d tokens over the %d limit", name, tokens, MAX_UPDATE_TOKENS,
+        )
+        return None
+    return body
 
 
 def bind_live_lookup(host, session):

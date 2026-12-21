@@ -22,7 +22,8 @@ source fields are also forced onto one line. Lengths are budgeted in tokens.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, replace
 from typing import Sequence
 
 from config.prompts.prompts_knowledge import (
@@ -39,6 +40,7 @@ from .text import neutralize_fence, single_line, strip_chat_markup
 
 SUMMARY_TOKENS = 120
 CONTENT_TOKENS = 360
+MIN_CONTENT_TOKENS = 60
 TITLE_CHARS = 120
 SOURCE_CHARS = 120
 
@@ -68,7 +70,9 @@ def _safe_block(value: str, max_tokens: int) -> str:
     return _safe(text).replace("\n", " ").strip()
 
 
-def render_reference_block(cards: Sequence[RenderCard], *, language: str | None) -> str:
+def render_reference_block(
+    cards: Sequence[RenderCard], *, language: str | None, content_tokens: int = CONTENT_TOKENS
+) -> str:
     """Return the fenced block, or ``""`` when there is nothing to show."""
     if not cards:
         return ""
@@ -82,7 +86,7 @@ def render_reference_block(cards: Sequence[RenderCard], *, language: str | None)
         summary = _safe_block(card.summary, SUMMARY_TOKENS) if card.summary else ""
         if summary:
             lines.append(f"  {labels['summary']}: {summary}")
-        content = _safe_block(card.content, CONTENT_TOKENS)
+        content = _safe_block(card.content, content_tokens)
         if content:
             lines.append(f"  {labels['content']}: {content}")
         source = _safe_line(card.source_name, SOURCE_CHARS)
@@ -93,6 +97,51 @@ def render_reference_block(cards: Sequence[RenderCard], *, language: str | None)
         lines.append(provenance)
     lines.append(_loc(PUBLIC_KNOWLEDGE_BLOCK_END, lang))
     return "\n".join(lines)
+
+
+def render_bounded_reference_block(
+    cards: Sequence[RenderCard], *, language: str | None, max_tokens: int
+) -> tuple[str, list[int]]:
+    """Fit whole cards, best first, into one total budget.
+
+    Returns the fenced block and the indexes of the cards in it. The budget
+    counts the JSON-encoded block, as the caller sends it inside a JSON
+    string. Only the best card may have its passage shortened, and only when
+    it does not fit alone. A lesser card is shown whole or left out.
+    """
+
+    def fits(text: str) -> bool:
+        return count_tokens(json.dumps(text, ensure_ascii=False)) <= max_tokens
+
+    block, kept = "", []
+    for index in range(len(cards)):
+        candidate = render_reference_block([cards[i] for i in (*kept, index)], language=language)
+        if fits(candidate):
+            block = candidate
+            kept.append(index)
+        elif not kept:
+            block = _shorten_best_card(cards[index], language=language, fits=fits)
+            if not block:
+                return "", []
+            # No room is left for another card.
+            return block, [index]
+    return block, kept
+
+
+def _shorten_best_card(card: RenderCard, *, language: str | None, fits) -> str:
+    # The summary only gives way when title, source and fence leave no room
+    # for a readable part of the passage that matched.
+    for shown in (card, replace(card, summary="")):
+        low, high = 0, CONTENT_TOKENS
+        while high - low > 1:
+            middle = (low + high) // 2
+            if fits(render_reference_block([shown], language=language, content_tokens=middle)):
+                low = middle
+            else:
+                high = middle
+        if low >= MIN_CONTENT_TOKENS or (low and not shown.summary):
+            return render_reference_block([shown], language=language, content_tokens=low)
+    return ""
 
 
 def render_turn_cards(
