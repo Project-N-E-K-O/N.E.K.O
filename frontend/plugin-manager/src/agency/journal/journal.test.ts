@@ -27,7 +27,7 @@ const view = (entries: JournalEntry[], commission: string) => {
 describe('a turn', () => {
   it('gathers what lies between two replies into one process, and keeps the replies out of it', () => {
     const turn = view(entriesOf(dsh), 'c-1')
-    expect(turn.briefs.map((brief) => brief.from)).toEqual(['lanlan'])
+    expect(turn.briefs.map((brief) => brief.from)).toEqual(['character'])
     expect(turn.pieces.map((piece) => piece.kind)).toEqual(['process', 'reply'])
     expect(turn.end).toBe('done')
   })

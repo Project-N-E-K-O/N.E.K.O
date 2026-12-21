@@ -67,7 +67,7 @@ const writing = computed(() => {
 })
 function fromWords(brief: BriefEntry): string {
   if (brief.from === 'user') return t('turn.you')
-  if (brief.from === 'lanlan') return t('turn.her', { name: props.row.lanlan_name ?? '' })
+  if (brief.from === 'character') return t('turn.her', { name: props.row.lanlan_name ?? '' })
   if (brief.from === 'familiar') return brief.name ? t('turn.familiar', { name: brief.name }) : t('turn.someFamiliar')
   return t(brief.from === 'schedule' ? 'turn.schedule' : 'turn.host')
 }

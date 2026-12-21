@@ -80,7 +80,7 @@ export type ToolState = 'running' | 'ok' | 'failed' | 'denied' | 'interrupted'
 /** How a turn ended. Null while it goes on. */
 export type TurnEnd = 'done' | 'stopped' | 'failed' | 'blocked' | 'closed'
 /** Who put something to a familiar. */
-export type BriefFrom = 'user' | 'lanlan' | 'familiar' | 'schedule' | 'host'
+export type BriefFrom = 'user' | 'character' | 'familiar' | 'schedule' | 'host'
 
 /** Where the whole of something cut short is read (`GET …/journal/content`): never a path. */
 export interface FullRef {
