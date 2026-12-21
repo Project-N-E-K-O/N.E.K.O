@@ -1202,6 +1202,22 @@ class TurnMixin:
             reply_turn.turn_ended = True
         return turn_end_msg
 
+    def _speaks_on_her_own(self, turn_id: str | None) -> bool:
+        """Whether output under ``turn_id`` is of a turn she started herself, not a reply to the user.
+
+        Goes by the toolkit's owner of a turn (``_toolkit_turn_owner``); a
+        manager without one (bare test managers) says no.
+        """
+        owner = getattr(type(self), "_toolkit_turn_owner", None)
+        if not turn_id or owner is None:
+            return False
+        try:
+            return owner(self, str(turn_id)) == "her"
+        except Exception:
+            # Counted as hers to the user when it cannot be told: holding instead
+            # would never lift again if this kept failing.
+            return False
+
     def _note_she_said(self) -> None:
         """Note when she last said something (published text): see ToolCallingMixin._asked_external_this_input."""
         self._last_said_at = time.monotonic()
@@ -3036,9 +3052,11 @@ class TurnMixin:
             # above: text it turns away was never said.
             self._turn_has_spoken = True
             # Only an ordinary reply relays what she was handed: mirrored and
-            # recovered lines (track_ai_turn=False) and proactive ones (an
-            # expected speech id) are not it.
-            if track_ai_turn and expected_speech_id is None:
+            # recovered lines (track_ai_turn=False), proactive ones (an
+            # expected speech id) and a turn she started herself (a realtime
+            # callback or proactive inject, whose output carries no expected
+            # id: see _toolkit_turn_owner) are not it.
+            if track_ai_turn and expected_speech_id is None and not self._speaks_on_her_own(turn_id):
                 self._note_she_said()
 
         # Append to current AI text buffer, later flushed for activity-tracker

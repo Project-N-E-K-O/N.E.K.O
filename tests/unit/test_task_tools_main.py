@@ -1699,6 +1699,29 @@ async def test_a_line_that_is_not_her_reply_does_not_count_as_relaying_the_answe
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("turn_id", "noted"), [("inject-1", False), ("user-2", True)])
+async def test_a_realtime_callback_s_speech_does_not_count_as_relaying_the_answer(turn_id, noted):
+    # A realtime callback (proactive inject) speaks through the receive task with
+    # no expected speech id; the turn it speaks under is hers, not the user's.
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+    from tests.unit.test_core_game_route_memory_contract import _make_manager
+
+    session = object.__new__(OmniRealtimeClient)
+    session._proactive_inject_awaiting_outcome = False
+    session._has_server_vad = True
+    session._proactive_inject_turn_id = "inject-1"
+    manager = _make_manager()
+    manager.session = session
+    manager._turn_has_spoken = False
+    manager.current_speech_id = turn_id
+
+    result = await TurnMixin.send_character_response(manager, "好的", is_first_chunk=True, turn_id=turn_id)
+
+    assert result is not None
+    assert (getattr(manager, "_last_said_at", 0.0) > 0) is noted
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("given", [None, "speech-0"])
 async def test_the_end_of_a_reports_speech_is_only_for_its_own_turn(given):
     # A user turn begun meanwhile has its own speech, which an unchecked end

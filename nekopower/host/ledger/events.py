@@ -2369,13 +2369,16 @@ class EventsMixin:
 
         The pool of ``ask_task_agent_max_per_hour``: counted apart from
         ``side_answer`` and the same way (``_hourly_pool_record_and_check``).
+        The row keeps no question: only that one was asked, of whom and when,
+        so no reader of ``messages`` (an older timeline among them) can show
+        what she asked. ``question`` is taken for the call's shape only.
         """
         return await self._hourly_pool_record_and_check(
             kind="main_ask",
             from_session="main",
             from_commission=None,
             to_session=to_session,
-            question=question,
+            question="",
             max_per_hour=max_per_hour,
         )
 

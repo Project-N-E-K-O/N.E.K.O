@@ -422,6 +422,6 @@ ASK_ROUTE_CUES = {
 ASK_ROUTE_PLATFORM_ALIASES = {
     'qq': ('qq', '扣扣'),
     'wechat': ('wechat', 'weixin', '微信'),
-    'telegram': ('telegram', r'\btg\b', '电报', '電報'),
+    'telegram': ('telegram', 'tg', '电报', '電報'),
     'discord': ('discord',),
 }
