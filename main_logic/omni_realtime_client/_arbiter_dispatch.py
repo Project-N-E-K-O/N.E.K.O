@@ -476,7 +476,10 @@ class _ArbiterDispatchMixin:
                 # A submitted item can still announce after VAD, even when
                 # its socket write failed without a delivery verdict.
                 self._handoff_item_pending = True
-                self.arm_server_vad_response_pending_timeout()
+                # Pending VAD owns the shared timer, including the interval
+                # when receive handling has deliberately deferred it.
+                if not self._server_vad_response_pending:
+                    self.arm_server_vad_response_pending_timeout()
             queued.terminal.cancel()
         self._release_lane_if_clear()
 

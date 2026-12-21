@@ -130,6 +130,44 @@ async def test_missing_second_announcement_releases_the_next_request():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_new_voice_defers_the_old_handoff_deadline(monkeypatch):
+    from main_logic.omni_realtime_client import _response_arbiter
+
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    monkeypatch.setattr(_response_arbiter, "_SERVER_VAD_RESPONSE_STARTED_TIMEOUT", 0.5)
+
+    async def pass_deadline(timer):
+        crossed = asyncio.Event()
+        loop.call_at(timer.when() + 0.01, crossed.set)
+        offset = timer.when() - now() + 0.02
+        monkeypatch.setattr(loop, "time", lambda: now() + offset)
+        await crossed.wait()
+
+    async with _voice_racing_second_item("expired") as (arbiter, socket, first):
+        previous = {"response": {"id": "previous"}}
+        arbiter.notify_response_created(previous)
+        arbiter.notify_response_terminal(previous)
+        assert arbiter._handoff_item_pending and not arbiter.server_vad_response_pending
+        old = arbiter._server_vad_pending_handle
+
+        # The receiver is still inside the new utterance's host callback.
+        arbiter.notify_server_vad_response_pending(arm_timeout=False)
+        successor = await arbiter.enqueue(source="proactive")
+        await pass_deadline(old)
+        assert arbiter.server_vad_response_pending and arbiter._handoff_item_pending
+        assert not arbiter._idle.is_set() and not successor.sent.done() and socket.sent == [first]
+
+        resumed = loop.time()
+        arbiter.arm_server_vad_response_pending_timeout()
+        fresh = arbiter._server_vad_pending_handle
+        assert fresh is not None and fresh.when() >= resumed + 0.5
+        await pass_deadline(fresh)
+        await _finish_successor(arbiter, socket, successor)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_cancel_waits_for_the_unannounced_handoff_item():
     async with _voice_racing_second_item("retired") as (arbiter, socket, _):
         voice = {"response": {"id": "voice"}}

@@ -810,6 +810,10 @@ class _ArbiterEventMixin:
         self._idle.clear()
         if arm_timeout:
             self._arm_server_vad_pending_timer()
+        else:
+            # Receive is about to pause. An earlier handoff deadline must
+            # not expire either announcement before reading resumes.
+            self._cancel_server_vad_pending_timer()
 
     def arm_server_vad_response_pending_timeout(self) -> None:
         """Start the missing-created backstop after receive handling resumes."""
