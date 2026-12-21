@@ -609,10 +609,13 @@ class StreamingMixin:
                     unprocessed = pending_messages[next_unprocessed:]
                     if unprocessed:
                         async with self.input_cache_lock:
-                            self.pending_input_data[0:0] = [
-                                item for item in unprocessed
-                                if item.get("input_type") not in _IMAGE_INPUT_TYPES or "data" in item
-                            ]
+                            # Avoid a comprehension in this multi-exit finally:
+                            # Nuitka cannot safely compile its cloned cleanup.
+                            restorable = []
+                            for item in unprocessed:
+                                if item.get("input_type") not in _IMAGE_INPUT_TYPES or "data" in item:
+                                    restorable.append(item)
+                            self.pending_input_data[0:0] = restorable
                     self._pending_input_flush_batch = ()
         finally:
             async with self.input_cache_lock:
