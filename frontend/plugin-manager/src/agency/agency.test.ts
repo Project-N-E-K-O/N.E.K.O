@@ -12,7 +12,6 @@ import { AGENCY_SIZE, AGENCY_WINDOW, openAgency } from '@/utils/openAgency'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProcessGroup from './components/ProcessGroup.vue'
-import OutputBlock from './components/OutputBlock.vue'
 import ProseText from './components/ProseText'
 import StepDetail from './components/StepDetail.vue'
 import TurnBlock from './components/TurnBlock.vue'
@@ -27,7 +26,7 @@ import { SESSION } from './here'
 import { getWhole, openStream } from './journal/client'
 import { openJournal } from './journal/journal'
 import { turnView } from './journal/turns'
-import type { AskEntry, JournalEntry, JournalText, KindAbilities, SessionRow, ToolEntry } from './journal/types'
+import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
 import { AGENCY_WORDS, provideWords, russianForm } from './words'
 
 vi.mock('@/api/console', async (load) => ({
@@ -321,39 +320,17 @@ describe('what came of a step', () => {
     expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['https://e.test/a'])
     expect(host.querySelectorAll('li')).toHaveLength(4)
   })
-  it('is read whole of the session the page is of, and anew once there is more of it', async () => {
+  it('is read whole of the session the page is of, once it is finished: until then it still changes', async () => {
     const full = { commission: 'c-1', seq: 7, field: 'result', size: 900 }
     vi.mocked(getWhole).mockResolvedValue({ text: '全文', next: null, size: 900 })
-    const { host, set } = show(OutputBlock, { text: '开头', full }, [[SESSION as symbol, 's-mine']])
+    const entry = { ...base, files: [], args: '', result: '开头', result_full: full, ended_at: null }
+    const { host, set } = show(StepDetail, { entry }, [[SESSION as symbol, 's-mine']])
+    expect(get(host, 'read-whole')).toBeNull()
+    await set({ entry: { ...entry, ended_at: 9, result: '结尾' } })
     get(host, 'read-whole')!.click()
     await settle()
     expect(getWhole).toHaveBeenCalledWith('s-mine', full, 0)
     expect(host.textContent).toContain('全文')
-    // Of something else: from its beginning again.
-    await set({ text: '另一段', full: { ...full, seq: 8 } })
-    expect(host.textContent).toContain('另一段')
-    expect(get(host, 'read-whole')).not.toBeNull()
-  })
-  it('goes on when it was read whole while it is still being written, and lets go where the two do not meet', async () => {
-    const full = { commission: 'c-1', seq: 7, field: 'result', size: 900 }
-    let give!: (answer: JournalText) => void
-    vi.mocked(getWhole).mockReturnValueOnce(new Promise((done) => { give = done }))
-    const { host, set } = show(OutputBlock, { text: '3\n4\n', full }, [[SESSION as symbol, 's-mine']])
-    const text = () => host.querySelector('pre')!.textContent
-    get(host, 'read-whole')!.click()
-    await set({ text: '3\n4\n5\n' })
-    give({ text: '1\n2\n3\n4\n', next: null, size: 8 })
-    await settle()
-    expect(text()).toBe('1\n2\n3\n4\n5\n')
-    await set({ text: '3\n4\n5\n6\n', full: { ...full, size: 1200 } })
-    expect(text()).toBe('1\n2\n3\n4\n5\n6\n')
-    // Only the last lines are given from now on: as long as they join on.
-    await set({ text: '6\n7\n' })
-    expect(text()).toBe('1\n2\n3\n4\n5\n6\n7\n')
-    expect(get(host, 'read-whole')).toBeNull()
-    await set({ text: '90\n91\n' })
-    expect(text()).toBe('90\n91\n')
-    expect(get(host, 'read-whole')).not.toBeNull()
   })
 })
 

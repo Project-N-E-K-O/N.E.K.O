@@ -66,11 +66,8 @@ export interface SessionRow {
   read_cursor: number
 }
 
-export interface SessionList {
-  sessions: SessionRow[]
-  /** Passed as `before` for the page after this one; null when there is none. */
-  next: number | null
-}
+/** `cursor`: the ledger's last row when it was read. A session that is not in it and is newer than that was not left out. */
+export interface SessionList { sessions: SessionRow[]; next: number | null; cursor: number }
 
 // -- the journal ------------------------------------------------------------------------------
 
@@ -96,6 +93,8 @@ interface EntryBase {
   id: string
   /** The row it begins with. */
   cursor: number
+  /** The latest row that went into it: how new this state of it is. The same as `cursor` until something changes in it. */
+  rev: number
   at: number
   /** The turn it belongs to; null for what happened between turns. */
   turn: string | null
@@ -218,6 +217,8 @@ export interface TurnOutline {
   /** The rows it begins and ends with. */
   first: number
   last: number
+  /** The latest of what its entries are at (`rev`). */
+  rev: number
   at: number
   ended_at: number | null
   end: TurnEnd | null
@@ -233,7 +234,8 @@ export interface TurnOutline {
   files_changed: number
 }
 
-export interface JournalOutline { turns: TurnOutline[] }
+/** `between`: what belongs to no turn (`turn` null), whole. */
+export interface JournalOutline { turns: TurnOutline[]; between: JournalEntry[] }
 export interface JournalPage {
   /** Oldest first. */
   entries: JournalEntry[]
@@ -249,7 +251,7 @@ export interface JournalText {
 
 // -- what is pushed ---------------------------------------------------------------------------
 
-/** The rows that changed, whole; and those that are gone. */
+/** The rows that changed, whole: one that was put away as well (`archived`). And those that are gone for good. */
 export interface SessionsEvent { sessions: SessionRow[]; gone?: string[] }
 export interface EntryEvent { session: string; entry: JournalEntry }
 /**
@@ -262,6 +264,8 @@ export interface DeltaEvent {
   type: 'reply' | 'thinking' | 'tool'
   turn: string | null
   commission: string | null
+  /** How much of the entry's text there is before this piece. */
+  offset: number
   text: string
 }
 export interface AskEvent {

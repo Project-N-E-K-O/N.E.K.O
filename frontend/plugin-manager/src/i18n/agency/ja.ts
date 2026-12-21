@@ -219,7 +219,7 @@ const messages: AgencyMessages = {
     asideAbout: '会話に残らず、作業も止めません',
     stop: '止める',
     send: '送る',
-    sendAgain: 'もう一度送る',
+    takeBack: '入力欄に戻す',
     letGo: '閉じる',
     asking: '答えを考えています',
     asideFailed: '今回は答えられませんでした',

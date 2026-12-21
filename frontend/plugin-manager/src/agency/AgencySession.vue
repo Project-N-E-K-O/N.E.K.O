@@ -3,7 +3,7 @@
        is `off` until there is something to show there, `side` on a wide window, `over` where it lies over the talk. -->
   <div class="session" data-overview="off" data-testid="agency-session">
     <div class="session__talk">
-      <TalkStream v-if="journal && row" :journal="journal" :row="row" />
+      <TalkStream v-if="journal && row" :journal="journal" :row="row" @back="back" />
       <p v-else-if="absent" class="session__gone">{{ absent }}</p>
       <div v-else />
       <div v-if="row" class="session__dock">
@@ -159,6 +159,12 @@ async function grow(from: number) {
   })
 }
 onBeforeUnmount(() => { if (clearing) clearTimeout(clearing) })
+
+async function back(id: number) {
+  store.takeBack(id)
+  await nextTick()
+  composer.value?.focus()
+}
 
 // -- stop, and call back ---------------------------------------------------------------------------
 const stopping = ref(false)

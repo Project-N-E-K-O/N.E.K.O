@@ -10,7 +10,7 @@ import type { ComputedRef, Ref, ShallowRef } from 'vue'
 import { getJournal, getOutline } from './client'
 import { turnView } from './turns'
 import type { Draft, TurnView } from './turns'
-import type { BriefEntry, DeltaEvent, JournalEntry, JournalPage, TurnOutline } from './types'
+import type { BriefEntry, DeltaEvent, JournalEntry, JournalOutline, JournalPage, TurnOutline } from './types'
 
 export interface TurnHold {
   id: string
@@ -38,54 +38,45 @@ export interface Journal {
   session: string
   turns: ComputedRef<TurnHold[]>
   ready: Ref<boolean>
+  /** Why it could not be read, while nothing of it is there. */
   failed: Ref<unknown>
-  load: () => Promise<void>
-  /** Read again what is at the end: after something was missed, or while nothing is pushed. */
-  refresh: () => Promise<void>
+  /** Read the table of contents and what is at the end: at first, after something was missed, while nothing is pushed. Whether that worked. */
+  load: () => Promise<boolean>
   ensure: (turn: string) => Promise<void>
   put: (entry: JournalEntry) => void
   add: (delta: DeltaEvent) => void
-  /** The row the last entry begins with. */
-  last: () => number
+  /** The latest row that anything here has in it. */
+  last: ComputedRef<number>
   /** What the user said, of what was read so far. */
   said: () => BriefEntry[]
-  /** Where the page at the end begins: what is older has been on record for long. */
+  /** From where on everything is here: what is older has been on record for long. */
   since: () => number
-  /** Up to which row of the session it is known to hold what the list of sessions says of it. */
-  reached: Ref<number>
-  /** It was pushed, on the same connection, that the session came to here. */
-  reach: (cursor: number) => void
-  /** Something was missed: what is pushed from now on does not go on from what was read. `refresh` mends it. */
-  miss: () => void
   close: () => void
 }
 
-/** What goes on around a journal. */
-export interface Around {
-  /** Something was read, or the user's own words came in. */
-  heard: () => void
-  /** The session's last row as the list has it. */
-  listed: () => number
+const newest = (entries: readonly JournalEntry[]) => entries.reduce((most, entry) => Math.max(most, entry.rev), 0)
+/** How much there is of the text that comes in pieces: of a preview, of what it is a preview of. */
+function lengthOf(entry: JournalEntry): number {
+  if (entry.type === 'tool') return entry.result_full?.size ?? entry.result.length
+  if (entry.type === 'thinking') return entry.full?.size ?? entry.text.length
+  return entry.type === 'reply' ? entry.text.length : 0
 }
 
-export function openJournal(session: string, around: Partial<Around> = {}): Journal {
-  const heard = around.heard ?? (() => {})
-  const listed = around.listed ?? (() => 0)
+/**
+ * Answers and what is pushed come in any order. Nothing here keeps count of which was first: every entry and
+ * every line of the table of contents says how new it is (`rev`), every piece of a text where it belongs
+ * (`offset`), and there is one way in for each (`place`, `putOutline`, `flush`).
+ *
+ * `heard`: something was read, or the user's own words came in.
+ */
+export function openJournal(session: string, heard: () => void = () => {}): Journal {
   const holds = shallowReactive(new Map<string, Held>())
   const ready = ref(false)
   const failed = shallowRef<unknown>(null)
   const loading = new Set<string>()
   let waiting: DeltaEvent[] = []
   let closed = false
-  let tail = 0
-  const reached = ref(0)
-  // Whatever is pushed and whatever is asked for has its number: what is older never takes the place of what is
-  // newer, in whatever order the answers come.
-  let beat = 0
-  const stamps = new Map<string, number>()
-  let endAt = 0
-  let told = 0
-  /** What was read of the session, in order; what lies between two stretches was not. The last one goes on with what is pushed. */
+  /** What was read of the session, in order; what lies between two stretches was not. What is pushed is not counted in: it is read again at worst. */
   const read = shallowRef<Stretch[]>([])
   function cover(from: number, to: number) {
     if (from > to) return
@@ -93,8 +84,6 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
     const apart = read.value.filter((each) => !joined.includes(each))
     read.value = [...apart, { from: Math.min(from, ...joined.map((each) => each.from)), to: Math.max(to, ...joined.map((each) => each.to)) }].sort((a, b) => a.from - b.from)
   }
-  /** Since when something may have been missed: what is pushed does not go on from what was read, until the end was asked for again. */
-  let holeAt = 0
 
   function hold(id: string): Held {
     const had = holds.get(id)
@@ -108,10 +97,8 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
       const told = outline.value
       // One that is not in the table of contents began while the page looks on: nothing of it is missing.
       if (!told || checked.value === told) return true
-      const need = needs.value.get(id)
-      if (need && !read.value.some((each) => each.from <= need.from && each.to >= need.to)) return false
-      // It ended since it was read. Its first entry says so, and that may lie before the page that was read again.
-      return told.end === null || entries.value.some((entry) => entry.type === 'turn' && entry.end !== null)
+      // Everything between its ends was read, and as new as its line is: it goes on at its end, and changes in its midst.
+      return read.value.some((each) => each.from <= told.first && each.to >= told.last) && newest(entries.value) >= told.rev
     })
     const made: Held = {
       id, outline, entries, drafts, loaded, checked, drawn, failed: ref(false),
@@ -122,86 +109,59 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
     return made
   }
   const turns = computed(() => [...holds.values()].sort((a, b) => a.first() - b.first()))
-  /**
-   * What has to be read for a turn to be whole: from its beginning to where the next one begins, so that
-   * what stands between the two (`turn` null, in no table of contents) comes with it; before the first
-   * one, from the very beginning.
-   */
-  const needs = computed(() => {
-    const list = turns.value.filter((each) => !isBetween(each.id))
-    return new Map(list.map((each, at) => [each.id, { from: at ? each.first() : 0, to: list[at + 1] ? list[at + 1]!.first() - 1 : each.outline.value?.last ?? 0 }]))
-  })
   const homeOf = (entry: JournalEntry) => (entry.type === 'turn' ? entry.id : entry.turn ?? `${BETWEEN}${entry.id}`)
 
-  /** What was pushed. */
-  function put(entry: JournalEntry) {
-    stamps.set(entry.id, ++beat)
-    place(entry)
-    // Nothing was missed since the last one: what was read goes on to here.
-    const end = read.value[read.value.length - 1]
-    if (endAt && !holeAt && end && entry.cursor > end.to) read.value = [...read.value.slice(0, -1), { from: end.from, to: entry.cursor }]
-    if (entry.type === 'brief' && entry.from === 'user') heard()
-  }
-  function place(entry: JournalEntry): Held {
+  /** The one way in for an entry, pushed or read: it never takes the place of a newer state of itself. */
+  function place(entry: JournalEntry) {
+    // What came in pieces before it is put where it belongs first.
+    if (waiting.length) flush()
     const mine = hold(homeOf(entry))
     const list = mine.entries.value
     const at = list.findIndex((each) => each.id === entry.id)
-    if (at >= 0) mine.entries.value = list.map((each, index) => (index === at ? entry : each))
-    else {
+    if (at >= 0) {
+      if (list[at]!.rev >= entry.rev) return
+      mine.entries.value = list.map((each, index) => (index === at ? entry : each))
+    } else {
       let index = list.length
       while (index > 0 && list[index - 1]!.cursor > entry.cursor) index -= 1
       mine.entries.value = [...list.slice(0, index), entry, ...list.slice(index)]
     }
-    // The entry has everything that was pushed before it: what was gathered of it goes, on the screen and off it.
-    if (mine.drafts.value.some((draft) => draft.id === entry.id)) mine.drafts.value = mine.drafts.value.filter((draft) => draft.id !== entry.id)
-    if (waiting.length) waiting = waiting.filter((delta) => delta.entry !== entry.id)
-    // A turn that is over has nothing left that is being written.
-    if (entry.type === 'turn' && entry.ended_at !== null) mine.drafts.value = []
-    return mine
-  }
-  /** What came in pieces and is not in the page yet: the page was made before it was written. */
-  function restOf(entry: JournalEntry, had: JournalEntry | undefined): Draft | null {
-    if (entry.type !== 'reply' && entry.type !== 'thinking' && entry.type !== 'tool') return null
-    const draft = holds.get(homeOf(entry))?.drafts.value.find((each) => each.id === entry.id)
-    const more = waiting.filter((delta) => delta.entry === entry.id)
-    if (!draft && !more.length) return null
-    const textOf = (each: JournalEntry | undefined) => (each?.type === 'tool' ? each.result : each?.type === 'reply' || each?.type === 'thinking' ? each.text : '')
-    const all = [textOf(had), draft?.text ?? '', ...more.map((delta) => delta.text)].join('')
-    const said = textOf(entry)
-    // Of what a command prints, the page may have the last part only.
-    const at = !said || all.startsWith(said) ? 0 : entry.type === 'tool' ? all.lastIndexOf(said) : -1
-    const text = at < 0 ? '' : all.slice(at + said.length)
-    return text ? { id: entry.id, type: entry.type, text, at: draft?.at ?? Date.now() / 1000 } : null
-  }
-  /** `began`: its number. `before`: the page was read from there back; without, it is the one at the end. */
-  function putPage(page: JournalPage, began: number, before?: number) {
-    for (const entry of page.entries) {
-      if ((stamps.get(entry.id) ?? 0) > began) continue
-      stamps.set(entry.id, began)
-      // What is there already stays, with what is being written after it.
-      const had = holds.get(homeOf(entry))?.entries.value.find((each) => each.id === entry.id)
-      if (had && JSON.stringify(had) === JSON.stringify(entry)) continue
-      const rest = restOf(entry, had)
-      const mine = place(entry)
-      if (rest) mine.drafts.value = [...mine.drafts.value, rest]
+    // Of what came in pieces, only what the entry does not have yet stays. A turn that is over has nothing left that is being written.
+    if (mine.drafts.value.length) {
+      mine.drafts.value = entry.type === 'turn' && entry.ended_at !== null ? [] : mine.drafts.value.flatMap((draft) => {
+        if (draft.id !== entry.id) return [draft]
+        const text = draft.text.slice(Math.max(0, lengthOf(entry) - draft.from))
+        return text ? [{ ...draft, text, from: Math.max(draft.from, lengthOf(entry)) }] : []
+      })
     }
-    const from = page.before === null ? 0 : page.entries[0]?.cursor ?? Number.MAX_SAFE_INTEGER
-    if (before === undefined) tail = from
-    cover(from, before === undefined ? page.entries[page.entries.length - 1]?.cursor ?? 0 : before - 1)
+  }
+  function put(entry: JournalEntry) {
+    place(entry)
+    if (entry.type === 'brief' && entry.from === 'user') heard()
+  }
+  /** `before`: the page was read from there back; without, it is the one at the end. */
+  function putPage(page: JournalPage, before?: number) {
+    for (const entry of page.entries) place(entry)
+    cover(page.before === null ? 0 : page.entries[0]?.cursor ?? Number.MAX_SAFE_INTEGER, before === undefined ? page.entries[page.entries.length - 1]?.cursor ?? 0 : before - 1)
     for (const each of holds.values()) if (each.loaded.value) each.drawn.value = true
     heard()
   }
-  /** Ask for something, and take it in unless the conversation was left meanwhile. */
-  async function reading<T>(asked: Promise<T>, take: (answer: T, began: number) => void) {
-    const began = ++beat
-    const answer = await asked
-    if (!closed) take(answer, began)
+  function putOutline(answer: JournalOutline) {
+    for (const each of answer.turns) {
+      const mine = hold(each.turn)
+      if (mine.outline.value && mine.outline.value.rev >= each.rev) continue
+      mine.outline.value = each
+      mine.failed.value = false
+    }
+    for (const entry of answer.between) place(entry)
   }
 
   // Words come faster than the screen is drawn: they are gathered until it is.
   let timer: ReturnType<typeof setTimeout> | null = null
   const DRAW_MS = 40
+  /** The one way in for a piece of a text: put behind what is there already, without what is there already. */
   function flush() {
+    if (timer) clearTimeout(timer)
     timer = null
     const now = waiting
     waiting = []
@@ -215,7 +175,12 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
       const drafts = new Map(mine.drafts.value.map((draft) => [draft.id, draft]))
       for (const delta of list) {
         const had = drafts.get(delta.entry)
-        drafts.set(delta.entry, { id: delta.entry, type: delta.type, text: (had?.text ?? '') + delta.text, at: had?.at ?? Date.now() / 1000 })
+        const entry = mine.entries.value.find((each) => each.id === delta.entry)
+        const end = had ? had.from + had.text.length : entry ? lengthOf(entry) : delta.offset
+        const piece = delta.text.slice(Math.max(0, end - delta.offset))
+        if (!piece) continue
+        const text = (had?.text ?? '') + piece
+        drafts.set(delta.entry, { id: delta.entry, type: delta.type, text, from: delta.offset + delta.text.length - text.length, at: had?.at ?? Date.now() / 1000 })
       }
       mine.drafts.value = [...drafts.values()]
     }
@@ -225,69 +190,35 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
     timer ??= setTimeout(flush, DRAW_MS)
   }
 
-  function putOutline(list: readonly TurnOutline[]) {
-    for (const each of list) {
-      const mine = hold(each.turn)
-      if (JSON.stringify(mine.outline.value) === JSON.stringify(each)) continue
-      mine.outline.value = each
-      mine.failed.value = false
-    }
-  }
-  /** The table of contents and the page at the end. What changed before that page is read when it comes near the screen. */
-  function readEnd() {
-    const upTo = listed()
-    return reading(Promise.all([getOutline(session), getJournal(session)]), ([outline, page], began) => {
-      // One that was asked for later is there already.
-      if (began < endAt) return
-      endAt = began
-      if (began > holeAt) holeAt = 0
-      putOutline(outline.turns)
-      putPage(page, began)
-      // What the list came to know meanwhile may not be in this page: only what it said before counts, and what was pushed.
-      reached.value = Math.max(reached.value, upTo)
-      reach(0)
-    })
-  }
-  function reach(cursor: number) {
-    told = Math.max(told, cursor)
-    // Nothing was read yet, or something may be missing: it counts once the end was read.
-    if (endAt && !holeAt) reached.value = Math.max(reached.value, told)
-  }
-  const miss = () => { holeAt = ++beat }
-  async function load() {
-    failed.value = null
+  async function load(): Promise<boolean> {
     try {
-      await readEnd()
-      if (!closed) ready.value = true
+      const [outline, page] = await Promise.all([getOutline(session), getJournal(session)])
+      if (closed) return true
+      putOutline(outline)
+      // What changed before this page is read when it comes near the screen.
+      putPage(page)
+      ready.value = true
+      failed.value = null
+      return true
     } catch (failure) {
-      if (!closed) failed.value = failure
+      if (!closed && !ready.value) failed.value = failure
+      return false
     }
-  }
-  async function refresh() {
-    if (!ready.value) return load()
-    miss()
-    await readEnd()
   }
   async function ensure(turn: string) {
     const mine = holds.get(turn)
     const outline = mine?.outline.value
-    const need = needs.value.get(turn)
-    if (!mine || !outline || !need || mine.loaded.value || loading.has(turn)) return
+    if (!mine || !outline || mine.loaded.value || loading.has(turn)) return
     loading.add(turn)
     mine.failed.value = false
     try {
-      // To its beginning, however long it is; from where it was read to already, if something is missing before that.
-      const part = read.value.find((each) => each.from <= need.to && each.to >= need.to)
-      let before: number | null = part && part.from > need.from ? part.from : need.to + 1
-      while (before !== null && before > need.from && !mine.loaded.value) {
-        const asked: number = before
-        let next: number | null = null
-        await reading(getJournal(session, asked), (page, began) => {
-          putPage(page, began, asked)
-          next = page.before
-        })
+      // To its beginning, however long it is.
+      let before: number | null = outline.last + 1
+      while (before !== null && before > outline.first && !mine.loaded.value) {
+        const page: JournalPage = await getJournal(session, before)
         if (closed) return
-        before = next !== null && next < asked ? next : null
+        putPage(page, before)
+        before = page.before !== null && page.before < before ? page.before : null
       }
       if (!mine.loaded.value) mine.checked.value = outline
       mine.drawn.value = true
@@ -299,14 +230,11 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
     // More of it became known on the way.
     if (!closed && !mine.failed.value && !mine.loaded.value) await ensure(turn)
   }
-  const last = () => {
-    let most = 0
-    for (const each of holds.values()) most = Math.max(most, each.entries.value[each.entries.value.length - 1]?.cursor ?? 0, each.outline.value?.last ?? 0)
-    return most
-  }
-  const said = () => [...holds.values()].flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user')).sort((a, b) => a.cursor - b.cursor)
   return {
-    session, turns, ready, failed, load, refresh, ensure, put, add, last, said, since: () => tail, reached, reach, miss,
+    session, turns, ready, failed, load, ensure, put, add,
+    last: computed(() => [...holds.values()].reduce((most, each) => Math.max(most, each.outline.value?.rev ?? 0, newest(each.entries.value)), 0)),
+    said: () => turns.value.flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user')),
+    since: () => read.value[read.value.length - 1]?.from ?? 0,
     close: () => {
       closed = true
       if (timer) clearTimeout(timer)

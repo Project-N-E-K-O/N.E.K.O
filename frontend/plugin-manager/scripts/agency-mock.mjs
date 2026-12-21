@@ -40,7 +40,7 @@ const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.s
 const REFUSED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
 
 export function createMock({ scene = 'working', pace = 260 } = {}) {
-  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], timers: new Set(), waiting: new Map() }
+  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map() }
   const nowSeconds = () => Date.now() / 1000
 
   function set(name) {
@@ -48,6 +48,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     state.timers.clear()
     state.waiting.clear()
     state.log = []
+    state.written.clear()
     state.scene = name
     const by = nowSeconds() - FIXTURES_NOW
     state.sessions = moved(read('sessions').sessions, by)
@@ -73,7 +74,13 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     }
     if (name === 'empty') state.sessions = []
     if (name === 'long') state.journals.set('s-xiaodi', longJournal(nowSeconds()))
-    state.cursor = 1000 + Math.max(0, ...[...state.journals.values()].flat().map((entry) => entry.cursor))
+    // A session is as far as the latest of its entries; what is new in it was not read.
+    for (const row of state.sessions) {
+      if (!state.journals.has(row.id)) continue
+      row.cursor = revOf(row.id)
+      row.read_cursor = row.unread || row.last_failed ? Math.min(row.read_cursor, row.cursor - 1) : row.cursor
+    }
+    state.cursor = 1000 + Math.max(0, ...[...state.journals.keys()].map(revOf))
     push('gap', {})
   }
 
@@ -82,6 +89,15 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
   function push(event, data) {
     const kept = !['delta', 'gap'].includes(event)
     const row = { id: kept ? ++state.cursor : null, event, data: clone(data) }
+    // Each entry says how new it is, each piece of a text where it belongs.
+    if (event === 'item') {
+      row.data.entry.rev ??= row.id
+      state.written.set(row.data.entry.id, (row.data.entry.type === 'tool' ? row.data.entry.result : row.data.entry.text ?? '').length)
+    }
+    if (event === 'delta') {
+      row.data.offset ??= state.written.get(data.entry) ?? 0
+      state.written.set(data.entry, row.data.offset + data.text.length)
+    }
     if (kept) state.log.push(row)
     for (const listener of state.listeners) send(listener, row)
   }
@@ -90,20 +106,23 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     listener.response.write(`${id === null ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
   }
   const rowOf = (id) => state.sessions.find((row) => row.id === id)
+  const revOf = (id) => Math.max(0, ...(state.journals.get(id) ?? []).map((each) => each.rev))
   function change(id, changes) {
     const row = rowOf(id)
     if (!row) return
-    Object.assign(row, changes, { last_active_at: nowSeconds() })
+    Object.assign(row, changes, { last_active_at: nowSeconds(), cursor: Math.max(row.cursor, revOf(id)) })
     push('sessions', { sessions: [row] })
   }
   function put(session, entry) {
     const list = state.journals.get(session) ?? []
     state.journals.set(session, list)
     const at = list.findIndex((each) => each.id === entry.id)
-    if (at >= 0) list[at] = entry
-    else list.push(entry)
-    push('item', { session, entry })
-    return entry
+    // Changed, it is as new as the row that changed it.
+    const now = { ...entry, rev: at >= 0 ? ++state.cursor : entry.cursor }
+    if (at >= 0) list[at] = now
+    else list.push(now)
+    push('item', { session, entry: now })
+    return now
   }
   const entry = (type, turn, commission, more) => ({ type, id: `${commission}:${++state.cursor}`, cursor: state.cursor, at: nowSeconds(), turn, commission, ...more })
 
@@ -113,17 +132,15 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     const turnId = `${commission}/1`
     const turn = put(session, { type: 'turn', id: turnId, cursor: ++state.cursor, at: nowSeconds(), turn: turnId, commission, ended_at: null, end: null, usage: { requests: 0, tokens: 0 } })
     put(session, entry('brief', turnId, commission, { from: 'user', human: true, text }))
-    change(session, { state: 'working', unread: false, last_failed: false, doing: '在想怎么办', commission: { id: commission, title: text.slice(0, 40), status: 'working', started_at: nowSeconds(), stuck_on_runtime: null }, cursor: state.cursor })
+    change(session, { state: 'working', unread: false, last_failed: false, doing: '在想怎么办', commission: { id: commission, title: text.slice(0, 40), status: 'working', started_at: nowSeconds(), stuck_on_runtime: null } })
     const thought = entry('thinking', turnId, commission, { text: '', full: null, ended_at: null })
     const looked = entry('tool', turnId, commission, { call_id: 'a', tool: 'read', tool_kind: 'read', state: 'running', ended_at: null, subject: 'notes/todo.md', args: '{"path": "notes/todo.md"}', args_full: null, result: '', result_full: null })
     const ran = entry('tool', turnId, commission, { call_id: 'b', tool: 'bash', tool_kind: 'shell', state: 'running', ended_at: null, subject: 'python tidy.py', args: 'python tidy.py', args_full: null, result: '', result_full: null })
     const said = entry('reply', turnId, commission, { text: '' })
     const words = ['办好了：', '清单按重量排过一遍，', '最重的三箱在最前面。', '\n\n- 书，9 箱\n- 锅和碗，4 箱\n- 米和面，1 箱']
     const over = (end) => {
-      // How it ended is a row of its own.
-      state.cursor += 1
       put(session, { ...turn, ended_at: nowSeconds(), end })
-      change(session, { state: 'idle', unread: end === 'done', ask: null, doing: end === 'done' ? '办好了：清单按重量排过一遍' : '', commission: { ...rowOf(session).commission, status: end === 'done' ? 'done' : 'cancelled' }, cursor: state.cursor })
+      change(session, { state: 'idle', unread: end === 'done', ask: null, doing: end === 'done' ? '办好了：清单按重量排过一遍' : '', commission: { ...rowOf(session).commission, status: end === 'done' ? 'done' : 'cancelled' } })
       state.waiting.delete(commission)
     }
     const steps = [
@@ -181,13 +198,13 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         kinds[kind] = (kinds[kind] ?? 0) + 1
       }
       turns.push({
-        turn: head.id, commission: head.commission, first: head.cursor, last: Math.max(...mine.map((each) => each.cursor)), at: head.at, ended_at: head.ended_at, end: head.end,
+        turn: head.id, commission: head.commission, first: head.cursor, last: Math.max(...mine.map((each) => each.cursor)), rev: Math.max(...mine.map((each) => each.rev)), at: head.at, ended_at: head.ended_at, end: head.end,
         from: brief?.from ?? 'host', human: brief?.human ?? false, brief: (brief?.text ?? '').slice(0, 200), steps: steps.length, kinds,
         failed: steps.filter((each) => each.state === 'failed').length, has_reply: mine.some((each) => each.type === 'reply'),
         files_changed: new Set(mine.flatMap((each) => (each.files ?? []).map((file) => file.path))).size,
       })
     }
-    return { turns }
+    return { turns, between: entries.filter((each) => each.turn === null) }
   }
   async function bodyOf(request) {
     let text = ''
@@ -227,7 +244,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       return undefined
     }
     if (path === '/console/runtimes') return json(read('runtimes'))
-    if (path === '/console/sessions') return json({ success: true, sessions: url.searchParams.get('archived') === 'true' ? state.archived : state.sessions, next: null })
+    if (path === '/console/sessions') return json({ success: true, sessions: url.searchParams.get('archived') === 'true' ? state.archived : state.sessions, next: null, cursor: state.cursor })
     const session = /^\/console\/sessions\/([^/]+)\/(.+)$/.exec(path)
     if (session) {
       const [, id, what] = session
@@ -356,13 +373,15 @@ function longJournal(now) {
     const commission = `c-l${at}`
     const turn = `${commission}/1`
     const when = now - (200 - at) * 600
-    const base = (type, more) => ({ type, id: `${commission}:${++cursor}`, cursor, at: when, turn, commission, ...more })
-    entries.push({ ...base('turn', { ended_at: when + 60, end: 'done', usage: { requests: 2, tokens: 9000 } }), id: turn })
+    const base = (type, more) => ({ type, id: `${commission}:${++cursor}`, cursor, rev: cursor, at: when, turn, commission, ...more })
+    const head = { ...base('turn', { ended_at: when + 60, end: 'done', usage: { requests: 2, tokens: 9000 } }), id: turn }
+    entries.push(head)
     entries.push(base('brief', { from: 'user', human: true, text: `第 ${at + 1} 件事` }))
     for (let step = 0; step < 3; step += 1) {
       entries.push(base('tool', { call_id: `${at}-${step}`, tool: 'read', tool_kind: 'read', state: 'ok', ended_at: when + 5, subject: `docs/${at}-${step}.md`, args: '{}', args_full: null, result: '内容', result_full: null, count: 12 }))
     }
     entries.push(base('reply', { text: `第 ${at + 1} 件办好了。${'这一段有长有短，好让每一轮的高度都不一样。'.repeat(at % 5)}` }))
+    head.rev = ++cursor
     // Between two turns, and in none of them.
     if (at % 7 === 3) entries.push({ ...base('compacted', { tokens_before: 90000, summary: `前 ${at} 件的摘要` }), turn: null, commission: null })
   }

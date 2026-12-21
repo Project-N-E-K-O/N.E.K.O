@@ -3,10 +3,11 @@
     "event": "delta",
     "data": {
       "session": "s-xiaodi",
-      "entry": "c-2:116",
+      "entry": "c-2:117",
       "type": "tool",
-      "turn": "c-2/111",
+      "turn": "c-2/112",
       "commission": "c-2",
+      "offset": 0,
       "text": "厨房 8 箱\n"
     }
   },
@@ -14,10 +15,11 @@
     "event": "delta",
     "data": {
       "session": "s-xiaodi",
-      "entry": "c-2:116",
+      "entry": "c-2:117",
       "type": "tool",
-      "turn": "c-2/111",
+      "turn": "c-2/112",
       "commission": "c-2",
+      "offset": 7,
       "text": "对得上\n"
     }
   },
@@ -27,12 +29,13 @@
       "session": "s-xiaodi",
       "entry": {
         "type": "tool",
-        "id": "c-2:116",
-        "cursor": 116,
+        "id": "c-2:117",
+        "cursor": 117,
+        "rev": 259,
         "at": 1766299982,
-        "turn": "c-2/111",
+        "turn": "c-2/112",
         "commission": "c-2",
-        "call_id": "call-116",
+        "call_id": "call-117",
         "tool": "bash",
         "tool_kind": "shell",
         "state": "ok",
@@ -52,8 +55,9 @@
       "session": "s-xiaodi",
       "entry": "c-2:260",
       "type": "reply",
-      "turn": "c-2/111",
+      "turn": "c-2/112",
       "commission": "c-2",
+      "offset": 0,
       "text": "厨房的 8 箱已经加进总表，"
     }
   },
@@ -63,8 +67,9 @@
       "session": "s-xiaodi",
       "entry": "c-2:260",
       "type": "reply",
-      "turn": "c-2/111",
+      "turn": "c-2/112",
       "commission": "c-2",
+      "offset": 14,
       "text": "也导出了 `搬家清单.xlsx`。"
     }
   },
@@ -76,8 +81,9 @@
         "type": "reply",
         "id": "c-2:260",
         "cursor": 260,
+        "rev": 260,
         "at": 1766300000,
-        "turn": "c-2/111",
+        "turn": "c-2/112",
         "commission": "c-2",
         "text": "厨房的 8 箱已经加进总表，也导出了 `搬家清单.xlsx`。"
       }
@@ -124,10 +130,11 @@
       "session": "s-xiaodi",
       "entry": {
         "type": "turn",
-        "id": "c-2/111",
-        "cursor": 111,
+        "id": "c-2/112",
+        "cursor": 112,
+        "rev": 262,
         "at": 1766299628,
-        "turn": "c-2/111",
+        "turn": "c-2/112",
         "commission": "c-2",
         "ended_at": 1766300000,
         "end": "done",
@@ -175,7 +182,7 @@
           "workdir": "D:\\搬家",
           "model": "familiar-model",
           "cursor": 262,
-          "read_cursor": 240
+          "read_cursor": 117
         }
       ]
     }

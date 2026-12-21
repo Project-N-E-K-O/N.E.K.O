@@ -219,7 +219,7 @@ const messages: AgencyMessages = {
     asideAbout: '대화에 남지 않고 방해도 안 돼요',
     stop: '멈추기',
     send: '보내기',
-    sendAgain: '다시 보내기',
+    takeBack: '입력창으로 되돌리기',
     letGo: '닫기',
     asking: '대답을 생각하는 중',
     asideFailed: '이번에는 대답하지 못했어요',

@@ -227,7 +227,7 @@ const messages = {
     asideAbout: 'Neither kept nor in its way',
     stop: 'Stop it',
     send: 'Send',
-    sendAgain: 'Send again',
+    takeBack: 'Back to the input',
     letGo: 'Dismiss',
     asking: 'It is thinking about it',
     asideFailed: 'It could not answer this time',

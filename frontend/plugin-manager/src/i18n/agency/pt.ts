@@ -221,7 +221,7 @@ const messages: AgencyMessages = {
     asideAbout: 'Não fica na conversa nem atrapalha',
     stop: 'Parar',
     send: 'Enviar',
-    sendAgain: 'Enviar de novo',
+    takeBack: 'Voltar para a caixa',
     letGo: 'Tirar',
     asking: 'Pensando na resposta',
     asideFailed: 'Desta vez não conseguiu responder',

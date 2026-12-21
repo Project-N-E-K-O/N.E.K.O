@@ -191,6 +191,9 @@ test('what is new is not taken for read while the conversation could not be brou
   await page.route('**/sessions/s-xiaodi/journal*', (route) => route.abort())
   for (const each of mock.state.listeners) each.response.destroy()
   const reads = () => mock.state.calls.filter((call) => call.path.endsWith('/s-xiaodi/read')).map((call) => call.body.cursor)
+  // Something came of it that the journal cannot be asked for: only the list tells.
+  const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
+  mock.state.journals.get('s-xiaodi')!.push({ type: 'reply', id: 'new', cursor: 5000, rev: 5000, at: last.at, turn: last.id, commission: last.commission, text: '新写的' })
   Object.assign(session, { unread: true, cursor: 5000, name: '改了名的' })
   await expect(page.locator('[data-session="s-xiaodi"]')).toContainText('改了名的', { timeout: 12_000 })
   await page.waitForTimeout(1_500)
@@ -208,9 +211,6 @@ test('a conversation that was put away opens at its address, and one that is now
 
 test('a connection that breaks for a moment misses nothing and shows nothing twice', async ({ page }) => {
   await open(page)
-  // What a window reads once more when it opens is over.
-  await page.waitForLoadState('load')
-  await page.waitForTimeout(400)
   const asked: string[] = []
   page.on('request', (request) => { if (request.url().includes('/console/sessions')) asked.push(request.url()) })
   const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
@@ -293,8 +293,8 @@ test('a reply that is still on its way is not taken for read', async ({ page }) 
   // One turn longer than a page, its beginning not to be had yet.
   const list = mock.state.journals.get('s-xiaodi')!
   const last = list.filter((entry) => entry.type === 'turn').pop()!
-  const turn = { ...last, id: 'c-long/1', turn: 'c-long/1', commission: 'c-long', cursor: 4000 }
-  list.push(turn, ...Array.from({ length: 120 }, (_, at) => ({ type: 'reply', id: `c-long:${at}`, cursor: 4001 + at, at: last.at, turn: turn.id, commission: 'c-long', text: `第 ${at} 段` })))
+  const turn = { ...last, id: 'c-long/1', turn: 'c-long/1', commission: 'c-long', cursor: 4000, rev: 4121 }
+  list.push(turn, ...Array.from({ length: 120 }, (_, at) => ({ type: 'reply', id: `c-long:${at}`, cursor: 4001 + at, rev: 4001 + at, at: last.at, turn: turn.id, commission: 'c-long', text: `第 ${at} 段` })))
   Object.assign(mock.state.sessions.find((each) => each.id === 's-xiaodi')!, { unread: true, cursor: 4121 })
   await page.route('**/journal?*before=*', (route) => route.abort())
   await open(page)

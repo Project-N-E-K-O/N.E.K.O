@@ -43,6 +43,8 @@ export interface Draft {
   id: string
   type: 'reply' | 'thinking' | 'tool'
   text: string
+  /** How much of the entry's text there is before it. */
+  from: number
   at: number
 }
 
@@ -138,7 +140,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
       pieces.push({ kind: 'reply', id: draft.id, text: draft.text, draft: true })
       said ||= Boolean(draft.text.trim())
     } else if (draft.type === 'thinking') {
-      step({ type: 'thinking', id: draft.id, cursor: Number.MAX_SAFE_INTEGER, at: draft.at, turn: id, commission: null, text: draft.text, full: null, ended_at: null })
+      step({ type: 'thinking', id: draft.id, cursor: Number.MAX_SAFE_INTEGER, rev: 0, at: draft.at, turn: id, commission: null, text: draft.text, full: null, ended_at: null })
     }
   }
   // One that said nothing itself but reported: the report is what it said.
@@ -177,7 +179,7 @@ function withDraft(entry: StepEntry, written: Map<string, Draft>): StepEntry {
 
 function briefFrom(outline: TurnOutline): BriefEntry {
   return {
-    type: 'brief', id: `outline:${outline.turn}`, cursor: outline.first, at: outline.at, turn: outline.turn,
+    type: 'brief', id: `outline:${outline.turn}`, cursor: outline.first, rev: outline.first, at: outline.at, turn: outline.turn,
     commission: outline.commission, from: outline.from as BriefFrom, human: outline.human, text: outline.brief,
   }
 }

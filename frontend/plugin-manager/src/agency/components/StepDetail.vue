@@ -1,5 +1,5 @@
 <template>
-  <OutputBlock v-if="entry.type === 'thinking'" :text="entry.text" :full="entry.full" plain />
+  <OutputBlock v-if="entry.type === 'thinking'" :text="entry.text" :full="entry.ended_at === null ? null : entry.full" plain />
   <ul v-else-if="entry.type === 'plan'" class="plan">
     <li v-for="(step, index) in entry.steps" :key="index" :class="`is-${step.status}`"><i class="nk-pawmark" :class="{ 'is-on': step.status === 'completed' }" /><span>{{ step.text }}</span></li>
   </ul>
@@ -17,7 +17,7 @@
     </ul>
     <template v-else>
       <OutputBlock v-if="showsArgs" :text="entry.args" :full="entry.args_full" :lang="argsLang" wrap />
-      <OutputBlock v-if="entry.result.trim()" :text="entry.result" :full="entry.result_full" :lang="resultLang" :wrap="entry.tool_kind !== 'read'" />
+      <OutputBlock v-if="entry.result.trim()" :text="entry.result" :full="entry.ended_at === null ? null : entry.result_full" :lang="resultLang" :wrap="entry.tool_kind !== 'read'" />
     </template>
   </div>
 </template>

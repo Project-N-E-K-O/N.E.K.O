@@ -17,7 +17,7 @@
           <BriefBubble v-for="item in waiting" :key="item.id" :from="t('turn.you')" time="" :text="item.text" :state="item.state === 'failed' ? 'failed' : null" fresh>
             <span v-if="item.state === 'failed'" class="stream__lost">
               {{ describe(item.failure) }}
-              <button type="button" class="textlink" @click="store.sayAgain(item.id)">{{ t('composer.sendAgain') }}</button>
+              <button type="button" class="textlink" @click="emit('back', item.id)">{{ t('composer.takeBack') }}</button>
               <button type="button" class="textlink" @click="store.forget(item.id)">{{ t('composer.letGo') }}</button>
             </span>
           </BriefBubble>
@@ -60,6 +60,8 @@ import { useWords } from '../words'
  * is written; scrolled up it stays where it is, and what is read in above does not move it.
  */
 const props = defineProps<{ journal: Journal; row: SessionRow }>()
+/** What could not be sent is wanted back in the input. */
+const emit = defineEmits<{ back: [id: number] }>()
 const { t } = useWords()
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
@@ -121,28 +123,6 @@ watch(unread, (now) => {
   }
 })
 
-/**
- * What stands between two turns is in no table of contents: it comes with the entries, above what is
- * on the screen. Its place is made without moving anything: what was at the top stays there.
- */
-let anchor: { key: string; index: number; start: number } | null = null
-function hold() {
-  const el = scroller.value
-  if (!el || follow.value) { anchor = null; return }
-  const at = anchor ? turns.value.findIndex((turn) => turn.id === anchor!.key) : -1
-  if (anchor && at >= 0 && at !== anchor.index) {
-    const moved = (virtual.value.measurementsCache[at]?.start ?? anchor.start) - anchor.start
-    if (moved) {
-      el.scrollTop += moved
-      lastTop = el.scrollTop
-    }
-  }
-  const top = el.scrollTop
-  const first = items.value.find((item) => item.end > top)
-  anchor = first ? { key: String(first.key), index: first.index, start: first.start } : null
-}
-watch([items, turns], hold, { flush: 'post' })
-
 // -- going along with the end ---------------------------------------------------------------------
 const follow = ref(true)
 /** Scrolled up from the end: the way back stands over the last lines, which fade out under it. */
@@ -151,14 +131,6 @@ const drawn = ref(false)
 const END = 32
 let lastTop = 0
 let lastHeight = 0
-/** When the user last did something that scrolls: a wheel, a finger, a key, something dragged. */
-let handAt = -Infinity
-const HAND_MS = 400
-const KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Tab', ' '])
-function hand(event: Event) {
-  if (event.type === 'pointermove' ? (event as PointerEvent).buttons : event.type !== 'keydown' || KEYS.has((event as KeyboardEvent).key)) handAt = performance.now()
-}
-const HANDS = ['wheel', 'touchmove', 'keydown', 'pointermove'] as const
 function atEnd() {
   const el = scroller.value
   // Taken down, it shows nothing: neither its end.
@@ -168,7 +140,7 @@ function onScroll() {
   const el = scroller.value
   if (!el) return
   // What is drawn got lower and at once higher again: the browser moved it up by itself, and nobody left the end.
-  const moved = el.scrollHeight !== lastHeight && performance.now() - handAt > HAND_MS
+  const moved = el.scrollHeight !== lastHeight
   lastHeight = el.scrollHeight
   if (atEnd()) follow.value = true
   else if (el.scrollTop < lastTop - 1) {
@@ -176,7 +148,6 @@ function onScroll() {
     else follow.value = false
   }
   lastTop = el.scrollTop
-  hold()
   look()
 }
 function stick() {
@@ -202,14 +173,12 @@ onMounted(() => {
     if (scroller.value) growing.observe(scroller.value)
   }
   document.addEventListener('visibilitychange', look)
-  for (const name of HANDS) window.addEventListener(name, hand, { capture: true, passive: true })
 })
 let frame = 0
 onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
   growing?.disconnect()
   document.removeEventListener('visibilitychange', look)
-  for (const name of HANDS) window.removeEventListener(name, hand, { capture: true })
 })
 // Shown once it stands at its end: not at the top first and jumping down.
 watch(ready, async (now) => {
@@ -232,12 +201,10 @@ function look() {
   if (!drawn.value || document.hidden || !atEnd()) return
   // The last turn may be an outline still, its reply on the way: that was not seen.
   if (!whole.value) return
-  // How a turn ended is a row of its own, later than any entry that is drawn: the session's end counts as well, once what the list says is here too.
-  const last = Math.max(props.journal.last(), props.journal.reached.value)
-  if (last) store.seen(props.journal.session, last)
+  if (props.journal.last.value) store.seen(props.journal.session, props.journal.last.value)
 }
 watch(() => props.journal.turns.value[props.journal.turns.value.length - 1]?.entries.value, () => void nextTick(look))
-watch(() => [props.row.cursor, props.row.unread, props.journal.reached.value, whole.value], () => void nextTick(look))
+watch(() => [props.journal.last.value, whole.value], () => void nextTick(look))
 
 const aloud = ref('')
 watch(() => {

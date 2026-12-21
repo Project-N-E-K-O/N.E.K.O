@@ -221,7 +221,7 @@ const messages: AgencyMessages = {
     asideAbout: 'Не останется в разговоре и не помешает',
     stop: 'Остановить',
     send: 'Отправить',
-    sendAgain: 'Отправить ещё раз',
+    takeBack: 'Вернуть в поле ввода',
     letGo: 'Убрать',
     asking: 'Думает над ответом',
     asideFailed: 'В этот раз ответить не вышло',

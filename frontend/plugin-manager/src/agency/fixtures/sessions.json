@@ -33,8 +33,8 @@
       "asks_behind": 0,
       "workdir": "D:\\搬家",
       "model": "familiar-model",
-      "cursor": 240,
-      "read_cursor": 240
+      "cursor": 117,
+      "read_cursor": 117
     },
     {
       "id": "s-dagong",
@@ -156,8 +156,8 @@
       "asks_behind": 0,
       "workdir": "D:\\周报",
       "model": "familiar-model",
-      "cursor": 150,
-      "read_cursor": 90
+      "cursor": 327,
+      "read_cursor": 310
     },
     {
       "id": "s-xinshi",
@@ -224,5 +224,6 @@
       "read_cursor": 20
     }
   ],
-  "next": null
+  "next": null,
+  "cursor": 400
 }

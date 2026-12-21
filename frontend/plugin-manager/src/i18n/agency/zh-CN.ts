@@ -219,7 +219,7 @@ const messages: AgencyMessages = {
     asideAbout: '不留在对话里，也不打断它',
     stop: '叫停',
     send: '发出去',
-    sendAgain: '再发一次',
+    takeBack: '放回输入框',
     letGo: '收起来',
     asking: '它在想怎么答',
     asideFailed: '这次没答上来',
