@@ -231,6 +231,15 @@ def bind_live_plugin(host, session):
             finally:
                 if not offered and host._live_plugin_proposal_serial == serial:
                     host._live_plugin_proposal_serial = None
+                if getattr(host, "_live_plugin_unchecked_serial", None) == serial:
+                    # The reply ended first and its check was held back for a
+                    # card. The user may be taking the request back in newer
+                    # speech, which then belongs to that turn's own check.
+                    host._live_plugin_unchecked_serial = None
+                    if not offered and current() and host._user_turn_serial == serial:
+                        host.sync_message_queue.put({
+                            "type": "system", "data": "turn check", "user_turn_serial": serial,
+                        })
 
         return propose
 

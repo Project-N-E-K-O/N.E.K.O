@@ -1225,6 +1225,10 @@ class TurnMixin:
             # No turn end named it (a session end, a turn closed without one).
             serial, noted = getattr(self, "_user_turn_serial", 0), False
         if getattr(self, "_live_plugin_proposal_serial", None) == serial:
+            # A card may still come, so this close leaves the turn unchecked.
+            # Unless something else acted, live_plugin asks for the check
+            # itself when the choice ends without one.
+            self._live_plugin_unchecked_serial = None if acted else serial
             acted = True
             self._live_plugin_proposal_serial = None
         if acted and getattr(getattr(self, "session", None), "supports_live_plugin_proposals", False) is True:
