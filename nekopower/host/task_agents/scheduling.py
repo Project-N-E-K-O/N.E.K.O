@@ -1889,10 +1889,12 @@ class SchedulingMixin:
 
     async def _said_of_refused_start(self, refusal: asyncio.Future[str]) -> str:
         """Return why the runtime a session was asked to run in opened none, as its event says (``_on_error``)."""
-        try:
-            return await asyncio.wait_for(refusal, _START_REFUSAL_WAIT_SECONDS)
-        except asyncio.TimeoutError:
-            return "it opened no session"
+        await asyncio.wait({refusal}, timeout=_START_REFUSAL_WAIT_SECONDS)
+        if not refusal.done():
+            # It may be said and not taken in yet, behind a write that takes its time. Left for later,
+            # it would be taken for word of whatever start the session has next.
+            await self._caught_up()
+        return refusal.result() if refusal.done() else "it opened no session"
 
     async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.

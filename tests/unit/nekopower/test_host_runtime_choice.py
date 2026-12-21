@@ -217,6 +217,18 @@ async def test_a_commission_stuck_on_its_runtime_goes_on_there_once_it_is_back(h
     assert [item["reason"] for item in await _fallbacks(host, commission_id)] == ["dsh is no longer installed"]
 
 
+async def test_a_refusal_that_waits_behind_other_events_is_taken_in_before_the_commission_is_let_go(hosts, tmp_path, monkeypatch):
+    from nekopower.host.task_agents import scheduling
+
+    # As with a queue of events that is stalled for longer than a start waits for word of it.
+    monkeypatch.setattr(scheduling, "_START_REFUSAL_WAIT_SECONDS", 0.0)
+    host = _host(hosts, tmp_path, ScriptedLLM())
+    host.fake.behaviour["refuses"] = "no such directory"
+    await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    assert "no such directory" in (await wait_status(host, commission_id, "blocked")).status_reason
+
+
 async def test_a_commission_given_to_the_built_in_runtime_is_no_longer_stuck_on_the_other_whatever_comes_of_it(
     hosts, tmp_path, monkeypatch
 ):

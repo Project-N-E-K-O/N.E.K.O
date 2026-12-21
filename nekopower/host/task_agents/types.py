@@ -55,8 +55,8 @@ WEB_SEARCH_PLUGIN_ID = "web_search"
 WEB_SEARCH_ENTRY_ID = "search"
 _WEB_SEARCH_PARALLEL = 3
 _SHUTDOWN_START_WAIT_SECONDS = 5.0
-# How long a start waits to be told why a runtime opened no session, which that runtime
-# has said by the time its ``start`` returns: only the queue of events is waited for.
+# How long a start waits to be told why a runtime opened no session. As a rule that runtime has
+# said it by the time its ``start`` returns, and only the queue of events is waited for.
 _START_REFUSAL_WAIT_SECONDS = 5.0
 # How long a runtime gets to say that a session the host had open by itself
 # is closed before that is noted in the log; it is waited for all the same
