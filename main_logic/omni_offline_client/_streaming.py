@@ -87,6 +87,7 @@ from ._media import (
     _IMAGE_KIND_UNKNOWN,
     _history_image_kinds,
     _is_live_history_image,
+    _take_pending_images,
 )
 
 from utils.llm_client.genai_support import (
@@ -871,6 +872,7 @@ class _StreamingMixin:
         *,
         system_prefix: str | None = None,
         system_prefix_images: Optional[list[str]] = None,
+        reserved_image_ids: frozenset[int] = frozenset(),
         turn_images: Optional[Sequence[str]] = None,
         # Capture channel for this turn's turn_images ("screen" / "camera"). Independent ASR frames
         # arrive here as base64 strings with no visible screen/camera distinction; without metadata,
@@ -890,6 +892,8 @@ class _StreamingMixin:
         auto_capture_epoch: Optional[int] = None,
         turn_id: Optional[str] = None,
         on_turn_committed: Optional[Callable[[], None]] = None,
+        on_attachments_restored: Optional[Callable[[], None]] = None,
+        check_submission: Optional[Callable[[], None]] = None,
         thinking_on: bool = False,
         input_transcript_callback: Optional[Callable[[str], Awaitable[None]]] = None,
         history_replacement_text: str | None = None,
@@ -956,6 +960,14 @@ class _StreamingMixin:
         displacing begin), ``InterruptedReply.owner`` hands it back, so the
         caller closes this reply and not whatever its shared state holds then.
 
+        ``on_attachments_restored`` lets the caller synchronously reserve
+        returned photos before closing a replaced client can yield to the
+        next request.
+
+        ``check_submission`` raises if a later text reached this client while
+        images or the transcript were pending. Once generation starts, the
+        normal generation owner handles interruption and completion.
+
         ``system_prefix_images`` binds passive callback media to the same
         invocation as ``system_prefix``.  Unlike ``_pending_images``, this list
         cannot be consumed by a concurrently scheduled text request while Core
@@ -988,10 +1000,19 @@ class _StreamingMixin:
         # another concurrent plain-text request can copy the same attachments, sending the same images twice;
         # later prefix deletion could then remove someone else's queue entries.
         if own_images:
-            attachment_images = []
+            attachment_images, restore_images = (), None
         else:
-            attachment_images = list(self._pending_images)
-            del self._pending_images[:len(attachment_images)]
+            attachment_images, restore_images = _take_pending_images(self, reserved_image_ids)
+
+        def _restore_attachments() -> None:
+            nonlocal restore_images
+            if restore_images is None:
+                return
+            restore_images()
+            restore_images = None
+            if on_attachments_restored is not None:
+                on_attachments_restored()
+
         if not text or not text.strip():
             # If only images without text, use a default prompt
             if (
@@ -1105,14 +1126,15 @@ class _StreamingMixin:
                 logger.info(f"🖼️ Temporarily switching to vision model: {self.vision_model} (from {self.model})")
                 try:
                     await self.switch_model(self.vision_model, use_vision_config=True)
+                    if check_submission:
+                        check_submission()
                     _note_legacy_vision(self, "offline chat")
                 except BaseException:
                     # Attachments were atomically dequeued above. This is the sole await between dequeue
                     # and message assembly: vision switching creates an LLM client, so network faults /
                     # invalid keys can raise. Without restoration the user's selected image is neither sent nor
                     # queued. Use the same failure-rollback criterion as submit_multimodal_turn.
-                    if attachment_images:
-                        self._pending_images[0:0] = attachment_images
+                    _restore_attachments()
                     raise
 
             # Multi-modal message: images + text
@@ -1209,8 +1231,7 @@ class _StreamingMixin:
                 teardown landing on one of the awaits below would otherwise
                 lose them from every future turn.
                 """
-                if attachment_images:
-                    self._pending_images[0:0] = attachment_images
+                _restore_attachments()
                 if plugin_images:
                     _queue = getattr(self, "_pending_plugin_images", None)
                     if _queue is not None:
@@ -1221,6 +1242,8 @@ class _StreamingMixin:
                     _ordered_images,
                     TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES,
                 )
+                if check_submission:
+                    check_submission()
             except BaseException:
                 _restore_consumed_queues()
                 raise
@@ -1283,6 +1306,12 @@ class _StreamingMixin:
                             "could not report the image trim to the user: %s",
                             _notice_error,
                         )
+                    if check_submission:
+                        try:
+                            check_submission()
+                        except BaseException:
+                            _restore_consumed_queues()
+                            raise
             for img_b64 in _attached_images:
                 content.append({
                     "type": "image_url",
@@ -1364,6 +1393,7 @@ class _StreamingMixin:
         # A concurrent turn still heading to the provider keeps its own frames.
         self._strip_answered_live_frames(skip_in_flight=True)
         self._conversation_history.append(user_message)
+        restore_images = None
         history_replacement_index = len(self._conversation_history) - 1
         user_message_ref = [user_message]
         # Drop the bare local binding once boxed into user_message_ref so any
@@ -1531,6 +1561,8 @@ class _StreamingMixin:
             transcript_callback = input_transcript_callback or self.on_input_transcript
             if transcript_callback:
                 await transcript_callback(text.strip())
+                if check_submission:
+                    check_submission()
 
             # Retry policy: two retries, after 1 second and 2 seconds
             max_retries = 3

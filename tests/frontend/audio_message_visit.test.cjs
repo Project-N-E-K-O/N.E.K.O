@@ -178,6 +178,65 @@ test('a queued voice transcript is not sent once realtime voice is busy', () => 
   assert.match(head, /if \(options\.rerouteToVisit === true && isRealtimeVoiceBusy\(\)\) \{\s*return false;/);
 });
 
+test('an attachment and its caption use one socket after the display-name wait', async () => {
+  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(');
+  const end = buttonsSource.indexOf('        avatarInteractionTextContinuationState.deferredSendHandler', start);
+  assert.ok(start > 0 && end > start);
+  const source = buttonsSource.slice(start, end);
+  for (const change of ['reconnect', 'character', 'visit', 'theater', 'closed', 'react', 'sticker']) {
+    const frames = [];
+    const socket = id => ({ readyState: 1, send(raw) { frames.push([id, JSON.parse(raw)]); } });
+    const S = { isTextSessionActive: true, socket: socket('original') };
+    let visiting = false;
+    let theater = false;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let nameWaits = 0;
+    const window = {
+      lanlan_config: { lanlan_name: 'Lan' },
+      appChat: { async ensureUserDisplayName() { nameWaits++; await gate; } },
+      nekoVisitChat: { isActive: () => visiting, submitAudioTranscript() {} },
+      appendMessage() {}, resetProactiveChatBackoff() {}, dispatchEvent() {}, showStatusToast() {},
+    };
+    const send = vm.runInNewContext(source + '\nsendTextPayloadInternal', {
+      S, window, WebSocket: { OPEN: 1 }, CustomEvent: class {}, textInputBox: null,
+      mod: { normalizeImageDataUrlForPendingList: async url => url },
+      normalizeExternalImageDataUrls: urls => urls || [],
+      isHomeTutorialInteractionLocked: () => false, isRealtimeVoiceBusy: () => false,
+      visitOwnsComposerForAudioMessage: () => visiting,
+      isOrdinaryChatBlockedByTheater: () => theater, isTheaterOwningChat: () => theater,
+      markFirstUserInputForAchievement() {}, rememberSentTextSubmission() {},
+      isAssistantSpeakingForSticker: () => false, requestChatAutoCollapseAfterAcceptedEnter() {},
+    });
+    const sticker = change === 'sticker';
+    const sent = send(sticker ? '' : 'caption', {
+      source: change === 'react' || sticker ? 'react-chat-window' : 'avatar-drop',
+      requestId: 'pair', ignoreComposerAttachments: true,
+      ...(sticker ? { stickerItems: [{ id: 'ok' }] } : { extraImageDataUrls: ['data:image/png;base64,AA=='] }),
+    });
+    await settle();
+    if (change === 'react' || sticker) {
+      assert.equal(nameWaits, 0);
+      assert.equal(await sent, true);
+      assert.deepEqual(frames.map(([, frame]) => frame.input_type),
+        sticker ? ['text'] : ['avatar_drop_image', 'text']);
+      continue;
+    }
+    assert.equal(nameWaits, 1);
+    assert.deepEqual(frames, [], 'no orphan image while the name lookup is pending');
+    if (change === 'reconnect') S.socket = socket('replacement');
+    if (change === 'character') window.lanlan_config.lanlan_name = 'Other';
+    if (change === 'visit') visiting = true;
+    if (change === 'theater') theater = true;
+    if (change === 'closed') S.socket.readyState = 3;
+    release();
+    assert.equal(await sent, change === 'reconnect', change);
+    assert.deepEqual(frames.map(([id, frame]) => [id, frame.input_type, frame.request_id]),
+      change === 'reconnect' ? [['replacement', 'avatar_drop_image', 'pair'], ['replacement', 'text', 'pair']] : [],
+      change);
+  }
+});
+
 test('the ordinary send path checks for a visit before the bubble and right before sending', () => {
   const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(');
   const body = buttonsSource.slice(start, buttonsSource.indexOf('\n        function ', start + 10));
@@ -199,7 +258,7 @@ test('the ordinary send path checks for a visit before the bubble and right befo
   // Visit lines are not React-window sends, so they still wait for the user
   // name after the first character check: the check runs again after that wait.
   const nameWait = body.indexOf('await window.appChat.ensureUserDisplayName();');
-  const textSend = body.indexOf('S.socket.send(JSON.stringify(textMessage));');
+  const textSend = body.indexOf('sendSocket.send(JSON.stringify(textMessage));');
   const recheck = body.slice(nameWait, textSend);
   assert.ok(nameWait > send && textSend > nameWait);
   assert.match(recheck, /window\.lanlan_config\.lanlan_name === options\.expectedCharacterName\)\)\s*\{\s*updateReactOptimisticMessageStatus\('failed'\);\s*return false;/);

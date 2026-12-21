@@ -764,6 +764,263 @@ async def test_unpaired_host_never_previews_or_consumes_an_invitation(desk, tmp_
     alice.manager._config_manager.aget_model_api_config.assert_not_awaited()
 
 
+async def _watch_chat(monkeypatch, tmp_path, *, already_paired=False):
+    from main_logic import core
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_terminal_control import _two_terminals
+
+    _local_browser_environment(monkeypatch)
+    terminal_control.reset_for_tests()
+    host = browser.BrowserHost(state_dir=tmp_path / "state", pair=paired)
+    if already_paired:
+        host._book._paired = Pairing(_ID, bytes(32))
+    monkeypatch.setattr(browser, "browser_host", host)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    session.script = [[_text("ok"), _text("", "stop")]]
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Lan": manager})
+    _, _, sender, sender_task, reader, reader_task = await _two_terminals(monkeypatch, manager)
+    connection = HTTPConnection(scope(path="/ws/Lan", origin="http://127.0.0.1:48911"))
+    for window in sender, reader:
+        window.client, window.url, window.headers = connection.client, connection.url, connection.headers
+    return session, manager, sender, sender_task, reader, reader_task
+
+
+@pytest.mark.parametrize("phase", ["staged", "starting", "accepted", "image_only", "overflow", "replaying"])
+async def test_disconnected_sender_releases_only_uncaptioned_attachments(monkeypatch, tmp_path, phase):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _turn_ends
+    from tests.unit.test_terminal_control import _close, _hand_over
+
+    session, manager, old, old_task, new, new_task = await _watch_chat(monkeypatch, tmp_path)
+    monkeypatch.setattr(terminal_control, "REPLY_START_GRACE_S", 0.01)
+    image = dict(action="stream_data", input_type="user_image", request_id="same")
+    caption = dict(action="stream_data", input_type="text", source="react-chat-window", request_id="same")
+    overflow = phase in ("overflow", "replaying")
+    buffered = phase in ("starting", "accepted") or overflow
+    standalone = phase == "image_only" or overflow
+    try:
+        if buffered:
+            manager.session_ready = False
+            manager._starting_session_count = 1
+        first_id = "accepted" if overflow else "same"
+        old.push({**image, "request_id": first_id, "data": _png_b64(16, 16)})
+        if phase == "accepted" or overflow:
+            session.script.append([_text("ok"), _text("", "stop")])
+            old.push({**caption, "request_id": first_id, "data": "first"})
+            await until(lambda: any(item["input_type"] == "text" for item in manager.pending_input_data))
+        if overflow:
+            # One more than the late-frame history. The oldest photo must not
+            # reappear after disconnect even if its ID is no longer remembered.
+            uncaptioned = _png_b64(20, 20)
+            for index in range(64 if phase == "replaying" else 65):
+                old.push({**image, "request_id": f"lost-{index}" if index else "same", "data": uncaptioned})
+        if standalone:
+            old.push({**image, "input_kind": "image_only", "request_id": "standalone", "data": _png_b64(32, 32)})
+        old.push({"action": "ping"})
+        await until(lambda: {"type": "pong"} in old.frames())
+        if buffered:
+            # Startup has acknowledged readiness but the scheduled replay has not run.
+            manager._starting_session_count = 0
+            manager.session_ready = True
+            manager._pending_input_flush_scheduled = object()
+
+        async def hand_over_and_disconnect():
+            await _hand_over(old, new)
+            new.push({**image, "data": _png_b64(24, 24)})
+            new.push({"action": "ping"})
+            await until(lambda: {"type": "pong"} in new.frames())
+            await _close((old, old_task))
+
+        if phase == "replaying":
+            from main_logic import core
+
+            async def validate(data):
+                # The 65th image arrives after replay has detached the first 64.
+                if not old_task.done():
+                    old.push({**image, "request_id": "lost-64", "data": uncaptioned})
+                    old.push({"action": "ping"})
+                    await until(lambda: old.frames().count({"type": "pong"}) == 2)
+                    await hand_over_and_disconnect()
+                return data
+
+            monkeypatch.setattr(core, "process_screen_data", validate)
+        else:
+            await hand_over_and_disconnect()
+        if buffered:
+            manager._pending_input_flush_scheduled = None
+            await manager._flush_pending_input_data()
+        assert old_task.done() and manager.websocket is new
+        # Check before any new caption can consume or hide a stale entry.
+        expected = [(32, 32), (24, 24)] if standalone else [(24, 24)]
+        assert [_decode(data).size for data in session._pending_images] == expected
+        if phase == "accepted" or overflow:
+            assert [_decode(data).size for data in _attached_b64(session.requests)] == [(16, 16)]
+        else:
+            assert not session.requests
+        if standalone:
+            return  # The other terminal should not submit the standalone photo.
+        previous = len(session.requests)
+        new.push({**caption, "data": "describe"})
+        await until(lambda: len(_turn_ends(manager)) == previous + 1)
+        assert [_decode(data).size for data in _attached_b64(session.requests[-1:])] == [(24, 24)]
+        assert not session.has_pending_images()
+    finally:
+        await _close((old, old_task), (new, new_task))
+        terminal_control.reset_for_tests()
+
+
+def _pause_pairing_status(monkeypatch):
+    checking, resume = asyncio.Event(), asyncio.Event()
+    control = browser.PairingBook.control
+
+    async def delayed_status(*args, **kwargs):
+        status = await control(*args, **kwargs)
+        checking.set()
+        await resume.wait()
+        return status
+
+    monkeypatch.setattr(browser.PairingBook, "control", delayed_status)
+    return checking, resume
+
+
+@pytest.mark.parametrize("new_submission", ["after_prompt", "after_lookup", "image_during_lookup", "turn_during_lookup"])
+async def test_watch_guidance_handover_isolates_same_id_photos(monkeypatch, tmp_path, new_submission):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _turn_ends
+    from tests.unit.test_terminal_control import _close, _hand_over, _request
+
+    session, manager, old, old_task, new, new_task = await _watch_chat(monkeypatch, tmp_path)
+    checking, resume = _pause_pairing_status(monkeypatch)
+    monkeypatch.setattr(terminal_control, "REPLY_START_GRACE_S", 0.01)
+    image = dict(action="stream_data", input_type="user_image", request_id="same")
+    text = dict(action="stream_data", input_type="text", request_id="same", source="react-chat-window")
+    try:
+        old.push({**image, "data": _png_b64(16, 16)})
+        old.push({**text, "data": "/neko watch"})
+        await asyncio.wait_for(checking.wait(), 3)
+        if new_submission == "after_prompt":
+            resume.set()
+            await until(lambda: any(f.get("prompt") for f in old.frames()))
+            await _hand_over(old, new)
+        else:
+            # The old loop cannot answer while waiting for pairing status.
+            monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.01)
+            _request(new, "take_now")
+            await until(lambda: new.control("role")[-1]["role"] == "controller")
+        assert manager.websocket is new
+
+        photo = {**image, "data": _png_b64(24, 24)}
+        caption = {**text, "data": "describe"}
+        if new_submission != "after_lookup":
+            new.push(photo)
+            new.push({"action": "ping"})
+            await until(lambda: {"type": "pong"} in new.frames())
+        if new_submission == "turn_during_lookup":
+            new.push(caption)
+            await until(lambda: _turn_ends(manager))
+
+        resume.set()
+        old.push({"action": "ping"})
+        await until(lambda: {"type": "pong"} in old.frames())
+        if new_submission == "after_lookup":
+            assert not session.has_pending_images()
+            new.push(photo)
+        if new_submission != "turn_during_lookup":
+            new.push(caption)
+            await until(lambda: _turn_ends(manager))
+
+        assert not any(f.get("prompt") for f in new.frames())
+        assert any(f.get("prompt") for f in old.frames()) == (new_submission == "after_prompt")
+        assert [frame.get("request_id") for frame in _turn_ends(manager)] == ["same"]
+        assert len(session.requests) == 1
+        assert [_decode(data).size for data in _attached_b64(session.requests)] == [(24, 24)]
+        assert not session.has_pending_images()
+    finally:
+        resume.set()
+        await _close((old, old_task), (new, new_task))
+        terminal_control.reset_for_tests()
+
+
+@pytest.mark.parametrize("case", ["unpaired", "paired", "late", "starting", "cancel_notice", "cancel_lookup"])
+async def test_watch_guidance_retires_only_its_own_photos(monkeypatch, tmp_path, case):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _turn_ends
+    from tests.unit.test_terminal_control import _close
+
+    session, manager, sender, sender_task, reader, reader_task = await _watch_chat(
+        monkeypatch, tmp_path, already_paired=case == "paired",
+    )
+    try:
+        if case == "starting":
+            manager.session_ready = False
+            manager._starting_session_count = 1
+        if case == "cancel_lookup":
+            blocked, _ = _pause_pairing_status(monkeypatch)
+        if case == "cancel_notice":
+            blocked = asyncio.Event()
+            send = sender.send_json
+
+            async def block_prompt(body):
+                if body.get("type") == "browser_pairing" and body.get("prompt"):
+                    blocked.set()
+                    await asyncio.Future()
+                await send(body)
+
+            sender.send_json = block_prompt
+        frame = dict(action="stream_data", input_type="user_image", request_id="watch", data=_png_b64(16, 16))
+        other = _png_b64(24, 24)
+        sender.push({**frame, "request_id": "other", "data": other})
+        if case != "late":
+            sender.push(frame)
+        sender.push({
+            "action": "stream_data", "input_type": "text", "source": "react-chat-window",
+            "request_id": "watch", "data": "/neko watch",
+        })
+        if case == "paired":
+            await until(lambda: _turn_ends(manager))
+            assert len(session.requests) == 1
+            assert [_decode(data).size for data in _attached_b64(session.requests)] == [(16, 16)]
+            assert any(part.get("text") == "/neko watch" for part in session.requests[0][-1].content)
+            assert not any(f.get("type") == "browser_pairing" for f in sender.frames())
+        elif case in ("cancel_notice", "cancel_lookup"):
+            await asyncio.wait_for(blocked.wait(), 2)
+            if case == "cancel_notice":
+                # The prompt has already claimed the command, even if its write stalls.
+                assert session._pending_images == [other]
+            sender_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await sender_task
+            assert not session.requests
+        else:
+            await until(lambda: any(f.get("prompt") and f.get("request_id") == "watch" for f in sender.frames()))
+            if case == "late":
+                sender.push(frame)
+                sender.push({"action": "ping"})
+                await until(lambda: any(f.get("type") == "pong" for f in sender.frames()))
+            if case == "starting":
+                manager._starting_session_count = 0
+                manager.session_ready = True
+                await manager._flush_pending_input_data()
+            assert not session.requests
+        if case in ("cancel_notice", "cancel_lookup"):
+            # Disconnect also releases the sender's other photo, which never got a caption.
+            assert not session.has_pending_images()
+            assert not manager._request_staged_images
+        else:
+            assert len(session._pending_images) == 1 and session._pending_images[0] == other
+            assert len(manager._request_staged_images) == 1
+            assert manager._request_staged_images[0][1] is session._pending_images[0]
+    finally:
+        await _close((reader, reader_task))
+        if not sender_task.cancelled():
+            await _close((sender, sender_task))
+        terminal_control.reset_for_tests()
+
+
 @pytest.mark.parametrize("finish", ["cancel", "pair"])
 async def test_first_watch_guidance_stays_local_and_next_chat_is_ordinary(monkeypatch, tmp_path, finish):
     from tests.unit.test_terminal_control import _close, _two_terminals

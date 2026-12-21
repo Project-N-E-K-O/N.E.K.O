@@ -3047,13 +3047,15 @@ async def test_passive_callback_media_remains_bound_across_concurrent_focus_wait
     release_first_focus.set()
     await first_task
 
-    calls_by_text = {text: kwargs for text, kwargs in stream_calls}
-    assert "system_prefix_images" not in calls_by_text["second text"]
-    assert calls_by_text["first text"]["system_prefix_images"] == [
-        "callback-image-1",
-        "callback-image-2",
-    ]
-    assert "callback context" in calls_by_text["first text"]["system_prefix"]
+    # The earlier text must not displace the newer reply. Its callback
+    # stays intact for exactly one subsequent submission.
+    assert [text for text, _ in stream_calls] == ["second text"]
+    assert "system_prefix_images" not in stream_calls[0][1]
+    assert [item["_callback_delivery_id"] for item in mgr.pending_agent_callbacks] == ["id-focus-race"]
+    await mgr._process_stream_data_internal({"input_type": "text", "data": "third text"})
+    assert [text for text, _ in stream_calls] == ["second text", "third text"]
+    assert stream_calls[1][1]["system_prefix_images"] == ["callback-image-1", "callback-image-2"]
+    assert "callback context" in stream_calls[1][1]["system_prefix"]
     assert offline_session._pending_images == ["user-image"]
     assert mgr.pending_agent_callbacks == []
 

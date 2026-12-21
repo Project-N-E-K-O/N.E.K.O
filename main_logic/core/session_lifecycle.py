@@ -529,6 +529,9 @@ class SessionOwnershipMixin:
 
     def _close_connection_record(self, record, *, initiating_task=None):
         record.retired = True
+        coordinator = self.__dict__.get("_reply_turn")
+        if coordinator is not None:
+            coordinator.retire_waiting_captions(closing=record.session)
         # A failed close leaves the physical state unknown and therefore keeps
         # capacity reserved. A later retirement attempt may retry the provider
         # close and release that slot only after a confirmed success.
