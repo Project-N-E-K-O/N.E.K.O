@@ -63,8 +63,8 @@ function isWebSubtitleDanmakuHost() {
         body.classList.contains('subtitle-web-host') &&
         !body.classList.contains('subtitle-window-host') &&
         !body.classList.contains('electron-chat-window') &&
-        !body.classList.contains('lanlan-pet-mode') &&
-        !window.__LANLAN_IS_ELECTRON_PET__ &&
+        !body.classList.contains('neko-pet-mode') &&
+        !window.__NEKO_IS_ELECTRON_PET__ &&
         !window.__NEKO_MULTI_WINDOW__ &&
         isSubtitleTranslationOwner());
 }

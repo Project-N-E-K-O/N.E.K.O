@@ -8,7 +8,7 @@ pytestmark = pytest.mark.unit
 
 _BASE_CHAR_INFO = {
     "lanlan_name": "XiaoLan",
-    "lanlan_prompt": "Cheerful catgirl.",
+    "character_prompt": "Cheerful catgirl.",
     "master_name": "Master",
     "user_language": "en",
     "user_language_full": "en",

@@ -138,7 +138,7 @@ interface CaptureState {
     speakerMuted: boolean;
     spatialAudioEnabled: boolean;
     gameRouteGameType: string;
-    gameRouteLanlanName: string;
+    gameRouteCharacterName: string;
     gameRouteSessionId: string;
     gameRouteInstanceId: string;
     gameVoiceSttGameType: string;

@@ -310,6 +310,85 @@ async def test_reconnect_timeout_stop_belongs_to_the_detached_session(
         await drain_manager(manager, clients, *tasks)
 
 
+@pytest.mark.parametrize("switch_socket", [False, True])
+@pytest.mark.parametrize("valid", [False, True])
+@pytest.mark.parametrize("change", [None, "client", "reconnect", "offline", "restart", "during_end", "during_start"])
+async def test_photo_handoff_keeps_only_the_accepted_connection(monkeypatch, change, valid, switch_socket):
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _FakeConnectedWebSocket, _text, _wire_text_path
+
+    offline, manager, _ = _wire_text_path(monkeypatch)
+    offline.script = [[_text("answer"), _text("", "stop")]]
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    original_socket = manager.websocket
+    manager._init_session_lifecycle_state()
+    voice = manager.session = object.__new__(core.OmniRealtimeClient)
+    voice._connection_generation = 7
+    gate = manager._multimodal_handoff_lock = asyncio.Lock()
+    waiting = asyncio.Event()
+    acquire = gate.acquire
+
+    async def wait_for_gate():
+        waiting.set()
+        return await acquire()
+
+    async def end(**kwargs):
+        manager.session = None
+        if change == "during_end":
+            manager.session = offline
+            manager._session_generation += 1
+            manager.session_ready = True
+
+    async def start(*args, **kwargs):
+        manager.session = offline
+        manager._session_generation += 1
+        manager.session_ready = manager.is_active = True
+        if change == "during_start":
+            # Our start finished without publishing. A different operation
+            # owns the installed client despite the matching task and epoch.
+            manager._start_operation = SimpleNamespace(
+                task=asyncio.current_task(), valid=True, generation=manager._session_generation,
+            )
+            manager._register_connection(offline).operation = object()
+
+    manager.end_session = AsyncMock(side_effect=end)
+    manager.start_session = AsyncMock(side_effect=start)
+    picture = _png_b64(16, 16)
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(return_value=picture if valid else None))
+    owner = {"request_id": "A", "_attachment_request_id": "old:A"}
+    photo = {**owner, "input_type": "user_image", "data": picture}
+    caption = {**owner, "input_type": "text", "data": "caption"}
+    # If validation failed, the caption itself initiates the same handoff.
+    if not valid:
+        await manager.stream_data(photo)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        async with gate:
+            monkeypatch.setattr(gate, "acquire", wait_for_gate)
+            tasks.create_task(manager.stream_data(photo if valid else caption))
+            await waiting.wait()
+            if change in ("client", "reconnect", "restart"):
+                _replace(manager, change)
+            elif change == "offline":
+                manager.session = offline
+            if switch_socket:
+                manager.websocket = _FakeConnectedWebSocket()
+    if valid:
+        await manager.stream_data(caption)
+
+    assert manager._deferred_pending_input_flush_count == 0
+    assert manager.end_session.await_count == int(change in (None, "during_end", "during_start"))
+    assert manager.start_session.await_count == int(change in (None, "during_start"))
+    assert len(offline.requests) == int(change is None)
+    assert not offline._pending_images
+    if change and not valid:
+        assert [(m["data"], m["request_id"]) for m in original_socket.sent if m["type"] == "system"] == [
+            ("turn abandoned", "A")
+        ]
+        if switch_socket:
+            assert not manager.websocket.sent
+
+
 @pytest.mark.parametrize("during", ["cleanup", "status", "terminal"])
 async def test_detached_voice_stop_rechecks_a_new_start_before_its_client_is_published(during):
     manager = _manager()

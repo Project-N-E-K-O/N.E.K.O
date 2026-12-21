@@ -44,7 +44,7 @@ from ._shared import (
 class SessionRenewalHost(Protocol):
     """Explicit host dependencies required by :class:`SessionRenewalCoordinator`."""
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         """Return the character name for diagnostics."""
 
     def get_session(self) -> Any:
@@ -213,7 +213,7 @@ class ManagerSessionRenewalHost:
                     return bound
         return None
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         """Return the manager's character name."""
         return str(getattr(self._manager, "lanlan_name", "") or "")
 
@@ -465,11 +465,11 @@ class SessionRenewalCoordinator:
             return bool(await override(closing_within=closing_within))
         return await self.drop_renewal_preparation(closing_within=closing_within)
 
-    async def _call_wait_queued_memory_writes(self, lanlan_name: Any) -> bool:
+    async def _call_wait_queued_memory_writes(self, character_name: Any) -> bool:
         override = self._resolve_host_override("_wait_queued_memory_writes")
         if override is not None:
-            return bool(await override(lanlan_name))
-        return await self.wait_queued_memory_writes(lanlan_name)
+            return bool(await override(character_name))
+        return await self.wait_queued_memory_writes(character_name)
 
     async def _call_trigger_immediate_preparation_for_extra(self) -> None:
         override = self._resolve_host_override("_trigger_immediate_preparation_for_extra")
@@ -734,7 +734,7 @@ class SessionRenewalCoordinator:
                         continue
                     turn_end_version = getattr(queue, "turn_end_version", 0)
                     drained = await self._call_wait_queued_memory_writes(
-                        self._host.get_lanlan_name()
+                        self._host.get_character_name()
                     )
                     if loop.time() >= deadline or not still_up():
                         return False
@@ -810,6 +810,10 @@ class SessionRenewalCoordinator:
                 and not self._host.is_hot_swap_imminent()
                 and self._host.can_release_proactive()
             ):
+                # A reconnect can retire this preparation without replacing
+                # the source session. Never retry against an empty or newer slot.
+                if self._host.get_pending_session_warmed_up_event() is not warmed:
+                    return False
                 self._host.set_hot_swap_imminent(True)
                 self._host.set_pending_session_final_prime_complete_event(asyncio.Event())
                 swap_task = asyncio.create_task(self._host.perform_final_swap_sequence())
@@ -908,7 +912,7 @@ class SessionRenewalCoordinator:
             and payload.get("boundary_id") == boundary_id
         )
 
-    async def wait_queued_memory_writes(self, lanlan_name: Any) -> bool:
+    async def wait_queued_memory_writes(self, character_name: Any) -> bool:
         """Wait briefly for the connector queue to flush pending memory writes."""
         queue = self._host.get_sync_message_queue()
         if queue is None:
@@ -920,23 +924,23 @@ class SessionRenewalCoordinator:
             drained = await asyncio.wait_for(asyncio.shield(done), timeout=wait_s)
         except asyncio.TimeoutError:
             logger.warning(
-                f"[{lanlan_name}] 等待记忆写入发出超时（{wait_s}s），开场上下文可能缺最近几轮"
+                f"[{character_name}] 等待记忆写入发出超时（{wait_s}s），开场上下文可能缺最近几轮"
             )
             return False
         if not drained:
             logger.warning(
-                f"[{lanlan_name}] 仍有记忆写入等待重试，开场上下文可能缺最近几轮"
+                f"[{character_name}] 仍有记忆写入等待重试，开场上下文可能缺最近几轮"
             )
         return drained is True
 
     async def fetch_new_dialog(
-        self, lanlan_name: Any, port: Any, *, standby: bool = False
+        self, character_name: Any, port: Any, *, standby: bool = False
     ) -> str:
         """Drain queued memory writes and fetch the latest saved dialogue."""
         from utils.internal_http_client import get_internal_http_client
 
         _mem_client = get_internal_http_client()
-        drained = await self._call_wait_queued_memory_writes(lanlan_name)
+        drained = await self._call_wait_queued_memory_writes(character_name)
         if standby and not drained:
             # Cold start can proceed without the last turn. A parked session
             # already has a usable prompt and should not replace it on failure.
@@ -949,7 +953,7 @@ class SessionRenewalCoordinator:
                 params["render_language"] = params.pop("language")
                 kwargs = {**kwargs, "params": params}
             resp = await _mem_client.get(
-                f"http://127.0.0.1:{port}/new_dialog/{lanlan_name}",
+                f"http://127.0.0.1:{port}/new_dialog/{character_name}",
                 **kwargs,
             )
         except httpx.ConnectError:
@@ -995,7 +999,7 @@ class SessionRenewalCoordinator:
             logger.warning(
                 "[%s] memory settlement barrier timed out; clearing recent "
                 "context now and leaving a queued post-settlement cleanup",
-                self._host.get_lanlan_name(),
+                self._host.get_character_name(),
             )
 
             def _consume_late_completion(future: asyncio.Future[Any]) -> None:

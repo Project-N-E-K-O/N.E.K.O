@@ -122,14 +122,14 @@ def _break_reminder_silence_since(mgr) -> float | None:
 def _score_unanswered_break_reminder(
     *,
     corpus,
-    lanlan_name: str,
+    character_name: str,
     text: str,
     mgr,
 ):
     """Best-effort long-window score for a direct break-reminder draft."""
     try:
         return corpus.score_unanswered_proactive_draft(
-            lanlan_name,
+            character_name,
             text,
             silence_since=_break_reminder_silence_since(mgr),
         )
@@ -270,7 +270,7 @@ def _render_work_break_game_invite_prompt(
 
 async def _deliver_break_reminder_via_llm(
     *,
-    lanlan_name: str,
+    character_name: str,
     mgr,
     config_manager,
     system_prompt: str,
@@ -313,13 +313,13 @@ async def _deliver_break_reminder_via_llm(
         if not chat_model or (not chat_api_key and chat_provider_type != 'chatgpt'):
             logger.warning(
                 "[%s] break reminder skipped: conversation model misconfigured",
-                lanlan_name,
+                character_name,
             )
             return BreakReminderDeliveryResult()
     except Exception as cfg_err:
         logger.warning(
             "[%s] break reminder skipped: model config fetch failed: %s",
-            lanlan_name,
+            character_name,
             cfg_err,
         )
         return BreakReminderDeliveryResult()
@@ -348,7 +348,7 @@ async def _deliver_break_reminder_via_llm(
         )
 
     try:
-        await get_anti_repeat_corpus().apreload(lanlan_name)
+        await get_anti_repeat_corpus().apreload(character_name)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[AntiRepeat] break-reminder preload skipped: %s", exc)
 
@@ -434,7 +434,7 @@ async def _deliver_break_reminder_via_llm(
     except (asyncio.TimeoutError, Exception) as exc:
         logger.warning(
             "[%s] break reminder LLM stream failed (channel=%s): %s: %s",
-            lanlan_name,
+            character_name,
             channel,
             type(exc).__name__,
             exc,
@@ -455,7 +455,7 @@ async def _deliver_break_reminder_via_llm(
     ):
         logger.info(
             "[%s] break reminder abandoned after user interaction during generation",
-            lanlan_name,
+            character_name,
         )
         await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
@@ -469,7 +469,7 @@ async def _deliver_break_reminder_via_llm(
     if anti_repeat_corpus is not None:
         unanswered_repeat_signal = _score_unanswered_break_reminder(
             corpus=anti_repeat_corpus,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             text=text,
             mgr=mgr,
         )
@@ -491,7 +491,7 @@ async def _deliver_break_reminder_via_llm(
             # draft's phrase instead, or the per-candidate handling record points
             # at a fragment that had nothing to do with the block.
             record_anti_repeat_decision(
-                lanlan_name,
+                character_name,
                 AntiRepeatDecision(
                     source="break_reminder",
                     reasons=("unanswered_repeat",),
@@ -542,7 +542,7 @@ async def _deliver_break_reminder_via_llm(
         except Exception as exc:
             logger.warning(
                 "[%s] break reminder regen failed (channel=%s): %s",
-                lanlan_name,
+                character_name,
                 channel,
                 exc,
             )
@@ -558,7 +558,7 @@ async def _deliver_break_reminder_via_llm(
             record_break_repeat_effect("abandoned_user_interaction")
             logger.info(
                 "[%s] break reminder abandoned after user interaction during regen",
-                lanlan_name,
+                character_name,
             )
             await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult()
@@ -574,7 +574,7 @@ async def _deliver_break_reminder_via_llm(
 
         regen_signal = _score_unanswered_break_reminder(
             corpus=anti_repeat_corpus,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             text=cleaned,
             mgr=mgr,
         )
@@ -589,7 +589,7 @@ async def _deliver_break_reminder_via_llm(
             )
             logger.info(
                 "[%s] break reminder regen still repeats unanswered content; drop",
-                lanlan_name,
+                character_name,
             )
             await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult(repeat_suppressed=True)
@@ -617,7 +617,7 @@ async def _deliver_break_reminder_via_llm(
     except Exception as exc:
         logger.warning(
             "[%s] break reminder TTS feed failed (channel=%s): %s: %s",
-            lanlan_name,
+            character_name,
             channel,
             type(exc).__name__,
             exc,
@@ -633,14 +633,14 @@ async def _deliver_break_reminder_via_llm(
     ):
         logger.info(
             "[%s] break reminder TTS dropped after user interaction or takeover",
-            lanlan_name,
+            character_name,
         )
         await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
     if tts_accepted is False:
         logger.warning(
             "[%s] break reminder TTS enqueue failed; committing text without audio",
-            lanlan_name,
+            character_name,
         )
     if _round_retired():
         return BreakReminderDeliveryResult()
@@ -661,8 +661,8 @@ async def _deliver_break_reminder_via_llm(
 
     if dispatch is not None:
         dispatch.delivered()
-    _record_proactive_chat(lanlan_name, text, channel=channel)
-    print(f"[{lanlan_name}] break reminder delivered (channel={channel}): {text[:80]}…")
+    _record_proactive_chat(character_name, text, channel=channel)
+    print(f"[{character_name}] break reminder delivered (channel={channel}): {text[:80]}…")
     return BreakReminderDeliveryResult(
         delivered_text=text,
         proactive_sid=proactive_sid,

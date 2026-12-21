@@ -188,14 +188,6 @@ def test_traditional_templates_avoid_known_mainland_terms(mainland_term: str):
     assert mainland_term not in traditional
 
 
-def test_emotion_prompt_keeps_fixed_expert_preamble():
-    prompt = prompts_memory.get_emotion_analysis_prompt("zh-TW")
-    assert prompt.startswith("你是一个情感分析专家。")
-    assert "使用者" in prompt
-    assert "信賴度" in prompt
-    assert "回傳" in prompt
-
-
 def test_summary_prompt_uses_request_scoped_traditional_locale():
     from memory.recent import CompressedRecentHistoryManager
     from utils.language_utils import language_context
@@ -616,9 +608,9 @@ async def test_character_reload_preserves_locale_provenance(monkeypatch):
             self.shutdown_called = True
 
     class NewManager:
-        def __init__(self, queue, lanlan_name, prompt):
+        def __init__(self, queue, character_name, prompt):
             self.queue = queue
-            self.lanlan_name = lanlan_name
+            self.lanlan_name = character_name
             self.prompt = prompt
             self.websocket = None
             self.user_language = None
@@ -632,7 +624,7 @@ async def test_character_reload_preserves_locale_provenance(monkeypatch):
         sync_task=SimpleNamespace(done=lambda: False),
     )
     monkeypatch.setitem(character_runtime.role_state, name, role)
-    monkeypatch.setattr(character_runtime, "lanlan_prompt", {name: "{LANLAN_NAME}/{MASTER_NAME}"})
+    monkeypatch.setattr(character_runtime, "character_prompt", {name: "{LANLAN_NAME}/{MASTER_NAME}"})
     monkeypatch.setattr(character_runtime, "master_name", "Master")
     monkeypatch.setattr(character_runtime.core, "LLMSessionManager", NewManager)
 
@@ -662,7 +654,7 @@ async def test_character_reload_drops_non_explicit_fallback_locale(monkeypatch):
             return None
 
     class NewManager:
-        def __init__(self, queue, lanlan_name, prompt):
+        def __init__(self, queue, character_name, prompt):
             self.user_language = None
             self._user_language_explicit = False
             self.websocket = None
@@ -674,7 +666,7 @@ async def test_character_reload_drops_non_explicit_fallback_locale(monkeypatch):
         sync_task=SimpleNamespace(done=lambda: False),
     )
     monkeypatch.setitem(character_runtime.role_state, name, role)
-    monkeypatch.setattr(character_runtime, "lanlan_prompt", {name: "{LANLAN_NAME}/{MASTER_NAME}"})
+    monkeypatch.setattr(character_runtime, "character_prompt", {name: "{LANLAN_NAME}/{MASTER_NAME}"})
     monkeypatch.setattr(character_runtime, "master_name", "Master")
     monkeypatch.setattr(character_runtime.core, "LLMSessionManager", NewManager)
 

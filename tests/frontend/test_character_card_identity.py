@@ -596,7 +596,7 @@ def test_model_manager_temporary_card_ownership(page: Page, scenario, deleted):
     page.context.route("http://neko.test/model_manager?*", lambda route: route.fulfill(
         content_type="text/html",
         body="""<script>
-            window._modelManagerLanlanName = new URLSearchParams(location.search).get("lanlan_name");
+            window._modelManagerCharacterName = new URLSearchParams(location.search).get("lanlan_name");
             window._modelManagerHasSaved = false;
         </script><button onclick="window._modelManagerHasSaved=true">Save</button>""",
     ))
@@ -632,7 +632,7 @@ def test_model_manager_temporary_card_ownership(page: Page, scenario, deleted):
         if (name == "A" and scenario.startswith("saved_")) or scenario == "save_after_cancel":
             editor.locator("button").click()
         if scenario == "different_owner":
-            editor.evaluate("window._modelManagerLanlanName = 'another role'")
+            editor.evaluate("window._modelManagerCharacterName = 'another role'")
         if scenario == "saved_reuse" and name == "A":
             continue
         if scenario == "cancel_while_open":
@@ -685,7 +685,7 @@ def test_cached_editor_may_only_bind_to_its_own_creation(page: Page, existing):
     page.locator('#catgirl-panel-wrapper form [name="档案名"]').fill("A")
     opens = page.evaluate("""async existing => {
         const form = document.querySelector('#catgirl-panel-wrapper form');
-        const editor = {closed: false, _modelManagerHasSaved: false, _modelManagerLanlanName: 'A'};
+        const editor = {closed: false, _modelManagerHasSaved: false, _modelManagerCharacterName: 'A'};
         let count = 0;
         window.openOrFocusWindow = () => { count++; return editor; };
         window.requestOpenedWindowRestoreIfMinimized = () => {};

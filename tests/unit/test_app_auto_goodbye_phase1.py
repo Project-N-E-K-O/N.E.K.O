@@ -841,13 +841,13 @@ def test_goodbye_composer_hidden_syncs_to_chat_window():
         1,
     )[1].split("function applyGoodbyeChatComposerHidden", 1)[0]
     goodbye_filter_block = interpage_source.split(
-        "function isGoodbyeChatComposerHiddenMessageForCurrentLanlan(",
+        "function isGoodbyeChatComposerHiddenMessageForCurrentCharacter(",
         1,
     )[1].split("function handleGoodbyeChatComposerHiddenMessage", 1)[0]
     goodbye_request_block = interpage_source.split(
         "function requestGoodbyeChatComposerHiddenState(",
         1,
-    )[1].split("function isGoodbyeChatComposerHiddenMessageForCurrentLanlan", 1)[0]
+    )[1].split("function isGoodbyeChatComposerHiddenMessageForCurrentCharacter", 1)[0]
     goodbye_post_block = interpage_source.split(
         "function postGoodbyeChatComposerHiddenState(",
         1,
@@ -878,14 +878,14 @@ def test_goodbye_composer_hidden_syncs_to_chat_window():
     assert "window.__nekoGoodbyeSilentState && window.__nekoGoodbyeSilentState.active === true" in goodbye_read_block
     assert "if (!data || !data.lanlan_name) return false;" in goodbye_filter_block
     assert "return !!currentName && data.lanlan_name === currentName;" in goodbye_filter_block
-    assert "const lanlanName = getCurrentLanlanName();" in goodbye_post_block
-    assert "if (!lanlanName) return;" in goodbye_post_block
-    assert "lanlan_name: lanlanName" in goodbye_post_block
+    assert "const characterName = getCurrentCharacterName();" in goodbye_post_block
+    assert "if (!characterName) return;" in goodbye_post_block
+    assert "lanlan_name: characterName" in goodbye_post_block
     assert "window.appState && typeof window.appState.lanlan_name === 'string'" in interpage_source
-    assert "const lanlanName = getCurrentLanlanName();" in goodbye_request_block
-    assert "if (!lanlanName) return false;" in goodbye_request_block
+    assert "const characterName = getCurrentCharacterName();" in goodbye_request_block
+    assert "if (!characterName) return false;" in goodbye_request_block
     assert "reason: reason || 'request-goodbye-chat-composer-hidden'" in goodbye_request_block
-    assert "lanlan_name: lanlanName" in goodbye_request_block
+    assert "lanlan_name: characterName" in goodbye_request_block
     assert "rt.requestGoodbyeChatComposerHiddenState('standalone-chat-state-request')" in goodbye_initial_request_block
     assert "GOODBYE_COMPOSER_REQUEST_RETRY_DELAYS_MS[goodbyeComposerRequestRetryIndex++]" in interpage_source
     assert "scheduleGoodbyeComposerRequest(0);" in interpage_source

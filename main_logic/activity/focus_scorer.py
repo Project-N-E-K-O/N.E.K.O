@@ -71,8 +71,8 @@ class FocusScore:
 class FocusScorer:
     """Per-session Focus signal scorer. Cheap, synchronous, no I/O."""
 
-    def __init__(self, lanlan_name: str) -> None:
-        self.lanlan_name = lanlan_name
+    def __init__(self, character_name: str) -> None:
+        self.lanlan_name = character_name
         # Rolling recent user-message lengths → cadence baseline (median).
         self._recent_lengths: deque[int] = deque(
             maxlen=max(1, int(config.FOCUS_CADENCE_BASELINE_WINDOW)),

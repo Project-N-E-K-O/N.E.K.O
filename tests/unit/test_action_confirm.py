@@ -21,7 +21,7 @@ async def roles(monkeypatch):
     managers = {}
     for name in ("A", "B"):
         managers[name] = manager = SimpleNamespace(
-            lanlan_name=name, lanlan_basic_config={name: {"_reserved": {"character_uid": name.lower() * 32}}},
+            lanlan_name=name, character_basic_config={name: {"_reserved": {"character_uid": name.lower() * 32}}},
             session=object(), websocket=AsyncMock(query_params={"pid": "page-a"}, _neko_action_scope=f"scope-{name}"),
             user_language="en",
             apply=AsyncMock(return_value=True), target_revision=1,

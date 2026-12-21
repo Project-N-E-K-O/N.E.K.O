@@ -15,8 +15,8 @@ export function createAgentTasksHandlers(services: WebSocketServices) {
     return {
         // -------- expression --------
         expression(response) {
-            var lanlan = window.LanLan1;
-            var registry = lanlan && lanlan.registered_expressions;
+            var avatarController = window.LanLan1;
+            var registry = avatarController && avatarController.registered_expressions;
             var fn = registry && registry[response.message];
             if (typeof fn === 'function') {
                 fn();

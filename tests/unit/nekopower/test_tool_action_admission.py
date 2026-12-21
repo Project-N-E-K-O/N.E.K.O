@@ -21,7 +21,7 @@ def manager(monkeypatch):
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
     mgr = ToolCallingMixin()
     mgr.lanlan_name = "Test"
-    mgr.lanlan_basic_config = {"Test": {"_reserved": {"character_uid": "d" * 32}}}
+    mgr.character_basic_config = {"Test": {"_reserved": {"character_uid": "d" * 32}}}
     mgr.session = object()
     mgr.input_mode = "text"
     mgr.user_language = "en"

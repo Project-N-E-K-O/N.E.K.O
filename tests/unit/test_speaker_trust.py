@@ -1386,7 +1386,7 @@ async def test_scoped_route_revalidates_trust_signals_after_concurrent_forget():
         "scope": "group_participant:qq:8899:1001",
     }
 
-    async def _load_facts(_lanlan_name):
+    async def _load_facts(_character_name):
         return list(active_facts)
 
     async def _extract_facts(*_args, **_kwargs):
@@ -2251,7 +2251,7 @@ async def test_batch_route_revalidates_trust_signals_after_concurrent_forget():
     }
     active_facts = [prior]
 
-    async def _load_facts(_lanlan_name):
+    async def _load_facts(_character_name):
         return list(active_facts)
 
     async def _stamp_display_name(*_args, **_kwargs):

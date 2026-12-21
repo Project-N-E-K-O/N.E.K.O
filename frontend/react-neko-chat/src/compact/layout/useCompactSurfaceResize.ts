@@ -97,16 +97,16 @@ export function useCompactSurfaceResize({ compactInputShellRef, isCompactSurface
   }, []);
   const getCompactSurfaceResizeMinAvailableWidth = useCallback(() => (
     !document.body?.classList.contains('electron-chat-window')
-      && !document.body?.classList.contains('lanlan-pet-mode')
-      && !(window as typeof window & { __LANLAN_IS_ELECTRON_PET__?: boolean }).__LANLAN_IS_ELECTRON_PET__
+      && !document.body?.classList.contains('neko-pet-mode')
+      && !(window as typeof window & { __NEKO_IS_ELECTRON_PET__?: boolean }).__NEKO_IS_ELECTRON_PET__
       && window.innerWidth <= 768
       ? COMPACT_SURFACE_RESIZE_MOBILE_MIN_WIDTH
       : COMPACT_SURFACE_RESIZE_MIN_WIDTH
   ), []);
   const getCompactSurfaceResizeViewportGutter = useCallback(() => (
     !document.body?.classList.contains('electron-chat-window')
-      && !document.body?.classList.contains('lanlan-pet-mode')
-      && !(window as typeof window & { __LANLAN_IS_ELECTRON_PET__?: boolean }).__LANLAN_IS_ELECTRON_PET__
+      && !document.body?.classList.contains('neko-pet-mode')
+      && !(window as typeof window & { __NEKO_IS_ELECTRON_PET__?: boolean }).__NEKO_IS_ELECTRON_PET__
       && window.innerWidth <= 768
       ? COMPACT_SURFACE_RESIZE_MOBILE_VIEWPORT_GUTTER
       : COMPACT_SURFACE_RESIZE_VIEWPORT_GUTTER

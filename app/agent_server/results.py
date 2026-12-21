@@ -40,10 +40,10 @@ async def _send_main_event(event: Dict[str, Any]) -> bool:
         return False
 
 
-async def _emit_main_event(event_type: str, lanlan_name: Optional[str], **payload) -> None:
-    event = {"event_type": event_type, "lanlan_name": lanlan_name, **payload}
+async def _emit_main_event(event_type: str, character_name: Optional[str], **payload) -> None:
+    event = {"event_type": event_type, "lanlan_name": character_name, **payload}
     if _shared.Modules.agent_bridge is None:
         logger.debug("[Agent] _emit_main_event skipped: no agent_bridge, type=%s", event_type)
         return
     if not await _send_main_event(event):
-        logger.debug("[Agent] _emit_main_event not sent: type=%s lanlan=%s", event_type, lanlan_name)
+        logger.debug("[Agent] _emit_main_event not sent: type=%s lanlan=%s", event_type, character_name)

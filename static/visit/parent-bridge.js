@@ -1236,10 +1236,10 @@
      * 查 /api/visit/state：单次最多 RECOVER_FETCH_TIMEOUT_MS；没回应（超时 / 网络错）就按退避重试到截止时间。
      * 有回应但不是 2xx（比如串门开关关着的 404）不重试。
      */
-    function fetchSnapshot(lanlanName, token, attempt, deadline) {
+    function fetchSnapshot(characterName, token, attempt, deadline) {
       var NO_RESPONSE = {};
       var request = Promise.resolve().then(function () {
-        return win.fetch('/api/visit/state?catgirl=' + encodeURIComponent(lanlanName), { headers: { 'X-CSRF-Token': token }, cache: 'no-store', credentials: 'same-origin' });
+        return win.fetch('/api/visit/state?catgirl=' + encodeURIComponent(characterName), { headers: { 'X-CSRF-Token': token }, cache: 'no-store', credentials: 'same-origin' });
       }).then(function (res) {
         if (!res) return NO_RESPONSE;
         if (res.ok) return res.json();
@@ -1257,7 +1257,7 @@
         var delay = backoffMs(attempt);
         if (now() + delay >= deadline) return null;
         return new Promise(function (resolve) { setTimeoutFn(resolve, delay); }).then(function () {
-          return fetchSnapshot(lanlanName, token, attempt + 1, deadline);
+          return fetchSnapshot(characterName, token, attempt + 1, deadline);
         });
       });
     }
@@ -1267,8 +1267,8 @@
      * overall：整个恢复的绝对截止时刻（不传就不额外限制）；每一步的窗口都不超过它。
      * 返回 true 表示已应用权威快照或确认串门接口不可用；临时失败或过时响应返回 false。
      */
-    function recoverAfterReload(lanlanName, overall) {
-      if (!lanlanName || typeof win.fetch !== 'function') return Promise.resolve(false);
+    function recoverAfterReload(characterName, overall) {
+      if (!characterName || typeof win.fetch !== 'function') return Promise.resolve(false);
       var cap = typeof overall === 'number' ? overall : Infinity;
       var requestSeq = ++recoverySeq;
       var gen = state.liveGen;
@@ -1277,7 +1277,7 @@
       // /api/visit/state 要 CSRF：重载后页面配置一时取不到 token 时不能直接空着头去请求（403 后就再也不恢复）
       return acquireToken(0, Math.min(now() + RECOVER_TOKEN_WINDOW_MS, cap)).then(function (token) {
         if (!token) return null;
-        return fetchSnapshot(lanlanName, token, 0, Math.min(now() + RECOVER_FETCH_WINDOW_MS, cap));
+        return fetchSnapshot(characterName, token, 0, Math.min(now() + RECOVER_FETCH_WINDOW_MS, cap));
       }).then(function (snap) {
         // A visit to recover: know this page's role before the read-only
         // check below, or a read-only page whose snapshot came first would
@@ -1289,7 +1289,7 @@
         // 新恢复请求、实时生命周期帧或传输 iframe 变化都会让在途快照作废。
         if (!snap || requestSeq !== recoverySeq || gen !== state.liveGen || state.frame !== frameAtSend) return false;
         var cfg = win.lanlan_config;
-        if (cfg && cfg.lanlan_name && cfg.lanlan_name !== lanlanName) return false;
+        if (cfg && cfg.lanlan_name && cfg.lanlan_name !== characterName) return false;
         // A read-only page leaves the visit to the controller's page: nothing
         // to recover here, so callers stop checking (true, as when visits are
         // unavailable). false would make the display relay retry for good.

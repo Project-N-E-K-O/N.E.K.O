@@ -412,12 +412,12 @@ def test_the_experience_addendum_is_complete_in_every_language(lang):
     assert template.count("======") == 4
 
     rendered = prompts.render_summary_experience_addendum(
-        lang, ["[exp_1] video/ongoing | {MASTER_NAME} %s"], master_name="Alice", lanlan_name="Neko",
+        lang, ["[exp_1] video/ongoing | {MASTER_NAME} %s"], master_name="Alice", character_name="Neko",
     )
     assert "{CATALOG}" not in rendered and "{LANLAN_NAME}" not in rendered and "Alice" in rendered and "Neko" in rendered
     # A title is data: a placeholder or a format token inside it is left exactly as written.
     assert "[exp_1] video/ongoing | {MASTER_NAME} %s" in rendered
-    empty = prompts.render_summary_experience_addendum(lang, [], master_name="Alice", lanlan_name="Neko")
+    empty = prompts.render_summary_experience_addendum(lang, [], master_name="Alice", character_name="Neko")
     assert prompts.SUMMARY_EXPERIENCE_CATALOG_EMPTY[lang] in empty
 
 

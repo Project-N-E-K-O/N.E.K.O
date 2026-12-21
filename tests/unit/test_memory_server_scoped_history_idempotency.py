@@ -67,7 +67,7 @@ class FakeLLM:
         self.gate: asyncio.Event | None = None
         self.entered: asyncio.Event | None = None
 
-    async def __call__(self, prompt, lanlan_name, **kwargs):
+    async def __call__(self, prompt, character_name, **kwargs):
         self.calls += 1
         if self.entered is not None:
             self.entered.set()
@@ -278,10 +278,10 @@ def _fail_on_item(env, failing_seq: int):
     """Make the apply phase raise when it reaches ``failing_seq``."""
     original = env.routes._apply_keyed_item
 
-    async def _flaky(lanlan_name, item, segment, generation):
+    async def _flaky(character_name, item, segment, generation):
         if item["seq"] == failing_seq:
             raise RuntimeError("injected crash during apply")
-        return await original(lanlan_name, item, segment, generation)
+        return await original(character_name, item, segment, generation)
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _flaky)
     return original
@@ -379,12 +379,12 @@ async def test_fact_row_written_but_journal_not_updated_is_not_duplicated(env):
     real_write = env.idem.write_staging
     state = {"armed": True}
 
-    async def _crash_after_facts(lanlan_name, key, document):
+    async def _crash_after_facts(character_name, key, document):
         applied = document.get("applied") or []
         if state["armed"] and any("fact_ids" in entry for entry in applied):
             state["armed"] = False
             raise OSError("injected: facts persisted, journal write lost")
-        await real_write(lanlan_name, key, document)
+        await real_write(character_name, key, document)
 
     env.monkeypatch.setattr(env.idem, "write_staging", _crash_after_facts)
     with pytest.raises(HTTPException) as excinfo:
@@ -444,9 +444,9 @@ async def test_forget_while_generation_in_flight_drops_every_item(env):
     journals: list[dict] = []
     real_write = env.idem.write_staging
 
-    async def _spy(lanlan_name, key, document):
+    async def _spy(character_name, key, document):
         journals.append(copy.deepcopy(document))
-        await real_write(lanlan_name, key, document)
+        await real_write(character_name, key, document)
 
     env.monkeypatch.setattr(env.idem, "write_staging", _spy)
     epochs = {GP_KEY: 0, PART_KEY: 0}
@@ -847,11 +847,11 @@ async def test_pending_record_is_written_before_staging(env):
     real_write = env.idem.write_staging
     state = {"fail": True}
 
-    async def flaky_write(lanlan_name, key, document):
+    async def flaky_write(character_name, key, document):
         if state["fail"]:
             state["fail"] = False
             raise OSError("injected: pending recorded, staging not written")
-        return await real_write(lanlan_name, key, document)
+        return await real_write(character_name, key, document)
 
     env.monkeypatch.setattr(env.idem, "write_staging", flaky_write)
     with pytest.raises(HTTPException):
@@ -1040,13 +1040,13 @@ async def test_forget_landing_while_staging_is_written_is_caught_by_the_recheck(
     real_apply = env.routes._apply_keyed_staging
     state = {"forgot": False, "crash": True}
 
-    async def forget_then_write(lanlan_name, key, document):
+    async def forget_then_write(character_name, key, document):
         if not state["forgot"]:
             state["forgot"] = True
             # Clearing occurs entirely between the post-generation check and staging persistence: neither cancellation scan sees staging,
             # and the occupied key lock is skipped; only the check after staging persistence can catch it.
             await _forget(env, GROUP)
-        return await real_write(lanlan_name, key, document)
+        return await real_write(character_name, key, document)
 
     async def crash_before_apply(*args, **kwargs):
         if state["crash"]:
@@ -1250,10 +1250,10 @@ async def test_forget_of_one_segment_keeps_the_other_segments_for_retry(env, cra
     env.llm.responses = [BATCH_FACTS]
     original = env.routes._apply_keyed_item
 
-    async def _flaky(lanlan_name, item, segment, generation):
+    async def _flaky(character_name, item, segment, generation):
         if item["segment"] == crash_segment and item["kind"] == "facts":
             raise RuntimeError("injected crash before the second segment")
-        return await original(lanlan_name, item, segment, generation)
+        return await original(character_name, item, segment, generation)
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _flaky)
     with pytest.raises(HTTPException):
@@ -1544,9 +1544,9 @@ async def test_generation_failing_after_forgetting_one_segment_keeps_the_others(
     prompts = []
     real_llm = env.fs._allm_call_with_retries
 
-    async def recording(prompt, lanlan_name, **kwargs):
+    async def recording(prompt, character_name, **kwargs):
         prompts.append(str(prompt))
-        return await real_llm(prompt, lanlan_name, **kwargs)
+        return await real_llm(prompt, character_name, **kwargs)
 
     env.fs._allm_call_with_retries = recording
     again = await _post(env, _segments_body())
@@ -1958,11 +1958,11 @@ async def test_retry_after_locale_and_facts_applied_resumes(env):
     staged_kinds = []
     original = env.routes._apply_keyed_item
 
-    async def _flaky(lanlan_name, item, segment, generation):
+    async def _flaky(character_name, item, segment, generation):
         staged_kinds.append(item["kind"])
         if item["kind"] == "display_name":
             raise RuntimeError("injected crash during apply")
-        return await original(lanlan_name, item, segment, generation)
+        return await original(character_name, item, segment, generation)
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _flaky)
     with pytest.raises(HTTPException):
@@ -2002,10 +2002,10 @@ async def test_malformed_partly_forgotten_journal_does_not_block_the_forget(env,
     env.llm.responses = [BATCH_FACTS]
     original = env.routes._apply_keyed_item
 
-    async def _flaky(lanlan_name, item, segment, generation):
+    async def _flaky(character_name, item, segment, generation):
         if item["segment"] == 1 and item["kind"] == "facts":
             raise RuntimeError("injected crash before the second segment")
-        return await original(lanlan_name, item, segment, generation)
+        return await original(character_name, item, segment, generation)
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _flaky)
     with pytest.raises(HTTPException):
@@ -2239,10 +2239,10 @@ async def test_forgotten_locale_only_segment_gets_no_display_name_on_retry(env):
     body["segments"][0].pop("display_name")                      # This segment also lacked a display name at pass creation, leaving only the language item.
     original = env.routes._apply_keyed_item
 
-    async def _flaky(lanlan_name, item, segment, generation):
+    async def _flaky(character_name, item, segment, generation):
         if item["segment"] == 1 and item["kind"] == "facts":
             raise RuntimeError("injected crash before the second segment")
-        return await original(lanlan_name, item, segment, generation)
+        return await original(character_name, item, segment, generation)
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _flaky)
     with pytest.raises(HTTPException):
@@ -2370,7 +2370,7 @@ async def test_swapped_segment_destinations_fail_closed(env):
     env.llm.responses = [BATCH_FACTS]
     original = env.routes._apply_keyed_item
 
-    async def _flaky(lanlan_name, item, segment, generation):
+    async def _flaky(character_name, item, segment, generation):
         raise RuntimeError("injected crash before applying anything")
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _flaky)
@@ -2411,7 +2411,7 @@ async def test_stale_duplicate_forget_cancels_against_the_effective_fence(env):
 async def test_malformed_positional_routes_fail_closed(env):
     env.llm.responses = [BATCH_FACTS]
 
-    async def _crash(lanlan_name, item, segment, generation):
+    async def _crash(character_name, item, segment, generation):
         raise RuntimeError("injected crash before applying anything")
 
     original = env.routes._apply_keyed_item
@@ -2461,7 +2461,7 @@ async def test_corrupt_payload_in_the_forgotten_segment_keeps_the_other_segment(
     env.llm.responses = [BATCH_FACTS]
     original = env.routes._apply_keyed_item
 
-    async def _crash(lanlan_name, item, segment, generation):
+    async def _crash(character_name, item, segment, generation):
         raise RuntimeError("injected crash before applying anything")
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _crash)
@@ -2540,10 +2540,10 @@ async def test_restored_retry_refreshes_an_already_written_display_name(env):
     env.llm.responses = [BATCH_FACTS]
     original = env.routes._apply_keyed_item
 
-    async def _flaky(lanlan_name, item, segment, generation):
+    async def _flaky(character_name, item, segment, generation):
         if item["segment"] == 1 and item["kind"] == "facts":
             raise RuntimeError("injected crash after the first segment's display name")
-        return await original(lanlan_name, item, segment, generation)
+        return await original(character_name, item, segment, generation)
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _flaky)
     with pytest.raises(HTTPException):
@@ -2561,7 +2561,7 @@ async def test_restored_retry_refreshes_an_already_written_display_name(env):
 async def test_restored_journal_missing_a_facts_item_fails_closed(env):
     env.llm.responses = [BATCH_FACTS]
 
-    async def _crash(lanlan_name, item, segment, generation):
+    async def _crash(character_name, item, segment, generation):
         raise RuntimeError("injected crash before applying anything")
 
     original = env.routes._apply_keyed_item
@@ -2614,7 +2614,7 @@ async def test_retry_does_not_reserve_locale_for_a_forgotten_segment(env):
     locale_state.invalidate_prompt_locale_caches()
     original = env.routes._apply_keyed_item
 
-    async def _crash(lanlan_name, item, segment, generation):
+    async def _crash(character_name, item, segment, generation):
         raise RuntimeError("injected crash before applying anything")
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _crash)
@@ -2634,10 +2634,10 @@ async def test_listing_skips_a_forgotten_staging_segment(env):
     env.llm.responses = [BATCH_FACTS]
     original = env.routes._apply_keyed_item
 
-    async def _flaky(lanlan_name, item, segment, generation):
+    async def _flaky(character_name, item, segment, generation):
         if item["segment"] == 1 and item["kind"] == "facts":
             raise RuntimeError("injected crash before the second segment")
-        return await original(lanlan_name, item, segment, generation)
+        return await original(character_name, item, segment, generation)
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _flaky)
     with pytest.raises(HTTPException):
@@ -2656,7 +2656,7 @@ async def test_partial_forget_cancels_a_journal_with_a_broken_kept_locale(env, d
     env.llm.responses = [BATCH_FACTS]
     original = env.routes._apply_keyed_item
 
-    async def _crash(lanlan_name, item, segment, generation):
+    async def _crash(character_name, item, segment, generation):
         raise RuntimeError("injected crash before applying anything")
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", _crash)
@@ -2740,7 +2740,7 @@ def test_a_reservation_older_than_a_forget_does_not_recreate_the_locale_row(tmp_
 async def test_facts_item_moved_to_another_segment_fails_closed(env):
     env.llm.responses = [BATCH_FACTS]
 
-    async def _crash(lanlan_name, item, segment, generation):
+    async def _crash(character_name, item, segment, generation):
         raise RuntimeError("injected crash before applying anything")
 
     original = env.routes._apply_keyed_item
@@ -2778,7 +2778,7 @@ async def test_staging_deletes_pass_the_cloudsave_gate(env):
 async def test_restored_retry_drops_segments_forgotten_during_generation(env):
     env.llm.responses = [BATCH_FACTS]
 
-    async def _crash(lanlan_name, item, segment, generation):
+    async def _crash(character_name, item, segment, generation):
         raise RuntimeError("injected crash before applying anything")
 
     original = env.routes._apply_keyed_item
@@ -2872,10 +2872,10 @@ async def test_forget_landing_during_apply_fences_the_segment_from_trust(env):
     env.llm.responses = [SINGLE_FACTS]
     original = env.routes._apply_keyed_item
 
-    async def forget_meanwhile(lanlan_name, item, segment, generation):
+    async def forget_meanwhile(character_name, item, segment, generation):
         if item["kind"] == "facts":
             env.fs._bump_subject_forget_generation(NAME, coerce_subject(GROUP))   # Clearing without a generation arrives.
-        return await original(lanlan_name, item, segment, generation)
+        return await original(character_name, item, segment, generation)
 
     captured = []
     real_trust = env.routes._apply_trust_for_segments
@@ -2919,7 +2919,7 @@ async def test_duplicate_forget_cancels_only_the_request_subject(env):
 
     seen = []
 
-    async def capture(lanlan_name, subject_keys, **kwargs):
+    async def capture(character_name, subject_keys, **kwargs):
         seen.append(set(subject_keys))
         return 0
 
@@ -3033,10 +3033,10 @@ async def test_pre_erase_pass_skips_only_the_failing_journal(env):
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", original)
     real_read = env.idem.read_staging
 
-    async def read_fails_for_one(lanlan_name, key):
+    async def read_fails_for_one(character_name, key):
         if key == KEY_GROUP:
             raise OSError("staging locked by another process")
-        return await real_read(lanlan_name, key)
+        return await real_read(character_name, key)
 
     env.monkeypatch.setattr(env.idem, "read_staging", read_fails_for_one)
     cancelled = await env.routes._cancel_staged_writes_for_subjects(NAME, {GROUP_KEY}, best_effort=True)
@@ -3154,11 +3154,11 @@ async def test_display_name_after_a_segment_dropped_during_apply_is_not_written(
     original = env.routes._apply_keyed_item
     kinds = []
 
-    async def forget_meanwhile(lanlan_name, item, segment, generation):
+    async def forget_meanwhile(character_name, item, segment, generation):
         kinds.append(item["kind"])
         if item["kind"] == "facts":
             env.fs._bump_subject_forget_generation(NAME, coerce_subject(GROUP))   # Clearing without a generation arrives.
-        return await original(lanlan_name, item, segment, generation)
+        return await original(character_name, item, segment, generation)
 
     env.monkeypatch.setattr(env.routes, "_apply_keyed_item", forget_meanwhile)
     await _post(env, _single_body())
@@ -3883,8 +3883,8 @@ async def test_legacy_integer_fact_ids_are_journaled_as_strings(env):
     env.llm.responses = [SINGLE_FACTS]
     real_persist = env.fs._apersist_new_facts
 
-    async def legacy_ids(lanlan_name, extracted, **kwargs):
-        created = await real_persist(lanlan_name, extracted, **kwargs)
+    async def legacy_ids(character_name, extracted, **kwargs):
+        created = await real_persist(character_name, extracted, **kwargs)
         # Both reconcile hits and newly created results include legacy integer-ID facts (still supported by FactStore).
         kwargs["reconciled_facts"].append({**created[0], "id": 12345})
         return [{**created[0], "id": 67890}, *created[1:]]
@@ -4034,11 +4034,11 @@ async def test_forget_cannot_slip_between_the_trust_recheck_and_the_trust_write(
         await env.fs.abegin_subject_forget(NAME, subject)
         await env.fs.aend_subject_forget(NAME, subject)
 
-    async def forget_after_the_recheck(lanlan_name, staging):
+    async def forget_after_the_recheck(character_name, staging):
         forgets.append(asyncio.create_task(forget()))
         for _ in range(5):
             await asyncio.sleep(0)
-        return await real_fenced(lanlan_name, staging)
+        return await real_fenced(character_name, staging)
 
     seen = []
 
@@ -4651,7 +4651,7 @@ async def test_group_digest_with_own_lines_labels_sources(env, keyed):
     own words never count as the group's (memory.evidence.others_fact_days)."""
     prompts: list[str] = []
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         prompts.append(prompt)
         return [
             {"text": "Neko 家铺了地毯", "importance": 5, "source": "ai_disclosure"},
@@ -4677,7 +4677,7 @@ async def test_group_digest_with_own_lines_labels_sources(env, keyed):
 async def test_group_digest_without_own_lines_keeps_the_plain_prompt(env, keyed):
     prompts: list[str] = []
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         prompts.append(prompt)
         return list(SINGLE_FACTS)
 

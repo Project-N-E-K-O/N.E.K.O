@@ -20,8 +20,8 @@ class _FakeRegistry:
     def __init__(self, manager):
         self.manager = manager
 
-    def get(self, lanlan_name):
-        return self.manager if lanlan_name == "测试猫娘" else None
+    def get(self, character_name):
+        return self.manager if character_name == "测试猫娘" else None
 
 
 @pytest.mark.asyncio
@@ -31,7 +31,7 @@ async def test_shared_tts_bridge_speaks_one_committed_numeric_dialogue():
         "谢谢你陪着我。",
         session_id="numeric_test",
         state_revision=1,
-        lanlan_name="测试猫娘",
+        character_name="测试猫娘",
         resolve_current_catgirl=lambda: "测试猫娘",
         get_session_manager=lambda: _FakeRegistry(manager),
         metadata_kind="theater_numeric_dialogue_block",
@@ -57,7 +57,7 @@ async def test_shared_tts_bridge_skips_when_catgirl_resolution_fails():
         "这句正文仍应返回给前端。",
         session_id="numeric_tts_resolver_failure",
         state_revision=1,
-        lanlan_name="测试猫娘",
+        character_name="测试猫娘",
         resolve_current_catgirl=fail_resolve,
         get_session_manager=lambda: _FakeRegistry(manager),
         metadata_kind="theater_numeric_dialogue_block",

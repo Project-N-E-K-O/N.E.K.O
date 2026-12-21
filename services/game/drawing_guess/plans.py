@@ -48,16 +48,16 @@ def _build_drawing_guess_plan_prompts(
     *,
     word: DrawingGuessWord,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     word_aliases_fn: Callable[[DrawingGuessWord], set[str]],
     system_prompt_fn: Callable[..., str],
 ) -> tuple[str, str]:
     system_prompt = system_prompt_fn(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
     )
     user_prompt = json.dumps(
         {
@@ -134,18 +134,18 @@ def _build_drawing_guess_plan_revision_prompts(
     *,
     word: DrawingGuessWord,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     original_plan: dict[str, Any],
     review: dict[str, Any],
     word_aliases_fn: Callable[[DrawingGuessWord], set[str]],
     system_prompt_fn: Callable[..., str],
 ) -> tuple[str, str]:
     system_prompt = system_prompt_fn(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
     )
     issues = [
         _truncate_text(issue, 140) for issue in (review.get("issues") or [])[:3] if str(issue or "").strip()
@@ -183,18 +183,18 @@ def _build_drawing_guess_svg_prompts(
     *,
     word: DrawingGuessWord,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     word_aliases_fn: Callable[[DrawingGuessWord], set[str]],
     system_prompt_fn: Callable[..., str],
 ) -> tuple[str, str]:
     answer_label = _word_label(word, locale)
     forbidden_words = sorted({str(term) for term in word_aliases_fn(word) if str(term or "").strip()})
     system_prompt = system_prompt_fn(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
     )
     user_prompt = json.dumps(
         {
@@ -322,7 +322,7 @@ async def _run_drawing_plan_attempts(
     *,
     word: DrawingGuessWord,
     char_info: dict[str, Any],
-    lanlan_name: str,
+    character_name: str,
     system_prompt: str,
     user_prompt: str,
     revision: bool = False,
@@ -377,7 +377,7 @@ async def _run_drawing_plan_attempts(
         log.info(
             "drawing_guess %s rejected: lanlan=%s attempt=%s reason=%s",
             "drawing revision" if revision else "model drawing plan",
-            lanlan_name,
+            character_name,
             current_attempt,
             rejection_reason,
         )
@@ -392,7 +392,7 @@ async def _run_drawing_plan_attempts(
 async def _generate_model_drawing(
     word: DrawingGuessWord,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     *,
     build_prompts_fn: Callable[..., tuple[str, str]],
     get_character_info_fn: Callable[[str], dict],
@@ -400,31 +400,31 @@ async def _generate_model_drawing(
     log: logging.Logger,
 ) -> dict[str, Any] | None:
     try:
-        char_info = get_character_info_fn(lanlan_name)
+        char_info = get_character_info_fn(character_name)
         model = str(char_info.get("model") or "")
         if not model.strip():
             return None
         system_prompt, user_prompt = build_prompts_fn(
             word=word,
             locale=locale,
-            lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
+            character_name=str(char_info.get("lanlan_name") or character_name or ""),
             master_name=str(char_info.get("master_name") or "player"),
-            lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
+            character_prompt=str(char_info.get("character_prompt") or ""),
         )
         return await run_attempts_fn(
             word=word,
             char_info=char_info,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
         )
     except asyncio.TimeoutError:
-        log.info("drawing_guess model drawing plan timed out: lanlan=%s", lanlan_name)
+        log.info("drawing_guess model drawing plan timed out: lanlan=%s", character_name)
         return None
     except Exception as exc:
         log.info(
             "drawing_guess model drawing plan unavailable: lanlan=%s err=%s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         return None
@@ -434,7 +434,7 @@ async def _generate_model_drawing_revision(
     *,
     word: DrawingGuessWord,
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     original_plan: dict[str, Any],
     review: dict[str, Any],
     build_prompts_fn: Callable[..., tuple[str, str]],
@@ -443,33 +443,33 @@ async def _generate_model_drawing_revision(
     log: logging.Logger,
 ) -> dict[str, Any] | None:
     try:
-        char_info = get_character_info_fn(lanlan_name)
+        char_info = get_character_info_fn(character_name)
         model = str(char_info.get("model") or "")
         if not model.strip():
             return None
         system_prompt, user_prompt = build_prompts_fn(
             word=word,
             locale=locale,
-            lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
+            character_name=str(char_info.get("lanlan_name") or character_name or ""),
             master_name=str(char_info.get("master_name") or "player"),
-            lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
+            character_prompt=str(char_info.get("character_prompt") or ""),
             original_plan=original_plan,
             review=review,
         )
         return await run_attempts_fn(
             word=word,
             char_info=char_info,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             revision=True,
         )
     except asyncio.TimeoutError:
-        log.info("drawing_guess drawing revision timed out: lanlan=%s", lanlan_name)
+        log.info("drawing_guess drawing revision timed out: lanlan=%s", character_name)
     except Exception as exc:
         log.info(
             "drawing_guess drawing revision unavailable: lanlan=%s err=%s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
     return None

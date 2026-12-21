@@ -628,7 +628,7 @@ async def test_hybrid_recall_results_unchanged_by_cosine_head_cut(fresh_vec_cach
     async def run():
         hr._invalidate_pool_cache()
         return await hr.hybrid_recall(
-            lanlan_name="parity", query="vector query", fact_store=fact_store,
+            character_name="parity", query="vector query", fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
         )
 
@@ -768,7 +768,7 @@ async def test_hybrid_recall_bm25_runs_off_the_event_loop_with_same_ranking(tmp_
          patch.object(hr, "HYBRID_RECALL_BM25_THRESHOLD", 0.0), \
          patch.object(hr, "_bm25_rank", spy):
         result = await hr.hybrid_recall(
-            lanlan_name="parity", query="博士 猫", fact_store=fact_store,
+            character_name="parity", query="博士 猫", fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
         )
     assert seen["thread"] != loop_thread
@@ -805,7 +805,7 @@ async def test_cancelling_recall_during_bm25_cancels_the_cosine_task(tmp_path):
     with patch.object(hr, "_cosine_rank", slow_cosine), \
          patch.object(hr, "_bm25_rank", blocking_bm25):
         task = asyncio.create_task(hr.hybrid_recall(
-            lanlan_name="parity", query="博士", fact_store=fact_store,
+            character_name="parity", query="博士", fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
         ))
         try:
@@ -830,12 +830,12 @@ async def test_cancelling_recall_during_bm25_cancels_the_cosine_task(tmp_path):
 
 
 def _legacy_prepare_pools(active_facts, active_reflections, archive_facts, persona_left_out,
-                          *, lanlan_name, subjects, include_legacy_private, time_window):
+                          *, character_name, subjects, include_legacy_private, time_window):
     """``hybrid_recall``'s inline pool preparation before it moved off-loop, verbatim."""
     from memory.recall import MemoryRecallReranker
     from memory.scopes import filter_entries_for_subjects
 
-    archive_facts = hr._drop_archive_overlap(archive_facts or [], active_facts, lanlan_name)
+    archive_facts = hr._drop_archive_overlap(archive_facts or [], active_facts, character_name)
     facts_tagged = hr._tag_tier(active_facts, 'fact')
     refl_tagged = hr._tag_tier(active_reflections, 'reflection')
     arch_tagged = hr._tag_tier(archive_facts, 'fact_archive')
@@ -917,7 +917,7 @@ def test_prepare_recall_pools_matches_inline_preparation(seed, scenario):
         include_legacy = True
     if "window" in scenario:
         window = (datetime(2026, 11, 8), datetime(2026, 11, 20))
-    kwargs = dict(lanlan_name="parity", subjects=subjects,
+    kwargs = dict(character_name="parity", subjects=subjects,
                   include_legacy_private=include_legacy, time_window=window)
     expected = _legacy_prepare_pools(facts, reflections, archive, persona, **kwargs)
     got = hr._prepare_recall_pools(facts, reflections, archive, persona, **kwargs)
@@ -945,7 +945,7 @@ async def test_hybrid_recall_prepares_pools_off_the_event_loop(tmp_path):
          patch.object(hr, "HYBRID_RECALL_BM25_THRESHOLD", 0.0), \
          patch.object(hr, "_prepare_recall_pools", spy):
         result = await hr.hybrid_recall(
-            lanlan_name="parity", query="博士 猫", fact_store=fact_store,
+            character_name="parity", query="博士 猫", fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
         )
     assert seen and all(t != loop_thread for t in seen)
@@ -982,7 +982,7 @@ async def test_pool_prep_reads_snapshots_not_the_stores_live_lists(tmp_path):
          patch.object(hr, "HYBRID_RECALL_BUDGET_EACH", 100), \
          patch.object(hr, "HYBRID_RECALL_BUDGET_TOTAL", 100):
         result = await hr.hybrid_recall(
-            lanlan_name="parity", query="博士 猫", fact_store=fact_store,
+            character_name="parity", query="博士 猫", fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
         )
     assert passed["is_live_list"] is False
@@ -1018,7 +1018,7 @@ def test_prepare_recall_pools_hand_written_expectations():
     def ids(pool):
         return [r["id"] for r in pool]
 
-    common = dict(lanlan_name="parity", include_legacy_private=None)
+    common = dict(character_name="parity", include_legacy_private=None)
     bm25, emb_pool = hr._prepare_recall_pools(
         facts, reflections, archive, persona, subjects=None, time_window=None, **common,
     )
@@ -1076,7 +1076,7 @@ def test_prepare_recall_pools_hand_written_edges():
         return [(r["id"], r["_tier"]) for r in pool]
 
     bm25, emb_pool = hr._prepare_recall_pools(
-        facts, reflections, archive, [], lanlan_name="parity",
+        facts, reflections, archive, [], character_name="parity",
         subjects=None, include_legacy_private=None, time_window=None,
     )
     assert tagged(bm25) == [
@@ -1091,13 +1091,13 @@ def test_prepare_recall_pools_hand_written_edges():
 
     window = (datetime(2026, 11, 1), datetime(2026, 11, 20))
     bm25, _emb = hr._prepare_recall_pools(
-        facts, reflections, archive, [], lanlan_name="parity",
+        facts, reflections, archive, [], character_name="parity",
         subjects=None, include_legacy_private=None, time_window=window,
     )
     assert [i for i, _t in tagged(bm25)] == ["f_ok", "f_span", "f_created", "r_ok", "a_ok"]
 
     bm25, _emb = hr._prepare_recall_pools(
-        facts, reflections, archive, [], lanlan_name="parity",
+        facts, reflections, archive, [], character_name="parity",
         subjects=[group], include_legacy_private=True, time_window=None,
     )
     assert [i for i, _t in tagged(bm25)] == [

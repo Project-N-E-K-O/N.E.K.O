@@ -31,10 +31,10 @@ class _DailyHarness(FactStore):
         self.archive: list[dict] = []           # simulated facts_archive.json
         self.state_fps: set[str] = set()        # simulated sidecar (external_import_state.json)
 
-    async def aload_facts(self, lanlan_name):
+    async def aload_facts(self, character_name):
         return self.store
 
-    async def aload_facts_full(self, lanlan_name, *, include_cold_stubs=False):
+    async def aload_facts_full(self, character_name, *, include_cold_stubs=False):
         # Mirror real load_facts_full: active + archive, including archived-day provenance.
         return self.store + self.archive
 
@@ -50,7 +50,7 @@ class _DailyHarness(FactStore):
         self.state_fps -= fingerprints
 
     async def _allm_extract_facts(
-        self, lanlan_name, messages, *, treat_malformed_as_failure=False,
+        self, character_name, messages, *, treat_malformed_as_failure=False,
         parse_max_retries: int = 3, failure_info=None, before_attempt=None,
         per_message_max_tokens=None, conversation_max_tokens=None,
     ):
@@ -75,7 +75,7 @@ class _DailyHarness(FactStore):
         return result
 
     async def _apersist_new_facts(
-        self, lanlan_name, extracted, *,
+        self, character_name, extracted, *,
         default_source="user_observation", semantic_dedup=True,
     ):
         # Pretend every extracted fact is new; capture what got stamped and
@@ -285,10 +285,10 @@ class _FakeTimeIndexed:
     def __init__(self, hits):
         self._hits = hits  # list[(fact_id, overlap)]
 
-    async def asearch_similar_facts(self, lanlan_name, text, limit):
+    async def asearch_similar_facts(self, character_name, text, limit):
         return self._hits
 
-    async def aindex_fact(self, lanlan_name, fact_id, text):
+    async def aindex_fact(self, character_name, fact_id, text):
         return None
 
 
@@ -299,10 +299,10 @@ class _PersistHarness(FactStore):
         super().__init__(time_indexed_memory=time_indexed)
         self._mem: list[dict] = []
 
-    async def aload_facts(self, lanlan_name):
+    async def aload_facts(self, character_name):
         return self._mem
 
-    async def asave_facts(self, lanlan_name):
+    async def asave_facts(self, character_name):
         return None
 
 
@@ -513,7 +513,7 @@ async def test_daily_all_deduped_day_does_not_record_sidecar_and_reextracts():
     # sidecar。
     class _AllDedupedHarness(_DailyHarness):
         async def _apersist_new_facts(
-            self, lanlan_name, extracted, *,
+            self, character_name, extracted, *,
             default_source="user_observation", semantic_dedup=True,
         ):
             self.persisted.append([dict(f) for f in extracted])
@@ -775,7 +775,7 @@ async def test_persist_failure_clears_concurrent_sidecar():
 
     class _FailPersistHarness(_DailyHarness):
         async def _apersist_new_facts(
-            self, lanlan_name, extracted, *,
+            self, character_name, extracted, *,
             default_source="user_observation", semantic_dedup=True,
         ):
             # Simulate concurrent empty extraction recording sidecars, then this persistence failing.
@@ -804,7 +804,7 @@ async def test_provenance_upgraded_day_uses_provenance_not_sidecar():
     # fingerprint has no carrier (existing facts hold others), requiring reextraction.
     class _UpgradeHarness(_DailyHarness):
         async def _apersist_new_facts(
-            self, lanlan_name, extracted, *,
+            self, character_name, extracted, *,
             default_source="user_observation", semantic_dedup=True,
         ):
             self.persisted.append([dict(f) for f in extracted])
@@ -1188,11 +1188,11 @@ async def test_daily_all_deduped_days_rotate_behind_deferred_days(monkeypatch):
     monkeypatch.setattr("memory.facts.EXTERNAL_IMPORT_DAILY_CALL_INTERVAL", 0)
 
     class _DedupHarness(_DailyHarness):
-        async def _apersist_new_facts(self, lanlan_name, extracted, **kwargs):
+        async def _apersist_new_facts(self, character_name, extracted, **kwargs):
             # The "dup" days' facts all match existing facts: nothing persists, no provenance is left
             if any("dup" in str(f.get("text")) for f in extracted):
                 return []
-            return await super()._apersist_new_facts(lanlan_name, extracted, **kwargs)
+            return await super()._apersist_new_facts(character_name, extracted, **kwargs)
 
     harness = _DedupHarness(lambda journal: [{"text": f"fact: {journal}", "importance": 5}])
     candidates = []
@@ -1218,7 +1218,7 @@ async def test_daily_import_terminates_once_every_remaining_day_deduped(monkeypa
     monkeypatch.setattr("memory.facts.EXTERNAL_IMPORT_DAILY_CALL_INTERVAL", 0)
 
     class _AllDedupHarness(_DailyHarness):
-        async def _apersist_new_facts(self, lanlan_name, extracted, **kwargs):
+        async def _apersist_new_facts(self, character_name, extracted, **kwargs):
             return []  # every extracted fact already exists
 
     harness = _AllDedupHarness(lambda journal: [{"text": f"fact: {journal}", "importance": 5}])

@@ -126,6 +126,8 @@ interface AvatarHost extends Pick<Window, 'location' | 'innerWidth' | 'innerHeig
     safeT?(key: string, fallback: string): string;
     t?(key: string, fallback: string): string;
     showStatusToast?(message: string, duration: number): void;
+    // `lanlan_config` / `lanlan_config.lanlan_name` are legacy names for the current
+    // character's config and name. The desktop shell reads them, so they stay as they are.
     lanlan_config: ModelConfig;
     avatarPortrait?: {
         normalizeModelType?(): string;
@@ -697,7 +699,7 @@ export function init(): void {
         return getCurrentModelCacheKey() + ':card-drop-character-reference:v1';
     }
 
-    function getActiveLanlanName() {
+    function getActiveCharacterName() {
         return (typeof lanlan_config !== 'undefined' && lanlan_config.lanlan_name)
             ? lanlan_config.lanlan_name
             : '';
@@ -727,7 +729,7 @@ export function init(): void {
     function postCharacterReferenceToCardDrop(characterReferenceDataUrl: string, captureRevision: number) {
         if (!characterReferenceDataUrl) return Promise.resolve(false);
         if (captureRevision !== cardDropModelRevision) return Promise.resolve(false);
-        var _nekoName = getActiveLanlanName();
+        var _nekoName = getActiveCharacterName();
         var referenceBody = appendCardDropModelIdentity({
             characterReferenceDataUrl: characterReferenceDataUrl
         });
@@ -984,7 +986,7 @@ export function init(): void {
         // /chat and /chat_full mirror an owner page and never host model runtimes.
         // Keeping them read-only avoids late follower writes reverting Pet state.
         if (isCardDropIdentityFollowerWindow()) return;
-        var _nekoName = getActiveLanlanName();
+        var _nekoName = getActiveCharacterName();
         if (!dataUrl && !_nekoName) return;
         const body: CardDropUpdate = {};
         if (dataUrl) body.dataUrl = dataUrl;

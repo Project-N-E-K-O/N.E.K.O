@@ -32,7 +32,9 @@ logger, log_config = setup_logging(service_name="Memory", log_level=logging.INFO
 install_httpx_filter()
 
 
-def validate_lanlan_name(name: str) -> str:
+# ``lanlan_name`` in routes, query parameters and JSON fields is a legacy name for the
+# character name. It is an external contract, so route parameters keep it.
+def validate_character_name_param(name: str) -> str:
     result = validate_character_name(name, allow_dots=True, max_length=50)
     if result.code in {"empty", "too_long_length"}:
         raise HTTPException(status_code=400, detail="Invalid lanlan_name length")

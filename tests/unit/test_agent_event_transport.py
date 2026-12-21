@@ -541,7 +541,7 @@ async def test_direct_lost_ack_retries_once_without_replaying_work(monkeypatch, 
     async def ready_host():
         return Host()
 
-    async def emit_ack(kind, lanlan, **payload):
+    async def emit_ack(kind, character, **payload):
         attempts.append(payload["event_id"])
         if not all_lost and len(attempts) == 2:
             await agent.emit_to_main({"event_type": kind, **payload})

@@ -159,7 +159,7 @@ def select_flashback(
     }
 
 
-def _time_index_db_path(config_manager: Any, lanlan_name: str, memory_dir: Path | None) -> Path | None:
+def _time_index_db_path(config_manager: Any, character_name: str, memory_dir: Path | None) -> Path | None:
     """Mirror ``TimeIndexedMemory._resolve_expected_db_path`` without creating directories."""
     try:
         character_data = config_manager.get_character_data()
@@ -167,8 +167,8 @@ def _time_index_db_path(config_manager: Any, lanlan_name: str, memory_dir: Path 
     except Exception:
         time_store = {}
     # Key presence, like the writer: a registered empty path is not readable.
-    if isinstance(time_store, dict) and lanlan_name in time_store:
-        value = time_store[lanlan_name]
+    if isinstance(time_store, dict) and character_name in time_store:
+        value = time_store[character_name]
         return Path(str(value)) if value else None
     # The writer uses config_manager.memory_dir, not the NEKO_MEMORY_DIR
     # override that card_forge_facts honours for facts.
@@ -176,7 +176,7 @@ def _time_index_db_path(config_manager: Any, lanlan_name: str, memory_dir: Path 
     base = Path(str(configured)) if configured else memory_dir
     if base is None:
         return None
-    return base / lanlan_name / "time_indexed.db"
+    return base / character_name / "time_indexed.db"
 
 
 def count_user_turns(db_path: Path) -> int | None:

@@ -44,25 +44,25 @@ def _apply_request_render_language(data: Any, manager: Any) -> str | None:
     return _svc._apply_request_render_language(data, manager, log=logger)
 
 
-def _absorb_request_language(data: Any, lanlan_name: str | None) -> str | None:
+def _absorb_request_language(data: Any, character_name: str | None) -> str | None:
     """Extract frontend i18n language and write back via router ``get_session_manager``."""
     return _svc._absorb_request_language(
         data,
-        lanlan_name,
+        character_name,
         session_manager_getter=get_session_manager,
         log=logger,
     )
 
 
 def _resolve_game_prompt_locale(
-    lanlan_name: str | None = None,
+    character_name: str | None = None,
     data: Any = None,
     *,
     absorb_request_language: bool = True,
 ) -> str:
     """Resolve the full game prompt locale through this module's late-bound hooks."""
     return _svc._resolve_game_prompt_locale(
-        lanlan_name,
+        character_name,
         data,
         absorb_request_language=absorb_request_language,
         session_manager_getter=get_session_manager,
@@ -73,18 +73,18 @@ def _resolve_game_prompt_locale(
 
 
 def _resolve_game_prompt_language(
-    lanlan_name: str | None = None,
+    character_name: str | None = None,
     data: Any = None,
 ) -> str:
     """Resolve the short game prompt language code via ``_resolve_game_prompt_locale``."""
     return _svc._resolve_game_prompt_language(
-        lanlan_name,
+        character_name,
         data,
         locale_resolver=_resolve_game_prompt_locale,
     )
 
 
-def _get_character_info(lanlan_name: str | None = None) -> Dict[str, Any]:
+def _get_character_info(character_name: str | None = None) -> Dict[str, Any]:
     """Get character metadata and ``game_main`` config via late-bound router hooks."""
     current_getter = globals().get("_get_current_character_info")
     legacy_getter = (
@@ -93,7 +93,7 @@ def _get_character_info(lanlan_name: str | None = None) -> Dict[str, Any]:
         else None
     )
     return _svc._get_character_info(
-        lanlan_name,
+        character_name,
         config_manager_getter=get_config_manager,
         locale_resolver=_resolve_game_prompt_locale,
         language_resolver=_resolve_game_prompt_language,
@@ -106,21 +106,21 @@ def _get_current_character_info() -> Dict[str, Any]:
     return _get_character_info()
 
 
-def _get_game_route_tier_llm_info(lanlan_name: str | None, model_type: str) -> Dict[str, Any]:
+def _get_game_route_tier_llm_info(character_name: str | None, model_type: str) -> Dict[str, Any]:
     """Resolve character metadata overridden with the requested minigame model tier."""
     return _svc._get_game_route_tier_llm_info(
-        lanlan_name,
+        character_name,
         model_type,
         character_info_getter=_get_character_info,
         config_manager_getter=get_config_manager,
     )
 
 
-def _get_game_route_summary_llm_info(lanlan_name: str | None = None) -> Dict[str, Any]:
+def _get_game_route_summary_llm_info(character_name: str | None = None) -> Dict[str, Any]:
     """Resolve character metadata using the ``game_summary`` model tier."""
-    return _get_game_route_tier_llm_info(lanlan_name, "game_summary")
+    return _get_game_route_tier_llm_info(character_name, "game_summary")
 
 
-def _get_game_route_recognition_llm_info(lanlan_name: str | None = None) -> Dict[str, Any]:
+def _get_game_route_recognition_llm_info(character_name: str | None = None) -> Dict[str, Any]:
     """Resolve character metadata using the ``game_recognition`` model tier."""
-    return _get_game_route_tier_llm_info(lanlan_name, "game_recognition")
+    return _get_game_route_tier_llm_info(character_name, "game_recognition")

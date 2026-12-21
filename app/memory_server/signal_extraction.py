@@ -267,7 +267,7 @@ def _signal_check_window_start(name: str, now: datetime) -> datetime:
 
 
 async def _adispatch_evidence_signals(
-    lanlan_name: str, signals: list[dict], source: str, *, commit=None,
+    character_name: str, signals: list[dict], source: str, *, commit=None,
 ) -> bool:
     """Apply each signal through ReflectionEngine / PersonaManager aapply_signal.
 
@@ -316,29 +316,29 @@ async def _adispatch_evidence_signals(
         try:
             if target_type == 'reflection':
                 await runtime.reflection_engine.aapply_signal(
-                    lanlan_name, target_id, delta, source=source,
+                    character_name, target_id, delta, source=source,
                     **({'commit': commit} if commit is not None else {}),
                 )
             elif target_type == 'persona':
                 entity_key = s.get('entity_key')
                 if not entity_key:
                     logger.warning(
-                        f"[Signal] {lanlan_name}: persona signal 缺 entity_key，丢弃"
+                        f"[Signal] {character_name}: persona signal 缺 entity_key，丢弃"
                     )
                     continue
                 await runtime.persona_manager.aapply_signal(
-                    lanlan_name, entity_key, target_id, delta, source=source,
+                    character_name, entity_key, target_id, delta, source=source,
                     **({'commit': commit} if commit is not None else {}),
                 )
             else:
-                logger.warning(f"[Signal] {lanlan_name}: 未知 target_type={target_type}")
+                logger.warning(f"[Signal] {character_name}: 未知 target_type={target_type}")
         except Exception as e:
             # Critical failure (event_log fsync / atomic_write_json fail,
             # etc.) — flag so caller can preserve the cursor; subsequent
             # signals in this batch still attempted (best-effort).
             all_ok = False
             logger.warning(
-                f"[Signal] {lanlan_name}: aapply_signal 失败 ({target_type}/{target_id}): {e}"
+                f"[Signal] {character_name}: aapply_signal 失败 ({target_type}/{target_id}): {e}"
             )
     return all_ok
 
@@ -1085,7 +1085,7 @@ def _negative_target_decision_question(user_messages: list[str], observations: l
 
 
 async def _adecide_negative_targets(
-    lanlan_name: str, user_messages: list[str], observations: list[dict],
+    character_name: str, user_messages: list[str], observations: list[dict],
 ) -> list[dict] | None:
     """The observations the pushback targets, by decision question; ``None`` to use the chat prompt."""
     try:
@@ -1103,7 +1103,7 @@ async def _adecide_negative_targets(
             call_type="memory_negative_target_check",
         )
     except Exception as e:
-        logger.debug(f"[NegKW] {lanlan_name}: 决策判定跳过: {type(e).__name__}")
+        logger.debug(f"[NegKW] {character_name}: 决策判定跳过: {type(e).__name__}")
         return None
     if not answers:
         return None
@@ -1121,7 +1121,7 @@ async def _adecide_negative_targets(
 
 
 async def _amaybe_trigger_negative_keyword_hook(
-    lanlan_name: str, user_messages: list[str], lang: str,
+    character_name: str, user_messages: list[str], lang: str,
 ) -> None:
     """If any user message hits NEGATIVE_KEYWORDS_I18N, fire the async LLM
     target-check and dispatch disputation signals. Non-blocking for the
@@ -1135,19 +1135,19 @@ async def _amaybe_trigger_negative_keyword_hook(
     # Assemble observation pool (§3.4.5 prompt inputs)
     try:
         observations = await runtime.fact_store._aload_signal_targets(
-            lanlan_name,
+            character_name,
             reflection_engine=runtime.reflection_engine,
             persona_manager=runtime.persona_manager,
         )
     except Exception as e:
-        logger.debug(f"[NegKW] {lanlan_name}: 观察集加载失败: {e}")
+        logger.debug(f"[NegKW] {character_name}: 观察集加载失败: {e}")
         return
     if not observations:
         return
 
     # Vendors with a native decision model ask one decision question; every
     # other vendor, and every miss, asks the chat prompt below (D16, D27).
-    decided = await _adecide_negative_targets(lanlan_name, user_messages, observations)
+    decided = await _adecide_negative_targets(character_name, user_messages, observations)
     if decided is not None:
         signals = [
             {
@@ -1160,10 +1160,10 @@ async def _amaybe_trigger_negative_keyword_hook(
         ]
         if signals:
             await _adispatch_evidence_signals(
-                lanlan_name, signals, source=EVIDENCE_SOURCE_USER_KEYWORD_REBUT,
+                character_name, signals, source=EVIDENCE_SOURCE_USER_KEYWORD_REBUT,
             )
             logger.info(
-                f"[NegKW] {lanlan_name}: 关键词触发 {len(signals)} 个 disputation 信号（决策）"
+                f"[NegKW] {character_name}: 关键词触发 {len(signals)} 个 disputation 信号（决策）"
             )
         return
 
@@ -1184,7 +1184,7 @@ async def _amaybe_trigger_negative_keyword_hook(
         .replace('{OBSERVATIONS}', obs_text)
 
     parsed = await runtime.fact_store._allm_call_with_retries(
-        prompt, lanlan_name,
+        prompt, character_name,
         tier=EVIDENCE_NEGATIVE_TARGET_MODEL_TIER,
         call_type="memory_negative_target_check",
         max_retries=2,
@@ -1210,7 +1210,7 @@ async def _amaybe_trigger_negative_keyword_hook(
             (vid for vid in valid_ids if vid.endswith(f".{tid}")), None,
         )
         if full_id is None:
-            logger.warning(f"[NegKW] {lanlan_name}: 未知 target_id={tid}, 丢弃")
+            logger.warning(f"[NegKW] {character_name}: 未知 target_id={tid}, 丢弃")
             continue
         if full_id in seen_target_ids:
             continue
@@ -1227,8 +1227,8 @@ async def _amaybe_trigger_negative_keyword_hook(
         # Negative-keyword hook is inline with conversation turn — no cursor
         # to preserve on dispatch failure; best-effort fire-and-forget.
         await _adispatch_evidence_signals(
-            lanlan_name, signals, source=EVIDENCE_SOURCE_USER_KEYWORD_REBUT,
+            character_name, signals, source=EVIDENCE_SOURCE_USER_KEYWORD_REBUT,
         )
         logger.info(
-            f"[NegKW] {lanlan_name}: 关键词触发 {len(signals)} 个 disputation 信号"
+            f"[NegKW] {character_name}: 关键词触发 {len(signals)} 个 disputation 信号"
         )

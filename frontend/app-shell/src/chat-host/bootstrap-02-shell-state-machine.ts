@@ -172,7 +172,7 @@ interface AudioRelease {
 }
 type ShellWindow = Partial<Pick<Window, 'addEventListener' | 'document' | 'setTimeout' | 'clearTimeout'>> & {
     reactChatWindowHost?: unknown;
-    __LANLAN_IS_ELECTRON_PET__?: boolean;
+    __NEKO_IS_ELECTRON_PET__?: boolean;
     nekoDesktopHost?: { chatSurface?: SnapshotSource };
     // Legacy standby windows can expose just the idle target probe.
     nekoChatWindow?: SnapshotSource & { isIdleTargetAvailable?(): boolean };
@@ -240,7 +240,7 @@ function cloneLeasesMap(leases: LeaseMap): LeaseMap {
 function isElectronPetHostWindow(targetWindow: ShellWindow): boolean {
     const win = targetWindow || getDefaultWindow();
     try {
-        if (win && win.__LANLAN_IS_ELECTRON_PET__ === true) {
+        if (win && win.__NEKO_IS_ELECTRON_PET__ === true) {
             const body = win.document && win.document.body;
             if (!body || !body.classList || !body.classList.contains('electron-chat-window')) {
                 return true;

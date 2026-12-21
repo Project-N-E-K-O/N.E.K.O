@@ -2356,7 +2356,7 @@ def test_web_subtitle_danmaku_mode_tracks_each_frame_without_rerendering_text(
 def test_web_subtitle_danmaku_mode_does_not_take_over_electron_pet(mock_page: Page):
     _open_subtitle_harness(
         mock_page,
-        "subtitle-web-host lanlan-pet-mode",
+        "subtitle-web-host neko-pet-mode",
         """
         <div id="subtitle-display" data-subtitle-panel-state="clean">
             <div id="subtitle-scroll"><span id="subtitle-text">Translated text.</span></div>
@@ -2368,7 +2368,7 @@ def test_web_subtitle_danmaku_mode_does_not_take_over_electron_pet(mock_page: Pa
     mock_page.evaluate(
         """
         () => {
-            window.__LANLAN_IS_ELECTRON_PET__ = true;
+            window.__NEKO_IS_ELECTRON_PET__ = true;
             window.__NEKO_MULTI_WINDOW__ = true;
             window.localStorage.setItem('subtitlePanelBounds', JSON.stringify({ width: 655, height: 109 }));
             window.localStorage.setItem('subtitlePanelPosition', JSON.stringify({

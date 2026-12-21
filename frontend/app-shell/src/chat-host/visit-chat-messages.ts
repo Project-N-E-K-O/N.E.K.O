@@ -315,7 +315,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
      * 把一句已过阶段检查的亲人句交出去：出本地气泡、记进等回显的列表、按当前收件人发 WS。
      * 返回 Promise<boolean>：false 表示前端自己没发出去（调用方决定怎么收尾）。
      */
-    function dispatchVisitLine(send: SendVisitLine, text: string, requestId: string, submitMethod?: string, expectedLanlanName?: string, extra?: { messageId?: string; stickerBlocks?: StickerBlock[]; recipient?: Recipient }) {
+    function dispatchVisitLine(send: SendVisitLine, text: string, requestId: string, submitMethod?: string, expectedCharacterName?: string, extra?: { messageId?: string; stickerBlocks?: StickerBlock[]; recipient?: Recipient }) {
         extra = extra || {};
         var messageId = extra.messageId ? String(extra.messageId) : ('visit-local-' + requestId);
         var stickerBlocks = Array.isArray(extra.stickerBlocks) && extra.stickerBlocks.length > 0 ? extra.stickerBlocks : null;
@@ -355,7 +355,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
             skipAvatarInteractionDeferral: true
         };
         // 语音消息：发送链路等完开会话、真正发出前再核对一次录音时的角色
-        if (expectedLanlanName) options.expectedLanlanName = expectedLanlanName;
+        if (expectedCharacterName) options.expectedCharacterName = expectedCharacterName;
         try {
             return Promise.resolve(send(text, options)).then(function (ok) { return ok !== false; }, function () { return false; });
         } catch (_) {
@@ -394,8 +394,8 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         if (!requestId) return Promise.resolve('refused');
         if (!text || relayCleanIsEmpty(text)) return Promise.resolve('empty');
         // 录音属于别的角色（排队期间换了角色）：不发进这一场串门
-        var expectedLanlanName = detail && typeof detail.expectedLanlanName === 'string' ? detail.expectedLanlanName : '';
-        if (expectedLanlanName && expectedLanlanName !== currentCatgirl().trim()) return Promise.resolve('refused');
+        var expectedCharacterName = detail && typeof detail.expectedCharacterName === 'string' ? detail.expectedCharacterName : '';
+        if (expectedCharacterName && expectedCharacterName !== currentCatgirl().trim()) return Promise.resolve('refused');
         var refused = blockReason();
         if (refused) {
             toast(refusalToast(refused));
@@ -414,7 +414,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return new Promise<AudioVerdict>(function (resolve) {
             var waiter = { settle: resolve, timer: 0 as ReturnType<typeof setTimeout> | 0 };
             audioLineWaiters.set(requestId, waiter);
-            dispatchVisitLine(send!, text, requestId, undefined, expectedLanlanName).then(function (ok) {
+            dispatchVisitLine(send!, text, requestId, undefined, expectedCharacterName).then(function (ok) {
                 if (!ok) {
                     markNotDelivered(requestId, true);
                     return;

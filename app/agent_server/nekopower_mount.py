@@ -1627,7 +1627,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
                 return None
             return _HostLoopMessengerBridge(owner_loop)
 
-        async def _default_messenger_lanlan() -> str:
+        async def _default_messenger_character() -> str:
             from utils.config_manager import get_config_manager
 
             try:
@@ -1663,7 +1663,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             # never imports memory or reads MEMORY_SERVER_PORT directly).
             memory_bridge=HttpMemoryBridge(),
             downlink_pusher=push_messenger_outbound,
-            default_lanlan_provider=_default_messenger_lanlan,
+            default_character_provider=_default_messenger_character,
         )
         register_messenger_bridge(resolver=_resolve_messenger_bridge)
         if _unsubscribe is None:

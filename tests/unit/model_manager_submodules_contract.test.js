@@ -595,7 +595,7 @@ test('lighting-mmd-controls guards non-VRM lighting apply, preserves popup-ui MM
         getVrmManager: () => vrmManager,
         getCurrentModelType: () => currentModelType,
         getCurrentLive3dSubType: () => currentLive3dSubType,
-        getLanlanName: async () => 'TestCat',
+        getCharacterName: async () => 'TestCat',
         getMmdSettingsLoadPromise: () => sharedPromise,
         setMmdSettingsLoadPromise: (p) => { sharedPromise = p; },
     });

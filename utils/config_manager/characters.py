@@ -690,10 +690,10 @@ class CharactersMixin:
             name: _build_effective_character_payload(raw_character_data.get(name, {}), lang=lang)
             for name in catgirl_names
         }
-        lanlan_prompt_map = {}
+        character_prompt_map = {}
         for name in catgirl_names:
             prompt_value = _resolve_effective_character_prompt(raw_character_data.get(name, {}))
-            lanlan_prompt_map[name] = _append_persona_guidance_to_prompt(
+            character_prompt_map[name] = _append_persona_guidance_to_prompt(
                 prompt_value,
                 raw_character_data.get(name, {}),
             )
@@ -711,7 +711,7 @@ class CharactersMixin:
             master_basic_config,
             effective_character_data,
             name_mapping,
-            lanlan_prompt_map,
+            character_prompt_map,
             time_store,
             setting_store,
             recent_log,

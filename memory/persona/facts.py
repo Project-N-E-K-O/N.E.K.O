@@ -2014,8 +2014,8 @@ class FactsMixin:
         entry.update(subject.as_entry_fields())
         return entry
 
-    def _get_entity_stop_names(self, lanlan_name: str | None = None) -> list[str]:
-        """Return master + lanlan names + their nicknames (``昵称``) — used to strip
+    def _get_entity_stop_names(self, character_name: str | None = None) -> list[str]:
+        """Return master + character names + their nicknames (``昵称``) — used to strip
         stop-names before any keyword/BM25/extraction step in the memory pipeline.
 
         ``lanlan_name`` defaults to the currently active neko. When given,
@@ -2023,10 +2023,10 @@ class FactsMixin:
         explicitly know the target character, avoiding misuse of the active
         character's nicknames in multi-character setups.
         """  # noqa: DOCSTRING_CJK
-        return collect_stop_names(self._config_manager, lanlan_name)
+        return collect_stop_names(self._config_manager, character_name)
 
-    async def _aget_entity_stop_names(self, lanlan_name: str | None = None) -> list[str]:
-        return await acollect_stop_names(self._config_manager, lanlan_name)
+    async def _aget_entity_stop_names(self, character_name: str | None = None) -> list[str]:
+        return await acollect_stop_names(self._config_manager, character_name)
 
     @staticmethod
     def _texts_may_contradict(old_text: str, new_text: str,

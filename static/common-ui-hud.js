@@ -10,7 +10,7 @@ window.AgentHUD = window.AgentHUD || {};
 window.AgentHUD.isNativeChatMirror = function () {
     const body = document.body;
     return !!(body && !body.classList.contains('agent-hud-standalone-page') &&
-        !body.classList.contains('lanlan-pet-mode') &&
+        !body.classList.contains('neko-pet-mode') &&
         body.classList.contains('electron-chat-window') && (
             window.nekoChatWindow || body.classList.contains('neko-electron-runtime') ||
             /Electron/i.test(navigator.userAgent || '')

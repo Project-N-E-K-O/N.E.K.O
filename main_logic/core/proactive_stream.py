@@ -380,7 +380,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
 
         action_note: optional; when non-empty it is appended to the tail of that
         AIMessage's content in _conversation_history (history-only — never enters
-        send_lanlan_response or TTS). Used to leave "what song was actually
+        send_character_response or TTS). Used to leave "what song was actually
         played / what content was shared / where it came from" as metadata for
         the LLM to see next turn, so when the user asks "what was that song just
         now" the AI isn't clueless — remembering only what it said but not what
@@ -444,7 +444,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
                 return False
             # Freeze commit turn_id: host.lock protects current_speech_id, outside
             # _proactive_write_lock. User preemption through handle_new_message/stream_text before
-            # send_lanlan_response could rotate sid, and its default current_speech_id lookup
+            # send_character_response could rotate sid, and its default current_speech_id lookup
             # would assign this proactive bubble to the user's new turn, mixing frontend grouping.
             # expected_speech_id already passed through phase2 and was just validated;
             # use that stable snapshot.
@@ -455,7 +455,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             engagement_at_commit = getattr(host, "last_user_engagement_time", None)
             # Pin ordinary proactive output to its own origin.
             bridge.mark_turn_origin(host, commit_sid, 'proactive')
-            # Enter COMMITTING. send_lanlan_response rechecks after its own final await and
+            # Enter COMMITTING. send_character_response rechecks after its own final await and
             # before synchronous queue writing, preventing stale bubbles even if UI
             # engagement occurs during state.fire or Focus-bubble cleanup.
             #
@@ -484,7 +484,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
 
             token = bridge.conversation_reply_observation.set(observation)
             try:
-                published = await host.send_lanlan_response(
+                published = await host.send_character_response(
                     full_text,
                     is_first_chunk=True,
                     turn_id=commit_sid,
@@ -526,7 +526,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             host._flush_ai_turn_text_to_tracker(turn_type="proactive_reply")
 
             if host.session and hasattr(host.session, '_conversation_history'):
-                # action_note enters history only, never frontend send_lanlan_response
+                # action_note enters history only, never frontend send_character_response
                 # or TTS. Empty full_text with nonempty notes currently cannot occur
                 # (proactive requires text), but concatenation still handles it defensively.
                 history_text = full_text

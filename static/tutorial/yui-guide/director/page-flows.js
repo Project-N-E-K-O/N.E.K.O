@@ -1121,15 +1121,15 @@
             }
         },
 
-        async openModelManagerPage(lanlanName) {
+        async openModelManagerPage(characterName) {
             const api = this.getHomeInteractionApi();
-            const targetLanlanName = typeof lanlanName === 'string' && lanlanName.trim()
-                ? lanlanName.trim()
-                : this.getTutorialModelManagerLanlanName();
+            const targetCharacterName = typeof characterName === 'string' && characterName.trim()
+                ? characterName.trim()
+                : this.getTutorialModelManagerCharacterName();
             if (api && typeof api.openModelManagerPage === 'function') {
                 try {
                     const openedWindow = await resolveWithTimeout(
-                        api.openModelManagerPage(targetLanlanName),
+                        api.openModelManagerPage(targetCharacterName),
                         3600,
                         null,
                         'openModelManagerPage'
@@ -1143,12 +1143,12 @@
             }
 
             const appearanceMenuId = this.getCharacterAppearanceMenuId();
-            const windowName = this.getModelManagerWindowName(targetLanlanName, appearanceMenuId);
+            const windowName = this.getModelManagerWindowName(targetCharacterName, appearanceMenuId);
             if (api && typeof api.openPage === 'function') {
                 try {
                     return await resolveWithTimeout(
                         api.openPage(
-                            '/model_manager?lanlan_name=' + encodeURIComponent(targetLanlanName),
+                            '/model_manager?lanlan_name=' + encodeURIComponent(targetCharacterName),
                             windowName
                         ),
                         3600,

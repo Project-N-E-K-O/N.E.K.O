@@ -66,7 +66,7 @@ test('shared mirror predicate preserves browser Chat, Pet and standalone ownersh
         assert.equal(w.AgentHUD.isNativeChatMirror(), false, 'browser Chat keeps its HUD');
         w.nekoChatWindow = {};
         assert.equal(w.AgentHUD.isNativeChatMirror(), true, 'native Chat bridge marks a mirror');
-        w.document.body.classList.add('lanlan-pet-mode');
+        w.document.body.classList.add('neko-pet-mode');
         assert.equal(w.AgentHUD.isNativeChatMirror(), false, 'Pet ownership takes precedence');
         w.document.body.className = 'agent-hud-standalone-page electron-chat-window neko-electron-runtime';
         assert.equal(w.AgentHUD.isNativeChatMirror(), false, 'standalone HUD owns its rendering');

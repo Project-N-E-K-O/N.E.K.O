@@ -354,7 +354,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 return;
             }
             postInterpageMessage(Object.assign({}, idleChatCompactSurfaceLastPayload, {
-                lanlan_name: rt.getCurrentLanlanName(),
+                lanlan_name: rt.getCurrentCharacterName(),
                 timestamp: Date.now(),
                 heartbeat: true
             }));
@@ -399,7 +399,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         const payload = {
             action: 'idle_chat_compact_surface_state',
             source: 'chat-window',
-            lanlan_name: rt.getCurrentLanlanName(),
+            lanlan_name: rt.getCurrentCharacterName(),
             reason: detail && typeof detail.reason === 'string' ? detail.reason : '',
             available: available,
             visible: !!screenRect,
@@ -1036,7 +1036,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
     }
 
     function flushPendingIcebreakerIdentityMessages(): boolean {
-        if (!rt.getCurrentLanlanName() || !_pendingIcebreakerIdentityMessages.length) {
+        if (!rt.getCurrentCharacterName() || !_pendingIcebreakerIdentityMessages.length) {
             return false;
         }
         const batch = _pendingIcebreakerIdentityMessages.splice(0);
@@ -1052,9 +1052,9 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         }, 0);
     }
 
-    function isIcebreakerBridgeForCurrentLanlan(data: Record<string, any> | null | undefined): boolean {
+    function isIcebreakerBridgeForCurrentCharacter(data: Record<string, any> | null | undefined): boolean {
         if (!data || !data.lanlan_name) return false;
-        const currentName = rt.getCurrentLanlanName();
+        const currentName = rt.getCurrentCharacterName();
         return !!currentName && data.lanlan_name === currentName;
     }
 
@@ -1073,13 +1073,13 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
             return true;
         }
         if (!data.lanlan_name) return false;
-        if (!rt.getCurrentLanlanName()) {
+        if (!rt.getCurrentCharacterName()) {
             // Full Chat 的 preload 队列会早于异步配置注入排空。身份未知时不能把
             // 首批 append / prompt 当成跨角色消息丢弃；配置就绪后再按原顺序去重处理。
             queueIcebreakerBridgeMessageUntilIdentity(data);
             return true;
         }
-        if (!isIcebreakerBridgeForCurrentLanlan(data)) return false;
+        if (!isIcebreakerBridgeForCurrentCharacter(data)) return false;
         switch (data.action) {
             case 'icebreaker_append_chat_message':
                 if (rt.isDuplicateMessage(data.action, data.timestamp)) return true;
@@ -1140,7 +1140,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
     function postIcebreakerBridgeEvent(action: string, payload?: Record<string, any>): void {
         const message = Object.assign({
             action: action,
-            lanlan_name: rt.getCurrentLanlanName(),
+            lanlan_name: rt.getCurrentCharacterName(),
             timestamp: Date.now()
         }, payload || {});
         let deliveredViaChannel = false;

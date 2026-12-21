@@ -124,7 +124,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Which character this session belongs to. Optional because the field
         # is only used to attribute frame copies -- a caller that does not pass
         # it gets the previous behaviour (unattributed) rather than a crash.
-        lanlan_name: Optional[str] = None,
+        character_name: Optional[str] = None,
         extra_event_handlers: Optional[Dict[str, Callable[[Dict[str, Any]], Awaitable[None]]]] = None,
         api_type: Optional[str] = None,
         on_tool_call: Optional[OnToolCallCallback] = None,
@@ -182,7 +182,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self.on_status_message = on_status_message
         self.on_repetition_detected = on_repetition_detected
         self.get_host_turn_id = get_host_turn_id
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.extra_event_handlers = extra_event_handlers or {}
         self._bg_tasks: set = set()  # Retain fire-and-forget tasks against garbage collection
         # Tool handlers have narrower ownership than generic background work:

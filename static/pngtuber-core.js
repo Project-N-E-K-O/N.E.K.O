@@ -121,7 +121,7 @@
     function isPngtuberMobileWebPage() {
         if (isModelManagerPage()) return false;
         if (document.body?.classList.contains('electron-chat-window')) return false;
-        if (window.__LANLAN_IS_ELECTRON_PET__) return false;
+        if (window.__NEKO_IS_ELECTRON_PET__) return false;
         if (typeof window.isMobileWidth === 'function') return window.isMobileWidth();
         return window.innerWidth <= 768;
     }
@@ -4643,7 +4643,7 @@
                 // 手指抬起同样产生 relatedTarget 为空的 pointerout,不能清掉鼠标造成的淡化
                 if (event.pointerType === 'touch'
                     || event.relatedTarget
-                    || window.__LANLAN_IS_ELECTRON_PET__) return;
+                    || window.__NEKO_IS_ELECTRON_PET__) return;
                 this._fadePointerX = NaN;
                 this._fadePointerY = NaN;
                 if (pendingFrameCancel) {
@@ -5734,17 +5734,17 @@
             this._setLockIconPointerBlocked(lockIcon, 'overlap', isOverlapped, { clearLegacyInlineNone: true });
         }
 
-        resolveDirectLanlanName() {
+        resolveDirectCharacterName() {
             const direct = window.lanlan_config?.lanlan_name
                 || window.lanlan_config?.name
                 || window.current_lanlan_name
-                || window.currentLanlanName
+                || window.currentCharacterName
                 || window.lanlanName;
             return direct ? String(direct) : '';
         }
 
-        async resolveCurrentLanlanName() {
-            const direct = this.resolveDirectLanlanName();
+        async resolveCurrentCharacterName() {
+            const direct = this.resolveDirectCharacterName();
             if (direct) return direct;
             try {
                 const response = await fetch('/api/config');
@@ -5801,7 +5801,7 @@
                 pngtuber: Object.assign({}, this.config),
                 apply_runtime: false
             };
-            const queuedName = this.resolveDirectLanlanName();
+            const queuedName = this.resolveDirectCharacterName();
             if (!queuedName) {
                 console.warn('[PNGTuber] 无法从直读字段解析当前角色名，跳过位置保存');
                 return false;
@@ -5813,7 +5813,7 @@
                 if ((window.lanlan_config?.model_type || '').toLowerCase() !== 'pngtuber') {
                     return false;
                 }
-                if (this.resolveDirectLanlanName() !== queuedName) {
+                if (this.resolveDirectCharacterName() !== queuedName) {
                     return false;
                 }
                 // 入队到执行之间也可能进入转场（切换 / 同角色重载未完成 /
@@ -7850,7 +7850,7 @@
             ? window.appState?._currentSwitchAttemptId
             : null;
         const capturedSwitchAttemptCounter = window.appState?._switchAttemptCounter || 0;
-        const capturedLanlanName = window.lanlan_config?.lanlan_name || '';
+        const capturedCharacterName = window.lanlan_config?.lanlan_name || '';
         const host = window.AvatarRuntimeHost || null;
         const expectedHostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
         const initialVrmManagerAtStart = window.vrmManager || null;
@@ -7886,7 +7886,7 @@
             if (!startedDuringCatgirlSwitch) {
                 if (window.appState?.isSwitchingCatgirl) return false;
                 if ((window.appState?._switchAttemptCounter || 0) !== capturedSwitchAttemptCounter) return false;
-                if (capturedLanlanName && (window.lanlan_config?.lanlan_name || '') !== capturedLanlanName) return false;
+                if (capturedCharacterName && (window.lanlan_config?.lanlan_name || '') !== capturedCharacterName) return false;
                 return true;
             }
             if (!window.appState?.isSwitchingCatgirl) return false;

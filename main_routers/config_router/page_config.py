@@ -238,6 +238,8 @@ def _resolve_pngtuber_image_path(image_path: str, _config_manager, target_name: 
     return ""
 
 
+# ``lanlan_name`` is a legacy name for the character name. FastAPI takes the query
+# parameter name from the argument name, so route arguments keep it.
 @router.get("/page_config")
 async def get_page_config(response: Response, lanlan_name: str = "", model_boot: bool = False):
     """Get page config (lanlan_name and model_path); supports Live2D, VRM and MMD (Live3D) models."""
@@ -279,11 +281,11 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
                 require_settled_registry=bool(lanlan_name),
             )
             if data is not None:
-                master_name, observed_name, master_basic_config, lanlan_basic_config = data[:4]
+                master_name, observed_name, master_basic_config, character_basic_config = data[:4]
                 if lanlan_name:
-                    if lanlan_name in lanlan_basic_config:
+                    if lanlan_name in character_basic_config:
                         break
-                elif her_name == observed_name or her_name in lanlan_basic_config:
+                elif her_name == observed_name or her_name in character_basic_config:
                     break
             if (model_boot or lanlan_name) and attempt == 1:
                 # Renderer requests may wait for the observed writer. Token
@@ -311,7 +313,7 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
         target_switch_revision = current_switch_revision if target_name == her_name else 0
         
         # Retrieve character configuration.
-        catgirl_config = lanlan_basic_config.get(target_name, {})
+        catgirl_config = character_basic_config.get(target_name, {})
         model_type = get_reserved(catgirl_config, 'avatar', 'model_type', default='live2d', legacy_keys=('model_type',))
         model_type = str(model_type or 'live2d').strip().lower()
         # Normalize legacy 'vrm' configuration to 'live3d'.
@@ -376,7 +378,7 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
             # Page loads restore the saved model. An explicit item ID would select
             # the workshop item's declared default even if this role uses another entry.
             model_response = await resolve_live2d_model_snapshot(target_name, '', {
-                '当前猫娘': her_name, '猫娘': lanlan_basic_config,
+                '当前猫娘': her_name, '猫娘': character_basic_config,
             })
             model_json = json.loads(model_response.body.decode('utf-8'))
             model_info = model_json.get('model_info') or {}

@@ -280,9 +280,9 @@ _visit_bg_tasks: dict[str, set[asyncio.Task]] = {}
 """character_uid → background writes of finished visits (rename / delete guard, §3.2.6 item 22)."""
 
 
-def get_runtime(lanlan_name: str) -> Optional["VisitRuntime"]:
+def get_runtime(character_name: str) -> Optional["VisitRuntime"]:
     """The runtime of ``lanlan_name`` (active or still running its exit flow), or None."""
-    return _runtimes.get(str(lanlan_name or ""))
+    return _runtimes.get(str(character_name or ""))
 
 
 def live_runtimes() -> list["VisitRuntime"]:
@@ -377,38 +377,38 @@ def is_visit_live(visit_id: str) -> bool:
     return visit_id in _by_visit
 
 
-def is_visit_route_active(lanlan_name: str) -> bool:
+def is_visit_route_active(character_name: str) -> bool:
     """Registry ``is_active``: the visit owns the character's input.
 
     False from ``ending`` on, but only once the takeover is released: until
     then ordinary chat would run with its output suppressed, so the visit
     keeps the input and refuses it.
     """
-    rt = _runtimes.get(str(lanlan_name or ""))
+    rt = _runtimes.get(str(character_name or ""))
     if rt is None:
         return False
     return rt.phase not in (PHASE_ENDING, PHASE_ENDED) or rt.takeover_token is not None
 
 
-def is_visit_route_locked(lanlan_name: str) -> bool:
+def is_visit_route_locked(character_name: str) -> bool:
     """Registry ``is_locked``: the slot is taken until the exit flow completed.
 
     Also true for a reservation whose runtime is not registered yet
     (``start_visit`` between the slot and the runtime), so a second start of
     the same character is refused instead of replacing the slot.
     """
-    name = str(lanlan_name or "")
+    name = str(character_name or "")
     if name in _runtimes or get_visit_route_state(name) is not None:
         return True
     lease = get_takeover_lease_registry().get_exclusive_lease(name, kind=TakeoverKind.VISIT)
     return lease is not None and lease.is_locked
 
 
-def _character_uid_of(lanlan_name: str) -> Optional[str]:
-    rt = _runtimes.get(str(lanlan_name or ""))
+def _character_uid_of(character_name: str) -> Optional[str]:
+    rt = _runtimes.get(str(character_name or ""))
     if rt is not None:
         return rt.character_uid
-    return _uid_by_name.get(str(lanlan_name or ""))
+    return _uid_by_name.get(str(character_name or ""))
 
 
 _uid_by_name: dict[str, str] = {}
@@ -459,12 +459,12 @@ def _account_change_mutex() -> asyncio.Lock:
     return _account_change_lock[1]
 
 
-def has_visit_background_tasks(lanlan_name: str) -> bool:
+def has_visit_background_tasks(character_name: str) -> bool:
     """Registry ``has_background_tasks``: this character's visit background writes are running."""
     if _resolving_names:
         # Background tasks not yet associated with names, from startup backfill, conservatively block rename/delete briefly.
         return True
-    uid = _character_uid_of(lanlan_name)
+    uid = _character_uid_of(character_name)
     tasks = _visit_bg_tasks.get(uid) if uid else None
     return bool(tasks and any(not t.done() for t in tasks))
 
@@ -563,9 +563,9 @@ async def hold_character_lifecycle(character_uids: Iterable[str]):
                 _visit_bg_tasks.pop(uid, None)
 
 
-def current_instance(lanlan_name: str) -> Optional[str]:
+def current_instance(character_name: str) -> Optional[str]:
     """Registry ``current_instance``: the visit id owning the character."""
-    rt = _runtimes.get(str(lanlan_name or ""))
+    rt = _runtimes.get(str(character_name or ""))
     return f"visit:{rt.visit_id}" if rt is not None else None
 
 
@@ -624,7 +624,7 @@ class _Transport(VisitTransportSession):
     """The runtime's side of the transport WS (``VisitTransportSession``)."""
 
     def __init__(self, rt: "VisitRuntime") -> None:
-        super().__init__(visit_id=rt.visit_id, side=rt.side, lanlan_name=rt.lanlan_name,
+        super().__init__(visit_id=rt.visit_id, side=rt.side, character_name=rt.lanlan_name,
                          liveness=rt.liveness, outbox=rt.outbox)
         self._rt = rt
 
@@ -766,7 +766,7 @@ async def visit_switch_refusal(deps: Optional[RuntimeDeps] = None) -> Optional[V
 
 
 async def start_visit(
-    lanlan_name: str,
+    character_name: str,
     side: str,
     *,
     crop: str = VISIT_CROP_DEFAULT,
@@ -792,7 +792,7 @@ async def start_visit(
     from main_routers.visit_router.persona import persona_gate
     from utils.external_route_registry import is_external_route_locked
 
-    name = str(lanlan_name or "")
+    name = str(character_name or "")
     allow_goodbye_silent = bool(VISIT_CAT_SCENE_ENABLED and cat_scene is True)
     if side not in ("host", "guest"):
         raise ValueError("side must be 'host' or 'guest'")
@@ -876,7 +876,7 @@ async def start_visit(
         if cr.banned_recently(account):
             raise VisitRefused(403, {"code": "VISIT_BANNED"})
         rt = VisitRuntime(
-            lanlan_name=name, side=side, visit_id=vid, host=host, character_uid=gate.character_uid or "",
+            character_name=name, side=side, visit_id=vid, host=host, character_uid=gate.character_uid or "",
             persona_text=gate.text or "", crop=crop, cat_asset=cat_asset, invite_code=invite_code,
             target_user_id=target_user_id, direct=direct, cat_scene=cat_scene, deps=deps,
             clock=clock, wall=wall,
@@ -910,12 +910,12 @@ async def _local_account() -> Optional[str]:
 # ═════════════════════════════════════════════════════════════════════
 
 
-async def route_stream_message(lanlan_name: str, message: dict) -> bool:
+async def route_stream_message(character_name: str, message: dict) -> bool:
     from main_routers.visit_router import display_socket
     from utils.visit_route_state import DISPLAY_SOCKET_CONNECTION
 
-    rt = _runtimes.get(str(lanlan_name or ""))
-    if rt is None or not is_visit_route_active(lanlan_name):
+    rt = _runtimes.get(str(character_name or ""))
+    if rt is None or not is_visit_route_active(character_name):
         return False
     origin = DISPLAY_SOCKET_CONNECTION.get()
     if origin is not None and not display_socket.is_bound(origin):
@@ -927,22 +927,22 @@ async def route_stream_message(lanlan_name: str, message: dict) -> bool:
     return await rt.on_stream_message(message)
 
 
-async def on_start_session(lanlan_name: str, message: dict) -> bool:
-    rt = _runtimes.get(str(lanlan_name or ""))
-    if rt is None or not is_visit_route_active(lanlan_name):
+async def on_start_session(character_name: str, message: dict) -> bool:
+    rt = _runtimes.get(str(character_name or ""))
+    if rt is None or not is_visit_route_active(character_name):
         return False
     return await rt.on_start_session(message)
 
 
-async def route_voice_transcript(lanlan_name: str, transcript: str, **_kwargs: Any) -> bool:
-    rt = _runtimes.get(str(lanlan_name or ""))
-    if rt is None or not is_visit_route_active(lanlan_name):
+async def route_voice_transcript(character_name: str, transcript: str, **_kwargs: Any) -> bool:
+    rt = _runtimes.get(str(character_name or ""))
+    if rt is None or not is_visit_route_active(character_name):
         return False
     await rt._voice_unavailable()
     return True
 
 
-async def on_page_signal(lanlan_name: str, message: dict) -> bool:
+async def on_page_signal(character_name: str, message: dict) -> bool:
     """``visit_speech_progress`` (§4.5): a line of a live visit, or a finished visit's handoff segment."""
     if not isinstance(message, dict):
         return False
@@ -955,24 +955,24 @@ async def on_page_signal(lanlan_name: str, message: dict) -> bool:
         return False
     played = message.get("played_ms")
     played_ms = played if isinstance(played, int) and not isinstance(played, bool) and played >= 0 else 0
-    rt = _runtimes.get(str(lanlan_name or ""))
+    rt = _runtimes.get(str(character_name or ""))
     if rt is not None and rt.speech_router.route(speech_id, played_ms=played_ms, ended=ended,
                                                  final=bool(final)):
         return True
     return inbox_handoff.route_progress(speech_id, ended=ended, final=bool(final))
 
 
-async def finalize_for_character(lanlan_name: str) -> int:
+async def finalize_for_character(character_name: str) -> int:
     """Character switch: finalize and only wait for the state flip (not the exit flow)."""
-    rt = _runtimes.get(str(lanlan_name or ""))
+    rt = _runtimes.get(str(character_name or ""))
     if rt is None:
         return 0
     return 1 if rt.request_finalize("character_switch") else 0
 
 
-async def end_visit(lanlan_name: str, visit_id: str, reason: str) -> tuple[int, dict]:
+async def end_visit(character_name: str, visit_id: str, reason: str) -> tuple[int, dict]:
     """``POST /route/end``: ``recall`` starts the natural wrap-up, ``route_end`` ends now."""
-    rt = _runtimes.get(str(lanlan_name or ""))
+    rt = _runtimes.get(str(character_name or ""))
     if rt is None or rt.visit_id != visit_id:
         return 404, {"error": "unknown_visit"}
     if reason == "recall":

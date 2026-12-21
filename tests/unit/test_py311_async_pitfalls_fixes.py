@@ -545,9 +545,9 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset(monke
     from main_logic.activity import master_emotion
 
     # Deterministic lock-usage check: both registration and lookup must acquire
-    # _TRACKERS_BY_LANLAN_LOCK, and dropping the last reference must evict the
+    # _TRACKERS_BY_CHARACTER_LOCK, and dropping the last reference must evict the
     # tracker immediately without relying on full-heap gc.collect().
-    real_lock = master_emotion._TRACKERS_BY_LANLAN_LOCK
+    real_lock = master_emotion._TRACKERS_BY_CHARACTER_LOCK
     lock_entries = 0
 
     class _TrackingLock:
@@ -561,16 +561,16 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset(monke
             real_lock.release()
             return False
 
-    monkeypatch.setattr(master_emotion, "_TRACKERS_BY_LANLAN_LOCK", _TrackingLock())
+    monkeypatch.setattr(master_emotion, "_TRACKERS_BY_CHARACTER_LOCK", _TrackingLock())
     try:
         audit_key = "cat-lock-audit"
         audit_tracker = master_emotion.MasterEmotionTracker(audit_key)
         assert lock_entries == 1
-        assert audit_key in master_emotion._TRACKERS_BY_LANLAN
+        assert audit_key in master_emotion._TRACKERS_BY_CHARACTER
         assert master_emotion.gate_signal_for(audit_key, "hello") is None
         assert lock_entries == 2
         del audit_tracker
-        assert audit_key not in master_emotion._TRACKERS_BY_LANLAN
+        assert audit_key not in master_emotion._TRACKERS_BY_CHARACTER
     finally:
         monkeypatch.undo()
 
@@ -627,11 +627,11 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset(monke
         assert not t.is_alive(), f"Thread {t.name} did not exit within timeout"
     assert errors == []
     for key in (*writer_keys, *shared_keys):
-        assert key not in master_emotion._TRACKERS_BY_LANLAN
+        assert key not in master_emotion._TRACKERS_BY_CHARACTER
 
     # Fork-safety: even if a parent thread held the old lock, _reset_trackers_lock_after_fork
     # installs a fresh unlocked lock without acquiring the old one.
-    old_lock = master_emotion._TRACKERS_BY_LANLAN_LOCK
+    old_lock = master_emotion._TRACKERS_BY_CHARACTER_LOCK
     held = threading.Event()
     release_old = threading.Event()
 
@@ -661,7 +661,7 @@ def test_master_emotion_tracker_registry_thread_safety_and_fork_lock_reset(monke
         assert not hook_thread.is_alive(), "Fork reset deadlocked on parent lock"
         assert holder.is_alive(), "Holder unexpectedly released lock before fork reset finished"
         assert hook_errors == []
-        new_lock = master_emotion._TRACKERS_BY_LANLAN_LOCK
+        new_lock = master_emotion._TRACKERS_BY_CHARACTER_LOCK
         assert new_lock is not old_lock
         assert new_lock.acquire(blocking=False)
         new_lock.release()

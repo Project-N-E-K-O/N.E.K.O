@@ -671,11 +671,7 @@ export function init(): void {
         });
     }
 
-    mod.normalizeAllPendingComposerAttachments = async function normalizeAllPendingComposerAttachments() {
-        var screenshotsList = S.dom.screenshotsList;
-        if (!screenshotsList) return [];
-
-        var items = getActiveScreenshotItems();
+    mod.normalizeAllPendingComposerAttachments = async function normalizeAllPendingComposerAttachments(items = getActiveScreenshotItems()) {
         var urls: string[] = [];
         var changed = false;
         for (var i = 0; i < items.length; i += 1) {
@@ -927,7 +923,7 @@ export function init(): void {
     mod.handleProxyScreenshotResult = function handleProxyScreenshotResult(event) {
         var body = typeof document !== 'undefined' ? document.body : null;
         var isElectronChatPage = !!(body && body.classList && body.classList.contains('electron-chat-window'));
-        if (window.__LANLAN_IS_ELECTRON_PET__ === true && !isElectronChatPage) {
+        if (window.__NEKO_IS_ELECTRON_PET__ === true && !isElectronChatPage) {
             return;
         }
         if (
@@ -1046,8 +1042,8 @@ export function init(): void {
         }).filter(item => item !== null);
     };
 
-    function getPendingAttachmentInputType(item: HTMLElement) {
-        var source = item && item.dataset ? String(item.dataset.source || '') : '';
+    function getPendingAttachmentInputType(item: { source?: string }) {
+        const source = item.source;
         if (source === 'user-image' || source === 'clipboard-image' || source === 'compact-history') {
             return 'user_image';
         }
@@ -1698,10 +1694,10 @@ export function init(): void {
         return !!(theaterRuntime && typeof theaterRuntime.isActive === 'function' && theaterRuntime.isActive());
     }
 
-    // 带 expectedLanlanName 的提交（语音消息）在角色切换后再也不可能发出：
+    // 带 expectedCharacterName 的提交（语音消息）在角色切换后再也不可能发出：
     // 视为永久取消，不能放回队列重试（否则会立即重刷，形成不让出主线程的死循环）
     function isDeferredSubmissionForStaleTarget(options: B.SendOptions) {
-        var expected = options && options.expectedLanlanName;
+        var expected = options && options.expectedCharacterName;
         if (typeof expected !== 'string' || !expected) return false;
         if (!(window.lanlan_config && window.lanlan_config.lanlan_name === expected)) return true;
         // 排队期间开始了小剧场的语音消息同样作废（发送链路也会拒绝它）；串门的交给发送链路改道
@@ -2433,7 +2429,7 @@ export function init(): void {
             // 语音消息只发转写文本，不带走输入框里待发送的图片
             ignoreComposerAttachments: true,
             // 发送链路在开会话之后、真正发出前再核对一次角色
-            expectedLanlanName: payload.target,
+            expectedCharacterName: payload.target,
             // 标明是语音消息：小剧场期间不会被当作演绎输入
             audioMessage: true,
             // 头像互动进行中时文字会先排队：等真正发出（或因换角色被放弃）的结果再决定草稿去留
@@ -2461,14 +2457,14 @@ export function init(): void {
 
     // 作为串门台词发出（visit-chat.js 等到回显或拒收才结算）：被拒以 busy 拒绝，草稿保留。
     // 转写只属于录音时的角色：排队期间换了角色再开始串门，不能发进新角色的串门；
-    // 发送链路等开会话之后也按 expectedLanlanName 再核对一次
+    // 发送链路等开会话之后也按 expectedCharacterName 再核对一次
     async function sendAudioTranscriptAsVisitLine(text: string, payload: B.AudioMessage) {
         if (payload.target !== currentAudioMessageTarget()) {
             refreshAudioMessageAvailability();
             throw audioMessageRejection('stale_target');
         }
         var outcome = await window.nekoVisitChat.submitAudioTranscript({
-            text: text, requestId: payload.requestId, expectedLanlanName: payload.target
+            text: text, requestId: payload.requestId, expectedCharacterName: payload.target
         });
         if (outcome === 'empty') {
             showAudioMessageNoSpeech();
@@ -3862,8 +3858,13 @@ export function init(): void {
             var extraImageDataUrls = normalizeExternalImageDataUrls(options.extraImageDataUrls);
             var hasExtraImages = extraImageDataUrls.length > 0;
             var ignoreComposerAttachments = options.ignoreComposerAttachments === true || isStickerPayload;
-            var hasScreenshots = !ignoreComposerAttachments && getActiveScreenshotItems().length > 0;
+            // Snapshot before any await. Later imports and proxy captures belong to the next send.
+            const submittedItems = ignoreComposerAttachments ? [] : getActiveScreenshotItems();
+            const hasScreenshots = submittedItems.length > 0;
             if (!text && !hasScreenshots && !hasExtraImages && !isStickerPayload) return false;
+            const checkImageTarget = !!text && options.source !== 'react-chat-window'
+                && !isStickerPayload && (hasScreenshots || hasExtraImages);
+            const imageTarget = checkImageTarget ? window.lanlan_config?.lanlan_name : undefined;
             if (isStickerPayload && isRealtimeVoiceBusy()) {
                 window.showStatusToast(
                     window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
@@ -3895,10 +3896,10 @@ export function init(): void {
                 }
             }
 
+            let normalizedUrls: string[] = [];
             if (hasScreenshots) {
                 try {
-                    await mod.normalizeAllPendingComposerAttachments();
-                    hasScreenshots = getActiveScreenshotItems().length > 0;
+                    normalizedUrls = await mod.normalizeAllPendingComposerAttachments(submittedItems);
                 } catch (error) {
                     console.error('[Chat] 待发送图片处理失败:', error);
                     window.showStatusToast(
@@ -3907,8 +3908,17 @@ export function init(): void {
                     );
                     return false;
                 }
-                if (!text && !hasScreenshots && !hasExtraImages) return false;
             }
+
+            // Honor withdrawals during preparation or session startup, even on the detached /chat list.
+            const stillPending = ({ item, url }: { item: HTMLElement; url: string }) =>
+                item.parentNode === S.dom.screenshotsList && item.dataset.removing !== '1'
+                && item.querySelector<HTMLImageElement>('.screenshot-thumbnail')?.src === url;
+            const submittedScreenshots = submittedItems.map((item, index) => ({
+                item, url: normalizedUrls[index],
+                source: item.dataset.source, avatarPosition: item.dataset.avatarPosition
+            })).filter(stillPending);
+            if (!text && !submittedScreenshots.length && !hasExtraImages && !isStickerPayload) return false;
 
             var requestId = (typeof options.requestId === 'string' && options.requestId)
                 ? options.requestId
@@ -3920,10 +3930,7 @@ export function init(): void {
                 ? options.memoryText.trim()
                 : '';
             var forceReactOptimisticMessage = options.forceReactOptimisticMessage === true;
-            var pendingAttachmentUrls = ignoreComposerAttachments ? [] : mod.getPendingComposerAttachments().map(function (attachment) {
-                return attachment && attachment.url ? String(attachment.url) : '';
-            }).filter(Boolean);
-            var optimisticImageUrls = pendingAttachmentUrls.concat(extraImageDataUrls);
+            var optimisticImageUrls = submittedScreenshots.map(image => image.url).concat(extraImageDataUrls);
 
             // Store last submitted text for rollback on RESPONSE_TOO_LONG.
             // Clear stale text for pure-screenshot submissions.
@@ -4145,7 +4152,7 @@ export function init(): void {
             }
 
             // 语音消息转写出的文本只属于录音时的角色：开会话、连 WebSocket 的等待期间若切换了角色，
-            // 就不发进新角色的会话。其他调用方不传 expectedLanlanName，不受影响
+            // 就不发进新角色的会话。其他调用方不传 expectedCharacterName，不受影响
             // 下面两种拒绝都发生在已记下「回复在途」之后：这句没发出，撤掉它自己的记录
             // （只撤本次请求的，别的请求的记录不动），否则会被当成还在等回复
             function forgetRefusedSubmission() {
@@ -4157,8 +4164,8 @@ export function init(): void {
                     } catch (_) { /* noop */ }
                 }
             }
-            if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
-                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+            if (typeof options.expectedCharacterName === 'string' && options.expectedCharacterName
+                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedCharacterName)) {
                 forgetRefusedSubmission();
                 updateReactOptimisticMessageStatus('failed');
                 return false;
@@ -4209,54 +4216,71 @@ export function init(): void {
             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                 try {
                     var sentImageUrls: string[] = [];
+                    var sendsTextFrame = !!text || isStickerPayload;
+
+                    // Finish the last asynchronous lookup before handing any image to
+                    // the socket. A reconnect may replace the connection while we wait.
+                    if (text && !isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
+                        try {
+                            await window.appChat.ensureUserDisplayName();
+                        } catch (nameError) {
+                            console.warn('[Chat] preload user display name failed:', nameError);
+                        }
+                        // 等用户名期间切换了角色（串门句会走到这里）：录音时角色的转写不再发出
+                        if (typeof options.expectedCharacterName === 'string' && options.expectedCharacterName
+                                && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedCharacterName)) {
+                            updateReactOptimisticMessageStatus('failed');
+                            return false;
+                        }
+                    }
+
+                    const sendSocket = S.socket;
+                    if (checkImageTarget && (
+                        !sendSocket || sendSocket.readyState !== WebSocket.OPEN
+                        || imageTarget !== window.lanlan_config?.lanlan_name
+                        || window.nekoVisitChat?.isActive?.()
+                        || isTheaterOwningChat() || isOrdinaryChatBlockedByTheater()
+                    )) {
+                        forgetRefusedSubmission();
+                        updateReactOptimisticMessageStatus('failed');
+                        return false;
+                    }
 
                     // Send screenshots first
-                    if (hasScreenshots) {
-                        var screenshotItems = getActiveScreenshotItems();
-                        if (screenshotItems.length > 0) {
-                            var sentScreenshotCount = 0;
-                            for (var i = 0; i < screenshotItems.length; i++) {
-                                var img = screenshotItems[i].querySelector<HTMLImageElement>('.screenshot-thumbnail');
-                                if (img && img.src) {
-                                    sentImageUrls.push(img.src);
-                                    sentScreenshotCount += 1;
-                                    var msg: B.ScreenshotMessage = {
-                                        action: 'stream_data',
-                                        data: img.src,
-                                        input_type: getPendingAttachmentInputType(screenshotItems[i]),
-                                        request_id: requestId
-                                    };
-                                    // Attach paired avatar position metadata (captured at screenshot time)
-                                    var storedPos = screenshotItems[i].dataset.avatarPosition;
-                                    if (storedPos) {
-                                        try { msg.avatar_position = JSON.parse(storedPos); } catch (e) { /* ignore */ }
-                                    }
-                                    S.socket.send(JSON.stringify(msg));
-                                }
-                            }
-
-                            if (sentScreenshotCount > 0) {
-                                if (!isReactWindowSource) {
-                                    window.appendMessage('\uD83D\uDCF8 [\u5DF2\u53D1\u9001' + sentScreenshotCount + '\u5F20\u622A\u56FE]', 'user', true, {
-                                        skipReactSync: true
-                                    });
-                                }
-                                sentUserContent = true;
-
-                                // Achievement: send image
-                                if (window.unlockAchievement) {
-                                    window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err: unknown) {
-                                        console.error('\u89E3\u9501\u53D1\u9001\u56FE\u7247\u6210\u5C31\u5931\u8D25:', err);
-                                    });
-                                }
-                            }
-
-                            // Clear screenshot list
-                            if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
-                            if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
-                            mod.updateScreenshotCount();
-                            mod.syncPendingComposerAttachments();
+                    const screenshotItems = submittedScreenshots.filter(stillPending);
+                    for (let i = 0; i < screenshotItems.length; i++) {
+                        const { url, avatarPosition } = screenshotItems[i];
+                        sentImageUrls.push(url);
+                        const msg: B.ScreenshotMessage = {
+                            action: 'stream_data',
+                            data: url,
+                            input_type: getPendingAttachmentInputType(screenshotItems[i]),
+                            request_id: requestId
+                        };
+                        if (!sendsTextFrame) msg.input_kind = 'image_only';
+                        if (avatarPosition) {
+                            try { msg.avatar_position = JSON.parse(avatarPosition); } catch (e) { /* ignore */ }
                         }
+                        sendSocket.send(JSON.stringify(msg));
+                    }
+
+                    if (screenshotItems.length > 0) {
+                        if (!isReactWindowSource) {
+                            window.appendMessage('\uD83D\uDCF8 [\u5DF2\u53D1\u9001' + screenshotItems.length + '\u5F20\u622A\u56FE]', 'user', true, {
+                                skipReactSync: true
+                            });
+                        }
+                        sentUserContent = true;
+
+                        // Achievement: send image
+                        if (window.unlockAchievement) {
+                            window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err: unknown) {
+                                console.error('\u89E3\u9501\u53D1\u9001\u56FE\u7247\u6210\u5C31\u5931\u8D25:', err);
+                            });
+                        }
+
+                        screenshotItems.forEach(({ item }) => item.remove());
+                        refreshPendingComposerAttachmentList();
                     }
 
                     if (hasExtraImages) {
@@ -4269,10 +4293,11 @@ export function init(): void {
                                 input_type: 'avatar_drop_image',
                                 request_id: requestId
                             };
+                            if (!sendsTextFrame) extraMessage.input_kind = 'image_only';
                             if (messageSource) {
                                 extraMessage.source = messageSource;
                             }
-                            S.socket.send(JSON.stringify(extraMessage));
+                            sendSocket.send(JSON.stringify(extraMessage));
                         }
 
                         sentUserContent = true;
@@ -4285,10 +4310,10 @@ export function init(): void {
                     }
 
                     // Then send text (if any) or sticker batch through the single stream_data sender
-                    if (text || isStickerPayload) {
+                    if (sendsTextFrame) {
                         if (isStickerPayload
-                                && typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
-                                && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+                                && typeof options.expectedCharacterName === 'string' && options.expectedCharacterName
+                                && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedCharacterName)) {
                             if (reactOptimisticMessageId && window.reactChatWindowHost
                                     && typeof window.reactChatWindowHost.removeMessage === 'function') {
                                 window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
@@ -4297,20 +4322,6 @@ export function init(): void {
                             }
                             return false;
                         }
-                        if (text && !isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
-                            try {
-                                await window.appChat.ensureUserDisplayName();
-                            } catch (nameError) {
-                                console.warn('[Chat] preload user display name failed:', nameError);
-                            }
-                            // 等用户名期间切换了角色（串门句会走到这里）：录音时角色的转写不再发出
-                            if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
-                                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
-                                updateReactOptimisticMessageStatus('failed');
-                                return false;
-                            }
-                        }
-
                         var textMessage: B.TextMessage = {
                             action: 'stream_data',
                             data: text,
@@ -4338,7 +4349,7 @@ export function init(): void {
                                 textMessage.visit_id = options.visitId;
                             }
                         }
-                        S.socket.send(JSON.stringify(textMessage));
+                        sendSocket.send(JSON.stringify(textMessage));
 
                         if (text) {
                             if (!options.preserveInputValue && textInputBox) {
@@ -4556,13 +4567,13 @@ export function init(): void {
                 discardEarlyOptimistic();
                 return false;
             }
-            var expectedLanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name)
+            var expectedCharacterName = (window.lanlan_config && window.lanlan_config.lanlan_name)
                 ? String(window.lanlan_config.lanlan_name) : '';
             return sendTextPayloadInternal('', {
                 source: 'react-chat-window',
                 requestId: detail.requestId ? String(detail.requestId) : undefined,
                 optimisticMessageId: optimisticMessageId || undefined,
-                expectedLanlanName: expectedLanlanName || undefined,
+                expectedCharacterName: expectedCharacterName || undefined,
                 stickerItems: normalized,
                 ignoreComposerAttachments: true,
                 skipAvatarInteractionDeferral: true,

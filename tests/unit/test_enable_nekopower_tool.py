@@ -162,7 +162,7 @@ def test_the_card_is_a_nekopower_confirmation_question_with_frontend_locale_keys
     frame = nekopower_enable.card_frame(NAME)
     assert frame["type"] == "nekopower_question"
     assert frame["task_id"] == nekopower_enable.TASK_ID_PREFIX + NAME
-    assert nekopower_enable.is_task_id(frame["task_id"]) and nekopower_enable.lanlan_of(frame["task_id"]) == NAME
+    assert nekopower_enable.is_task_id(frame["task_id"]) and nekopower_enable.character_of(frame["task_id"]) == NAME
     assert frame["title_key"] == "agent.ask.enableNekoPowerTitle"
     assert frame["question"]["id"] == card and frame["question"]["kind"] == "confirmation"
     assert frame["question"]["title_key"] == "agent.ask.enableNekoPowerTitle"
@@ -529,7 +529,7 @@ class _Renewing:
     def _can_release_proactive(self):
         return self.idle
 
-    async def _wait_queued_memory_writes(self, lanlan_name):
+    async def _wait_queued_memory_writes(self, character_name):
         self.calls.append("memory")
         return True
 
@@ -789,8 +789,8 @@ def _route_with(monkeypatch, manager, failure=""):
     monkeypatch.setattr(agent_router, "get_session_manager", lambda: {NAME: manager})
     switched = []
 
-    async def switch_on(mgr, lanlan):
-        switched.append(lanlan)
+    async def switch_on(mgr, character):
+        switched.append(character)
         return failure
 
     monkeypatch.setattr(agent_router, "_switch_nekopower_on", switch_on)
@@ -1250,7 +1250,7 @@ def test_a_turn_begun_during_the_memory_wait_ends_and_is_written_before_preparin
     fake = _Renewing()
     waits = []
 
-    async def memory_wait(lanlan_name):
+    async def memory_wait(character_name):
         fake.calls.append("memory")
         waits.append(True)
         if len(waits) == 1:

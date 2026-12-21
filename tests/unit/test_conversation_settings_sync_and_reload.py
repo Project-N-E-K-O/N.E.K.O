@@ -500,22 +500,22 @@ async def test_active_manager_refresh_preserves_call_persona_after_switch(monkey
                              aget_model_api_config=AsyncMock(return_value={}), cleanup_invalid_voice_ids=lambda: (0, []),
                              aget_character_data=AsyncMock(return_value=("Reader", None, None,
                                  {name: {"_reserved": {"default_prompt_version": at_start}}}, None, {name: opening}, None, None, None)))
-    manager = MagicMock(is_active=True, is_starting=False, _reload_pending=False, lanlan_prompt=opening, voice_id="old",
+    manager = MagicMock(is_active=True, is_starting=False, _reload_pending=False, character_prompt=opening, voice_id="old",
                         lanlan_name=name, _config_manager=config, _cleanup_pending_session_resources=AsyncMock(),
                         _reset_preparation_state=AsyncMock(), send_session_preparing=AsyncMock(),
                         asettings_voice_over_default=AsyncMock(return_value=""))
     monkeypatch.setattr(lifecycle, "ensure_default_yui_voice_for_free_api", AsyncMock())
     await lifecycle.LifecycleMixin._start_session_prepare_runtime(manager, None, "audio", False, 0.0)
     # Prewarming a replacement reads the new config before the model settings are saved.
-    manager.lanlan_basic_config = {name: {"_reserved": {"default_prompt_version": "v2"}}}
+    manager.character_basic_config = {name: {"_reserved": {"default_prompt_version": "v2"}}}
     state = SimpleNamespace(session_manager=manager, websocket_lock=asyncio.Lock(), sync_task=SimpleNamespace(done=lambda: False))
     monkeypatch.setitem(cr.role_state, name, state)
     monkeypatch.setattr(cr, "master_name", "Reader")
-    monkeypatch.setattr(cr, "lanlan_prompt", {name: "Next call: the new postcard."})
-    monkeypatch.setattr(cr, "lanlan_basic_config", {name: {"_reserved": {"default_prompt_version": "v2", "voice_id": "new"}}})
+    monkeypatch.setattr(cr, "character_prompt", {name: "Next call: the new postcard."})
+    monkeypatch.setattr(cr, "character_basic_config", {name: {"_reserved": {"default_prompt_version": "v2", "voice_id": "new"}}})
     await cr._init_character_resources(name, False)
     assert manager.voice_id == "new"
-    assert manager.lanlan_prompt == "Call opening: the old postcard."
+    assert manager.character_prompt == "Call opening: the old postcard."
 
 
 @pytest.mark.asyncio
@@ -531,7 +531,7 @@ async def test_character_runtime_reload_pending_skips_inheriting_dying_ws(monkey
         def __init__(self, sync_queue, name, prompt):
             self.sync_queue = sync_queue
             self.lanlan_name = name
-            self.lanlan_prompt = prompt
+            self.character_prompt = prompt
             self.websocket = None
             self.websocket_lock = None
             self.pending_agent_callbacks: list[dict] = []
@@ -552,7 +552,7 @@ async def test_character_runtime_reload_pending_skips_inheriting_dying_ws(monkey
         sync_task=SimpleNamespace(done=lambda: False),
     )
     monkeypatch.setitem(cr.role_state, "LanReload", rs)
-    monkeypatch.setattr(cr, "lanlan_prompt", {"LanReload": "prompt-{LANLAN_NAME}-{MASTER_NAME}"})
+    monkeypatch.setattr(cr, "character_prompt", {"LanReload": "prompt-{LANLAN_NAME}-{MASTER_NAME}"})
     monkeypatch.setattr(cr, "master_name", "User")
     monkeypatch.setattr(cr.core, "LLMSessionManager", _FakeLLMSessionManager)
     monkeypatch.setattr(voice_identity_runtime, "unregister_voice_identity_manager", AsyncMock())
@@ -616,7 +616,7 @@ async def test_websocket_reconnect_during_unregister_binds_replacement_manager_u
         def __init__(self, sync_queue, name, prompt):
             self.sync_queue = sync_queue
             self.lanlan_name = name
-            self.lanlan_prompt = prompt
+            self.character_prompt = prompt
             self.websocket = None
             self.websocket_lock = None
             self.is_active = False
@@ -686,7 +686,7 @@ async def test_websocket_reconnect_during_unregister_binds_replacement_manager_u
             self.closed = True
 
     monkeypatch.setitem(cr.role_state, "LanRace", rs)
-    monkeypatch.setattr(cr, "lanlan_prompt", {"LanRace": "prompt-{LANLAN_NAME}-{MASTER_NAME}"})
+    monkeypatch.setattr(cr, "character_prompt", {"LanRace": "prompt-{LANLAN_NAME}-{MASTER_NAME}"})
     monkeypatch.setattr(cr, "master_name", "User")
     monkeypatch.setattr(cr.core, "LLMSessionManager", _FakeLLMSessionManager)
     monkeypatch.setattr(voice_identity_runtime, "unregister_voice_identity_manager", _slow_unregister)
@@ -1509,8 +1509,8 @@ async def test_character_runtime_reload_pending_clears_ws_on_retained_manager(mo
     from app.main_server import voice_identity_runtime
 
     dying_ws = object()
-    monkeypatch.setattr(cr, "lanlan_prompt", {"LanRetain": "prompt-{LANLAN_NAME}-{MASTER_NAME}"})
-    monkeypatch.setattr(cr, "lanlan_basic_config", {"LanRetain": {"voice_id": "yui"}})
+    monkeypatch.setattr(cr, "character_prompt", {"LanRetain": "prompt-{LANLAN_NAME}-{MASTER_NAME}"})
+    monkeypatch.setattr(cr, "character_basic_config", {"LanRetain": {"voice_id": "yui"}})
     monkeypatch.setattr(cr, "master_name", "User")
     monkeypatch.setattr(voice_identity_runtime, "register_voice_identity_manager", AsyncMock())
     monkeypatch.setattr(cr, "_refresh_character_globals", AsyncMock())
@@ -1541,7 +1541,7 @@ async def test_character_runtime_reload_pending_clears_ws_on_retained_manager(mo
         websocket=dying_ws,
         is_active=True,
         is_starting=False,
-        lanlan_prompt="old",
+        character_prompt="old",
         voice_id="old",
         _reload_pending=False,
         _reload_generation=3,
@@ -1559,7 +1559,7 @@ async def test_character_runtime_reload_pending_clears_ws_on_retained_manager(mo
         websocket=control_ws,
         is_active=True,
         is_starting=False,
-        lanlan_prompt="old",
+        character_prompt="old",
         voice_id="old",
         _reload_pending=False,
         _reload_generation=4,
@@ -1591,7 +1591,7 @@ async def test_character_runtime_reload_pending_clears_ws_on_retained_manager(mo
         websocket=dying_ws,
         is_active=True,
         is_starting=False,
-        lanlan_prompt="old",
+        character_prompt="old",
         voice_id="old",
         _reload_pending=True,
         _reload_generation=6,

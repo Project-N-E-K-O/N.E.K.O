@@ -30,7 +30,7 @@ class ActiveNekoContext:
     lanlan_name: str
     memory_dir: Path | None
     facts_path: Path | None
-    lanlan_prompt: str = ""
+    character_prompt: str = ""
     source: str = "neko-config"
 
 
@@ -67,7 +67,7 @@ def _known_character_names(config_manager: Any) -> set[str] | None:
     }
 
 
-def _resolve_prompt(config_manager: Any, lanlan_name: str, master_name: str) -> str:
+def _resolve_prompt(config_manager: Any, character_name: str, master_name: str) -> str:
     try:
         character_data = config_manager.get_character_data()
         prompt_map = (
@@ -75,8 +75,8 @@ def _resolve_prompt(config_manager: Any, lanlan_name: str, master_name: str) -> 
             if len(character_data) > 5 and isinstance(character_data[5], dict)
             else {}
         )
-        prompt = str(prompt_map.get(lanlan_name, "") or "")
-        return prompt.replace("{LANLAN_NAME}", lanlan_name).replace(
+        prompt = str(prompt_map.get(character_name, "") or "")
+        return prompt.replace("{LANLAN_NAME}", character_name).replace(
             "{MASTER_NAME}", master_name
         )
     except Exception:
@@ -87,28 +87,28 @@ def _build_context(
     config_manager: Any,
     character_override: str | None = None,
 ) -> ActiveNekoContext:
-    master_name, current_lanlan, *_rest = config_manager.get_character_data()
+    master_name, current_character, *_rest = config_manager.get_character_data()
     master = str(master_name or "").strip()
-    active_lanlan = _safe_character_segment(str(current_lanlan or ""))
-    override_lanlan = _safe_character_segment(str(character_override or ""))
+    active_character = _safe_character_segment(str(current_character or ""))
+    override_character = _safe_character_segment(str(character_override or ""))
     known_names = _known_character_names(config_manager)
     # Browser-provided runtime hints never select another role's memory. A
     # character override reaches this helper only after the explicit debug
     # feature flag is checked, and must still name a configured character.
-    selected_lanlan = override_lanlan if character_override is not None else active_lanlan
-    lanlan = (
-        selected_lanlan
-        if selected_lanlan and known_names and selected_lanlan in known_names
+    selected_character = override_character if character_override is not None else active_character
+    character = (
+        selected_character
+        if selected_character and known_names and selected_character in known_names
         else ""
     )
 
     direct_facts = os.environ.get("NEKO_FACTS_JSON", "").strip()
     memory_dir = _resolve_memory_dir(config_manager)
-    if direct_facts and lanlan:
+    if direct_facts and character:
         facts_path = Path(direct_facts)
         source = "env-facts-json"
-    elif memory_dir and lanlan:
-        facts_path = memory_dir / lanlan / "facts.json"
+    elif memory_dir and character:
+        facts_path = memory_dir / character / "facts.json"
         source = "character-override" if character_override is not None else "neko-config"
     else:
         facts_path = None
@@ -116,10 +116,10 @@ def _build_context(
 
     return ActiveNekoContext(
         master_name=master,
-        lanlan_name=lanlan,
+        lanlan_name=character,
         memory_dir=memory_dir,
         facts_path=facts_path,
-        lanlan_prompt=_resolve_prompt(config_manager, lanlan, master),
+        character_prompt=_resolve_prompt(config_manager, character, master),
         source=source,
     )
 

@@ -159,22 +159,22 @@ def get_live_conversation_id(mgr: Any) -> str | None:
     return None
 
 
-def _default_session_manager_getter(lanlan_name: str) -> Any:
+def _default_session_manager_getter(character_name: str) -> Any:
     mapping = service.resolve_session_manager(None)
     if mapping is None:
         return None
-    return mapping.get(lanlan_name)
+    return mapping.get(character_name)
 
 
 def _is_same_live_conversation(
-    lanlan_name: str,
+    character_name: str,
     expected_mgr: Any,
     expected_conversation_id: str | None,
     *,
     session_manager_getter: Callable[[str], Any],
 ) -> bool:
     """Verify ``lanlan_name`` still maps to the live ``expected_mgr`` and active conversation."""
-    current_mgr = session_manager_getter(lanlan_name)
+    current_mgr = session_manager_getter(character_name)
     if current_mgr is None or current_mgr is not expected_mgr:
         return False
     if getattr(current_mgr, "is_active", True) is False:
@@ -239,9 +239,9 @@ class _PendingPromise:
         return self.current()
 
 
-def _has_waiting_card_for_setting(lanlan_name: str, setting_key: str) -> bool:
+def _has_waiting_card_for_setting(character_name: str, setting_key: str) -> bool:
     """Return whether a non-expired pending confirmation card already exists for ``(lanlan_name, setting_key)``."""
-    target_name = lanlan_name or ""
+    target_name = character_name or ""
     for row in cards.waiting_rows():
         if row.get("lanlan_name") != target_name:
             continue
@@ -260,7 +260,7 @@ def _has_waiting_card_for_setting(lanlan_name: str, setting_key: str) -> bool:
 def _deliver_notice(
     mgr: Any,
     *,
-    lanlan_name: str,
+    character_name: str,
     lang: str,
     text: str,
     delivery_mode: str,
@@ -308,7 +308,7 @@ def _deliver_notice(
         except Exception as exc:
             logger.debug(
                 "[SelfSettingsTurnCheck] passive enqueue failed lanlan=%s err=%s",
-                lanlan_name,
+                character_name,
                 type(exc).__name__,
             )
             return False
@@ -330,7 +330,7 @@ def _deliver_notice(
     except Exception as exc:
         logger.debug(
             "[SelfSettingsTurnCheck] proactive submit failed lanlan=%s err=%s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         return False
@@ -339,7 +339,7 @@ def _deliver_notice(
 def _log_route(
     *,
     path: str,
-    lanlan_name: str,
+    character_name: str,
     verdict: str,
     raw_scope: str,
     effective_scope: str,
@@ -352,7 +352,7 @@ def _log_route(
         "effective_scope=%s promoted_by_guard=%s setting_key=%s action=%s "
         "reason=%s fallback_to_external=%s aborted_stale=%s model_calls=%d",
         path,
-        lanlan_name,
+        character_name,
         verdict,
         raw_scope or "-",
         effective_scope or "-",
@@ -369,7 +369,7 @@ def _log_route(
 async def _send_external_fallback(
     *,
     fallback_publisher: Callable[..., Awaitable[bool]],
-    lanlan_name: str,
+    character_name: str,
     original_event_id: str,
     verdict: str,
     task: str,
@@ -385,7 +385,7 @@ async def _send_external_fallback(
     try:
         return bool(
             await fallback_publisher(
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 original_event_id=original_event_id,
                 verdict=verdict,
                 task=task,
@@ -402,7 +402,7 @@ async def _send_external_fallback(
     except Exception as exc:
         logger.debug(
             "[SelfSettingsTurnCheck] external fallback publish failed lanlan=%s err=%s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         return False
@@ -481,7 +481,7 @@ def should_allow_external_fallback(
 
 async def handle_self_settings_turn_check(
     *,
-    lanlan_name: str,
+    character_name: str,
     verdict: str,
     task: str,
     user_text: str,
@@ -517,7 +517,7 @@ async def handle_self_settings_turn_check(
         outcome = SelfSettingsTurnCheckOutcome(verdict=verdict, reason="ignored_verdict")
         _log_route(
             path=path,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             verdict=verdict,
             raw_scope=raw_scope,
             effective_scope=effective_scope,
@@ -534,7 +534,7 @@ async def handle_self_settings_turn_check(
         outcome = SelfSettingsTurnCheckOutcome(verdict=verdict, reason="expired", aborted_stale=True)
         _log_route(
             path=path,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             verdict=verdict,
             raw_scope=raw_scope,
             effective_scope=effective_scope,
@@ -544,13 +544,13 @@ async def handle_self_settings_turn_check(
         return outcome
 
     resolve_mgr = session_manager_getter or _default_session_manager_getter
-    mgr = resolve_mgr(lanlan_name)
+    mgr = resolve_mgr(character_name)
     explicit_cid = str(conversation_id or "").strip()
     effective_conversation_id = explicit_cid or (
         (get_live_conversation_id(mgr) or "") if bind_live_conversation_if_missing else ""
     )
     if mgr is None or not _is_same_live_conversation(
-        lanlan_name,
+        character_name,
         mgr,
         effective_conversation_id,
         session_manager_getter=resolve_mgr,
@@ -562,7 +562,7 @@ async def handle_self_settings_turn_check(
         )
         _log_route(
             path=path,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             verdict=verdict,
             raw_scope=raw_scope,
             effective_scope=effective_scope,
@@ -574,9 +574,9 @@ async def handle_self_settings_turn_check(
     gen0 = (
         int(initial_write_generation)
         if initial_write_generation is not None
-        else service.get_settings_write_generation(lanlan_name)
+        else service.get_settings_write_generation(character_name)
     )
-    if initial_write_generation is not None and service.get_settings_write_generation(lanlan_name) != gen0:
+    if initial_write_generation is not None and service.get_settings_write_generation(character_name) != gen0:
         outcome = SelfSettingsTurnCheckOutcome(
             verdict=verdict,
             reason="stale",
@@ -584,7 +584,7 @@ async def handle_self_settings_turn_check(
         )
         _log_route(
             path=path,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             verdict=verdict,
             raw_scope=raw_scope,
             effective_scope=effective_scope,
@@ -600,10 +600,10 @@ async def handle_self_settings_turn_check(
             return True
         if float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
             return True
-        if service.get_settings_write_generation(lanlan_name) != gen0:
+        if service.get_settings_write_generation(character_name) != gen0:
             return True
         return not _is_same_live_conversation(
-            lanlan_name,
+            character_name,
             mgr,
             effective_conversation_id,
             session_manager_getter=resolve_mgr,
@@ -639,7 +639,7 @@ async def handle_self_settings_turn_check(
             )
         sent = await _send_external_fallback(
             fallback_publisher=publisher,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             original_event_id=resolved_event_id,
             verdict=verdict,
             task=resolved_task,
@@ -688,7 +688,7 @@ async def handle_self_settings_turn_check(
             receipt = loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)
             _deliver_notice(
                 mgr,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 lang=norm_lang,
                 text=texts["promised_failed"].format(receipt=receipt),
                 delivery_mode="proactive",
@@ -709,7 +709,7 @@ async def handle_self_settings_turn_check(
         ):
             matched_key = extraction.setting_key or ""
             if matched_key and service.is_turn_check_superseded_by_order(
-                lanlan_name,
+                character_name,
                 setting_key=matched_key,
                 order=turn_order,
             ):
@@ -726,7 +726,7 @@ async def handle_self_settings_turn_check(
                 receipt = loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)
                 _deliver_notice(
                     mgr,
-                    lanlan_name=lanlan_name,
+                    character_name=character_name,
                     lang=norm_lang,
                     text=texts["promised_failed"].format(receipt=receipt),
                     delivery_mode="proactive",
@@ -744,14 +744,14 @@ async def handle_self_settings_turn_check(
             assert extraction.intent is not None
             res = await service.dispatch_settings_action(
                 source_id=(source_message_ref if isinstance(source_message_ref, str) else None) or resolved_event_id,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 lang=norm_lang,
                 action=extraction.intent.action,
                 request=resolved_task,
                 raw_user_text=user_text,
                 via="turn_check",
                 websocket=getattr(mgr, "websocket", None),
-                session_manager={lanlan_name: mgr},
+                session_manager={character_name: mgr},
                 ledger=active_ledger,
                 abort_if_stale=_abort_if_stale,
                 pre_extracted=extraction.intent,
@@ -763,14 +763,14 @@ async def handle_self_settings_turn_check(
             res_text = str(res.get("text") or "").strip()
             if status in ("applied", "rolled_back"):
                 if effective_conversation_id and _is_same_live_conversation(
-                    lanlan_name,
+                    character_name,
                     mgr,
                     effective_conversation_id,
                     session_manager_getter=resolve_mgr,
                 ):
                     _deliver_notice(
                         mgr,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         lang=norm_lang,
                         text=texts["filed"].format(receipt=res_text),
                         delivery_mode="passive",
@@ -786,14 +786,14 @@ async def handle_self_settings_turn_check(
                 )
             elif status == "card_sent":
                 if effective_conversation_id and _is_same_live_conversation(
-                    lanlan_name,
+                    character_name,
                     mgr,
                     effective_conversation_id,
                     session_manager_getter=resolve_mgr,
                 ):
                     _deliver_notice(
                         mgr,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         lang=norm_lang,
                         text=texts["card_sent"].format(receipt=res_text),
                         delivery_mode="passive",
@@ -822,7 +822,7 @@ async def handle_self_settings_turn_check(
             else:
                 # denied / guided / blocked / unavailable / drifted / failed / nothing_to_undo / invalid_value
                 if not _is_same_live_conversation(
-                    lanlan_name,
+                    character_name,
                     mgr,
                     effective_conversation_id,
                     session_manager_getter=resolve_mgr,
@@ -837,11 +837,11 @@ async def handle_self_settings_turn_check(
                     )
                 elif (
                     float(clock()) - origin_created_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS
-                    or service.get_settings_write_generation(lanlan_name) != gen0
+                    or service.get_settings_write_generation(character_name) != gen0
                     or (
                         bool(res_key)
                         and service.is_turn_check_superseded_by_order(
-                            lanlan_name,
+                            character_name,
                             setting_key=res_key,
                             order=turn_order,
                             target_value=res.get("target_value"),
@@ -860,7 +860,7 @@ async def handle_self_settings_turn_check(
                     receipt = res_text or loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)
                     _deliver_notice(
                         mgr,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         lang=norm_lang,
                         text=texts["promised_failed"].format(receipt=receipt),
                         delivery_mode="proactive",
@@ -909,7 +909,7 @@ async def handle_self_settings_turn_check(
             else:
                 superseded_target = _resolve_watermark_target_value(spec, extraction)
                 if service.is_turn_check_superseded_by_order(
-                    lanlan_name,
+                    character_name,
                     setting_key=spec.key,
                     order=turn_order,
                     target_value=superseded_target,
@@ -924,15 +924,15 @@ async def handle_self_settings_turn_check(
                 else:
                     is_blocked, _summary = await service.inspect_setting_for_unable(
                         spec,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         lang=norm_lang,
-                        session_manager={lanlan_name: mgr},
+                        session_manager={character_name: mgr},
                         config_manager=config_manager,
                         requested_value=extraction.claimed_value,
                         requested_value_provided=extraction.claimed_value_provided,
                     )
                     if _abort_if_stale() or service.is_turn_check_superseded_by_order(
-                        lanlan_name,
+                        character_name,
                         setting_key=spec.key,
                         order=turn_order,
                         target_value=superseded_target,
@@ -956,7 +956,7 @@ async def handle_self_settings_turn_check(
                     else:
                         _deliver_notice(
                             mgr,
-                            lanlan_name=lanlan_name,
+                            character_name=character_name,
                             lang=norm_lang,
                             text=texts["can_do"].format(task=resolved_task),
                             delivery_mode="proactive",
@@ -992,7 +992,7 @@ async def handle_self_settings_turn_check(
         elif extraction.status == EXTRACTION_STATUS_UNAVAILABLE:
             known_spec = resolve_setting_spec(extraction.setting_key) if extraction.setting_key else None
             if known_spec is not None and service.is_turn_check_superseded_by_order(
-                lanlan_name,
+                character_name,
                 setting_key=known_spec.key,
                 order=turn_order,
                 target_value=None,
@@ -1008,7 +1008,7 @@ async def handle_self_settings_turn_check(
                 block_text = service.inspect_non_writable_block(known_spec, lang=norm_lang)
                 _deliver_notice(
                     mgr,
-                    lanlan_name=lanlan_name,
+                    character_name=character_name,
                     lang=norm_lang,
                     text=texts["claimed_not_writable"].format(task=resolved_task, reason=block_text),
                     delivery_mode="proactive",
@@ -1022,10 +1022,10 @@ async def handle_self_settings_turn_check(
                     setting_key=known_spec.key,
                     model_calls=calls,
                 )
-            elif known_spec is not None and _has_waiting_card_for_setting(lanlan_name, known_spec.key):
+            elif known_spec is not None and _has_waiting_card_for_setting(character_name, known_spec.key):
                 _deliver_notice(
                     mgr,
-                    lanlan_name=lanlan_name,
+                    character_name=character_name,
                     lang=norm_lang,
                     text=texts["still_waiting"].format(task=resolved_task),
                     delivery_mode="proactive",
@@ -1068,7 +1068,7 @@ async def handle_self_settings_turn_check(
                     is_supported_restore_default=is_supported_restore_default,
                 )
                 if service.is_turn_check_superseded_by_order(
-                    lanlan_name,
+                    character_name,
                     setting_key=spec.key,
                     order=turn_order,
                     target_value=superseded_target,
@@ -1084,7 +1084,7 @@ async def handle_self_settings_turn_check(
                     block_text = service.inspect_non_writable_block(spec, lang=norm_lang)
                     _deliver_notice(
                         mgr,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         lang=norm_lang,
                         text=texts["claimed_not_writable"].format(task=resolved_task, reason=block_text),
                         delivery_mode="proactive",
@@ -1098,10 +1098,10 @@ async def handle_self_settings_turn_check(
                         setting_key=spec.key,
                         model_calls=calls,
                     )
-                elif _has_waiting_card_for_setting(lanlan_name, spec.key):
+                elif _has_waiting_card_for_setting(character_name, spec.key):
                     _deliver_notice(
                         mgr,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         lang=norm_lang,
                         text=texts["still_waiting"].format(task=resolved_task),
                         delivery_mode="proactive",
@@ -1122,7 +1122,7 @@ async def handle_self_settings_turn_check(
                     recent_matched = False
                     if callable(latest_fn):
                         recent_record = await latest_fn(
-                            lanlan_name,
+                            character_name,
                             spec.key,
                             within_seconds=SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS,
                             include_rollbacks=(is_undo_claim or is_supported_restore_default),
@@ -1135,7 +1135,7 @@ async def handle_self_settings_turn_check(
                     elif not is_undo_claim:
                         recent_matched = bool(
                             await active_ledger.has_recent_applied_change(
-                                lanlan_name,
+                                character_name,
                                 spec.key,
                                 within_seconds=SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS,
                             )
@@ -1148,14 +1148,14 @@ async def handle_self_settings_turn_check(
                             and isinstance(recent_record.get("new_value"), dict)
                         ):
                             ok, current_val, live_conv_settings = await service.read_current_proactive_mode_snapshot(
-                                lanlan_name,
-                                session_manager={lanlan_name: mgr},
+                                character_name,
+                                session_manager={character_name: mgr},
                             )
                         else:
                             ok, current_val = await service.read_current_setting_value(
                                 spec,
-                                lanlan_name,
-                                session_manager={lanlan_name: mgr},
+                                character_name,
+                                session_manager={character_name: mgr},
                             )
                         if ok:
                             if isinstance(recent_record, dict) and not _setting_value_matches(
@@ -1170,7 +1170,7 @@ async def handle_self_settings_turn_check(
                                     val_ok, coerced = await service.resolve_claimed_setting_value(
                                         spec,
                                         extraction.claimed_value,
-                                        lanlan_name=lanlan_name,
+                                        character_name=character_name,
                                         lang=norm_lang,
                                         config_manager=config_manager,
                                     )
@@ -1185,7 +1185,7 @@ async def handle_self_settings_turn_check(
                                     val_ok, coerced = await service.resolve_claimed_setting_value(
                                         spec,
                                         None,
-                                        lanlan_name=lanlan_name,
+                                        character_name=character_name,
                                         lang=norm_lang,
                                         config_manager=config_manager,
                                     )
@@ -1214,7 +1214,7 @@ async def handle_self_settings_turn_check(
                             else:
                                 recent_matched = False
                     if _abort_if_stale() or service.is_turn_check_superseded_by_order(
-                        lanlan_name,
+                        character_name,
                         setting_key=spec.key,
                         order=turn_order,
                         target_value=superseded_target,
@@ -1237,7 +1237,7 @@ async def handle_self_settings_turn_check(
                     else:
                         _deliver_notice(
                             mgr,
-                            lanlan_name=lanlan_name,
+                            character_name=character_name,
                             lang=norm_lang,
                             text=texts["no_record"].format(task=resolved_task),
                             delivery_mode="proactive",
@@ -1254,7 +1254,7 @@ async def handle_self_settings_turn_check(
 
     _log_route(
         path=path,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         verdict=verdict,
         raw_scope=raw_scope,
         effective_scope=effective_scope,
@@ -1276,11 +1276,11 @@ async def handle_self_settings_turn_check_event(
     """Adapt a ZMQ ``self_settings_turn_check`` event dict to :func:`handle_self_settings_turn_check`."""
     if not isinstance(event, dict):
         return None
-    lanlan_name = str(event.get("lanlan_name") or "").strip()
+    character_name = str(event.get("lanlan_name") or "").strip()
     verdict = str(event.get("verdict") or "").strip()
     user_text = event.get("user_text")
     reply_text = event.get("reply_text")
-    if not lanlan_name or not verdict or not isinstance(user_text, str):
+    if not character_name or not verdict or not isinstance(user_text, str):
         return None
     raw_created = event.get("created_at")
     try:
@@ -1301,7 +1301,7 @@ async def handle_self_settings_turn_check_event(
     )
 
     return await handle_self_settings_turn_check(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         verdict=verdict,
         task=str(event.get("task") or ""),
         user_text=user_text,
@@ -1329,7 +1329,7 @@ async def handle_self_settings_turn_check_event(
 
 async def run_local_self_settings_turn_check(
     *,
-    lanlan_name: str,
+    character_name: str,
     user_text: str,
     reply_text: str,
     lang: str = "en",
@@ -1372,7 +1372,7 @@ async def run_local_self_settings_turn_check(
     norm_lang = normalize_self_settings_lang(lang)
     started_at = float(clock())
     resolve_mgr = session_manager_getter or _default_session_manager_getter
-    start_mgr = resolve_mgr(lanlan_name)
+    start_mgr = resolve_mgr(character_name)
     start_cid = str(conversation_id or "").strip() or (get_live_conversation_id(start_mgr) or "")
     promise = _PendingPromise(start_mgr, start_cid) if settings_gate else None
     has_initial_gen = (
@@ -1382,13 +1382,13 @@ async def run_local_self_settings_turn_check(
     gen0 = (
         int(initial_write_generation)
         if has_initial_gen
-        else service.get_settings_write_generation(lanlan_name)
+        else service.get_settings_write_generation(character_name)
     )
-    if has_initial_gen and service.get_settings_write_generation(lanlan_name) != gen0:
+    if has_initial_gen and service.get_settings_write_generation(character_name) != gen0:
         outcome = SelfSettingsTurnCheckOutcome(verdict="skipped", reason="stale", aborted_stale=True)
         _log_route(
             path="nekopower_off",
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             verdict="skipped",
             raw_scope="",
             effective_scope="",
@@ -1402,7 +1402,7 @@ async def run_local_self_settings_turn_check(
         outcome = SelfSettingsTurnCheckOutcome(verdict="none", model_calls=verdict.model_calls)
         _log_route(
             path="nekopower_off",
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             verdict="none",
             raw_scope="",
             effective_scope="",
@@ -1423,7 +1423,7 @@ async def run_local_self_settings_turn_check(
         from main_logic.toolkit.turn_check import deliver_builtin_followup
 
         followed = deliver_builtin_followup(
-            resolve_mgr(lanlan_name),
+            resolve_mgr(character_name),
             verdict=verdict.kind,
             lang=norm_lang,
             user_turn_serial=builtin_turn_serial,
@@ -1437,7 +1437,7 @@ async def run_local_self_settings_turn_check(
         )
         _log_route(
             path="nekopower_off",
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             verdict=verdict.kind,
             raw_scope=raw_scope,
             effective_scope=effective_scope,
@@ -1460,7 +1460,7 @@ async def run_local_self_settings_turn_check(
         )
         _log_route(
             path="nekopower_off",
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             verdict=verdict.kind,
             raw_scope=raw_scope,
             effective_scope=effective_scope,
@@ -1470,14 +1470,14 @@ async def run_local_self_settings_turn_check(
         return outcome
 
     if verdict.kind == "promised" and promise is not None and (
-        not await promise.ready(started_at, clock) or resolve_mgr(lanlan_name) is not start_mgr
+        not await promise.ready(started_at, clock) or resolve_mgr(character_name) is not start_mgr
     ):
         return SelfSettingsTurnCheckOutcome(
             verdict=verdict.kind, reason="stale", model_calls=verdict.model_calls, aborted_stale=True,
         )
 
     outcome = await handle_self_settings_turn_check(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         verdict=verdict.kind,
         task=task,
         user_text=bounded_user,

@@ -426,7 +426,7 @@ export function createStatusHandlers(
                 );
                 S.gameRouteActive = false;
                 S.gameRouteGameType = '';
-                S.gameRouteLanlanName = '';
+                S.gameRouteCharacterName = '';
                 S.gameRouteSessionId = '';
                 S.gameRouteInstanceId = '';
                 setGameVoiceTranscriptionState({
@@ -504,7 +504,7 @@ export function createStatusHandlers(
                 advanceGameRouteStateRevision();
                 S.gameRouteActive = true;
                 S.gameRouteGameType = incomingSttGameType;
-                S.gameRouteLanlanName = (statusDetails && statusDetails.lanlan_name) || '';
+                S.gameRouteCharacterName = (statusDetails && statusDetails.lanlan_name) || '';
                 S.gameRouteSessionId = incomingSttSessionId;
                 S.gameRouteInstanceId = incomingSttRouteInstanceId || S.gameRouteInstanceId || '';
                 S.gameVoiceSttGameType = incomingSttGameType;
