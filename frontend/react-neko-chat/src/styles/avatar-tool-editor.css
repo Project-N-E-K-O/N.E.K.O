@@ -125,7 +125,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   padding: 3px;
 }
 
-.avatar-tool-create-pane-tabs {
+/* 带上 .nk-seg：首页里样式库排在这份样式后面，权重一样就会被它盖掉 */
+.avatar-tool-create-pane-tabs.nk-seg {
   flex: 0 0 auto;
   display: grid;
   /* 平时两列等宽，哪边的字比半排长，那一列就跟着字变宽 */
@@ -135,7 +136,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 /* 两边加起来都放不下时，字在按钮里折行，不伸出胶囊 */
-:root .avatar-tool-create-pane-tabs > button {
+:root .avatar-tool-create-pane-tabs.nk-seg > button {
   height: auto;
   min-height: 30px;
   padding-block: 4px;
