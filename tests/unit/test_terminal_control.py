@@ -2007,7 +2007,9 @@ async def test_seen_page_can_take_control_when_admission_expires_old_uid(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["replacement", "removed", "reader_left", "new_controller"])
+@pytest.mark.parametrize("outcome", [
+    "replacement", "removed", "reader_left", "new_controller", "new_generation", "new_roster",
+])
 async def test_expiry_during_switch_rechecks_the_surviving_reader_after_unlock(monkeypatch, outcome) -> None:
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     manager, ids, holder, first = await _fixed_controller(monkeypatch)
@@ -2036,6 +2038,10 @@ async def test_expiry_during_switch_rechecks_the_surviving_reader_after_unlock(m
             assert not observer.control("action_scope")
             if outcome == "reader_left":
                 await _close(pairs[-1])
+            elif outcome == "new_generation":
+                terminal_control._on_config_reload(roster)
+            elif outcome == "new_roster":
+                monkeypatch.setitem(terminal_control._rosters, "Lan", terminal_control._Roster("Lan"))
             elif outcome == "new_controller":
                 # A different tab reclaimed its reserved place while the old
                 # switch still held the slot. Its socket bind also waits for the lock.
@@ -2068,6 +2074,44 @@ async def test_expiry_during_switch_rechecks_the_surviving_reader_after_unlock(m
             assert not observer.control("action_scope")
         else:
             assert roster.holder is None and not observer.control("action_scope")
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [True, False])
+@pytest.mark.parametrize("when", ["before_task", "under_lock"])
+async def test_expired_controller_reselects_when_first_reader_leaves(monkeypatch, when, queued) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager, ids, old, old_task = await _fixed_controller(monkeypatch)
+    first, survivor = _LiveSocket("first", "first"), _LiveSocket("survivor", "survivor")
+    pairs = [(old, old_task)]
+    try:
+        for reader in (first, survivor):
+            pairs.append((reader, _connect(reader)))
+            await _until(lambda: reader.control("role"))
+        roster = terminal_control._rosters["Lan"]
+        if queued:
+            _request(first)
+            await _until(lambda: old.control("check"))
+        async with manager.websocket_lock:
+            manager.websocket = None
+            manager._window_registry_uid = "b" * 32
+            terminal_control.expire_mismatched_windows("Lan", manager)
+            if when == "before_task":
+                # The disconnect reaches the endpoint's synchronous cleanup
+                # before the scheduled recovery can take its first step.
+                terminal_control.depart(roster.readers()[0])
+            else:
+                await _until(lambda: roster.switching)
+            await _close(pairs[1])
+            assert roster.holder is None and roster.reservation is None
+        await _settle()
+        assert old.close_code == 4409 and not first.control("action_scope")
+        assert manager.websocket is survivor and roster.holder.websocket is survivor
+        assert ids["Lan"] == roster.holder.session_uuid
+        assert [r["role"] for r in survivor.control("role")] == ["readonly", "controller"]
+        assert survivor.control("action_scope") == [_scope_frame(survivor)]
     finally:
         await _close(*pairs)
 
