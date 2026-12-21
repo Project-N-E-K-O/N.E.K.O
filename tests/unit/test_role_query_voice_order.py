@@ -45,7 +45,7 @@ def _voice_query_manager(monkeypatch, started, release, mode, *, role="Lan"):
     manager._register_task_tools()
     profile = {}
     assign_new_character_uid(profile)
-    manager.lanlan_basic_config = {manager.lanlan_name: profile}
+    manager.character_basic_config = {manager.lanlan_name: profile}
 
     async def answer(_route, payload):
         started.set()

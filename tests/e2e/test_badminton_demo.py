@@ -45,9 +45,9 @@ def _goto_badminton(
     auto_start: bool = True,
 ) -> None:
     _install_badminton_test_hooks(page)
-    lanlan_name = "e2e-yui"
+    character_name = "e2e-yui"
     session_id = f"e2e-badminton-{mode}"
-    state = system_router._mini_game_invite_get_state(lanlan_name)
+    state = system_router._mini_game_invite_get_state(character_name)
     state["delivered_at"] = time.time() - 1
     state["responded_at"] = time.time()
     state["pending_session_id"] = session_id
@@ -59,7 +59,7 @@ def _goto_badminton(
         debug_query += "&debug_mute_voice=1"
     page.goto(
         f"{running_server}/badminton_demo"
-        f"?mode={mode}&lanlan_name={lanlan_name}&session_id={session_id}{debug_query}"
+        f"?mode={mode}&lanlan_name={character_name}&session_id={session_id}{debug_query}"
     )
     expect(page.locator("#game")).to_be_attached(timeout=15000)
     page.wait_for_function("window.BadmintonDemo && window.BadmintonDemo.getState")

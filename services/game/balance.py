@@ -129,9 +129,9 @@ def _soccer_anger_pressure_cap_applicable(pre_game_context: Any) -> bool:
     return any(keyword in text_blob for keyword in SOCCER_ANGER_CONTEXT_KEYWORDS)
 
 
-def _soccer_anger_pressure_cap_goals(pre_game_context: Any, lanlan_prompt: str = "") -> int:
+def _soccer_anger_pressure_cap_goals(pre_game_context: Any, character_prompt: str = "") -> int:
     """Determine the anger pressure cap threshold from context and persona keywords."""
-    text_blob = f"{_soccer_context_text_blob(pre_game_context)} {lanlan_prompt}".lower()
+    text_blob = f"{_soccer_context_text_blob(pre_game_context)} {character_prompt}".lower()
     if any(keyword in text_blob for keyword in SOCCER_ANGER_CAP_WEAK_KEYWORDS):
         return _SOCCER_ANGER_PRESSURE_CAP_WEAK
     if any(keyword in text_blob for keyword in SOCCER_ANGER_CAP_STRONG_KEYWORDS):
@@ -143,7 +143,7 @@ def _build_soccer_anger_pressure_cap(
     event: Any,
     route_state: Any,
     *,
-    lanlan_prompt: str = "",
+    character_prompt: str = "",
     language: str | None = None,
 ) -> Dict[str, Any]:
     """Build the soccer anger-pressure cap status payload for the current event."""
@@ -164,7 +164,7 @@ def _build_soccer_anger_pressure_cap(
     except (TypeError, ValueError):
         score_diff = ai_goals - player_goals
 
-    cap_goals = _soccer_anger_pressure_cap_goals(pre_game_context, lanlan_prompt)
+    cap_goals = _soccer_anger_pressure_cap_goals(pre_game_context, character_prompt)
     recommended_difficulty = "lv4" if score_diff >= 10 or ai_goals >= cap_goals + 5 else "lv3"
     reached = ai_goals >= cap_goals and score_diff > 0
     return {
@@ -356,7 +356,7 @@ def _build_badminton_duel_anger_pressure_cap(
     event: Any,
     route_state: Any,
     *,
-    lanlan_prompt: str = "",
+    character_prompt: str = "",
     language: str | None = None,
 ) -> Dict[str, Any]:
     """Build the anger pressure cap for angry and punishing duel mode."""
@@ -402,7 +402,7 @@ def _build_badminton_duel_anger_pressure_cap(
     if accumulated < _SOCCER_ANGER_PRESSURE_CAP_WEAK:
         return {}
 
-    cap = _soccer_anger_pressure_cap_goals(pre_game, lanlan_prompt)
+    cap = _soccer_anger_pressure_cap_goals(pre_game, character_prompt)
     reached = accumulated >= cap
     return {
         "applicable": True,

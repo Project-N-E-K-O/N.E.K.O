@@ -22,7 +22,7 @@ async def manager(monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setattr(composition, "install", lambda owner: None)
     mgr = _make_mgr(_Session())
-    mgr.lanlan_basic_config = {"Test": {"_reserved": {"character_uid": "b" * 32}}}
+    mgr.character_basic_config = {"Test": {"_reserved": {"character_uid": "b" * 32}}}
     owner = runtime.get_runtime(mgr)
     view = {"mode": "leisure", "quiet": False, "initiative": "active"}
     owner.attach("work", SimpleNamespace(read=lambda: view))
@@ -93,7 +93,7 @@ async def test_setting_card_and_promise_correction_survive_new_input_in_quiet_mo
     ):
         manager.submit_proactive_callback(report, coalesce_key=report["coalesce_key"])
     assert turn_check._deliver_notice(
-        manager, lanlan_name="Test", lang="en", text="PROMISE_CORRECTION",
+        manager, character_name="Test", lang="en", text="PROMISE_CORRECTION",
         delivery_mode="proactive", reason="promised_failed", event_id="test",
     )
     runtime.interrupt(manager)
@@ -349,7 +349,7 @@ async def test_a_queued_task_result_cannot_follow_a_different_manager(manager):
     task = _cue("task_agent", origin="task_result")
     manager.submit_proactive_callback(task)
     other = _make_mgr(_Session())
-    other.lanlan_basic_config = {"Test": {"_reserved": {"character_uid": "c" * 32}}}
+    other.character_basic_config = {"Test": {"_reserved": {"character_uid": "c" * 32}}}
     owner = runtime.get_runtime(other)
     try:
         await other._deliver_proactive_batch([task])
@@ -390,7 +390,7 @@ async def test_suppressed_first_chunk_skips_hidden_history_and_never_repeats_a_t
     async def quiet_before_first_chunk():
         _quiet(mgr)
 
-    mgr.send_lanlan_response = publish
+    mgr.send_character_response = publish
     update, alarm = _cue("plugin:news"), _alarm()
     mgr.enqueue_agent_callback(update)
     if not acted:
@@ -454,7 +454,7 @@ async def test_wrapped_writer_keeps_only_the_confirmed_delta(manager, monkeypatc
         await manager.handle_text_data(text, first)
 
     client.on_text_delta = wrapped_writer
-    manager.send_lanlan_response = publish
+    manager.send_character_response = publish
     client.script = [[_text_step(provider, "First part.")[0], *_text_step(provider, "Second part.")]]
     if cut == "veto":
         # Real queue admission binds the quiet-state guard to this callback.

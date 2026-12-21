@@ -1061,7 +1061,7 @@ export function init(): void {
         //   - lanlan_name 不回滚 → 重试同名被入口 dedupe 拦掉
         //   - model_type / live3d_sub_type 不回滚 → 全局类型跟实际仍跑的旧模型不一致，
         //     后续分支走偏（preload 穿透逻辑读这两个字段）
-        const previousLanlanConfig = {
+        const previousCharacterConfig = {
             lanlan_name: (currentConfig && currentConfig.lanlan_name) || '',
             model_type: pendingHotVrmRelay
                 ? (pendingHotVrmRelay.prevVrmConfig.modelType || 'vrm')
@@ -1073,7 +1073,7 @@ export function init(): void {
                 ? (pendingHotVrmRelay.prevVrmConfig.vrmModel || pendingHotVrmRelay.model?.url || '')
                 : '',
         };
-        const renderer = configuredRenderer(previousLanlanConfig);
+        const renderer = configuredRenderer(previousCharacterConfig);
         const localModelPage = ownsLocalRenderer();
         let coldTarget: { type: string; before: Character.RendererSet } | null = null;
         let coldVrmLoad: Character.ColdLoad | null = null;
@@ -1086,13 +1086,13 @@ export function init(): void {
         S.isSwitchingCatgirl = true;
         _switchOldSocket = S.socket;
         _switchOldHeartbeat = S.heartbeatInterval;
-        const restorePreviousLanlanConfig = () => {
+        const restorePreviousCharacterConfig = () => {
             rolledBackRenderer = previousRenderer;
-            if (failedModelRecovery && failedModelRecovery.name !== previousLanlanConfig.lanlan_name) {
+            if (failedModelRecovery && failedModelRecovery.name !== previousCharacterConfig.lanlan_name) {
                 const clearedRecovery = failedModelRecovery;
                 _setFailedModelRecovery(null);
                 publishModelRecoveryState(clearedRecovery.name, false, clearedRecovery.switchRevision || 0, 'recovered');
-            } else if (localModelPage && (retryId || recoveryRetry) && previousLanlanConfig.lanlan_name === newCatgirl) {
+            } else if (localModelPage && (retryId || recoveryRetry) && previousCharacterConfig.lanlan_name === newCatgirl) {
                 publishModelRecoveryState(
                     newCatgirl,
                     true,
@@ -1113,11 +1113,11 @@ export function init(): void {
                 else if (!previousRenderer) abandonedColdRenderers.add(occupant);
             }
             if (window.lanlan_config) {
-                window.lanlan_config.lanlan_name = previousLanlanConfig.lanlan_name;
-                window.lanlan_config.model_type = previousLanlanConfig.model_type;
-                window.lanlan_config.live3d_sub_type = previousLanlanConfig.live3d_sub_type;
-                if (previousLanlanConfig.vrm_model && !window.vrmModel) {
-                    window.vrmModel = previousLanlanConfig.vrm_model;
+                window.lanlan_config.lanlan_name = previousCharacterConfig.lanlan_name;
+                window.lanlan_config.model_type = previousCharacterConfig.model_type;
+                window.lanlan_config.live3d_sub_type = previousCharacterConfig.live3d_sub_type;
+                if (previousCharacterConfig.vrm_model && !window.vrmModel) {
+                    window.vrmModel = previousCharacterConfig.vrm_model;
                 }
                 if (pendingHotVrmRelay && window._nekoPendingHotSwitchVrm === pendingHotVrmRelay) {
                     window._nekoPendingHotSwitchVrm = null;
@@ -1133,8 +1133,8 @@ export function init(): void {
                     window.lanlan_config.switch_revision = S._committedChatScopeRevision;
                 }
             }
-            if (pngtuberHiddenByAttempt && configuredRenderer(previousLanlanConfig) === 'pngtuber') {
-                rolledBackPngtuberName = previousLanlanConfig.lanlan_name;
+            if (pngtuberHiddenByAttempt && configuredRenderer(previousCharacterConfig) === 'pngtuber') {
+                rolledBackPngtuberName = previousCharacterConfig.lanlan_name;
             }
             window.appChatAvatarState?.rollbackCharacterSwitch(myAttemptId);
             if (isChatFollower) window.appChatAvatar?.resumeRestoredFollowerAvatar?.();
@@ -1430,7 +1430,7 @@ export function init(): void {
             if (S.isSwitchingCatgirl) {
                 // 切换可能已实际完成、只是末尾 unlockAchievement 等无关副作用 await 还在跑：
                 // line 1481 toast 已 emit + connectWebSocket 已跑 + model 已加载 + lanlan_config
-                // 已写入 newCatgirl。此时 watchdog 无脑 restorePreviousLanlanConfig 会把
+                // 已写入 newCatgirl。此时 watchdog 无脑 restorePreviousCharacterConfig 会把
                 // lanlan_config 回滚成旧、socket 收尾把新 ws 关掉，但实际 model/server 都在新——
                 // 严重 desync。检测：lanlan_name 已是 newCatgirl 说明已切完，跳过回滚 + socket
                 // 收尾，只清门闩 + 收 overlay。
@@ -1450,7 +1450,7 @@ export function init(): void {
                     // 整套回滚 lanlan_config（lanlan_name + model_type + live3d_sub_type），否则
                     // 用户重试同名角色被 dedupe 拦掉、且 model_type 跟实际仍跑的旧模型不一致让
                     // 后续分支走偏。
-                    restorePreviousLanlanConfig();
+                    restorePreviousCharacterConfig();
                     restorePreviousChatUi();
                     // socket 收尾：line 529 早期 retire 把 S.socket 置 null，卡死场景下 catch/finally
                     // 永远不到，_switchOldSocket 既不会被关也不会被恢复——orphan 连接到 server，
@@ -1636,7 +1636,7 @@ export function init(): void {
             if (!previousRenderer && localModelPage) {
                 const mounted = getMountedRenderer(renderer);
                 if (['live2d', 'mmd', 'vrm'].includes(renderer)) {
-                    previousRenderer = { name: previousLanlanConfig.lanlan_name, original: weakRendererSet(mounted) };
+                    previousRenderer = { name: previousCharacterConfig.lanlan_name, original: weakRendererSet(mounted) };
                 }
                 if (!mounted) coldTarget = { type: effectiveModelType, before: weakRendererSet(getMountedRenderer(effectiveModelType)) };
             }
@@ -1851,7 +1851,7 @@ export function init(): void {
             }
 
             try {
-                if (renderer === 'pngtuber' && previousLanlanConfig.lanlan_name) {
+                if (renderer === 'pngtuber' && previousCharacterConfig.lanlan_name) {
                     pngtuberHiddenByAttempt = true;
                 }
                 const pngtuberMgr = getAvatarManager('pngtuber');
@@ -3167,9 +3167,9 @@ export function init(): void {
                     if (hasSwitchedToNewSocket()) {
                         rollForwardAfterConnectionSwitch('error');
                     } else {
-                        restorePreviousLanlanConfig();
+                        restorePreviousCharacterConfig();
                         restorePreviousChatUi();
-                        console.log('[猫娘切换] 切换失败，已恢复切换前的 lanlan_config（', previousLanlanConfig.lanlan_name, '/', previousLanlanConfig.model_type, '/', previousLanlanConfig.live3d_sub_type, '），允许用户重试同一目标');
+                        console.log('[猫娘切换] 切换失败，已恢复切换前的 lanlan_config（', previousCharacterConfig.lanlan_name, '/', previousCharacterConfig.model_type, '/', previousCharacterConfig.live3d_sub_type, '），允许用户重试同一目标');
                         // 恢复 S.socket 引用：line 530 早期 retire 把 S.socket 设成 null（让 stale
                         // onmessage/onclose 在清空会话期间走 stale guard）。如果新 connectWebSocket
                         // 还没替换 S.socket（即 S.socket 仍是 null），下面的 ticker/vrm rollback

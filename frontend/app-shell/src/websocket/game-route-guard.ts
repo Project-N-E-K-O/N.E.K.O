@@ -45,7 +45,7 @@ export function createGameRouteGuard(
         return readAppliedGameRouteQueryGeneration();
     }
 
-    function readCurrentGameRouteLanlanName() {
+    function readCurrentGameRouteCharacterName() {
         var name = '';
         try {
             if (window.appState && typeof window.appState.lanlan_name === 'string') {
@@ -123,7 +123,7 @@ export function createGameRouteGuard(
             if (action === 'opened') {
                 S.gameRouteActive = true;
                 S.gameRouteGameType = data.game_type || '';
-                S.gameRouteLanlanName = data.lanlan_name || lan;
+                S.gameRouteCharacterName = data.lanlan_name || lan;
                 S.gameRouteSessionId = data.session_id || '';
                 S.gameRouteInstanceId = data.sdk_route_instance_id || '';
                 if (typeof window.stopProactiveChatSchedule === 'function') {
@@ -156,7 +156,7 @@ export function createGameRouteGuard(
                 }
                 S.gameRouteActive = false;
                 S.gameRouteGameType = '';
-                S.gameRouteLanlanName = '';
+                S.gameRouteCharacterName = '';
                 S.gameRouteSessionId = '';
                 S.gameRouteInstanceId = '';
                 if ((reconciledWasActive || S.proactiveChatWasStoppedByGameRoute)
@@ -172,20 +172,20 @@ export function createGameRouteGuard(
 
     // controller and is not copied to read-only pages.
     function syncGameWindowStateOnWsConnect() {
-        var lan = readCurrentGameRouteLanlanName();
+        var lan = readCurrentGameRouteCharacterName();
         if (!lan) return; // greeting 流水线还没解析角色 → 跳过本次，下次 onopen 再来
         _gameRouteReconciliationGeneration = (
             _gameRouteReconciliationGeneration + 1
         ) >>> 0;
         var reconciliationGeneration = _gameRouteReconciliationGeneration;
         var sharedQueryGeneration = advanceSharedGameRouteQueryGeneration();
-        S.gameRouteQueryGenerationLanlanName = lan;
+        S.gameRouteQueryGenerationCharacterName = lan;
         var routeRevisionAtRequest = gameRouteStateRevision();
         fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
             .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
             .then(function (data) {
                 if (!data || typeof data !== 'object') return;
-                var currentLan = readCurrentGameRouteLanlanName();
+                var currentLan = readCurrentGameRouteCharacterName();
                 if (
                     reconciliationGeneration !== _gameRouteReconciliationGeneration
                     || sharedQueryGeneration <= readAppliedGameRouteQueryGeneration()

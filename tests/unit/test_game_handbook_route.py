@@ -172,12 +172,12 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
     chunks = []
     session = Mock(stream_text=AsyncMock(side_effect=respond))
     entry = dict(lanlan_name=name, game_type="badminton", session_id="m1", session=session,
-                 reply_chunks=chunks, lanlan_prompt="", user_language="zh-CN",
+                 reply_chunks=chunks, character_prompt="", user_language="zh-CN",
                  last_activity=time.time(), lock=asyncio.Lock(), instructions="stub")
     monkeypatch.setitem(games._game_sessions, games._game_session_key(name, "badminton", "m1"), entry)
     event = {"kind": kind, "mode": "duel", "aim_duration": elapsed,
              "currentState": {"game": "badminton", "mode": "duel"}}
-    result = await _run_game_chat("badminton", "m1", event, lanlan_name=name, expected_route_state=state)
+    result = await _run_game_chat("badminton", "m1", event, character_name=name, expected_route_state=state)
     assert not result.get("error"), result
     session.stream_text.assert_awaited_once()
     model.assert_not_awaited()

@@ -326,7 +326,7 @@ def model(monkeypatch):
 @pytest.mark.asyncio
 async def test_compose_interject_wraps_untrusted_context_once(model):
     model.reply['value'] = {'line': '  好耶\n 喵 '}
-    manager = SimpleNamespace(lanlan_name='Lan', master_name='Master', lanlan_prompt='persona {title}')
+    manager = SimpleNamespace(lanlan_name='Lan', master_name='Master', character_prompt='persona {title}')
     cue = _cue('viewer asks {messages}')
     cue['media_images'] = ['abc', 'def', 'ghi']
     video = {'title': 'Cats {persona}', 'duration': 60, 'description': '',
@@ -346,7 +346,7 @@ async def test_compose_interject_wraps_untrusted_context_once(model):
 async def test_compose_keeps_images_within_the_turn_byte_budget(model):
     from main_logic.proactive_delivery import TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES
     model.reply['value'] = {'line': 'hi'}
-    manager = SimpleNamespace(lanlan_name='Lan', master_name='Master', lanlan_prompt='')
+    manager = SimpleNamespace(lanlan_name='Lan', master_name='Master', character_prompt='')
     large = 'A' * (TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES * 3 // 4 // 3 * 4)
     callbacks = []
     for text in ('first', 'second'):
@@ -361,7 +361,7 @@ async def test_compose_keeps_images_within_the_turn_byte_budget(model):
 @pytest.mark.asyncio
 async def test_compose_intermission_returns_summary_then_bounded_replies(model):
     model.reply['value'] = {'summary': 'Fun one.', 'replies': ['a', ' ', 'b', 'c', 'd']}
-    manager = SimpleNamespace(lanlan_name='Lan', master_name='Master', lanlan_prompt='')
+    manager = SimpleNamespace(lanlan_name='Lan', master_name='Master', character_prompt='')
     video = {'title': 'Cats', 'duration': 60, 'description': 'desc', 'events': [{'at': 50, 'text': 'late'}]}
     lines = await live.compose(manager, mode='intermission', callbacks=[], video=video, language='en', cm=object())
     assert lines == ['Fun one.', 'a', 'b']

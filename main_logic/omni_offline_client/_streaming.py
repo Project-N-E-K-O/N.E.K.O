@@ -1828,16 +1828,16 @@ class _StreamingMixin:
                             if prefix_buffer and not prefix_checked:
                                 prefix_checked = True
                                 master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-                                lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+                                character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
                                 if master_match:
                                     guard_triggered = True
                                     discard_reason = "role_hallucination"
                                     logger.info(f"OmniOfflineClient: 流结束时检测到主人名前缀 '{prefix_buffer[:master_match]}'，触发重试")
                                     return
                                 flush_text = prefix_buffer
-                                if lanlan_match:
-                                    logger.info(f"OmniOfflineClient: 流结束时剥离角色名前缀 '{prefix_buffer[:lanlan_match]}'")
-                                    flush_text = prefix_buffer[lanlan_match:]
+                                if character_match:
+                                    logger.info(f"OmniOfflineClient: 流结束时剥离角色名前缀 '{prefix_buffer[:character_match]}'")
+                                    flush_text = prefix_buffer[character_match:]
                                 flush_text = line_screen.feed(flush_text)
                                 if line_screen.triggered:
                                     logger.info("OmniOfflineClient: 回复写到了别人的台词，从那一行截断")
@@ -2223,16 +2223,16 @@ class _StreamingMixin:
                                     if len(prefix_buffer) >= self._prefix_buffer_size:
                                         prefix_checked = True
                                         master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-                                        lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+                                        character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
                                         if master_match:
                                             guard_triggered = True
                                             discard_reason = "role_hallucination"
                                             logger.info(f"OmniOfflineClient: 检测到主人名前缀 '{prefix_buffer[:master_match]}'，触发重试")
                                             self._pause_response_generation(response_generation)
                                             break
-                                        elif lanlan_match:
-                                            logger.info(f"OmniOfflineClient: 剥离角色名前缀 '{prefix_buffer[:lanlan_match]}'")
-                                            truncated_content = prefix_buffer[lanlan_match:]
+                                        elif character_match:
+                                            logger.info(f"OmniOfflineClient: 剥离角色名前缀 '{prefix_buffer[:character_match]}'")
+                                            truncated_content = prefix_buffer[character_match:]
                                         else:
                                             truncated_content = prefix_buffer
                                         # Prefix parsing complete; pass result into the generic emit/guard path below.

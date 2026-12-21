@@ -663,8 +663,8 @@ export function init(): void {
         const text = String(transcript || '').trim();
         if (!text) return;
 
-        const lanlanName = S.gameRouteLanlanName || (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-        if (!lanlanName) {
+        const characterName = S.gameRouteCharacterName || (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+        if (!characterName) {
             console.warn('[GameVoiceSTT] missing lanlan_name, drop transcript');
             return;
         }
@@ -705,7 +705,7 @@ export function init(): void {
         try {
             const url = `/api/game/${encodeURIComponent(gameType)}/route/voice-transcript`;
             const bodyJson = JSON.stringify({
-                lanlan_name: lanlanName,
+                lanlan_name: characterName,
                 session_id: sessionId,
                 sdk_route_instance_id: routeInstanceId,
                 transcript: text,
@@ -2522,8 +2522,8 @@ export function init(): void {
         }
 
         // 显示待机状态
-        const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-        window.showStatusToast(window.t ? window.t('app.standby', { name: lanlanName }) : `${lanlanName}待机中...`, 2000);
+        const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+        window.showStatusToast(window.t ? window.t('app.standby', { name: characterName }) : `${characterName}待机中...`, 2000);
 
         // 延迟重置模式切换标志
         setTimeout(() => {

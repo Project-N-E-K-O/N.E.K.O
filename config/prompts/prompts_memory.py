@@ -8378,7 +8378,7 @@ SUMMARY_EXPERIENCE_CATALOG_EMPTY = {
 
 
 def render_summary_experience_addendum(
-    lang: str, catalog_lines: list[str], *, master_name: str, lanlan_name: str,
+    lang: str, catalog_lines: list[str], *, master_name: str, character_name: str,
 ) -> str:
     """The block appended to a summary prompt to ask for the optional ``experiences`` key.
 
@@ -8389,7 +8389,7 @@ def render_summary_experience_addendum(
     template = (
         _loc(SUMMARY_EXPERIENCE_ADDENDUM, lang)
         .replace("{MASTER_NAME}", master_name)
-        .replace("{LANLAN_NAME}", lanlan_name)
+        .replace("{LANLAN_NAME}", character_name)
     )
     catalog = "\n".join(catalog_lines) if catalog_lines else _loc(SUMMARY_EXPERIENCE_CATALOG_EMPTY, lang)
     return template.replace("{CATALOG}", catalog)

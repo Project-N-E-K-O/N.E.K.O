@@ -7,7 +7,7 @@ let totalPages = 1;
 let currentSortField = 'timeAdded'; // 默认按添加时间排序
 let currentSortOrder = 'desc'; // 默认降序
 
-function getWorkshopManagerLanlanName() {
+function getWorkshopManagerCharacterName() {
     const urlParams = new URLSearchParams(window.location.search);
     return urlParams.get('lanlan_name') || '';
 }
@@ -17,9 +17,9 @@ function openWorkshopVoiceClone(itemId) {
         workshop_item_id: String(itemId),
         source: 'workshop'
     });
-    const lanlanName = getWorkshopManagerLanlanName();
-    if (lanlanName) {
-        params.set('lanlan_name', lanlanName);
+    const characterName = getWorkshopManagerCharacterName();
+    if (characterName) {
+        params.set('lanlan_name', characterName);
     }
 
     const url = `/voice_clone?${params.toString()}`;

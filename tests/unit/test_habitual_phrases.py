@@ -696,7 +696,7 @@ def _session_manager(lang="zh-CN"):
     return SimpleNamespace(
         user_language=lang,
         lanlan_name=_NAME,
-        lanlan_prompt="PROMPT",
+        character_prompt="PROMPT",
         _is_agent_enabled=lambda: False,
     )
 

@@ -75,7 +75,7 @@ class TurnContextMixin:
             )
             job = _providers.start_turn_context(
                 port=self.memory_server_port,
-                lanlan_name=self.lanlan_name,
+                character_name=self.lanlan_name,
                 text=text,
                 language=getattr(self, "user_language", None),
                 exclude_card_ids=session.resident_turn_context_ids(),

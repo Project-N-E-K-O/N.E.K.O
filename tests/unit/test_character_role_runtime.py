@@ -15,7 +15,7 @@ pytestmark = pytest.mark.unit
 def manager(name="A"):
     return SimpleNamespace(
         lanlan_name=name,
-        lanlan_basic_config={
+        character_basic_config={
             "A": {"_reserved": {"character_uid": "a" * 32}},
             "B": {"_reserved": {"character_uid": "b" * 32}},
         },
@@ -76,7 +76,7 @@ def test_reasoning_switches_follow_parent_without_starting_a_model(monkeypatch):
 def test_requires_a_unique_existing_role_uid_and_ignores_the_default():
     role = manager("B")
     role.her_name = "A"
-    profile = role.lanlan_basic_config["B"]["_reserved"]
+    profile = role.character_basic_config["B"]["_reserved"]
     for uid in (None, "", "B", "a" * 32):
         profile["character_uid"] = uid
         assert runtime.get_runtime(role) is None

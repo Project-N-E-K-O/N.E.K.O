@@ -34,7 +34,7 @@ def local(monkeypatch):
 async def _recall(tmp_path, facts, lang="zh-CN", **options):
     store, engine, persona = _stores(tmp_path, facts=facts)
     return await mtc.amemory_turn_context(
-        lanlan_name="L",
+        character_name="L",
         text=_QUERY,
         fact_store=store,
         reflection_engine=engine,

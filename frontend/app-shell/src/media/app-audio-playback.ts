@@ -2015,7 +2015,7 @@ export function init(): void {
                             var debugMmdManager = getAvatarManager('mmd');
                             console.log('[Audio] 尝试启动口型同步:', {
                                 activeModelType: activeModelType,
-                                hasLanLan1: !!window.LanLan1,
+                                hasAvatarController: !!window.LanLan1,
                                 hasLive2dModel: !!(window.LanLan1 && window.LanLan1.live2dModel),
                                 hasVrmManager: !!debugVrmManager,
                                 hasVrmModel: !!(debugVrmManager && debugVrmManager.currentModel),

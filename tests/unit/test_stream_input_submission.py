@@ -67,7 +67,7 @@ async def test_two_texts_interrupting_the_same_speech_keep_the_newer_request(mon
     from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
 
     session, manager, _ = _wire_text_path(monkeypatch)
-    del manager.send_lanlan_response
+    del manager.send_character_response
     session.on_text_delta = manager.handle_text_data
     manager.use_tts = True
     manager.tts_pending_chunks.append(("old-speech", "old"))
@@ -418,7 +418,7 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, qu
     from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
 
     session, manager, _ = _wire_text_path(monkeypatch)
-    del manager.send_lanlan_response
+    del manager.send_character_response
     session.on_text_delta = manager.handle_text_data
     manager.use_tts = True
     manager._start_turn_context = Mock(return_value=None)
@@ -1220,7 +1220,7 @@ async def test_interleaved_text_delivers_each_visible_reply_under_its_own_reques
     from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
 
     session, manager, _ = _wire_text_path(monkeypatch)
-    del manager.send_lanlan_response  # Use the production UI publisher and its speech guard.
+    del manager.send_character_response  # Use the production UI publisher and its speech guard.
     session.on_text_delta = manager.handle_text_data
     manager.use_tts = True
     session.script = [
@@ -1300,7 +1300,7 @@ async def test_live_discard_owns_recovery_while_a_newer_request_is_only_preparin
     from tests.unit.test_offline_reply_ownership import _LONG_BODY, _system, _text, _wire_text_path
 
     session, manager, notes = _wire_text_path(monkeypatch)
-    del manager.send_lanlan_response
+    del manager.send_character_response
     session.on_text_delta = manager.handle_text_data
     session.enable_response_guard = True
     session.max_response_rerolls = 1 if guard == "retry" else 0
@@ -1382,7 +1382,7 @@ async def test_late_discard_from_displaced_generator_cannot_recover_over_new_tex
     from tests.unit.test_offline_reply_ownership import _LONG_BODY, _system, _text, _wire_text_path
 
     session, manager, _ = _wire_text_path(monkeypatch)
-    del manager.send_lanlan_response
+    del manager.send_character_response
     session.on_text_delta = manager.handle_text_data
     session.enable_response_guard = True
     session.max_response_rerolls = 0

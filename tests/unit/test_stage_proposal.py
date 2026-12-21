@@ -259,7 +259,7 @@ async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload
     monkeypatch.setattr(resources, "deliberation_limit", lambda: 12)
     monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
     manager = SimpleNamespace(lanlan_name="A", session=object(), user_language="zh-CN", _reload_generation=2,
-                              lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}})
+                              character_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}})
     owner = runtime.get_runtime(manager)
     host = owner.component("reviews")
     try:
@@ -455,7 +455,7 @@ def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=Non
     manager = _make_callback_media_manager(session)
     manager.memory_server_port = 1
     manager.session_start_time = None
-    manager.lanlan_basic_config = {manager.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {manager.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
     if directory is not None:
         manager._config_manager = SimpleNamespace(app_docs_dir=directory)
     owner = runtime.get_runtime(manager)

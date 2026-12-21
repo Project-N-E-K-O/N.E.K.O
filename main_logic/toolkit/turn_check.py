@@ -475,8 +475,8 @@ async def handle_builtin_turn_check_event(
     session_manager_getter: Callable[[str], Any],
 ) -> str:
     """A ``builtin`` verdict the agent process handed back (NekoPower on)."""
-    lanlan_name = str(event.get("lanlan_name") or "")
-    mgr = session_manager_getter(lanlan_name) if lanlan_name else None
+    character_name = str(event.get("lanlan_name") or "")
+    mgr = session_manager_getter(character_name) if character_name else None
     raw_created = event.get("created_at")
     try:
         created_at = float(raw_created) if raw_created is not None else None
@@ -489,5 +489,5 @@ async def handle_builtin_turn_check_event(
         user_turn_serial=event.get("user_turn_serial"),
         created_at=created_at,
     )
-    logger.info("[ToolkitTurnCheck] handoff lanlan=%s outcome=%s", lanlan_name, outcome)
+    logger.info("[ToolkitTurnCheck] handoff lanlan=%s outcome=%s", character_name, outcome)
     return outcome

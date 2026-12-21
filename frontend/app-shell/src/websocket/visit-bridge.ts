@@ -5,7 +5,7 @@ export function createVisitBridge(
     env: WebSocketEnvironment, settings: ReturnType<typeof createConversationSettings>,
 ) {
     const { window, S } = env;
-    const { getWebSocketLanlanName } = settings;
+    const { getWebSocketCharacterName } = settings;
 
     // ========================  串门：visit_bind 与状态码  ========================
 
@@ -100,7 +100,7 @@ export function createVisitBridge(
             return;
         }
         if (window.nekoVisitChat && typeof window.nekoVisitChat.afterBind === 'function') {
-            window.nekoVisitChat.afterBind(socket, getWebSocketLanlanName());
+            window.nekoVisitChat.afterBind(socket, getWebSocketCharacterName());
         } else {
             _dispatchVisitBound({ socket: socket });
         }

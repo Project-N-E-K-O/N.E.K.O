@@ -1048,7 +1048,7 @@ async def test_live_plugin_observation_closes_only_visible_reply(monkeypatch, en
         )
     client, _ = await open_client(monkeypatch)
     manager = _core_manager()
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager.session = client
     client.lanlan_name = manager.lanlan_name
     manager._fire_task = lambda coro: coro.close()

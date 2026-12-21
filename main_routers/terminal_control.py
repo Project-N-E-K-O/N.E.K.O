@@ -288,11 +288,11 @@ class _Roster:
 _rosters: dict[str, _Roster] = {}
 
 
-def _roster(lanlan_name: str) -> _Roster:
-    roster = _rosters.get(lanlan_name)
+def _roster(character_name: str) -> _Roster:
+    roster = _rosters.get(character_name)
     if roster is None:
-        roster = _Roster(lanlan_name=lanlan_name)
-        _rosters[lanlan_name] = roster
+        roster = _Roster(lanlan_name=character_name)
+        _rosters[character_name] = roster
     return roster
 
 
@@ -470,7 +470,7 @@ def _install_mirror(roster: _Roster, websocket: Any) -> None:
     """
     if getattr(websocket, "_neko_terminal_mirror", False):
         return
-    lanlan_name = roster.lanlan_name
+    character_name = roster.lanlan_name
     try:
         from starlette.websockets import WebSocket as _StarletteWebSocket
     except Exception:  # pragma: no cover - starlette is a hard dependency
@@ -484,7 +484,7 @@ def _install_mirror(roster: _Roster, websocket: Any) -> None:
                 if isinstance(message, dict) and message.get("type") == "websocket.send":
                     text = message.get("text")
                     if isinstance(text, str):
-                        _mirror_text(lanlan_name, websocket, text)
+                        _mirror_text(character_name, websocket, text)
 
             websocket.send = send
         else:
@@ -495,7 +495,7 @@ def _install_mirror(roster: _Roster, websocket: Any) -> None:
                 async def send_text(data, *args, **kwargs):
                     result = await original_text(data, *args, **kwargs)
                     if isinstance(data, str):
-                        _mirror_text(lanlan_name, websocket, data)
+                        _mirror_text(character_name, websocket, data)
                     return result
 
                 websocket.send_text = send_text
@@ -503,20 +503,20 @@ def _install_mirror(roster: _Roster, websocket: Any) -> None:
                 async def send_json(data, *args, **kwargs):
                     result = await original_json(data, *args, **kwargs)
                     if isinstance(data, dict):
-                        _mirror_text(lanlan_name, websocket, json.dumps(data, ensure_ascii=False))
+                        _mirror_text(character_name, websocket, json.dumps(data, ensure_ascii=False))
                     return result
 
                 websocket.send_json = send_json
         websocket._neko_terminal_mirror = True
     except Exception as exc:
-        logger.warning("[%s] could not hook controller socket for read-only copies: %s", lanlan_name, exc)
+        logger.warning("[%s] could not hook controller socket for read-only copies: %s", character_name, exc)
 
 
-def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
+def _mirror_text(character_name: str, websocket: Any, text: str) -> None:
     if _in_pump.get():
         return  # a copy or control frame from this socket's own queue
     try:
-        roster = _rosters.get(lanlan_name)
+        roster = _rosters.get(character_name)
         if roster is None or roster.holder is None or roster.holder.websocket is not websocket:
             return
         readers = roster.readers()
@@ -556,7 +556,7 @@ def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
         for reader in readers:
             _enqueue(reader, text)
     except Exception as exc:
-        logger.debug("[%s] read-only copy failed: %s", lanlan_name, exc)
+        logger.debug("[%s] read-only copy failed: %s", character_name, exc)
 
 
 def _visit_write() -> bool:
@@ -586,14 +586,14 @@ def _run_on_loop(roster: _Roster, callback: Callable[[], None]) -> None:
         roster.loop.call_soon_threadsafe(callback)
 
 
-def mirror_user_text(lanlan_name: str, websocket: Any, text: str) -> None:
+def mirror_user_text(character_name: str, websocket: Any, text: str) -> None:
     """Show text typed on the controller on every read-only terminal.
 
     The backend never echoes typed text to the page (the page shows it
     itself), so the main copy path cannot see it; the router calls this when it
     accepts a typed ``stream_data`` from the controller.
     """
-    roster = _rosters.get(lanlan_name)
+    roster = _rosters.get(character_name)
     if roster is None or roster.holder is None or roster.holder.websocket is not websocket:
         return
     if not roster.readers() or not isinstance(text, str) or not text.strip():
@@ -603,7 +603,7 @@ def mirror_user_text(lanlan_name: str, websocket: Any, text: str) -> None:
         _enqueue(reader, frame)
 
 
-def mirror_emotion(lanlan_name: str, emotion: Any, confidence: Any) -> None:
+def mirror_emotion(character_name: str, emotion: Any, confidence: Any) -> None:
     """Copy an emotion result to read-only terminals.
 
     The controller gets its emotion over HTTP and applies it locally, so it
@@ -611,7 +611,7 @@ def mirror_emotion(lanlan_name: str, emotion: Any, confidence: Any) -> None:
     queues the emotion. Read-only terminals skip their own emotion request.
     """
     try:
-        roster = _rosters.get(lanlan_name)
+        roster = _rosters.get(character_name)
         if roster is None or not roster.readers():
             return
         frame = json.dumps(
@@ -625,7 +625,7 @@ def mirror_emotion(lanlan_name: str, emotion: Any, confidence: Any) -> None:
 
         _run_on_loop(roster, deliver)
     except Exception as exc:
-        logger.debug("[%s] emotion copy failed: %s", lanlan_name, exc)
+        logger.debug("[%s] emotion copy failed: %s", character_name, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -739,7 +739,7 @@ def expire_mismatched_windows(name: str, manager: Any) -> None:
 
 
 def admit(
-    lanlan_name: str,
+    character_name: str,
     websocket: Any,
     session_uuid: uuid.UUID,
     *,
@@ -753,8 +753,8 @@ def admit(
     Synchronous on purpose: the router calls it between its own synchronous
     ``session_id`` bookkeeping, so no other connection can interleave.
     """
-    expire_mismatched_windows(lanlan_name, session_manager.get(lanlan_name))
-    roster = _roster(lanlan_name)
+    expire_mismatched_windows(character_name, session_manager.get(character_name))
+    roster = _roster(character_name)
     roster.session_id_map = session_id_map
     roster.session_manager = session_manager
     try:
@@ -764,7 +764,7 @@ def admit(
     else:
         roster.loop = loop
     tid, pid = read_identity(websocket)
-    terminal = Terminal(lanlan_name, websocket, session_uuid, tid, pid, ROLE_READONLY, next(_connect_seq),
+    terminal = Terminal(character_name, websocket, session_uuid, tid, pid, ROLE_READONLY, next(_connect_seq),
                         on_demoted=on_demoted, on_promoted=on_promoted)
     active = roster.active()
     holder = roster.holder
@@ -1060,8 +1060,8 @@ def _clear_opening(roster: _Roster) -> None:
     roster.opening_pid = ""
 
 
-def readonly_count(lanlan_name: str) -> int:
-    roster = _rosters.get(lanlan_name)
+def readonly_count(character_name: str) -> int:
+    roster = _rosters.get(character_name)
     return len(roster.readers()) if roster is not None else 0
 
 

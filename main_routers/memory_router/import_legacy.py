@@ -162,7 +162,7 @@ def _decode_external_archive(raw: object, *, max_bytes: int = _mr.MAX_TOTAL_BYTE
 def _external_import_name(payload: object) -> str:
     if not isinstance(payload, dict):
         raise ExternalMemoryImportError("Request body must be an object")
-    # Keep preview and commit aligned with memory_server.validate_lanlan_name.
+    # Keep preview and commit aligned with memory_server.validate_character_name_param.
     validation = validate_character_name(
         payload.get("character_name"), allow_dots=True, max_length=50,
     )

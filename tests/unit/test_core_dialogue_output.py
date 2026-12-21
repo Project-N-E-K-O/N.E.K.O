@@ -55,7 +55,7 @@ def make_manager(monkeypatch):
 
 
 async def publish(manager, request_id="request-A"):
-    return await manager.send_lanlan_response(
+    return await manager.send_character_response(
         "hello", is_first_chunk=True, request_id=request_id,
         track_ai_turn=False, cache_for_new_session=False,
     )

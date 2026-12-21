@@ -232,8 +232,8 @@ async def test_opted_in_role_rejects_swapped_session_without_reload(switches, mo
     a, _, post = switches
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setattr(composition, "install", lambda owner: None)
-    a.lanlan_basic_config = {"A": {}}
-    set_reserved(a.lanlan_basic_config["A"], "character_uid", "a" * 32)
+    a.character_basic_config = {"A": {}}
+    set_reserved(a.character_basic_config["A"], "character_uid", "a" * 32)
     a.session = object()
     try:
         question = await a.ask()

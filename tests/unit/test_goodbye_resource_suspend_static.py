@@ -312,6 +312,6 @@ def test_standalone_agent_hud_page_keeps_root_background_transparent():
 
     assert '<html lang="en" class="agent-hud-standalone-page">' in template
     assert "html.agent-hud-standalone-page," in template
-    assert "body.agent-hud-standalone-page:not(.lanlan-pet-mode)" in template
+    assert "body.agent-hud-standalone-page:not(.neko-pet-mode)" in template
     assert "background: transparent !important;" in template
     assert "background: #1a1a2e;" not in template

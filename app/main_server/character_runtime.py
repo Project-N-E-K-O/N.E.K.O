@@ -521,7 +521,7 @@ def _ordered_plugin_chat_blocks(parts: list[Any], mgr: Any) -> list[dict[str, st
         if block["type"] == "text":
             block["text"] = core.apply_role_placeholders(
                 block["text"],
-                lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                character_name=getattr(mgr, "lanlan_name", "") or "",
                 master_name=getattr(mgr, "master_name", "") or "",
             )
     return blocks
@@ -812,7 +812,7 @@ def _build_task_outcome_block(
     validated_artifacts: list[dict[str, Any]],
     *,
     cb_status: str,
-    lanlan_name: str = "",
+    character_name: str = "",
     master_name: str = "",
 ) -> dict[str, Any] | None:
     """Construct a structured ``task_outcome`` companion block when substantive output exists."""
@@ -902,7 +902,7 @@ def _build_task_outcome_block(
     if raw_ui_notice is not None:
         block["uiNotice"] = _apply_role_placeholders_to_ui_notice(
             raw_ui_notice,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             master_name=master_name,
         )
 
@@ -1029,7 +1029,7 @@ async def _stage_task_outcome_for_event(
         event,
         validated_artifacts,
         cb_status=cb_status,
-        lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+        character_name=getattr(mgr, "lanlan_name", "") or "",
         master_name=getattr(mgr, "master_name", "") or "",
     )
 
@@ -1374,9 +1374,9 @@ if _IS_MAIN_PROCESS:
 master_name = None
 her_name = None
 master_basic_config = None
-lanlan_basic_config = None
+character_basic_config = None
 name_mapping = None
-lanlan_prompt = None
+character_prompt = None
 time_store = None
 setting_store = None
 recent_log = None
@@ -1625,7 +1625,7 @@ async def _send_nekopower_question(event: dict) -> bool:
 def _apply_role_placeholders_to_ui_notice(
     notice: dict,
     *,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
 ) -> dict:
     """Expand ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` inside structured HUD ``ui_notice`` leaves."""
@@ -1633,7 +1633,7 @@ def _apply_role_placeholders_to_ui_notice(
     def _expand_str(value: str) -> str:
         return core.apply_role_placeholders(
             value,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             master_name=master_name,
         )
 
@@ -1681,7 +1681,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
     """Dispatch immediately and return delegated turn checks for direct delivery to drain."""
     try:
         event_type = event.get("event_type")
-        lanlan = event.get("lanlan_name")
+        character = event.get("lanlan_name")
 
         if event_type == "plugin_card":
             from main_logic.plugin_cards import deliver_plugin_card
@@ -1693,7 +1693,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             logger.debug(
                 "[EventBus] turn_check_ack received on main: event_id=%s lanlan=%s",
                 event.get("event_id"),
-                lanlan,
+                character,
             )
             notify_turn_check_ack(str(event.get("event_id") or ""))
             return
@@ -1742,9 +1742,9 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             snapshot = event.get("snapshot", {})
             payload = WsEventType.AGENT_STATUS_UPDATE.frame(
                 snapshot=snapshot,
-                lanlan_name=lanlan or "",
+                lanlan_name=character or "",
             )
-            mgr_for_status = _get_session_manager(lanlan)
+            mgr_for_status = _get_session_manager(character)
             if isinstance(snapshot, dict):
                 flags = snapshot.get("flags")
                 if isinstance(flags, dict):
@@ -1753,14 +1753,14 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                         flags_for_sync["agent_enabled"] = bool(
                             snapshot.get("analyzer_enabled")
                         )
-                    if lanlan and mgr_for_status is not None:
+                    if character and mgr_for_status is not None:
                         try:
                             mgr_for_status.update_agent_flags(flags_for_sync)
                         except Exception as e:
                             logger.debug(
                                 "[EventBus] agent_status_update flag sync failed: %s", e
                             )
-                    elif not lanlan:
+                    elif not character:
                         for _, mgr in _iter_session_managers():
                             try:
                                 mgr.update_agent_flags(flags_for_sync)
@@ -1769,7 +1769,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                                     "[EventBus] agent_status_update broadcast flag sync failed: %s",
                                     e,
                                 )
-            if lanlan and mgr_for_status is not None:
+            if character and mgr_for_status is not None:
                 mgr = mgr_for_status
                 ws = getattr(mgr, "websocket", None) if mgr else None
                 if _is_websocket_connected(ws):
@@ -1779,7 +1779,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                         logger.debug(
                             "[EventBus] agent_status_update send failed: %s", e
                         )
-            elif not lanlan:
+            elif not character:
                 # Only a target-less update (lanlan_name omitted) fans out to all
                 # sessions; a targeted update whose session manager is missing must
                 # NOT broadcast, or one character's status leaks into other sessions.
@@ -1787,7 +1787,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             else:
                 logger.info(
                     "[EventBus] agent_status_update dropped: no session_manager for lanlan=%s",
-                    lanlan,
+                    character,
                 )
             return
 
@@ -1804,8 +1804,8 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                 }
             )
             quota_payload = WsEventType.STATUS.frame(message=status_message)
-            mgr_for_quota = _get_session_manager(lanlan)
-            if lanlan and mgr_for_quota is not None:
+            mgr_for_quota = _get_session_manager(character)
+            if character and mgr_for_quota is not None:
                 ws_for_quota = getattr(mgr_for_quota, "websocket", None)
                 if _is_websocket_connected(ws_for_quota):
                     try:
@@ -1832,10 +1832,10 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             if event_type == "nekopower_question":
                 return
 
-        # Resolve target session manager; fallback to broadcast if lanlan is unknown
-        mgr = _get_session_manager(lanlan)
+        # Resolve target session manager; fallback to broadcast if character is unknown
+        mgr = _get_session_manager(character)
         if not mgr and event_type == "task_update":
-            # Broadcast task_update to all connected sessions when lanlan is unresolvable
+            # Broadcast task_update to all connected sessions when character is unresolvable
             task_payload = WsEventType.AGENT_TASK_UPDATE.frame(task=event.get("task", {}))
             delivered = await _broadcast_to_all_connected(task_payload)
             if delivered == 0:
@@ -1912,10 +1912,10 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             # Jukebox control mutates one local playback runtime. Unlike generic
             # music URL playback, an unscoped command must not fan out to every
             # connected character session.
-            if not lanlan or not mgr:
+            if not character or not mgr:
                 logger.info(
                     "[EventBus] jukebox_control dropped: no target session for lanlan=%s",
-                    lanlan,
+                    character,
                 )
                 return
             targets = [mgr]
@@ -1958,7 +1958,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                 logger.warning(
                     "[EventBus] %s rerouted: lanlan=%s missing, fallback_session=%s",
                     event_type,
-                    lanlan,
+                    character,
                     fallback_name,
                 )
             else:
@@ -1967,7 +1967,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                 logger.info(
                     "[EventBus] %s dropped: no target session for lanlan=%s, active_sessions=%s",
                     event_type,
-                    lanlan,
+                    character,
                     [name for name, _ in _iter_session_managers()],
                 )
                 return
@@ -1975,7 +1975,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             logger.info(
                 "[EventBus] %s dropped: no session_manager for lanlan=%s",
                 event_type,
-                lanlan,
+                character,
             )
             return
         filed_task_key = ""
@@ -1984,7 +1984,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             # the turn she agreed in, it needs no notice in her next one: the
             # queued notice goes only to a session that does not show it.
             if mgr.record_filed_task(event["filed_task"]):
-                logger.info("[EventBus] filed task recorded in its turn (lanlan=%s)", lanlan)
+                logger.info("[EventBus] filed task recorded in its turn (lanlan=%s)", character)
                 filed_task_key = event["filed_task"]["turn_key"]
         if event_type in ("task_result", "proactive_message"):
             raw_text = event.get("text") or ""
@@ -2250,7 +2250,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                     if text:
                         visible_text = core.apply_role_placeholders(
                             raw_text,
-                            lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                            character_name=getattr(mgr, "lanlan_name", "") or "",
                             master_name=getattr(mgr, "master_name", "") or "",
                         )
                         visible_blocks.append({"type": "text", "text": visible_text})
@@ -2557,7 +2557,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                         # showing up in the toast.
                         notif_text = core.apply_role_placeholders(
                             text,
-                            lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                            character_name=getattr(mgr, "lanlan_name", "") or "",
                             master_name=getattr(mgr, "master_name", "") or "",
                         )
                         notif = WsEventType.AGENT_NOTIFICATION.frame(
@@ -2570,7 +2570,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                         if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
                             notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
                                 event["ui_notice"],
-                                lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                                character_name=getattr(mgr, "lanlan_name", "") or "",
                                 master_name=getattr(mgr, "master_name", "") or "",
                             )
                         hud_notice = _hud_notice_source(
@@ -2596,7 +2596,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                 else:
                     logger.warning(
                         "[EventBus] agent_notification: WebSocket not connected for lanlan=%s",
-                        lanlan,
+                        character,
                     )
         elif event_type == "agent_notification":
             ws = getattr(mgr, "websocket", None)
@@ -2612,7 +2612,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                     if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
                         notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
                             event["ui_notice"],
-                            lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                            character_name=getattr(mgr, "lanlan_name", "") or "",
                             master_name=getattr(mgr, "master_name", "") or "",
                         )
                     err_msg = event.get("error_message") or ""
@@ -2626,7 +2626,7 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
             else:
                 logger.debug(
                     "[EventBus] agent_notification: WebSocket not connected for lanlan=%s",
-                    lanlan,
+                    character,
                 )
         elif event_type == "task_update":
             task_payload = WsEventType.AGENT_TASK_UPDATE.frame(task=event.get("task", {}))
@@ -2637,13 +2637,13 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                 except Exception as e:
                     logger.warning(
                         "[EventBus] task_update send failed for lanlan=%s: %s",
-                        lanlan,
+                        character,
                         e,
                     )
             else:
                 logger.warning(
                     "[EventBus] task_update dropped: WebSocket not connected for lanlan=%s",
-                    lanlan,
+                    character,
                 )
     except Exception as exc:
         # This fallback except wraps all agent-event dispatch, and event payloads contain user conversation
@@ -2667,31 +2667,31 @@ async def _refresh_character_globals():
     """Refresh character-related module globals (re-fetch aget_character_data from config).
 
     Every fast-path entry must go through this first, so that after operations like
-    set_current_catgirl / update_catgirl, subsequent reads of her_name / lanlan_prompt /
-    lanlan_basic_config see the latest values.
+    set_current_catgirl / update_catgirl, subsequent reads of her_name / character_prompt /
+    character_basic_config see the latest values.
     """
-    global master_name, her_name, master_basic_config, lanlan_basic_config
-    global name_mapping, lanlan_prompt, time_store, setting_store, recent_log
+    global master_name, her_name, master_basic_config, character_basic_config
+    global name_mapping, character_prompt, time_store, setting_store, recent_log
     global catgirl_names
     (
         master_name,
         her_name,
         master_basic_config,
-        lanlan_basic_config,
+        character_basic_config,
         name_mapping,
-        lanlan_prompt,
+        character_prompt,
         time_store,
         setting_store,
         recent_log,
     ) = await _config_manager.aget_character_data()
-    catgirl_names = list(lanlan_prompt.keys())
+    catgirl_names = list(character_prompt.keys())
     facade = sys.modules[__package__]
     facade.master_name = master_name
     facade.her_name = her_name
     facade.master_basic_config = master_basic_config
-    facade.lanlan_basic_config = lanlan_basic_config
+    facade.character_basic_config = character_basic_config
     facade.name_mapping = name_mapping
-    facade.lanlan_prompt = lanlan_prompt
+    facade.character_prompt = character_prompt
     facade.time_store = time_store
     facade.setting_store = setting_store
     facade.recent_log = recent_log
@@ -2740,7 +2740,7 @@ async def _init_character_resources(
 ):
     """Complete the session_manager update + sync connector task check/restart for a single neko.
 
-    Depends on module globals: master_name, lanlan_prompt, lanlan_basic_config (the caller must refresh them first).
+    Depends on module globals: master_name, character_prompt, character_basic_config (the caller must refresh them first).
     Writes the per-k slots: role_state[k].session_manager / sync_task — no state is
     shared between different k, so this is safe to run in parallel.
     """
@@ -2799,7 +2799,7 @@ async def _init_character_resources(
 
         # A different role can refresh these globals while we await voice
         # settings or retire an old manager. Take all fields from one load.
-        profiles, prompts, master = lanlan_basic_config, lanlan_prompt, master_name
+        profiles, prompts, master = character_basic_config, character_prompt, master_name
         registry_uid = window.unique_uid(profiles, k)
         if mgr is not None:
             mgr._window_registry_uid = registry_uid
@@ -2837,7 +2837,7 @@ async def _init_character_resources(
                 voice_id = await old_mgr.asettings_voice_over_default(card_voice_id) or card_voice_id
                 # A live call and its replacement connection share the base version captured at startup.
                 if getattr(old_mgr, "_session_prompt_version", None) == get_reserved(profiles[k], "default_prompt_version"):
-                    old_mgr.lanlan_prompt = (
+                    old_mgr.character_prompt = (
                         prompts[k]
                         .replace("{LANLAN_NAME}", k)
                         .replace("{MASTER_NAME}", master)
@@ -2854,8 +2854,8 @@ async def _init_character_resources(
                 mgr.websocket = None
         elif has_starting_session:
             # start_session is running: keep the instance to avoid orphan leaks, but never hot-update
-            # lanlan_prompt / voice_id: start_session in core.py uses
-            # self.lanlan_prompt to construct the initial session prompt and current self.voice_id
+            # character_prompt / voice_id: start_session in core.py uses
+            # self.character_prompt to construct the initial session prompt and current self.voice_id
             # to select the voice/TTS branch. Updating now would mix old and new configuration during startup,
             # leaving the session prompt / voice inconsistent with the latest settings.
             # Apply this round's new prompt / voice on the next start_session.
@@ -3225,7 +3225,7 @@ async def init_one_catgirl(name: str, *, is_new: bool = False, reload_pending: b
     - reload_pending=True: do not inherit the dying WebSocket during a frontend reload_page countdown
     """
     await _refresh_character_globals()
-    if name not in lanlan_prompt:
+    if name not in character_prompt:
         logger.warning(f"[init-one] '{name}' 不在 config 中，跳过（可能是并发删除）")
         return
     slot_new = _ensure_character_slots(name)

@@ -3301,11 +3301,11 @@ async def test_stale_observed_clear_epoch_and_config_gen_cannot_wipe_newer_confi
     resume_mutate = asyncio.Event()
     orig_amutate = memory_server.gates._amutate_maint_state
 
-    async def _slow_amutate(lanlan_name, mutator):
-        if lanlan_name == "CharA":
+    async def _slow_amutate(character_name, mutator):
+        if character_name == "CharA":
             paused_in_mutate.set()
             await resume_mutate.wait()
-        return await orig_amutate(lanlan_name, mutator)
+        return await orig_amutate(character_name, mutator)
 
     memory_server.gates._maint_state.pop("CharA", None)
     try:

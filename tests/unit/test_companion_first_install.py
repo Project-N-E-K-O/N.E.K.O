@@ -229,7 +229,7 @@ async def test_first_work_uses_the_original_choice(tmp_path, monkeypatch, profil
     if profile in ("new", "reopen", "model_only", "no_links"):
         assert preferences.load_global_conversation_settings(strict=True) == {}
     manager = SimpleNamespace(
-        lanlan_name="a", lanlan_basic_config={"a": {"_reserved": {"character_uid": "a" * 32}}},
+        lanlan_name="a", character_basic_config={"a": {"_reserved": {"character_uid": "a" * 32}}},
         _config_manager=config,
     )
     owner = runtime.get_runtime(manager)
@@ -321,7 +321,7 @@ async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, mo
     for _ in range(2):
         config.migrate_config_files()
         manager = SimpleNamespace(
-            lanlan_name="a", lanlan_basic_config={"a": {"_reserved": {"character_uid": "a" * 32}}},
+            lanlan_name="a", character_basic_config={"a": {"_reserved": {"character_uid": "a" * 32}}},
             _config_manager=config,
         )
         owner = runtime.get_runtime(manager)
@@ -443,7 +443,7 @@ async def test_default_runtime_work_and_timer_respect_profile_choices(tmp_path, 
     monkeypatch.setattr(preferences, "_get_active_preferences_path", lambda: str(path))
     monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
     manager = SimpleNamespace(
-        lanlan_name="a", lanlan_basic_config={"a": {"_reserved": {"character_uid": "a" * 32}}},
+        lanlan_name="a", character_basic_config={"a": {"_reserved": {"character_uid": "a" * 32}}},
         _config_manager=config,
     )
     owner = runtime.get_runtime(manager)

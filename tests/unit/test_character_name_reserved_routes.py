@@ -138,15 +138,15 @@ def test_existing_characters_with_reserved_route_names_allowed_on_data_paths(nam
     from main_routers.memory_router import (
         ExternalMemoryImportError, _prepare_external_import, _validate_browser_character_or_400,
     )
-    from app.memory_server._shared import validate_lanlan_name
+    from app.memory_server._shared import validate_character_name_param
     from utils.cloudsave_runtime._shared import audit_cloudsave_character_names
 
-    assert validate_lanlan_name(name) == name
+    assert validate_character_name_param(name) == name
     assert _validate_browser_character_or_400(name) is None
     with pytest.raises(HTTPException):
-        validate_lanlan_name(f"../{name}")
+        validate_character_name_param(f"../{name}")
     with pytest.raises(HTTPException):
-        validate_lanlan_name("CON")
+        validate_character_name_param("CON")
 
     audit = audit_cloudsave_character_names([name])
     assert audit["errors"] == []

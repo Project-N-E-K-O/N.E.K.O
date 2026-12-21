@@ -92,7 +92,7 @@ def _build_author_managed_messages(
         game_type=str(game_type or "game"),
         name=str(character_info.get("lanlan_name") or "N.E.K.O"),
         master_name=str(character_info.get("master_name") or "Player"),
-        personality=str(character_info.get("lanlan_prompt") or ""),
+        personality=str(character_info.get("character_prompt") or ""),
     )
     role_types = {
         "system": SystemMessage,
@@ -109,7 +109,7 @@ def _build_author_managed_messages(
 
 async def _run_author_managed_game_chat(
     game_type: str,
-    lanlan_name: str,
+    character_name: str,
     prompt: Dict[str, Any],
     *,
     prompt_locale: str | None = None,
@@ -121,7 +121,7 @@ async def _run_author_managed_game_chat(
     from utils.token_tracker import set_call_type
 
     info_getter = _get_character_info if character_info_getter is None else character_info_getter
-    character_info = info_getter(lanlan_name)
+    character_info = info_getter(character_name)
     messages = _build_author_managed_messages(
         prompt,
         game_type=game_type,

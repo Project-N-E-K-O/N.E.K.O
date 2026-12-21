@@ -36,7 +36,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from config.prompts.prompts_galgame import (
-    GALGAME_DEFAULT_LANLAN_PLACEHOLDER,
+    GALGAME_DEFAULT_CHARACTER_PLACEHOLDER,
     GALGAME_DEFAULT_MASTER_PLACEHOLDER,
     get_galgame_fallback_options,
     get_galgame_dialogue_footer,
@@ -125,10 +125,10 @@ def _coerce_messages(raw: Any) -> list[dict[str, str]]:
 
 def _format_dialogue(
     messages: list[dict[str, str]],
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
 ) -> str:
-    name_for = {'assistant': lanlan_name, 'user': master_name}
+    name_for = {'assistant': character_name, 'user': master_name}
     return "\n".join(f"{name_for[msg['role']]}: {msg['text']}" for msg in messages)
 
 
@@ -281,8 +281,8 @@ async def generate_galgame_options(request: Request):
         master_name_current, her_name_current, *_ = await config_manager.aget_character_data()
     except Exception:
         master_name_current, her_name_current = '', ''
-    lanlan_name = (data.get('lanlan_name') or her_name_current or '').strip() \
-        or _loc(GALGAME_DEFAULT_LANLAN_PLACEHOLDER, lang)
+    character_name = (data.get('lanlan_name') or her_name_current or '').strip() \
+        or _loc(GALGAME_DEFAULT_CHARACTER_PLACEHOLDER, lang)
     master_name = (data.get('master_name') or master_name_current or '').strip() \
         or _loc(GALGAME_DEFAULT_MASTER_PLACEHOLDER, lang)
 
@@ -292,7 +292,7 @@ async def generate_galgame_options(request: Request):
     # paths); mirror core.py's voice-proactive _takeover_active guard here,
     # preventing broken / older clients from bypassing protection against wasted tokens.
     try:
-        mgr = get_session_manager().get(lanlan_name)
+        mgr = get_session_manager().get(character_name)
     except Exception:
         mgr = None
     if mgr is not None and getattr(mgr, "_takeover_active", False):
@@ -319,12 +319,12 @@ async def generate_galgame_options(request: Request):
 
     system_prompt = get_galgame_option_generation_prompt(
         lang,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
     )
     dialogue_block = "\n".join((
         get_galgame_dialogue_header(lang),
-        _format_dialogue(messages, lanlan_name, master_name),
+        _format_dialogue(messages, character_name, master_name),
         get_galgame_dialogue_footer(lang),
     ))
 

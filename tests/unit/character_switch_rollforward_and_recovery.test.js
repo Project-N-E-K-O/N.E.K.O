@@ -231,7 +231,7 @@ function createSwitchHarness(opts = {}) {
         appState,
         lanlan_config: Object.assign(
             { lanlan_name: opts.initialName || 'CatA', model_type: opts.initialModelType || 'live2d', live3d_sub_type: opts.initialSubType || '', switch_revision: 1 },
-            opts.lanlanConfig || {}
+            opts.characterConfig || {}
         ),
         invalidatePendingMusicSearch() {},
         showStatusToast(msg, ms) { toasts.push({ msg, ms }); },
@@ -521,7 +521,7 @@ function pinnedRenameWindow(pathname, revision, scenario) {
     const profiles = { CatB: { model_type: 'live2d', _reserved: { character_uid: scenario === 'replacement' ? 'c'.repeat(32) : uid } } };
     const BroadcastChannel = createFakeBroadcastBus();
     const h = createSwitchHarness({
-        pathname, initialName: 'CatA', BroadcastChannel, lanlanConfig: { switch_revision: revision ? 1 : 0 },
+        pathname, initialName: 'CatA', BroadcastChannel, characterConfig: { switch_revision: revision ? 1 : 0 },
         fetchImpl: async () => ({
             ok: true, json: async () => ({
                 '猫娘': profiles,
@@ -758,7 +758,7 @@ test('window role rejects a rename with no verified identity, stale revision, or
         [true, '?lanlan_name=CatA', 'CatA', 6],
         [false, '?pin_role=1&lanlan_name=CatA', 'CatA', 6],
     ]) {
-        const h = createSwitchHarness({ initialName: 'CatA', lanlanConfig: { switch_revision: 5 } });
+        const h = createSwitchHarness({ initialName: 'CatA', characterConfig: { switch_revision: 5 } });
         const role = bindLocalWindow(h, query + '&character_uid=' + 'a'.repeat(32), enabled);
         const before = role.pinnedName;
         const uid = 'a'.repeat(32);
@@ -1141,7 +1141,7 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => pet.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
     });
 
@@ -1159,7 +1159,7 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => follower.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => follower.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
     });
 
@@ -1580,7 +1580,7 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => pet.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
     });
 
@@ -1600,7 +1600,7 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => follower.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => follower.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
     });
 
@@ -1807,7 +1807,7 @@ test('Codex P2 & CodeRabbit: rejecting a stale retry clears only pending retry a
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => pet.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
     });
 

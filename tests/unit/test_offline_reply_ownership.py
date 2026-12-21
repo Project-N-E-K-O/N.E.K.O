@@ -1316,7 +1316,7 @@ async def test_a_truncation_recovery_cut_midway_still_ends_its_turn(cut_at):
     session.handle_interruption = AsyncMock(
         return_value=InterruptedReply("response", owner=reply_turn))
     mgr._active_text_request_id = "req-A"
-    real_send = M.send_lanlan_response.__get__(mgr)
+    real_send = M.send_character_response.__get__(mgr)
 
     async def send(*args, **kwargs):
         published = await real_send(*args, **kwargs)
@@ -1328,7 +1328,7 @@ async def test_a_truncation_recovery_cut_midway_still_ends_its_turn(cut_at):
         if cut_at == "tts_feed":
             await mgr._interrupt_offline_reply(session)
 
-    mgr.send_lanlan_response = send
+    mgr.send_character_response = send
     mgr.feed_tts_chunk = feed
     await mgr.handle_response_discarded(
         "length_truncated", 1, 1, False,
@@ -2182,7 +2182,7 @@ async def test_a_callback_during_the_too_long_recovery_leaves_it_spoken():
     mgr.use_tts = True
     client.on_response_discarded = mgr.handle_response_discarded
     seen = {}
-    real_send = mgr.send_lanlan_response
+    real_send = mgr.send_character_response
 
     async def send(text, *args, **kwargs):  # the recovery's first await
         if not seen:
@@ -2193,7 +2193,7 @@ async def test_a_callback_during_the_too_long_recovery_leaves_it_spoken():
             seen["claimed"] = await M.trigger_agent_callbacks(mgr)
         return await real_send(text, *args, **kwargs)
 
-    mgr.send_lanlan_response = send
+    mgr.send_character_response = send
     client.script = [
         [_text("我在说，一直说，不停地说，还在说，继续说，说个没完，还要说，"), _text("", "stop")],
         [_text("任务做完啦。"), _text("", "stop")],
@@ -2476,7 +2476,7 @@ async def _recovery_cut_by_a_typed_input(monkeypatch, request_id):
     reply_turn.session = session
     facts = {"finalize_depths": []}
     interrupted, release_setup = asyncio.Event(), asyncio.Event()
-    real_send = mgr.send_lanlan_response
+    real_send = mgr.send_character_response
     real_finalize = mgr._finalize_turn_after_emit
 
     async def finalize():
@@ -2501,7 +2501,7 @@ async def _recovery_cut_by_a_typed_input(monkeypatch, request_id):
             await interrupted.wait()
         return await real_send(text, *args, **kwargs)
 
-    mgr.send_lanlan_response = send
+    mgr.send_character_response = send
 
     async def discarded(reason, attempt, max_attempts, will_retry, message=None):
         await mgr.handle_response_discarded(
@@ -2547,7 +2547,7 @@ async def test_a_recovery_taken_over_neither_ends_its_turn_again_nor_finalizes_i
 
 async def test_a_recovery_cut_before_its_body_is_published_sends_no_empty_turn_end():
     """Nothing was published before the final discard, and the recovery is
-    interrupted while ``send_lanlan_response`` still awaits its Focus
+    interrupted while ``send_character_response`` still awaits its Focus
     cleanup: no body has reached cross_server yet, so the takeover queues no
     empty turn end there (it would re-trigger analysis and eat the turn's
     meta), and the recovery, no longer owning the output, publishes none."""
@@ -2567,7 +2567,7 @@ async def test_a_recovery_cut_before_its_body_is_published_sends_no_empty_turn_e
         return_value=InterruptedReply("response", owner=reply_turn))
     mgr._active_text_request_id = "req-A"
     mgr._discarded_turn_open = False
-    mgr.send_lanlan_response = M.send_lanlan_response.__get__(mgr)
+    mgr.send_character_response = M.send_character_response.__get__(mgr)
     cuts = []
 
     async def focus_cleanup(active):
@@ -2727,7 +2727,7 @@ async def test_a_recovery_taken_over_in_its_body_send_still_keeps_the_body_in_hi
 
     async def send(text, is_first_chunk=False, turn_id=None, *, request_id=None,
                    on_published=None, publish_if=None, **_kw):
-        # send_lanlan_response's order: guard, sync publish, on_published,
+        # send_character_response's order: guard, sync publish, on_published,
         # then the WebSocket send, where the takeover lands.
         if publish_if is not None and not publish_if():
             return None
@@ -2740,7 +2740,7 @@ async def test_a_recovery_taken_over_in_its_body_send_still_keeps_the_body_in_hi
         await mgr.websocket.send_json({"type": "gemini_response", "text": text})
         return True
 
-    mgr.send_lanlan_response = send
+    mgr.send_character_response = send
     await _drive_final_discard(session, mgr, reply_turn, request_id)
     session._conversation_history.append(HumanMessage(content="B"))
     release.set()

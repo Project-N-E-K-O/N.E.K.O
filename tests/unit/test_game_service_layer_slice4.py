@@ -222,7 +222,7 @@ async def test_model_errors_do_not_copy_provider_payloads_to_game_logs(monkeypat
     monkeypatch.setattr(runtime, "_game_sessions", {key: entry})
     monkeypatch.setattr(runtime, "_refresh_game_session_instructions", AsyncMock())
     monkeypatch.setattr(runtime, "_reset_game_session_text_history_for_turn", Mock())
-    result = await runtime._run_game_chat("demo", "s1", {"kind": "turn"}, lanlan_name="Lan")
+    result = await runtime._run_game_chat("demo", "s1", {"kind": "turn"}, character_name="Lan")
 
     stream.assert_awaited_once()
     assert result["error"]

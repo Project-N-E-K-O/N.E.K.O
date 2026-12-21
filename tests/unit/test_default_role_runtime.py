@@ -42,7 +42,7 @@ async def test_fresh_character_has_local_features_and_no_implicit_reasoner(monke
     monkeypatch.setattr(settings, "_reasoner_factory", lambda: pytest.fail("unexpected paid model"))
     manager = SimpleNamespace(
         lanlan_name="Test",
-        lanlan_basic_config={"Test": {"_reserved": {"character_uid": "a" * 32}}},
+        character_basic_config={"Test": {"_reserved": {"character_uid": "a" * 32}}},
         _config_manager=SimpleNamespace(app_docs_dir=tmp_path),
         user_language="zh-CN",
     )

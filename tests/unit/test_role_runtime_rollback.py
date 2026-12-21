@@ -115,7 +115,7 @@ async def test_role_runtime_off_on_off_preserves_chat_and_prompt(tmp_path, monke
         assert config.memory_dir.resolve() == archive.parent.parent.resolve()
         _, _, _, characters, _, prompts, *_ = config.get_character_data()
         assert prompt in prompts[role]
-        manager = SimpleNamespace(lanlan_name=role, lanlan_basic_config=characters)
+        manager = SimpleNamespace(lanlan_name=role, character_basic_config=characters)
         owner = get_runtime(manager)
         assert (owner is not None) == (flag == activated)
         if owner is not None:

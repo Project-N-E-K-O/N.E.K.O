@@ -169,7 +169,7 @@ GALGAME_DIALOGUE_FOOTER = {
 # (shouldn't happen — aget_character_data always provides defaults — but keeps
 # the prompt readable in the model's native language instead of an English
 # "her/you" residue mixing into ja/ko/ru output).
-GALGAME_DEFAULT_LANLAN_PLACEHOLDER = {
+GALGAME_DEFAULT_CHARACTER_PLACEHOLDER = {
     'zh': '猫娘', 'zh-TW': '貓娘', 'en': 'Neko', 'ja': '猫娘', 'ko': '캣걸',
     'ru': 'Кошкодевочка', 'es': 'Chica gato', 'pt': 'Garota gato',
 }
@@ -225,13 +225,13 @@ GALGAME_FALLBACK_OPTIONS = {
 def get_galgame_option_generation_prompt(
     lang: str = 'zh',
     *,
-    lanlan_name: str = '',
+    character_name: str = '',
     master_name: str = '',
 ) -> str:
     template = _loc(GALGAME_OPTION_GENERATION_PROMPT, lang)
-    safe_lanlan = lanlan_name or _loc(GALGAME_DEFAULT_LANLAN_PLACEHOLDER, lang)
+    safe_character = character_name or _loc(GALGAME_DEFAULT_CHARACTER_PLACEHOLDER, lang)
     safe_master = master_name or _loc(GALGAME_DEFAULT_MASTER_PLACEHOLDER, lang)
-    return template.format(lanlan_name=safe_lanlan, master_name=safe_master)
+    return template.format(lanlan_name=safe_character, master_name=safe_master)
 
 
 def get_galgame_dialogue_header(lang: str = 'zh') -> str:

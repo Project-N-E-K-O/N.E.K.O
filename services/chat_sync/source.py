@@ -230,14 +230,14 @@ async def local_replies(runtime, uid):
     return await asyncio.to_thread(ChatOriginalSource.read_local_replies, _source_path(runtime), uid)
 
 
-async def character_uid_for(lanlan_name, config_manager=None):
+async def character_uid_for(character_name, config_manager=None):
     """Resolve the saved UID behind a character name at this moment."""
     from utils.config_manager import get_config_manager
     from utils.config_manager.reserved_schema import get_character_uid
 
     manager = config_manager or get_config_manager()
     data = await manager.aload_characters()
-    return get_character_uid(data.get("猫娘", {}).get(lanlan_name, {}))
+    return get_character_uid(data.get("猫娘", {}).get(character_name, {}))
 
 
 def _saved_capture_consent(directory, uid):
@@ -257,7 +257,7 @@ def _saved_capture_consent(directory, uid):
         return False
 
 
-async def save_original(lanlan_name, role, text, *, record_id=None, original_time=None, config_manager=None,
+async def save_original(character_name, role, text, *, record_id=None, original_time=None, config_manager=None,
                         character_uid=None):
     """Commit a new accepted original locally, without HTTP."""
     from services.chat_sync.runtime import get_desktop_chat_sync_runtime
@@ -265,7 +265,7 @@ async def save_original(lanlan_name, role, text, *, record_id=None, original_tim
 
     manager = config_manager or get_config_manager()
     # A UID pinned at the reply's terminal survives a later rename.
-    uid = character_uid or await character_uid_for(lanlan_name, manager)
+    uid = character_uid or await character_uid_for(character_name, manager)
     if not uid:
         return None
     record_id = record_id or uuid4().hex
@@ -404,21 +404,21 @@ class AssistantOriginalBuffer:
         if record_id in self.records:
             await self._seal(record_id)
 
-    async def finish(self, lanlan_name, record_id=None, *, excluded=False):
+    async def finish(self, character_name, record_id=None, *, excluded=False):
         """Persist only the matching completed original, never normalized projections."""
         if record_id is not None and self._tail_grace > 0:
             if record_id not in self.records:
                 return
             previous = self.records[record_id].get("terminal")
             try:
-                uid = previous["uid"] if previous else await character_uid_for(lanlan_name)
+                uid = previous["uid"] if previous else await character_uid_for(character_name)
             except Exception:
                 uid = None
             entry = self.records.get(record_id)
             if entry is None:
                 return
             # A repeated terminal can only make the reply stricter.
-            entry["terminal"] = {"name": lanlan_name, "uid": uid,
+            entry["terminal"] = {"name": character_name, "uid": uid,
                                  "excluded": excluded or bool(previous and previous["excluded"])}
             self._defer(record_id)
             return
@@ -431,7 +431,7 @@ class AssistantOriginalBuffer:
             if not entry:
                 continue
             if "terminal" not in entry:
-                entry["terminal"] = {"name": lanlan_name, "uid": None, "excluded": excluded}
+                entry["terminal"] = {"name": character_name, "uid": None, "excluded": excluded}
             # A terminated reply keeps its own terminal's decision and pinned UID.
             await self._seal(identity)
         self._traced_exclusions = {key for key in self._traced_exclusions
@@ -440,7 +440,7 @@ class AssistantOriginalBuffer:
     async def _seal(self, identity):
         entry = self.records[identity]
         terminal = entry["terminal"]
-        lanlan_name, excluded = terminal["name"], terminal["excluded"]
+        character_name, excluded = terminal["name"], terminal["excluded"]
         # Close the identity before awaiting: a chunk arriving mid-save is
         # dropped visibly instead of joining an entry that is about to vanish.
         self._sealed[identity] = None
@@ -449,7 +449,7 @@ class AssistantOriginalBuffer:
             # A UID pinned at the terminal survives a rename before this seal.
             pinned = {"character_uid": terminal["uid"]} if terminal["uid"] else {}
             try:
-                saved = await save_original(lanlan_name, "assistant", "".join(entry["chunks"]), record_id=identity,
+                saved = await save_original(character_name, "assistant", "".join(entry["chunks"]), record_id=identity,
                                             original_time=proof["originalTime"], **pinned)
             except Exception:
                 get_trace().emit("assistant_source_finished", message_id=identity, source_origin=proof["origin"],

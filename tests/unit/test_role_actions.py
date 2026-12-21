@@ -15,7 +15,7 @@ pytestmark = pytest.mark.unit
 def _role(name="A"):
     return SimpleNamespace(
         lanlan_name=name,
-        lanlan_basic_config={name: {"_reserved": {"character_uid": name.lower() * 32}}},
+        character_basic_config={name: {"_reserved": {"character_uid": name.lower() * 32}}},
         session=object(),
     )
 
@@ -54,7 +54,7 @@ def test_reload_without_polling_and_other_role():
     a._reload_pending = False
     assert not paused.claim() and not old.current()
     assert capture(a, "report").claim() and other.claim()
-    a.lanlan_basic_config["A"]["_reserved"]["character_uid"] = "c" * 32
+    a.character_basic_config["A"]["_reserved"]["character_uid"] = "c" * 32
     assert not capture(a, "report").claim()
     assert other.current()
 
@@ -208,7 +208,7 @@ async def test_install_failure_denies_settings_write(monkeypatch):
     monkeypatch.setattr(composition, "install", install)
     monkeypatch.setattr(service, "handle_self_settings_action", write)
     result = await service.dispatch_settings_action(
-        action="set", lanlan_name="A", session_manager={"A": role}, via="turn_check",
+        action="set", character_name="A", session_manager={"A": role}, via="turn_check",
     )
     assert result["stale"] and not result["acted"]
     write.assert_not_called()

@@ -8,7 +8,7 @@ import pytest
 from config.prompts.prompts_chara import (
     detect_default_prompt_info,
     detect_default_prompt_version,
-    get_lanlan_prompt,
+    get_character_prompt,
     is_default_prompt,
 )
 from config.prompts.prompts_persona_v2 import (
@@ -296,8 +296,8 @@ def test_v2_persona_prompts_and_default_base_across_all_locales(lang):
     )
     simplified_only = set("这说来为对时过经还进问请体发关门听让给从边点现实样种头后里们个么当着会电图记语该话谢绝严简复读气张错称标态")
 
-    base_v2 = get_lanlan_prompt(lang, PROMPT_VERSION_V2)
-    base_v1 = get_lanlan_prompt(lang, PROMPT_VERSION_V1)
+    base_v2 = get_character_prompt(lang, PROMPT_VERSION_V2)
+    base_v1 = get_character_prompt(lang, PROMPT_VERSION_V1)
     assert base_v2 == build_default_base_prompt_v2(lang)
     assert base_v2 != base_v1
     assert BLOCK_A_V2 in base_v2

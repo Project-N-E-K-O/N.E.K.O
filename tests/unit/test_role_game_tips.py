@@ -33,7 +33,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
     manager = SimpleNamespace(
         lanlan_name="A", user_language="zh-CN", send_status=AsyncMock(),
         session=object(), websocket=Mock(send_json=AsyncMock(), _neko_action_scope="controller"),
-        lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}},
+        character_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}},
         _config_manager=SimpleNamespace(app_docs_dir=tmp_path),
     )
     owner = runtime.get_runtime(manager)
@@ -62,7 +62,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
                  _route_activation_id="first", last_heartbeat_at=time.time())
     key = game_route_state._route_state_key("A", "badminton")
     monkeypatch.setitem(game_route_state._game_route_states, key, state)
-    entry = dict(match, session=FakeSession(), reply_chunks=[], lanlan_prompt="", user_language="zh-CN",
+    entry = dict(match, session=FakeSession(), reply_chunks=[], character_prompt="", user_language="zh-CN",
                  last_activity=time.time(), lock=asyncio.Lock(), instructions="stub")
     monkeypatch.setitem(games._game_sessions, games._game_session_key("A", "badminton", "m1"), entry)
 
@@ -78,7 +78,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         before = len(records)
         event = {"kind": kind, "mode": "duel", "aim_duration": duration,
                  "currentState": {"game": "badminton", "mode": "duel"}}
-        await games._run_game_chat("badminton", "m1", event, lanlan_name="A")
+        await games._run_game_chat("badminton", "m1", event, character_name="A")
         assert len(records) == before + 1
         text, ctx = records[-1]
         assert "======以上为游戏事件输入======" in text
