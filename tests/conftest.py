@@ -213,6 +213,15 @@ def _reset_memory_summary_alerts_state():
     _reset()
 
 
+@pytest.fixture(autouse=True)
+def _reset_prompt_gender_record():
+    """Forget which card gender the previous test recorded, so prompts start from today's wording."""
+    yield
+    gender = _sys.modules.get("config.prompts._gender")
+    if gender is not None:
+        gender.record_character_genders({}, "")
+
+
 @pytest.fixture
 def real_root_resolution():
     """Restore ConfigManager's genuine directory resolution for this test.

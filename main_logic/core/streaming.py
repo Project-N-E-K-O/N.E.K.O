@@ -609,7 +609,7 @@ class StreamingMixin:
                     unprocessed = pending_messages[next_unprocessed:]
                     if unprocessed:
                         async with self.input_cache_lock:
-                            # A generator: Nuitka cannot compile a list comprehension in this finally.
+                            # A generator: a comprehension in this finally breaks the Nuitka build.
                             self.pending_input_data[0:0] = (
                                 item for item in unprocessed
                                 if item.get("input_type") not in _IMAGE_INPUT_TYPES or "data" in item
