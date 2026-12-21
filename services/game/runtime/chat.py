@@ -271,6 +271,12 @@ async def _run_author_chat(
     return result
 
 
+def _chat_character_name(event: Any, character_name: str = "") -> str:
+    """The character this chat plays as: the one named on the event, else the caller's."""
+    named = (event.get("lanlan_name") or event.get("lanlanName")) if isinstance(event, dict) else ""
+    return str(named or "").strip() or str(character_name or "").strip()
+
+
 async def _run_game_chat(
     game_type: str,
     session_id: str,
@@ -326,11 +332,7 @@ async def _run_game_chat(
 
     if not event and normalized_author_prompt is None:
         return {"error": "缺少 event 字段", "line": "", "control": {}}
-    character_name = str(character_name or "").strip()
-    if isinstance(event, dict):
-        event_character_name = str(event.get("lanlan_name") or event.get("lanlanName") or "").strip()
-        if event_character_name:
-            character_name = event_character_name
+    character_name = _chat_character_name(event, character_name)
     debug_event_fn(
         game_type,
         session_id,

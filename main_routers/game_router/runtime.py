@@ -189,6 +189,7 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
+from config.prompts._gender import current_prompt_gender, prompt_character
 from config.prompts.prompts_soccer import (
     get_soccer_passive_guard_system_prompt,
     get_soccer_passive_guard_user_prompt,
@@ -1236,7 +1237,8 @@ async def game_quick_lines(game_type: str, request: Request):
             )
             cache_lang = _normalize_short_text(language or "", max_chars=20)
             cache_mode = _normalize_badminton_mode(data.get("mode"))
-            cache_key = f"{cache_character}:{cache_lang}:{cache_mode}"
+            with prompt_character(char_info.get("lanlan_name") or requested_name):
+                cache_key = f"{cache_character}:{cache_lang}:{cache_mode}:{current_prompt_gender()}"
             cached = _badminton_quick_lines_cache.get(cache_key)
             if cached:
                 _badminton_quick_lines_cache.move_to_end(cache_key)
@@ -1256,14 +1258,15 @@ async def game_quick_lines(game_type: str, request: Request):
                     "missing": [],
                     "cached": True,
                 }
-        if _is_badminton_game_type(game_type):
-            prompt_template = get_badminton_quick_lines_prompt(language, mode=cache_mode)
-            user_prompt = get_badminton_quick_lines_user_prompt(language, mode=cache_mode)
-            allowed_keys = _BADMINTON_QUICK_LINE_KEYS
-        else:
-            prompt_template = get_soccer_quick_lines_prompt(language)
-            user_prompt = get_soccer_quick_lines_user_prompt(language)
-            allowed_keys = _SOCCER_QUICK_LINE_KEYS
+        with prompt_character(char_info.get("lanlan_name") or requested_name):
+            if _is_badminton_game_type(game_type):
+                prompt_template = get_badminton_quick_lines_prompt(language, mode=cache_mode)
+                user_prompt = get_badminton_quick_lines_user_prompt(language, mode=cache_mode)
+                allowed_keys = _BADMINTON_QUICK_LINE_KEYS
+            else:
+                prompt_template = get_soccer_quick_lines_prompt(language)
+                user_prompt = get_soccer_quick_lines_user_prompt(language)
+                allowed_keys = _SOCCER_QUICK_LINE_KEYS
         prompt = prompt_template.format(
             name=char_info['lanlan_name'],
             personality=char_info['character_prompt'],
