@@ -178,6 +178,43 @@ test('while a lot is written it goes along, and lets go at the first turn of the
   }
 })
 
+test('scrolling in the output of a step is not leaving the end of the conversation, until that output is at its top', async ({ page }) => {
+  mock.set('long')
+  const list = mock.state.journals.get('s-xiaodi')!
+  const last = list.filter((entry) => entry.type === 'turn').pop()!
+  const step = list.filter((entry) => entry.type === 'tool').pop()!
+  Object.assign(step, { result_full: { commission: step.commission, seq: 1, field: 'result', size: 5000 } })
+  await open(page)
+  const turn = page.locator('.turn', { has: page.getByTestId('process') }).last()
+  // Pressed in the page: to get at what is still unfolding, the test's own click would scroll the conversation.
+  for (const each of [turn.locator('.process__head'), turn.locator('.step__line').last(), turn.getByTestId('read-whole')]) await each.evaluate((el: HTMLElement) => el.click())
+  const output = turn.getByTestId('step-output').locator('pre')
+  await expect.poll(() => output.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(400)
+  const bottom = () => scroller(page).evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))
+  await expect.poll(bottom).toBeLessThan(4)
+  const write = () => mock.push('delta', { session: 's-xiaodi', entry: 'more', type: 'reply', turn: last.id, commission: last.commission, text: '又写了一段。\n\n又写了一段。\n\n' })
+  await output.evaluate((el) => { el.scrollTop = 300 })
+  // Unfolded, and lying still.
+  await page.waitForTimeout(600)
+  const box = (await output.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, -100)
+  await expect.poll(() => output.evaluate((el) => el.scrollTop)).toBe(200)
+  await output.focus()
+  await page.keyboard.press('ArrowUp')
+  await expect.poll(() => output.evaluate((el) => el.scrollTop)).toBeLessThan(170)
+  write()
+  await page.waitForTimeout(250)
+  await expect(page.getByTestId('to-latest')).toHaveCount(0)
+  expect(await bottom()).toBeLessThan(4)
+  // At its top there is nothing left to scroll in it: from there on it is the conversation that goes up.
+  await output.evaluate((el) => { el.scrollTop = 0 })
+  await page.waitForTimeout(250)
+  await page.mouse.wheel(0, -100)
+  write()
+  await expect(page.getByTestId('to-latest')).toBeVisible()
+})
+
 test('nobody touching it, it goes along through whatever is drawn, folded and slid in below', async ({ page }) => {
   mock.set('idle')
   await page.setViewportSize({ width: 1440, height: 700 })

@@ -146,7 +146,10 @@ const UP = new Set(['ArrowUp', 'PageUp', 'Home'])
 /** Let go as the user begins to go up: the scroll glides, and what is drawn next would cut it short before it got anywhere. */
 function leave(event: WheelEvent | KeyboardEvent) {
   const up = 'key' in event ? UP.has(event.key) || (event.key === ' ' && event.shiftKey) : event.deltaY < 0 && !event.ctrlKey
-  if (up && scroller.value?.scrollTop) follow.value = false
+  // What lies in it and is scrolled down itself (the whole output of a step) goes up first; the conversation stays.
+  let el = event.target as Element | null
+  while (el && el !== scroller.value && !el.scrollTop) el = el.parentElement
+  if (up && el === scroller.value && el?.scrollTop) follow.value = false
 }
 function onScroll() {
   const el = scroller.value
